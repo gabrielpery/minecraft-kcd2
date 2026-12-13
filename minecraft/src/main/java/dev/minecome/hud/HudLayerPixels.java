@@ -3,7 +3,7 @@ package dev.minecome.hud;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** Format2: overlay RGBA, world RGBA, raw GL depth float32; each plane is equally sized. */
 final class HudLayerPixels {
@@ -17,18 +17,23 @@ final class HudLayerPixels {
         return table;
     }
 
-    /** One spare raw frame. An in-use frame is exclusively owned by readback, mailbox or publisher. */
+    /** One owner each in readback, the latest-only mailbox and the publisher.
+     * Keep all three when two fences complete together. No render-thread wait. */
     static final class ReadbackPool {
-        private final AtomicReference<byte[]> spare=new AtomicReference<>();
+        private final AtomicReferenceArray<byte[]> spares=new AtomicReferenceArray<>(3);
         private long allocated,reused; // Render-thread counters.
         byte[] acquire(int width,int height){
             int bytes=byteSize(width,height);
-            byte[] buffer=spare.getAndSet(null);
-            if(buffer!=null&&buffer.length==bytes){reused++;return buffer;}
+            for(int i=0;i<spares.length();i++){
+                byte[] buffer=spares.getAndSet(i,null);
+                if(buffer!=null&&buffer.length==bytes){reused++;return buffer;}
+            }
             allocated++;
             return new byte[bytes];
         }
-        void release(byte[] buffer){spare.compareAndSet(null,buffer);}
+        void release(byte[] buffer){
+            for(int i=0;i<spares.length();i++)if(spares.compareAndSet(i,null,buffer))return;
+        }
         long allocated(){return allocated;}
         long reused(){return reused;}
     }

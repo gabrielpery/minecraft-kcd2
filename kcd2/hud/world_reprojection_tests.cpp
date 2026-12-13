@@ -8,6 +8,7 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <map>
@@ -84,6 +85,7 @@ struct effect {
  void f(const char *name,std::initializer_list<float> values){set(name,values.begin(),values.size()*sizeof(float));}
  void b(const char *name,bool value){const std::uint32_t v=value?1:0;set(name,&v,4);}
  void defaults(){
+  b("McWarpSurround",false);
   b("McHudActive",true);b("McHudLayers",true);b("McWorldWarpReady",true);b("McHostDepthReady",true);b("McHostDepthAvailable",true);b("McHudCursorVisible",false);
   f("McHudRect",{0,0,1,1});f("McGuestProjection",{.05f,512});f("McWarpSourceOrigin",{0,0,0});f("McWarpSourceForward",{0,1,0});f("McWarpSourceUp",{0,0,1});f("McWarpSourceTanHalf",{tanx,1});
   f("McWarpTargetOrigin",{0,0,0});f("McWarpTargetRight",{1,0,0});f("McWarpTargetForward",{0,1,0});f("McWarpTargetUp",{0,0,1});
@@ -136,6 +138,41 @@ void cpu_guards(){
  bad=s;bad.position[0]=4.01f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"teleport rejected");
  bad=s;bad.position[0]=1.5f;const float a=55.f*float(std::acos(-1.))/180;bad.front={-std::sin(a),-std::cos(a),0,0};bad.right={std::cos(a),-std::sin(a),0,0};check(minecome::world_reprojection::make(bad,v,1280,720,1000,1100).has_value(),"fast Creative turn and translation");
  bad.front={0,1,0,0};bad.right={-1,0,0,0};check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"opposite camera cut rejected");
+ check(minecome::world_reprojection::make(bad,v,1280,720,1000,1100,true).has_value(),"opposite camera with captured rear face");
+ bad.position[0]=4.01f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100,true),"surround still rejects teleport");
+ check(!minecome::world_reprojection::make(s,v,1280,720,1000,1251,true),"surround still rejects stale capture");
+}
+
+void surround_turn(effect &e){
+ // Isolate the six different frusta. Each carries a rectangle displaced
+ // rightwards and upwards in its OWN camera to catch rotations and mirroring.
+ struct face {unsigned x,y,w,h;std::array<float,3> f,r,u;float tx,ty;};
+ const float a=e.tanx;
+ const face views[]={
+  {0,0,1280,560,{0,1,0},{1,0,0},{0,0,1},a,1},
+  {0,560,256,160,{1,0,0},{0,-1,0},{0,0,1},1/a,1/a},
+  {256,560,256,160,{-1,0,0},{0,1,0},{0,0,1},1/a,1/a},
+  {512,560,256,160,{0,-1,0},{-1,0,0},{0,0,1},a,1},
+  {768,560,256,160,{0,0,1},{1,0,0},{0,-1,0},a,1},
+  {1024,560,256,160,{0,0,-1},{1,0,0},{0,1,0},a,1}};
+ for(const auto &v:views){
+  e.clear();e.b("McWarpSurround",true);
+  e.patch(v.x+5*v.w/8-4,v.y+3*v.h/8-4,8,8,4,red8);
+  e.set("McWarpTargetForward",v.f.data(),12);e.set("McWarpTargetRight",v.r.data(),12);e.set("McWarpTargetUp",v.u.data(),12);
+  const auto image=e.render();hud(image,e.width);
+  double x=0,y=0,n=0;
+  for(unsigned i=0;i<image.size();++i)if(same(image[i],red)){x+=i%e.width+.5;y+=i/e.width+.5;++n;}
+  check(n>5&&std::abs(x/n-640*(1+.25*v.tx/a))<1&&std::abs(y/n-360*(1-.25*v.ty))<1,"correct off-centre surround face reprojection");
+ }
+ // Adjacent blocks straddling the front/right boundary are contiguous
+ // even while the old forward direction points outside the new view.
+ e.clear();e.b("McWarpSurround",true);
+ e.patch(1264,260,16,40,4,red8);e.patch(0,72+560,12,16,4*a,blue8);
+ float f=1/std::sqrt(1+a*a);
+ e.f("McWarpTargetForward",{a*f,f,0});e.f("McWarpTargetRight",{f,-a*f,0});
+ const auto seam=e.render();
+ for(unsigned x=637;x<643;++x)check(same(seam[360*1280+x],x<640?red:blue),"no crack at adjacent surround tile boundary");
+ std::cout<<"SURROUND_TURN_PASS faces=6 seam=true\n";
 }
 // Reproduce a real fast pitch/yaw change which rejected a perfectly valid
 // image in Play. Replay the original lens, positions, rotation and sample ages
@@ -168,6 +205,64 @@ void play_turn(effect &e){
  check(n>10 && std::abs(x/n-expected_x)<1 && std::abs(y/n-expected_y)<1,"Play 28-degree turn keeps the patch on the independently projected fixed point");
  check(same(image[e.width*(e.height/2)+e.width/2],background),"recorded turn leaves no world ghost under the crosshair");
  std::cout<<"PLAY_TURN_PASS centroid_error_px="<<std::hypot(x/n-expected_x,y/n-expected_y)<<" width="<<e.width<<" height="<<e.height<<"\n";
+}
+// Optional replay of the real, pre-turn Minecraft publication recorded by
+// Test-KcdGameplayCameraTurn. This deliberately holds the input image fixed
+// while turning the target camera. No fresh guest frame can fill a missing tile.
+void replay_wall(effect &e,const std::filesystem::path &file,const std::array<float,3> &centre){
+ using namespace minecome::host_depth;
+ std::array<char,256> header{};
+ const auto length=e.atlas.size()*sizeof(e.atlas[0]);
+ check(std::filesystem::file_size(file)==header.size()+length,"exact camera snapshot length");
+ std::ifstream input(file,std::ios::binary);
+ e.clear();
+ input.read(header.data(),header.size());input.read(reinterpret_cast<char *>(e.atlas.data()),length);
+ auto field=[&]<class T>(unsigned at,T &v){std::memcpy(&v,header.data()+at,sizeof(v));};
+ auto word=[&](unsigned at){std::uint32_t value{};field(at,value);return value;};
+ check(input.good() && !std::memcmp(header.data(),"MCHUDS03",8) && word(8)==3 && word(12)==256 &&
+       word(96)==1280 && word(100)==720 && word(104)==5120 && word(108)==length &&
+       word(112)==2 && word(116)==1 && word(184)==1,"exact captured surround layout");
+ vec3 origin{},forward{},up{},target{};
+ float lens{},near_plane{},far_plane{};
+ field(136,origin);field(148,forward);field(160,up);field(172,lens);field(176,near_plane);field(180,far_plane);
+ check(unit(forward)&&unit(up)&&std::abs(dot(forward,up))<.02f&&std::isfinite(lens)&&
+       lens>.05f&&lens<3&&near_plane==.05f&&far_plane==512.f,"captured lens and basis");
+ for(unsigned i=0;i<3;++i)target[i]=centre[i]-origin[i];
+ const float length_to_wall=std::sqrt(dot(target,target));
+ check(length_to_wall>2 && length_to_wall<15,"controlled wall distance");
+ for(float &v:target)v/=length_to_wall;
+ const float horizontal=std::hypot(target[0],target[1]);
+ check(horizontal>.1f,"horizontal fixture direction");
+ const vec3 right{target[1]/horizontal,-target[0]/horizontal,0};
+ const vec3 vertical{-target[0]*target[2]/horizontal,-target[1]*target[2]/horizontal,horizontal};
+ const float ty=std::tan(lens*.5f),tx=ty*1280.f/720;
+ e.b("McWarpSurround",true);e.f("McWarpSourceTanHalf",{tx,ty});
+ e.set("McWarpSourceForward",forward.data(),12);e.set("McWarpSourceUp",up.data(),12);
+ e.set("McWarpTargetForward",target.data(),12);e.set("McWarpTargetRight",right.data(),12);e.set("McWarpTargetUp",vertical.data(),12);
+ e.f("McWarpClipX",{1/tx,0,0,0});e.f("McWarpClipY",{0,1/ty,0,0});
+ const auto n=e.width*e.height;
+ std::fill_n(e.atlas.begin(),n,0u); // Evaluate only the block layer, under an unobstructed sky.
+ const auto image=e.render();
+ // Reference geometry is a three-wide, two-high, one-deep wall. Compare
+ // the projected silhouette with independent world-ray/box intersections.
+ constexpr vec3 half{1.5f,.5f,1};
+ unsigned expected=0,visible=0,matched=0;
+ for(unsigned i=0;i<n;++i){
+  const float x=(float(i%e.width)+.5f)/640-1, y=1-(float(i/e.width)+.5f)/360;
+  float d0=0,d1=512;
+  for(unsigned j=0;j<3;++j){
+   const float dir=target[j]+x*tx*right[j]+y*ty*vertical[j],c=centre[j]-origin[j];
+   if(std::abs(dir)<1e-7f){if(std::abs(c)>half[j])d1=-1;continue;}
+   const float a=(c-half[j])/dir,b=(c+half[j])/dir;
+   d0=std::max(d0,std::min(a,b));d1=std::min(d1,std::max(a,b));
+  }
+  const bool hit=d0<d1,drawn=!same(image[i],background);
+  expected+=hit;visible+=drawn;matched+=hit&&drawn;
+ }
+ const float overlap=float(matched)/std::max(1u,expected+visible-matched);
+ const auto angle=std::acos(std::clamp(dot(target,forward),-1.f,1.f))*180/3.14159265;
+ std::cout<<"WALL_REPLAY angle="<<angle<<" expected="<<expected<<" visible="<<visible<<" matched="<<matched<<" iou="<<overlap<<"\n";
+ check(angle>90 && expected>1000 && overlap>.94f,"real rear-facing wall projects into correct world silhouette");
 }
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
@@ -209,9 +304,11 @@ void hardware_benchmark(const std::filesystem::path &path){
 }
 }
 int wmain(int argc,wchar_t **argv){try{
- check(argc==2,"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx>");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
+ check(argc==2||argc==6,"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin centreX centreY centreZ]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
- play_turn(production);hardware_benchmark(path);return 0;
+ play_turn(production);surround_turn(production);
+ if(argc==6)replay_wall(production,argv[2],{std::stof(argv[3]),std::stof(argv[4]),std::stof(argv[5])});
+ hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

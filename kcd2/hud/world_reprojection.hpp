@@ -15,7 +15,7 @@ struct transform {
 };
 
 inline std::optional<transform> make(const depth::sample &s,const depth::expected_view &guest,
-        std::uint32_t width,std::uint32_t height,std::uint64_t image_utc,std::uint64_t now) {
+        std::uint32_t width,std::uint32_t height,std::uint64_t image_utc,std::uint64_t now,bool surround=false) {
     // This raster profile has one quad per source pixel. Unsupported images
     // keep their overlay only, never a rescaled or unregistered world layer.
     // The source basis describes the already-captured colour/depth image. Its
@@ -43,14 +43,13 @@ inline std::optional<transform> make(const depth::sample &s,const depth::expecte
     const auto source_right=normalize(cross(result.source_forward,guest.up));
     result.source_up=cross(source_right,result.source_forward);
     if(depth::dot(cross(result.target_forward,result.target_up),result.target_right)<.999f)return {};
-    // Reproject the actual points even during a fast turn. A 20 degree gate
-    // rejected ordinary mouse motion before the next guest capture arrived.
-    // The shader clips each source footprint independently at the target eye,
-    // then resolves overlap in target depth. Reject camera cuts and teleports.
+    // A single view has no proof for the rear hemisphere. Surround frames
+    // contain the other five frusta from this very same eye and capture.
+    // Retain the translation bound for both and clip each quad at the eye.
     float distance=0;
     for(unsigned i=0;i<3;++i){const float d=s.position[i]-guest.position[i];if(!std::isfinite(d))return {};distance+=d*d;}
-    if(distance>4.f*4.f || depth::dot(result.source_forward,result.target_forward)<0 ||
-       depth::dot(result.source_up,result.target_up)<0)return {};
+    if(distance>4.f*4.f || (!surround && (depth::dot(result.source_forward,result.target_forward)<0 ||
+       depth::dot(result.source_up,result.target_up)<0)))return {};
     if(!std::isfinite(guest.vertical_fov) || guest.vertical_fov<=.05f || guest.vertical_fov>=3.f)return {};
     const float tangent=std::tan(guest.vertical_fov*.5f);
     result.source_tan_half={tangent*static_cast<float>(width)/height,tangent};

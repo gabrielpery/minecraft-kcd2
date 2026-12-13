@@ -48,7 +48,8 @@ public final class GameplaySession {
     private final boolean movementMode=blocksMode||Boolean.getBoolean("minecome.gameplayMovement");
     private final HudStreamLayout layout=HudStreamLayout.configured();
     private final HudReadback readback=new HudReadback();
-    private final GameplayCaptureCadence captureCadence=new GameplayCaptureCadence();
+    private GameplayCaptureCadence captureCadence;
+    private long postFlushCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
@@ -228,7 +229,16 @@ public final class GameplaySession {
     }
     public static boolean skipDesktopSwap(long window){
         var s=active;if(s==null||!s.offscreenAllowed(MinecraftClient.getInstance(),window))return false;
-        RenderSystem.assertOnRenderThread();GL11.glFlush();s.desktopSwapsSkipped++;return true;
+        RenderSystem.assertOnRenderThread();GL11.glFlush();s.desktopSwapsSkipped++;
+        // A completed fence can be delivered before the vanilla FPS limiter
+        // sleeps. A busy GPU keeps the same slot for the next normal poll.
+        if(!s.stopping&&s.captureCadence!=null&&s.captureCadence.renderPaced()&&s.lastReadbackId<s.captureId){
+            try{
+                s.pollReadbacks();
+                if(s.lastReadbackId==s.captureId)s.postFlushCompletions++;
+            }catch(Exception e){s.requestStop(MinecraftClient.getInstance(),"render_failure",e.toString());}
+        }
+        return true;
     }
     public static boolean skipDesktopBlit(Framebuffer framebuffer,int width,int height){
         var s=active;var client=MinecraftClient.getInstance();
@@ -413,6 +423,7 @@ public final class GameplaySession {
         if(depthFixture!=null)captureObservers.add(depthFixture::captured);
         if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
+        captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
         output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);output.start();
         var notice=evidence(client);notice.addProperty("ready",true);
         Files.writeString(directory.getParent().resolve("gameplay-ready.json"),notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
@@ -466,7 +477,7 @@ public final class GameplaySession {
         client.options.pauseOnLostFocus=false;client.options.hudHidden=false;client.options.getGraphicsMode().setValue(GraphicsMode.FAST);
         client.options.getFullscreen().setValue(false);client.getWindow().setWindowedSize(layout.width(),layout.height());
         client.options.getGuiScale().setValue(layout.guiScale());client.options.getEnableVsync().setValue(false);
-        client.options.getMaxFps().setValue(60);client.onResolutionChanged();
+        client.options.getMaxFps().setValue(GameplayCaptureCadence.RENDER_FPS);client.onResolutionChanged();
     }
     private void restore(MinecraftClient client){
         if(oldPause==null)return;
@@ -557,7 +568,12 @@ public final class GameplaySession {
     }
     public static void handRenderStarted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance()))s.handRenderStarts++;}
     public static boolean worldBlocksEnabled(){var s=active;return s!=null&&s.worldBlocksMode&&s.owns(MinecraftClient.getInstance());}
-    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs){}
+    // The walking regression retains captured frames, so its buffer pool
+    // and cadence differ from Play. Exercise the same presentation feedback.
+    private boolean orientationFeedback(){
+        return chatMode&&!standalone&&captureCadence!=null&&(captureCadence.renderPaced()||nativeWalkingCheck);
+    }
+    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs,boolean surround){}
     public static WorldFrame worldBlocksFrame(){
         var s=active;if(!worldBlocksEnabled()||s.blocks==null)return null;
         GameplayWorldRenderer.View view;GameplayBlocks.Aim ray;
@@ -574,13 +590,26 @@ public final class GameplaySession {
         else if(s.shapeWalkingFixture!=null){view=s.shapeWalkingFixture.view();ray=s.shapeWalkingFixture.renderAim();}
         else if(s.shapesFixture!=null){view=s.shapesFixture.view();ray=s.shapesFixture.renderAim();}
         else if(s.worldBlocksFixture!=null){view=s.worldBlocksFixture.view();ray=s.worldBlocksFixture.renderAim();}
-        else{var sample=s.nativeView.frame(System.currentTimeMillis(),System.nanoTime());if(sample==null||s.aimReader==null||s.aimReader.failure()!=null)return null;view=sample.view();ray=sample.aim();}
+        else{
+            var axes=s.input!=null?s.input.orientation():null;
+            long utc=System.currentTimeMillis();
+            var sample=s.nativeView.frame(utc,System.nanoTime());
+            if(sample==null||s.aimReader==null||s.aimReader.failure()!=null)return null;
+            view=s.orientationFeedback()?s.nativeView.drawingView(sample,axes,utc):sample.view();
+            ray=sample.aim();
+        }
         // A valid rendering view does not require a hover ray. Fixtures and
         // ordinary denied/missed targets deliberately omit the outline ray.
         if(view==null)return null;
         var client=MinecraftClient.getInstance();
         boolean isolateTnt=s.tntFixture!=null&&s.tntFixture.isolateTntRender();
-        return new WorldFrame(view,isolateTnt?java.util.Map.of():s.blocks.ownedBlockStates(client),isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs());
+        var states=isolateTnt?java.util.Map.<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState>of():s.blocks.ownedBlockStates(client);
+        var fb=client.getFramebuffer();
+        // Only ordinary coupled play owns this layout. Image fixtures depend
+        // on the original single-view pixel coordinates and lens.
+        boolean surround=!s.standalone && s.readbackPool!=null && !states.isEmpty() &&
+                fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
+        return new WorldFrame(view,states,isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),surround);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
     public static void worldRenderCompleted(GameplayWorldRenderer.Result result){var s=active;if(worldBlocksEnabled()&&s.frameTransparent){s.playerFrameRendered=result.playerRendered();if(s.playerFrameRendered)s.playerRenderFrames++;s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();if(result.droppedItems()>0)s.droppedItemRenderFrames++;s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();if(result.tnt()>0)s.tntRenderFrames++;s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();if(result.projectiles()>0)s.projectileRenderFrames++;s.renderedWorldBlocks=result.blocks();s.outlinedBlock=result.outlined();s.renderedTerrainOccluders=result.terrainOccluders();if(result.blocks()>0)s.worldBlockFrames++;if(s.outlinedBlock!=null)s.worldOutlineFrames++;if(result.terrainOccluders()>0)s.terrainDepthFrames++;}}
@@ -588,11 +617,14 @@ public final class GameplaySession {
         var s=active;if(!worldBlocksEnabled()||!s.frameTransparent)return;
         // Snapshot the exact view submitted above, never a newer camera-reader tick.
         s.frameWorldCamera=frame==null?null:worldCamera(frame);
+        if(frame!=null&&frame.cameraUtcMs()>0&&s.orientationFeedback())
+            s.frameWorldCamera.addProperty("orientation_echo",true);
         s.worldLayers.capture(MinecraftClient.getInstance().getFramebuffer(),frame!=null);
     }
     private static JsonObject worldCamera(WorldFrame frame){
         var view=frame.view();var surface=frame.surface();var origin=view.origin();
         var result=new JsonObject();result.addProperty("utc_ms",frame.cameraUtcMs());
+        if(frame.surround())result.addProperty("surround",true);
         result.add("origin",vector(origin.x+surface.centerX(),surface.centerY()-origin.z,origin.y-64+surface.centerZ()));
         result.add("forward",vector(view.forward().x,-view.forward().z,view.forward().y));
         result.add("up",vector(view.up().x,-view.up().z,view.up().y));
@@ -629,7 +661,7 @@ public final class GameplaySession {
         finally{s.restoreBlend();}
     }
     private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
-    private void capture(MinecraftClient client){
+    private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
                 if(readbackPool!=null)readbackPool.release(frame.layersBottomUp());
@@ -640,9 +672,12 @@ public final class GameplaySession {
             for(var observer:captureObservers)observer.accept(frame);
             output.offer(new HudStreamProducer.Frame(frame.width(),frame.height(),frame.layersBottomUp()==null?frame.bottomUp():null,meta.get("captured_utc_ms").getAsLong(),meta.get("selected_slot").getAsInt(),meta.get("screen").getAsInt(),frame.metadata(),frame.layersBottomUp()));
         });
+    }
+    private void capture(MinecraftClient client){
+        pollReadbacks();
         long now=System.nanoTime();
-        // Only the exact verified native view rendered into this world layer
-        // may shorten the ordinary 50 ms HUD cadence. No timestamp is renewed.
+        // Captures preserve the original camera time even when multiple
+        // distinct Minecraft frames use the same verified native view.
         long cameraUtc=worldBlocksMode&&!standalone&&frameWorldCamera!=null?frameWorldCamera.get("utc_ms").getAsLong():0;
         if(output==null||!output.isReady()||client.getOverlay()!=null||!captureCadence.ready(now,cameraUtc))return;
         boolean inventory=HudVanillaUiAdapter.screenKind(client.currentScreen)==1;
@@ -722,6 +757,11 @@ public final class GameplaySession {
         if(input!=null){e.add("input",input.diagnostics());e.addProperty("input_cleanup_complete",input.cleanupComplete());}
         if(fixtureResult!=null)e.add("fixture",fixtureResult.deepCopy());
         var capture=readback.diagnostics();
+        if(captureCadence!=null&&captureCadence.renderPaced()){
+            capture.addProperty("render_paced_fps_limit",GameplayCaptureCadence.RENDER_FPS);
+            capture.addProperty("post_flush_completions",postFlushCompletions);
+        }
+        if(orientationFeedback())capture.add("orientation_timing",nativeView.drawTiming());
         if(readbackPool!=null){
             capture.addProperty("layer_buffers_allocated",readbackPool.allocated());
             capture.addProperty("layer_buffers_reused",readbackPool.reused());

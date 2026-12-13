@@ -36,7 +36,47 @@ $sweep={
         }
         return $view
     }
-    Start-Sleep -Seconds 7
+    # Capture one guest atlas before turning. Never read the desktop or hold
+    # the producer's mutex over validation or disk I/O.
+    function Save-TurnAtlas {
+        Assert-MineComeProbeContext $ctx
+        $ready=Get-Content -LiteralPath (Join-Path $Directory 'capture/stream-ready.json') -Raw | ConvertFrom-Json
+        $producer=[int]$ready.producer_pid
+        $source=(Get-Process -Id $producer).StartTime.ToFileTimeUtc()
+        $targetTime=$Started.ToFileTimeUtc()
+        $expiry=[long]$ready.expires_utc_ms
+        $arm="[HudStream]`nSchema=3`nRun=$Run`nTargetPid=$Target`nTargetStart=$targetTime`nProducerPid=$producer`nProducerStart=$source`nExpiresUtcMs=$expiry`n"
+        if($ready.run -cne $Run -or $ready.schema -ne 3 -or $ready.frame_format -ne 2 -or $ready.target_pid -ne $Target -or
+           $ready.target_start_filetime -ne $targetTime -or $ready.producer_start_filetime -ne $source -or
+           [IO.File]::ReadAllText((Join-Path $Directory 'arm.ini')) -cne $arm){throw 'Camera fixture activation differs.'}
+        $bytes=[byte[]]::new(256+1280*720*12)
+        $map=$lock=$reader=$null
+        try{
+            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\MineComeHud_$Run",[IO.MemoryMappedFiles.MemoryMappedFileRights]::Read)
+            $reader=$map.CreateViewStream(0,$bytes.Length,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+            $lock=[Threading.Mutex]::OpenExisting("Local\MineComeHudLock_$Run")
+            try{if(!$lock.WaitOne(100)){throw 'Camera fixture mapping busy.'}}
+            catch [Threading.AbandonedMutexException]{$lock.ReleaseMutex();throw}
+            try{$reader.ReadExactly($bytes,0,$bytes.Length)}finally{$lock.ReleaseMutex()}
+        }finally{
+            foreach($item in $lock,$reader,$map){if($null -ne $item){$item.Dispose()}}
+        }
+        $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $age=$now-[BitConverter]::ToInt64($bytes,88)
+        if([Text.Encoding]::ASCII.GetString($bytes,0,8) -cne 'MCHUDS03' -or [Text.Encoding]::ASCII.GetString($bytes,16,32) -cne $Run -or
+           [BitConverter]::ToInt64($bytes,56) -ne $source -or [BitConverter]::ToInt64($bytes,64) -ne $targetTime -or
+           [BitConverter]::ToInt64($bytes,72) -ne $expiry -or $now -ge $expiry -or $age -lt 0 -or $age -gt 250 -or
+           [BitConverter]::ToInt64($bytes,80) -le 0 -or [BitConverter]::ToInt64($bytes,128) -le 0){throw 'Stale or foreign camera fixture frame.'}
+        $fields=@{8=3;12=256;48=$producer;52=$Target;96=1280;100=720;104=5120;108=($bytes.Length-256);112=2;116=1;184=1}
+        foreach($entry in $fields.GetEnumerator()){
+            if([BitConverter]::ToInt32($bytes,$entry.Key) -ne $entry.Value){throw "Camera fixture header differs at $($entry.Key)."}
+        }
+        $file=[IO.File]::Open((Join-Path $Directory 'turn-before.bin'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+        try{$file.Write($bytes,0,$bytes.Length)}finally{$file.Dispose()}
+    }
+    Start-Sleep -Seconds 5
+    Save-TurnAtlas
+    Start-Sleep -Seconds 2
     $p=(Read-SweepView).camera_origin
     foreach($value in $p.x,$p.y,$p.z){
         if($value -isnot [ValueType] -or ![double]::IsFinite($value)){throw 'Invalid camera origin.'}
@@ -57,7 +97,8 @@ $sweep={
             Invoke-MineComeProbeConsole $ctx "#CryAction.SetViewCamera({x=$($p.x),y=$($p.y),z=$($p.z)},{$x,$y,$z})"
             Start-Sleep -Milliseconds 12
             $v=Read-SweepView
-            $samples.Add(@{run=$Run;t=$t;seq=$v.seq;x=$v.camera_direction.x;z=$v.camera_direction.z;age=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$v.utc_ms})
+            $observed=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $samples.Add(@{run=$Run;t=$t;seq=$v.seq;x=$v.camera_direction.x;z=$v.camera_direction.z;age=$observed-$v.utc_ms;observed_utc_ms=$observed})
         }
     }finally{
         Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'

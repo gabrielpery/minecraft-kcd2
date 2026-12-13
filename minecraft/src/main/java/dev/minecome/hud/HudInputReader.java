@@ -20,6 +20,7 @@ public final class HudInputReader implements AutoCloseable {
     private final AtomicReference<String> reason=new AtomicReference<>();
     private final AtomicBoolean stopping=new AtomicBoolean(),finished=new AtomicBoolean();
     private volatile int hostState;
+    private volatile HudInputProtocol.Orientation orientation;
     private volatile long heartbeat,observedAt;
     private volatile boolean connected;
     private volatile boolean cleanupComplete,closedAcknowledgementPublished;
@@ -43,6 +44,12 @@ public final class HudInputReader implements AutoCloseable {
     }
     public synchronized void start(){if(worker!=null)throw new IllegalStateException("Input reader cannot restart");worker=new Thread(this::read,"MineComeHudInputReader");worker.start();}
     public HudInputProtocol.Event poll(){return queue.poll();}
+    public HudInputProtocol.Orientation orientation(){
+        var sample=orientation;
+        if(sample==null || hostState!=1 || isClosed())return null;
+        long now=System.currentTimeMillis();
+        return now<identity.expires() && sample.fresh(now)?sample:null;
+    }
     public void acknowledge(Acknowledgement value){if(value.screen()>(chat?2:1))throw new IllegalArgumentException("Acknowledgement screen exceeds input profile");acknowledgement.set(value);}
     public int hostState(){return hostState;}
     public boolean connected(){return connected;}
@@ -97,7 +104,7 @@ public final class HudInputReader implements AutoCloseable {
                 if(snapshot.heartbeat()<heartbeat)throw new IllegalStateException("Host heartbeat regressed");
                 maxHostAgeMs=Math.max(maxHostAgeMs,now-snapshot.heartbeat());
                 if(state==0 && now-snapshot.heartbeat()>250)prearmOldHeartbeatPolls++;
-                heartbeat=snapshot.heartbeat();observedAt=mono;hostState=state;connected=true;
+                heartbeat=snapshot.heartbeat();observedAt=mono;hostState=state;orientation=snapshot.orientation();connected=true;
                 if(firstConnectedUtcMs==0)firstConnectedUtcMs=now;
                 if(state==2){reason.compareAndSet(null,"host_closed");break;}
                 for(var event:snapshot.events())if(!queue.offer(event))throw new IllegalStateException("Input client mailbox overflow");

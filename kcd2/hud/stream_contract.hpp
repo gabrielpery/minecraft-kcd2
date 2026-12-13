@@ -37,6 +37,8 @@ struct Header {
     std::uint64_t camera_utc_ms = 0;
     std::array<float,3> camera_position{},camera_direction{},camera_up{};
     float vertical_fov = 0, near_plane = 0, far_plane = 0;
+    bool surround = false;
+    bool orientation_echo = false;
 };
 bool valid_identity(const Identity &identity) noexcept;
 bool parse_arm(std::string_view text, std::uint32_t target_pid, std::uint64_t target_start,

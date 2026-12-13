@@ -2,24 +2,25 @@
 
 ## Camera turns and frame time
 
-Use the installed WorldBlocks build `runtime/hud-play-motion-20261213-c`.
+Use the installed WorldBlocks build `runtime/hud-play-surround-20261213-b`.
 Play discovers it automatically. The normal entry is `Play-MineCome.cmd`.
 Keep the exact executable, ReShade and bundle checks. Earlier builds in the
 December series were restored before installing this one.
 
-Read [the latest results](PROGRESS.md#camera-alignment-and-play-performance)
-before repeating diagnostics. The main issue was drawing a previous world image
-in screen coordinates when the view changed. Only a current presentation with a
-valid depth transform can display the world now. The largest tested speedup came
-from indexing descriptor slots by resource. Native submissions averaged 98.9/s
-in the final automatic run. The guest still delivers about 21 new images/s.
+Read [the latest results](PROGRESS.md#play-frame-rate-and-fast-turns) before
+repeating diagnostics. The 21 FPS figure was the guest delivery rate. Play now
+captures each available render. An active host sends the latest verified draw
+axes to Java through an opt-in v6 extension. Keep the simulation ray and
+timestamp independent. The six-view block layout is part of this build.
 
 The disposable save at `runtime/gameplay/pan-20261213-a` contains a six-block
 wall southwest of the saved eye. Do not use the user's Play save for a sweep.
 Run `Test-KcdGameplayCameraTurn.ps1` on that copy with a fresh, fully loaded
 tools process, or replay the receipts in
-`runtime/evidence/gameplay-kcd-20261213-210414-0112628dd9974801a0fca3a52f99144e`
-with `Test-GameplayCameraTurnEvidence.ps1`. The first attempt to load the copy
+`runtime/evidence/gameplay-kcd-20261213-214340-6a0607b2b7cb411db3c998cbfbf80adc`
+with `Test-GameplayCameraTurnEvidence.ps1` and `Test-GameplayTurnWall.ps1`.
+The latter uses the compiled GPU test and a real frozen frame saved in the
+ignored evidence directory. The first attempt to load the copy
 also exposed a stale head after loading a distant save. The bounded startup fix,
 expired activation recovery and terrain-edge retreat now have regressions.
 
@@ -28,11 +29,11 @@ depth and walking reprojection also passed with this build. Use the run-specific
 log for depth replay as described in [progress](PROGRESS.md#third-person-follow-up).
 Both test processes were closed normally and the default Play preflight passed.
 
-If fast turns expose missing surfaces at the screen edges, measure a wider
-world-only capture against its resolution cost. Keep the real lens metadata
-and foreground HUD separate. Outstanding subjective issues include physical
-input latency and individual foliage pixels. The automated sweep measures
-camera acknowledgements and composition. It cannot judge mouse feel.
+For further latency work, distinguish mouse-to-display response from camera
+age at the Minecraft draw. Profile the gameplay ray and position separately.
+Secondary tiles cover blocks only. Look for short-lived resolution changes at
+tile boundaries, disocclusion during translation and individual foliage pixels.
+Keep the real lens and the foreground HUD separate.
 
 ## Previous checkpoint — Elytra flight and rockets
 

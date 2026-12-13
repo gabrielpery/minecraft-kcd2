@@ -31,6 +31,7 @@ uniform float2 McGuestProjection = float2(0.05,512);
 // camera/depth ownership and these finite bases/projection rows before enabling.
 // Source UTC is never renewed by this current-view rasterization.
 uniform bool McWorldWarpReady = false;
+uniform bool McWarpSurround = false;
 uniform float3 McWarpSourceOrigin = 0;
 uniform float3 McWarpSourceForward = float3(0,1,0);
 uniform float3 McWarpSourceUp = float3(0,0,1);
@@ -73,20 +74,48 @@ McWarpVertex McWarpVS(uint id : SV_VertexID) {
         (McGuestProjection.y-raw*(McGuestProjection.y-McGuestProjection.x));
     if (!(depth>0) || isinf(depth) || isnan(depth)) return output;
     float3 sourceRight=cross(McWarpSourceForward,McWarpSourceUp);
-    float2 centrePlane=(source*float2(2,-2)+float2(-1,1))*McWarpSourceTanHalf;
+    float3 sourceForward=McWarpSourceForward, sourceUp=McWarpSourceUp;
+    float2 faceSize=float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
+    float2 tileCell=cell, tanHalf=McWarpSourceTanHalf;
+    if (McWarpSurround) {
+        // Inverse of GameplayBlockViews. The primary and five side frusta
+        // partition rays through a box (+/-a,+/-b,+/-1) at the same eye.
+        // The colour lookup retains the original full-atlas pixel centre.
+        if (cell.y < 560) faceSize.y=560;
+        else {
+            faceSize=float2(256,160);
+            float column=floor(cell.x/256);
+            tileCell-=float2(256*column,560);
+            if (column < 2) {
+                float side=column < 1 ? 1.0 : -1.0;
+                sourceForward=sourceRight*side;
+                sourceRight=-McWarpSourceForward*side;
+                tanHalf=float2(1.0,tanHalf.y)/tanHalf.x;
+            } else if (column < 3) {
+                sourceForward=-sourceForward;
+                sourceRight=-sourceRight;
+            } else {
+                float side=column < 4 ? 1.0 : -1.0;
+                sourceForward=McWarpSourceUp*side;
+                sourceUp=-McWarpSourceForward*side;
+                tanHalf=float2(tanHalf.x,1.0)/tanHalf.y;
+            }
+        }
+    }
+    float2 centrePlane=(((tileCell+0.5)/faceSize)*float2(2,-2)+float2(-1,1))*tanHalf;
     float3 relative=McWarpSourceOrigin-McWarpTargetOrigin+
-        depth*(McWarpSourceForward+sourceRight*centrePlane.x+McWarpSourceUp*centrePlane.y);
+        depth*(sourceForward+sourceRight*centrePlane.x+sourceUp*centrePlane.y);
     // Reject the whole pixel if its plane crosses the target eye. Replacing
     // only individual behind-eye vertices would create artificial triangles.
-    float2 halfExtent=depth*McWarpSourceTanHalf/float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
+    float2 halfExtent=depth*tanHalf/faceSize;
     float minimumDepth=dot(relative,McWarpTargetForward)-
         abs(dot(sourceRight,McWarpTargetForward))*halfExtent.x-
-        abs(dot(McWarpSourceUp,McWarpTargetForward))*halfExtent.y;
+        abs(dot(sourceUp,McWarpTargetForward))*halfExtent.y;
     if (!(minimumDepth>0.0001)) return output;
     float2 corner=vertex==0?float2(0,0):vertex==1?float2(1,0):
         vertex==2?float2(0,1):vertex==3?float2(0,1):vertex==4?float2(1,0):float2(1,1);
     relative+=sourceRight*((corner.x-0.5)*2.0*halfExtent.x)+
-        McWarpSourceUp*((0.5-corner.y)*2.0*halfExtent.y);
+        sourceUp*((0.5-corner.y)*2.0*halfExtent.y);
     float4 local=float4(dot(relative,McWarpTargetRight),dot(relative,McWarpTargetUp),dot(relative,McWarpTargetForward),1);
     float4 clip=float4(dot(McWarpClipX,local),dot(McWarpClipY,local),dot(McWarpClipZ,local),dot(McWarpClipW,local));
     if (any(isnan(clip)) || any(isinf(clip))) return output;

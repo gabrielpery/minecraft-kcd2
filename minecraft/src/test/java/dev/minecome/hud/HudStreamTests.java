@@ -91,6 +91,26 @@ public final class HudStreamTests {
         check(head.getLong(128)==1234&&head.getFloat(136)==12.5f&&head.getFloat(144)==34&&head.getFloat(152)==1&&head.getFloat(168)==1,"Layer camera bytes follow the exact native offsets");
         check(head.getFloat(172)==1.2f&&head.getFloat(176)==.05f&&head.getFloat(180)==512,"Layer projection keeps the actual GL near/far");
         for(int i=184;i<256;i++)check(head.get(i)==0,"Layer reserved bytes stay zero");
+        var surround=camera.deepCopy();surround.addProperty("surround",true);
+        var echo=camera.deepCopy();echo.addProperty("orientation_echo",true);
+        var feedback=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,echo)).order(ByteOrder.LITTLE_ENDIAN);
+        check(feedback.getInt(188)==0x3156434d&&feedback.getInt(184)==0&&feedback.getLong(128)==1234,"Explicit orientation opt-in preserves original camera lease");
+        var full=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,surround)).order(ByteOrder.LITTLE_ENDIAN);
+        check(full.getInt(184)==1&&full.getLong(128)==1234&&full.getLong(88)==1236,"Surround marks its atlas without renewing the camera");
+        for(int i=188;i<256;i++)check(full.get(i)==0,"Surround preserves remaining reserved bytes");
+        var closed=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,2,3,2,surround)).order(ByteOrder.LITTLE_ENDIAN);
+        check(closed.getInt(184)==1,"Closed frame preserves the last camera layout");
+        var overlay=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,2,null)).order(ByteOrder.LITTLE_ENDIAN);
+        check(overlay.getLong(128)==0&&overlay.getInt(184)==0,"Overlay sentinel stays flat");
+        rejects(()->HudStreamProducer.header(id,456,88,1,1235,1,2,0,0,1,3,2,surround),"Atlas size mismatch");
+        rejects(()->HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,1,surround),"Flat frame with surround");
+        rejects(()->HudStreamProducer.header(id,456,88,0,0,0,0,0,0,0,3,2,surround),"Waiting state with surround");
+        surround.addProperty("utc_ms",0);
+        rejects(()->HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,2,surround),"Unverified surround camera");
+        surround.addProperty("surround","true");
+        rejects(()->HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,2,surround),"Malformed surround flag");
+        surround.addProperty("utc_ms",1234);surround.addProperty("surround",false);
+        check(Arrays.equals(head.array(),HudStreamProducer.header(id,456,88,1,1235,1,2,0,0,1,3,2,surround)),"False surround preserves prior layered bytes");
         var waiting=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,0,0,0,0,0,0,0,3,2,null)).order(ByteOrder.LITTLE_ENDIAN);
         check(waiting.getInt(112)==2&&waiting.getInt(108)==0,"Waiting layer format is fixed");
         for(int i=128;i<256;i++)check(waiting.get(i)==0,"Waiting layer camera extension remains zero");
@@ -134,6 +154,13 @@ public final class HudStreamTests {
         check(true,"Opaque fast path never changes raw depth bits");
     }
     private static void reusableLayerPublication(Path root,Path parent)throws Exception {
+        var burst=new HudLayerPixels.ReadbackPool();
+        for(int frame=0;frame<1000;frame++){
+            byte[] reading=burst.acquire(2,2),queued=burst.acquire(2,2),writing=burst.acquire(2,2);
+            if(reading==queued||reading==writing||writing==queued)throw new AssertionError("Concurrent frame alias");
+            burst.release(queued);burst.release(reading);burst.release(writing);
+        }
+        check(burst.allocated()==3&&burst.reused()==2997,"Burst completions retain all three independent owners");
         var pool=new HudLayerPixels.ReadbackPool();
         byte[] first=pool.acquire(1,1),second=pool.acquire(1,1);
         check(first!=second,"A pending readback cannot be borrowed twice");
@@ -166,6 +193,9 @@ public final class HudStreamTests {
                 }
                 producer.finish("fixture",null);
                 check(producer.awaitFinished(3000)&&producer.failure()==null,"Layered producer finished");
+                var timing=JsonParser.parseString(Files.readString(folder.resolve("stream-result.json"))).getAsJsonObject().getAsJsonObject("publication_timing");
+                double spanMs=timing.get("publication_span_ms").getAsDouble();
+                check(spanMs>0&&Math.abs(spanMs*timing.get("published_fps").getAsDouble()-7000)<.001,"Published rate uses seven real gaps for eight frames");
                 check(pool.reused()==8,"Seven consecutive raw frames returned by the publisher plus one local reuse");
                 check(view.getLong(256)==0&&view.getInt(264)==0x3f000007,"No previous colour remains and final depth bits match");
                 byte[] initial=HudPixels.png(new byte[]{(byte)255,0,0,(byte)255},1,1);

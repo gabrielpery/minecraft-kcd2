@@ -104,7 +104,7 @@ bool Writer::transact(std::span<const Event> events,bool closing) {
         ++status_.sequence;
         encode_event(std::span<std::uint8_t,40>(mapped_+header_bytes+((status_.sequence-1)%ring_count)*record_bytes,40),event,status_.sequence);
     }
-    encode_host(owned_,identity_,status_.sequence,received_utc,status_.state,profile_);std::memcpy(mapped_,owned_.data(),128);
+    encode_host(owned_,identity_,status_.sequence,received_utc,status_.state,profile_,orientation_);std::memcpy(mapped_,owned_.data(),128);
     if(!ReleaseMutex(mutex_.value)) {status_.state=2;status_.live=false;reason_="mutex_release_failed";return false;}
     return valid;
 }

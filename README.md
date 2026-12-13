@@ -213,12 +213,16 @@ and an owned-block visibility check rejects hidden targets. The camera now clips
 against both native scenery and actual owned Minecraft camera shapes; an
 eight-block fixture passes native back/front clearance checks. Henry's body is
 hidden while Steve is shown.
-During turns, the renderer uses each Minecraft pixel's depth to place it in
-KCD2's current view. If the camera cannot be verified, the HUD and hands stay
-visible and the world layer waits for a valid frame. A sudden camera cut can
-briefly hide blocks. The automatic [camera turn check](docs/GAMEPLAY_SESSION.md#camera-turn-check)
-measures frame rate, view timing and alignment coverage on a disposable copy of
-a Play world. See [progress](docs/PROGRESS.md) for results and remaining limitations.
+During turns, Play feeds KCD2's latest verified camera direction back to
+Minecraft and projects each world pixel into KCD2's current view. Minecraft
+now sends a frame on each available render, up to its 60 FPS cap. Five smaller
+views cover blocks outside the main view, so a fast turn can reveal a block
+before Minecraft finishes another frame. Those blocks can look softer briefly.
+Hands and HUD stay at full resolution. If KCD2's view or depth cannot be
+verified, the world layer waits for a valid frame.
+The automatic [camera turn check](docs/GAMEPLAY_SESSION.md#camera-turn-check)
+measures delivery rate, view timing and block alignment on a disposable save.
+See [progress](docs/PROGRESS.md) for results and remaining limitations.
 See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering-and-perspective).
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds

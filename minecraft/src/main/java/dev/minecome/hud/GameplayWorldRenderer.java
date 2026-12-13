@@ -57,7 +57,7 @@ public final class GameplayWorldRenderer {
         private static boolean finite(Vec3d v){return v!=null&&Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     }
 
-    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface){
+    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface,boolean surround){
         RenderSystem.assertOnRenderThread();
         if(view==null)return new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of());
         var client=MinecraftClient.getInstance();
@@ -71,31 +71,38 @@ public final class GameplayWorldRenderer {
         int blendSourceAlpha=GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),blendDestinationAlpha=GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
         var modelView=RenderSystem.getModelViewStack();
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
+        int[] viewport=null;
+        if(surround){viewport=new int[4];GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewport);}
         // All model/layer calls remain on Minecraft's render thread. The ordinary
         // world pass is suppressed; only owned models share these buffers.
         GameplayHandRenderState.begin(camera,tickDelta);
         modelView.pushMatrix();
         try {
             modelView.identity();RenderSystem.applyModelViewMatrix();
-            RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
-                (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
             client.world.runQueuedChunkUpdates();
             client.world.getChunkManager().getLightingProvider().doLightUpdates();
-            var f=view.forward();var u=view.up();
-            var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);
-            var matrices=new MatrixStack();matrices.multiply(new Quaternionf().setFromNormalized(rotation));
-            int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface);
-            var random=Random.create();int rendered=0;
-            for(var entry:blocks.entrySet()){
-                var pos=entry.getKey();var state=entry.getValue();
-                if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
-                    client.world.getBlockState(pos)!=state)continue;
-                matrices.push();
-                matrices.translate(pos.getX()-view.origin().x,pos.getY()-view.origin().y,pos.getZ()-view.origin().z);
-                client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
-                    vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
-                matrices.pop();rendered++;
+            if(surround){
+                // All six views share one position, lighting update, world
+                // snapshot and readback. These five tiles contain blocks only.
+                for(var face:GameplayBlockViews.sides(view)){
+                    if(!face.hasBlocks(blocks.keySet(),view.origin()))continue;
+                    RenderSystem.viewport(face.column()*256,0,256,160);
+                    RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)(2*Math.atan(face.tanY())),
+                            (float)(face.tanX()/face.tanY()),.05f,512f),VertexSorter.BY_DISTANCE);
+                    var side=rotation(face.forward(),face.up());
+                    GameplayTerrainDepth.render(side,view.origin(),surface,face);
+                    drawBlocks(client,view.origin(),side,blocks,face);
+                    vertices.draw();
+                }
+                RenderSystem.viewport(0,160,1280,560);
             }
+            // The full 16:9 optical frustum is stored in the top 560 rows.
+            // HUD and hands are later rendered at the original 1280 by 720.
+            RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
+                (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
+            var matrices=rotation(view.forward(),view.up());
+            int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface);
+            int rendered=drawBlocks(client,view.origin(),matrices,blocks,null);
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -121,12 +128,36 @@ public final class GameplayWorldRenderer {
             }
             return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt);
         } finally {
+            if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
             RenderSystem.setProjectionMatrix(projection,sorting);
             RenderSystem.lineWidth(lineWidth);
             GameplayHandRenderState.end();
             RenderSystem.blendFuncSeparate(blendSourceRgb,blendDestinationRgb,blendSourceAlpha,blendDestinationAlpha);
         }
+    }
+
+    private static MatrixStack rotation(Vec3d f,Vec3d u){
+        var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);
+        var matrices=new MatrixStack();matrices.multiply(new Quaternionf().setFromNormalized(rotation));
+        return matrices;
+    }
+    private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
+                                  Map<BlockPos,BlockState> blocks,GameplayBlockViews.Face face){
+        var vertices=client.getBufferBuilders().getEntityVertexConsumers();
+        var random=Random.create();int rendered=0;
+        for(var entry:blocks.entrySet()){
+            var pos=entry.getKey();var state=entry.getValue();
+            if(face!=null&&!face.intersects(pos,origin))continue;
+            if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
+                client.world.getBlockState(pos)!=state)continue;
+            matrices.push();
+            matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
+            client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
+                vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
+            matrices.pop();rendered++;
+        }
+        return rendered;
     }
 
     /** Pinned Yarn1.21.1+build.3 WorldRenderer.drawBlockOutline uses the private

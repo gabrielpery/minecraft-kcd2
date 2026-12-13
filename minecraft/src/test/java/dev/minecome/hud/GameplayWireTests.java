@@ -48,11 +48,43 @@ public final class GameplayWireTests {
         worldButtons(id);
         chat(id);
         nativeViewAdmission();
+        sideFrusta();
         cameraCaptureCadence();
         System.out.println("GameplayWireTests: "+checks+" checks passed; no games");
     }
+    private static void sideFrusta(){
+        var eye=net.minecraft.util.math.Vec3d.ZERO;
+        var view=new GameplayWorldRenderer.View(eye,new net.minecraft.util.math.Vec3d(0,0,-1),new net.minecraft.util.math.Vec3d(0,1,0),1.2);
+        for(var face:GameplayBlockViews.sides(view)){
+            var planes=face.planes();
+            var centre=face.forward().multiply(5);
+            var far=net.minecraft.util.math.BlockPos.ofFloored(centre);
+            check(face.intersects(far,eye)&&!face.intersects(net.minecraft.util.math.BlockPos.ofFloored(centre.negate()),eye));
+            check(GameplayBlockViews.visible(planes,new dev.minecome.terrain.GroundPatch.Slab(-20,-20,-20,20,20,20),eye));
+            for(double d:new double[]{0,.5,1,1.5}){
+                var p=centre.add(face.right().multiply(5*face.tanX()*d)).add(face.up().multiply(5*face.tanY()*d));
+                var slab=new dev.minecome.terrain.GroundPatch.Slab(p.x-.02,p.y-.02,p.z-.02,p.x+.02,p.y+.02,p.z+.02);
+                check(GameplayBlockViews.visible(planes,slab,eye)==(d<=1));
+            }
+        }
+    }
     private static void cameraCaptureCadence(){
         var cadence=new GameplayCaptureCadence();long start=1_000_000_000L;
+        var play=new GameplayCaptureCadence(true);
+        check(play.renderPaced()&&!cadence.renderPaced());
+        // At 60 FPS a near-16.67 ms secondary throttle would throw away
+        // alternating frames, especially under ordinary render jitter.
+        int delivered=0;
+        for(int i=0;i<120;i++){
+            long frame=start+i*1_000_000_000L/GameplayCaptureCadence.RENDER_FPS+(i%2==0?0:700_000L);
+            long camera=i<4?0:1000+i/4*60;
+            if(play.ready(frame,camera)){
+                check(play.ready(frame,camera)); // Busy slots do not advance the gate.
+                play.captured(frame,camera);delivered++;
+                check(!play.ready(frame,camera+1)&&!play.ready(frame-1,camera+1));
+            }
+        }
+        check(delivered==120);
         check(cadence.ready(start,0));cadence.captured(start,1000);
         check(!cadence.ready(start+24_999_999L,1020));
         check(cadence.ready(start+25_000_000L,1020)); // Fresh view wins before the next ordinary HUD capture.
@@ -82,6 +114,16 @@ public final class GameplayWireTests {
             new dev.minecome.gameplay.GameplayBlocks.Aim(1020,1_020_000_000L,origin,direction,4.5,true,-1,false),
             new GameplayWorldRenderer.View(origin,direction,up,1.2),2,3);
         var admission=new GameplayNativeViewAdmission();
+        var axes=new HudInputProtocol.Orientation(1080,0,1,0,0,0,1);
+        var view=admission.drawingView(newer,axes,1090);
+        check(view.origin()==origin&&view.forward().z==-1&&view.up().y==1&&view.verticalFovRadians()==1.2);
+        check(newer.aim().capturedUtcMs()==1020&&newer.view().forward()==direction&&admission.current()==null);
+        check(admission.drawTiming().get("original_p50_ms").getAsInt()==70&&admission.drawTiming().get("draw_p50_ms").getAsInt()==10);
+        check(admission.drawingView(newer,axes,1181)==newer.view());
+        check(admission.drawingView(newer,axes,1079)==newer.view());
+        check(admission.drawingView(newer,new HudInputProtocol.Orientation(1019,0,1,0,0,0,1),1050)==newer.view());
+        check(admission.drawingView(newer,null,1100)==newer.view());
+        check(admission.drawTiming().get("presentation_axes").getAsLong()==1);
         var applied=new java.util.concurrent.atomic.AtomicReference<dev.minecome.gameplay.GameplayAimReader.RenderSample>();
         admission.admit(tick,1005,1_005_000_000L,applied::set);
         check(admission.current()==tick&&applied.get().perspective()==1);
@@ -146,6 +188,48 @@ public final class GameplayWireTests {
         b.putInt(96,2);
         check(HudInputProtocol.decode(b.array(),id,0,3000,1,true,true,true).events().isEmpty());
     }
+    private static void renderOrientation(HudInputProtocol.Identity id,byte[] mapping){
+        var b=ByteBuffer.wrap(mapping).order(ByteOrder.LITTLE_ENDIAN);
+        var original=HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true);
+        check(original.orientation()==null);
+        b.put(127,(byte)1);
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        b.position(104);
+        b.put("MCV1".getBytes(StandardCharsets.US_ASCII)).putLong(900);
+        b.putShort((short)-19660).putShort((short)26214).putShort((short)0);
+        b.putShort((short)0).putShort((short)0).putShort(Short.MAX_VALUE);
+        var live=HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true);
+        var orientation=live.orientation();
+        check(orientation.equals(new HudInputProtocol.Orientation(900,-19660/32767.0,26214/32767.0,0,0,0,1)));
+        check(live.events().equals(original.events()) && live.lastSequence()==original.lastSequence());
+        check(!orientation.fresh(899) && orientation.fresh(900) && orientation.fresh(1000) && !orientation.fresh(1001));
+        check(HudInputProtocol.decode(mapping,id,0,1001,0,true,true,true,true).equals(original));
+        b.putLong(108,1000);
+        check(HudInputProtocol.decode(mapping,id,0,999,0,true,true,true,true).equals(original));
+        for(long invalid:new long[]{Long.MIN_VALUE,0,899,1001,Long.MAX_VALUE}){
+            b.putLong(108,invalid);
+            rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        }
+        b.putLong(108,1000);
+        b.put(107,(byte)'2');
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        b.put(107,(byte)'1');
+        b.putShort(116,(short)0).putShort(118,Short.MIN_VALUE);
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        b.putShort(118,(short)0);
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        b.putShort(120,Short.MAX_VALUE);
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        b.putShort(120,(short)0).putShort(118,(short)-32767);
+        check(HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true).orientation().fy()==-1);
+        b.putLong(80,0).putInt(100,0).putLong(128,0).putInt(148,0);
+        for(int state:new int[]{0,2}){
+            b.putInt(96,state);
+            rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true,true));
+        }
+        b.putInt(96,1).put(7,(byte)'5').putInt(8,5);
+        rejects(()->HudInputProtocol.decode(mapping,id,0,1000,0,true,true,true));
+    }
     private static void chat(HudInputProtocol.Identity id){
         var b=ByteBuffer.allocate(HudInputProtocol.MAPPING_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         b.put("MCHUDI06".getBytes(StandardCharsets.US_ASCII)).putInt(6).putInt(HudInputProtocol.MAPPING_BYTES);
@@ -157,6 +241,7 @@ public final class GameplayWireTests {
         b.putLong(2).putLong(1000).putInt(10).putInt(13).putFloat(0).putFloat(0).putInt(0).putInt(0);
         b.putLong(3).putLong(1000).putInt(11).putInt(13).putFloat(0).putFloat(0).putInt(0).putInt(0);
         var snapshot=HudInputProtocol.decode(b.array(),id,0,1000,0,true,true,true,true);
+        renderOrientation(id,b.array().clone());
         check(snapshot.events().size()==3&&snapshot.events().getFirst().code()==0x1f642&&snapshot.events().getLast().kind()==11);
         check(HudInputProtocol.decode(b.array(),id,3,1000,1,true,true,true,true).events().isEmpty());
         for(boolean movement:new boolean[]{false,true})for(boolean gameplay:new boolean[]{false,true})for(boolean blocks:new boolean[]{false,true}){

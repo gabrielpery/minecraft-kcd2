@@ -150,6 +150,22 @@ void layered_contract_tests() {
     st::Validator largest;largest.start(id,100000,5000);h=header(id,1,2);
     put32(h,96,1920);put32(h,100,1080);put32(h,104,1920*4);put32(h,108,static_cast<std::uint32_t>(st::gameplay_pixel_capacity));
     check(largest.accept(h,100000,5000,out)==st::Result::frame,"largest bounded layered frame accepted");
+    {
+        auto packed=header(id,1,2);
+        put32(packed,96,1280);put32(packed,100,720);put32(packed,104,5120);put32(packed,108,1280*720*12);
+        put64(packed,128,99990);put32(packed,184,1);
+        st::Validator valid;valid.start(id,100000,5000);st::Header decoded{};
+        check(valid.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.surround,"validated surround camera frame");
+        check(!decoded.orientation_echo,"legacy reader receives no orientation extension");
+        put32(packed,188,0x3156434d);
+        st::Validator echo;echo.start(id,100000,5000);
+        check(echo.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.orientation_echo,"explicit orientation receiver");
+        for(const auto [at,value]:{std::pair{184u,2u},{188u,1u},{192u,1u},{96u,640u},{100u,1080u},{128u,0u}}){
+            auto invalid=packed;put32(invalid,at,value);
+            st::Validator refused;refused.start(id,100000,5000);
+            check(refused.accept(invalid,100000,5000,decoded)==st::Result::invalid,"invalid surround field, size or camera refused");
+        }
+    }
     check(out.camera_position[0]==120.f&&out.camera_direction[1]==1.f&&out.camera_up[2]==1.f&&out.near_plane==.05f&&out.far_plane==512.f,"layered camera and lens decoded");
     for(const auto pair:{std::pair{136u,std::numeric_limits<float>::quiet_NaN()},{148u,1.f},{160u,2.f},{168u,0.f},{172u,0.f},{176u,0.f},{180u,.01f}}) {
         st::Validator bad;bad.start(id,100000,5000);h=header(id,1,2);putf(h,pair.first,pair.second);
@@ -171,7 +187,7 @@ void layered_contract_tests() {
         st::Validator partial;partial.start(id,100000,5000);
         check(partial.accept(bad,100000,5000,out)==st::Result::invalid&&partial.reason()=="frame_camera","partial or timestamped empty camera refused");
     }
-    st::Validator reserved;reserved.start(id,100000,5000);h=header(id,1,2);h[184]=1;
+    st::Validator reserved;reserved.start(id,100000,5000);h=header(id,1,2);h[192]=1;
     check(reserved.accept(h,100000,5000,out)==st::Result::invalid&&reserved.reason()=="header_reserved","remaining layered extension reserved");
     st::Validator flat;flat.start(id,100000,5000);
     check(flat.accept(header(id),100000,5000,out)==st::Result::frame&&out.format==1&&out.bytes==8,"flat gameplay format preserved");

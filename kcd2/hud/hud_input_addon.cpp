@@ -101,6 +101,7 @@ std::atomic<std::uint64_t> depth_frames{0};
 std::atomic<std::uint64_t> depth_considered{0},depth_no_sample{0},depth_bad_view{0},depth_bad_source{0},depth_ready_changes{0};
 std::atomic<std::uint64_t> depth_sample_age{0},depth_camera_age{0},depth_position{0},depth_basis{0},depth_projection{0},depth_other{0};
 std::atomic<std::uint64_t> depth_reprojected{0},depth_warp_rejected{0},depth_strict_fallback{0};
+std::atomic<std::uint64_t> depth_surround{0},depth_reverse{0};
 // Five-second evidence must describe completed frames, not an atomic counter
 // read midway through one frame's considered/outcome/readiness updates.
 std::mutex depth_counters_mutex;
@@ -113,7 +114,7 @@ struct WarpRejection {
 std::optional<WarpRejection> first_warp_rejection;
 bool warp_rejection_reported=false;
 constexpr const char *warp_uniform_names[]={"McWarpSourceOrigin","McWarpSourceForward","McWarpSourceUp","McWarpSourceTanHalf",
-    "McWarpTargetOrigin","McWarpTargetRight","McWarpTargetForward","McWarpTargetUp","McWarpClipX","McWarpClipY","McWarpClipZ","McWarpClipW"};
+    "McWarpTargetOrigin","McWarpTargetRight","McWarpTargetForward","McWarpTargetUp","McWarpClipX","McWarpClipY","McWarpClipZ","McWarpClipW","McWarpSurround"};
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY
 constexpr std::uint32_t stream_schema = 3;
@@ -198,6 +199,22 @@ std::atomic<bool> has_armed{false};
 struct InputSignals {
     std::atomic<bool> input_has_started{false},input_force_close{false};
     ui::FirstClose first_close;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    // One per session. Neither the frame callback nor the transport worker
+    // waits for the other. A missed update retains only the original UTC.
+    std::atomic_flag copying=ATOMIC_FLAG_INIT;
+    ui::Orientation view;
+    void publish_view(const ui::Orientation &next) noexcept {
+        if(copying.test_and_set(std::memory_order_acquire))return;
+        view=next;
+        copying.clear(std::memory_order_release);
+    }
+    void read_view(ui::Writer &writer) noexcept {
+        if(copying.test_and_set(std::memory_order_acquire))return;
+        writer.orientation(view);
+        copying.clear(std::memory_order_release);
+    }
+#endif
 };
 // A contended callback retains its original signals, never the next run's.
 std::atomic<std::shared_ptr<InputSignals>> input_signals{std::make_shared<InputSignals>()};
@@ -625,6 +642,9 @@ struct Service {
             auto reported=st::steady_ms(); bool first=false; unsigned last_renderer_error=0;
             while (!stopping()) {
                 if(input_created) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    input_signals.load()->read_view(inputs);
+#endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
                     drain_mouse_receipts(identity.run);
 #endif
@@ -746,6 +766,7 @@ struct Service {
                         << ",\"projection\":" << depth_projection.load() << ",\"other_view\":" << depth_other.load()
                         << ",\"reprojected\":" << depth_reprojected.load() << ",\"warp_rejected\":" << depth_warp_rejected.load()
                         << ",\"strict_fallback\":" << depth_strict_fallback.load()
+                        << ",\"surround_frames\":" << depth_surround.load() << ",\"reverse_frames\":" << depth_reverse.load()
                         << ",\"presentation_seals\":" << depth_stats.presentation_seals << ",\"presentation_accepted\":" << depth_stats.presentation_accepted
                         << ",\"presentation_identity\":" << depth_stats.presentation_identity << ",\"presentation_missing\":" << depth_stats.presentation_missing
                         << ",\"presentation_ambiguous\":" << depth_stats.presentation_ambiguous << ",\"presentation_unknown\":" << depth_stats.presentation_unknown
@@ -852,7 +873,7 @@ struct RuntimeState {
     api::effect_uniform_variable layers{},depth_ready{},depth_projection{},depth_nearest{},guest_projection{};
     api::effect_texture_variable host_depth{};
     api::effect_uniform_variable warp_ready{};
-    std::array<api::effect_uniform_variable,12> warp_uniforms{};
+    std::array<api::effect_uniform_variable,std::size(warp_uniform_names)> warp_uniforms{};
     api::effect_technique warp_technique{};
     st::Header uploaded_header{};
     bool depth_armed=false;
@@ -1660,7 +1681,7 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
     auto selected_sample=presented->view;
     const auto depth_now=st::utc_ms();
     if(depth_now<selected_sample.captured_unix_ms || depth_now-selected_sample.captured_unix_ms>250){++depth_bad_view;++depth_sample_age;return;}
-    const auto warp=minecome::world_reprojection::make(presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now);
+    const auto warp=minecome::world_reprojection::make(presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now,h.surround);
     if(!warp){
         ++depth_warp_rejected;
         if(!first_warp_rejection)first_warp_rejection=WarpRejection{presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now};
@@ -1688,6 +1709,9 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
        std::abs(static_cast<float>(desc.texture.height)-s.viewport.height)>1){++depth_bad_source;return;}
     // Letterboxing would compare different camera rays. Keep only the overlay.
     if(std::abs(state.rectangle.width-1.0f)>0.001f || std::abs(state.rectangle.height-1.0f)>0.001f){++depth_bad_source;return;}
+    // Only a current verified depth presentation for a capable guest can
+    // supply draw axes. The original game-thread pose and aim remain separate.
+    if(h.orientation_echo)input_signals.load()->publish_view({s.captured_unix_ms,warp->target_forward,warp->target_up});
     runtime->set_uniform_value_float(state.depth_projection,s.ratio[0],s.ratio[1],s.far_metres,s.reversed?1.0f:0.0f);
     runtime->set_uniform_value_float(state.depth_nearest,s.nearest[0],s.nearest[1],s.nearest[2],s.nearest[3]);
     {
@@ -1696,6 +1720,11 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
         runtime->set_uniform_value_float(state.warp_uniforms[3],warp->source_tan_half.data(),2);
         set3(4,warp->target_position);set3(5,warp->target_right);set3(6,warp->target_forward);set3(7,warp->target_up);
         for(unsigned i=0;i<4;++i)runtime->set_uniform_value_float(state.warp_uniforms[8+i],warp->clip[i].data(),4);
+        runtime->set_uniform_value_bool(state.warp_uniforms[12],h.surround);
+        if(h.surround){
+            ++depth_surround;
+            if(depth::dot(warp->source_forward,warp->target_forward)<0)++depth_reverse;
+        }
         runtime->set_uniform_value_bool(state.warp_ready,true);
         runtime->set_technique_state(state.warp_technique,true);++depth_reprojected;
     }

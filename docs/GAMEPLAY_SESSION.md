@@ -486,10 +486,12 @@ position, velocity or block-state writes are used. This is automated Minecraft
 acceptance with the world/HUD layer active, not native KCD walking acceptance.
 Evidence: `runtime/evidence/gameplay-shape-walking-20261106-163317-1ae31f8068074029892b6de9bb052720/verification.json`.
 
-World blocks use the aspect-fit compositor and a normal 20 FPS capture cadence.
-A newly verified native camera can trigger capture after 25ms; repeated camera
-samples retain the 50ms interval. Capture always preserves the camera's original
-timestamp and exact rendered view. The
+World blocks use the aspect-fit compositor. Normal coupled Play attempts a
+readback on every Minecraft render at the 60 FPS cap. It polls again after
+flushing the GPU queue and leaves unfinished work for the next render.
+Diagnostic captures retain their 25ms interval on new cameras and 50ms on
+repeated views. Capture preserves the original pose timestamp and the axes
+actually used to draw the world. The
 WorldBlocks profile now sends separate world colour, raw depth and foreground
 hands/UI planes in schema3 format2; install the newly pinned Chat compositor and
 shader together with the updated client. Older flat profiles remain format1.
@@ -711,11 +713,29 @@ does not change it. If the current presentation lacks a valid camera or depth
 source, only the HUD, hands and other screen overlays remain. Drawing the old
 world image at its original screen coordinates made blocks follow the camera.
 
-The original source camera must be within 250ms of capture; the image and native
-proof each have their own 250ms limit at presentation. The renderer also bounds
-translation to 4 m and allows up to 90° between the respective forward and up
-vectors. These rendering rules never extend the input or movement leases.
-Camera cuts and newly exposed surfaces can leave gaps until the next capture.
+The original source camera must be within 250ms of capture. The image and native
+proof each have their own 250ms limit at presentation. Translation stays bounded
+to 4 m. The single-view format retains the 90° forward and up limits.
+
+When Play has owned blocks, a little-endian 1 at byte 184 of the layered image
+header identifies a six-view frame. The top 1280×560 pixels carry the usual
+16:9 field of view. The bottom row holds five 256×160 views looking right,
+left, back, up and down. All share the same eye, block snapshot and light update.
+The shader reconstructs each pixel using its tile's lens and actual depth.
+Only this layout can cover a reverse turn with the previous frame. Extra views
+cover block models, including their terrain depth test. Moving entities and
+the outline use the main view. The separate 1280×720 foreground is unchanged.
+Surfaces revealed by a change of position may still need a new frame.
+
+Play writes ASCII `MCV1` at image header offset 188 to request orientation
+feedback. An active v6 input host can then return `MCV1` at 104, the original
+presentation UTC in milliseconds at 108 and signed 16-bit normalized forward
+and up triples at 116 and 122 in KCD coordinates. These fields are little-endian.
+All zeroes mean no feedback. Only a verified presentation can supply these
+axes, and only a newer sample at most 100ms old can affect the next world draw.
+The host worker copies the latest sample under the existing channel lock.
+The render callback never waits for the worker. Position, lens, perspective,
+hover, clicks and movement still use the original game-thread checks.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
@@ -738,10 +758,18 @@ Replay the saved run with
 `./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory <saved-directory>`.
 It checks that the acknowledged direction changed, verifies normal cleanup and
 reports the average native submission rate between periodic counters. The last
-depth record covers only frames up to that record. Timing starts at the host
-view request. The test does not measure physical mouse latency or pixel error.
-The separate CTest `hud_world_reprojection_gpu` checks a known world point in a
-recorded Play turn against the output of the compiled shader.
+depth record covers only frames up to that record. Orientation timing compares
+the request age and the selected direction's age on the same Minecraft draws.
+It does not measure physical mouse latency.
+
+The launcher also records a pre-turn image in the ignored evidence folder.
+For a three-wide, two-high magenta concrete fixture facing along Z, run
+`./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory <saved-directory>`
+after building `minecome_world_reprojection_tests`. It checks the save, session
+and frame identities, then replays the frozen frame against an independent
+ray-box silhouette on a clear background. The compiled shader must reproduce
+the wall from more than 90° away with at least 94% intersection over union.
+The separate CTest `hud_world_reprojection_gpu` covers all six views and a seam.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains

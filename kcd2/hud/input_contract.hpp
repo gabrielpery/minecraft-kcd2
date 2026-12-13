@@ -21,13 +21,19 @@ struct Ack {
     std::uint64_t sequence=0,utc=0;
     std::uint32_t state=0,screen=0,selected=0;
 };
+// Optional render-only echo of the last verified presentation. Never an
+// input event, a host heartbeat, a simulation camera, or an acknowledgement.
+struct Orientation {
+    std::uint64_t utc=0;
+    std::array<float,3> forward{},up{};
+};
 bool valid_event(const Event &event,std::uint64_t now,Profile profile=Profile::ui) noexcept;
 bool fresh(std::uint64_t captured,std::uint64_t now) noexcept;
 bool valid_key(std::uint32_t code,Profile profile=Profile::ui) noexcept;
 bool valid_text(std::uint32_t scalar) noexcept;
 bool valid_edit(std::uint32_t code) noexcept;
 void encode_host(std::span<std::uint8_t,128> bytes,const Identity &id,std::uint64_t sequence,
-                 std::uint64_t utc,std::uint32_t state,Profile profile=Profile::ui);
+                 std::uint64_t utc,std::uint32_t state,Profile profile=Profile::ui,const Orientation &view={});
 void encode_event(std::span<std::uint8_t,40> bytes,const Event &event,std::uint64_t sequence);
 bool decode_ack(std::span<const std::uint8_t,128> bytes,std::uint64_t last,std::uint64_t now,
                 const Ack &previous,Ack &ack,std::string &reason,bool require_fresh=true,Profile profile=Profile::ui);

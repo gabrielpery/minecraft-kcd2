@@ -23,8 +23,12 @@ final class GameplayTerrainDepth {
     private GameplayTerrainDepth(){}
 
     static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface){
+        return render(matrices,origin,surface,null);
+    }
+    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,GameplayBlockViews.Face face){
         RenderSystem.assertOnRenderThread();
         if(surface==null||surface.slabs().isEmpty())return 0;
+        var planes=face==null?null:face.planes();
         var shader=RenderSystem.getShader();
         var mask=BufferUtils.createByteBuffer(4);GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,mask);
         boolean cull=GL11.glIsEnabled(GL11.GL_CULL_FACE),depth=GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
@@ -33,9 +37,11 @@ final class GameplayTerrainDepth {
             RenderSystem.colorMask(false,false,false,false);
             RenderSystem.enableDepthTest();RenderSystem.depthMask(true);RenderSystem.depthFunc(GL11.GL_LEQUAL);
             RenderSystem.disableCull();RenderSystem.setShader(GameRenderer::getPositionProgram);
-            var vertices=Tessellator.getInstance().begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION);
+            net.minecraft.client.render.BufferBuilder vertices=null;
             var matrix=matrices.peek().getPositionMatrix();int count=0;
             for(var slab:surface.slabs()){
+                if(planes!=null&&!GameplayBlockViews.visible(planes,slab,origin))continue;
+                if(vertices==null)vertices=Tessellator.getInstance().begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION);
                 float x0=(float)(slab.minX()-origin.x),y0=(float)(slab.minY()-origin.y),z0=(float)(slab.minZ()-origin.z);
                 float x1=(float)(slab.maxX()-origin.x),y1=(float)(slab.maxY()-origin.y),z1=(float)(slab.maxZ()-origin.z);
                 // Both faces matter when a captured step is viewed from its side.
@@ -46,7 +52,8 @@ final class GameplayTerrainDepth {
                 quad(vertices,matrix,x0,y0,z0,x0,y0,z1,x0,y1,z1,x0,y1,z0);
                 quad(vertices,matrix,x1,y0,z0,x1,y1,z0,x1,y1,z1,x1,y0,z1);count++;
             }
-            BufferRenderer.drawWithGlobalProgram(vertices.end());return count;
+            if(vertices!=null)BufferRenderer.drawWithGlobalProgram(vertices.end());
+            return count;
         }finally{
             RenderSystem.colorMask(mask.get(0)!=0,mask.get(1)!=0,mask.get(2)!=0,mask.get(3)!=0);
             if(cull)RenderSystem.enableCull();else RenderSystem.disableCull();

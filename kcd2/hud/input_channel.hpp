@@ -20,6 +20,7 @@ public:
     bool create(const Identity &identity,Profile profile=Profile::ui);
     bool poll();
     bool arm();
+    void orientation(const Orientation &v) noexcept { orientation_=v; }
     bool append(std::span<const Event> events);
     void finish(std::string_view reason="closed");
     const Status &status() const { return status_; }
@@ -29,6 +30,7 @@ private:
     bool transact(std::span<const Event> events,bool closing=false);
     void dispose();
     Identity identity_;
+    Orientation orientation_;
     Profile profile_=Profile::ui;
     stream::Handle mapping_,mutex_,producer_;
     std::uint8_t *mapped_=nullptr;

@@ -16,8 +16,32 @@ public final class HudInputProtocol {
         public String mutex(){return "Local\\MineComeHudInputLock_"+run;}
     }
     public record Event(long sequence,long capturedUtcMs,int kind,int code,float x,float y,int value) {}
-    public record Snapshot(long lastSequence,long heartbeat,int hostState,List<Event> events) {}
+    /** KCD render basis only. No input sequence, aim, position or gameplay authority. */
+    public record Orientation(long capturedUtcMs,double fx,double fy,double fz,double ux,double uy,double uz) {
+        boolean fresh(long now){return capturedUtcMs<=now && capturedUtcMs>=now-100;}
+    }
+    public record Snapshot(long lastSequence,long heartbeat,int hostState,List<Event> events,Orientation orientation) {}
     private HudInputProtocol(){}
+    private static double snorm(ByteBuffer b,int offset){
+        short value=b.getShort(offset);
+        if(value==Short.MIN_VALUE)throw new IllegalArgumentException("Invalid orientation component");
+        return value/32767.0;
+    }
+    private static Orientation decodeOrientation(ByteBuffer b,boolean activeChat,long heartbeat,long now){
+        // The host owns bytes 104..127. All-zero is the original empty extension.
+        if(b.getLong(104)==0 && b.getLong(112)==0 && b.getLong(120)==0)return null;
+        if(!activeChat || b.getInt(104)!=0x3156434d) // MCV1 little-endian
+            throw new IllegalArgumentException("Nonzero host reserved bytes");
+        long captured=b.getLong(108);
+        double fx=snorm(b,116),fy=snorm(b,118),fz=snorm(b,120);
+        double ux=snorm(b,122),uy=snorm(b,124),uz=snorm(b,126);
+        if(captured<=0 || captured>heartbeat || heartbeat-captured>100 ||
+                Math.abs(fx*fx+fy*fy+fz*fz-1)>=.02 || Math.abs(ux*ux+uy*uy+uz*uz-1)>=.02 ||
+                Math.abs(fx*ux+fy*uy+fz*uz)>.02)
+            throw new IllegalArgumentException("Invalid render orientation");
+        var sample=new Orientation(captured,fx,fy,fz,ux,uy,uz);
+        return sample.fresh(now)?sample:null;
+    }
     public static void validateEvent(Event e,long now,boolean fresh) {
         validateEvent(e,now,fresh,false);
     }
@@ -69,7 +93,6 @@ public final class HudInputProtocol {
         if(!new String(bytes,0,8,StandardCharsets.US_ASCII).equals("MCHUDI0"+profile) || b.getInt(8)!=profile || b.getInt(12)!=MAPPING_BYTES ||
                 !new String(bytes,16,32,StandardCharsets.US_ASCII).equals(id.run()) || b.getInt(48)!=id.producerPid() || b.getInt(52)!=id.targetPid() ||
                 b.getLong(56)!=id.producerStart() || b.getLong(64)!=id.targetStart() || b.getLong(72)!=id.expires())throw new IllegalArgumentException("Input mapping identity differs");
-        for(int i=104;i<128;i++)if(bytes[i]!=0)throw new IllegalArgumentException("Nonzero host reserved bytes");
         for(int i=156;i<256;i++)if(bytes[i]!=0)throw new IllegalArgumentException("Nonzero guest reserved bytes");
         long last=b.getLong(80),heartbeat=b.getLong(88);int state=b.getInt(96),retained=b.getInt(100);
         if(last<lastFetched || last<0 || last-lastFetched>CAPACITY || retained!=(int)Math.min(last,CAPACITY) || state<previousHostState || state<0 || state>2 || (state==0 && last!=0))
@@ -77,6 +100,7 @@ public final class HudInputProtocol {
         // Waiting owns no input. A real fresh heartbeat must return before arming,
         // but startup scheduling gaps do not consume the only activation.
         if(heartbeat<=0 || heartbeat>now+100 || (state==1 && heartbeat<now-250))throw new IllegalArgumentException("Stale/future host heartbeat");
+        var orientation=decodeOrientation(b,chat && state==1,heartbeat,now);
         long acknowledged=b.getLong(128),ackTime=b.getLong(136);int guest=b.getInt(144),screen=b.getInt(148),slot=b.getInt(152);
         if(guest<0 || guest>2 || screen<0 || screen>(chat?2:1) || slot<0 || slot>8 || acknowledged<0 || acknowledged>last ||
                 (guest==0 && (acknowledged!=0 || ackTime!=0 || screen!=0 || slot!=0)) || (guest!=0 && (ackTime<=0 || ackTime>now+100)))
@@ -90,6 +114,6 @@ public final class HudInputProtocol {
             validateEvent(event,now,state!=2 && seq>lastFetched,movement,blocks,chat);
             if(state==1 && seq>lastFetched)events.add(event);
         }
-        return new Snapshot(last,heartbeat,state,List.copyOf(events));
+        return new Snapshot(last,heartbeat,state,List.copyOf(events),orientation);
     }
 }

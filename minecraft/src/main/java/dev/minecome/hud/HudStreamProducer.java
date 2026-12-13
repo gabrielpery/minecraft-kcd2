@@ -66,7 +66,7 @@ public final class HudStreamProducer implements AutoCloseable {
     private final AtomicLong replaced=new AtomicLong(),published=new AtomicLong();
     private volatile Thread worker;
     private volatile int producerPid;
-    private volatile long producerStart,lastPublishedAt;
+    private volatile long producerStart,lastPublishedAt,firstPublishedAt;
     private volatile PublicationStage publicationStage=new PublicationStage("not_started",System.nanoTime());
     private volatile long maxPublicationGapNanos,maxConversionNanos,maxMapWriteNanos,maxPublishedCaptureAgeMs,lastPublishedCaptureUtcMs,lastPublishedUtcMs;
     private volatile HudEvidenceWriter evidenceWriter;
@@ -130,7 +130,13 @@ public final class HudStreamProducer implements AutoCloseable {
     public long producerStart(){return producerStart;}
     public long lastPublishedAt(){return lastPublishedAt;}
     public JsonObject diagnostics(){
-        PublicationStage stage=publicationStage;var d=new JsonObject();d.addProperty("stage",stage.name());d.addProperty("stage_age_ms",(System.nanoTime()-stage.at())/1_000_000);d.addProperty("published_frames",published.get());
+        PublicationStage stage=publicationStage;var d=new JsonObject();d.addProperty("stage",stage.name());d.addProperty("stage_age_ms",(System.nanoTime()-stage.at())/1_000_000);
+        long frames=published.get(),span=lastPublishedAt-firstPublishedAt;
+        d.addProperty("published_frames",frames);
+        if(frames>1&&span>0){
+            d.addProperty("publication_span_ms",span/1_000_000.0);
+            d.addProperty("published_fps",(frames-1)*1_000_000_000.0/span);
+        }
         d.addProperty("last_published_utc_ms",lastPublishedUtcMs);d.addProperty("last_capture_utc_ms",lastPublishedCaptureUtcMs);d.addProperty("publication_age_ms",lastPublishedAt==0?-1:(System.nanoTime()-lastPublishedAt)/1_000_000);
         d.addProperty("max_publication_gap_ms",maxPublicationGapNanos/1_000_000.0);d.addProperty("max_conversion_ms",maxConversionNanos/1_000_000.0);d.addProperty("max_mapping_write_ms",maxMapWriteNanos/1_000_000.0);d.addProperty("max_published_capture_age_ms",maxPublishedCaptureAgeMs);
         var writer=evidenceWriter;if(writer!=null)d.add("evidence_io",writer.diagnostics());return d;
@@ -176,6 +182,15 @@ public final class HudStreamProducer implements AutoCloseable {
         if(producerPid<=0 || producerStart<=0 || sequence<0 || captured<0 || state<0 || state>2 || selected<0 || selected>8 || screen<0 || screen>1)
             throw new IllegalArgumentException("Invalid header fields");
         int size=(width==0 && height==0 && state!=1)?0:HudPixels.byteSize(width,height);
+        boolean surround=false;
+        if(camera!=null&&camera.has("surround")){
+            var flag=camera.get("surround");
+            if(!flag.isJsonPrimitive()||!flag.getAsJsonPrimitive().isBoolean())
+                throw new IllegalArgumentException("Invalid surround flag");
+            surround=flag.getAsBoolean();
+            if(surround&&(width!=1280||height!=720||state==0))
+                throw new IllegalArgumentException("Surround requires 1280x720 gameplay layers");
+        }
         if(state==1 && (sequence==0 || captured==0))throw new IllegalArgumentException("Frame identity required");
         var b=ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         b.put((schema==3?"MCHUDS03":"MCHUDS01").getBytes(StandardCharsets.US_ASCII)).putInt(schema).putInt(HEADER_BYTES);
@@ -190,6 +205,17 @@ public final class HudStreamProducer implements AutoCloseable {
                 float fov=finiteFloat(camera,"vertical_fov"),near=finiteFloat(camera,"near"),far=finiteFloat(camera,"far");
                 if(fov<=.05f||fov>=Math.PI-.05||near!=.05f||far!=512f)throw new IllegalArgumentException("Invalid world camera projection");
                 b.putFloat(fov).putFloat(near).putFloat(far);
+                if(surround){
+                    if(utc==0)throw new IllegalArgumentException("Surround requires a verified camera");
+                    b.putInt(184,1);
+                }
+                if(camera.has("orientation_echo")){
+                    var flag=camera.get("orientation_echo");
+                    if(!flag.isJsonPrimitive()||!flag.getAsJsonPrimitive().isBoolean()||!flag.getAsBoolean()||
+                        utc==0||width!=1280||height!=720||state==0)
+                        throw new IllegalArgumentException("Invalid orientation receiver");
+                    b.putInt(188,0x3156434d); // MCV1, consent for the v6 host header extension.
+                }
             }
         }
         return b.array();
@@ -310,8 +336,11 @@ public final class HudStreamProducer implements AutoCloseable {
                         lastCamera=meta.has("world_camera")?meta.getAsJsonObject("world_camera").deepCopy():null;
                         maxMapWriteNanos=Math.max(maxMapWriteNanos,System.nanoTime()-writeAt);
                     } finally {unlock(api,mutex);}
+                    long publishedAt=System.nanoTime();
+                    if(published.get()==0)firstPublishedAt=publishedAt;
+                    else maxPublicationGapNanos=Math.max(maxPublicationGapNanos,publishedAt-lastPublishedAt);
+                    lastPublishedAt=publishedAt;
                     published.incrementAndGet();
-                    long publishedAt=System.nanoTime();if(lastPublishedAt!=0)maxPublicationGapNanos=Math.max(maxPublicationGapNanos,publishedAt-lastPublishedAt);lastPublishedAt=publishedAt;
                     lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
                     String stage=meta.get("state").getAsString();
                     if(recordSampleState(states,stage,walkingAimedFixture)) {

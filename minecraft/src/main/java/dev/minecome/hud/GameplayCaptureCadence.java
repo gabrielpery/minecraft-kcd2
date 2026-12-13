@@ -1,12 +1,22 @@
 package dev.minecome.hud;
 
-/** Prioritize a newly verified native camera without accelerating duplicate HUD captures. */
+/** Play follows the capped render loop. Diagnostic and legacy streams retain their own cadence. */
 final class GameplayCaptureCadence {
+    static final int RENDER_FPS=60;
+    private final boolean renderPaced;
     private long lastCaptureAt,lastCameraUtc;
     private boolean captured;
 
+    GameplayCaptureCadence(){this(false);}
+    GameplayCaptureCadence(boolean renderPaced){this.renderPaced=renderPaced;}
+    boolean renderPaced(){return renderPaced;}
+
     boolean ready(long nanos,long verifiedCameraUtc){
         if(!captured)return true;
+        // Each Play render already has one callback. A second timer near
+        // 16.67 ms would skip alternate frames on ordinary clock jitter.
+        // Items, animation and hands can all change between camera samples.
+        if(renderPaced)return nanos>lastCaptureAt;
         if(nanos<lastCaptureAt)return false;
         long interval=verifiedCameraUtc>0&&verifiedCameraUtc>lastCameraUtc?25_000_000L:50_000_000L;
         return nanos-lastCaptureAt>=interval;

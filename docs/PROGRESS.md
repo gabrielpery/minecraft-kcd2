@@ -1,5 +1,89 @@
 # MineCome progress — 2026-12-13
 
+## Play frame rate and fast turns
+
+**Implemented, compiled and installed.** The original 21.73 FPS measurement
+counted new Minecraft images reaching KCD2. Rendering the same image in a
+new KCD view was already faster. Play now captures every available render at
+the 60 FPS limit. A second nonblocking poll after the GPU flush can deliver
+work before the FPS limiter sleeps. The HUD and hand layer stays at 1280×720.
+
+When the save contains owned blocks, 1280×560 of the world layer covers the
+normal lens. The other five views get 256×160 pixels each. They share the
+same player location, lighting and readback. The renderer skips faces with
+no blocks and culls terrain slabs outside each secondary view. An abrupt
+turn can briefly show the lower resolution. Players, other entities and
+outlines use the main view. Missing depth, expired evidence, moving more
+than four metres between samples or revealing an occluded surface can still
+leave gaps. The overlay stays independent of these checks.
+
+### Automated evidence
+
+Play used a separate copy of the airborne save with a six-block wall.
+The baseline received 21.73 new frames/s and submitted 98.90 native frames/s.
+The first complete run with camera feedback published 59.21 Minecraft
+frames/s, received 55.11 new frames/s and submitted 87.64 native frames/s.
+These are measured rates from this test scene. The native rate includes
+reuse of Minecraft frames.
+
+On 3,227 draws the original camera request age was 82 ms at the median
+and 113 ms at the 95th percentile. Feeding the latest verified KCD2
+presentation axes to Java reduced the orientation age on the same draws to
+14 and 22 ms. 3,198 draws used that newer orientation.
+The original game-thread sample still supplies position, FOV, perspective,
+targeting, movement and expiry. These measurements exclude hardware input
+and final display latency.
+
+The counter interval bracketing both sharp cuts and the 21-second pan
+reprojected all 2,279 world frames, including nine where the new view was
+more than 90° away from the source. The first counter before the scripted
+turn accounted for all 10 omissions across the full run. A separate replay
+turned a single frozen Minecraft frame 150.07° toward the fixture. The compiled shader
+achieved 98.45% intersection over union against the calculated wall silhouette
+with an empty host background. This verifies real block pixels independently
+of the live submission counters.
+
+### Final buffer and restart check
+
+The final run in `runtime/evidence/gameplay-kcd-20261213-214340-6a0607b2b7cb411db3c998cbfbf80adc`
+reopened the same six-block save through Play. Keeping three raw buffers for
+readback, queued image and publication reduced allocations from 67 to 3 across
+3,322 readbacks. No pending slots remained at stop. The final rates were
+59.19 Minecraft publications/s, 54.99 new uploads/s and 87.88 native
+submissions/s. This is a trade between more distinct Minecraft images and
+fewer native submissions in this scene.
+
+Median orientation age fell from 81 to 14 ms and the 95th percentile from
+113 to 22 ms on 3,221 draws. The separate gameplay request-to-aim median
+was 55 ms over the last 64 receipts. All 2,280 frames around the turn
+sequence reprojected, including five reverse frames. The first periodic
+counter already contained all nine startup omissions. The frozen frame
+replay at 150.092° scored 98.72% intersection over union. Both final runs
+saved and stopped normally. The launcher verifier confirmed the position,
+block ledger, HUD restoration and save identity across restarts.
+
+- The [turn and replay scripts](GAMEPLAY_SESSION.md#camera-turn-check) use
+  `runtime/evidence/gameplay-kcd-20261213-213741-1efe7cf1eab44eb6a8c557e29fd827cb`. The earlier complete run is
+  `runtime/evidence/gameplay-kcd-20261213-211955-9b7d2914e9824e1e9e816c8ef10315fb`.
+- Two intermediate trials ended early. Explorer took foreground focus in one.
+  In the other, KCD2 logged a GPU fence timeout and the tools request exceeded
+  its limit. Both clients saved and exited. Neither trial counts as a pass.
+- The six native CTests cover the compiled shader, depth, stream and input
+  contracts. Java tests cover camera fallback, all side frusta, cadence,
+  input, world placement and movement. The worker tests use a simulated
+  transport and exercise partial and delayed acknowledgements.
+- The [walking check](GAMEPLAY_SESSION.md#player-rendering-and-perspective)
+  ran on `runtime/evidence/gameplay-kcd-20261213-214103-3f3336d31c3b4c82a452942c2aa8819f`.
+  Six strides in each third-person direction, movement suppression in inventory
+  and return to first person passed. Median orientation age fell from 83 to
+  19 ms. Stationary depth coverage was 100% for the measured interval and
+  walking reprojection covered 99.57%. A preliminary launch timed out while
+  the game was loading, before activation. The check passed on the loaded world.
+
+The current local deployment is `runtime/hud-play-surround-20261213-b`.
+The default launcher preflight passed with both games closed. All 22 original
+Play save files matched the pre-test backup by SHA-256.
+
 ## Camera alignment and Play performance
 
 **Installed and tested in both games.** The previous renderer could draw a

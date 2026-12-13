@@ -176,6 +176,18 @@ function Assert-MineComeProbeContext($Context){
     if($WorldBlocks -and $Context.FixtureFault -eq 'prefetch_slow' -and $request.Command -match "GameplayMovementSample\('[a-f0-9]+',(\d+)(,true)?\)" -and [long]$Matches[1] -ge 2){Start-Sleep -Milliseconds 220}
 }
 $script:originalPublish=${function:Publish-GameplayMovementView}
+$script:originalPoseRead=${function:Read-GameplayMovementPose}
+$script:queuedView=''
+function Read-GameplayMovementPose {
+    $pose=& $script:originalPoseRead @args
+    if($script:queuedView){
+        # Simulate an ACK arriving just after the outer early poll, while
+        # the worker reads the next pose and builds its command batch.
+        [IO.File]::AppendAllText($Context.GameLog,$script:queuedView)
+        $script:queuedView=''
+    }
+    return $pose
+}
 $script:originalCombatPublish=${function:Publish-GameplayCombatFile}
 function Publish-GameplayCombatFile([string]$Temporary,[string]$Destination){
     & $script:originalCombatPublish $Temporary $Destination
@@ -185,6 +197,9 @@ function Publish-GameplayCombatFile([string]$Temporary,[string]$Destination){
 }
 function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[int]$RetryMilliseconds=100){
     $capture=$null;$started=0L
+    if($WorldBlocks -and $Context.FixtureFault -eq 'buffered_view' -and $Destination -ceq $aimFile){
+        if(-not $Shared.ContainsKey('FixtureSleepsAtFlush') -or $Shared['FixtureSleeps'].Count -ne $Shared['FixtureSleepsAtFlush']){$Shared['FixtureDelayedAfterFlush']=$true}
+    }
     if($WorldBlocks -and $Context.FixtureFault -eq 'pipeline' -and $Destination -in @($ViewFile,$aimFile)){
         $capture=[IO.File]::ReadAllText($Temporary)|ConvertFrom-Json;$started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         if($Destination -ceq $ViewFile){
@@ -193,6 +208,9 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[i
         }
     }
     & $script:originalPublish $Temporary $Destination $RetryMilliseconds
+    # End the assembly case after a matched pair, so cancellation cannot
+    # interrupt the intentional gap between early aim and movement publication.
+    if($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $Destination -ceq $ViewFile -and $views -ge 2){$Shared['FixtureCancel'].Cancel()}
     if($capture){$queueKey=if($Destination -ceq $ViewFile){'FixturePublications'}else{'FixtureAimPublications'};$Shared[$queueKey].Enqueue([pscustomobject]@{Sequence=[long]$capture.seq;UtcMs=[long]$capture.utc_ms;StartedUtc=$started;CompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()})}
 }
 $script:fixtureSequence=0L
@@ -202,7 +220,7 @@ $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
 function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
-    if($WorldBlocks -and $Context.FixtureFault -eq 'pipeline' -and $pendingViewRequest -and $body.Contains('GameplayMovementPose(')){
+    if($WorldBlocks -and $Context.FixtureFault -in @('pipeline','assembly') -and $pendingViewRequest -and $body.Contains('GameplayMovementPose(')){
         # The 60ms ACK should have arrived during the previous 70ms movement
         # write. Inspect the actual guest file at dispatch, before this pose's
         # simulated HTTP response could unblock a late camera reader.
@@ -228,6 +246,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     if($script:fixtureUnterminated){
         [IO.File]::AppendAllText($Context.GameLog,"`n");$script:fixtureUnterminated=$false
         if($WorldBlocks){$Shared['FixtureFlushes'][[string]$script:fixtureBufferedSequence]=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+        # A delimiter issued for a buffered view must be followed by a read,
+        # not a fixed extra sleep while the complete receipt waits in the log.
+        $Shared['FixtureSleepsAtFlush']=$Shared['FixtureSleeps'].Count
     }
     $r=[ordered]@{schema=1;run=$Identity.Run;event='';result='';seq=0;active=$true;camera_basis_valid=$true;forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.}}
     if($body.Contains('GameplayMovementBegin')){$r.event='begin';$r.result='ready'}
@@ -272,7 +293,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait' -and $r.event -eq 'view' -and $r.seq -eq 1){
+        if($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $r.event -eq 'view'){
+            Start-Sleep -Milliseconds 25
+            if($r.seq -eq 1){[IO.File]::AppendAllText($Context.GameLog,$line)}
+            else{$script:queuedView=$line}
+        }elseif($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait' -and $r.event -eq 'view' -and $r.seq -eq 1){
             # The request appears only AFTER the outer combat command pass.
             # Withhold this camera ACK so the original worker would stall it.
             $requestUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -329,7 +354,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='cleanup_result'},@{Perspective=1;Fault='cleanup_active'},@{Perspective=1;Fault='cleanup_camera'},
         @{Perspective=1;Fault='cleanup_body'},@{Perspective=1;Fault='cleanup_hidden'},@{Perspective=1;Fault='cleanup_missing'},
         @{Perspective=1;Fault='cleanup_type'},@{Perspective=1;Fault='perspective_cleanup'},@{Perspective=0;Fault='buffered_view'},
-        @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},
+        @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='assembly'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},
         @{Perspective=1;Fault='';Boxes=512},@{Perspective=1;Fault='';CameraFault='incomplete'},
         @{Perspective=1;Fault='';CameraFault='mutate'},@{Perspective=1;Fault='';CameraFault='regress'},@{Perspective=1;Fault='';CameraFault='fresh'})){
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
@@ -396,7 +421,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require (-not [IO.File]::Exists($viewFile) -and [IO.File]::Exists($aimFile)) 'Slow prefetch did not retain the earlier fresh aim while rejecting the expired legacy view.'
             $aim=Get-Content -LiteralPath $aimFile -Raw|ConvertFrom-Json;$first=$shared['FixtureSamples']['1'];$firstTiming=@($s.ViewTiming.Samples|Where-Object Sequence -eq 1)[0]
             Require ($aim.seq -eq 1 -and $aim.utc_ms -eq $first.RequestedUtc -and $firstTiming.AimPublished -and $firstTiming.AimPublicationUtcMs-$aim.utc_ms -le 250 -and -not $firstTiming.Published) 'Early aim publication renewed its original timestamp or exceeded expiry.'
-        }elseif($case.Fault -and $case.Fault -notin @('buffered_view','dispatch_delay','sample_cadence','pipeline','projectile_wait')){
+        }elseif($case.Fault -and $case.Fault -notin @('buffered_view','dispatch_delay','sample_cadence','pipeline','assembly','projectile_wait')){
             $expected=switch($case.Fault){'perspective' {'Native gameplay perspective missing.'};'perspective_cleanup' {'Native gameplay perspective missing.'};'fov' {'World block camera FOV unavailable.'};'sequence' {'Native gameplay view acknowledgement differs.'}}
             Require ($s.Failure -ceq $expected -and -not [IO.File]::Exists($aimFile)) "Malformed native $($case.Fault) was published: $($s.Failure)"
         }else{
@@ -407,7 +432,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             foreach($field in @('run','world_id','patch_run','patch_sha256','target_pid','target_start_filetime')){
                 Require ($aim.$field -ceq $valid[$field]) "WorldBlocks aim identity differs: $field"
             }
-            Require ($aim.seq -eq $view.seq -and $aim.utc_ms -eq $view.utc_ms -and $aim.utc_ms -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) 'WorldBlocks aim renewed or mismatched camera capture.'
+            Require ($aim.seq -eq $view.seq -and $aim.utc_ms -eq $view.utc_ms -and $aim.utc_ms -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) "WorldBlocks aim renewed or mismatched camera capture ($($case.Fault), aim=$($aim.seq), view=$($view.seq))."
             $sampleTiming=$shared['FixtureSamples'][[string]$view.seq]
             Require ($view.utc_ms -le $sampleTiming.ExecutedUtc) 'View capture UTC was restamped after the actual sample executed.'
             if($case.Fault -eq 'dispatch_delay'){
@@ -424,8 +449,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require ($aim.origin.x -eq 1 -and $aim.origin.y -eq 2 -and $aim.origin.z -eq 4.62 -and $aim.direction.x -eq 1 -and $aim.direction.y -eq 0) 'Interaction ray did not retain the player eye.'
             Require ($aim.camera_origin.y -eq -1 -and $aim.camera_direction.y -eq -1 -and $aim.camera_up.z -eq 1 -and $aim.vertical_fov -eq 1.2) 'Third-person render camera basis differs.'
             Require ($view.forward.y -eq 1 -and $view.up.z -eq 1 -and $aim.range -eq 4.5 -and $aim.known -and $aim.distance -eq 2.5 -and $aim.terrain_hit) 'Movement direction or native occlusion was lost.'
+            if($case.Fault -eq 'assembly'){
+                Require ($shared['FixtureEarlyAimCount'] -ge 2) 'A camera received during pose assembly was queued behind the synchronous pose dispatch.'
+            }
             if($case.Fault -eq 'buffered_view'){
-                Require (@($shared['FixtureSleeps'].ToArray()|Where-Object {$_.Milliseconds -eq 5 -and $_.PendingView}).Count -ge 1) 'Pending receipt polling no longer yields for5ms.'
+                Require (@($shared['FixtureSleeps'].ToArray()|Where-Object {$_.Milliseconds -eq 2 -and $_.PendingView}).Count -ge 1) 'Pending receipt polling did not use the short first wait.'
+                Require (-not $shared.ContainsKey('FixtureDelayedAfterFlush')) 'Buffered view receipt was left waiting after its delimiter arrived.'
                 Require (@($commands|Where-Object {$_ -match 'MineComeGameplayViewFlush'}).Count -ge 1) 'Pending timer view fallback was never exercised.'
                 $flushDelays=@(foreach($key in $shared['FixtureFlushes'].Keys){[long]$shared['FixtureFlushes'][$key]-[long]$shared['FixtureSamples'][$key].ExecutedUtc})
                 $bufferedAverage=($flushDelays|Measure-Object -Average).Average
@@ -434,10 +463,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             if($case.Fault -eq 'sample_cadence'){
                 Require (@($shared['FixtureSleeps'].ToArray()|Where-Object {$_.Milliseconds -eq 10 -and -not $_.PendingView}).Count -ge 1) 'No-query worker loop lost its idle wait.'
                 $samples=@($shared['FixtureSamples'].Values|Sort-Object ExecutedUtc)
-                # Skip two warm-up dispatches, then distinguish the new live
-                # cadence from the former90ms floor without timing one frame.
+                # Compare across multiple samples so a single scheduling delay
+                # does not mask a regression to the former 40 ms floor.
                 $cadenceAverage=($samples[-1].ExecutedUtc-$samples[2].ExecutedUtc)/[double]($samples.Count-3)
-                Require ($samples.Count -ge 12 -and $cadenceAverage -lt 85) "Native camera samples retain the old cadence: average=$cadenceAverage ms."
+                Require ($samples.Count -ge 12 -and $cadenceAverage -lt 40) "Native camera samples retain the old cadence: average=$cadenceAverage ms."
             }
             if($case.Fault -eq 'pipeline'){
                 Require (@($shared['FixtureSleeps'].ToArray()|Where-Object {$_.Milliseconds -eq 10 -and $_.PendingView}).Count -eq 0) 'Prefetched camera query was delayed by the outer idle wait.'

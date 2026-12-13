@@ -40,11 +40,21 @@ bool valid_event(const Event &e,std::uint64_t now,Profile profile) noexcept {
     default:return false;
     }
 }
-void encode_host(std::span<std::uint8_t,128> b,const Identity &id,std::uint64_t sequence,std::uint64_t utc,std::uint32_t state,Profile profile) {
+void encode_host(std::span<std::uint8_t,128> b,const Identity &id,std::uint64_t sequence,std::uint64_t utc,std::uint32_t state,Profile profile,const Orientation &view) {
     std::fill(b.begin(),b.end(),std::uint8_t{0});std::memcpy(b.data(),profile==Profile::gameplay_chat?"MCHUDI06":profile==Profile::gameplay_blocks?"MCHUDI05":profile==Profile::gameplay_movement?"MCHUDI04":profile==Profile::gameplay?"MCHUDI03":profile==Profile::movement?"MCHUDI02":"MCHUDI01",8);put32(b,8,static_cast<std::uint32_t>(profile));put32(b,12,mapping_bytes);
     std::memcpy(b.data()+16,id.run.data(),32);put32(b,48,id.producer_pid);put32(b,52,id.target_pid);
     put64(b,56,id.producer_start);put64(b,64,id.target_start);put64(b,72,id.expires_utc_ms);
     put64(b,80,sequence);put64(b,88,utc);put32(b,96,state);put32(b,100,static_cast<std::uint32_t>(std::min<std::uint64_t>(sequence,64)));
+    if(profile!=Profile::gameplay_chat||state!=1||!view.utc||view.utc>utc||utc-view.utc>100)return;
+    const auto dot=[](const auto &a,const auto &v){return a[0]*v[0]+a[1]*v[1]+a[2]*v[2];};
+    // Leave margin for SNORM16 quantization at the receiver's .02 tolerance.
+    const auto &f=view.forward,&u=view.up;
+    if(!(std::abs(dot(f,f)-1)<.019f && std::abs(dot(u,u)-1)<.019f && std::abs(dot(f,u))<.019f))return;
+    std::memcpy(b.data()+104,"MCV1",4);put64(b,108,view.utc);
+    for(unsigned i=0;i<6;++i){
+        const auto v=static_cast<std::uint16_t>(std::lround(std::clamp(i<3?f[i]:u[i-3],-1.f,1.f)*32767.f));
+        b[116+i*2]=static_cast<std::uint8_t>(v);b[117+i*2]=static_cast<std::uint8_t>(v>>8);
+    }
 }
 void encode_event(std::span<std::uint8_t,40> b,const Event &e,std::uint64_t sequence) {
     std::fill(b.begin(),b.end(),std::uint8_t{0});put64(b,0,sequence);put64(b,8,e.captured);put32(b,16,static_cast<std::uint32_t>(e.kind));

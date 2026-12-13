@@ -243,6 +243,9 @@ function Get-GameplayMovementWorker {
         $requestCount=0L;$maxRequestPathLength=0;$lastDispatch=$null
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $pendingViewTiming=$null;$pendingViewRequest=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0
+        # Layered captures can consume a new camera between 20 Hz game ticks.
+        # Keep a single outstanding sample, with a bounded 50 Hz request rate.
+        $viewInterval=if($WorldBlocks){20}else{40}
         $cameraGeometry=$null;$cameraGeometryText=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
         $temp=$ViewFile+'.'+$run+'.tmp'
         $aimFile=Join-Path (Split-Path -Parent $ViewFile) 'gameplay-aim.json';$aimTemp=$aimFile+'.'+$run+'.tmp'
@@ -253,7 +256,7 @@ function Get-GameplayMovementWorker {
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
             if($null -eq $requestedUtc){throw 'Native gameplay sample was not dispatched.'}
             $at=$stopwatch.Elapsed.TotalMilliseconds
-            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L}
+            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L}
         }
         function Publish-Aim($Receipt,$Request){
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
@@ -447,7 +450,15 @@ function Get-GameplayMovementWorker {
                 if($pose){
                     $parts.Add((RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $WorldBlocks)))
                 }
-                $startView=$null -eq $pendingViewRequest -and $elapsed-$lastViewAt -ge 40
+                # Parsing a new pose, terrain, and combat snapshots can take
+                # long enough for the prefetched camera to arrive. Check for
+                # new log bytes before another synchronous tools request.
+                if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and $log.Length -ne $lastLength){
+                    $receiptFailure=Accept-MovementReceipts @(Receipts)
+                    if($receiptFailure){throw $receiptFailure}
+                    if($Token.IsCancellationRequested){break}
+                }
+                $startView=$null -eq $pendingViewRequest -and $elapsed-$lastViewAt -ge $viewInterval
                 $viewCall=''
                 if($startView){
                     $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0
@@ -479,7 +490,7 @@ function Get-GameplayMovementWorker {
                         # The early poll may accept that ACK, but it never
                         # dispatches another sample or skips the pose pass.
                         $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                        if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge 40){
+                        if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge $viewInterval){
                             $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0;$pendingViewTiming=New-ViewTiming
                             $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$lastViewAt=$prefetchAt
                             Send (RejectWrapper $nextCall) $nextCall
@@ -530,17 +541,25 @@ function Get-GameplayMovementWorker {
                     # engine timer, after the original console flush. Delimit
                     # that buffered line without resampling, renewing its UTC
                     # or extending the existing acknowledgement deadline.
-                    if(-not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds-$pendingViewRequest.LastFlushAt -ge 15){
+                    # Check again if a complete line might have arrived while
+                    # processing other work. The cursor never consumes a partial
+                    # line, and a delimiter must not add an extra polling sleep.
+                    $quickPoll=$WorldBlocks -and $stopwatch.Elapsed.TotalMilliseconds -lt $pendingViewRequest.QuickPollUntil
+                    if($quickPoll -and $log.Length -ne $lastLength){continue}
+                    $flushInterval=if($quickPoll){6}else{15}
+                    if(-not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds-$pendingViewRequest.LastFlushAt -ge $flushInterval){
                         Send "System.LogAlways('[MineComeGameplayViewFlush] $run')"
                         $pendingViewRequest.LastFlushAt=$stopwatch.Elapsed.TotalMilliseconds
+                        continue
                     }
-                    Start-Sleep -Milliseconds 5
+                    if($quickPoll){Start-Sleep -Milliseconds 2}
+                    else{Start-Sleep -Milliseconds 5}
                 }while($stopwatch.Elapsed.TotalMilliseconds -lt $until -and -not $Token.IsCancellationRequested)
                 if($requestView -and -not $Token.IsCancellationRequested){throw 'Native gameplay camera acknowledgement expired.'}
                 Publish
                 # A prefetched camera query already has its original deadline.
                 # Return through the outer pose/cancellation pass immediately;
-                # its pending-receipt loop retains the bounded 5ms polling wait.
+                # its pending-receipt loop retains a bounded polling wait.
                 # Keep the idle wait when no query is outstanding.
                 if($null -eq $pendingViewRequest){Start-Sleep -Milliseconds 10}
             }

@@ -21,6 +21,23 @@ std::array<std::uint8_t,128> ack(std::uint64_t sequence,std::uint64_t utc,std::u
     std::array<std::uint8_t,128> bytes{};put64(bytes,0,sequence);put64(bytes,8,utc);put32(bytes,16,state);return bytes;
 }
 void contract() {
+    {
+        std::array<std::uint8_t,128> b{};
+        ui::Identity id;id.run=std::string(32,'a');
+        const ui::Orientation view{900,{0,-1,0},{0,0,1}};
+        auto writes=[&](ui::Orientation sample,ui::Profile profile=ui::Profile::gameplay_chat,unsigned state=1){
+            ui::encode_host(b,id,0,1000,state,profile,sample);
+            return b[104]!=0;
+        };
+        check(writes(view)&&!std::memcmp(b.data()+104,"MCV1",4)&&b[108]==132&&b[109]==3&&
+              b[118]==1&&b[119]==128&&b[126]==255&&b[127]==127,"signed camera axes and original UTC on wire");
+        check(!writes(view,ui::Profile::gameplay_blocks)&&!writes(view,ui::Profile::gameplay_chat,0)&&
+              !writes(view,ui::Profile::gameplay_chat,2),"only armed v6 accepts view");
+        auto bad=view;bad.utc=899;check(!writes(bad),"stale orientation expires");
+        bad.utc=1001;check(!writes(bad),"future orientation refused");
+        bad=view;bad.forward[0]=std::numeric_limits<float>::quiet_NaN();check(!writes(bad),"nonfinite orientation refused");
+        bad=view;bad.up=view.forward;check(!writes(bad),"parallel axes refused");
+    }
     check(ui::fresh(750,1000)&&ui::fresh(1100,1000),"freshness boundaries");
     check(!ui::fresh(749,1000)&&!ui::fresh(1101,1000)&&!ui::fresh(0,0),"stale future or zero");
     for(auto key:{0x31u,0x32u,0x39u,0x45u,0x1bu})check(ui::valid_event({1000,ui::Kind::key_down,key},1000),"allowed key");
@@ -348,6 +365,12 @@ void channels() {
     check(blocks.append(std::span<const ui::Event>(&world,1))&&blocks.status().sequence==2,"actual v5 world release published");
     blocks.finish("explicit_stop");blocks_peer.write(2,2);check(blocks.poll()&&blocks.status().ack.state==2,"blocks stop acknowledges through real mapping");
     ui::Writer wrong_blocks;check(!wrong_blocks.create(identity(15),ui::Profile::gameplay_blocks),"blocks rejects legacy stream identity");
+    auto chat_id=identity(16);chat_id.schema=3;chat_id.expires_utc_ms=st::utc_ms()+st::gameplay_max_lease_ms;
+    ui::Writer chat;check(chat.create(chat_id,ui::Profile::gameplay_chat),"chat writer");
+    Guest chat_peer(chat_id);chat_peer.write(0);check(chat.poll()&&chat.arm(),"chat armed");
+    chat.orientation({st::utc_ms(),{1,0,0},{0,0,1}});
+    check(chat.poll()&&!std::memcmp(chat_peer.bytes+104,"MCV1",4)&&chat.status().sequence==0,"camera without synthetic event");
+    chat.finish("explicit_stop");check(!chat_peer.bytes[104],"camera removed at close");
 
 }
 }

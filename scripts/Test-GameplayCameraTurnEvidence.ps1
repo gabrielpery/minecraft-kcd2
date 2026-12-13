@@ -18,8 +18,10 @@ $proof=Read-Receipt 'verification.json'
 $launch=Read-Receipt 'play-launch.json'
 $session=Read-Receipt 'gameplay-session.json'
 $movement=Read-Receipt 'host-movement.json'
+$stream=Read-Receipt 'capture/stream-result.json'
 $run=$proof.run
 if($run -cnotmatch '^[a-f0-9]{32}$' -or $proof.result -cne 'passed' -or !$proof.normal_client_exit -or
+   $stream.run -cne $run -or $stream.result -cne 'stopped' -or $stream.target_pid -ne $proof.target_pid -or
    !$proof.world_blocks_profile -or $proof.smoke_seconds -le 0 -or $launch.kind -cne 'minecome_play_saved_v1' -or
    $launch.target_pid -ne $proof.target_pid -or $launch.target_start_filetime -ne $proof.target_start_filetime -or
    $launch.instance -ne $proof.instance -or $launch.run -cne $run -or $session.run -cne $run -or
@@ -28,6 +30,16 @@ if($run -cnotmatch '^[a-f0-9]{32}$' -or $proof.result -cne 'passed' -or !$proof.
    $movement.Failure -or !$movement.ResourcesClosed -or $movement.Terminal.run -cne $run -or
    $movement.Terminal.result -cne 'explicit_stop' -or $movement.LastView.run -cne $run){throw 'Missing matching Play, world rendering or normal shutdown evidence.'}
 $capture=$session.capture
+$axes=$null
+if($capture.PSObject.Properties['orientation_timing']){
+    $axes=$capture.orientation_timing
+    if($axes.draws -le 0 -or $axes.presentation_axes -le 0 -or $axes.presentation_axes -gt $axes.draws -or
+       $axes.draw_p50_ms -lt 0 -or $axes.draw_p95_ms -lt $axes.draw_p50_ms -or
+       $axes.original_p50_ms -lt $axes.draw_p50_ms -or $axes.original_p95_ms -lt $axes.draw_p95_ms -or
+       $axes.original_p95_ms -lt $axes.original_p50_ms -or $axes.original_p95_ms -gt 250){
+        throw 'Missing presentation axes or incoherent same-frame camera ages.'
+    }
+}
 # HudReadback.close deletes the fences for up to three in-flight slots on
 # shutdown. Report those separately from real completed frame deliveries.
 $outstanding=$capture.enqueued-$capture.completed
@@ -35,6 +47,17 @@ if($outstanding -lt 0 -or $outstanding -gt 3 -or $capture.pending_slots -ne 0 -o
    $capture.layer_buffers_reused -le 0 -or $capture.layer_buffers_allocated -le 0 -or
    $capture.completed -ne ($capture.layer_buffers_allocated+$capture.layer_buffers_reused)){
     throw 'Missing completed captures or buffer reuse.'
+}
+$timing=$stream.publication_timing
+$publishedFps=$null
+if($timing.PSObject.Properties['published_fps']){
+    $rate=[double]$timing.published_fps
+    if(![double]::IsFinite($rate) -or $rate -le 0 -or $timing.publication_span_ms -le 0 -or
+       $timing.published_frames -ne $stream.published_frames -or
+       [math]::Abs($rate*$timing.publication_span_ms/1000-($stream.published_frames-1)) -gt .001){
+        throw 'Guest publication rate and frame count disagree.'
+    }
+    $publishedFps=[math]::Round($rate,2)
 }
 
 # ReShade writes local clock timestamps without a date. Support a midnight
@@ -44,6 +67,8 @@ $depth=$null
 $final=$null
 $seconds=0
 $frames=0
+$uploads=0
+$samples=[Collections.Generic.List[object]]::new()
 $log=Resolve-MineComeGameplayPath (Join-Path $dir 'native-hud.log') -InRuntime
 if((Get-Item -LiteralPath $log).Length -gt 16MB){throw 'Oversized native smoke log.'}
 foreach($line in [IO.File]::ReadAllLines($log)){
@@ -57,9 +82,10 @@ foreach($line in [IO.File]::ReadAllLines($log)){
         if($previous){
             $dt=($stamp-$previousStamp).TotalSeconds
             if($dt -lt 0){$dt+=86400}
-            if($dt -le 0 -or $dt -gt 15 -or $row.submitted -lt $previous.submitted){throw 'Invalid periodic counter interval.'}
+            if($dt -le 0 -or $dt -gt 15 -or $row.submitted -lt $previous.submitted -or $row.uploaded -lt $previous.uploaded){throw 'Invalid periodic counter interval.'}
             $seconds+=$dt
             $frames+=$row.submitted-$previous.submitted
+            $uploads+=$row.uploaded-$previous.uploaded
         }
         $previous=$row
         $previousStamp=$stamp
@@ -69,11 +95,24 @@ foreach($line in [IO.File]::ReadAllLines($log)){
            ($depth -and ($row.considered -lt $depth.considered -or $row.reprojected -lt $depth.reprojected))){
             throw 'World composition included fallback, or depth counters disagree.'
         }
+        $surround=[bool]$row.PSObject.Properties['surround_frames']
+        if($surround -ne [bool]$row.PSObject.Properties['reverse_frames'] -or
+           ($depth -and $surround -ne [bool]$depth.PSObject.Properties['surround_frames'])){throw 'Incomplete directional counters.'}
+        if($surround -and ($row.reverse_frames -lt 0 -or $row.reverse_frames -gt $row.surround_frames -or
+            $row.surround_frames -gt $row.reprojected -or ($depth -and
+            ($row.surround_frames -lt $depth.surround_frames -or $row.reverse_frames -lt $depth.reverse_frames)))){
+            throw 'Directional counters disagree with projected frames.'
+        }
+        # Each native report writes the submission/upload counters immediately
+        # before depth. Keep both timestamps to exclude partial sweep intervals.
+        $stamp=[DateTime]::ParseExact($time,'HH:mm:ss:fff',[cultureinfo]::InvariantCulture).TimeOfDay
+        $samples.Add(@{start=$previousStamp.TotalMilliseconds;end=$stamp.TotalMilliseconds;frames=$previous;depth=$row})
         $depth=$row
     }else{$final=$row}
 }
 if(!$final -or !$depth -or $frames -le 0 -or $seconds -le 0 -or $depth.reprojected -le 0 -or
-   $final.submitted -lt $previous.submitted){throw 'Incomplete live compositor evidence.'}
+   $final.submitted -lt $previous.submitted -or $final.uploaded -lt $previous.uploaded -or
+   $final.uploaded -gt $stream.published_frames){throw 'Incomplete live compositor evidence.'}
 
 # Only count each acknowledged view once. Repeated polls do not constitute
 # camera updates. The initial view before the scripted turn may face away.
@@ -98,17 +137,68 @@ $z=$views | Measure-Object z -Minimum -Maximum
 if($changes -lt 50 -or !$x.Count -or $x.Minimum -gt -.8 -or $x.Maximum -lt -.25 -or $z.Minimum -gt -.14 -or $z.Maximum -lt .14){
     throw 'The expected horizontal and vertical turns were not observed.'
 }
+# The first half second includes the abrupt reversal into the pan. The last
+# observation precedes camera reset. Earlier drivers did not save UTC times.
+$pan=$null
+$turnWindow=$null
+if($sweep[0].PSObject.Properties['observed_utc_ms']){
+    $origin=[DateTimeOffset]::FromUnixTimeMilliseconds($sweep[0].observed_utc_ms).LocalDateTime.TimeOfDay.TotalMilliseconds
+    $span=$sweep[-1].observed_utc_ms-$sweep[0].observed_utc_ms
+    if([math]::Abs($span-1000*($sweep[-1].t-$sweep[0].t)) -gt 500){throw 'Sweep clocks differ.'}
+    # Bracket both abrupt cuts with full counter samples. Exclude initial
+    # world attach, where the disposable player can spawn far from the host.
+    $before=$null;$after=$null
+    foreach($sample in $samples){
+        $offset=(($sample.end-$origin+129600000)%86400000)-43200000
+        if($offset -le -500){$before=$sample}
+        if($offset -ge $span+500){$after=$sample;break}
+    }
+    if($before -and $after){
+        $first=$before.depth;$last=$after.depth
+        $turnWindow=[ordered]@{
+            considered=$last.considered-$first.considered
+            reprojected=$last.reprojected-$first.reprojected
+            skipped_world_frames=($last.considered-$first.considered)-($last.reprojected-$first.reprojected)
+            basis_rejections=$last.basis-$first.basis
+            reverse_frames=if($surround){$last.reverse_frames-$first.reverse_frames}
+        }
+    }
+    $inside=@(foreach($sample in $samples){
+        $start=($sample.start-$origin+86400000)%86400000
+        $end=($sample.end-$origin+86400000)%86400000
+        if($start -ge 500 -and $start -le $end -and $end -le $span){$sample}
+    })
+    if($inside.Count -lt 2){throw 'No complete native counter interval inside the timed pan.'}
+    $a=$inside[0];$b=$inside[-1]
+    $duration=(($b.start-$a.start+86400000)%86400000)/1000
+    $considered=$b.depth.considered-$a.depth.considered
+    $projected=$b.depth.reprojected-$a.depth.reprojected
+    if($duration -le 0 -or $considered -le 0 -or $projected -gt $considered){throw 'Invalid pan counters.'}
+    $pan=[ordered]@{
+        seconds=$duration;host_fps=[math]::Round(($b.frames.submitted-$a.frames.submitted)/$duration,2)
+        upload_fps=[math]::Round(($b.frames.uploaded-$a.frames.uploaded)/$duration,2)
+        considered=$considered;reprojected=$projected;skipped_world_frames=$considered-$projected
+        surround_frames=if($surround){$b.depth.surround_frames-$a.depth.surround_frames}
+        reverse_frames=if($surround){$b.depth.reverse_frames-$a.depth.reverse_frames}
+    }
+}
 $tail=$movement.ViewTiming.Samples
 [pscustomobject][ordered]@{
     run=$run;normal_shutdown=$true;physical_input_verified=$false;visual_verified=$false
     periodic_host_fps=[math]::Round($frames/$seconds,2);periodic_frames=$frames;periodic_seconds=[math]::Round($seconds,3)
+    periodic_upload_fps=[math]::Round($uploads/$seconds,2);periodic_uploads=$uploads
+    guest_published_fps=$publishedFps;guest_published=$stream.published_frames
     final_submitted=$final.submitted;final_uploaded=$final.uploaded;final_dropped=$final.dropped
     considered=$depth.considered;reprojected=$depth.reprojected;strict_fallback=$depth.strict_fallback
+    skipped_world_frames=$depth.considered-$depth.reprojected;pan=$pan;including_turns=$turnWindow
+    surround_frames=if($surround){$depth.surround_frames}
+    reverse_frames=if($surround){$depth.reverse_frames}
     reprojected_percent=[math]::Round(100*$depth.reprojected/$depth.considered,3)
     no_sample=$depth.no_sample;bad_view=$depth.bad_view;bad_source=$depth.bad_source
     sweep_run_tagged=$tagged;sweep_views=$views.Count;sweep_direction_changes=$changes
     negative_x_range=@($x.Minimum,$x.Maximum);z_range=@($z.Minimum,$z.Maximum)
     sweep_first_observation_age_ms=Get-Distribution $views.age
+    orientation_age_at_draw_ms=$axes
     tail_request_to_aim_ms=Get-Distribution @(foreach($r in $tail){if($r.AimPublished){$r.AimPublicationUtcMs-$r.RequestedUtcMs}})
     tail_request_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published){$r.ViewPublicationUtcMs-$r.RequestedUtcMs}})
     completed_readbacks=$capture.completed;uncompleted_at_stop=$outstanding
