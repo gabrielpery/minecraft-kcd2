@@ -22,7 +22,7 @@ if(Test-Path -LiteralPath $worldIdentityPath){
  if($worldIdentity.schema -ne 1 -or $worldIdentity.kind -cne 'minecome_play_world_v1' -or $worldIdentity.level -cne $Level){throw 'This persistent MineCome instance belongs to a different KCD2 level. Use its original -Level or a different -InstanceDirectory.'}
 }
 if(-not(Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe') -PathType Leaf)){throw "Java is missing at $JavaHome. Set -JavaHome to your installed JDK; administrator mode is unnecessary."}
-$plan=Get-MineComePlayPlan $BundleDirectory
+$plan=Get-MineComePlayPlan $BundleDirectory $InstanceDirectory $Level
 $gameRoot=Split-Path -Parent (Split-Path -Parent $plan.ToolsBin)
 if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome-diagnostics.pak'))){throw 'The MineCome diagnostics package is missing from the official tools installation.'}
 function Assert-PlayNoClient {
@@ -55,7 +55,7 @@ function Wait-PlayGameClosed($Game){
 Assert-PlayNoClient
 $game=Get-PlayGame
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -63,6 +63,12 @@ $playMutex=[Threading.Mutex]::new($false,('Local\MineComePlay_'+$rootHash));$pla
 try{
  try{$playLocked=$playMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$playLocked=$true}
  if(-not $playLocked){throw 'MineCome Play is already preparing or running a session. Use its existing window.'}
+ if($plan.ExpiredArm){
+  Assert-PlayNoClient
+  $archived=Move-MineComeExpiredPlayArm $InstanceDirectory $Level $plan.ExpiredArm.Hash
+  if($archived){Write-Host "Archived the previous expired HUD activation in $archived"}
+ }
+ Assert-MineComeGameplayNoArms $plan.ToolsBin
 Write-Host 'MineCome: preparing your saved Minecraft world inside KCD2.'
 Write-Host 'This uses the separate KCD2 development world; retail saves are not loaded.'
 if(-not $plan.Installed){

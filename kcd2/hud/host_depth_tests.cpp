@@ -14,6 +14,51 @@ static void check(bool value,const char *message) { if (!value) throw std::runti
 int wmain(int argc,wchar_t **argv) {
     try {
         {
+            struct bindings {
+                std::uint64_t pipeline{12},root_layout{43};
+                api::resource source_depth{55};
+                std::unordered_map<std::uint64_t,api::buffer_range> buffers;
+                std::unordered_map<std::uint32_t,unsigned> tables;
+                api::viewport viewport{0,0,2560,1440,0,1};
+            } list;
+            constexpr auto key=(std::uint64_t(3)<<32)|4;
+            list.buffers[key]={api::resource{111},512,2048};
+            direct_draw prior{7,12,43,key,list.source_depth,list.buffers[key],list.viewport};
+            check(prior.matches(list,7) && !prior.matches(list,8),"repeat requires matching live epoch");
+            list.tables[2]=17;
+            check(prior.matches(list,7),"unrelated table does not change direct camera binding");
+            list.tables[3]=17;
+            check(!prior.matches(list,7),"a changed table alias needs a fresh lookup");
+            list.tables.clear();
+            auto other=list;
+            other.viewport.min_depth=.5f;check(!prior.matches(other,7),"changed viewport");
+            other=list;other.source_depth={56};check(!prior.matches(other,7),"changed depth");
+            other=list;++other.root_layout;check(!prior.matches(other,7),"changed layout");
+            other=list;++other.pipeline;check(!prior.matches(other,7),"changed pipeline");
+            other=list;++other.buffers[key].offset;check(!prior.matches(other,7),"changed camera offset");
+            other=list;--other.buffers[key].size;check(!prior.matches(other,7),"changed range size");
+            other=list;other.buffers[key].buffer={121};check(!prior.matches(other,7),"changed camera buffer");
+            list.buffers.clear();check(!prior.matches(list,7),"missing root");
+        }
+        {
+            command_records<unsigned> lists;
+            std::array<std::jthread,8> workers;
+            for(unsigned i=0;i<workers.size();++i)workers[i]=std::jthread([&,i]{
+                for(unsigned j=0;j<2000;++j){
+                    auto *cmd=reinterpret_cast<api::command_list *>(std::uintptr_t(0x1000+16*(i%4)));
+                    auto &bucket=lists.for_list(cmd);
+                    std::scoped_lock guard(bucket.mutex);
+                    ++bucket.entries[cmd];
+                }
+            });
+            for(auto &worker:workers)worker.join();
+            unsigned count=0;
+            lists.each([&](auto *,unsigned n){check(n==4000,"command list retained all concurrent bind updates");++count;});
+            check(count==4,"unrelated command list state remains separate");
+            lists.clear();
+            lists.each([](auto *,unsigned){throw std::runtime_error("list retained after device reset");});
+        }
+        {
             std::mutex mutex;std::atomic<std::uint64_t> contention{0};std::uint64_t waits=0;
             std::unique_lock held(mutex);
             auto skipped=std::async(std::launch::async,[&]{return lock_recording(mutex,false,contention).owns_lock();});
@@ -217,6 +262,20 @@ float4 main(float4 position:SV_Position):SV_Target {
             check(!descriptors.find_view(cpu,20)&&descriptors.find_view(gpu,32).has_value(),"CPU descriptor reuse does not rewrite captured GPU SRV copy");
             descriptors.erase_resource(depth_view.resource);
             check(!descriptors.find_view(gpu,32),"destroyed depth resource invalidates copied SRV proof");
+            descriptors.clear();
+            for(unsigned i=0;i<100;++i)descriptors.update(cpu,i,a_range);
+            descriptors.copy(cpu,0,gpu,100,100);
+            for(unsigned i=0;i<100;i+=2)descriptors.update(gpu,100+i,b_range);
+            descriptors.erase_heap(cpu);
+            descriptors.erase_resource(a_range.buffer);
+            for(unsigned i=0;i<100;++i){
+                check(!descriptors.find(cpu,i),"removed heap retains no indexed slots");
+                auto range=descriptors.find(gpu,100+i);
+                check(i%2?!range:range && range->buffer==b_range.buffer,"overwritten slots survive prior resource release");
+            }
+            descriptors.update(cpu,4,a_range);
+            descriptors.erase_resource(b_range.buffer);
+            check(descriptors.find(cpu,4)&&!descriptors.find(gpu,100),"reused resource handle has independent aliases");
             api::depth_stencil_desc depth_state;
             check(classify_depth(depth_state)==depth_access::writing,"enabled writable depth is a writer");
             depth_state.depth_func=api::compare_op::never;

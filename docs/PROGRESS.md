@@ -1,4 +1,80 @@
-# MineCome progress — 2026-11-17
+# MineCome progress — 2026-12-13
+
+## Camera alignment and Play performance
+
+**Installed and tested in both games.** The previous renderer could draw a
+captured Minecraft image at its old screen coordinates when reprojection
+failed. In the November Play log, 517 of 4,267 frames failed camera validation.
+The first rejection included a roughly 28° turn. The compiled shader now
+projects a marker from that recorded view to within 0.12 pixels of an
+independently computed point at 1280×720. A separate yaw sweep, near/far
+overlap, camera cut and missing-proof cases pass. With no verified view the
+world layer stays transparent while hands and HUD remain visible.
+
+### Live camera sweep
+
+The normal Play launcher reopened a separate copy of the saved airborne world
+with six blocks added by a fixture. The same 21-second turn sequence ran on
+three successive builds. The frame rates below use KCD2 compositor submissions
+between the first and last periodic counters in each run, about 45 seconds.
+
+| Build | Native frames/s | Reprojected / considered |
+| --- | ---: | ---: |
+| First alignment, command recording and buffer reuse changes | 51.78 | 2,549 / 2,559 |
+| Deferred descriptor resolution and repeated-draw checks | 49.94 | 2,455 / 2,469 |
+| Resource-to-descriptor index added | 98.90 | 4,835 / 4,859 |
+
+The last change removed a scan of the full descriptor registry during each
+resource release. The last five-second report included 67,557 releases since
+startup. The middle run saved cleanly but a PowerShell output error lost its
+separate sweep observations. Its numbers come from the native log. The final
+run used the corrected test and recorded 377 distinct acknowledged camera
+samples. The last 64 request-to-aim times had a median of 52 ms and a 95th
+percentile of 67 ms. Of 1,214 completed Minecraft readbacks, 1,212 reused buffers.
+There were zero dropped uploads, source pauses or boundary pauses. Reopening
+preserved all six blocks and the saved position. All 22 original save files
+matched their backup by SHA-256.
+
+The native frame rate includes reuse of the last captured image in the current
+camera. Minecraft delivered 1,174 uploads over about 55 seconds. These tests
+measure different parts of the pipeline. Fast cuts can still briefly hide
+world content, and newly visible surfaces need another guest image. Visual
+smoothness, individual foliage pixels and end-to-end mouse latency were not
+measured. The user's previous free-play session averaged 38.78 native frames/s
+in different conditions, so it is only a historical reference.
+
+### Resume and regression coverage
+
+The first attempt exposed stale native head data after a distant initial
+position restore. A bounded first-person check now handles that transition.
+Hovering or moving back into known terrain no longer requires extra clearance
+on the opposite edge. The full player footprint and outward braking checks
+remain in force. Play can archive an expired activation after validating the
+closed session and matching world. Recovery refuses unknown or active files.
+
+Run identifiers under `runtime/evidence/` are `e26ad38f3e9743fe88529b2a482e72c7`,
+`4865e42ad45a4ad7a83e5235d78d7609` and `0112628dd9974801a0fca3a52f99144e`.
+See [camera turn check](GAMEPLAY_SESSION.md#camera-turn-check) for the driver
+and replay verifier. Five native tests passed, including the real compiled
+effect. The Minecraft stream, cadence, render timing, movement, terrain,
+admission, glide, Lua movement, PowerShell worker, launcher, session guard and
+recovery tests passed.
+
+### Third-person follow-up
+
+The final build completed six strides in each third-person view, movement
+suppression in inventory and the return to first person. The camera and body
+were restored. Depth verification counted 378/378 reprojected frames in the
+complete stationary interval and 895/902 in the walking sequence. Those
+intervals are subsets of the test. They measure camera and depth continuity.
+Visual foliage appearance remains unverified.
+
+Run `99ba4ae83d9d4f36a6fca3c4c225a74e` followed one tools timeout during level
+loading before Minecraft started. The first depth replay used the entire
+ReShade process log and rejected its startup records, which have no run ID.
+That failure is preserved. The passing replay in the sibling `-session-log`
+directory uses the launcher's unmodified, run-specific `native-hud.log` and
+hash-matched copies of all three source receipts.
 
 ## Elytra and rocket flight
 

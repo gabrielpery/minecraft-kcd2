@@ -55,6 +55,7 @@ public final class HudStreamProducer implements AutoCloseable {
     private final boolean physicalMovement,walkingAimedFixture;
     private final HudMovementSession movementSession;
     private final AtomicReference<Frame> latest=new AtomicReference<>();
+    private final HudLayerPixels.ReadbackPool readbackPool;
     private final AtomicReference<String> terminal=new AtomicReference<>(),failure=new AtomicReference<>();
     private final AtomicReference<JsonObject> finalEvidence=new AtomicReference<>();
     private final AtomicReference<JsonArray> fixtureTargets=new AtomicReference<>();
@@ -74,6 +75,11 @@ public final class HudStreamProducer implements AutoCloseable {
         this(root,directory,identity,save,genuine,0);
     }
     public HudStreamProducer(Path root,Path directory,Identity identity,String save,boolean genuine,int inputMode) {
+        this(root,directory,identity,save,genuine,inputMode,null);
+    }
+    HudStreamProducer(Path root,Path directory,Identity identity,String save,boolean genuine,int inputMode,HudLayerPixels.ReadbackPool readbackPool) {
+        if(readbackPool!=null&&frameFormat!=2)throw new IllegalArgumentException("Reusable readbacks require layered gameplay");
+        this.readbackPool=readbackPool;
         if(!root.isAbsolute() || !directory.isAbsolute() || save==null || !(gameplay?save.equals(dev.minecome.gameplay.GameplayWorld.SAVE_NAME):save.matches("MineCome-HudStream-[0-9a-f-]{36}")))
             throw new IllegalArgumentException("Invalid owned stream output path/save");
         if(inputMode<0 || inputMode>2 || gameplay&&(!genuine||inputMode==2))throw new IllegalArgumentException("Invalid input mode");
@@ -138,9 +144,13 @@ public final class HudStreamProducer implements AutoCloseable {
             throw new IllegalStateException("Pointer stage not allowed/already queued");
     }
     public void offer(Frame frame) {
-        if(!isReady() || terminal.get()!=null)return;
-        if(latest.getAndSet(frame)!=null)replaced.incrementAndGet();
+        if(!isReady() || terminal.get()!=null){release(frame);return;}
+        Frame displaced=latest.getAndSet(frame);
+        if(displaced!=null){replaced.incrementAndGet();release(displaced);}
         LockSupport.unpark(worker);
+    }
+    private void release(Frame frame){
+        if(readbackPool!=null&&frame!=null&&frame.layersBottomUp()!=null)readbackPool.release(frame.layersBottomUp());
     }
     public void finish(String result,JsonObject evidence) {
         if(!Set.of("passed","failed","stopped","fixture","input_passed","input_completed","input_cancelled").contains(result))throw new IllegalArgumentException("Invalid stream result");
@@ -225,6 +235,8 @@ public final class HudStreamProducer implements AutoCloseable {
         boolean closed=false,unmapped=false,mappingClosed=false,mutexClosed=false;
         var samples=new JsonArray();var states=new LinkedHashSet<String>();String result="failed";
         var pendingSamples=new ArrayList<Sample>(8);
+        // Layered samples retain their own flattened PNG source. Only the worker sees this scratch.
+        byte[] layeredPayload=null;
         try {
             long remaining=identity.expiresUtcMs()-System.currentTimeMillis();
             if(remaining<=0 || remaining>(gameplay?dev.minecome.gameplay.GameplayMode.MAX_LEASE_MS:180_000))throw new IOException("Initial stream lease outside 1..180000ms");
@@ -273,33 +285,41 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(Thread.interrupted())throw new InterruptedException("HUD publisher interrupted");
                     continue;
                 }
-                long now=System.currentTimeMillis();
-                if(frame.capturedUtcMs()>now+250 || frame.capturedUtcMs()<now-1000){staleDrops++;continue;}
-                if(width!=0 && (frame.width()!=width || frame.height()!=height))throw new IOException("Stream dimensions changed");
-                if((frame.layersBottomUp()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
-                JsonObject meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
-                publicationStage("pixel_conversion");long convertAt=System.nanoTime();
-                byte[] payload=frameFormat==2?HudLayerPixels.straightTopLeft(frame.layersBottomUp(),frame.width(),frame.height()):HudPixels.straightTopLeft(frame.bottomUp(),frame.width(),frame.height());
-                maxConversionNanos=Math.max(maxConversionNanos,System.nanoTime()-convertAt);
-                publicationStage("mapping_mutex");
-                if(!lock(api,mutex)){skippedBusy++;continue;}
                 try {
-                    publicationStage("mapping_write");long writeAt=System.nanoTime();
-                    width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
-                    byte[] head=header(identity,pid,start,++sequence,lastCaptured,width,height,selected,screen,1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
-                    view.write(HEADER_BYTES,payload,0,payload.length);view.write(0,head,0,head.length);
-                    lastCamera=meta.has("world_camera")?meta.getAsJsonObject("world_camera").deepCopy():null;
-                    maxMapWriteNanos=Math.max(maxMapWriteNanos,System.nanoTime()-writeAt);
-                } finally {unlock(api,mutex);}
-                published.incrementAndGet();
-                long publishedAt=System.nanoTime();if(lastPublishedAt!=0)maxPublicationGapNanos=Math.max(maxPublicationGapNanos,publishedAt-lastPublishedAt);lastPublishedAt=publishedAt;
-                lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
-                String stage=meta.get("state").getAsString();
-                if(recordSampleState(states,stage,walkingAimedFixture)) {
-                    String name="sample-"+stage+".png";
-                    byte[] sample=frameFormat==2?HudPixels.straightTopLeft(frame.bottomUp(),width,height):payload;
-                    meta.addProperty("width",width);meta.addProperty("height",height);meta.addProperty("sequence",sequence);pendingSamples.add(new Sample(sample,width,height,meta,name));
-                }
+                    long now=System.currentTimeMillis();
+                    if(frame.capturedUtcMs()>now+250 || frame.capturedUtcMs()<now-1000){staleDrops++;continue;}
+                    if(width!=0 && (frame.width()!=width || frame.height()!=height))throw new IOException("Stream dimensions changed");
+                    if((frame.layersBottomUp()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
+                    JsonObject meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+                    publicationStage("pixel_conversion");long convertAt=System.nanoTime();
+                    byte[] payload;
+                    if(frameFormat==2){
+                        if(layeredPayload==null||layeredPayload.length!=frame.layersBottomUp().length)
+                            layeredPayload=new byte[frame.layersBottomUp().length];
+                        HudLayerPixels.straightTopLeft(frame.layersBottomUp(),frame.width(),frame.height(),layeredPayload);
+                        payload=layeredPayload;
+                    }else payload=HudPixels.straightTopLeft(frame.bottomUp(),frame.width(),frame.height());
+                    maxConversionNanos=Math.max(maxConversionNanos,System.nanoTime()-convertAt);
+                    publicationStage("mapping_mutex");
+                    if(!lock(api,mutex)){skippedBusy++;continue;}
+                    try {
+                        publicationStage("mapping_write");long writeAt=System.nanoTime();
+                        width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
+                        byte[] head=header(identity,pid,start,++sequence,lastCaptured,width,height,selected,screen,1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
+                        view.write(HEADER_BYTES,payload,0,payload.length);view.write(0,head,0,head.length);
+                        lastCamera=meta.has("world_camera")?meta.getAsJsonObject("world_camera").deepCopy():null;
+                        maxMapWriteNanos=Math.max(maxMapWriteNanos,System.nanoTime()-writeAt);
+                    } finally {unlock(api,mutex);}
+                    published.incrementAndGet();
+                    long publishedAt=System.nanoTime();if(lastPublishedAt!=0)maxPublicationGapNanos=Math.max(maxPublicationGapNanos,publishedAt-lastPublishedAt);lastPublishedAt=publishedAt;
+                    lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
+                    String stage=meta.get("state").getAsString();
+                    if(recordSampleState(states,stage,walkingAimedFixture)) {
+                        String name="sample-"+stage+".png";
+                        byte[] sample=frameFormat==2?HudPixels.straightTopLeft(frame.bottomUp(),width,height):payload;
+                        meta.addProperty("width",width);meta.addProperty("height",height);meta.addProperty("sequence",sequence);pendingSamples.add(new Sample(sample,width,height,meta,name));
+                    }
+                } finally {release(frame);}
             }
             if(result.equals("passed") && (!genuine || published.get()<30 || !states.containsAll(HudPhysicalMovementMode.fixture(System.getProperties())?
                     Set.of("fixture_inventory_blocked","fixture_scripted_walking"):Set.of("hotbar_slot0","hotbar_slot1","inventory_screen","hotbar_slot2"))))
@@ -335,7 +355,7 @@ public final class HudStreamProducer implements AutoCloseable {
         } catch(Exception e) {failure.compareAndSet(null,e.toString());result="failed";}
         finally {
             publicationStage("terminal_closed_publication");
-            ready.set(false);latest.set(null);
+            ready.set(false);release(latest.getAndSet(null));
             if(api!=null && view!=null && mutex!=null)try {
                 // Three bounded attempts; never wait indefinitely to close a foreign-owned mutex.
                 for(int attempt=0;attempt<3 && !closed;attempt++)if(lock(api,mutex))try {

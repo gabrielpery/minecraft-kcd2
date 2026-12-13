@@ -1,26 +1,67 @@
 package dev.minecome.hud;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
+import java.util.concurrent.atomic.AtomicReference;
+
 /** Format2: overlay RGBA, world RGBA, raw GL depth float32; each plane is equally sized. */
 final class HudLayerPixels {
+    private static final VarHandle RGBA=MethodHandles.byteArrayViewVarHandle(int[].class,ByteOrder.LITTLE_ENDIAN);
+    private static final byte[] STRAIGHT=straightAlphaTable();
     private HudLayerPixels() {}
+    private static byte[] straightAlphaTable(){
+        byte[] table=new byte[256*256];
+        for(int a=1;a<256;a++)for(int c=0;c<256;c++)
+            table[(a<<8)|c]=(byte)Math.min(255,(c*255+a/2)/a);
+        return table;
+    }
+
+    /** One spare raw frame. An in-use frame is exclusively owned by readback, mailbox or publisher. */
+    static final class ReadbackPool {
+        private final AtomicReference<byte[]> spare=new AtomicReference<>();
+        private long allocated,reused; // Render-thread counters.
+        byte[] acquire(int width,int height){
+            int bytes=byteSize(width,height);
+            byte[] buffer=spare.getAndSet(null);
+            if(buffer!=null&&buffer.length==bytes){reused++;return buffer;}
+            allocated++;
+            return new byte[bytes];
+        }
+        void release(byte[] buffer){spare.compareAndSet(null,buffer);}
+        long allocated(){return allocated;}
+        long reused(){return reused;}
+    }
     static int byteSize(int width,int height){return Math.multiplyExact(HudPixels.byteSize(width,height),3);}
     static void require(byte[] layers,int width,int height){
         if(layers==null||layers.length!=byteSize(width,height))throw new IllegalArgumentException("Incorrect layered HUD byte count");
     }
     static byte[] straightTopLeft(byte[] bottomUp,int width,int height){
+        byte[] result=new byte[byteSize(width,height)];
+        straightTopLeft(bottomUp,width,height,result);
+        return result;
+    }
+    static void straightTopLeft(byte[] bottomUp,int width,int height,byte[] result){
         require(bottomUp,width,height);int plane=HudPixels.byteSize(width,height),row=width*4;
-        byte[] result=new byte[bottomUp.length];
-        for(int p=0;p<2;p++)for(int y=0;y<height;y++)for(int x=0;x<row;x+=4){
-            int source=p*plane+(height-1-y)*row+x,destination=p*plane+y*row+x,alpha=bottomUp[source+3]&255;
-            result[destination+3]=(byte)alpha;
-            // Opaque world/HUD pixels are already straight alpha. Avoid three
-            // integer divisions per pixel on the latency-sensitive publisher.
-            if(alpha==255){result[destination]=bottomUp[source];result[destination+1]=bottomUp[source+1];result[destination+2]=bottomUp[source+2];}
-            else if(alpha!=0)for(int c=0;c<3;c++)result[destination+c]=(byte)Math.min(255,((bottomUp[source+c]&255)*255+alpha/2)/alpha);
+        require(result,width,height);
+        if(result==bottomUp)throw new IllegalArgumentException("Layer conversion requires independent buffers");
+        for(int p=0;p<2;p++)for(int y=0;y<height;y++){
+            int source=p*plane+(height-1-y)*row,destination=p*plane+y*row;
+            for(int x=0;x<row;x+=4){
+                int pixel=(int)RGBA.get(bottomUp,source+x),alpha=pixel>>>24;
+                // Every destination byte must be overwritten, including last frame's opaque pixels.
+                if(alpha==0)pixel=0;
+                else if(alpha!=255){
+                    int base=alpha<<8;
+                    pixel=(pixel&0xff000000)|(STRAIGHT[base|(pixel&255)]&255)
+                            |((STRAIGHT[base|((pixel>>>8)&255)]&255)<<8)
+                            |((STRAIGHT[base|((pixel>>>16)&255)]&255)<<16);
+                }
+                RGBA.set(result,destination+x,pixel);
+            }
         }
         // Depth is not colour. Preserve all IEEE754 bits, changing row order only.
         for(int y=0;y<height;y++)System.arraycopy(bottomUp,2*plane+(height-1-y)*row,result,2*plane+y*row,row);
-        return result;
     }
     /** Legacy fixture/PNG view only; the transport retains independent layers. */
     static byte[] flattenBottomUp(byte[] layers,int width,int height){

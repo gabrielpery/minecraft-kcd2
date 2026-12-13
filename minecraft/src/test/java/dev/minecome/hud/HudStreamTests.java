@@ -79,6 +79,7 @@ public final class HudStreamTests {
             check(result.get("published_frames").getAsInt()==2 && result.get("samples").getAsJsonArray().size()==1,"bounded samples and actual frame count");
         }finally{p.close();p.awaitFinished(3000);api.UnmapViewOfFile(view);api.CloseHandle(mutex);api.CloseHandle(map);}
         var noMapping=api.OpenFileMapping(WinNT.FILE_MAP_READ,false,liveId.mappingName());check(noMapping==null,"all mapping handles released");if(noMapping!=null)api.CloseHandle(noMapping);
+        reusableLayerPublication(root,parent);
         mouseModeReceipts(root,parent);
         stoneModeReceipts(root,parent);
         System.out.println("HudStreamTests: "+checks+" checks passed; original Win32 transport fixture, no games launched; evidence="+parent);
@@ -115,7 +116,10 @@ public final class HudStreamTests {
             int p=layer*plane+alpha*row+colour*4;
             input[p]=(byte)colour;input[p+1]=(byte)(colour+85);input[p+2]=(byte)(colour+170);input[p+3]=(byte)alpha;
         }
-        byte[] output=HudLayerPixels.straightTopLeft(input,width,height);
+        byte[] output=new byte[input.length];Arrays.fill(output,(byte)0xff);
+        HudLayerPixels.straightTopLeft(input,width,height,output);
+        rejects(()->HudLayerPixels.straightTopLeft(input,width,height,input),"In-place layer conversion would overwrite future source rows");
+        rejects(()->HudLayerPixels.straightTopLeft(input,width,height,new byte[input.length-1]),"Truncated layer destination refused");
         for(int layer=0;layer<2;layer++)for(int alpha=0;alpha<256;alpha++)for(int colour=0;colour<256;colour++){
             int source=layer*plane+alpha*row+colour*4,destination=layer*plane+(255-alpha)*row+colour*4;
             if((output[destination+3]&255)!=alpha)throw new AssertionError("Layer alpha changed");
@@ -128,6 +132,53 @@ public final class HudStreamTests {
         for(int y=0;y<height;y++)for(int x=0;x<row;x++)
             if(output[2*plane+y*row+x]!=input[2*plane+(height-1-y)*row+x])throw new AssertionError("Raw depth bits changed");
         check(true,"Opaque fast path never changes raw depth bits");
+    }
+    private static void reusableLayerPublication(Path root,Path parent)throws Exception {
+        var pool=new HudLayerPixels.ReadbackPool();
+        byte[] first=pool.acquire(1,1),second=pool.acquire(1,1);
+        check(first!=second,"A pending readback cannot be borrowed twice");
+        pool.release(first);
+        check(pool.acquire(1,1)==first,"A completed publication can be reused");
+        pool.release(second);
+        check(pool.acquire(2,1).length==24,"A changed readback size cannot reuse an undersized frame");
+        String gameplay=System.setProperty("minecome.gameplay","true");
+        String world=System.setProperty("minecome.gameplayWorldBlocks","true");
+        try {
+            var id=new HudStreamProducer.Identity(UUID.randomUUID().toString().replace("-",""),123,123456789,System.currentTimeMillis()+15_000);
+            Path folder=parent.resolve("layered-reuse");
+            var producer=new HudStreamProducer(root,folder,id,dev.minecome.gameplay.GameplayWorld.SAVE_NAME,true,0,pool);
+            var api=Kernel32.INSTANCE;
+            WinNT.HANDLE map=null;Pointer view=null;
+            try {
+                producer.start();waitFor(producer::isReady,"Layered worker ready");
+                map=api.OpenFileMapping(WinNT.FILE_MAP_READ,false,id.mappingName());check(map!=null,"Layered mapping opens");
+                view=api.MapViewOfFile(map,WinNT.FILE_MAP_READ,0,0,HudStreamProducer.GAMEPLAY_MAPPING_BYTES);
+                check(view!=null,"Layered view opens");
+                for(int i=0;i<8;i++){
+                    byte[] layers=pool.acquire(1,1);
+                    Arrays.fill(layers,(byte)0);
+                    if(i==0){layers[4]=(byte)255;layers[7]=(byte)255;}
+                    else layers[0]=layers[4]=64; // Nonzero RGB with zero alpha must clear the previous frame.
+                    ByteBuffer.wrap(layers).order(ByteOrder.LITTLE_ENDIAN).putInt(8,0x3f000000+i);
+                    producer.offer(new HudStreamProducer.Frame(1,1,null,System.currentTimeMillis(),0,0,"{\"state\":\"hotbar\"}",layers));
+                    long expected=i+1;
+                    waitFor(()->producer.publishedFrames()==expected&&"awaiting_frame".equals(producer.diagnostics().get("stage").getAsString()),"Layer publication completed");
+                }
+                producer.finish("fixture",null);
+                check(producer.awaitFinished(3000)&&producer.failure()==null,"Layered producer finished");
+                check(pool.reused()==8,"Seven consecutive raw frames returned by the publisher plus one local reuse");
+                check(view.getLong(256)==0&&view.getInt(264)==0x3f000007,"No previous colour remains and final depth bits match");
+                byte[] initial=HudPixels.png(new byte[]{(byte)255,0,0,(byte)255},1,1);
+                check(Arrays.equals(initial,Files.readAllBytes(folder.resolve("sample-hotbar.png"))),"Delayed PNG keeps original world even after reuse");
+            }finally{
+                producer.close();producer.awaitFinished(3000);
+                if(view!=null)api.UnmapViewOfFile(view);
+                if(map!=null)api.CloseHandle(map);
+            }
+        }finally{
+            if(gameplay==null)System.clearProperty("minecome.gameplay");else System.setProperty("minecome.gameplay",gameplay);
+            if(world==null)System.clearProperty("minecome.gameplayWorldBlocks");else System.setProperty("minecome.gameplayWorldBlocks",world);
+        }
     }
     private static void mouseModeReceipts(Path root,Path parent)throws Exception {
         String previous=System.getProperty("minecome.hudStreamLiveMouse");

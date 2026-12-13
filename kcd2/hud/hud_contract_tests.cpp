@@ -75,6 +75,16 @@ int main() {
         check(pixels == expected, "top-left order, transparent/partial/opaque, alpha retained");
         check(!hud::premultiply_rgba(pixels,2,3), "wrong raw byte length rejected");
         check(pixels == expected, "failed premultiply leaves pixels unchanged");
+        std::vector<std::uint8_t> ramp(256*256*4+1);
+        for(unsigned n=0;n<65536;++n){
+            auto *p=ramp.data()+1+n*4;
+            p[0]=n&255;p[1]=255-p[0];p[2]=73;p[3]=static_cast<std::uint8_t>(n>>8);
+        }
+        auto reference=ramp;
+        for(unsigned n=0;n<65536;++n)
+            for(unsigned c=0;c<3;++c)reference[1+n*4+c]=static_cast<std::uint8_t>((reference[1+n*4+c]*(n>>8)+127)/255);
+        check(hud::premultiply_rgba(std::span(ramp).subspan(1),256,256)&&ramp==reference,
+              "every alpha/colour pair, unaligned and independent packed lanes");
         for (unsigned a : {0u,1u,64u,127u,128u,254u,255u}) {
             std::vector<std::uint8_t> pixel{200,100,50,static_cast<std::uint8_t>(a)};
             check(hud::premultiply_rgba(pixel,1,1), "alpha fixture");

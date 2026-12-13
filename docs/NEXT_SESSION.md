@@ -1,6 +1,40 @@
-# Resume checkpoint — 17 November 2026
+# Resume checkpoint — 13 December 2026
 
-## Current checkpoint: Elytra flight and rockets implemented
+## Camera turns and frame time
+
+Use the installed WorldBlocks build `runtime/hud-play-motion-20261213-c`.
+Play discovers it automatically. The normal entry is `Play-MineCome.cmd`.
+Keep the exact executable, ReShade and bundle checks. Earlier builds in the
+December series were restored before installing this one.
+
+Read [the latest results](PROGRESS.md#camera-alignment-and-play-performance)
+before repeating diagnostics. The main issue was drawing a previous world image
+in screen coordinates when the view changed. Only a current presentation with a
+valid depth transform can display the world now. The largest tested speedup came
+from indexing descriptor slots by resource. Native submissions averaged 98.9/s
+in the final automatic run. The guest still delivers about 21 new images/s.
+
+The disposable save at `runtime/gameplay/pan-20261213-a` contains a six-block
+wall southwest of the saved eye. Do not use the user's Play save for a sweep.
+Run `Test-KcdGameplayCameraTurn.ps1` on that copy with a fresh, fully loaded
+tools process, or replay the receipts in
+`runtime/evidence/gameplay-kcd-20261213-210414-0112628dd9974801a0fca3a52f99144e`
+with `Test-GameplayCameraTurnEvidence.ps1`. The first attempt to load the copy
+also exposed a stale head after loading a distant save. The bounded startup fix,
+expired activation recovery and terrain-edge retreat now have regressions.
+
+Third-person walking, inventory suppression, return to first person, stationary
+depth and walking reprojection also passed with this build. Use the run-specific
+log for depth replay as described in [progress](PROGRESS.md#third-person-follow-up).
+Both test processes were closed normally and the default Play preflight passed.
+
+If fast turns expose missing surfaces at the screen edges, measure a wider
+world-only capture against its resolution cost. Keep the real lens metadata
+and foreground HUD separate. Outstanding subjective issues include physical
+input latency and individual foliage pixels. The automated sweep measures
+camera acknowledgements and composition. It cannot judge mouse feel.
+
+## Previous checkpoint — Elytra flight and rockets
 
 Normal Play/WorldBlocks supports vanilla Elytra equip/jump/glide/steer and
 main-hand rocket boost. Inventory/chat/stale authority hold only the exact client
@@ -678,13 +712,13 @@ flight, Steve/hands, F5/mouse look, block shapes/outlines/building and camera
 collision. Survival/NPC combat, Elytra, broader blocks and host collision remain
 product work. Do not restart completed manual control tests.
 
-## Current renderer increment
+## Historical renderer increment before the December camera fix
 
-World colour AND depth are now reprojected to the current native camera by the
-actual MineComeWorldHud.fx. Independent source-pixel quads and reciprocal-depth
-MAX arbitration preserve separate surfaces; holes remain transparent. HUD/hands
-stay unchanged. Exact source size 1280×720, native projection/jitter retained,
-0.75m/20° bound. Strict same-UV fallback remains at 3cm.
+MineComeWorldHud.fx reprojects world colour and depth into the native camera.
+Independent source-pixel quads and reciprocal-depth MAX arbitration preserve
+separate surfaces. Holes remain transparent. Hands and the HUD stay unchanged.
+The source size is 1280×720 and the renderer retains native projection and jitter.
+The old 0.75 m and 20° limits and strict fallback were superseded in December.
 
 Source camera UTC must be valid within 250ms AT CAPTURE. Image and unique current
 native proof each remain within 250ms at presentation. No timestamp renewal and

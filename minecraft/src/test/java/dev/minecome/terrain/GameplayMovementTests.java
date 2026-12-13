@@ -46,6 +46,9 @@ public final class GameplayMovementTests {
         check(!gate.allowsFlight(new GameplayBoundary.Motion(0,81.8,0,0,.12,0,false),0,0,1,0,.05,false),"flight ceiling includes future vertical coast");
         check(gate.allowsFlight(new GameplayBoundary.Motion(0,81.8,0,0,0,0,false),0,0,-1,0,.05,false),"flight ceiling allows descent");
         check(gate.allowsFlight(new GameplayBoundary.Motion(0,82,0,0,0,0,false),0,0,-1,0,.05,false),"exact ceiling checkpoint can descend");
+        check(gate.allowsFlight(new GameplayBoundary.Motion(0,82,0,0,0,0,false),0,0,0,0,.05,false),"exact ceiling checkpoint can hover");
+        check(!gate.allowsFlight(new GameplayBoundary.Motion(0,82,0,0,0,0,false),0,0,1,0,.05,false),"exact ceiling checkpoint cannot climb");
+        check(!gate.allowsFlight(new GameplayBoundary.Motion(0,82,0,0,.001,0,false),0,0,-1,0,.05,false),"descent input cannot bypass upward coast");
         check(!gate.allowsFlight(new GameplayBoundary.Motion(0,81.8,0,0,.12,0,false),0,0,0,0,.05,false),"neutral upward coast still requires a safe stopping envelope");
         check(gate.allowsFlight(new GameplayBoundary.Motion(0,64.1,0,0,-.2,0,false),0,0,-1,0,.05,false),"landing uses actual ground collision");
         check(!gate.allowsFlight(new GameplayBoundary.Motion(0,67,0,0,0,0,false),0,0,0,0,.1,false),"boosted nondefault flight speed stays outside native speed contract");

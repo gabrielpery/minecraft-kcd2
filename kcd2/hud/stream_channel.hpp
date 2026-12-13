@@ -2,6 +2,7 @@
 #include "stream_contract.hpp"
 #include <Windows.h>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace minecome::hud::stream {
@@ -45,7 +46,12 @@ private:
     Handle mapping_, mutex_, producer_, target_;
     const std::uint8_t *mapped_ = nullptr;
     Validator validator_;
-    std::vector<std::uint8_t> snapshot_;
+    // The last reader returns storage, even when it outlives this channel.
+    // Keep one spare in addition to the worker and published frames.
+    struct Spare { std::mutex mutex; std::vector<std::uint8_t> bytes; };
+    std::shared_ptr<Spare> spare_ = std::make_shared<Spare>();
+    std::vector<std::uint8_t> scratch_;
+    std::size_t payload_bytes_ = 0;
     bool opened_ = false;
 };
 } // namespace minecome::hud::stream

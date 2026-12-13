@@ -69,12 +69,29 @@ local function normal(s,p)
  local f,u=s.forward,s.up
  return math.abs(f.x*f.x+f.y*f.y+f.z*f.z-1)<=0.05 and math.abs(u.x*u.x+u.y*u.y+u.z*u.z-1)<=0.05 and math.abs(f.x*u.x+f.y*u.y+f.z*u.z)<=0.05
 end
+-- A distant saved position can move the native feet and first-person camera
+-- one callback before GetHeadPos follows (run 8f93688573494cf1bcd02fea3f8afc2d).
+-- Only bridge that exact old readback after the first verified write. Use
+-- System's actual view, never the requested pose, and retire on convergence.
+local function settle_resume_head(s,p)
+ local r=p and p.resume_head
+ if not r then return end
+ if p.camera_owned or p.requested_mode~=0 or posed_eye(p) or distance(s.head_position,s.position)<=3 then
+  p.resume_head=nil;return
+ end
+ local now=clock()
+ if now and now>=r.at and now-r.at<=.25 and distance(s.head_position,r.before)<=.35
+  and distance(s.camera,plus(s.position,r.offset))<=.35 then
+  s.head_position=copy(s.camera)
+ end
+end
 local function safe(s,p)
  if not s.entity or s.entity~=player or s.id==nil or field(s.entity,'id')~=s.id or not vector(s.position) or not vector(s.velocity) then return 'player_unavailable' end
  if type(s.id)~='userdata' and not(finite(s.id) and s.id>0 and s.id==math.floor(s.id)) then return 'identity_unavailable' end
  for _,f in ipairs(s.flags) do if not f.ok or type(f.value)~='boolean' or f.value then return 'unsafe_player_state' end end
  if not s.link_ok or (s.link~=nil and s.link~=0) then return 'linked_player' end
  if not normal(s,p) then return 'camera_unavailable' end
+ settle_resume_head(s,p)
  if p and p.allow_perspective and (distance(camera_eye(s,p),s.position)>3 or not unit(s.head_direction) or not up_for(unit(s.head_direction))) then return 'head_camera_unavailable' end
  if p and (s.entity~=p.entity or s.id~=p.id or (s.link==nil)~=p.link_nil) then return 'player_changed' end
  if p and distance(s.position,p.last_owned)>0.35 then return 'unexpected_player_navigation' end
@@ -472,6 +489,10 @@ function MineCome_GameplayMovementTick(data)
   if distance(s.position,target)>(exact_lifecycle and 0 or 0.0001) then
    local ok,v=pcall(p.entity.SetWorldPos,p.entity,copy(target));local observed=snapshot()
    if not ok or v==false or observed.entity~=p.entity or observed.id~=p.id or distance(observed.position,target)>0.05 then return finish(p,'position_write_failed') end
+   if p.writes==0 and p.latest.first and p.allow_perspective and not p.camera_owned and p.requested_mode==0
+    and not posed_eye(p) and distance(s.head_position,observed.position)>3 then
+    p.resume_head={at=t,before=copy(s.head_position),offset=plus(s.camera,scale(s.position,-1))}
+   end
    p.writes=p.writes+1;p.last_owned=copy(observed.position)
   end
   if f==1 then p.applied=p.latest.seq end

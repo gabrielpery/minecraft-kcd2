@@ -202,6 +202,15 @@ $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
 function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
+    if($WorldBlocks -and $Context.FixtureFault -eq 'pipeline' -and $pendingViewRequest -and $body.Contains('GameplayMovementPose(')){
+        # The 60ms ACK should have arrived during the previous 70ms movement
+        # write. Inspect the actual guest file at dispatch, before this pose's
+        # simulated HTTP response could unblock a late camera reader.
+        $currentAim=[IO.File]::ReadAllText($aimFile)|ConvertFrom-Json
+        if($currentAim.seq -eq $pendingViewRequest.Sequence -and $currentAim.utc_ms -eq $pendingViewRequest.RequestedUtcMs){
+            $Shared['FixtureEarlyAimCount']++
+        }
+    }
     if($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait'){
         $combat=$null
         if($body.Contains('GameplayCombatBegin')){$combat=@{schema=1;run=$Identity.Run;event='begin';result='ready';active=$true;lock_policy_active=$true}}
@@ -331,6 +340,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $shared['FixtureFlushes']=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
         $shared['FixturePublications']=[Collections.Concurrent.ConcurrentQueue[object]]::new()
         $shared['FixtureAimPublications']=[Collections.Concurrent.ConcurrentQueue[object]]::new()
+        $shared['FixtureEarlyAimCount']=0
         $shared['FixtureSleeps']=[Collections.Concurrent.ConcurrentQueue[object]]::new()
         $cancel=[Threading.CancellationTokenSource]::new();$runspace=[RunspaceFactory]::CreateRunspace();$runspace.Open()
         $shared['FixtureCancel']=$cancel
@@ -349,7 +359,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Start-Sleep -Milliseconds 10
         }while($watch.ElapsedMilliseconds -lt 3000 -and -not $async.IsCompleted)
         $cancel.Cancel();Require ($async.AsyncWaitHandle.WaitOne(2000)) 'WorldBlocks worker cleanup timed out.'
-        $null=$pipeline.EndInvoke($async);Require (-not $pipeline.HadErrors) ('WorldBlocks worker errors: '+[string]$pipeline.Streams.Error)
+        $null=$pipeline.EndInvoke($async);Require (-not $pipeline.HadErrors) ("WorldBlocks worker errors ($($case.Perspective), $($case.Fault), $cameraFault): "+($pipeline.Streams.Error|Out-String)+$shared['Snapshot'].Failure)
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
         $commands=@($shared['FixtureCommands'].ToArray())
@@ -451,9 +461,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                     if($previous -ge 0 -and $next -gt $previous+1 -and @($commands[($previous+1)..($next-1)]|Where-Object {$_ -match 'GameplayMovementPose'}).Count){$poseGaps++}
                 }
                 Require ($overlaps -ge 2 -and $shortIntervals -ge 2) "Camera pipeline did not overlap60ms native ACK waits with70ms publication: overlaps=$overlaps short_intervals=$shortIntervals."
+                Require ($shared['FixtureEarlyAimCount'] -ge 2) 'Ready camera ACKs still waited behind the next pose dispatch.'
                 Require ($poseGaps -ge 2 -and $s.PoseCount -ge $s.ViewCount) 'Pipelined ACKs starved the outer pose loop.'
                 Require ($shared['FixtureCancellationWasPending'] -and $shared['FixtureSamples'].Count -gt $s.ViewCount -and $s.Terminal.result -ceq 'explicit_stop') 'Cancellation did not exercise cleanup with a prefetched view outstanding.'
-                Write-Output "HOST_PIPELINE overlaps=$overlaps shortened_intervals=$shortIntervals pose_gaps=$poseGaps"
+                Write-Output "HOST_PIPELINE overlaps=$overlaps shortened_intervals=$shortIntervals pose_gaps=$poseGaps early_cameras=$($shared['FixtureEarlyAimCount'])"
             }
         }
         if(-not $case.Fault -and $cameraFault -notin @('mutate','regress')){

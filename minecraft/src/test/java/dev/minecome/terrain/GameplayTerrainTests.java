@@ -25,6 +25,22 @@ public final class GameplayTerrainTests {
         check(east.containsFeet(4,0,.3)&&east.containsFeet(11.69,0,.31)&&!east.containsFeet(11.71,0,.31),"Former seam opens and new boundary brakes");
         check(east.run().equals(initial.run())&&east.sha256().equals(initial.sha256())&&!east.digest().equals(initial.digest()),"Coverage digest changes without rebasing wire identity");
         check(Math.abs(east.heightAt(8,.5)-(64+.01*8.5-.02*.5))<1e-12,"East terrain height stays on original Minecraft anchor");
+        // A real saved position after gliding along the refused north tile.
+        // The east and northeast tiles were both admitted, leaving one missing corner.
+        var northeast=east.admit(1,-1,parse(patch(1,-1).toString()));
+        var gate=new GameplayBoundary(northeast);
+        double x0=4.226616521533016,z0=-3.689958525569512;
+        var stopped=new GameplayBoundary.Motion(x0,65.39661121926842,z0,0,0,0,false);
+        check(northeast.containsFeet(x0,z0,.31)&&!northeast.containsFeet(x0,z0,.33),"Saved footprint is covered up to the refused corner");
+        check(gate.allowsFlight(stopped,0,0,0,0,.05,false),"Hovering after glide does not repeatedly lock movement");
+        check(gate.allowsFlight(stopped,0,0,-1,0,.05,false),"Descent at the covered edge is possible");
+        check(gate.allowsFlight(stopped,1,0,0,0,.05,true),"Sprinting away from the refused corner works");
+        check(gate.allows(stopped,1,0,false,0,.13),"Walking away from the refused corner works");
+        check(!gate.allowsFlight(stopped,-1,0,0,0,.05,false),"A northward flight still cannot clip the missing corner");
+        check(!gate.allows(stopped,-1,0,false,0,.13),"A northward walk still cannot clip the missing corner");
+        check(!gate.allowsFlight(new GameplayBoundary.Motion(x0,66,z0,0,0,-.001,false),1,0,0,0,.05,false),"Retreat input cannot bypass existing outward momentum");
+        check(!gate.allowsFlight(new GameplayBoundary.Motion(x0,66,-3.691,0,0,0,false),1,0,0,0,.05,false),"Retreat still requires the complete initial footprint");
+        check(!gate.allowsFlight(new GameplayBoundary.Motion(x0,66,-3.68,0,0,-.0001,false),0,0,0,0,.05,false),"Even small outward motion keeps the full additional two centimetres of braking reserve");
         var south=east.admit(0,1,parse(patch(0,1).toString()));
         check(south.containsFeet(0,8,.3)&&!south.containsFeet(8,8,.3),"Nonrectangular coverage keeps missing corner closed");
         check(!south.containsFeet(3.9,4.1,.3),"Footprint crossing an uncovered corner is rejected");

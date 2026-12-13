@@ -57,7 +57,10 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[V
     $watch=[Diagnostics.Stopwatch]::StartNew()
     while($true){
         try{
-            if([IO.File]::Exists($Destination)){[IO.File]::Replace($Temporary,$Destination,[NullString]::Value)}else{[IO.File]::Move($Temporary,$Destination,$false)}
+            # Both paths are siblings in this run's owned directory. Rename
+            # over the old snapshot in one operation, without ReplaceFile's
+            # metadata merge or an existence check racing with the readers.
+            [IO.File]::Move($Temporary,$Destination,$true)
             return
         }catch{
             $cause=$_.Exception.GetBaseException();$code=$cause.HResult -band 0xffff
@@ -250,7 +253,7 @@ function Get-GameplayMovementWorker {
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
             if($null -eq $requestedUtc){throw 'Native gameplay sample was not dispatched.'}
             $at=$stopwatch.Elapsed.TotalMilliseconds
-            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at}
+            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L}
         }
         function Publish-Aim($Receipt,$Request){
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
@@ -348,6 +351,30 @@ function Get-GameplayMovementWorker {
         function RejectWrapper([string]$Call){
             "local ok,why=$Call;if ok==false then if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end;System.LogAlways('[MineComeGameplayMovement] {`"schema`":1,`"run`":`"$run`",`"event`":`"rejected`",`"result`":`"'..why..'`"}') end"
         }
+        function Accept-MovementReceipts([object[]]$Rows){
+            # The cursor belongs to the worker scope. Consume already parsed
+            # rows here so the early poll and normal wait share every check.
+            foreach($r in $Rows){
+                if($r.event -ceq 'terminal'){Set-Variable -Name terminal -Value $r -Scope 1;return "Native gameplay stopped: $($r.result)"}
+                if($r.event -ceq 'rejected'){return "Native gameplay request rejected: $($r.result)"}
+                if($r.event -ceq 'lifecycle'){
+                    $ack=Accept-GameplayRespawnReceipt $respawnState $r $Identity ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+                    [IO.File]::WriteAllText($respawnTemp,($ack|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false));Publish-GameplayMovementView $respawnTemp $respawnFile
+                }
+                if($r.event -cne 'view'){continue}
+                $query=$pendingViewRequest
+                if(-not $query -or $query.Receipt -or $r.seq -ne $query.Sequence -or $r.result -cne 'sampled' -or -not $r.active -or -not $r.camera_basis_valid){return 'Native gameplay view acknowledgement differs.'}
+                if($stopwatch.Elapsed.TotalMilliseconds -ge $query.DeadlineAt){return 'Native gameplay camera acknowledgement expired.'}
+                if($WorldBlocks){
+                    if(-not(Test-GameplayHostNumber $r.fov) -or $r.fov -le .05 -or $r.fov -ge ([Math]::PI-.05)){return 'World block camera FOV unavailable.'}
+                    if($r.perspective -notin @(0,1,2)){return 'Native gameplay perspective missing.'}
+                }
+                $query.Receipt=$r
+                $query.AckUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if($WorldBlocks){$query.AimPublicationUtcMs=Publish-Aim $r $query}
+                Set-Variable -Name pendingViewTiming -Value $null -Scope 1
+            }
+        }
         try{
             $log=[IO.FileStream]::new($Context.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete),1,[IO.FileOptions]::None)
             $remaining=[Math]::Min(86400000,$limit)
@@ -373,6 +400,18 @@ function Get-GameplayMovementWorker {
             while(-not $Token.IsCancellationRequested){
                 $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$elapsed=$stopwatch.Elapsed.TotalMilliseconds
                 if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
+                # A prefetched view often arrived while the previous movement
+                # file was being written. Publish that camera before processing
+                # terrain/combat and waiting for another native pose request.
+                # A partial line never delays the pose pass. The next query
+                # still has to wait for that pass and the normal cadence gate.
+                if($pendingViewRequest){
+                    $receiptFailure=Accept-MovementReceipts @(Receipts)
+                    if($receiptFailure){throw $receiptFailure}
+                    $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$elapsed=$stopwatch.Elapsed.TotalMilliseconds
+                    if($Token.IsCancellationRequested){break}
+                    if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
+                }
                 $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
@@ -426,68 +465,52 @@ function Get-GameplayMovementWorker {
                 $requestView=$null -ne $pendingViewRequest
                 $until=if($requestView){$pendingViewRequest.DeadlineAt}else{$stopwatch.Elapsed.TotalMilliseconds}
                 do{
-                    if($requestView -and -not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds -ge $until){throw 'Native gameplay camera acknowledgement expired.'}
-                    foreach($r in @(Receipts)){
-                        if($r.event -ceq 'terminal'){$terminal=$r;throw "Native gameplay stopped: $($r.result)"}
-                        if($r.event -ceq 'rejected'){throw "Native gameplay request rejected: $($r.result)"}
-                        if($r.event -ceq 'lifecycle'){
-                            $ack=Accept-GameplayRespawnReceipt $respawnState $r $Identity ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-                            [IO.File]::WriteAllText($respawnTemp,($ack|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false));Publish-GameplayMovementView $respawnTemp $respawnFile
+                    if($requestView -and -not $pendingViewRequest.Receipt -and -not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds -ge $until){throw 'Native gameplay camera acknowledgement expired.'}
+                    $receiptFailure=Accept-MovementReceipts @(Receipts)
+                    if($receiptFailure){throw $receiptFailure}
+                    if($requestView -and $pendingViewRequest.Receipt){
+                        $accepted=$pendingViewRequest;$ackUtc=$accepted.AckUtcMs
+                        $latestView=$r=$accepted.Receipt
+                        $pendingViewRequest=$null;$requestView=$false
+                        $aimPublicationUtc=$accepted.AimPublicationUtcMs;$viewPublicationUtc=0L
+                        # Only one native query may be outstanding. Once its
+                        # real ACK is validated, overlap the next query's
+                        # native/log wait with publication of this old ACK.
+                        # The early poll may accept that ACK, but it never
+                        # dispatches another sample or skips the pose pass.
+                        $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge 40){
+                            $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0;$pendingViewTiming=New-ViewTiming
+                            $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$lastViewAt=$prefetchAt
+                            Send (RejectWrapper $nextCall) $nextCall
+                            $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
                         }
-                        if($r.event -ceq 'view'){
-                            if(-not $requestView -or $r.seq -ne $pendingViewRequest.Sequence -or $r.result -cne 'sampled' -or -not $r.active -or -not $r.camera_basis_valid){throw 'Native gameplay view acknowledgement differs.'}
-                            if($stopwatch.Elapsed.TotalMilliseconds -ge $pendingViewRequest.DeadlineAt){throw 'Native gameplay camera acknowledgement expired.'}
-                            if($WorldBlocks){
-                                if(-not(Test-GameplayHostNumber $r.fov) -or $r.fov -le .05 -or $r.fov -ge ([Math]::PI-.05)){throw 'World block camera FOV unavailable.'}
-                                if($r.perspective -notin @(0,1,2)){throw 'Native gameplay perspective missing.'}
-                            }
-                            $latestView=$r
-                            $accepted=$pendingViewRequest;$ackUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                            $pendingViewRequest=$null;$pendingViewTiming=$null;$requestView=$false
-                            # Renderer/depth freshness is the critical path:
-                            # expose the validated native camera before either
-                            # another HTTP dispatch or legacy movement-view I/O.
-                            $aimPublicationUtc=0L;$viewPublicationUtc=0L
-                            if($WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
-                            # Only one native query may be outstanding. Once its
-                            # real ACK is validated, overlap the next query's
-                            # native/log wait with publication of this old ACK.
-                            # Process the next ACK only after the outer pose and
-                            # cancellation pass; never create an inner view chain.
-                            $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                            if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge 40){
-                                $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0;$pendingViewTiming=New-ViewTiming
-                                $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$lastViewAt=$prefetchAt
-                                Send (RejectWrapper $nextCall) $nextCall
-                                $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
-                            }
-                            # Prefetch dispatch may be slow: recheck the saved
-                            # original timestamp instead of renewing its lease.
-                            $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$published=$now-$accepted.RequestedUtcMs -le 250
+                        # Prefetch dispatch may be slow: recheck the saved
+                        # original timestamp instead of renewing its lease.
+                        $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$published=$now-$accepted.RequestedUtcMs -le 250
+                        if($published){
+                            $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$accepted.Sequence;utc_ms=$accepted.RequestedUtcMs;forward=$r.forward;up=$r.up}
+                            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
+                            $f=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose()}
+                            $published=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$accepted.RequestedUtcMs -le 250
                             if($published){
-                                $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$accepted.Sequence;utc_ms=$accepted.RequestedUtcMs;forward=$r.forward;up=$r.up}
-                                $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
-                                $f=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-                                try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose()}
-                                $published=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$accepted.RequestedUtcMs -le 250
-                                if($published){
-                                    Publish-GameplayMovementView $temp $ViewFile;$viewPublicationUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                                    if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
-                                    $views++
-                                }else{
-                                    [IO.File]::Delete($temp)
-                                }
+                                Publish-GameplayMovementView $temp $ViewFile;$viewPublicationUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                                if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
+                                $views++
+                            }else{
+                                [IO.File]::Delete($temp)
                             }
-                            $publishedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                            $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
-                            $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
-                            $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
-                            if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
-                            $timing=$accepted.Timing
-                            $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
-                                FirstLogBytesUtcMs=$timing.FirstLogBytesUtcMs;ViewReceiptParsedUtcMs=$timing.ViewReceiptParsedUtcMs;ReceiptReadCalls=$timing.ReceiptReadCalls;ReceiptReadBytes=$timing.ReceiptReadBytes;ReceiptReadMs=$timing.ReceiptReadMs;ReceiptParseCount=$timing.ReceiptParseCount;ReceiptParseMs=$timing.ReceiptParseMs;
-                                AckUtcMs=$ackUtc;AimPublicationUtcMs=$aimPublicationUtc;AimPublished=($aimPublicationUtc -gt 0);ViewPublicationUtcMs=$viewPublicationUtc;PublicationUtcMs=$publishedUtc;Published=$published})
                         }
+                        $publishedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
+                        $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
+                        $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
+                        if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
+                        $timing=$accepted.Timing
+                        $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
+                            FirstLogBytesUtcMs=$timing.FirstLogBytesUtcMs;ViewReceiptParsedUtcMs=$timing.ViewReceiptParsedUtcMs;ReceiptReadCalls=$timing.ReceiptReadCalls;ReceiptReadBytes=$timing.ReceiptReadBytes;ReceiptReadMs=$timing.ReceiptReadMs;ReceiptParseCount=$timing.ReceiptParseCount;ReceiptParseMs=$timing.ReceiptParseMs;
+                            AckUtcMs=$ackUtc;AimPublicationUtcMs=$aimPublicationUtc;AimPublished=($aimPublicationUtc -gt 0);ViewPublicationUtcMs=$viewPublicationUtc;PublicationUtcMs=$publishedUtc;Published=$published})
                     }
                     if(-not $requestView){break}
                     # Flight must not wait for a camera ACK before asking native

@@ -3,6 +3,9 @@
 #include <charconv>
 #include <limits>
 #include <map>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace minecome::hud {
 namespace {
@@ -93,7 +96,25 @@ std::size_t byte_count(std::uint32_t w, std::uint32_t h) noexcept {
 }
 bool premultiply_rgba(std::span<std::uint8_t> pixels, std::uint32_t w, std::uint32_t h) noexcept {
     if (!byte_count(w, h) || pixels.size() != byte_count(w, h)) return false;
-    for (std::size_t i = 0; i < pixels.size(); i += 4)
+    std::size_t i=0;
+#if defined(_M_X64) || defined(__SSE2__)
+    // Four RGBA pixels at a time. For 0..65025, rounding x/255 is exactly
+    // ((x+128)+((x+128)>>8))>>8. Give the alpha lane a multiplier of 255.
+    const auto scale=[](__m128i rgba){
+        auto alpha=_mm_shufflelo_epi16(rgba,_MM_SHUFFLE(3,3,3,3));
+        alpha=_mm_shufflehi_epi16(alpha,_MM_SHUFFLE(3,3,3,3));
+        alpha=_mm_or_si128(alpha,_mm_set_epi16(255,0,0,0,255,0,0,0));
+        const auto product=_mm_add_epi16(_mm_mullo_epi16(rgba,alpha),_mm_set1_epi16(128));
+        return _mm_srli_epi16(_mm_add_epi16(product,_mm_srli_epi16(product,8)),8);
+    };
+    for(;i+16<=pixels.size();i+=16){
+        auto *p=reinterpret_cast<__m128i *>(pixels.data()+i);
+        const auto rgba=_mm_loadu_si128(p),zero=_mm_setzero_si128();
+        const auto lo=scale(_mm_unpacklo_epi8(rgba,zero)),hi=scale(_mm_unpackhi_epi8(rgba,zero));
+        _mm_storeu_si128(p,_mm_packus_epi16(lo,hi));
+    }
+#endif
+    for (; i < pixels.size(); i += 4)
         for (std::size_t c = 0; c < 3; ++c)
             pixels[i + c] = static_cast<std::uint8_t>((static_cast<unsigned>(pixels[i + c]) * pixels[i + 3] + 127) / 255);
     return true;

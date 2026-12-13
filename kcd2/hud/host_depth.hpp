@@ -344,33 +344,82 @@ inline bool presentation_preserve_mode_supported(std::uint32_t mode){return mode
 class descriptor_buffers {
     struct key { std::uint64_t heap{};std::uint32_t offset{};bool operator==(const key &)const=default; };
     struct hash {std::size_t operator()(const key &k)const{return std::hash<std::uint64_t>{}(k.heap)^(std::size_t(k.offset)*0x9e3779b9u);}};
-    std::unordered_map<key,api::buffer_range,hash> values_;
 public:
     struct texture_view {api::resource resource{};api::resource_view_desc desc{};};
 private:
-    std::unordered_map<key,texture_view,hash> views_;
+    // A temporary resource can die while multiple workers are recording the
+    // scene. Invalidate its own CPU/GPU slots without scanning the entire
+    // descriptor registry under the device lock, especially for unrelated frees.
+    template<class Value,api::resource Value::*Resource,std::size_t Limit>
+    class slots {
+        struct entry {Value value;std::size_t index;};
+        std::unordered_map<key,entry,hash> records_;
+        std::unordered_map<std::uint64_t,std::vector<key>> by_resource_;
+        void unlink(const entry &e){
+            auto group=by_resource_.find((e.value.*Resource).handle);
+            auto &keys=group->second;
+            if(e.index+1!=keys.size()){
+                keys[e.index]=keys.back();
+                records_.at(keys[e.index]).index=e.index;
+            }
+            keys.pop_back();
+            if(keys.empty())by_resource_.erase(group);
+        }
+    public:
+        void clear(){records_.clear();by_resource_.clear();}
+        std::optional<Value> find(key slot)const{
+            const auto it=records_.find(slot);
+            return it==records_.end()?std::optional<Value>{}:it->second.value;
+        }
+        void erase(key slot){
+            auto it=records_.find(slot);
+            if(it!=records_.end()){unlink(it->second);records_.erase(it);}
+        }
+        void assign(key slot,const Value &value){
+            auto it=records_.find(slot);
+            if(it!=records_.end()){
+                if(it->second.value.*Resource==value.*Resource){it->second.value=value;return;}
+                unlink(it->second);
+            }else if(records_.size()>=Limit){clear();return;}
+            auto &keys=by_resource_[(value.*Resource).handle];
+            records_.insert_or_assign(slot,entry{value,keys.size()});
+            keys.push_back(slot);
+        }
+        void erase_resource(api::resource resource){
+            auto group=by_resource_.find(resource.handle);
+            if(group==by_resource_.end())return;
+            for(const auto &slot:group->second)records_.erase(slot);
+            by_resource_.erase(group);
+        }
+        void erase_heap(api::descriptor_heap heap){
+            for(auto it=records_.begin();it!=records_.end();){
+                if(it->first.heap==heap.handle){unlink(it->second);it=records_.erase(it);}
+                else ++it;
+            }
+        }
+    };
+    slots<api::buffer_range,&api::buffer_range::buffer,65536> values_;
+    slots<texture_view,&texture_view::resource,16384> views_;
 public:
     void clear(){values_.clear();views_.clear();}
-    void erase_heap(api::descriptor_heap heap){std::erase_if(values_,[&](const auto &v){return v.first.heap==heap.handle;});std::erase_if(views_,[&](const auto &v){return v.first.heap==heap.handle;});}
-    void erase_resource(api::resource resource){std::erase_if(values_,[&](const auto &v){return v.second.buffer==resource;});std::erase_if(views_,[&](const auto &v){return v.second.resource==resource;});}
+    void erase_heap(api::descriptor_heap heap){values_.erase_heap(heap);views_.erase_heap(heap);}
+    void erase_resource(api::resource resource){values_.erase_resource(resource);views_.erase_resource(resource);}
     std::optional<api::buffer_range> find(api::descriptor_heap heap,std::uint32_t offset)const{
-        const auto found=values_.find({heap.handle,offset});return found==values_.end()?std::optional<api::buffer_range>{}:found->second;
+        return values_.find({heap.handle,offset});
     }
     void update(api::descriptor_heap heap,std::uint32_t offset,const std::optional<api::buffer_range> &range){
         if(!heap.handle)return;const key slot{heap.handle,offset};
         views_.erase(slot);
         if(!range || !range->buffer.handle || !range->size){values_.erase(slot);return;}
-        if(values_.size()>=65536 && !values_.contains(slot)){values_.clear();return;}
-        values_[slot]=*range;
+        values_.assign(slot,*range);
     }
     std::optional<texture_view> find_view(api::descriptor_heap heap,std::uint32_t offset)const{
-        const auto found=views_.find({heap.handle,offset});return found==views_.end()?std::optional<texture_view>{}:found->second;
+        return views_.find({heap.handle,offset});
     }
     void update_view(api::descriptor_heap heap,std::uint32_t offset,const std::optional<texture_view> &view){
         if(!heap.handle)return;const key slot{heap.handle,offset};values_.erase(slot);
         if(!view || !view->resource.handle){views_.erase(slot);return;}
-        if(views_.size()>=16384&&!views_.contains(slot)){views_.clear();return;}
-        views_[slot]=*view;
+        views_.assign(slot,*view);
     }
     void copy(api::descriptor_heap source,std::uint32_t source_offset,api::descriptor_heap destination,std::uint32_t destination_offset,std::uint32_t count){
         if(count>4096 || count>UINT32_MAX-source_offset || count>UINT32_MAX-destination_offset){erase_heap(destination);return;}
@@ -517,9 +566,9 @@ inline std::unique_lock<std::mutex> lock_recording(std::mutex &mutex,bool comple
 
 // Opt-in sampled CPU timing only. Counts share the existing tracker mutex;
 // normal gameplay adds no clocks or contended profiling atomics.
-enum class profile_category : std::size_t { draw,binding,descriptor_update,descriptor_copy,submit,reset,transfer,present,expected,read,count };
+enum class profile_category : std::size_t { draw,binding,descriptor_update,descriptor_copy,submit,reset,transfer,present,expected,read,resource_release,count };
 inline constexpr std::array<const char *,static_cast<std::size_t>(profile_category::count)> profile_category_names{
-    "draw","binding","descriptor_update","descriptor_copy","submit","reset","transfer","present","expected","read"};
+    "draw","binding","descriptor_update","descriptor_copy","submit","reset","transfer","present","expected","read","resource_release"};
 struct profile_row { std::uint64_t calls{},samples{},wait_ns{},hold_ns{},max_wait_ns{},max_hold_ns{}; };
 struct profile_snapshot {
     bool enabled{};
@@ -563,6 +612,55 @@ public:
     bool owns_lock()const noexcept{return lock_.owns_lock();}
 };
 
+// D3D12 records independent command lists on many threads. Bind calls only
+// modify the originating list. Keep them off the lock used for descriptors,
+// camera validation, resource lifetime and submission. When both are needed
+// acquire the tracker first, then one list shard. Never acquire in reverse.
+template<class State> class command_records {
+    struct alignas(64) shard {
+        std::mutex mutex;
+        std::unordered_map<api::command_list *,State> entries;
+    };
+    std::array<shard,64> shards_{};
+public:
+    auto &for_list(api::command_list *cmd) {
+        auto key=reinterpret_cast<std::uintptr_t>(cmd);
+        return shards_[((key>>4)^(key>>10)^(key>>16))%shards_.size()];
+    }
+    template<class F> void each(F visit){
+        for(auto &bucket:shards_){
+            std::scoped_lock lock(bucket.mutex);
+            for(auto &[cmd,state]:bucket.entries)visit(cmd,state);
+        }
+    }
+    void clear(){
+        for(auto &bucket:shards_){std::scoped_lock lock(bucket.mutex);bucket.entries.clear();}
+    }
+};
+
+// A scene pass often submits thousands of meshes under one root camera CBV.
+// An identical draw adds no new view to the list's existing proof. Only the
+// single, directly bound case can be checked without the descriptor registry.
+// Table aliases, multiple possible roots and changed state always take the
+// normal lookup path. The buffer itself is still read back at submission.
+struct direct_draw {
+    std::uint64_t epoch{},pipeline{},layout{},key{};
+    api::resource depth{};
+    api::buffer_range range{};
+    api::viewport viewport{};
+    template<class State>
+    bool matches(const State &s,std::uint64_t current)const{
+        if(!epoch || epoch!=current || pipeline!=s.pipeline || layout!=s.root_layout || depth!=s.source_depth ||
+           s.tables.contains(static_cast<std::uint32_t>(key>>32)))return false;
+        const auto &v=s.viewport;
+        if(v.x!=viewport.x || v.y!=viewport.y || v.width!=viewport.width || v.height!=viewport.height ||
+           v.min_depth!=viewport.min_depth || v.max_depth!=viewport.max_depth)return false;
+        const auto entry=s.buffers.find(key);
+        return entry!=s.buffers.end() && entry->second.buffer==range.buffer &&
+               entry->second.offset==range.offset && entry->second.size==range.size;
+    }
+};
+
 class tracker {
     struct device_state {
         std::unordered_map<std::uint64_t, reflected_layout> pipelines;
@@ -577,17 +675,26 @@ class tracker {
     struct command_state {
         struct native_binding {
             api::resource depth{},buffer{};std::uint64_t offset{};reflected_layout layout;api::viewport viewport{};sample value;
-            api::descriptor_heap table_heap{};std::uint32_t table_offset{};
             std::array<constant_selection::table_slot,8> tables{};std::uint32_t table_count{};
         };
         std::uint64_t pipeline{}, root_layout{}, sampled_generation{};
         std::unordered_map<std::uint64_t, api::buffer_range> buffers;
         std::unordered_map<std::uint64_t,descriptor_buffers::texture_view> resource_views;
-        struct table_binding {api::descriptor_heap heap{};std::uint32_t offset{};};
+        struct table_binding {
+            api::descriptor_table pending{};
+            api::descriptor_heap heap{};
+            std::uint32_t offset{};
+            void resolve(api::device *device){
+                if(!pending.handle)return;
+                device->get_descriptor_heap_offset(pending,0,0,&heap,&offset);
+                pending={};
+            }
+        };
         std::unordered_map<std::uint32_t,table_binding> tables;
         api::viewport viewport{};
         api::rect scissor{};
         api::resource source_depth{};
+        std::uint32_t depth_width{},depth_height{};
         std::optional<sample> candidate;
         std::uint64_t native_epoch{};
         std::vector<native_binding> native_bindings;
@@ -602,12 +709,37 @@ class tracker {
         };
         std::vector<depth_copy> depth_copies;
         native_submission_guard submission_guard;
+        direct_draw last_direct;
     };
     std::atomic<bool> compatible_{false}, armed_{false}, reflected_{false};
     std::atomic<DxcCreateInstanceProc> dxc_factory_{nullptr};
     std::mutex mutex_;
     std::unordered_map<api::device *, device_state> devices_;
-    std::unordered_map<api::command_list *, command_state> commands_;
+    command_records<command_state> commands_;
+    std::atomic<std::uint64_t> target_extent_{};
+    std::atomic<std::uint64_t> draw_epoch_{1};
+    void publish_extent(const expected_view &v){
+        const auto extent=(std::uint64_t(v.width)<<32)|v.height;
+        if(target_extent_.exchange(extent,std::memory_order_release)!=extent)++draw_epoch_;
+    }
+    // Size is immutable for a D3D12 resource. A shadow map or a depthless
+    // pass cannot contribute to the selected full-frame depth. A missing
+    // description or a cropped viewport on a relevant DSV is never exempt.
+    bool may_write_scene_depth(api::command_list *cmd){
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        auto it=bucket.entries.find(cmd);
+        if(it==bucket.entries.end()||!it->second.source_depth.handle)return false;
+        const auto &s=it->second;
+        if(s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire)))return false;
+        if(!s.depth_width||!s.depth_height)return true;
+        const auto extent=target_extent_.load(std::memory_order_acquire);
+        expected_view target{};
+        target.width=static_cast<std::uint32_t>(extent>>32);
+        target.height=static_cast<std::uint32_t>(extent);
+        return !extent || viewport_matches({0,0,float(s.depth_width),float(s.depth_height),0,1},target) ||
+               viewport_matches(s.viewport,target);
+    }
     expected_view expected_{};
     std::uint64_t generation_{1};
     std::uint32_t frame_attempts_{};
@@ -655,8 +787,9 @@ class tracker {
         }
         return lock;
     }
-    std::optional<api::buffer_range> bound_constant(const device_state &data,const command_state &state,std::uint32_t parameter,std::uint32_t binding)const{
+    std::optional<api::buffer_range> bound_constant(api::device *device,const device_state &data,command_state &state,std::uint32_t parameter,std::uint32_t binding)const{
         if(const auto table=state.tables.find(parameter);table!=state.tables.end()){
+            table->second.resolve(device);
             if(binding>UINT32_MAX-table->second.offset)return {};
             return data.descriptors.find(table->second.heap,table->second.offset+binding);
         }
@@ -684,6 +817,7 @@ class tracker {
             if(root.register_space!=0 || root.register_index!=0 || !root.count)continue;
             if(source_view)return reject(2);
             if(const auto table=state.tables.find(root.parameter);table!=state.tables.end()){
+                table->second.resolve(device);
                 if(root.binding>UINT32_MAX-table->second.offset)return reject(2);
                 heap=table->second.heap;offset=table->second.offset+root.binding;source_view=data.descriptors.find_view(heap,offset);
             }else{const auto entry=state.resource_views.find((std::uint64_t(root.parameter)<<32)|root.binding);if(entry!=state.resource_views.end())source_view=entry->second;}
@@ -734,35 +868,36 @@ class tracker {
         }
         if(layout==data.layouts.end()){++diagnostics_.native_layout_missing;reject();return;}
         constant_selection selected;
+        std::uint64_t root_key{};
+        unsigned matching_roots=0;
         for(const auto &root:layout->second){
             const auto &reflected=pipeline->second;
             if(root.register_space!=reflected.register_space||root.register_index>reflected.register_index||reflected.register_index-root.register_index>=root.count)continue;
             const auto binding=std::uint64_t(root.binding)+reflected.register_index-root.register_index;if(binding>UINT32_MAX)continue;
-            const auto candidate=bound_constant(data,state,root.parameter,static_cast<std::uint32_t>(binding));if(!candidate)continue;
+            ++matching_roots;
+            root_key=(std::uint64_t(root.parameter)<<32)|binding;
+            const auto candidate=bound_constant(device,data,state,root.parameter,static_cast<std::uint32_t>(binding));if(!candidate)continue;
             if(const auto table=state.tables.find(root.parameter);table!=state.tables.end())selected.observe(*candidate,table->second.heap,table->second.offset+static_cast<std::uint32_t>(binding));
             else selected.observe(*candidate);
         }
         if(selected.ambiguous){++diagnostics_.native_binding_ambiguous;reject();return;}
-        for(const auto &root:layout->second){
+        if(selected.range){
             const auto &reflected=pipeline->second;
-            if(root.register_space!=reflected.register_space || root.register_index>reflected.register_index ||
-                reflected.register_index-root.register_index>=root.count)continue;
-            const auto binding=static_cast<std::uint64_t>(root.binding)+reflected.register_index-root.register_index;
-            if(binding>UINT32_MAX)continue;
-            const auto found=bound_constant(data,state,root.parameter,static_cast<std::uint32_t>(binding));
-            if(!found || !found->buffer.handle)continue;
-            const auto range=*found;
-            api::descriptor_heap table_heap{};std::uint32_t table_offset{};
-            if(const auto table=state.tables.find(root.parameter);table!=state.tables.end()){
-                table_heap=table->second.heap;table_offset=table->second.offset+static_cast<std::uint32_t>(binding);
-            }
+            const auto range=*selected.range;
+            if(range.size<reflected.size){++diagnostics_.native_resource_rejected;reject();return;}
+            auto remember=[&]{
+                if(matching_roots==1 && !state.tables.contains(static_cast<std::uint32_t>(root_key>>32)))
+                    state.last_direct={draw_epoch_.load(),state.pipeline,state.root_layout,root_key,state.source_depth,range,state.viewport};
+            };
             for(const auto &cached:state.native_bindings){
                 if(cached.depth==state.source_depth && cached.buffer==range.buffer && cached.offset==range.offset && cached.layout==reflected &&
-                    cached.table_heap==table_heap && cached.table_offset==table_offset &&
                     cached.table_count==selected.table_count && cached.tables==selected.tables &&
                     cached.viewport.x==state.viewport.x && cached.viewport.y==state.viewport.y && cached.viewport.width==state.viewport.width &&
                     cached.viewport.height==state.viewport.height && cached.viewport.min_depth==state.viewport.min_depth && cached.viewport.max_depth==state.viewport.max_depth){
-                    observe_native_draw(state.native_views,access,device,state.source_depth,&cached.value);return;
+                    // The first read was already merged into this epoch's
+                    // views. Submission still rechecks every alias and value.
+                    remember();
+                    return;
                 }
             }
             if(native_attempts_>=64 || state.native_bindings.size()>=16){++diagnostics_.native_budget_rejected;reject();return;}
@@ -779,10 +914,11 @@ class tracker {
             std::memcpy(second.data(),mapped,reflected.size);device->unmap_buffer_region(range.buffer);
             sample value{};value.viewport=state.viewport;value.source_depth=state.source_depth;value.device=device;
             const auto now=unix_milliseconds();
-            if(first!=second){++diagnostics_.native_incoherent;reject();return;}
+            if(std::memcmp(first.data(),second.data(),reflected.size)!=0){++diagnostics_.native_incoherent;reject();return;}
             if(!parse(reflected,first.data(),reflected.size,value) || !validate_native(value,expected_.width,expected_.height,now)){++diagnostics_.native_invalid_view;reject();return;}
             value.captured_unix_ms=now;
-            state.native_bindings.push_back({state.source_depth,range.buffer,range.offset,reflected,state.viewport,value,table_heap,table_offset,selected.tables,selected.table_count});
+            state.native_bindings.push_back({state.source_depth,range.buffer,range.offset,reflected,state.viewport,value,selected.tables,selected.table_count});
+            remember();
             observe_native_draw(state.native_views,access,device,state.source_depth,&value);return;
         }
         ++diagnostics_.native_binding_missing;reject();
@@ -795,12 +931,13 @@ public:
     std::optional<rejected_pipeline> take_rejected_pipeline(){std::scoped_lock lock(mutex_);auto result=std::move(rejected_writer_);rejected_writer_.reset();return result;}
     std::optional<copy_diagnostic> take_copy_diagnostic(){std::scoped_lock lock(mutex_);auto result=copy_diagnostic_;copy_diagnostic_.reset();return result;}
     void set_presented_sampling(bool value){
-        std::scoped_lock lock(mutex_);presented_sampling_=value;presentations_.clear();++native_epoch_;native_attempts_=0;native_epoch_incomplete_=true;
-        copy_diagnostic_.reset();for(auto &[cmd,state]:commands_){state.native_bindings.clear();state.native_views.clear();state.depth_copies.clear();state.native_epoch=0;state.submission_guard={};}
+        std::scoped_lock lock(mutex_);++draw_epoch_;presented_sampling_=value;presentations_.clear();++native_epoch_;native_attempts_=0;native_epoch_incomplete_=true;
+        copy_diagnostic_.reset();commands_.each([](auto *,auto &state){state.native_bindings.clear();state.native_views.clear();state.depth_copies.clear();state.native_epoch=0;state.submission_guard={};});
     }
     void present(api::swapchain *swapchain){
         if(!armed_.load() || !swapchain)return;
         auto lock=recording_lock(true,profile_category::present);if(!lock.owns_lock() || !presented_sampling_)return;
+        ++draw_epoch_;
         if(native_epoch_incomplete_)++diagnostics_.native_incomplete_epochs;
         presentations_.seal(swapchain->get_device(),swapchain->get_hwnd(),swapchain->get_current_back_buffer(),unix_milliseconds(),!native_epoch_incomplete_);
         ++native_epoch_;native_attempts_=0;native_epoch_incomplete_=false;++diagnostics_.presentation_seals;
@@ -826,15 +963,17 @@ public:
     void arm(bool value, const expected_view &view) {
         armed_.store(false);
         std::scoped_lock lock(mutex_);
+        ++draw_epoch_;
         expected_=view; ++generation_; frame_attempts_=0; submitted_.clear();presentations_.clear();++native_epoch_;native_attempts_=0;native_epoch_incomplete_=true;
-        if(value){rejected_writer_.reset();rejected_writer_recorded_=false;copy_diagnostic_.reset();for(auto &[cmd,state]:commands_)state.submission_guard={};}
+        publish_extent(view);
+        if(value){rejected_writer_.reset();rejected_writer_recorded_=false;copy_diagnostic_.reset();commands_.each([](auto *,auto &state){state.submission_guard={};});}
         if (!value) commands_.clear();
         armed_.store(value && compatible_.load());
     }
     // Call with each new guest frame, preserving last published sample until read.
     void update_expected(const expected_view &view) {
         auto lock=recording_lock(true,profile_category::expected); if (!lock.owns_lock()) return;
-        expected_=view; ++generation_; frame_attempts_=0;
+        expected_=view;publish_extent(view); ++generation_; frame_attempts_=0;
     }
     diagnostics counters() {
         std::scoped_lock lock(mutex_); auto result=diagnostics_;
@@ -879,6 +1018,7 @@ public:
             }
         }
         std::scoped_lock lock(mutex_);
+        ++draw_epoch_;
         devices_[device].depth_accesses[pipeline.handle]=ambiguous_depth_state?depth_access::unknown:access;
         devices_[device].copy_pipelines[pipeline.handle]=!extra_stage&&!ambiguous_depth_state&&copy::exact_shader_pair(vertex_role,pixel_role);
         if(ambiguous_layout)found.reset();
@@ -903,7 +1043,7 @@ public:
         }
     }
     void destroy_pipeline(api::device *device, api::pipeline pipeline) {
-        std::scoped_lock lock(mutex_);auto &data=devices_[device];data.pipelines.erase(pipeline.handle);data.depth_accesses.erase(pipeline.handle);data.copy_pipelines.erase(pipeline.handle);
+        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.pipelines.erase(pipeline.handle);data.depth_accesses.erase(pipeline.handle);data.copy_pipelines.erase(pipeline.handle);
         if(const auto writer=data.unreflected_writers.find(pipeline.handle);writer!=data.unreflected_writers.end()){
             data.writer_shader_bytes-=writer->second.vertex.size()+writer->second.pixel.size();data.unreflected_writers.erase(writer);
         }
@@ -913,23 +1053,24 @@ public:
         if (!compatible_.load() || device->get_api()!=api::device_api::d3d12) return;
         auto found=constant_bindings(count,params);
         auto views=descriptor_bindings(count,params,api::descriptor_type::shader_resource_view,api::shader_stage::pixel);const bool point=static_copy_sampler(count,params);
-        std::scoped_lock lock(mutex_);auto &data=devices_[device];data.layouts[layout.handle]=std::move(found);data.view_layouts[layout.handle]=std::move(views);data.copy_samplers[layout.handle]=point;
+        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.layouts[layout.handle]=std::move(found);data.view_layouts[layout.handle]=std::move(views);data.copy_samplers[layout.handle]=point;
     }
     void destroy_pipeline_layout(api::device *device, api::pipeline_layout layout) {
-        std::scoped_lock lock(mutex_);auto &data=devices_[device];data.layouts.erase(layout.handle);data.view_layouts.erase(layout.handle);data.copy_samplers.erase(layout.handle);
+        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.layouts.erase(layout.handle);data.view_layouts.erase(layout.handle);data.copy_samplers.erase(layout.handle);
     }
     void destroy_device(api::device *device) {
         std::scoped_lock lock(mutex_); devices_.erase(device); commands_.clear(); submitted_.clear();presentations_.clear();
     }
     void destroy_resource(api::device *device,api::resource resource) {
         if (!compatible_.load()) return;
-        std::scoped_lock lock(mutex_);
+        auto lock=metadata_lock(profile_category::resource_release);
         devices_[device].descriptors.erase_resource(resource);
         if(!armed_.load())return;
         submitted_.erase(device,resource);
         presentations_.erase(device,resource);
-        for (auto &[cmd,state]:commands_) {
-            if (cmd->get_device()!=device) continue;
+        commands_.each([&](auto *cmd,auto &state) {
+            if (cmd->get_device()!=device) return;
+            if(state.last_direct.depth==resource || state.last_direct.range.buffer==resource)state.last_direct={};
             for(const auto &binding:state.native_bindings)if(binding.buffer==resource || binding.depth==resource)state.native_views.invalidate(device,binding.depth);
             std::erase_if(state.native_bindings,[&](const auto &binding){return binding.buffer==resource || binding.depth==resource;});
             const auto previous=state.buffers.size();
@@ -940,39 +1081,60 @@ public:
                 // Keep poisoned source entries until submission/present; losing
                 // an input buffer must not turn an incomplete command into proof.
             }
-        }
+        });
     }
-    void reset_command_list(api::command_list *cmd) {
-        if (!armed_.load()) return;
-        auto lock=recording_lock(true,profile_category::reset); if (!lock.owns_lock()) return;
-        commands_.erase(cmd);
+    void reset_command_list(api::command_list *cmd,bool destroying=false) {
+        // Disarming clears the flag before waiting for outstanding readers.
+        // Destruction must still synchronize with a resource callback that
+        // has the shard locked and is inspecting this command list's device.
+        if (!destroying && !armed_.load()) return;
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        bucket.entries.erase(cmd);
     }
     void bind_pipeline(api::command_list *cmd, api::pipeline_stage stages, api::pipeline pipeline) {
         if (!armed_.load() || (stages & api::pipeline_stage::all_graphics)==api::pipeline_stage{}) return;
-        auto lock=recording_lock(); if (!lock.owns_lock()) return;
-        commands_[cmd].pipeline=pipeline.handle;
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(armed_.load())bucket.entries[cmd].pipeline=pipeline.handle;
     }
     void bind_viewports(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::viewport *views) {
         if (!armed_.load() || first!=0 || count==0 || !views) return;
-        auto lock=recording_lock(); if (!lock.owns_lock()) return;
-        commands_[cmd].viewport= count==1 ? views[0] : api::viewport{};
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(armed_.load())bucket.entries[cmd].viewport= count==1 ? views[0] : api::viewport{};
     }
     void bind_scissors(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::rect *rects){
         if(!armed_.load()||first!=0||!count||!rects)return;
-        auto lock=recording_lock();if(lock.owns_lock())commands_[cmd].scissor=count==1?rects[0]:api::rect{};
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(armed_.load())bucket.entries[cmd].scissor=count==1?rects[0]:api::rect{};
     }
     void bind_depth(api::command_list *cmd,api::resource_view dsv) {
         if (!armed_.load()) return;
-        auto lock=recording_lock(); if (!lock.owns_lock()) return;
-        commands_[cmd].source_depth=dsv.handle ? cmd->get_device()->get_resource_from_view(dsv) : api::resource{};
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(!armed_.load())return;
+        auto &state=bucket.entries[cmd];
+        const auto resource=dsv.handle ? cmd->get_device()->get_resource_from_view(dsv) : api::resource{};
+        if(state.source_depth==resource)return;
+        state.source_depth=resource;state.depth_width=state.depth_height=0;
+        if(resource.handle){
+            const auto desc=cmd->get_device()->get_resource_desc(resource);
+            if(desc.type==api::resource_type::texture_2d){
+                state.depth_width=desc.texture.width;state.depth_height=desc.texture.height;
+            }
+        }
     }
     void resource_transfer(api::command_list *cmd,api::resource destination){
         if(!armed_.load()||!presented_sampling_.load()||!destination.handle)return;
-        auto lock=recording_lock(true,profile_category::transfer);if(!lock.owns_lock())return;
+        auto lock=recording_lock(true,profile_category::transfer);if(!lock.owns_lock() || !armed_.load())return;
         const auto desc=cmd->get_device()->get_resource_desc(destination);
         if(desc.type!=api::resource_type::texture_2d || (desc.usage&api::resource_usage::depth_stencil)==api::resource_usage{} ||
             !viewport_matches({0,0,float(desc.texture.width),float(desc.texture.height),0,1},expected_))return;
-        auto &state=commands_[cmd];
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock list_lock(bucket.mutex);
+        auto &state=bucket.entries[cmd];
         record_native_work(state);
         // A native copy can replace depth without any reflected draw. We do
         // not borrow its source camera until that path has separate proof.
@@ -981,36 +1143,37 @@ public:
     void push_descriptors(api::command_list *cmd,api::shader_stage stages,api::pipeline_layout layout,
                           std::uint32_t parameter,const api::descriptor_table_update &update) {
         if (!armed_.load() || (stages & api::shader_stage::all_graphics)==api::shader_stage{}) return;
-        auto lock=recording_lock(); if (!lock.owns_lock()) return;
-        auto &state=commands_[cmd];
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(!armed_.load())return;
+        auto &state=bucket.entries[cmd];
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }
         state.tables.erase(parameter);
-        const auto &layouts=devices_[cmd->get_device()].layouts;
-        const auto entry=layouts.find(layout.handle);
-        if (entry==layouts.end()) return;
-        for (const auto &root:entry->second) {
-            if (root.parameter!=parameter || update.count>256) continue;
-            for (std::uint32_t i=0;i<update.count;++i) {
-                const std::uint64_t binding=static_cast<std::uint64_t>(update.binding)+i;
-                if (binding<root.binding || binding-root.binding>=root.count || binding>UINT32_MAX) continue;
-                const std::uint64_t key=(static_cast<std::uint64_t>(parameter)<<32)|binding;
-                state.buffers.erase(key);
-                if (update.type==api::descriptor_type::constant_buffer && update.descriptors && update.array_offset==0)
-                    state.buffers[key]=static_cast<const api::buffer_range *>(update.descriptors)[i];
-            }
+        // Only reflected root ranges are consumed later, under the tracker
+        // lock. Recording a root CBV needs no device-wide layout lookup.
+        if(update.count>256 || update.count>UINT32_MAX-update.binding){state.buffers.clear();return;}
+        for(std::uint32_t i=0;i<update.count;++i){
+            const auto key=(std::uint64_t(parameter)<<32)|(update.binding+i);
+            if(update.type==api::descriptor_type::constant_buffer && update.descriptors && !update.array_offset)
+                state.buffers.insert_or_assign(key,static_cast<const api::buffer_range *>(update.descriptors)[i]);
+            else state.buffers.erase(key);
         }
     }
     // A table bind can change the root signature without a root-CBV write.
     void bind_descriptor_tables(api::command_list *cmd,api::shader_stage stages,api::pipeline_layout layout,
                                 std::uint32_t first,std::uint32_t count,const api::descriptor_table *tables,std::uint32_t dynamic_count,const std::uint32_t *) {
         if (!armed_.load() || (stages & api::shader_stage::all_graphics)==api::shader_stage{}) return;
-        auto lock=recording_lock(); if (!lock.owns_lock()) return;
-        auto &state=commands_[cmd];
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock lock(bucket.mutex);
+        if(!armed_.load())return;
+        auto &state=bucket.entries[cmd];
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }
         if(count>64 || first>UINT32_MAX-count || (count&&!tables)){state.buffers.clear();state.tables.clear();return;}
         for(std::uint32_t i=0;i<count;++i){
             command_state::table_binding table;
-            if(!dynamic_count && tables[i].handle)cmd->get_device()->get_descriptor_heap_offset(tables[i],0,0,&table.heap,&table.offset);
+            // Resolve only when a camera or depth copy actually reads this
+            // table. ReShade takes a device-wide lock for a GPU handle lookup.
+            if(!dynamic_count && tables[i].handle)table.pending=tables[i];
             state.tables[first+i]=table;
         }
     }
@@ -1055,11 +1218,18 @@ public:
     }
     void draw(api::command_list *cmd,bool direct_copy_shape=false) {
         if (!armed_.load()) return;
-        auto lock=recording_lock(presented_sampling_.load(std::memory_order_relaxed),profile_category::draw); if (!lock.owns_lock()) return;
-        auto &state=commands_[cmd];
+        if(presented_sampling_.load(std::memory_order_relaxed)&&!may_write_scene_depth(cmd))return;
+        auto lock=recording_lock(presented_sampling_.load(std::memory_order_relaxed),profile_category::draw); if (!lock.owns_lock() || !armed_.load()) return;
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock list_lock(bucket.mutex);
+        auto &state=bucket.entries[cmd];
         auto *device=cmd->get_device();
         auto &data=devices_[device];
         collect_presented(device,state,data,direct_copy_shape);
+        // The layered renderer only consumes the current presentation. A
+        // parallel search for an older matching pose needlessly maps up to
+        // 64 extra constant buffers whenever the player turns.
+        if(presented_sampling_.load(std::memory_order_relaxed))return;
         if (frame_attempts_>=64 || state.sampled_generation==generation_ ||
             !state.source_depth.handle || !fresh(expected_,unix_milliseconds()) || !viewport_matches(state.viewport,expected_)) return;
         const auto pipeline=data.pipelines.find(state.pipeline);
@@ -1071,7 +1241,7 @@ public:
                 reflected.register_index-root.register_index>=root.count) continue;
             const std::uint64_t binding=static_cast<std::uint64_t>(root.binding)+reflected.register_index-root.register_index;
             if (binding>UINT32_MAX) continue;
-            const auto buffer=bound_constant(data,state,root.parameter,static_cast<std::uint32_t>(binding));
+            const auto buffer=bound_constant(device,data,state,root.parameter,static_cast<std::uint32_t>(binding));
             if (!buffer || !buffer->buffer.handle) continue;
             const auto range=*buffer;
             ++frame_attempts_;
@@ -1109,10 +1279,13 @@ public:
     // Publication happens only when the command list containing that draw is submitted.
     void execute_command_list(api::command_queue *,api::command_list *cmd) {
         if (!armed_.load()) return;
-        auto lock=recording_lock(true,profile_category::submit); if (!lock.owns_lock()) return;
-        const auto entry=commands_.find(cmd);
-        if (entry==commands_.end()) return;
+        auto lock=recording_lock(true,profile_category::submit); if (!lock.owns_lock() || !armed_.load()) return;
+        auto &bucket=commands_.for_list(cmd);
+        std::scoped_lock list_lock(bucket.mutex);
+        const auto entry=bucket.entries.find(cmd);
+        if (entry==bucket.entries.end()) return;
         auto &state=entry->second;
+        state.last_direct={};
         const bool current_native_submission=state.submission_guard.submit(native_epoch_);
         if(presented_sampling_ && !current_native_submission)native_epoch_incomplete_=true;
         if(presented_sampling_ && current_native_submission && state.native_epoch==native_epoch_){
@@ -1122,19 +1295,13 @@ public:
                 const bool aliases_current=constant_aliases_current(devices_[cmd->get_device()].descriptors,
                     {binding.tables.data(),binding.table_count},binding.buffer,binding.offset,binding.layout.size);
                 if(!aliases_current){++diagnostics_.native_submission_changed;state.native_views.invalidate(cmd->get_device(),binding.depth);continue;}
-                if(binding.table_heap.handle){
-                    const auto current=devices_[cmd->get_device()].descriptors.find(binding.table_heap,binding.table_offset);
-                    if(!current || current->buffer!=binding.buffer || current->offset!=binding.offset || current->size<binding.layout.size){
-                        ++diagnostics_.native_submission_changed;state.native_views.invalidate(cmd->get_device(),binding.depth);continue;
-                    }
-                }
                 void *mapped=nullptr;sample observed{};observed.device=cmd->get_device();observed.source_depth=binding.depth;observed.viewport=binding.viewport;
                 bool valid=false;
                 if(cmd->get_device()->map_buffer_region(binding.buffer,binding.offset,binding.layout.size,api::map_access::read_only,&mapped)&&mapped){
                     std::array<std::byte,max_constant_bytes> first{},second{};
                     std::memcpy(first.data(),mapped,binding.layout.size);std::atomic_thread_fence(std::memory_order_seq_cst);
                     std::memcpy(second.data(),mapped,binding.layout.size);cmd->get_device()->unmap_buffer_region(binding.buffer);
-                    valid=first==second && parse(binding.layout,first.data(),binding.layout.size,observed)&&same_native_view(observed,binding.value);
+                    valid=std::memcmp(first.data(),second.data(),binding.layout.size)==0 && parse(binding.layout,first.data(),binding.layout.size,observed)&&same_native_view(observed,binding.value);
                 }
                 if(!valid){++diagnostics_.native_submission_changed;state.native_views.invalidate(cmd->get_device(),binding.depth);}
             }
@@ -1219,6 +1386,7 @@ inline void destroy_layout(api::device *d,api::pipeline_layout l) { instance().d
 inline void destroy_device(api::device *d) { instance().destroy_device(d); }
 inline void destroy_resource(api::device *d,api::resource r) { instance().destroy_resource(d,r); }
 inline void reset(api::command_list *c) { instance().reset_command_list(c); }
+inline void destroy_command(api::command_list *c) { instance().reset_command_list(c,true); }
 inline void bind_pipeline(api::command_list *c,api::pipeline_stage s,api::pipeline p) { instance().bind_pipeline(c,s,p); }
 inline void bind_viewports(api::command_list *c,std::uint32_t f,std::uint32_t n,const api::viewport *v) { instance().bind_viewports(c,f,n,v); }
 inline void bind_scissors(api::command_list *c,std::uint32_t f,std::uint32_t n,const api::rect *r) { instance().bind_scissors(c,f,n,r); }
@@ -1248,7 +1416,7 @@ inline void register_callbacks() {
     reshade::register_event<reshade::addon_event::destroy_device>(callbacks::destroy_device);
     reshade::register_event<reshade::addon_event::destroy_resource>(callbacks::destroy_resource);
     reshade::register_event<reshade::addon_event::reset_command_list>(callbacks::reset);
-    reshade::register_event<reshade::addon_event::destroy_command_list>(callbacks::reset);
+    reshade::register_event<reshade::addon_event::destroy_command_list>(callbacks::destroy_command);
     reshade::register_event<reshade::addon_event::bind_pipeline>(callbacks::bind_pipeline);
     reshade::register_event<reshade::addon_event::bind_viewports>(callbacks::bind_viewports);
     reshade::register_event<reshade::addon_event::bind_scissor_rects>(callbacks::bind_scissors);
@@ -1276,7 +1444,7 @@ inline void unregister_callbacks() {
     reshade::unregister_event<reshade::addon_event::destroy_device>(callbacks::destroy_device);
     reshade::unregister_event<reshade::addon_event::destroy_resource>(callbacks::destroy_resource);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(callbacks::reset);
-    reshade::unregister_event<reshade::addon_event::destroy_command_list>(callbacks::reset);
+    reshade::unregister_event<reshade::addon_event::destroy_command_list>(callbacks::destroy_command);
     reshade::unregister_event<reshade::addon_event::bind_pipeline>(callbacks::bind_pipeline);
     reshade::unregister_event<reshade::addon_event::bind_viewports>(callbacks::bind_viewports);
     reshade::unregister_event<reshade::addon_event::bind_scissor_rects>(callbacks::bind_scissors);

@@ -106,12 +106,6 @@ float4 McWarpWorldPS(McWarpVertex input) : SV_Target {
     if (!(nearest>0) || inverseDepth<nearest-max(nearest*0.0000005,0.00000001)) discard;
     return tex2D(McHudSampler1,float2(input.source.x,(input.source.y+1.0)/3.0));
 }
-float McGuestDepth(float2 source) {
-    uint4 bytes = (uint4)round(tex2D(McHudSampler1,float2(source.x,(source.y+2.0)/3.0))*255.0);
-    float raw = asfloat(bytes.x | (bytes.y<<8) | (bytes.z<<16) | (bytes.w<<24));
-    return McGuestProjection.x*McGuestProjection.y /
-        (McGuestProjection.y-raw*(McGuestProjection.y-McGuestProjection.x));
-}
 void McHudVS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD) {
     uv = float2((id << 1) & 2, id & 2);
     position = float4(uv * float2(2,-2) + float2(-1,1),0,1);
@@ -129,9 +123,12 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
     float4 color;
     if (McHudLayers) {
         float4 overlay = tex2D(McHudSampler1,float2(source.x,source.y/3.0));
-        float4 world = McWorldWarpReady ? tex2D(McWarpWorldSampler,uv) : tex2D(McHudSampler1,float2(source.x,(source.y+1.0)/3.0));
-        // Camera/projection proof is supplied by the guarded native tracker.
-        if (McHostDepthReady && McHostDepthAvailable && world.a > 0) {
+        // A guest screen UV is not a current world ray. A missing proof or
+        // camera cut must never pin an old block to the player's crosshair.
+        float4 world = 0;
+        if (McWorldWarpReady && McHostDepthReady && McHostDepthAvailable)
+            world = tex2D(McWarpWorldSampler,uv);
+        if (world.a > 0) {
             float raw = tex2D(McHostDepthSampler,uv).r;
             // KCD2 tools LinearizeDepthPS, including its separate nearest-camera
             // projection. Coefficients come from reflected CBPerViewGlobal:b6.
@@ -141,7 +138,7 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
                 float nearestMax = McHostProjection.y/(McHostNearest.z-McHostProjection.x);
                 if (normalized < nearestMax) normalized = McHostNearest.y/(raw-McHostNearest.x);
                 float metres = normalized*McHostProjection.z;
-                float guestMetres=McWorldWarpReady ? 1.0/max(tex2D(McWarpNearestSampler,uv).r,0.00000001) : McGuestDepth(source);
+                float guestMetres=1.0/max(tex2D(McWarpNearestSampler,uv).r,0.00000001);
                 if (metres > 0 && metres < McHostProjection.z && guestMetres > metres + 0.03)
                     world = 0;
             }

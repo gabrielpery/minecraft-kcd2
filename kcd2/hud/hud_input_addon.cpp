@@ -858,7 +858,6 @@ struct RuntimeState {
     bool depth_armed=false;
     bool previous_depth_ready=false;
     std::uint64_t depth_sequence=0;
-    std::optional<depth::sample> depth_sample;
 #endif
     api::effect_technique technique{};
     bool bound=false, failed=false;
@@ -1600,7 +1599,9 @@ bool upload(api::effect_runtime *runtime, api::command_list *commands, RuntimeSt
     if (!device->map_buffer_region(slot->buffer,0,std::uint64_t(state.pitch)*state.texture_height,api::map_access::write_only,&mapped)) {
         ++service->dropped; return false;
     }
-    for (std::uint32_t row=0;row<state.texture_height;++row)
+    if(state.pitch==frame.header.pitch)
+        std::memcpy(mapped,frame.premultiplied.data(),frame.premultiplied.size());
+    else for (std::uint32_t row=0;row<state.texture_height;++row)
         std::memcpy(static_cast<std::uint8_t *>(mapped)+std::size_t(row)*state.pitch,
             frame.premultiplied.data()+std::size_t(row)*frame.header.pitch,frame.header.pitch);
     device->unmap_buffer_region(slot->buffer);
@@ -1652,20 +1653,18 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
     auto *device=runtime->get_device();
     const auto selected=depth::selected_depth(runtime,view);
     if(selected==0){++depth_bad_source;return;}
-    // Preserve the proven strict same-view path separately. Its cached sample
-    // must pass every original age/pose/source check and can NEVER enable warp.
-    if(auto strict=depth::instance().take_sample(device,selected))state.depth_sample=*strict;
     // Reprojection requires a unique current presentation; a matching resource
     // handle or an older strict sample is not sufficient to authorize it.
     const auto presented=depth::take_current_presentation(runtime,view);
-    if(!presented&&!state.depth_sample){++depth_no_sample;return;}
-    auto selected_sample=presented?presented->view:*state.depth_sample;
+    if(!presented){++depth_no_sample;return;}
+    auto selected_sample=presented->view;
     const auto depth_now=st::utc_ms();
     if(depth_now<selected_sample.captured_unix_ms || depth_now-selected_sample.captured_unix_ms>250){++depth_bad_view;++depth_sample_age;return;}
-    const auto warp=presented?minecome::world_reprojection::make(presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now):std::nullopt;
-    if(presented&&!warp){++depth_warp_rejected;if(!first_warp_rejection)first_warp_rejection=WarpRejection{presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now};}
-    const auto rejection=warp?depth::view_rejection::none:depth::validate_reason(selected_sample,expected,depth_now);
-    if(rejection!=depth::view_rejection::none){
+    const auto warp=minecome::world_reprojection::make(presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now);
+    if(!warp){
+        ++depth_warp_rejected;
+        if(!first_warp_rejection)first_warp_rejection=WarpRejection{presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now};
+        const auto rejection=depth::validate_reason(selected_sample,expected,depth_now);
         ++depth_bad_view;
         switch(rejection){
         case depth::view_rejection::age:++depth_camera_age;break;
@@ -1687,12 +1686,11 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
     if(!depth::matches_depth(runtime,view,s)){++depth_bad_source;return;}
     if(std::abs(static_cast<float>(desc.texture.width)-s.viewport.width)>1 ||
        std::abs(static_cast<float>(desc.texture.height)-s.viewport.height)>1){++depth_bad_source;return;}
-    // Letterboxing would compare different camera rays. Fallback captured-ground
-    // depth remains active until both renderers cover the same full viewport.
+    // Letterboxing would compare different camera rays. Keep only the overlay.
     if(std::abs(state.rectangle.width-1.0f)>0.001f || std::abs(state.rectangle.height-1.0f)>0.001f){++depth_bad_source;return;}
     runtime->set_uniform_value_float(state.depth_projection,s.ratio[0],s.ratio[1],s.far_metres,s.reversed?1.0f:0.0f);
     runtime->set_uniform_value_float(state.depth_nearest,s.nearest[0],s.nearest[1],s.nearest[2],s.nearest[3]);
-    if(warp){
+    {
         const auto set3=[&](std::size_t index,const depth::vec3 &value){runtime->set_uniform_value_float(state.warp_uniforms[index],value.data(),3);};
         set3(0,warp->source_position);set3(1,warp->source_forward);set3(2,warp->source_up);
         runtime->set_uniform_value_float(state.warp_uniforms[3],warp->source_tan_half.data(),2);
@@ -1700,7 +1698,7 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
         for(unsigned i=0;i<4;++i)runtime->set_uniform_value_float(state.warp_uniforms[8+i],warp->clip[i].data(),4);
         runtime->set_uniform_value_bool(state.warp_ready,true);
         runtime->set_technique_state(state.warp_technique,true);++depth_reprojected;
-    }else if(!presented)++depth_strict_fallback;
+    }
     runtime->set_uniform_value_bool(state.depth_ready,true);++depth_frames;readiness.ready=true;
 }
 #endif

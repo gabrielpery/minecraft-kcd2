@@ -213,12 +213,12 @@ and an owned-block visibility check rejects hidden targets. The camera now clips
 against both native scenery and actual owned Minecraft camera shapes; an
 eight-block fixture passes native back/front clearance checks. Henry's body is
 hidden while Steve is shown.
-Camera publication now prioritizes the renderer and overlaps the next query with
-movement-file writes. The world compositor now reprojects Minecraft colour and
-depth into the current native camera, preserving the HUD and hands. Automated
-live checks verify this path during third-person walking, alongside inventory,
-camera collision and cleanup. Remaining coverage and visual foliage limitations
-are recorded in [progress](docs/PROGRESS.md); this is still a development build.
+During turns, the renderer uses each Minecraft pixel's depth to place it in
+KCD2's current view. If the camera cannot be verified, the HUD and hands stay
+visible and the world layer waits for a valid frame. A sudden camera cut can
+briefly hide blocks. The automatic [camera turn check](docs/GAMEPLAY_SESSION.md#camera-turn-check)
+measures frame rate, view timing and alignment coverage on a disposable copy of
+a Play world. See [progress](docs/PROGRESS.md) for results and remaining limitations.
 See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering-and-perspective).
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds

@@ -55,6 +55,8 @@ public final class GameplaySession {
     private final long initializedAt=System.nanoTime();
     private GameplayWorld save;
     private HudStreamProducer output;
+    private final java.util.List<java.util.function.Consumer<HudReadback.Completed>> captureObservers=new java.util.ArrayList<>();
+    private HudLayerPixels.ReadbackPool readbackPool;
     private HudInputReader input;
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
@@ -392,7 +394,26 @@ public final class GameplaySession {
     }
 
     private void startPublication(MinecraftClient client)throws IOException{
-        output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1);output.start();
+        // Image fixtures may keep a Completed frame on an asynchronous evidence queue.
+        // Recycle only when publication has exclusive ownership of the raw readback.
+        if(combatFixture!=null)captureObservers.add(combatFixture::captured);
+        if(nativeCombatFixture!=null)captureObservers.add(nativeCombatFixture::captured);
+        if(incomingCombatFixture!=null)captureObservers.add(incomingCombatFixture::captured);
+        if(respawnFixture!=null)captureObservers.add(respawnFixture::captured);
+        if(tntFixture!=null)captureObservers.add(tntFixture::captured);
+        if(furnaceFixture!=null)captureObservers.add(furnaceFixture::captured);
+        if(storageFixture!=null)captureObservers.add(storageFixture::captured);
+        if(craftingFixture!=null)captureObservers.add(craftingFixture::captured);
+        if(dropsFixture!=null)captureObservers.add(dropsFixture::captured);
+        if(nativeWalkingFixture!=null)captureObservers.add(nativeWalkingFixture::captured);
+        if(playerFixture!=null)captureObservers.add(playerFixture::captured);
+        if(handsFixture!=null)captureObservers.add(handsFixture::captured);
+        if(worldBlocksFixture!=null)captureObservers.add(worldBlocksFixture::captured);
+        if(shapesFixture!=null)captureObservers.add(shapesFixture::captured);
+        if(depthFixture!=null)captureObservers.add(depthFixture::captured);
+        if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
+        if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
+        output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);output.start();
         var notice=evidence(client);notice.addProperty("ready",true);
         Files.writeString(directory.getParent().resolve("gameplay-ready.json"),notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
         LOG.info("GAMEPLAY_READY run={} world={} newWorld={} standalone={}",identity.run(),save.id(),save.newlyCreated(),standalone);
@@ -609,20 +630,14 @@ public final class GameplaySession {
     }
     private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void capture(MinecraftClient client){
-        readback.poll(frame->{
-            if(frame.id()<=lastReadbackId)return;lastReadbackId=frame.id();if(stopping||output==null)return;
+        readback.poll(readbackPool,frame->{
+            if(frame.id()<=lastReadbackId||stopping||output==null){
+                if(readbackPool!=null)readbackPool.release(frame.layersBottomUp());
+                return;
+            }
+            lastReadbackId=frame.id();
             var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
-            if(combatFixture!=null)combatFixture.captured(frame);
-            if(nativeCombatFixture!=null)nativeCombatFixture.captured(frame);
-            if(incomingCombatFixture!=null)incomingCombatFixture.captured(frame);
-            if(respawnFixture!=null)respawnFixture.captured(frame);
-            if(tntFixture!=null)tntFixture.captured(frame);
-            if(furnaceFixture!=null)furnaceFixture.captured(frame);
-            if(storageFixture!=null)storageFixture.captured(frame);
-            if(craftingFixture!=null)craftingFixture.captured(frame);
-            if(dropsFixture!=null)dropsFixture.captured(frame);
-            if(nativeWalkingFixture!=null)nativeWalkingFixture.captured(frame);
-            if(playerFixture!=null)playerFixture.captured(frame);if(handsFixture!=null)handsFixture.captured(frame);if(worldBlocksFixture!=null)worldBlocksFixture.captured(frame);if(shapesFixture!=null)shapesFixture.captured(frame);if(depthFixture!=null)depthFixture.captured(frame);if(connectedFixture!=null)connectedFixture.captured(frame);
+            for(var observer:captureObservers)observer.accept(frame);
             output.offer(new HudStreamProducer.Frame(frame.width(),frame.height(),frame.layersBottomUp()==null?frame.bottomUp():null,meta.get("captured_utc_ms").getAsLong(),meta.get("selected_slot").getAsInt(),meta.get("screen").getAsInt(),frame.metadata(),frame.layersBottomUp()));
         });
         long now=System.nanoTime();
@@ -705,7 +720,13 @@ public final class GameplaySession {
         }
         e.addProperty("combat_enabled",combatMode);if(combat!=null)e.add("combat",combat.evidence(client));
         if(input!=null){e.add("input",input.diagnostics());e.addProperty("input_cleanup_complete",input.cleanupComplete());}
-        if(fixtureResult!=null)e.add("fixture",fixtureResult.deepCopy());e.add("capture",readback.diagnostics());return e;
+        if(fixtureResult!=null)e.add("fixture",fixtureResult.deepCopy());
+        var capture=readback.diagnostics();
+        if(readbackPool!=null){
+            capture.addProperty("layer_buffers_allocated",readbackPool.allocated());
+            capture.addProperty("layer_buffers_reused",readbackPool.reused());
+        }
+        e.add("capture",capture);return e;
     }
     private void requestStop(MinecraftClient client,String reason,String problem){
         if(stopping)return;stopReason=reason;failure=problem;

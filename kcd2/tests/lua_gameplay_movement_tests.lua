@@ -228,6 +228,33 @@ test('perspective is explicit and initial first person remains camera-write free
  f=fixture();f:begin();eq(f:pose(1,0,1,2,3,1),false);f:lastReason('perspective_request_invalid')
  for _,mode in ipairs({-1,3,1.5,'1'})do f=perspective_fixture();f:beginPerspective();eq(f:pose(1,0,1,2,3,mode),false);eq(f.camera_writes,0)end
 end)
+local function distant_resume()
+ local f=perspective_fixture();local head=player.actor.GetHeadPos;local old=head()
+ player.actor.GetHeadPos=function()return copy(old)end
+ eq(f:beginPerspective(true),true);eq(f:pose(41,0,5.23,5.69,4.4,0),true);f:fire('tick',.01)
+ eq(f.writes,1);return f,head,old
+end
+test('distant first-person save uses the relocated native camera while head readback catches up',function()
+ local f,head,old=distant_resume()
+ f:fire('tick',.02);eq(MineCome.GameplayMovementSample(A,1,true),true)
+ eq(f.last_aim.origin.x,f.position.x);eq(f.last_aim.origin.z,6)
+ eq(MineCome.GameplayMovementCombatView(A).origin.x,f.position.x);eq(f.camera_writes,0)
+ player.actor.GetHeadPos=head;f:fire('tick',.02)
+ player.actor.GetHeadPos=function()return old end;f:fire('tick',.01)
+ f:lastReason('head_camera_unavailable')
+end)
+test('startup head allowance is time bounded and rejects unrelated positions or camera changes',function()
+ for _,failure in ipairs({'expired','unrelated','lost','camera','velocity'}) do
+  local f,head,old=distant_resume()
+  if failure=='unrelated' then old.x=old.x+1
+  elseif failure=='lost' then player.actor.GetHeadPos=function()return nil end
+  elseif failure=='camera' then System.GetViewCameraPos=function()local v=head();v.x=v.x+1;return v end
+  elseif failure=='velocity' then f.velocity.x=.21 end
+  f:fire('tick',failure=='expired' and .26 or .01)
+  f:lastReason(failure=='velocity' and 'native_input_or_velocity' or 'head_camera_unavailable')
+  eq(f:activeTimers(),0);eq(f.writes,1);eq(f.camera_writes,0)
+ end
+end)
 test('gliding first person owns exact Minecraft eye and waits for camera readback',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0,1,.4,true),true)

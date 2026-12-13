@@ -75,11 +75,14 @@ final class HudReadback implements AutoCloseable {
         }
     }
     void poll(Consumer<Completed> consumer) {
+        poll(null,consumer);
+    }
+    void poll(HudLayerPixels.ReadbackPool pool,Consumer<Completed> consumer) {
         RenderSystem.assertOnRenderThread();long begun=System.nanoTime();
-        try {pollCompleted(consumer);}
+        try {pollCompleted(pool,consumer);}
         finally {maxPollDuration=Math.max(maxPollDuration,System.nanoTime()-begun);}
     }
-    private void pollCompleted(Consumer<Completed> consumer) {
+    private void pollCompleted(HudLayerPixels.ReadbackPool pool,Consumer<Completed> consumer) {
         int pack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
         try {
             for(Slot slot:slots) {
@@ -106,8 +109,11 @@ final class HudReadback implements AutoCloseable {
                 try {
                     ByteBuffer mapped=GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER,0,slot.bytes,GL30.GL_MAP_READ_BIT);
                     if(mapped==null)throw new IllegalStateException("HUD completed PBO map failed");
-                    pixels=new byte[mapped.remaining()];
-                    try {mapped.get(pixels);} finally {if(!GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER))throw new IllegalStateException("HUD PBO contents invalidated");}
+                    try {
+                        pixels=pool!=null&&slot.layered?pool.acquire(slot.width,slot.height):new byte[slot.bytes];
+                        if(mapped.remaining()!=pixels.length)throw new IllegalStateException("HUD PBO byte count changed");
+                        mapped.get(pixels);
+                    } finally {if(!GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER))throw new IllegalStateException("HUD PBO contents invalidated");}
                 } finally {maxMapCopyDuration=Math.max(maxMapCopyDuration,System.nanoTime()-mapAt);}
                 deleteFences(slot);
                 completed++;lastCompletionUtc=System.currentTimeMillis();maxCompletionAge=Math.max(maxCompletionAge,System.nanoTime()-slot.enqueuedAt);slot.enqueuedAt=0;

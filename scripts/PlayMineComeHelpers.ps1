@@ -1,8 +1,10 @@
 #Requires -Version 7.3
-# Focused launcher selection/readback; no game launch or mutation in this file.
+# Launcher plan selection is read-only. Only Play moves a verified expired arm.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
-function Get-MineComePlayPlan([string]$BundleDirectory){
+. (Join-Path $PSScriptRoot 'PlayMineComeArmRecovery.ps1')
+function Get-MineComePlayPlan([string]$BundleDirectory,[string]$InstanceDirectory,[string]$Level='trosecko'){
  $profile=Get-MineComeGameplayProfile -Chat;$bin=Get-MineComeGameplayToolsBin $profile
+ $expiredArm=Get-MineComeExpiredPlayArm $InstanceDirectory $Level
  $hash=Get-MineComeGameplayHash (Get-MineComeGameplayProfilePath -Chat)
  $candidates=@()
  if($BundleDirectory){$candidates=@(Resolve-MineComeGameplayPath $BundleDirectory -InRuntime)}
@@ -17,8 +19,8 @@ function Get-MineComePlayPlan([string]$BundleDirectory){
   if(-not $receipt.PSObject.Properties['profile_sha256'] -or $receipt.profile_sha256 -cne $hash){continue}
   # A matching claimed current deployment must validate completely; never skip
   # a damaged receipt or foreign installed file and silently replace it.
-  $installed=Get-MineComeGameplayInstallation -BundleDirectory $candidate -RequireUnarmed -Chat
-  return [pscustomobject]@{Bundle=$candidate;Installed=$true;Profile=$profile;ToolsBin=$bin;ToolsExe=$installed.ToolsExe}
+  $installed=Get-MineComeGameplayInstallation -BundleDirectory $candidate -RequireUnarmed:($null -eq $expiredArm) -Chat
+  return [pscustomobject]@{Bundle=$candidate;Installed=$true;Profile=$profile;ToolsBin=$bin;ToolsExe=$installed.ToolsExe;ExpiredArm=$expiredArm}
  }
  if($BundleDirectory -and -not(Test-Path -LiteralPath (Join-Path $BundleDirectory 'restored.json'))){
   $bundle=Resolve-MineComeGameplayPath $BundleDirectory -InRuntime
@@ -31,7 +33,7 @@ function Get-MineComePlayPlan([string]$BundleDirectory){
  if((Get-MineComeGameplayHash (Join-Path $previous 'bundle.json')) -cne $profile.previous_manifest_sha256 -or
     (Get-MineComeGameplayHash (Join-Path $previous 'installed.json')) -cne $profile.previous_receipt_sha256){throw 'The recorded base HUD installation changed; its files are preserved.'}
  $old=Read-MineComeGameplayJson (Join-Path $previous 'bundle.json');Assert-MineComeGameplayRecords $old.files
- Assert-MineComeGameplayNoArms $bin
+ if(-not $expiredArm){Assert-MineComeGameplayNoArms $bin}
  foreach($record in $old.files){Assert-MineComeGameplayFile (Join-Path $bin $record.path) $record}
  $buildPath=Join-Path $script:mcGameplayRoot $profile.build_receipt
  if((Get-MineComeGameplayHash $buildPath) -cne $profile.build_receipt_sha256){throw 'The recorded gameplay build changed.'}
@@ -40,7 +42,7 @@ function Get-MineComePlayPlan([string]$BundleDirectory){
   $source=if($record.path -ceq 'dxgi.dll'){$build.output}elseif($record.path -ceq 'minecome-hud/addons/MineComeHudCompositor.addon64'){Join-Path $script:mcGameplayRoot $profile.addon_source}elseif($record.path -ceq 'minecome-hud/shaders/MineComeHud.fx' -and $profile.PSObject.Properties['shader_source']){Join-Path $script:mcGameplayRoot $profile.shader_source}else{Join-Path $previous $record.path}
   Assert-MineComeGameplayFile $source $record
  }
- return [pscustomobject]@{Bundle=$bundle;Installed=$false;Profile=$profile;ToolsBin=$bin;ToolsExe=(Join-Path $bin 'KingdomCome.exe')}
+ return [pscustomobject]@{Bundle=$bundle;Installed=$false;Profile=$profile;ToolsBin=$bin;ToolsExe=(Join-Path $bin 'KingdomCome.exe');ExpiredArm=$expiredArm}
 }
 function Test-MineComePlayPoseReceipt([string]$Text,[string]$Run){
  if($Run -cnotmatch '^[a-f0-9]{32}$'){throw 'Invalid world readiness identity.'}

@@ -63,7 +63,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
    for($i=0;$i -lt 81;$i+=9){Write-Receipt 'MineComeGameplayTerrain' ([ordered]@{schema=1;run=$Identity.Run;event='samples';result='sampling';active=$true;request=$request;tx=1;tz=0;ray_count=$i+9;mask=256;first=$i+1;count=9;points=@($tile.points[$i..($i+8)])})}
    Write-Receipt 'MineComeGameplayTerrain' ([ordered]@{schema=1;run=$Identity.Run;event='captured';result='sampled';active=$true;request=$request;tx=1;tz=0;ray_count=81;mask=256;anchor=@{x=0;y=0;z=0}})
   }elseif($body.Contains('GameplayTerrainEnd')){Write-Receipt 'MineComeGameplayTerrain' ([ordered]@{schema=1;run=$Identity.Run;event='terminal';result='explicit_stop';active=$false;timers_cancelled=$true})}
-  if($body -match "GameplayMovementPose\('[a-f0-9]+',\d+,[^,]+,5,2,3\)"){
+  # This legacy profile still sends the optional perspective/lifecycle
+  # placeholders and standing eye/glide defaults after the coordinates.
+  if($body -match "GameplayMovementPose\('[a-f0-9]+',\d+,[^,]+,5,2,3,nil,nil,nil,nil,nil,nil,nil,1\.62,false\)"){
    if($TerrainState.Generation -ne 1){throw 'Expanded pose dispatched before terrain ack'};$Shared['ExpandedPoseSent']=$true
   }
   if([IO.File]::Exists($TerrainState.AdmissionFile) -and -not [IO.File]::Exists($TerrainState.AckFile) -and (-not $Context.AckRace -or $script:inBlockRead)){

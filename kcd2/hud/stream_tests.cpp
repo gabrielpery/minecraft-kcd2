@@ -260,7 +260,15 @@ void layered_channel_tests() {
     check(frame->premultiplied[8]==25&&frame->premultiplied[9]==50&&frame->premultiplied[11]==64&&frame->premultiplied[12]==19,"world premultiplied independently");
     const std::array<std::uint8_t,8> expected{0,0,128,62,0,0,128,63};
     check(std::equal(expected.begin(),expected.end(),frame->premultiplied.begin()+16),"depth bytes preserved without alpha conversion");
-    layered.write(2,2,2);check(channel.poll(frame)==st::Poll::closed&&!channel.fresh(),"layered normal closure");
+    auto retained=frame;
+    for(unsigned i=2;i<=8;++i){
+        layered.write(i,1,2,float(i)/16);
+        check(channel.poll(frame)==st::Poll::frame&&frame->header.sequence==i,"layered replacement available");
+        float depth;std::memcpy(&depth,frame->premultiplied.data()+16,sizeof(depth));
+        check(depth==float(i)/16 && std::equal(expected.begin(),expected.end(),retained->premultiplied.begin()+16),
+            "retained and current frame depths are independent when storage is recycled");
+    }
+    layered.write(8,2,2);check(channel.poll(frame)==st::Poll::closed&&!channel.fresh(),"layered normal closure");
     Fixture flat(102,0,3);flat.write(1);st::Channel flatChannel;
     check(flatChannel.open(flat.id)&&flatChannel.poll(frame)==st::Poll::frame&&frame->premultiplied.size()==8,"flat gameplay uses larger mapping without extra planes");
     Fixture tooSmall(103,st::mapping_bytes,3);st::Channel truncated;

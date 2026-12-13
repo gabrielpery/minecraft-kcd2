@@ -133,11 +133,56 @@ void cpu_guards(){
  old=v;old.captured_unix_ms=800;check(!fresh(old,1100)&&minecome::world_reprojection::make(s,old,1280,720,1000,1100).has_value(),"captured source remains usable for current-view warp without renewing original camera lease");
  old.captured_unix_ms=750;check(minecome::world_reprojection::make(s,old,1280,720,1000,1250).has_value(),"independent capture and presentation leases accept their exact250ms boundaries");
  old.captured_unix_ms=1001;check(!minecome::world_reprojection::make(s,old,1280,720,1000,1100),"camera newer than its captured image rejected even if fresh now");
- bad=s;bad.position[0]=.751f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"translation beyond0.75m refused");bad=s;const float a=21.f*float(std::acos(-1.))/180;bad.front={-std::sin(a),-std::cos(a),0,0};bad.right={std::cos(a),-std::sin(a),0,0};check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"yaw beyond20 degrees refused");
+ bad=s;bad.position[0]=4.01f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"teleport rejected");
+ bad=s;bad.position[0]=1.5f;const float a=55.f*float(std::acos(-1.))/180;bad.front={-std::sin(a),-std::cos(a),0,0};bad.right={std::cos(a),-std::sin(a),0,0};check(minecome::world_reprojection::make(bad,v,1280,720,1000,1100).has_value(),"fast Creative turn and translation");
+ bad.front={0,1,0,0};bad.right={-1,0,0,0};check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"opposite camera cut rejected");
+}
+// Reproduce a real fast pitch/yaw change which rejected a perfectly valid
+// image in Play. Replay the original lens, positions, rotation and sample ages
+// through native admission AND the compiled effect. The patch is centred on a
+// fixed point four metres down the original camera ray.
+void play_turn(effect &e){
+ using namespace minecome::host_depth;
+ sample s{};s.position={120.188f,2040.78f,57.8657f,0};s.right={.991588f,-.129431f,-.00000308827f,0};
+ s.front={-.113314f,-.86812f,.483248f,0};s.up={.0625501f,.479183f,.875484f,0};
+ s.far_metres=8000;s.captured_unix_ms=1991;s.ratio={-.00000625004f,.00000625004f,0,0};
+ s.projection={.767327f,0,.0000366139f,0,0,1.36414f,.000887346f,0,0,0,.00000625004f,.0500003f,0,0,-1,0};
+ expected_view v{2560,1440,{120.192f,2040.75f,57.9002f},{.240381f,.97028f,-.0278249f},{.00669116f,.0270084f,.999613f},1.26515f,1808};
+ const auto warp=minecome::world_reprojection::make(s,v,1280,720,1915,2000);
+ check(warp.has_value(),"previously rejected Play view admitted at the recorded 192 ms camera age");
+ e.clear();e.patch(e.width/2-3,e.height/2-3,6,6,4,red8);
+ const auto set3=[&](const char *name,const vec3 &values){e.set(name,values.data(),12);};
+ set3("McWarpSourceOrigin",warp->source_position);set3("McWarpSourceForward",warp->source_forward);set3("McWarpSourceUp",warp->source_up);
+ e.set("McWarpSourceTanHalf",warp->source_tan_half.data(),8);
+ set3("McWarpTargetOrigin",warp->target_position);set3("McWarpTargetForward",warp->target_forward);set3("McWarpTargetRight",warp->target_right);set3("McWarpTargetUp",warp->target_up);
+ const char *names[]={"McWarpClipX","McWarpClipY","McWarpClipZ","McWarpClipW"};
+ for(unsigned i=0;i<4;++i)e.set(names[i],warp->clip[i].data(),16);
+ const auto image=e.render();hud(image,e.width);
+ vec3 relative{};for(unsigned i=0;i<3;++i)relative[i]=v.position[i]-s.position[i]+4*v.forward[i];
+ const float z=-relative[0]*s.front[0]-relative[1]*s.front[1]-relative[2]*s.front[2];
+ auto project=[&](const vec4 &axis,float focal,float jitter){return focal*(relative[0]*axis[0]+relative[1]*axis[1]+relative[2]*axis[2])/z-jitter;};
+ const float expected_x=.5f*e.width*(1+project(s.right,s.projection[0],s.projection[2]));
+ const float expected_y=.5f*e.height*(1-project(s.up,s.projection[5],s.projection[6]));
+ double x=0,y=0,n=0;
+ for(unsigned i=0;i<image.size();++i)if(same(image[i],red)){x+=i%e.width+.5;y+=i/e.width+.5;++n;}
+ check(n>10 && std::abs(x/n-expected_x)<1 && std::abs(y/n-expected_y)<1,"Play 28-degree turn keeps the patch on the independently projected fixed point");
+ check(same(image[e.width*(e.height/2)+e.width/2],background),"recorded turn leaves no world ghost under the crosshair");
+ std::cout<<"PLAY_TURN_PASS centroid_error_px="<<std::hypot(x/n-expected_x,y/n-expected_y)<<" width="<<e.width<<" height="<<e.height<<"\n";
 }
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
  e.clear();e.patch(32,18,4,4,10,red8);const auto identity=e.render();check(count(identity,red)==16,"identity preserves all16 source pixels");hud(identity,w);const float baseline=centroid(identity,w,red);
+ for(const char *flag:{"McWorldWarpReady","McHostDepthReady","McHostDepthAvailable"}){
+  e.b(flag,false);const auto missing=e.render();check(count(missing,red)==0,"missing registration never displays screen-fixed world pixels");hud(missing,w);e.b(flag,true);
+ }
+ for(int degrees=-45;degrees<=45;degrees+=5){
+  const float yaw=degrees*float(std::acos(-1.))/180;
+  e.f("McWarpTargetForward",{std::sin(yaw),std::cos(yaw),0});e.f("McWarpTargetRight",{std::cos(yaw),-std::sin(yaw),0});
+  const auto turned=e.render();
+  const double predicted=.5*w-.5+(.5*w/e.tanx)*std::tan(std::atan(4.*e.tanx/w)-yaw);
+  check(std::abs(centroid(turned,w,red)-predicted)<1.0,"continuous pan follows a fixed world bearing within a pixel");hud(turned,w);
+ }
+ e.defaults();
  e.f("McWarpTargetOrigin",{shift,0,0});const auto translated=e.render();check(count(translated,red)==16&&std::abs(centroid(translated,w,red)-(baseline-2))<.1f,"translation shifts real source depth by two pixels");hud(translated,w);check(same(translated[19*w+35],background),"disocclusion leaves former source location empty");
  e.defaults();const float angle=10.f*float(std::acos(-1.))/180;e.f("McWarpTargetForward",{std::sin(angle),std::cos(angle),0});e.f("McWarpTargetRight",{std::cos(angle),-std::sin(angle),0});const auto rotated=e.render();const float delta=baseline-centroid(rotated,w,red);check(delta>2&&delta<4.5f,"rotation changes reconstructed world position in the correct direction");hud(rotated,w);
  e.defaults();e.f("McWarpClipX",{1/e.tanx,0,2.f/w,0});const auto jitter=e.render();check(std::abs(centroid(jitter,w,red)-baseline-1)<.1f,"native projection jitter shifts world one pixel");hud(jitter,w);
@@ -168,5 +213,5 @@ int wmain(int argc,wchar_t **argv){try{
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
- hardware_benchmark(path);return 0;
+ play_turn(production);hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

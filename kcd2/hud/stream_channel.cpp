@@ -102,7 +102,7 @@ bool Channel::open(const Identity &id) {
     const auto size = mapping_for_schema(id.schema);
     mapped_ = static_cast<const std::uint8_t *>(MapViewOfFile(mapping_.value,FILE_MAP_READ,0,0,size));
     if (!mapped_) { validator_.invalidate("channel_mapping_size"); close(); return false; }
-    snapshot_.resize(size); opened_ = true; return true;
+    opened_ = true; return true;
 }
 bool Channel::live() const { return opened_ && validator_.live(utc_ms(),steady_ms()); }
 bool Channel::fresh() const { return opened_ && validator_.fresh(utc_ms(),steady_ms()); }
@@ -113,6 +113,10 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     if (!validator_.live(utc_ms(),steady_ms())) return fail("expired");
     if (WaitForSingleObject(producer_.value,0) != WAIT_TIMEOUT) return fail("producer_exited");
     if (WaitForSingleObject(target_.value,0) != WAIT_TIMEOUT) return fail("target_exited");
+    if(scratch_.empty() && payload_bytes_){
+        { std::scoped_lock lock(spare_->mutex); scratch_.swap(spare_->bytes); }
+        scratch_.resize(payload_bytes_);
+    }
     const DWORD wait = WaitForSingleObject(mutex_.value,5);
     if (wait == WAIT_TIMEOUT) return Poll::busy;
     if (wait == WAIT_ABANDONED) { ReleaseMutex(mutex_.value); return fail("mutex_abandoned"); }
@@ -120,13 +124,17 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     // Copy and validate the small private header before trusting its payload
     // length. The mutex makes all three planes one coherent publication.
     // Pixel validation/conversion happens after releasing ownership.
-    std::memcpy(snapshot_.data(),mapped_,header_bytes);
+    std::array<std::uint8_t,header_bytes> snapshot;
+    std::memcpy(snapshot.data(),mapped_,header_bytes);
     Header header;
     Result accepted;
     try {
-        accepted = validator_.accept(std::span(snapshot_.data(),header_bytes),utc_ms(),steady_ms(),header);
-        if (accepted == Result::frame)
-            std::memcpy(snapshot_.data()+header_bytes,mapped_+header_bytes,header.bytes);
+        accepted = validator_.accept(snapshot,utc_ms(),steady_ms(),header);
+        if (accepted == Result::frame) {
+            payload_bytes_=header.bytes;
+            scratch_.resize(payload_bytes_); // first frame establishes immutable dimensions
+            std::memcpy(scratch_.data(),mapped_+header_bytes,payload_bytes_);
+        }
     } catch (...) { ReleaseMutex(mutex_.value); throw; }
     if (!ReleaseMutex(mutex_.value)) return fail("mutex_release_failed");
     switch (accepted) {
@@ -136,8 +144,14 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     case Result::invalid: case Result::expired: return Poll::failed;
     case Result::frame: break;
     }
-    auto frame = std::make_shared<Frame>(); frame->header = header; frame->observation = validator_.observed();
-    frame->premultiplied.assign(snapshot_.begin()+header_bytes,snapshot_.begin()+header_bytes+header.bytes);
+    auto frame = std::shared_ptr<Frame>(new Frame,[spare=spare_](Frame *retired){
+        // Never make the render thread wait to recycle memory.
+        { std::unique_lock lock(spare->mutex,std::try_to_lock);
+          if(lock && spare->bytes.empty())retired->premultiplied.swap(spare->bytes); }
+        delete retired;
+    });
+    frame->header = header; frame->observation = validator_.observed();
+    frame->premultiplied.swap(scratch_);
     auto payload=std::span(frame->premultiplied);const auto plane=std::size_t(header.pitch)*header.height;
     if (!minecome::hud::premultiply_rgba(payload.first(plane),header.width,header.height)) return fail("premultiply_failed");
     if (header.format == 2) {
@@ -145,8 +159,8 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
         // Do not reinterpret depth as RGBA/alpha. Reject malformed depth rather
         // than letting NaN/Inf or out-of-range samples affect native visibility.
         for (std::size_t at=plane*2;at<payload.size();at+=4) {
-            std::uint32_t bits=0;for(unsigned i=0;i<4;++i)bits|=std::uint32_t(payload[at+i])<<(i*8);
-            const float depth=std::bit_cast<float>(bits);
+            static_assert(std::endian::native==std::endian::little);
+            float depth;std::memcpy(&depth,payload.data()+at,sizeof(depth));
             if(!std::isfinite(depth)||depth<0.f||depth>1.f)return fail("depth_sample_invalid");
         }
     }

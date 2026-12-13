@@ -58,17 +58,22 @@ function Get-MineComeGameplayToolsBin($Profile){
     if((Get-MineComeGameplayHash $exe) -cne $Profile.tools_exe_sha256 -or $v.FileVersion -ne '1.5.5.0' -or $v.ProductVersion -ne '1.5.5.0'){throw 'Unsupported tools executable; no changes performed.'}
     return $bin
 }
-function Assert-MineComeGameplayNoArms([string]$Bin,[string]$AllowedTemporaryPath,$AllowedTemporaryRecord){
+function Get-MineComeGameplayArmFiles([string]$Bin){
     $addons=Resolve-MineComeGameplayPath (Join-Path $Bin 'minecome-hud/addons')
-    foreach($f in @(Get-ChildItem -LiteralPath $addons -File -ErrorAction Stop)){
+    foreach($f in @(Get-ChildItem -LiteralPath $addons -File -Force -ErrorAction Stop)){
         $null=Resolve-MineComeGameplayPath $f.FullName
         if($f.Name -ceq 'MineComeHudCompositor.addon64'){continue}
+        # Old repeat-controller evidence has unique names and is never loaded as an arm.
+        if($f.Name -cmatch '^MineComeHudWalkingRepeat(?:\.ini)?\.[a-f0-9]{32}\.(cleanup\.ini|retired\.ini|verification\.json)$'){continue}
+        $f
+    }
+}
+function Assert-MineComeGameplayNoArms([string]$Bin,[string]$AllowedTemporaryPath,$AllowedTemporaryRecord){
+    foreach($f in @(Get-MineComeGameplayArmFiles $Bin)){
         if($AllowedTemporaryPath -and $f.FullName -ieq $AllowedTemporaryPath){
             if(-not $AllowedTemporaryRecord -or $f.Name -cnotmatch '^MineComeHudCompositor\.addon64\.minecome-gameplay-[a-f0-9]{32}\.tmp$'){throw 'Invalid transaction temporary-file exception.'}
             Assert-MineComeGameplayFile $f.FullName $AllowedTemporaryRecord;continue
         }
-        # Old repeat-controller evidence has unique names and is never loaded as an arm.
-        if($f.Name -cmatch '^MineComeHudWalkingRepeat(?:\.ini)?\.[a-f0-9]{32}\.(cleanup\.ini|retired\.ini|verification\.json)$'){continue}
         throw "Existing arm or unowned addon-directory file preserved: $($f.FullName)"
     }
 }

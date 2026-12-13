@@ -43,6 +43,18 @@ renderer currently permits one session per process. If the open game cannot be
 identified as a successfully saved Play session, it waits for you to close it
 normally. It never loads retail KCD2 saves or resets a Minecraft world.
 
+If Play was interrupted after both clients closed cleanly, an expired HUD
+activation may remain behind. Play can archive it in the original evidence
+directory after matching the run, saved configuration, world, processes and
+shutdown records. Active, unknown or conflicting files are preserved. Running
+`Play-MineCome.ps1 -PreflightOnly` reports pending recovery without changing files.
+
+A long first step from the development spawn to a saved position can leave
+KCD2 reporting the original head position for one callback. For at most 250 ms
+after that first verified move, Play accepts the live first-person camera when
+it matches the translated eye offset and the stale head still matches the old
+position. Normal camera checks resume as soon as the head catches up.
+
 | Control | Action |
 | --- | --- |
 | WASD, mouse, Space | Move, look, jump |
@@ -491,12 +503,12 @@ be drawn behind a Minecraft block. Minecraft supplies model lighting; native
 lighting/shadows and unrestricted building remain unfinished. Steve uses this
 same world/depth layer in the perspective modes described below.
 
-The native shader can additionally compare world depth with ReShade's selected
+The native shader compares the projected world depth with ReShade's selected
 KCD2 depth buffer, leaving hands/UI untouched. It requires the exact executable
 and proxy, reflected camera/projection constants, matching live camera and depth
 source/backup identity. KCD2 uses DXIL, so reflection uses its hash-pinned shipped
 compiler and actual remapped bindings rather than assuming the source register.
-Unavailable or mismatched metadata leaves sampled ground as the fallback. Live
+Unavailable or mismatched metadata hides the world layer for that frame. Live
 ordering is verified with a controlled opaque KCD object in front of and behind
 a six-block Minecraft wall, including removal restoring the wall. Hands/HUD
 remain foreground. This does not establish all foliage, transparent materials
@@ -679,8 +691,10 @@ That verifier rejects changing geometry because a final snapshot alone cannot
 prove earlier camera clearance. The receipts are `native-walking-verification.json`
 and `camera-collision-verification.json` inside the run directory.
 
-For foliage stability, also preserve the run's native addon log as
-`native-depth-addon.log` and run
+For foliage stability, copy the saved run's `native-hud.log` byte-for-byte to
+`native-depth-addon.log` in that directory. The entire ReShade process log
+includes pre-session records without a run ID and fails the identity check.
+Then run
 `Test-KcdFoliageDepthEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
 It checks cumulative depth counters over intervals wholly inside the stationary
 phase, requires at least four seconds and 120 frames, and fails on any missing
@@ -688,24 +702,46 @@ occlusion or readiness transition. Its immutable `foliage-depth-verification.jso
 records failures as well as passes. This checks whole-frame depth stability;
 it does not establish every foliage material's temporal appearance.
 
-The WorldBlocks compositor now projects captured world colour **and** depth into
-the current native camera. Each source pixel has an independent quad; nearest
+The WorldBlocks compositor projects captured world colour **and** depth into
+the current native camera. Each source pixel has an independent quad. Nearest
 depth wins overlaps and uncovered gaps remain transparent. HUD/hands are unchanged.
 This profile requires a 1280×720 guest capture and current, unique native depth
 provenance with GenericDepth `DepthCopyBeforeClears=0`. It reads that setting but
-does not change it. Unsupported or unproven views retain the strict fallback.
+does not change it. If the current presentation lacks a valid camera or depth
+source, only the HUD, hands and other screen overlays remain. Drawing the old
+world image at its original screen coordinates made blocks follow the camera.
 
 The original source camera must be within 250ms of capture; the image and native
 proof each have their own 250ms limit at presentation. The renderer also bounds
-translation to 0.75m and rotation to 20°. These rendering rules do not renew any
-input/movement lease or widen the fallback's camera-match tolerance. Large view
-changes can still reject a frame until a corresponding new image arrives.
+translation to 4 m and allows up to 90° between the respective forward and up
+vectors. These rendering rules never extend the input or movement leases.
+Camera cuts and newly exposed surfaces can leave gaps until the next capture.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
 Its immutable receipt requires nonzero native reprojection execution and reports
 stationary and walking-sequence coverage separately. PASS does not itself claim
 complete coverage, reduced physical-input latency, or perfect foliage appearance.
+
+### Camera turn check
+
+Use a fresh KCD2 tools process and a disposable world made with
+`Prepare-NativeDepthFixture.ps1`. In PowerShell 7.3 or newer, run
+`./scripts/Test-KcdGameplayCameraTurn.ps1 -InstanceDirectory <fixture-copy> -ExpectedGamePid <tools-pid>`.
+It starts normal Play for 54 seconds and uses the official camera API for a
+21-second yaw and pitch sweep. Keep controls released. The check resets the
+camera in a finally block and waits for Play to save. The sweep is centred on a
+southwest view. For a visible target, put the fixture wall about four metres
+southwest of the saved eye at eye height.
+
+Replay the saved run with
+`./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory <saved-directory>`.
+It checks that the acknowledged direction changed, verifies normal cleanup and
+reports the average native submission rate between periodic counters. The last
+depth record covers only frames up to that record. Timing starts at the host
+view request. The test does not measure physical mouse latency or pixel error.
+The separate CTest `hud_world_reprojection_gpu` checks a known world point in a
+recorded Play turn against the output of the compiled shader.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains
