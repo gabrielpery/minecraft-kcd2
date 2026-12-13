@@ -160,6 +160,19 @@ void layered_contract_tests() {
         put32(packed,188,0x3156434d);
         st::Validator echo;echo.start(id,100000,5000);
         check(echo.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.orientation_echo,"explicit orientation receiver");
+        auto adaptive=packed;put32(adaptive,192,0x3150434d);
+        auto accepts=[&](const auto &data){
+            st::Validator reader;reader.start(id,100000,5000);
+            return reader.accept(data,100000,5000,decoded)==st::Result::frame;
+        };
+        check(accepts(adaptive)&&decoded.panels==32768,"empty panel list uses full main view");
+        put32(adaptive,196,3|(256<<16));put32(adaptive,200,128|(768<<16));put32(adaptive,204,1024);
+        check(accepts(adaptive)&&decoded.panels==32771&&decoded.crops[0][0]==.25f&&decoded.crops[0][3]==.875f,"off axis panel bounds");
+        for(const auto [at,value]:{std::pair{184u,0u},{196u,6u},{200u,128u},{204u,1025u},{246u,1u}}){
+            auto bad=adaptive;put32(bad,at,value);check(!accepts(bad),"invalid adaptive panel rejected");
+        }
+        std::copy_n(adaptive.begin()+196,10,adaptive.begin()+206);
+        check(!accepts(adaptive),"overlapping panel coverage rejected");
         for(const auto [at,value]:{std::pair{184u,2u},{188u,1u},{192u,1u},{96u,640u},{100u,1080u},{128u,0u}}){
             auto invalid=packed;put32(invalid,at,value);
             st::Validator refused;refused.start(id,100000,5000);
@@ -179,7 +192,7 @@ void layered_contract_tests() {
         st::Validator boundary;boundary.start(id,100000,5000);h=header(id,1,2);put64(h,128,stamp);
         check(boundary.accept(h,100000,5000,out)==st::Result::frame,"fixture camera or boundary age accepted");
     }
-    h=header(id,1,2);std::fill(h.begin()+128,h.begin()+176,0);
+    h=header(id,1,2);std::fill(h.begin()+128,h.begin()+176,std::uint8_t{0});
     st::Validator overlay_only;overlay_only.start(id,100000,5000);
     check(overlay_only.accept(h,100000,5000,out)==st::Result::frame&&out.vertical_fov==0.f,"overlay-only camera sentinel accepted");
     for(const auto field:{128u,136u,176u}) {
@@ -268,7 +281,69 @@ void channel_tests(const std::wstring &self) {
     auto absent=fixture.id; absent.run[0]=absent.run[0]=='a'?'b':'a'; st::Channel missing;
     check(!missing.open(absent) && missing.reason() == "channel_missing","no creation or reconnect on missing producer");
 }
+void sparse_upload_tests(){
+    Fixture fixture(301,0,3);st::Channel channel;
+    check(channel.open(fixture.id),"sparse channel opens");
+    std::shared_ptr<const st::Frame> frame;
+    constexpr std::uint32_t w=128,h=73,pitch=w*4,rows=h*3;
+    std::vector<std::uint8_t> pixels(rows*pitch);
+    auto publish=[&](unsigned seq){
+        auto bytes=header(fixture.id,1,2);
+        put64(bytes,80,seq);put64(bytes,88,st::utc_ms());
+        put32(bytes,96,w);put32(bytes,100,h);put32(bytes,104,pitch);put32(bytes,108,rows*pitch);
+        check(WaitForSingleObject(fixture.mutex.value,5)==WAIT_OBJECT_0,"sparse fixture lock");
+        std::memcpy(fixture.data,bytes.data(),bytes.size());
+        std::memcpy(fixture.data+bytes.size(),pixels.data(),pixels.size());
+        check(ReleaseMutex(fixture.mutex.value)!=FALSE,"sparse fixture unlock");
+        check(channel.poll(frame)==st::Poll::frame,"sparse fixture poll");
+    };
+    publish(1);check(!frame->changes.applies(0),"initial frame needs a full copy");
+    auto texture=frame->premultiplied;
+    auto apply=[&](unsigned resident){
+        auto &changes=frame->changes;
+        check(changes.applies(resident)&&!changes.applies(0)&&!changes.applies(resident-1),"exact resident sequence only");
+        for(std::size_t i=0;i<changes.count;++i){
+            const auto &band=changes.bands[i];
+            check(band.bottom<=rows&&band.top<band.bottom&&band.top*pitch%512==0,"aligned and bounded footprint");
+            std::copy_n(frame->premultiplied.begin()+band.top*pitch,(band.bottom-band.top)*pitch,texture.begin()+band.top*pitch);
+        }
+        check(texture==frame->premultiplied,"sparse reconstruction matches every byte");
+    };
+    publish(2);apply(1);check(frame->changes.count==0,"identical payload needs no commands");
+    pixels[3]=pixels[16*pitch+3]=pixels[95*pitch+3]=255;
+    putf(pixels,pixels.size()-4,.875f);
+    publish(3);apply(2);
+    check(frame->changes.count==3&&frame->changes.bands[0].bottom==24&&frame->changes.bands[2].bottom==rows,"nearby bands coalesced, last depth row copied");
+    std::fill(pixels.begin(),pixels.end(),std::uint8_t{0});publish(4);apply(3);
+    check(texture==pixels,"disappeared pixels cleared");
+    publish(6);check(frame->changes.base==0,"missed producer sequence needs a full copy");
+    for(unsigned row=0;row<rows;row+=24)pixels[row*pitch+3]=0x3f;
+    publish(7);check(frame->changes.base==0,"fragmented updates bounded by eight copy commands");
+    std::fill(pixels.begin(),pixels.end(),std::uint8_t{0x3f});publish(8);
+    check(frame->changes.base==0,"dense updates use full copy");
+}
+void depth_lane_tests() {
+    constexpr unsigned count=9,pitch=count*4;
+    const std::array<std::uint32_t,count> valid{0u,0x80000000u,1u,0x3f800000u,0x3f7fffffu,1u,0u,0x80000000u,1u};
+    const std::array<std::uint32_t,count> invalid{0x80000001u,0x3f800001u,0x7f800000u,0xff800000u,0x7f800001u,0xffc00000u,0x80000001u,0x3f800001u,0x80000001u};
+    for(unsigned lane=0;lane<=count;++lane) {
+        // Construct a private frame before opening the consumer. Two SIMD
+        // groups followed by one scalar, with the depth plane unaligned.
+        Fixture fixture(401+lane,0,3);
+        auto bytes=header(fixture.id,1,2);
+        put64(bytes,88,st::utc_ms());put32(bytes,96,count);put32(bytes,104,pitch);put32(bytes,108,pitch*3);
+        std::memcpy(fixture.data,bytes.data(),bytes.size());
+        auto depth=std::span(fixture.data+bytes.size()+2*pitch,pitch);
+        for(unsigned i=0;i<count;++i)put32(depth,i*4,i==lane?invalid[i]:valid[i]);
+        st::Channel channel;std::shared_ptr<const st::Frame> frame;
+        check(channel.open(fixture.id),"depth lane fixture opens");
+        if(lane<count)check(channel.poll(frame)==st::Poll::failed&&!frame&&channel.reason()=="depth_sample_invalid","all depth lanes reject invalid bits");
+        else check(channel.poll(frame)==st::Poll::frame&&frame&&std::equal(depth.begin(),depth.end(),frame->premultiplied.begin()+2*pitch),"signed zero, positive subnormal and endpoints preserved");
+    }
+}
 void layered_channel_tests() {
+    depth_lane_tests();
+    sparse_upload_tests();
     Fixture layered(101,0,3);layered.write(1,1,2);st::Channel channel;
     check(channel.open(layered.id),"layered shared mapping opens");std::shared_ptr<const st::Frame> frame;
     check(channel.poll(frame)==st::Poll::frame&&frame&&frame->header.format==2&&frame->premultiplied.size()==24,"layered coherent publication received");

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -612,6 +613,29 @@ public:
     bool owns_lock()const noexcept{return lock_.owns_lock();}
 };
 
+// Immutable pipeline metadata, learned only by the full validation path.
+// Each command shard owns a bounded, direct-mapped cache. A collision is
+// just a miss. No device, constant buffer or sample is retained by reference.
+struct draw_metadata {
+    api::device *device{};
+    std::uint64_t epoch{},pipeline{},layout{},key{};
+    depth_access access{depth_access::unknown};
+    reflected_layout reflection{};
+};
+class draw_metadata_cache {
+    std::array<draw_metadata,256> entries_{};
+    static unsigned index(std::uint64_t pipeline,std::uint64_t layout){
+        const auto key=pipeline^(layout<<3);
+        return static_cast<unsigned>((key*0x9e3779b97f4a7c15ull)>>56);
+    }
+public:
+    void remember(const draw_metadata &m){entries_[index(m.pipeline,m.layout)]=m;}
+    const draw_metadata *find(api::device *device,std::uint64_t epoch,std::uint64_t pipeline,std::uint64_t layout)const{
+        const auto &m=entries_[index(pipeline,layout)];
+        return m.epoch==epoch && m.device==device && m.pipeline==pipeline && m.layout==layout?&m:nullptr;
+    }
+};
+
 // D3D12 records independent command lists on many threads. Bind calls only
 // modify the originating list. Keep them off the lock used for descriptors,
 // camera validation, resource lifetime and submission. When both are needed
@@ -620,6 +644,7 @@ template<class State> class command_records {
     struct alignas(64) shard {
         std::mutex mutex;
         std::unordered_map<api::command_list *,State> entries;
+        std::unique_ptr<draw_metadata_cache> metadata=std::make_unique<draw_metadata_cache>();
     };
     std::array<shard,64> shards_{};
 public:
@@ -639,23 +664,39 @@ public:
 };
 
 // A scene pass often submits thousands of meshes under one root camera CBV.
-// An identical draw adds no new view to the list's existing proof. Only the
-// single, directly bound case can be checked without the descriptor registry.
-// Table aliases, multiple possible roots and changed state always take the
-// normal lookup path. The buffer itself is still read back at submission.
+// An equivalent draw adds no new view to the list's existing proof. A
+// different shader must have the same reflected layout. A single table slot
+// may repeat only if no descriptor mutation has occurred since resolution.
+// Submission still rechecks every alias and reads the buffer itself.
 struct direct_draw {
     std::uint64_t epoch{},pipeline{},layout{},key{};
     api::resource depth{};
     api::buffer_range range{};
     api::viewport viewport{};
+    reflected_layout reflection{};
+    constant_selection::table_slot table{};
+    std::uint64_t descriptors{};
     template<class State>
-    bool matches(const State &s,std::uint64_t current)const{
-        if(!epoch || epoch!=current || pipeline!=s.pipeline || layout!=s.root_layout || depth!=s.source_depth ||
-           s.tables.contains(static_cast<std::uint32_t>(key>>32)))return false;
+    bool matches(const State &s,std::uint64_t current,const draw_metadata *metadata=nullptr,std::uint64_t version=0)const{
+        if(!epoch || epoch!=current || depth!=s.source_depth)return false;
+        auto binding=key;
+        if(pipeline!=s.pipeline || layout!=s.root_layout){
+            if(!metadata || metadata->access!=depth_access::writing || metadata->reflection!=reflection)return false;
+            binding=metadata->key;
+        }
         const auto &v=s.viewport;
         if(v.x!=viewport.x || v.y!=viewport.y || v.width!=viewport.width || v.height!=viewport.height ||
            v.min_depth!=viewport.min_depth || v.max_depth!=viewport.max_depth)return false;
-        const auto entry=s.buffers.find(key);
+        const auto root=s.tables.find(static_cast<std::uint32_t>(binding>>32));
+        if(table.heap.handle){
+            if(!descriptors || descriptors!=version || root==s.tables.end())return false;
+            const auto &slot=root->second;
+            const auto offset=static_cast<std::uint32_t>(binding);
+            return !slot.pending.handle && slot.heap==table.heap && offset<=UINT32_MAX-slot.offset &&
+                   slot.offset+offset==table.offset;
+        }
+        if(root!=s.tables.end())return false;
+        const auto entry=s.buffers.find(binding);
         return entry!=s.buffers.end() && entry->second.buffer==range.buffer &&
                entry->second.offset==range.offset && entry->second.size==range.size;
     }
@@ -718,6 +759,9 @@ class tracker {
     command_records<command_state> commands_;
     std::atomic<std::uint64_t> target_extent_{};
     std::atomic<std::uint64_t> draw_epoch_{1};
+    // Invalidate before mutation under mutex_. Cache publication also owns
+    // mutex_, so readers observing a new generation cannot reuse old proof.
+    std::atomic<std::uint64_t> metadata_epoch_{1},descriptor_epoch_{1},cached_nonwriters_{};
     void publish_extent(const expected_view &v){
         const auto extent=(std::uint64_t(v.width)<<32)|v.height;
         if(target_extent_.exchange(extent,std::memory_order_release)!=extent)++draw_epoch_;
@@ -731,14 +775,16 @@ class tracker {
         auto it=bucket.entries.find(cmd);
         if(it==bucket.entries.end()||!it->second.source_depth.handle)return false;
         const auto &s=it->second;
-        if(s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire)))return false;
-        if(!s.depth_width||!s.depth_height)return true;
         const auto extent=target_extent_.load(std::memory_order_acquire);
         expected_view target{};
         target.width=static_cast<std::uint32_t>(extent>>32);
         target.height=static_cast<std::uint32_t>(extent);
-        return !extent || viewport_matches({0,0,float(s.depth_width),float(s.depth_height),0,1},target) ||
-               viewport_matches(s.viewport,target);
+        if(extent && s.depth_width && s.depth_height &&
+           !viewport_matches({0,0,float(s.depth_width),float(s.depth_height),0,1},target) &&
+           !viewport_matches(s.viewport,target))return false;
+        const auto *m=bucket.metadata->find(cmd->get_device(),metadata_epoch_.load(std::memory_order_acquire),s.pipeline,s.root_layout);
+        if(m && m->access==depth_access::read_only){cached_nonwriters_.fetch_add(1,std::memory_order_relaxed);return false;}
+        return !s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire),m,descriptor_epoch_.load(std::memory_order_acquire));
     }
     expected_view expected_{};
     std::uint64_t generation_{1};
@@ -837,13 +883,16 @@ class tracker {
         state.depth_copies.push_back({source_view->resource,state.source_depth,heap,offset,*source_view,state.native_views.peek(device,source_view->resource),state.native_views.status(device,source_view->resource),info});
         return true;
     }
-    void collect_presented(api::device *device,command_state &state,device_state &data,bool direct_copy_shape) {
+    void collect_presented(api::device *device,command_state &state,device_state &data,bool direct_copy_shape,draw_metadata_cache &cache) {
         if(!presented_sampling_ || !state.source_depth.handle)return;
         const auto access_entry=data.depth_accesses.find(state.pipeline);
         const auto access=access_entry==data.depth_accesses.end()?depth_access::unknown:access_entry->second;
         // Read-only depth passes may bind the same DSV without contributing any
         // depth. In particular an unreflected HUD shader is not a camera writer.
-        if(access==depth_access::read_only){++diagnostics_.native_nonwriters;return;}
+        if(access==depth_access::read_only){
+            cache.remember({device,metadata_epoch_.load(),state.pipeline,state.root_layout,0,access});
+            ++diagnostics_.native_nonwriters;return;
+        }
         // No proof survives across native presentation epochs merely because a
         // reusable command list still names the same buffer/DSV handles.
         const auto reject=[&]{record_native_work(state);++diagnostics_.native_unknown_draws;observe_native_draw(state.native_views,access,device,state.source_depth,nullptr);};
@@ -886,8 +935,12 @@ class tracker {
             const auto range=*selected.range;
             if(range.size<reflected.size){++diagnostics_.native_resource_rejected;reject();return;}
             auto remember=[&]{
-                if(matching_roots==1 && !state.tables.contains(static_cast<std::uint32_t>(root_key>>32)))
-                    state.last_direct={draw_epoch_.load(),state.pipeline,state.root_layout,root_key,state.source_depth,range,state.viewport};
+                if(matching_roots!=1)return;
+                const bool via_table=state.tables.contains(static_cast<std::uint32_t>(root_key>>32));
+                if(via_table && selected.table_count!=1)return;
+                cache.remember({device,metadata_epoch_.load(),state.pipeline,state.root_layout,root_key,access,reflected});
+                state.last_direct={draw_epoch_.load(),state.pipeline,state.root_layout,root_key,state.source_depth,range,state.viewport,
+                                   reflected,selected.tables[0],via_table?descriptor_epoch_.load():0};
             };
             for(const auto &cached:state.native_bindings){
                 if(cached.depth==state.source_depth && cached.buffer==range.buffer && cached.offset==range.offset && cached.layout==reflected &&
@@ -977,6 +1030,7 @@ public:
     }
     diagnostics counters() {
         std::scoped_lock lock(mutex_); auto result=diagnostics_;
+        result.native_nonwriters+=cached_nonwriters_.load(std::memory_order_relaxed);
         result.recording_contention=contention_.load(std::memory_order_relaxed); return result;
     }
     profile_snapshot profile_counters(){std::scoped_lock lock(mutex_);return profile_;}
@@ -1018,7 +1072,7 @@ public:
             }
         }
         std::scoped_lock lock(mutex_);
-        ++draw_epoch_;
+        ++draw_epoch_;++metadata_epoch_;
         devices_[device].depth_accesses[pipeline.handle]=ambiguous_depth_state?depth_access::unknown:access;
         devices_[device].copy_pipelines[pipeline.handle]=!extra_stage&&!ambiguous_depth_state&&copy::exact_shader_pair(vertex_role,pixel_role);
         if(ambiguous_layout)found.reset();
@@ -1043,7 +1097,7 @@ public:
         }
     }
     void destroy_pipeline(api::device *device, api::pipeline pipeline) {
-        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.pipelines.erase(pipeline.handle);data.depth_accesses.erase(pipeline.handle);data.copy_pipelines.erase(pipeline.handle);
+        std::scoped_lock lock(mutex_);++draw_epoch_;++metadata_epoch_;auto &data=devices_[device];data.pipelines.erase(pipeline.handle);data.depth_accesses.erase(pipeline.handle);data.copy_pipelines.erase(pipeline.handle);
         if(const auto writer=data.unreflected_writers.find(pipeline.handle);writer!=data.unreflected_writers.end()){
             data.writer_shader_bytes-=writer->second.vertex.size()+writer->second.pixel.size();data.unreflected_writers.erase(writer);
         }
@@ -1053,18 +1107,18 @@ public:
         if (!compatible_.load() || device->get_api()!=api::device_api::d3d12) return;
         auto found=constant_bindings(count,params);
         auto views=descriptor_bindings(count,params,api::descriptor_type::shader_resource_view,api::shader_stage::pixel);const bool point=static_copy_sampler(count,params);
-        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.layouts[layout.handle]=std::move(found);data.view_layouts[layout.handle]=std::move(views);data.copy_samplers[layout.handle]=point;
+        std::scoped_lock lock(mutex_);++draw_epoch_;++metadata_epoch_;auto &data=devices_[device];data.layouts[layout.handle]=std::move(found);data.view_layouts[layout.handle]=std::move(views);data.copy_samplers[layout.handle]=point;
     }
     void destroy_pipeline_layout(api::device *device, api::pipeline_layout layout) {
-        std::scoped_lock lock(mutex_);++draw_epoch_;auto &data=devices_[device];data.layouts.erase(layout.handle);data.view_layouts.erase(layout.handle);data.copy_samplers.erase(layout.handle);
+        std::scoped_lock lock(mutex_);++draw_epoch_;++metadata_epoch_;auto &data=devices_[device];data.layouts.erase(layout.handle);data.view_layouts.erase(layout.handle);data.copy_samplers.erase(layout.handle);
     }
     void destroy_device(api::device *device) {
-        std::scoped_lock lock(mutex_); devices_.erase(device); commands_.clear(); submitted_.clear();presentations_.clear();
+        std::scoped_lock lock(mutex_);++draw_epoch_;++metadata_epoch_; devices_.erase(device); commands_.clear(); submitted_.clear();presentations_.clear();
     }
     void destroy_resource(api::device *device,api::resource resource) {
         if (!compatible_.load()) return;
         auto lock=metadata_lock(profile_category::resource_release);
-        devices_[device].descriptors.erase_resource(resource);
+        ++descriptor_epoch_;devices_[device].descriptors.erase_resource(resource);
         if(!armed_.load())return;
         submitted_.erase(device,resource);
         presentations_.erase(device,resource);
@@ -1181,7 +1235,7 @@ public:
         if(!compatible_.load() || !updates)return;
         // D3D12Device::CreateConstantBufferView emits this after creating the
         // real CBV; non-CBV overwrites must erase previously tracked CBVs too.
-        auto lock=metadata_lock(profile_category::descriptor_update);auto &descriptors=devices_[device].descriptors;
+        auto lock=metadata_lock(profile_category::descriptor_update);++descriptor_epoch_;auto &descriptors=devices_[device].descriptors;
         if(count>4096){descriptors.clear();return;}
         for(std::uint32_t u=0;u<count;++u){const auto &update=updates[u];if(!update.table.handle)continue;
             api::descriptor_heap heap{};std::uint32_t offset{};
@@ -1205,7 +1259,7 @@ public:
     }
     void copy_descriptor_tables(api::device *device,std::uint32_t count,const api::descriptor_table_copy *copies){
         if(!compatible_.load() || !copies)return;
-        auto lock=metadata_lock(profile_category::descriptor_copy);auto &descriptors=devices_[device].descriptors;
+        auto lock=metadata_lock(profile_category::descriptor_copy);++descriptor_epoch_;auto &descriptors=devices_[device].descriptors;
         if(count>4096){descriptors.clear();return;}
         for(std::uint32_t i=0;i<count;++i){const auto &copy=copies[i];if(!copy.dest_table.handle)continue;
             if(profile_.enabled&&copy.count)++profile_.descriptor_copy_counts[copy.count==1?0:copy.count<=8?1:copy.count<=64?2:3];
@@ -1225,7 +1279,7 @@ public:
         auto &state=bucket.entries[cmd];
         auto *device=cmd->get_device();
         auto &data=devices_[device];
-        collect_presented(device,state,data,direct_copy_shape);
+        collect_presented(device,state,data,direct_copy_shape,*bucket.metadata);
         // The layered renderer only consumes the current presentation. A
         // parallel search for an older matching pose needlessly maps up to
         // 64 extra constant buffers whenever the player turns.

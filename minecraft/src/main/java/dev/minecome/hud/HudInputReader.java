@@ -76,6 +76,8 @@ public final class HudInputReader implements AutoCloseable {
             target=api.OpenProcess(WinNT.PROCESS_QUERY_LIMITED_INFORMATION|WinNT.SYNCHRONIZE,false,identity.targetPid());
             if(producer==null || target==null || creation(api,producer)!=identity.producerStart() || creation(api,target)!=identity.targetStart())throw new IllegalStateException("Input peer process identity differs");
             long initial=System.nanoTime();
+            byte[] bytes=new byte[HudInputProtocol.MAPPING_BYTES];
+            Acknowledgement written=null;
             while(!stopping.get()) {
                 long now=System.currentTimeMillis(),mono=System.nanoTime();
                 if(now>=identity.expires() || mono>=deadline)throw new IllegalStateException("Input immutable lease expired");
@@ -95,7 +97,7 @@ public final class HudInputReader implements AutoCloseable {
                     if(view==null)throw new IllegalStateException("Input mapping view unavailable");
                 }
                 if(!lock(api,mutex)){Thread.sleep(2);continue;}
-                byte[] bytes;try {bytes=view.getByteArray(0,HudInputProtocol.MAPPING_BYTES);}finally{unlock(api,mutex);}
+                try {view.read(0,bytes,0,bytes.length);}finally{unlock(api,mutex);}
                 // Validate against receipt time, not the time before a bounded lock
                 // or possible OS descheduling. Fresh host data must not look future.
                 now=System.currentTimeMillis();mono=System.nanoTime();
@@ -115,9 +117,13 @@ public final class HudInputReader implements AutoCloseable {
                     if(state==1 && now-ack.utcMs()>250)throw new IllegalStateException("Client tick acknowledgement stale");
                     if(state==0 && now-ack.utcMs()>250){prearmOldAckPolls++;Thread.sleep(5);continue;}
                     if(ack.sequence()>lastFetched)throw new IllegalStateException("Client acknowledgement exceeds host sequence");
-                    if(lock(api,mutex))try{writeAck(view,ack);lastAckWrittenUtcMs=ack.utcMs();}finally{unlock(api,mutex);}
+                    // Immutable tick ACKs already in the mapping stay there.
+                    // A failed lock still retries without advancing the marker.
+                    if(ack!=written && lock(api,mutex))try{writeAck(view,ack);written=ack;lastAckWrittenUtcMs=ack.utcMs();}finally{unlock(api,mutex);}
                 }
-                Thread.sleep(5);
+                // Only the armed v6 host can supply a fresh orientation. Never
+                // poll on the render thread or spin while waiting for a view.
+                Thread.sleep(snapshot.orientation()==null?5:1);
             }
         }catch(Exception e){reason.compareAndSet(null,e.toString());}
         finally {

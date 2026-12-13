@@ -75,6 +75,10 @@ int main() {
         check(pixels == expected, "top-left order, transparent/partial/opaque, alpha retained");
         check(!hud::premultiply_rgba(pixels,2,3), "wrong raw byte length rejected");
         check(pixels == expected, "failed premultiply leaves pixels unchanged");
+        std::vector<std::uint8_t> sparse{0,0,0,0, 1,20,30,255, 0,0,0,0, 23,45,67,255, 5,6,7,0};
+        auto sparseExpected=sparse;
+        sparseExpected[16]=sparseExpected[17]=sparseExpected[18]=0;
+        check(hud::premultiply_rgba(sparse,5,1)&&sparse==sparseExpected,"clear and opaque lanes unchanged, hidden RGB cleared in scalar tail");
         std::vector<std::uint8_t> ramp(256*256*4+1);
         for(unsigned n=0;n<65536;++n){
             auto *p=ramp.data()+1+n*4;

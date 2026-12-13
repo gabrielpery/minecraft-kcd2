@@ -1,5 +1,6 @@
 #pragma once
 #include "stream_contract.hpp"
+#include "world_bounds.hpp"
 #include <Windows.h>
 #include <memory>
 #include <mutex>
@@ -22,12 +23,23 @@ std::wstring module_path(HMODULE module = nullptr);
 // Fixed local regular files only; bounded cancellable worker reads. No render use.
 bool read_file(const std::wstring &path, std::uint64_t maximum, HANDLE stop,
                std::vector<std::uint8_t> *bytes, std::string *sha256);
+struct RowBand { std::uint32_t top=0,bottom=0; }; // Bottom is exclusive.
+struct RowUpdates {
+    // A zero base forces the complete image, including at startup. A nonzero
+    // base with no bands means only camera/observation metadata changed.
+    std::uint64_t base=0;
+    std::array<RowBand,8> bands{};
+    std::size_t count=0;
+    bool applies(std::uint64_t resident) const noexcept { return base!=0 && base==resident; }
+};
 struct Frame {
     Header header;
     std::uint64_t observation = 0;
     // Format1 has one premultiplied RGBA plane. Format2 keeps the overlay/world
     // planes premultiplied and leaves the final little-endian float depth intact.
     std::vector<std::uint8_t> premultiplied;
+    RowUpdates changes;
+    WorldBounds bounds;
 };
 enum class Poll { busy, waiting, unchanged, frame, closed, failed };
 class Channel {
@@ -51,6 +63,7 @@ private:
     struct Spare { std::mutex mutex; std::vector<std::uint8_t> bytes; };
     std::shared_ptr<Spare> spare_ = std::make_shared<Spare>();
     std::vector<std::uint8_t> scratch_;
+    std::shared_ptr<const Frame> previous_;
     std::size_t payload_bytes_ = 0;
     bool opened_ = false;
 };

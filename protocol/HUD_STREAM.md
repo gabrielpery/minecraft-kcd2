@@ -108,7 +108,24 @@ Format 2 framed headers carry the camera that rendered those same planes:
 | 172 | float32 | Vertical field of view in radians |
 | 176 | float32 | Guest projection near plane (currently 0.05) |
 | 180 | float32 | Guest projection far plane (currently 512) |
-| 184..255 | bytes | Zero |
+| 184 | u32 | 0 for a single view, 1 for surround |
+| 188 | 4 bytes | Zero or ASCII `MCV1` to request render orientation from the v6 host |
+| 192 | 4 bytes | Zero or ASCII `MCP1` for adaptive surround tiles |
+| 196..245 | 5 × 10 bytes | Ordered panel records with `MCP1`, otherwise zero |
+| 246..255 | bytes | Zero |
+
+Surround and orientation feedback each require a timestamped 1280×720
+camera. They can be enabled independently. A fixed surround image has
+560 main rows, then five contiguous 256×160 tiles in right, left, back,
+up, down order. `MCP1` requires surround. Each populated record contains
+five u16 fields giving face (1–5 in that same order), left, bottom, right
+and top. The last four are edges in 1/1024 units from the lower left of
+the complete face. Rectangles must have positive extent inside [0,1024]
+and cannot overlap on the same face. Unused records are entirely zero
+and may occur only at the end. With five empty records all 720 rows
+belong to the main camera. With any occupied record the last 160 rows
+are the tile strip. Tiles carry world colour and corresponding depth.
+Overlay dimensions, payload length, camera origin and lens remain unchanged.
 
 Vectors and lens values must be finite. Forward/up must be unit length within
 0.01 squared-length tolerance, and their dot product must be within 0.05 of

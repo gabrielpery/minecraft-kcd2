@@ -114,12 +114,30 @@ Result Validator::accept(std::span<const std::uint8_t> bytes, std::uint64_t utc,
         return bad("header_format_or_state");
     if (format_ && format_ != h.format) return bad("frame_format_changed");
     const bool camera_present = h.format == 2 && h.state != 0 && h.sequence != 0;
-    if (std::any_of(bytes.begin()+(camera_present?192:128),bytes.end(),[](auto b){return b!=0;})) return bad("header_reserved");
+    const bool adaptive=camera_present && u32(bytes,192)==0x3150434d; // MCP1
+    if (std::any_of(bytes.begin()+(adaptive?246:camera_present?192:128),bytes.end(),[](auto b){return b!=0;})) return bad("header_reserved");
     if(camera_present) {
         h.camera_utc_ms=u64(bytes,128);
         const auto layout=u32(bytes,184);
         if(layout>1 || (layout && (!h.camera_utc_ms || h.width!=1280 || h.height!=720)))return bad("frame_camera_layout");
         h.surround=layout==1;
+        if(adaptive){
+            if(!h.surround)return bad("frame_panels");
+            h.panels=1u<<15;
+            const auto edge=[&](unsigned at){return unsigned(bytes[at])|(unsigned(bytes[at+1])<<8);};
+            bool ended=false;
+            for(unsigned i=0;i<5;++i){
+                const unsigned p=196+i*10,face=edge(p),x=edge(p+2),y=edge(p+4),r=edge(p+6),t=edge(p+8);
+                if(!(face|x|y|r|t)){ended=true;continue;}
+                if(ended||face<1||face>5||x>=r||y>=t||r>1024||t>1024)return bad("frame_panels");
+                for(unsigned j=0;j<i;++j){
+                    const auto q=196+j*10;
+                    if(edge(q)==face&&x<edge(q+6)&&edge(q+2)<r&&y<edge(q+8)&&edge(q+4)<t)return bad("panel_overlap");
+                }
+                h.panels|=face<<(3*i);
+                h.crops[i]={x/1024.f,y/1024.f,(r-x)/1024.f,(t-y)/1024.f};
+            }
+        }
         const auto echo=u32(bytes,188);
         if(echo && (echo!=0x3156434d || !h.camera_utc_ms || h.width!=1280 || h.height!=720))return bad("frame_orientation_echo");
         h.orientation_echo=echo!=0;

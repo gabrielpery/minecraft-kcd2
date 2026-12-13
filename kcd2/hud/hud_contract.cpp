@@ -110,6 +110,10 @@ bool premultiply_rgba(std::span<std::uint8_t> pixels, std::uint32_t w, std::uint
     for(;i+16<=pixels.size();i+=16){
         auto *p=reinterpret_cast<__m128i *>(pixels.data()+i);
         const auto rgba=_mm_loadu_si128(p),zero=_mm_setzero_si128();
+        // Empty background and solid blocks already have premultiplied bytes.
+        // Zero alpha with hidden RGB still requires the conversion below.
+        const auto opaque=_mm_cmpeq_epi32(_mm_srli_epi32(rgba,24),_mm_set1_epi32(255));
+        if(_mm_movemask_epi8(_mm_or_si128(opaque,_mm_cmpeq_epi32(rgba,zero)))==0xffff)continue;
         const auto lo=scale(_mm_unpacklo_epi8(rgba,zero)),hi=scale(_mm_unpackhi_epi8(rgba,zero));
         _mm_storeu_si128(p,_mm_packus_epi16(lo,hi));
     }

@@ -718,11 +718,32 @@ proof each have their own 250ms limit at presentation. Translation stays bounded
 to 4 m. The single-view format retains the 90° forward and up limits.
 
 When Play has owned blocks, a little-endian 1 at byte 184 of the layered image
-header identifies a six-view frame. The top 1280×560 pixels carry the usual
-16:9 field of view. The bottom row holds five 256×160 views looking right,
-left, back, up and down. All share the same eye, block snapshot and light update.
-The shader reconstructs each pixel using its tile's lens and actual depth.
-Only this layout can cover a reverse turn with the previous frame. Extra views
+header identifies a surround frame. The original layout uses 1280×560 for
+the usual 16:9 lens and five 256×160 tiles below it for right, left, back,
+up and down. All share the same eye, block snapshot and light update.
+
+Play now writes ASCII `MCP1` at 192 for adaptive surround frames. Bytes 196–245
+hold five little-endian records of five unsigned 16-bit values each. The first
+value selects the face (1–5 in the order above). Left, bottom, right and top
+are face coordinates in 1/1024 units. Unused trailing records are zero.
+Each tile covers a conservative rectangle containing projected block bounds.
+Multiple tiles may cover disjoint parts of one face. Empty tiles donate
+their space to the least detailed areas. With no tiles, the main view uses
+all 1280×720 pixels. The receiver rejects inverted, overlapping, out-of-range
+and noncontiguous records. Older frames without a marker keep their layout.
+
+The shader reconstructs each pixel using its lens and actual depth.
+At a shared eye (within 0.25 mm), it traces the current jittered screen ray
+back into the atlas and uses point sampling. This avoids two geometry passes.
+For larger translations the worker bounds occupied pixels in each of two
+row ranges. Empty world images draw only the HUD. If the two rectangles fit
+in one quarter of the atlas, two smaller passes process them in the original
+order. Larger bounds use the full grid. Both paths preserve host depth and
+the original source texel coordinates. The upload worker compares eight-row
+bands across all three planes. Partial copies require an exact resident base
+sequence. A missed base or dense change forces a full copy.
+
+Only surround frames can cover a reverse turn with the previous frame. Extra views
 cover block models, including their terrain depth test. Moving entities and
 the outline use the main view. The separate 1280×720 foreground is unchanged.
 Surfaces revealed by a change of position may still need a new frame.
@@ -733,9 +754,19 @@ presentation UTC in milliseconds at 108 and signed 16-bit normalized forward
 and up triples at 116 and 122 in KCD coordinates. These fields are little-endian.
 All zeroes mean no feedback. Only a verified presentation can supply these
 axes, and only a newer sample at most 100ms old can affect the next world draw.
-The host worker copies the latest sample under the existing channel lock.
+The presentation wakes the host worker to copy the latest sample under the
+existing channel lock. Java polls at 1 ms while receiving orientation feedback
+and at 5 ms otherwise. No input acknowledgement or expiry time is renewed
+by rendering the same image.
 The render callback never waits for the worker. Position, lens, perspective,
 hover, clicks and movement still use the original game-thread checks.
+
+Play first checks the readback fence after flushing the hidden window.
+If the image is still pending and the vanilla limiter has at least 6 ms
+left, Play takes one 2 ms portion of that wait and polls again. The outer
+Minecraft 1.21.1 loop recomputes the remaining wait against its original
+deadline. No busy wait or synchronous readback is added. This does not
+change the frame cap or the recording fixtures' cadence.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
@@ -762,14 +793,22 @@ depth record covers only frames up to that record. Orientation timing compares
 the request age and the selected direction's age on the same Minecraft draws.
 It does not measure physical mouse latency.
 
+On an instrumented build, `early_readbacks` reports how many frames
+finished at the flush and during the existing wait. The `delivery` values
+measure the age of the Minecraft capture at native upload submission or
+acceptance of identical data, in whole milliseconds. The last bucket
+includes all values of 251 ms or more. This excludes display scanout.
+
 The launcher also records a pre-turn image in the ignored evidence folder.
 For a three-wide, two-high magenta concrete fixture facing along Z, run
 `./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory <saved-directory>`
 after building `minecome_world_reprojection_tests`. It checks the save, session
 and frame identities, then replays the frozen frame against an independent
 ray-box silhouette on a clear background. The compiled shader must reproduce
-the wall from more than 90° away with at least 94% intersection over union.
-The separate CTest `hud_world_reprojection_gpu` covers all six views and a seam.
+the wall from more than 90° away with at least 98% intersection over union
+for adaptive frames (94% for the original layout). The separate CTest
+`hud_world_reprojection_gpu` covers all six views, seams, single-pixel stripes,
+native foreground occlusion and pixel agreement between compact and full draws.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains

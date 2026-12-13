@@ -2,38 +2,37 @@
 
 ## Camera turns and frame time
 
-Use the installed WorldBlocks build `runtime/hud-play-surround-20261213-b`.
-Play discovers it automatically. The normal entry is `Play-MineCome.cmd`.
-Keep the exact executable, ReShade and bundle checks. Earlier builds in the
-December series were restored before installing this one.
+Play discovers the installed WorldBlocks bundle `runtime/hud-play-adaptive-20261213-d`.
+Use `Play-MineCome.cmd`. Keep the pinned executable, ReShade and bundle checks.
+Earlier bundles were restored before installing the new one.
 
-Read [the latest results](PROGRESS.md#play-frame-rate-and-fast-turns) before
-repeating diagnostics. The 21 FPS figure was the guest delivery rate. Play now
-captures each available render. An active host sends the latest verified draw
-axes to Java through an opt-in v6 extension. Keep the simulation ray and
-timestamp independent. The six-view block layout is part of this build.
+See [measured results](PROGRESS.md#sharper-turns-and-lower-frame-cost).
+Keep Play at its existing render cadence. The guest uses the latest verified
+presentation direction when it is fresh. Keep the game-thread sample for
+position, interactions and expiry. The Play client can
+collect a completed image during the existing frame-limit wait. This
+does not apply to legacy or recording fixtures.
 
-The disposable save at `runtime/gameplay/pan-20261213-a` contains a six-block
-wall southwest of the saved eye. Do not use the user's Play save for a sweep.
-Run `Test-KcdGameplayCameraTurn.ps1` on that copy with a fresh, fully loaded
-tools process, or replay the receipts in
-`runtime/evidence/gameplay-kcd-20261213-214340-6a0607b2b7cb411db3c998cbfbf80adc`
-with `Test-GameplayCameraTurnEvidence.ps1` and `Test-GameplayTurnWall.ps1`.
-The latter uses the compiled GPU test and a real frozen frame saved in the
-ignored evidence directory. The first attempt to load the copy
-also exposed a stale head after loading a distant save. The bounded startup fix,
-expired activation recovery and terrain-edge retreat now have regressions.
+Use the separate fixture at `runtime/gameplay/pan-20261213-a` for the
+[camera sweep](GAMEPLAY_SESSION.md#camera-turn-check). It contains six
+blocks southwest of the saved eye. Never run a sweep on the user's save.
+For replay without launching games, run `Test-GameplayCameraTurnEvidence.ps1`
+and `Test-GameplayTurnWall.ps1` on
+`runtime/evidence/gameplay-kcd-20261213-223110-622aefae2a4f4e4c901500b38daf505b`.
+The first checks delivery, orientation timing and turn coverage. The
+second replays a frozen frame with the real compiled shader.
 
-Third-person walking, inventory suppression, return to first person, stationary
-depth and walking reprojection also passed with this build. Use the run-specific
-log for depth replay as described in [progress](PROGRESS.md#third-person-follow-up).
-Both test processes were closed normally and the default Play preflight passed.
+The walking check used `runtime/evidence/gameplay-kcd-20261213-221943-8a6b902a977e48a8b305434afd3050cf`
+before the final Play readback change. Back and front walking, inventory
+suppression and return to first person passed. This fixture retains test
+images and has a different cadence from Play. Its FPS cannot benchmark Play.
 
-For further latency work, distinguish mouse-to-display response from camera
-age at the Minecraft draw. Profile the gameplay ray and position separately.
-Secondary tiles cover blocks only. Look for short-lived resolution changes at
-tile boundaries, disocclusion during translation and individual foliage pixels.
-Keep the real lens and the foreground HUD separate.
+If an interaction still feels late, separate the game-thread aiming and
+position timestamps from drawing and frame delivery. The official camera
+sweep does not measure physical input or final scanout. For further visual
+work, test multiple large builds at once, with particular attention to
+the transition between side and front detail and newly revealed surfaces.
+Keep the four-metre safety limit on translation and time limits intact.
 
 ## Previous checkpoint — Elytra flight and rockets
 

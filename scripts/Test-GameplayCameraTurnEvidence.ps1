@@ -43,6 +43,19 @@ if($capture.PSObject.Properties['orientation_timing']){
 # HudReadback.close deletes the fences for up to three in-flight slots on
 # shutdown. Report those separately from real completed frame deliveries.
 $outstanding=$capture.enqueued-$capture.completed
+$early=$null
+if($capture.PSObject.Properties['idle_polls']){
+    if($capture.idle_polls -lt 0 -or $capture.idle_polls -gt $capture.enqueued -or
+       $capture.idle_completions -lt 0 -or $capture.idle_completions -gt $capture.idle_polls -or
+       $capture.post_flush_completions -lt 0 -or
+       ($capture.idle_completions+$capture.post_flush_completions) -gt $capture.completed){
+        throw 'Invalid frame limiter readback counts.'
+    }
+    $early=[ordered]@{
+        post_flush=$capture.post_flush_completions;idle_polls=$capture.idle_polls
+        idle_completions=$capture.idle_completions
+    }
+}
 if($outstanding -lt 0 -or $outstanding -gt 3 -or $capture.pending_slots -ne 0 -or
    $capture.layer_buffers_reused -le 0 -or $capture.layer_buffers_allocated -le 0 -or
    $capture.completed -ne ($capture.layer_buffers_allocated+$capture.layer_buffers_reused)){
@@ -96,6 +109,22 @@ foreach($line in [IO.File]::ReadAllLines($log)){
             throw 'World composition included fallback, or depth counters disagree.'
         }
         $surround=[bool]$row.PSObject.Properties['surround_frames']
+        $adaptive=[bool]$row.PSObject.Properties['adaptive_frames']
+        if($adaptive -and (!$surround -or $row.adaptive_frames -lt 0 -or $row.adaptive_frames -gt $row.surround_frames -or
+            $row.rotation_frames -lt 0 -or $row.rotation_frames -gt $row.reprojected -or
+            $row.full_height_frames -lt 0 -or $row.full_height_frames -gt $row.adaptive_frames -or
+            ($depth -and ($row.rotation_frames -lt $depth.rotation_frames -or $row.adaptive_frames -lt $depth.adaptive_frames -or
+             $row.full_height_frames -lt $depth.full_height_frames)))){
+            throw 'Invalid adaptive camera counters.'
+        }
+        $compact=[bool]$row.PSObject.Properties['compact_frames']
+        if($compact -ne [bool]$row.PSObject.Properties['empty_frames'] -or
+           ($depth -and $compact -ne [bool]$depth.PSObject.Properties['compact_frames']) -or
+           ($compact -and (!$adaptive -or $row.compact_frames -lt 0 -or $row.empty_frames -lt 0 -or
+             ($row.compact_frames+$row.empty_frames+$row.rotation_frames) -gt $row.reprojected -or
+             ($depth -and ($row.compact_frames -lt $depth.compact_frames -or $row.empty_frames -lt $depth.empty_frames))))){
+            throw 'Invalid compact camera counters.'
+        }
         if($surround -ne [bool]$row.PSObject.Properties['reverse_frames'] -or
            ($depth -and $surround -ne [bool]$depth.PSObject.Properties['surround_frames'])){throw 'Incomplete directional counters.'}
         if($surround -and ($row.reverse_frames -lt 0 -or $row.reverse_frames -gt $row.surround_frames -or
@@ -113,6 +142,29 @@ foreach($line in [IO.File]::ReadAllLines($log)){
 if(!$final -or !$depth -or $frames -le 0 -or $seconds -le 0 -or $depth.reprojected -le 0 -or
    $final.submitted -lt $previous.submitted -or $final.uploaded -lt $previous.uploaded -or
    $final.uploaded -gt $stream.published_frames){throw 'Incomplete live compositor evidence.'}
+$staging=$null
+$delivery=$null
+if($final.PSObject.Properties['upload_age_p50_ms']){
+    if($final.upload_age_p50_ms -lt 0 -or
+       $final.upload_age_p95_ms -lt $final.upload_age_p50_ms -or $final.upload_age_p95_ms -gt 251){
+        throw 'Invalid layered frame delivery counters.'
+    }
+    $delivery=[ordered]@{
+        capture_to_upload_p50_ms=$final.upload_age_p50_ms
+        capture_to_upload_p95_ms=$final.upload_age_p95_ms
+    }
+}
+if($final.PSObject.Properties['payload_bytes']){
+    if($final.payload_bytes -ne 1280L*720*12*$final.uploaded -or $final.copied_bytes -le 0 -or
+       $final.copied_bytes -gt $final.payload_bytes -or $final.metadata_only -lt 0 -or $final.metadata_only -ge $final.uploaded){
+        throw 'GPU staging counters differ from accepted Play frames.'
+    }
+    $staging=[ordered]@{
+        payload_bytes=$final.payload_bytes;copied_bytes=$final.copied_bytes
+        saved_percent=[math]::Round(100*(1-$final.copied_bytes/$final.payload_bytes),2)
+        identical_frames=$final.metadata_only
+    }
+}
 
 # Only count each acknowledged view once. Repeated polls do not constitute
 # camera updates. The initial view before the scripted turn may face away.
@@ -161,6 +213,10 @@ if($sweep[0].PSObject.Properties['observed_utc_ms']){
             skipped_world_frames=($last.considered-$first.considered)-($last.reprojected-$first.reprojected)
             basis_rejections=$last.basis-$first.basis
             reverse_frames=if($surround){$last.reverse_frames-$first.reverse_frames}
+            rotation_frames=if($adaptive){$last.rotation_frames-$first.rotation_frames}
+            compact_frames=if($compact){$last.compact_frames-$first.compact_frames}
+            empty_frames=if($compact){$last.empty_frames-$first.empty_frames}
+            full_height_frames=if($adaptive){$last.full_height_frames-$first.full_height_frames}
         }
     }
     $inside=@(foreach($sample in $samples){
@@ -192,6 +248,12 @@ $tail=$movement.ViewTiming.Samples
     considered=$depth.considered;reprojected=$depth.reprojected;strict_fallback=$depth.strict_fallback
     skipped_world_frames=$depth.considered-$depth.reprojected;pan=$pan;including_turns=$turnWindow
     surround_frames=if($surround){$depth.surround_frames}
+    adaptive_frames=if($adaptive){$depth.adaptive_frames}
+    rotation_frames=if($adaptive){$depth.rotation_frames}
+    compact_frames=if($compact){$depth.compact_frames}
+    empty_frames=if($compact){$depth.empty_frames}
+    full_height_frames=if($adaptive){$depth.full_height_frames}
+    gpu_staging=$staging;delivery=$delivery
     reverse_frames=if($surround){$depth.reverse_frames}
     reprojected_percent=[math]::Round(100*$depth.reprojected/$depth.considered,3)
     no_sample=$depth.no_sample;bad_view=$depth.bad_view;bad_source=$depth.bad_source
@@ -201,6 +263,6 @@ $tail=$movement.ViewTiming.Samples
     orientation_age_at_draw_ms=$axes
     tail_request_to_aim_ms=Get-Distribution @(foreach($r in $tail){if($r.AimPublished){$r.AimPublicationUtcMs-$r.RequestedUtcMs}})
     tail_request_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published){$r.ViewPublicationUtcMs-$r.RequestedUtcMs}})
-    completed_readbacks=$capture.completed;uncompleted_at_stop=$outstanding
+    completed_readbacks=$capture.completed;uncompleted_at_stop=$outstanding;early_readbacks=$early
     layer_buffers_allocated=$capture.layer_buffers_allocated;layer_buffers_reused=$capture.layer_buffers_reused
 }

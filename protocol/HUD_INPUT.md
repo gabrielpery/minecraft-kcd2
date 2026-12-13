@@ -134,8 +134,23 @@ The existing full-keyboard lease remains unchanged.
 On the owned Minecraft client thread, F5 cycles the **requested** perspective
 0 → 1 → 2 → 0 (first person, back, front). The request travels in the WorldBlocks
 pose file; the local Minecraft perspective changes only when a fresh native
-schema 3 aim/camera sample acknowledges its actual perspective. Rendering and
-interaction use that same admitted sample. See the
+schema 3 aim/camera sample acknowledges its actual perspective. Position,
+lens, perspective, interaction and expiry use that admitted sample. See the
 [gameplay camera snapshots](HUD_STREAM.md#gameplay-pose-and-camera-snapshots).
 This path is implemented and covered by automated contracts; integrated native
 perspective/input acceptance is recorded in `docs/PROGRESS.md`.
+
+### Optional render direction
+
+Only an armed profile 6 host with a matching `MCV1` request on the layered
+image stream may use bytes 104..127. All zeros mean no feedback. Otherwise
+104..107 carry ASCII `MCV1`, 108..115 the original native presentation UTC
+in milliseconds (u64), 116..121 the forward vector and 122..127 the up
+vector. Each triple contains signed little-endian 16-bit components divided
+by 32767. The value −32768 is invalid. Squared length must differ from one
+by less than 0.02 and absolute dot product must be at most 0.02.
+
+The nonzero timestamp must fall within the 100 ms preceding or including the
+host heartbeat. Only a newer, still fresh orientation can change the drawing
+direction. It creates no input event or acknowledgement and cannot extend a
+gameplay sample or substitute for a fresh aiming ray.

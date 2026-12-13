@@ -5,11 +5,20 @@ final class GameplayCaptureCadence {
     static final int RENDER_FPS=60;
     private final boolean renderPaced;
     private long lastCaptureAt,lastCameraUtc;
-    private boolean captured;
+    private boolean captured,idlePollUsed;
 
     GameplayCaptureCadence(){this(false);}
     GameplayCaptureCadence(boolean renderPaced){this.renderPaced=renderPaced;}
     boolean renderPaced(){return renderPaced;}
+
+    // Vanilla recomputes the remaining time after every GLFW wake. Spend
+    // only an existing long wait, once per enqueued image, leaving at least
+    // 4 ms of budget for the nonblocking poll and any ready buffer copy.
+    double firstWait(double remaining){
+        if(!renderPaced||!captured||idlePollUsed||!Double.isFinite(remaining)||remaining<.006)return remaining;
+        idlePollUsed=true;
+        return .002;
+    }
 
     boolean ready(long nanos,long verifiedCameraUtc){
         if(!captured)return true;
@@ -24,5 +33,6 @@ final class GameplayCaptureCadence {
     /** Call only when a real GPU readback was enqueued; a busy PBO does not consume the opportunity. */
     void captured(long nanos,long verifiedCameraUtc){
         lastCaptureAt=nanos;lastCameraUtc=Math.max(lastCameraUtc,verifiedCameraUtc);captured=true;
+        idlePollUsed=false;
     }
 }

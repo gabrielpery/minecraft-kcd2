@@ -39,6 +39,10 @@ struct Header {
     float vertical_fov = 0, near_plane = 0, far_plane = 0;
     bool surround = false;
     bool orientation_echo = false;
+    // Low five octal digits select the side faces. Bit 15 marks an
+    // adaptive frame even if the primary view occupies the whole image.
+    std::uint32_t panels = 0;
+    std::array<std::array<float,4>,5> crops{}; // lower XY, extent XY in [0,1]
 };
 bool valid_identity(const Identity &identity) noexcept;
 bool parse_arm(std::string_view text, std::uint32_t target_pid, std::uint64_t target_start,

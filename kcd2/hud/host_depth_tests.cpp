@@ -18,16 +18,17 @@ int wmain(int argc,wchar_t **argv) {
                 std::uint64_t pipeline{12},root_layout{43};
                 api::resource source_depth{55};
                 std::unordered_map<std::uint64_t,api::buffer_range> buffers;
-                std::unordered_map<std::uint32_t,unsigned> tables;
+                struct slot {api::descriptor_table pending{};api::descriptor_heap heap{};std::uint32_t offset{};};
+                std::unordered_map<std::uint32_t,slot> tables;
                 api::viewport viewport{0,0,2560,1440,0,1};
             } list;
             constexpr auto key=(std::uint64_t(3)<<32)|4;
             list.buffers[key]={api::resource{111},512,2048};
             direct_draw prior{7,12,43,key,list.source_depth,list.buffers[key],list.viewport};
             check(prior.matches(list,7) && !prior.matches(list,8),"repeat requires matching live epoch");
-            list.tables[2]=17;
+            list.tables[2].heap={17};
             check(prior.matches(list,7),"unrelated table does not change direct camera binding");
-            list.tables[3]=17;
+            list.tables[3].heap={17};
             check(!prior.matches(list,7),"a changed table alias needs a fresh lookup");
             list.tables.clear();
             auto other=list;
@@ -38,6 +39,30 @@ int wmain(int argc,wchar_t **argv) {
             other=list;++other.buffers[key].offset;check(!prior.matches(other,7),"changed camera offset");
             other=list;--other.buffers[key].size;check(!prior.matches(other,7),"changed range size");
             other=list;other.buffers[key].buffer={121};check(!prior.matches(other,7),"changed camera buffer");
+            draw_metadata_cache cache;
+            auto *device=reinterpret_cast<api::device *>(0x1234);
+            const auto key2=(std::uint64_t(1)<<32)|7;
+            prior.reflection.size=128;
+            other=list;other.pipeline=63;other.root_layout=31;other.buffers[key2]=list.buffers[key];
+            cache.remember({device,5,63,31,key2,depth_access::writing,prior.reflection});
+            auto *m=cache.find(device,5,63,31);
+            check(m&&prior.matches(other,7,m),"verified matching root and reflected camera across pipeline switches");
+            check(!cache.find(device,6,63,31)&&!cache.find(device,5,63,32)&&!cache.find(device,5,64,31)&&
+                  !cache.find(nullptr,5,63,31),"wrong metadata generation, layout, pipeline or device rejected");
+            check(!prior.matches(other,8,m),"changed presentation invalidates otherwise identical roots");
+            ++other.buffers[key2].offset;check(!prior.matches(other,7,m),"pipeline switch preserves changed camera offsets");
+            --other.buffers[key2].offset;
+            ++prior.reflection.offsets[0];check(!prior.matches(other,7,m),"different reflected field needs full lookup");
+            --prior.reflection.offsets[0];
+            prior.table={{17},11};prior.descriptors=22;
+            other.tables[1].heap={17};other.tables[1].offset=4;
+            check(prior.matches(other,7,m,22),"identical resolved table alias and version");
+            check(!prior.matches(other,7,m,23),"descriptor write needs new proof");
+            other.tables[1].pending={1};check(!prior.matches(other,7,m,22),"unresolved table rejected");
+            other.tables[1].pending={};++other.tables[1].offset;check(!prior.matches(other,7,m,22),"shifted table rejected");
+            other.tables[1].offset=4;other.tables[1].heap={18};check(!prior.matches(other,7,m,22),"other heap rejected");
+            other.tables.clear();check(!prior.matches(other,7,m,22),"table/direct ambiguity rejected");
+            prior.table={};prior.descriptors=0;
             list.buffers.clear();check(!prior.matches(list,7),"missing root");
         }
         {

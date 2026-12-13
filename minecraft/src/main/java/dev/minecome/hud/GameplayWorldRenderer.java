@@ -57,7 +57,8 @@ public final class GameplayWorldRenderer {
         private static boolean finite(Vec3d v){return v!=null&&Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     }
 
-    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface,boolean surround){
+    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface,List<GameplayBlockViews.Tile> tiles){
+        boolean surround=tiles!=null&&!tiles.isEmpty();
         RenderSystem.assertOnRenderThread();
         if(view==null)return new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of());
         var client=MinecraftClient.getInstance();
@@ -84,11 +85,12 @@ public final class GameplayWorldRenderer {
             if(surround){
                 // All six views share one position, lighting update, world
                 // snapshot and readback. These five tiles contain blocks only.
-                for(var face:GameplayBlockViews.sides(view)){
-                    if(!face.hasBlocks(blocks.keySet(),view.origin()))continue;
-                    RenderSystem.viewport(face.column()*256,0,256,160);
-                    RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)(2*Math.atan(face.tanY())),
-                            (float)(face.tanX()/face.tanY()),.05f,512f),VertexSorter.BY_DISTANCE);
+                int column=0;
+                for(var tile:tiles){
+                    var face=tile.face();
+                    RenderSystem.viewport(column++*256,0,256,160);
+                    RenderSystem.setProjectionMatrix(new Matrix4f().setFrustum(tile.x(tile.left()),tile.x(tile.right()),
+                            tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                     var side=rotation(face.forward(),face.up());
                     GameplayTerrainDepth.render(side,view.origin(),surface,face);
                     drawBlocks(client,view.origin(),side,blocks,face);
@@ -96,7 +98,7 @@ public final class GameplayWorldRenderer {
                 }
                 RenderSystem.viewport(0,160,1280,560);
             }
-            // The full 16:9 optical frustum is stored in the top 560 rows.
+            // The normal lens keeps all 720 rows when no side panels are needed.
             // HUD and hands are later rendered at the original 1280 by 720.
             RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
                 (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);

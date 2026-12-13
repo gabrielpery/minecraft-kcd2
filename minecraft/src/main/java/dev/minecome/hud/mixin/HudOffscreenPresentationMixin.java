@@ -13,4 +13,11 @@ public abstract class HudOffscreenPresentationMixin {
     private static void minecome$ownedOffscreenSwap(long window){
         if(!HudStreamLab.skipDesktopSwap(window)&&!dev.minecome.hud.GameplaySession.skipDesktopSwap(window))GLFW.glfwSwapBuffers(window);
     }
+    // Inspected 1.21.1 RenderSystem.limitDisplayFPS(I)V bytecode 0..36.
+    // The call at 22 is inside the vanilla absolute-deadline loop. Returning
+    // early still lets vanilla re-read glfwGetTime and wait out the remainder.
+    @Redirect(method="limitDisplayFPS(I)V",at=@At(value="INVOKE",target="Lorg/lwjgl/glfw/GLFW;glfwWaitEventsTimeout(D)V",remap=false),remap=false)
+    private static void minecome$pollReadyFrame(double seconds){
+        if(!dev.minecome.hud.GameplaySession.pollDuringLimiter(seconds))GLFW.glfwWaitEventsTimeout(seconds);
+    }
 }

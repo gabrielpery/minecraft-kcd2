@@ -12,6 +12,7 @@ struct transform {
     depth::vec3 source_position{}, source_forward{}, source_up{};
     depth::vec3 target_position{}, target_right{}, target_forward{}, target_up{};
     std::array<float,2> source_tan_half{};
+    bool rotation_only=false;
 };
 
 inline std::optional<transform> make(const depth::sample &s,const depth::expected_view &guest,
@@ -50,6 +51,9 @@ inline std::optional<transform> make(const depth::sample &s,const depth::expecte
     for(unsigned i=0;i<3;++i){const float d=s.position[i]-guest.position[i];if(!std::isfinite(d))return {};distance+=d*d;}
     if(distance>4.f*4.f || (!surround && (depth::dot(result.source_forward,result.target_forward)<0 ||
        depth::dot(result.source_up,result.target_up)<0)))return {};
+    // The reflected float camera can differ by one ULP at the test map's
+    // kilometre-scale origin. At most 0.25 mm, never approximate a step.
+    result.rotation_only=distance<=.00025f*.00025f;
     if(!std::isfinite(guest.vertical_fov) || guest.vertical_fov<=.05f || guest.vertical_fov>=3.f)return {};
     const float tangent=std::tan(guest.vertical_fov*.5f);
     result.source_tan_half={tangent*static_cast<float>(width)/height,tangent};

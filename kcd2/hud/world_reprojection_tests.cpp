@@ -4,6 +4,7 @@
 #include "effect_parser.hpp"
 #include "effect_preprocessor.hpp"
 #include "world_reprojection.hpp"
+#include "world_bounds.hpp"
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -50,6 +51,17 @@ struct effect {
  std::vector<std::byte> uniforms;
  std::vector<std::uint32_t> atlas;
  std::vector<float> host_depth;
+ bool rotation_only=false,compact=false;
+ minecome::hud::WorldBounds bounds()const{
+  const auto n=width*height;
+  return minecome::hud::world_bounds({reinterpret_cast<const std::uint8_t*>(atlas.data()+n),n*4u},width,height);
+ }
+ void compact_pass(){
+  const auto area=bounds();check(area.compact(),"occupied pixels fit compact batch");
+  set("McWarpTop",area.top.data(),12);set("McWarpBottom",area.bottom.data(),12);compact=true;
+ }
+ void rotation(bool enabled){rotation_only=enabled;b("McWarpRotation",enabled);}
+ void panels(int value){set("McPanelFaces",&value,4);}
  texture make_texture(unsigned w,unsigned h,DXGI_FORMAT format,bool output){
   texture t;D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=1;d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;
   d.BindFlags=D3D11_BIND_SHADER_RESOURCE|(output?D3D11_BIND_RENDER_TARGET:0);hr(device->CreateTexture2D(&d,nullptr,&t.object),"texture");
@@ -62,7 +74,8 @@ struct effect {
   const bool preprocessed=pp.append_file(path);check(preprocessed,"FX preprocessing: "+pp.errors());
   backend.reset(fx::create_codegen_dxbc(50,false,false,1));fx::parser parser;
   const bool parsed=parser.parse(pp.output(),backend.get());check(parsed,"actual FX parsing: "+parser.errors());
-  const auto &m=backend->module();check(m.techniques.size()==2&&m.techniques[0].name=="MineComeWorldWarp"&&m.techniques[1].name=="MineComeHud","actual warp-before-HUD technique order");
+  const auto &m=backend->module();check(m.techniques.size()==3&&m.techniques[0].name=="MineComeWorldWarp"&&m.techniques[1].name=="MineComeCompactWarp"&&m.techniques[2].name=="MineComeHud","actual warp-before-HUD technique order");
+  check(m.techniques[1].passes.size()==2&&m.techniques[1].passes[0].num_vertices==w*h*6/4&&m.techniques[1].passes[1].num_vertices==w*h*6/4,"compact batch capacity");
   check(m.techniques[0].passes.size()==2&&m.techniques[0].passes[0].num_vertices==w*h*6,"actual source-grid draw count");
   D3D_FEATURE_LEVEL level{};const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;
   hr(D3D11CreateDevice(nullptr,driver,nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&level,&context),"headless D3D11 device");
@@ -85,6 +98,7 @@ struct effect {
  void f(const char *name,std::initializer_list<float> values){set(name,values.begin(),values.size()*sizeof(float));}
  void b(const char *name,bool value){const std::uint32_t v=value?1:0;set(name,&v,4);}
  void defaults(){
+  rotation(false);compact=false;panels(0);
   b("McWarpSurround",false);
   b("McHudActive",true);b("McHudLayers",true);b("McWorldWarpReady",true);b("McHostDepthReady",true);b("McHostDepthAvailable",true);b("McHudCursorVisible",false);
   f("McHudRect",{0,0,1,1});f("McGuestProjection",{.05f,512});f("McWarpSourceOrigin",{0,0,0});f("McWarpSourceForward",{0,1,0});f("McWarpSourceUp",{0,0,1});f("McWarpSourceTanHalf",{tanx,1});
@@ -101,6 +115,7 @@ struct effect {
   ComPtr<ID3D11Query> disjoint,begin,end;
   if(gpu_ms){D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};hr(device->CreateQuery(&q,&disjoint),"GPU disjoint query");q.Query=D3D11_QUERY_TIMESTAMP;hr(device->CreateQuery(&q,&begin),"GPU begin timestamp");hr(device->CreateQuery(&q,&end),"GPU end timestamp");context->Begin(disjoint.Get());context->End(begin.Get());}
   for(const auto &tech:m.techniques)for(const auto &p:tech.passes){
+   if(tech.name!="MineComeHud"&&(rotation_only||compact!=(tech.name=="MineComeCompactWarp")))continue;
    ID3D11ShaderResourceView *empty[16]{};context->VSSetShaderResources(0,16,empty);context->PSSetShaderResources(0,16,empty);
    auto &out=p.render_target_names[0].empty()?target:textures.at(p.render_target_names[0]);ID3D11RenderTargetView *rt=out.rtv.Get();context->OMSetRenderTargets(1,&rt,nullptr);if(p.clear_render_targets){const float zero[4]{};context->ClearRenderTargetView(rt,zero);}
    D3D11_BLEND_DESC bd{};auto &r=bd.RenderTarget[0];r.BlendEnable=p.blend_enable[0];r.SrcBlend=blend(p.source_color_blend_factor[0]);r.DestBlend=blend(p.dest_color_blend_factor[0]);r.BlendOp=static_cast<D3D11_BLEND_OP>(p.color_blend_op[0]);r.SrcBlendAlpha=blend(p.source_alpha_blend_factor[0]);r.DestBlendAlpha=blend(p.dest_alpha_blend_factor[0]);r.BlendOpAlpha=static_cast<D3D11_BLEND_OP>(p.alpha_blend_op[0]);r.RenderTargetWriteMask=p.render_target_write_mask[0];ComPtr<ID3D11BlendState> bs;hr(device->CreateBlendState(&bd,&bs),"actual pass blend");context->OMSetBlendState(bs.Get(),nullptr,0xffffffff);
@@ -127,6 +142,10 @@ void cpu_guards(){
  using namespace minecome::host_depth;sample s{};s.position={0,0,0,1};s.right={1,0,0,0};s.front={0,-1,0,0};s.up={0,0,1,0};s.far_metres=100;s.captured_unix_ms=1000;s.ratio={100.f/99.9f,-.1f/99.9f,0,0};
  s.projection={1.f/(1280.f/720),0,.002f,0,0,1,-.003f,0,0,0,100.f/99.9f,-10.f/99.9f,0,0,1,0};expected_view v{1280,720,{0,0,0},{0,1,0},{0,0,1},float(std::acos(-1.)/2),1000};
  auto t=minecome::world_reprojection::make(s,v,1280,720,1000,1100);check(t.has_value(),"actual transform helper accepts canonical row-major lens");check(std::abs(t->clip[0][2]-.002f)<1e-6&&std::abs(t->clip[1][2]+.003f)<1e-6,"actual jitter rows retained");
+ check(t->rotation_only,"stationary camera bypasses both geometry passes");
+ auto step=s;step.position[0]=.001f;
+ auto moved=minecome::world_reprojection::make(step,v,1280,720,1000,1100);
+ check(moved&&!moved->rotation_only,"even a millimetre of translation preserves geometry");
  auto column=s;column.projection_row_major=false;for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)column.projection[c*4+r]=s.projection[r*4+c];auto tc=minecome::world_reprojection::make(column,v,1280,720,1000,1100);check(tc&&tc->clip==t->clip,"reflected column-major packing matches row-major");
  auto negative=s;for(unsigned r=0;r<4;++r)negative.projection[r*4+2]*=-1;auto tn=minecome::world_reprojection::make(negative,v,1280,720,1000,1100);check(tn&&tn->clip==t->clip,"negative local camera Z convention canonicalized");
  auto bad=s;bad.projection[10]+=.01f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"projection incompatible with actual depth equation rejected");
@@ -143,7 +162,11 @@ void cpu_guards(){
  check(!minecome::world_reprojection::make(s,v,1280,720,1000,1251,true),"surround still rejects stale capture");
 }
 
-void surround_turn(effect &e){
+void check_compact(effect &e,const std::vector<pixel> &reference){
+ e.compact_pass();const auto compact=e.render();e.compact=false;
+ check(std::equal(compact.begin(),compact.end(),reference.begin(),[](pixel a,pixel b){return same(a,b);}),"compact and full passes agree at every pixel");
+}
+void surround_turn(effect &e,bool rotate){
  // Isolate the six different frusta. Each carries a rectangle displaced
  // rightwards and upwards in its OWN camera to catch rotations and mirroring.
  struct face {unsigned x,y,w,h;std::array<float,3> f,r,u;float tx,ty;};
@@ -156,7 +179,7 @@ void surround_turn(effect &e){
   {768,560,256,160,{0,0,1},{1,0,0},{0,-1,0},a,1},
   {1024,560,256,160,{0,0,-1},{1,0,0},{0,1,0},a,1}};
  for(const auto &v:views){
-  e.clear();e.b("McWarpSurround",true);
+  e.clear();e.b("McWarpSurround",true);e.rotation(rotate);
   e.patch(v.x+5*v.w/8-4,v.y+3*v.h/8-4,8,8,4,red8);
   e.set("McWarpTargetForward",v.f.data(),12);e.set("McWarpTargetRight",v.r.data(),12);e.set("McWarpTargetUp",v.u.data(),12);
   const auto image=e.render();hud(image,e.width);
@@ -166,13 +189,39 @@ void surround_turn(effect &e){
  }
  // Adjacent blocks straddling the front/right boundary are contiguous
  // even while the old forward direction points outside the new view.
- e.clear();e.b("McWarpSurround",true);
+ e.clear();e.b("McWarpSurround",true);e.rotation(rotate);
  e.patch(1264,260,16,40,4,red8);e.patch(0,72+560,12,16,4*a,blue8);
  float f=1/std::sqrt(1+a*a);
  e.f("McWarpTargetForward",{a*f,f,0});e.f("McWarpTargetRight",{f,-a*f,0});
  const auto seam=e.render();
+ if(!rotate)check_compact(e,seam);
  for(unsigned x=637;x<643;++x)check(same(seam[360*1280+x],x<640?red:blue),"no crack at adjacent surround tile boundary");
- std::cout<<"SURROUND_TURN_PASS faces=6 seam=true\n";
+ // Two cropped tiles reassemble the centre of a rear-facing patch, with
+ // physically adjacent pixels on opposite sides of the crop boundary.
+ e.clear();e.b("McWarpSurround",true);e.rotation(rotate);
+ e.panels(32768+3+3*8);
+ e.f("McPanel0",{.25,.25,.25,.5});e.f("McPanel1",{.5,.25,.25,.5});
+ e.f("McWarpTargetForward",{0,-1,0});e.f("McWarpTargetRight",{-1,0,0});
+ e.patch(0,560,256,160,4,red8);e.patch(256,560,256,160,4,blue8);
+ const auto crops=e.render();
+ check(count(crops,red)==320*360&&count(crops,blue)==320*360,"adaptive rear crop size and clipping");
+ for(unsigned x=320;x<960;x++)check(same(crops[360*1280+x],x<640?red:blue),"adaptive seam and handedness");
+ std::fill(e.host_depth.begin(),e.host_depth.end(),100.f/99.9f-.1f/99.9f*100/2);
+ auto blocked=e.render();check(!count(blocked,red)&&!count(blocked,blue),"native foreground occludes cropped views");
+ if(!rotate)check_compact(e,blocked);
+ // At 1:1 the point-sampled rear view must resolve a pattern at the
+ // single-pixel limit, including the very first and last column.
+ e.clear();e.b("McWarpSurround",true);e.rotation(rotate);e.panels(32768+3);
+ e.f("McPanel0",{.4f,.4f,.2f,.2f});
+ e.f("McWarpTargetForward",{0,-1,0});e.f("McWarpTargetRight",{-1,0,0});
+ for(unsigned x=0;x<256;x++)e.patch(x,560,1,160,4,x%2?red8:blue8);
+ const auto stripes=e.render();
+ for(unsigned x=0;x<256;x++)check(same(stripes[360*1280+512+x],x%2?red:blue),"sharp alternating rear texels");
+ if(!rotate)check_compact(e,stripes);
+ e.clear();e.rotation(rotate);e.b("McWarpSurround",true);e.panels(32768);
+ e.patch(640,680,8,8,5,red8);
+ check(count(e.render(),red)==64,"unoccupied sides recover full-height primary");
+ std::cout<<"SURROUND_TURN_PASS faces=6 seam=true adaptive=true rotation="<<rotate<<"\n";
 }
 // Reproduce a real fast pitch/yaw change which rejected a perfectly valid
 // image in Play. Replay the original lens, positions, rotation and sample ages
@@ -237,16 +286,33 @@ void replay_wall(effect &e,const std::filesystem::path &file,const std::array<fl
  const vec3 vertical{-target[0]*target[2]/horizontal,-target[1]*target[2]/horizontal,horizontal};
  const float ty=std::tan(lens*.5f),tx=ty*1280.f/720;
  e.b("McWarpSurround",true);e.f("McWarpSourceTanHalf",{tx,ty});
+ const bool adaptive=word(192)==0x3150434d;
+ if(adaptive){
+  int faces=32768;
+  for(unsigned i=0;i<5;++i){
+   auto edge=[&](unsigned n){return int(word(196+i*10+n*2)&65535u);};
+   if(!edge(0))continue;
+   check(edge(0)<=5&&edge(1)<edge(3)&&edge(2)<edge(4)&&edge(3)<=1024&&edge(4)<=1024,"captured tile bounds");
+   faces|=edge(0)<<(i*3);
+   e.f(("McPanel"+std::to_string(i)).c_str(),{edge(1)/1024.f,edge(2)/1024.f,(edge(3)-edge(1))/1024.f,(edge(4)-edge(2))/1024.f});
+  }
+  e.panels(faces);
+ }
  e.set("McWarpSourceForward",forward.data(),12);e.set("McWarpSourceUp",up.data(),12);
  e.set("McWarpTargetForward",target.data(),12);e.set("McWarpTargetRight",right.data(),12);e.set("McWarpTargetUp",vertical.data(),12);
  e.f("McWarpClipX",{1/tx,0,0,0});e.f("McWarpClipY",{0,1/ty,0,0});
  const auto n=e.width*e.height;
  std::fill_n(e.atlas.begin(),n,0u); // Evaluate only the block layer, under an unobstructed sky.
+ const auto pixels=std::count_if(e.atlas.begin()+n+1280*560,e.atlas.begin()+n*2,[](unsigned c){return (c>>24)!=0;});
+ e.rotation(true);
  const auto image=e.render();
+ e.rotation(false);
+ const auto quad_image=e.render();
+ if(e.bounds().compact())check_compact(e,quad_image);
  // Reference geometry is a three-wide, two-high, one-deep wall. Compare
  // the projected silhouette with independent world-ray/box intersections.
  constexpr vec3 half{1.5f,.5f,1};
- unsigned expected=0,visible=0,matched=0;
+ unsigned expected=0,visible=0,matched=0,disagreement=0;
  for(unsigned i=0;i<n;++i){
   const float x=(float(i%e.width)+.5f)/640-1, y=1-(float(i/e.width)+.5f)/360;
   float d0=0,d1=512;
@@ -257,12 +323,14 @@ void replay_wall(effect &e,const std::filesystem::path &file,const std::array<fl
    d0=std::max(d0,std::min(a,b));d1=std::min(d1,std::max(a,b));
   }
   const bool hit=d0<d1,drawn=!same(image[i],background);
+  disagreement+=drawn!=(!same(quad_image[i],background));
   expected+=hit;visible+=drawn;matched+=hit&&drawn;
  }
  const float overlap=float(matched)/std::max(1u,expected+visible-matched);
  const auto angle=std::acos(std::clamp(dot(target,forward),-1.f,1.f))*180/3.14159265;
- std::cout<<"WALL_REPLAY angle="<<angle<<" expected="<<expected<<" visible="<<visible<<" matched="<<matched<<" iou="<<overlap<<"\n";
- check(angle>90 && expected>1000 && overlap>.94f,"real rear-facing wall projects into correct world silhouette");
+ std::cout<<"WALL_REPLAY angle="<<angle<<" expected="<<expected<<" visible="<<visible<<" matched="<<matched<<" iou="<<overlap<<" secondary_pixels="<<pixels<<" adaptive="<<adaptive<<" mask_disagreement="<<disagreement<<"\n";
+ check(disagreement<expected/100,"rotation and geometry replay agree on wall coverage");
+ check(angle>90 && expected>1000 && overlap>(adaptive?.98f:.94f),"real rear-facing wall projects into correct world silhouette");
 }
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
@@ -287,19 +355,34 @@ void gpu_cases(effect &e){
  e.clear();e.patch(32,18,2,2,10,red8);for(unsigned y=18;y<20;++y)for(unsigned x=32;x<34;++x)e.atlas[(e.height*2+y)*w+x]=0x3f800000u;e.patch(36,18,2,2,5,0x000000ff);auto invalid=e.render();check(count(invalid,red)==0&&count(invalid,blue)==0,"sky and zero-alpha cells generate no world fragments");hud(invalid,w);
  e.clear();e.patch(32,18,4,4,10,red8);e.f("McWarpTargetOrigin",{0,20,0});auto behind=e.render();check(count(behind,red)==0,"entire pixel behind target eye is rejected");hud(behind,w);
 }
+void bounds_cases(effect &e){
+ e.clear();check(e.bounds().count()==0,"empty world with opaque HUD and clear depth");
+ e.patch(1279,559,1,1,4,0x01000000u);e.patch(0,560,1,1,4,0x01000000u);
+ auto area=e.bounds();
+ check(area.compact()&&area.count()==128&&area.top[0]==560*1280-64&&area.bottom[0]==560*1280,"alpha edges across row split");
+ e.clear();e.patch(0,0,1280,180,4,red8);check(e.bounds().compact(),"quarter grid exactly fits");
+ e.patch(1279,719,1,1,3,red8);check(!e.bounds().compact(),"last texel forces dense path");
+ e.clear();e.patch(22,2,140,75,4,red8);e.patch(510,519,70,62,3,blue8);
+ check(!e.bounds().compact(),"sparse but widely separated needs full path");
+ e.clear();e.patch(22,455,140,75,4,red8);e.patch(510,519,70,62,3,blue8);
+ e.f("McWarpTargetOrigin",{.18f,-.25f,.06f});check_compact(e,e.render());
+}
 void hardware_benchmark(const std::filesystem::path &path){
  ComPtr<ID3D11Device> probe;const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;D3D_FEATURE_LEVEL obtained{};
  if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&requested,1,D3D11_SDK_VERSION,&probe,&obtained,nullptr))){std::cout<<"WORLD_REPROJECTION_HARDWARE_SKIP no_d3d11_hardware_device=true\n";return;}
  ComPtr<IDXGIDevice> dxgi;hr(probe.As(&dxgi),"DXGI device");ComPtr<IDXGIAdapter> adapter;hr(dxgi->GetAdapter(&adapter),"hardware adapter");DXGI_ADAPTER_DESC description{};hr(adapter->GetDesc(&description),"hardware description");probe.Reset();
  effect gpu(path,1280,720,true,D3D_DRIVER_TYPE_HARDWARE);
- for(const bool filled:{false,true}){
+ for(const bool rotation:{false,true})for(const bool filled:{false,true})for(const bool compact:{false,true}){
+  if(compact&&(rotation||filled))continue;
   gpu.clear();if(filled)gpu.patch(0,0,1280,720,10,red8);else gpu.patch(512,90,256,540,10,red8);
+  gpu.rotation(rotation);
+  if(compact)gpu.compact_pass();
   const auto visible=gpu.render();check(count(visible,red)==(filled?1280u*720u-8u:256u*540u),"hardware timing scene really rasterizes the stated occupied area");hud(visible,1280);
   // Three warmups and five GPU timestamps, all exact production-grid draws.
   // Resource upload/readback and shader compilation are outside this interval.
   double elapsed{};for(unsigned i=0;i<3;++i)gpu.render(false,&elapsed,false);
   std::vector<double> samples;for(unsigned i=0;i<5;++i){gpu.render(false,&elapsed,false);samples.push_back(elapsed);}std::sort(samples.begin(),samples.end());
-  std::cout<<"WORLD_REPROJECTION_HARDWARE_TIMING occupied_percent="<<(filled?100:15)<<" gpu_median_ms="<<samples[2]<<" gpu_peak_ms="<<samples.back()<<" measured_frames=5 warmup_frames=3 geometry_passes=2 composition_passes=1 production_vertices_per_geometry_pass=5529600 adapter_vendor="<<description.VendorId<<" adapter_device="<<description.DeviceId<<"\n";
+  std::cout<<"WORLD_REPROJECTION_HARDWARE_TIMING occupied_percent="<<(filled?100:15)<<" gpu_median_ms="<<samples[2]<<" gpu_peak_ms="<<samples.back()<<" measured_frames=5 warmup_frames=3 geometry_passes="<<(rotation?0:2)<<" compact="<<compact<<" composition_passes=1 adapter_vendor="<<description.VendorId<<" adapter_device="<<description.DeviceId<<"\n";
  }
 }
 }
@@ -308,7 +391,7 @@ int wmain(int argc,wchar_t **argv){try{
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
- play_turn(production);surround_turn(production);
+ play_turn(production);surround_turn(production,false);surround_turn(production,true);bounds_cases(production);
  if(argc==6)replay_wall(production,argv[2],{std::stof(argv[3]),std::stof(argv[4]),std::stof(argv[5])});
  hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

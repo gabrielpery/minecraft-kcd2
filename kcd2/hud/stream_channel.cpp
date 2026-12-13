@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <cstring>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace minecome::hud::stream {
 std::uint64_t utc_ms() noexcept {
@@ -82,8 +84,63 @@ bool read_file(const std::wstring &path, std::uint64_t maximum, HANDLE stop,
     if (sha256) { *sha256 = hash.finish(); if (sha256->empty()) return false; }
     return WaitForSingleObject(stop,0) == WAIT_TIMEOUT;
 }
+namespace {
+// IEEE positive encodings are ordered. Check bits so denormals, signed zero
+// and NaNs are handled identically even when the game enables DAZ/FTZ.
+bool valid_depth(std::span<const std::uint8_t> bytes) noexcept {
+    static_assert(std::endian::native==std::endian::little);
+    if(bytes.size()%4)return false;
+    std::size_t i=0;
+#if defined(_M_X64) || defined(__SSE2__)
+    const auto negative_zero=_mm_set1_epi32(INT32_MIN),one=_mm_set1_epi32(0x3f800000);
+    for(;i+16<=bytes.size();i+=16){
+        const auto bits=_mm_loadu_si128(reinterpret_cast<const __m128i *>(bytes.data()+i));
+        const auto normalized=_mm_andnot_si128(_mm_cmpeq_epi32(bits,negative_zero),bits);
+        // The sign bit rejects negatives. Signed comparison catches all
+        // positive values above one, including infinity and NaNs.
+        const auto invalid=_mm_or_si128(normalized,_mm_cmpgt_epi32(normalized,one));
+        if(_mm_movemask_ps(_mm_castsi128_ps(invalid)))return false;
+    }
+#endif
+    for(;i<bytes.size();i+=4){
+        std::uint32_t bits;
+        std::memcpy(&bits,bytes.data()+i,sizeof(bits));
+        if(bits>0x3f800000u && bits!=0x80000000u)return false;
+    }
+    return true;
+}
+// Compare the exact post-validation GPU bytes, including transparent clears
+// and depth. Run on the worker, outside the producer mutex. The consumer can
+// always fall back to this frame's complete image if it missed the base.
+RowUpdates changed_rows(const Frame &before,const Frame &after) noexcept {
+    const auto &h=after.header;
+    if(h.sequence!=before.header.sequence+1 || h.pitch%512!=0)return {};
+    RowUpdates result;result.base=before.header.sequence;
+    constexpr std::uint32_t step=8;
+    const auto rows=h.height*3;
+    std::uint32_t copied=0;
+    for(std::uint32_t top=0;top<rows;top+=step){
+        const auto bottom=std::min(top+step,rows);
+        const auto at=std::size_t(top)*h.pitch;
+        if(!std::memcmp(before.premultiplied.data()+at,after.premultiplied.data()+at,std::size_t(bottom-top)*h.pitch))continue;
+        // Bridge a single small gap to keep the command count bounded.
+        if(result.count && top-result.bands[result.count-1].bottom<=step){
+            auto &last=result.bands[result.count-1];
+            copied+=bottom-last.bottom;
+            last.bottom=bottom;
+        }else{
+            if(result.count==result.bands.size())return {};
+            result.bands[result.count++]={top,bottom};
+            copied+=bottom-top;
+        }
+        if(copied*4>=rows*3)return {}; // Dense change: one ordinary upload.
+    }
+    return result;
+}
+}
 Channel::~Channel() { close(); }
 void Channel::close() {
+    previous_.reset();
     if (mapped_) { UnmapViewOfFile(mapped_); mapped_ = nullptr; }
     mapping_.reset(); mutex_.reset(); producer_.reset(); target_.reset(); opened_ = false;
 }
@@ -158,15 +215,15 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
         if (!minecome::hud::premultiply_rgba(payload.subspan(plane,plane),header.width,header.height)) return fail("premultiply_failed");
         // Do not reinterpret depth as RGBA/alpha. Reject malformed depth rather
         // than letting NaN/Inf or out-of-range samples affect native visibility.
-        for (std::size_t at=plane*2;at<payload.size();at+=4) {
-            static_assert(std::endian::native==std::endian::little);
-            float depth;std::memcpy(&depth,payload.data()+at,sizeof(depth));
-            if(!std::isfinite(depth)||depth<0.f||depth>1.f)return fail("depth_sample_invalid");
-        }
+        if(!valid_depth(payload.subspan(plane*2)))return fail("depth_sample_invalid");
+        frame->bounds=world_bounds(payload.subspan(plane,plane),header.width,header.height);
+        // Validator pins format, dimensions and pitch for this channel.
+        if(previous_)frame->changes=changed_rows(*previous_,*frame);
     }
     // A dead producer cannot gain an extra publication while conversion ran.
     if (WaitForSingleObject(producer_.value,0) != WAIT_TIMEOUT) return fail("producer_exited");
     if (!validator_.live(utc_ms(),steady_ms())) return fail("expired");
+    if(header.format==2)previous_=frame;
     next = std::move(frame); return Poll::frame;
 }
 } // namespace minecome::hud::stream

@@ -209,6 +209,19 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(utc==0)throw new IllegalArgumentException("Surround requires a verified camera");
                     b.putInt(184,1);
                 }
+                if(camera.has("tiles")){
+                    var tiles=camera.getAsJsonArray("tiles");
+                    if(!surround||tiles.size()>25||tiles.size()%5!=0)throw new IllegalArgumentException("Invalid panel count");
+                    b.putInt(192,0x3150434d); // MCP1, up to five face and crop tuples.
+                    for(int i=0;i<tiles.size();i++){
+                        var value=tiles.get(i);
+                        int n=value.getAsInt();
+                        if(!value.isJsonPrimitive()||!value.getAsJsonPrimitive().isNumber()||n!=value.getAsDouble()||
+                            (i%5==0?(n<1||n>5):(n<0||n>GameplayBlockViews.GRID))||
+                            (i%5>=3&&n<=tiles.get(i-2).getAsInt()))throw new IllegalArgumentException("Invalid panel");
+                        b.putShort(196+i*2,(short)n);
+                    }
+                }
                 if(camera.has("orientation_echo")){
                     var flag=camera.get("orientation_echo");
                     if(!flag.isJsonPrimitive()||!flag.getAsJsonPrimitive().isBoolean()||!flag.getAsBoolean()||

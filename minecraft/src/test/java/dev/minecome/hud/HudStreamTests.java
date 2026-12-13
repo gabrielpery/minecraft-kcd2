@@ -79,10 +79,60 @@ public final class HudStreamTests {
             check(result.get("published_frames").getAsInt()==2 && result.get("samples").getAsJsonArray().size()==1,"bounded samples and actual frame count");
         }finally{p.close();p.awaitFinished(3000);api.UnmapViewOfFile(view);api.CloseHandle(mutex);api.CloseHandle(map);}
         var noMapping=api.OpenFileMapping(WinNT.FILE_MAP_READ,false,liveId.mappingName());check(noMapping==null,"all mapping handles released");if(noMapping!=null)api.CloseHandle(noMapping);
+        cameraFeedback(p.producerPid(),p.producerStart());
         reusableLayerPublication(root,parent);
         mouseModeReceipts(root,parent);
         stoneModeReceipts(root,parent);
         System.out.println("HudStreamTests: "+checks+" checks passed; original Win32 transport fixture, no games launched; evidence="+parent);
+    }
+    private static void cameraFeedback(int pid,long start)throws Exception {
+        // Both ends use the verified fixture process, with a real v6 mapping.
+        var id=new HudInputProtocol.Identity(UUID.randomUUID().toString().replace("-",""),pid,start,pid,start,System.currentTimeMillis()+30_000);
+        var reader=new HudInputReader(id,true,true,true,true);
+        var api=Kernel32.INSTANCE;
+        var map=api.CreateFileMapping(WinBase.INVALID_HANDLE_VALUE,null,WinNT.PAGE_READWRITE,0,HudInputProtocol.MAPPING_BYTES,id.mapping());
+        check(map!=null&&api.GetLastError()!=WinError.ERROR_ALREADY_EXISTS,"new camera test mapping");
+        var mutex=api.CreateMutex(null,false,id.mutex());
+        var view=api.MapViewOfFile(map,WinNT.FILE_MAP_ALL_ACCESS,0,0,HudInputProtocol.MAPPING_BYTES);
+        try {
+            check(mutex!=null&&view!=null,"camera test mutex and view");
+            var b=ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+            b.put("MCHUDI06".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(6).putInt(HudInputProtocol.MAPPING_BYTES);
+            b.put(id.run().getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(pid).putInt(pid).putLong(start).putLong(start).putLong(id.expires());
+            b.putLong(88,System.currentTimeMillis());
+            view.write(0,b.array(),0,128);
+            reader.start();
+            waitFor(reader::connected,"v6 input worker connected");
+            check(reader.orientation()==null,"no prearm orientation");
+            for(int sign:new int[]{1,-1}){
+                int selected=sign==1?0:1;
+                long now=System.currentTimeMillis();
+                reader.acknowledge(new HudInputReader.Acknowledgement(0,now,1,0,selected));
+                b.putLong(88,now).putInt(96,1).putInt(104,0x3156434d).putLong(108,now);
+                b.putShort(116,(short)(sign*32767)).putShort(126,(short)32767);
+                check(api.WaitForSingleObject(mutex,100)==WinBase.WAIT_OBJECT_0,"camera test writer lock");
+                try{view.write(0,b.array(),0,128);}finally{api.ReleaseMutex(mutex);}
+                waitFor(()->{
+                    var axes=reader.orientation();
+                    return axes!=null&&axes.fx()==sign&&axes.uz()==1&&axes.capturedUtcMs()==now;
+                },"latest orientation with original UTC");
+                waitFor(()->{
+                    if(api.WaitForSingleObject(mutex,100)!=WinBase.WAIT_OBJECT_0)return false;
+                    try{return view.getInt(144)==1&&view.getInt(152)==selected;}
+                    finally{api.ReleaseMutex(mutex);}
+                },"updated guest ACK");
+                check(reader.poll()==null,"camera feedback creates no input event");
+            }
+            reader.acknowledge(new HudInputReader.Acknowledgement(0,System.currentTimeMillis(),2,0,1));
+            reader.close();
+            waitFor(reader::isFinished,"camera reader shutdown");
+            check(reader.orientation()==null&&reader.closedAcknowledgementPublished()&&reader.cleanupComplete()&&view.getInt(144)==2,"camera discarded on acknowledged clean close");
+        }finally{
+            reader.close();
+            if(view!=null)api.UnmapViewOfFile(view);
+            if(mutex!=null)api.CloseHandle(mutex);
+            api.CloseHandle(map);
+        }
     }
     private static void layeredFrames(HudStreamProducer.Identity id){
         var camera=JsonParser.parseString("{\"utc_ms\":1234,\"origin\":{\"x\":12.5,\"y\":23,\"z\":34},\"forward\":{\"x\":0,\"y\":1,\"z\":0},\"up\":{\"x\":0,\"y\":0,\"z\":1},\"vertical_fov\":1.2,\"near\":0.05,\"far\":512}").getAsJsonObject();
@@ -100,6 +150,12 @@ public final class HudStreamTests {
         for(int i=188;i<256;i++)check(full.get(i)==0,"Surround preserves remaining reserved bytes");
         var closed=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,2,3,2,surround)).order(ByteOrder.LITTLE_ENDIAN);
         check(closed.getInt(184)==1,"Closed frame preserves the last camera layout");
+        var adaptive=surround.deepCopy();var tiles=new com.google.gson.JsonArray();adaptive.add("tiles",tiles);
+        for(int value:new int[]{3,10,20,300,1024})tiles.add(value);
+        var packed=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,adaptive)).order(ByteOrder.LITTLE_ENDIAN);
+        check(packed.getInt(192)==0x3150434d&&packed.getShort(196)==3&&packed.getShort(204)==1024&&packed.getShort(206)==0,"Adaptive crop tuple");
+        tiles.set(3,new com.google.gson.JsonPrimitive(10));
+        rejects(()->HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,adaptive),"Empty panel");
         var overlay=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,2,null)).order(ByteOrder.LITTLE_ENDIAN);
         check(overlay.getLong(128)==0&&overlay.getInt(184)==0,"Overlay sentinel stays flat");
         rejects(()->HudStreamProducer.header(id,456,88,1,1235,1,2,0,0,1,3,2,surround),"Atlas size mismatch");

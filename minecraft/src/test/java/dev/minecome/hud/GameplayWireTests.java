@@ -55,6 +55,22 @@ public final class GameplayWireTests {
     private static void sideFrusta(){
         var eye=net.minecraft.util.math.Vec3d.ZERO;
         var view=new GameplayWorldRenderer.View(eye,new net.minecraft.util.math.Vec3d(0,0,-1),new net.minecraft.util.math.Vec3d(0,1,0),1.2);
+        check(GameplayBlockViews.pack(view,java.util.List.of(new net.minecraft.util.math.BlockPos(0,0,-8))).isEmpty());
+        var behind=GameplayBlockViews.pack(view,java.util.List.of(new net.minecraft.util.math.BlockPos(0,0,5)));
+        check(!behind.isEmpty()&&behind.size()<=5);
+        for(var t:behind)check(t.face().column()==2&&t.right()-t.left()<160&&t.top()-t.bottom()<260);
+        var near=GameplayBlockViews.pack(view,java.util.List.of(net.minecraft.util.math.BlockPos.ORIGIN));
+        check(near.size()==5);
+        var around=new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
+        for(var f:GameplayBlockViews.sides(view))around.add(net.minecraft.util.math.BlockPos.ofFloored(f.forward().multiply(6)));
+        var full=GameplayBlockViews.pack(view,around);
+        check(full.size()==5&&full.stream().map(t->t.face().column()).distinct().count()==5);
+        var narrow=new GameplayWorldRenderer.View(eye,view.forward(),view.up(),.051);
+        var side=GameplayBlockViews.sides(narrow)[0];
+        var pieces=new java.util.ArrayList<GameplayBlockViews.Tile>();
+        new GameplayBlockViews.Tile(side,500,500,501,503).split(pieces);
+        check(pieces.size()==2&&pieces.stream().allMatch(t->t.left()<t.right()&&t.bottom()<t.top()));
+        check(new GameplayBlockViews.Tile(side,500,500,501,501).demand()==0);
         for(var face:GameplayBlockViews.sides(view)){
             var planes=face.planes();
             var centre=face.forward().multiply(5);
@@ -72,6 +88,15 @@ public final class GameplayWireTests {
         var cadence=new GameplayCaptureCadence();long start=1_000_000_000L;
         var play=new GameplayCaptureCadence(true);
         check(play.renderPaced()&&!cadence.renderPaced());
+        check(play.firstWait(.012)==.012);
+        var idle=new GameplayCaptureCadence(true);
+        idle.captured(start,1000);
+        check(idle.firstWait(.005)==.005&&idle.firstWait(.012)==.002&&idle.firstWait(.010)==.010);
+        idle.captured(start+16_666_667,1000);
+        check(idle.firstWait(.006)==.002&&idle.firstWait(.006)==.006);
+        var fixture=new GameplayCaptureCadence();
+        fixture.captured(start,1000);
+        check(fixture.firstWait(.012)==.012);
         // At 60 FPS a near-16.67 ms secondary throttle would throw away
         // alternating frames, especially under ordinary render jitter.
         int delivered=0;

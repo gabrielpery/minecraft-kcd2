@@ -215,10 +215,13 @@ eight-block fixture passes native back/front clearance checks. Henry's body is
 hidden while Steve is shown.
 During turns, Play feeds KCD2's latest verified camera direction back to
 Minecraft and projects each world pixel into KCD2's current view. Minecraft
-now sends a frame on each available render, up to its 60 FPS cap. Five smaller
-views cover blocks outside the main view, so a fast turn can reveal a block
-before Minecraft finishes another frame. Those blocks can look softer briefly.
-Hands and HUD stay at full resolution. If KCD2's view or depth cannot be
+now sends a frame on each available render, up to its 60 FPS cap. It spends
+the five extra views on areas that actually contain blocks. A fast turn can
+show those blocks immediately, with more detail when they occupy a small
+part of the view. If no extra views are needed the main view gets all 720 rows.
+Turning in place uses a cheaper direct lookup. Walking still uses each
+pixel's depth. Detail can still change when a large build fills several views.
+Hands and HUD stay at 1280×720. If KCD2's view or depth cannot be
 verified, the world layer waits for a valid frame.
 The automatic [camera turn check](docs/GAMEPLAY_SESSION.md#camera-turn-check)
 measures delivery rate, view timing and block alignment on a disposable save.

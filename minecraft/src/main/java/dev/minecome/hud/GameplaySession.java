@@ -49,7 +49,7 @@ public final class GameplaySession {
     private final HudStreamLayout layout=HudStreamLayout.configured();
     private final HudReadback readback=new HudReadback();
     private GameplayCaptureCadence captureCadence;
-    private long postFlushCompletions;
+    private long postFlushCompletions,idlePolls,idleCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
@@ -236,6 +236,25 @@ public final class GameplaySession {
             try{
                 s.pollReadbacks();
                 if(s.lastReadbackId==s.captureId)s.postFlushCompletions++;
+            }catch(Exception e){s.requestStop(MinecraftClient.getInstance(),"render_failure",e.toString());}
+        }
+        return true;
+    }
+    public static boolean pollDuringLimiter(double remaining){
+        var s=active;
+        if(s==null||s.stopping||s.captureCadence==null||!s.captureCadence.renderPaced()
+                ||s.lastReadbackId>=s.captureId||!s.offscreenAllowed(MinecraftClient.getInstance(),s.hiddenWindow))return false;
+        RenderSystem.assertOnRenderThread();
+        double wait=s.captureCadence.firstWait(remaining);
+        if(!(wait<remaining))return false;
+        GLFW.glfwWaitEventsTimeout(wait);
+        // GLFW can dispatch focus and close events. Recheck ownership and
+        // lifetime before touching the original render thread's readback.
+        if(active==s&&!s.stopping&&s.offscreenAllowed(MinecraftClient.getInstance(),s.hiddenWindow)){
+            try{
+                s.idlePolls++;
+                s.pollReadbacks();
+                if(s.lastReadbackId==s.captureId)s.idleCompletions++;
             }catch(Exception e){s.requestStop(MinecraftClient.getInstance(),"render_failure",e.toString());}
         }
         return true;
@@ -573,7 +592,7 @@ public final class GameplaySession {
     private boolean orientationFeedback(){
         return chatMode&&!standalone&&captureCadence!=null&&(captureCadence.renderPaced()||nativeWalkingCheck);
     }
-    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs,boolean surround){}
+    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs,java.util.List<GameplayBlockViews.Tile> tiles){}
     public static WorldFrame worldBlocksFrame(){
         var s=active;if(!worldBlocksEnabled()||s.blocks==null)return null;
         GameplayWorldRenderer.View view;GameplayBlocks.Aim ray;
@@ -609,7 +628,8 @@ public final class GameplaySession {
         // on the original single-view pixel coordinates and lens.
         boolean surround=!s.standalone && s.readbackPool!=null && !states.isEmpty() &&
                 fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
-        return new WorldFrame(view,states,isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),surround);
+        var tiles=surround?GameplayBlockViews.pack(view,states.keySet()):null;
+        return new WorldFrame(view,states,isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
     public static void worldRenderCompleted(GameplayWorldRenderer.Result result){var s=active;if(worldBlocksEnabled()&&s.frameTransparent){s.playerFrameRendered=result.playerRendered();if(s.playerFrameRendered)s.playerRenderFrames++;s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();if(result.droppedItems()>0)s.droppedItemRenderFrames++;s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();if(result.tnt()>0)s.tntRenderFrames++;s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();if(result.projectiles()>0)s.projectileRenderFrames++;s.renderedWorldBlocks=result.blocks();s.outlinedBlock=result.outlined();s.renderedTerrainOccluders=result.terrainOccluders();if(result.blocks()>0)s.worldBlockFrames++;if(s.outlinedBlock!=null)s.worldOutlineFrames++;if(result.terrainOccluders()>0)s.terrainDepthFrames++;}}
@@ -624,7 +644,10 @@ public final class GameplaySession {
     private static JsonObject worldCamera(WorldFrame frame){
         var view=frame.view();var surface=frame.surface();var origin=view.origin();
         var result=new JsonObject();result.addProperty("utc_ms",frame.cameraUtcMs());
-        if(frame.surround())result.addProperty("surround",true);
+        if(frame.tiles()!=null){
+            result.addProperty("surround",true);
+            result.add("tiles",GameplayBlockViews.encode(frame.tiles()));
+        }
         result.add("origin",vector(origin.x+surface.centerX(),surface.centerY()-origin.z,origin.y-64+surface.centerZ()));
         result.add("forward",vector(view.forward().x,-view.forward().z,view.forward().y));
         result.add("up",vector(view.up().x,-view.up().z,view.up().y));
@@ -760,6 +783,8 @@ public final class GameplaySession {
         if(captureCadence!=null&&captureCadence.renderPaced()){
             capture.addProperty("render_paced_fps_limit",GameplayCaptureCadence.RENDER_FPS);
             capture.addProperty("post_flush_completions",postFlushCompletions);
+            capture.addProperty("idle_polls",idlePolls);
+            capture.addProperty("idle_completions",idleCompletions);
         }
         if(orientationFeedback())capture.add("orientation_timing",nativeView.drawTiming());
         if(readbackPool!=null){

@@ -1,5 +1,86 @@
 # MineCome progress — 2026-12-13
 
+## Sharper turns and lower frame cost
+
+**Implemented, built and installed.** Play allocates the same 1280×720
+world image according to visible block bounds. Spare panels increase detail
+on occupied directions. When all blocks fit in front, the main view uses
+the entire image. KCD2 reads the current view directly from the atlas on
+a turn in place. Walking retains depth-tested geometry and can use smaller
+passes when occupied areas fit in a quarter of the grid. The host reuses
+validated pipeline metadata and unchanged rows, checks depth four samples
+at a time on x64 and signals the worker on presentation. Minecraft's cap
+remains 60 FPS. The original input, reach and freshness checks still apply.
+
+**Automated two-game results.** The same copy of the Play save contained a
+six-block wall. These are native submissions, distinct received images and
+guest publications, each averaged over its own measured interval. The pan
+is the 15-second interior interval. The full comparison uses 45 seconds
+between native counters. All runs used the official tools build.
+
+| Check | KCD2 FPS | KCD2 pan FPS | Minecraft FPS | New images/s in KCD2 | Draw direction age, median / p95 |
+|---|---:|---:|---:|---:|---:|
+| Previous Play | 87.88 | 93.40 | 59.19 | 54.99 | 14 / 22 ms |
+| Adaptive views | 93.04 | 99.48 | 59.24 | 56.24 | 8 / 16 ms |
+| Compact walking passes | 92.10 | 98.34 | 59.17 | 54.76 | 9 / 17 ms |
+| Installed Play build | 92.73 | 98.33 | 59.34 | 57.03 | 9 / 16 ms |
+
+The installed build reprojected all 2,401 frames around the pan and two sharp
+cuts. Six presented views faced more than 90° away from the source.
+The first counter already contained all ten startup omissions. The last
+depth receipt recorded 2,846 direct and 1,738 compact frames out of 4,584
+reprojected. The upload worker avoided 75.15% of the full copy volume.
+Play reopened the same position and six saved blocks.
+
+The 150.08° replay used 152,620 occupied secondary pixels instead of
+6,173 on the previous build. The projected wall silhouette reached
+99.81% intersection over union against independent ray tests, up from
+98.72%. Direct and full paths differed on two silhouette pixels. These
+measurements cover detail available in the frozen source and alignment.
+Large builds can still spread detail over multiple faces. Newly exposed
+surfaces can wait for the next publication. Entities use the main view.
+No physical mouse or subjective image-quality test was performed. The
+last 64 gameplay requests took a median 53 ms to supply aim. Rendering
+uses a more recent direction without changing that gameplay authority.
+
+**Frame delivery.** A trial waking the worker on every guest release
+reduced receipt to 51.13 images/s and measured 25 / 34 ms median / p95
+capture age at upload. It was removed. The installed Play client instead
+uses time already budgeted for the frame limiter.
+Of 3,351 completed readbacks, 517 were ready at the immediate flush and
+2,516 more finished during 2,614 idle checks. The median capture age at
+native upload was 21 ms and p95 was 28 ms.
+The capture age ends when the native upload is queued or the identical
+image is accepted. It excludes GPU completion, scanout and physical input.
+The older low-cadence build reached 98.90 native FPS overall with only
+21.73 Minecraft images/s. Rates here depend on the scene and shared GPU.
+
+**Third person.** The compact build passed six strides in each view, held
+the player still in inventory and returned to first person. The measured
+stationary interval covered 430/430 frames. The walking sequence covered
+99.59%, with four rejections in the interval containing the F5 camera cut.
+The first rejected view moved the camera about five metres, beyond the
+four-metre guard. Median direction age was 13 ms and p95 was 23 ms.
+This fixture records sample images at its own cadence. The later
+limiter change applies only to render-paced Play.
+
+**Standalone tests.** Six native CTests passed. The compiled shader
+resolved one-pixel stripes through a reversal. Compact draws matched
+the full reference in all tested pixels, including translated surfaces,
+seams and foreground occlusion. A 15%-occupied hardware test measured
+0.394 ms for the full geometry pair plus composition, 0.134 ms compact
+and 0.020 ms direct. Each is the median of five GPU samples. Java assembly,
+542 gameplay wire, 574 stream and 353 input checks passed.
+
+**Local evidence.** Use the [turn check](GAMEPLAY_SESSION.md#camera-turn-check)
+with `runtime/evidence/gameplay-kcd-20261213-220729-cbcc94fef6674f55a79700c881c19c7c`
+and `runtime/evidence/gameplay-kcd-20261213-221623-f46d7dc535a44ee58f7eabc7be2ec7a4`.
+The installed build ran at `runtime/evidence/gameplay-kcd-20261213-223110-622aefae2a4f4e4c901500b38daf505b`.
+Walking receipts are in `runtime/evidence/gameplay-kcd-20261213-221943-8a6b902a977e48a8b305434afd3050cf`.
+The installed bundle is `runtime/hud-play-adaptive-20261213-d`.
+The default preflight passed with the games closed. All 22 original
+Play save files matched the backup by SHA-256.
+
 ## Play frame rate and fast turns
 
 **Implemented, compiled and installed.** The original 21.73 FPS measurement
@@ -80,7 +161,7 @@ block ledger, HUD restoration and save identity across restarts.
   walking reprojection covered 99.57%. A preliminary launch timed out while
   the game was loading, before activation. The check passed on the loaded world.
 
-The current local deployment is `runtime/hud-play-surround-20261213-b`.
+The deployment for this earlier run was `runtime/hud-play-surround-20261213-b`.
 The default launcher preflight passed with both games closed. All 22 original
 Play save files matched the pre-test backup by SHA-256.
 
