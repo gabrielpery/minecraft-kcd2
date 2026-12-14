@@ -37,3 +37,46 @@ foreach($case in $cases){
     throw "Invalid counter interval accepted for $case."
 }
 'PASS courtyard CPU and GPU units plus nine invalid counter intervals'
+
+function New-StandingPanFixture([string]$Phase){
+    $guest=$Phase -ceq 'guest'
+    $first=if($guest){100}else{1200}
+    $utc=if($guest){20000}else{40000}
+    $frames=if($guest){900}else{899}
+    @{
+        run=$run;phase=$Phase;origin=@{x=1.0;y=2.0;z=3.0}
+        pan=@{tag=if($guest){'b'*32}else{'c'*32};fps=if($guest){125}else{100}}
+        first=@{seq=$first;utc=$utc};last=@{seq=$first+$frames;utc=$utc+15000}
+        guest_fps=[math]::Round($frames/15,2)
+    }
+}
+$run='a'*32
+$background=New-StandingPanFixture guest
+$composed=New-StandingPanFixture composed
+$comparison=Compare-CourtyardComposition $background $composed $run
+if($comparison.background_fps -ne 125 -or $comparison.composed_fps -ne 100 -or
+   $comparison.background_guest_fps -ne 60 -or $comparison.composed_guest_fps -ne 59.93 -or
+   $comparison.difference_ms_per_frame -ne 2){throw 'Composition rates or frame cost differ.'}
+$invalidPans=@(
+    {$background.run='d'*32}
+    {$composed.phase='guest'}
+    {$composed.pan.tag=$background.pan.tag}
+    {$background.pan.tag=$run}
+    {$composed.first.seq=$background.last.seq;$composed.last.seq=$composed.first.seq+899}
+    {$composed.first.utc=$background.last.utc;$composed.last.utc=$composed.first.utc+15000}
+    {$composed.origin.z+=.31}
+    {$background.origin.y=[double]::NaN}
+    {$background.last.utc+=1000;$background.guest_fps=56.25}
+    {$composed.guest_fps=60}
+    {$background.pan.fps=0}
+    {$composed.pan.fps=[double]::PositiveInfinity}
+)
+foreach($case in $invalidPans){
+    $background=New-StandingPanFixture guest
+    $composed=New-StandingPanFixture composed
+    & $case
+    try{$null=Compare-CourtyardComposition $background $composed $run}
+    catch{if($_.Exception.Message -like 'Composition comparison *'){continue};throw}
+    throw "Invalid standing pan accepted for $case."
+}
+"PASS composition frame cost, distinct guest rates and $($invalidPans.Count) invalid standing pan pairs"

@@ -20,6 +20,15 @@ function Assert-GameplayCourtyard($Cells){
     if($actual.Count -ne 60 -or (Compare-Object $expect $actual -CaseSensitive)){throw 'Unexpected courtyard block layout.'}
 }
 
+function Get-CourtyardCameraCommand([double]$Seconds){
+    if(![double]::IsFinite($Seconds) -or $Seconds -lt 0 -or $Seconds -gt 22){throw 'Invalid pan time.'}
+    $pan=.70+.60*[Math]::Sin(6.28*$Seconds*(.55+.018*$Seconds))
+    $tilt=.2*[Math]::Sin(5*$Seconds)
+    $x=-[math]::Sin($pan)*[Math]::Cos($tilt)
+    $y=-[math]::Cos($pan)*[Math]::Cos($tilt)
+    $z=[math]::Sin($tilt)
+    "#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
+}
 # Pinned KCD2 System bindings as in kcd2/probes/timer_cadence_probe.lua.
 # Piggyback on a normal camera request. Additional requests inside the
 # measured window would perturb the timings we are trying to collect.

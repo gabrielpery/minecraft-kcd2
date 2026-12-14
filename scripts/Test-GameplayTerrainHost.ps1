@@ -45,6 +45,12 @@ try{
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 3 .70 0))) 'Capture too early.'
  $next=Find-GameplayTerrainFrontier $s (Pose 4 .80 0);Require ($next.Tx -eq 1 -and $next.Tz -eq 0) 'East frontier not requested before boundary braking.'
  $s.LastPose=Pose 5 0 -1.4;$next=Find-GameplayTerrainFrontier $s (Pose 6 0 -1.6);Require ($next.Tx -eq 0 -and $next.Tz -eq -1) 'North coordinate sign differs.';$passed++
+ $s.LastPose=Pose 7 0 0;$next=Find-GameplayTerrainFrontier $s (Pose 8 -1 1)
+ Require ($next.Tx -eq -1 -and $next.Tz -eq 0 -and $next.Score -eq 3) 'Diagonal tie lost X priority.'
+ $s.LastPose=Pose 9 0 0;$next=Find-GameplayTerrainFrontier $s (Pose 10 -1 2)
+ Require ($next.Tx -eq 0 -and $next.Tz -eq 1 -and $next.Score -eq 1) 'Closer diagonal edge missed.'
+ $null=$s.Refused.Add('0,1');$s.LastPose=Pose 11 0 0;$next=Find-GameplayTerrainFrontier $s (Pose 12 -1 2)
+ Require ($next.Tx -eq -1 -and $next.Tz -eq 0) 'Refused edge masked reachable edge.';$passed+=3
  $s=New-State;Require ((Get-GameplayTerrainCommands $s $now) -like '*Begin*120,2040,56*') 'Begin command differs.'
  Accept-GameplayTerrainReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='begin';result='ready';active=$true}) $now
  [void](Get-GameplayTerrainCommands $s ($now+50) (Pose 1 1.4 0));$command=Get-GameplayTerrainCommands $s ($now+100) (Pose 2 1.6 0)

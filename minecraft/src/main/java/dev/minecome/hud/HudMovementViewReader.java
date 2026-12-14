@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
 
 /** File reads stay off the game thread; repeated bytes cannot refresh a camera lease. */
 public final class HudMovementViewReader implements AutoCloseable {
@@ -12,6 +13,7 @@ public final class HudMovementViewReader implements AutoCloseable {
     public record Inspection(Sample current,JsonObject diagnostics){}
     static final long READ_RETRY_NS=100_000_000L;
     static final long POLL_MS=5;
+    private static final long FALLBACK_MS=16;
     @FunctionalInterface interface FileReader {byte[] read(Path path)throws IOException;}
     private final Path file;private final HudInputProtocol.Identity identity;private final String patchRun,patchHash;
     private final FileReader fileReader;
@@ -19,6 +21,8 @@ public final class HudMovementViewReader implements AutoCloseable {
     private volatile Sample sample;private volatile String failure;private volatile boolean closing;private Thread worker;
     // Diagnostic snapshots never participate in freshness/authority decisions.
     private volatile Sample lastAccepted;
+    private volatile boolean watching;
+    private volatile long notificationWakes;
     private volatile String stage="not_started",lastIoError="";
     private volatile long stageAtNs=System.nanoTime(),lastPollNs,maxPollGapNs,readAttempts,ioFaults,lastReadUtcMs,lastReadNs,lastReadDurationNs,maxReadDurationNs;
     public HudMovementViewReader(Path file,Path evidenceRoot,HudInputProtocol.Identity identity,String patchRun,String patchHash)throws IOException{
@@ -35,7 +39,12 @@ public final class HudMovementViewReader implements AutoCloseable {
             throw new IOException("Camera file escapes owned evidence");
         this.file=file.normalize();this.identity=identity;this.patchRun=patchRun;this.patchHash=patchHash;this.fileReader=fileReader;this.fixture=fixture;
     }
-    public void start(){if(worker!=null)throw new IllegalStateException("Camera reader already started");worker=new Thread(this::run,"MineComeHudMovementView");worker.setDaemon(true);worker.start();}
+    public void start(){start(false);}
+    public void startGameplay(){start(true);}
+    private void start(boolean notify){
+        if(worker!=null)throw new IllegalStateException("Camera reader already started");
+        worker=new Thread(()->run(notify),"MineComeHudMovementView");worker.setDaemon(true);worker.start();
+    }
     public Sample current(long utc,long now){Sample value=sample;return value!=null && now<value.deadlineNs() && value.view().fresh(utc)?value:null;}
     public String failure(){return failure;}
     public JsonObject diagnostics(long utc,long now){
@@ -49,7 +58,8 @@ public final class HudMovementViewReader implements AutoCloseable {
     }
     private JsonObject diagnostics(long utc,long now,Sample value,boolean available){
         var e=new JsonObject();
-        e.addProperty("captured_utc_ms",utc);e.addProperty("monotonic_ns",now);e.addProperty("poll_interval_ms",POLL_MS);
+        e.addProperty("captured_utc_ms",utc);e.addProperty("monotonic_ns",now);e.addProperty("poll_interval_ms",watching?FALLBACK_MS:POLL_MS);
+        e.addProperty("notification_wakes",notificationWakes);
         e.addProperty("source_max_age_ms",HudMovementView.MAX_AGE_MS);e.addProperty("read_retry_limit_ms",READ_RETRY_NS/1_000_000);
         e.addProperty("stage",stage);e.addProperty("stage_age_ms",(now-stageAtNs)/1_000_000.0);
         e.addProperty("worker_alive",worker!=null&&worker.isAlive());e.addProperty("closing",closing);e.addProperty("failure",failure);
@@ -69,9 +79,39 @@ public final class HudMovementViewReader implements AutoCloseable {
         return e;
     }
     private void stage(String value){stageAtNs=System.nanoTime();stage=value;}
-    private void run(){
-        byte[] previous=null;long sequence=0,lastUtc=0,readFailedAt=-1;
+    private WatchService openWatch(){
+        WatchService service=null;
         try{
+            service=file.getFileSystem().newWatchService();
+            file.getParent().register(service,StandardWatchEventKinds.ENTRY_CREATE,
+                    StandardWatchEventKinds.ENTRY_MODIFY,StandardWatchEventKinds.ENTRY_DELETE);
+            watching=true;
+            return service;
+        }catch(IOException|UnsupportedOperationException unavailable){
+            if(service!=null)try{service.close();}catch(IOException ignored){}
+            return null; // Keep the original polling path on unsupported filesystems.
+        }
+    }
+    private void awaitChange(WatchService service,boolean retry)throws InterruptedException{
+        if(!watching||retry){Thread.sleep(POLL_MS);return;}
+        // Watch events only wake the bounded read. Unrelated bridge writes
+        // cannot extend the fallback deadline or renew a view's lease.
+        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(FALLBACK_MS);
+        while(!closing){
+            long left=deadline-System.nanoTime();
+            if(left<=0)return;
+            WatchKey key=service.poll(left,TimeUnit.NANOSECONDS);
+            if(key==null)return;
+            boolean changed=false;
+            for(var event:key.pollEvents())
+                if(event.kind()==StandardWatchEventKinds.OVERFLOW||file.getFileName().equals(event.context()))changed=true;
+            if(!key.reset()){watching=false;return;}
+            if(changed){notificationWakes++;return;}
+        }
+    }
+    private void run(boolean notify){
+        byte[] previous=null;long sequence=0,lastUtc=0,readFailedAt=-1;
+        try(var service=notify?openWatch():null){
             while(!closing){
                 long poll=System.nanoTime();if(lastPollNs!=0)maxPollGapNs=Math.max(maxPollGapNs,poll-lastPollNs);lastPollNs=poll;
                 byte[] bytes=null;
@@ -104,11 +144,11 @@ public final class HudMovementViewReader implements AutoCloseable {
                         lastAccepted=accepted;sample=accepted;
                     }
                 }
-                stage("waiting");Thread.sleep(POLL_MS);
+                stage("waiting");awaitChange(service,readFailedAt>=0);
             }
         }catch(InterruptedException e){if(!closing){Thread.currentThread().interrupt();failure="Camera reader interrupted";}}
         catch(Exception e){failure=e.toString();}
-        finally{sample=null;stage("stopped");}
+        finally{watching=false;sample=null;stage("stopped");}
     }
     private static byte[] readFile(Path file)throws IOException{
         var attributes=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);

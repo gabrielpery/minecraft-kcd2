@@ -38,6 +38,7 @@ public final class GameplayMovementTests {
         var world=GameplayWorld.prepare(saves,root);Files.write(world.directory().resolve("level.dat"),new byte[]{1});
         Path patchFile=root.resolve("ground.json");Files.writeString(patchFile,patch().toString(),StandardCharsets.UTF_8);
         var binding=GameplayTerrainBinding.open(world,patchFile,true);check(binding.resume()==null,"first attach has no old location");
+        motionFiles(root,binding);
         var surface=binding.surface();var gate=new GameplayBoundary(surface);
         check(gate.allows(new GameplayBoundary.Motion(0,64,0,0,0,0,true),1,0,false,-90,.13),"center permits vanilla walking");
         check(!gate.allows(new GameplayBoundary.Motion(3.5,64,0,.1,0,0,true),1,0,false,-90,.13),"unknown terrain frontier stops acceleration");
@@ -76,6 +77,50 @@ public final class GameplayMovementTests {
         var marker=JsonParser.parseString(Files.readString(world.directory().resolve("minecome-terrain/binding.json"))).getAsJsonObject();marker.addProperty("world_id","foreign");Files.writeString(world.directory().resolve("minecome-terrain/binding.json"),marker.toString());
         reject(()->GameplayTerrainBinding.open(world,patchFile,true),"foreign saved binding refused");
         System.out.println("GameplayMovementTests: "+checks+" checks passed; no games");
+    }
+    private static void motionFiles(Path root,GameplayTerrainBinding binding)throws Exception{
+        Path out=Files.createDirectories(root.resolve("runtime/evidence/motion"));
+        Path pose=out.resolve("gameplay-pose.json"),ready=out.resolve("gameplay-movement-ready.json");
+        var worker=new GameplayMotionFiles(root,out,binding);
+        var sample=new JsonObject();sample.addProperty("ready",true);
+        String signal=sample.toString();
+        worker.start();
+        try{
+            worker.ready(sample);
+            // Measure end-to-end file visibility. Timing is diagnostic only, independent of test success.
+            long[] delays=new long[80];
+            long start=System.nanoTime();
+            for(int i=0;i<delays.length;i++){
+                long wait=start+i*50_000_000L-System.nanoTime();
+                if(wait>0)Thread.sleep(java.time.Duration.ofNanos(wait));
+                sample.addProperty("seq",i);
+                String expected=sample.toString();
+                long before=System.nanoTime();
+                worker.pose(sample);
+                while(!Files.exists(pose)||!Files.readString(pose).equals(expected)){
+                    if(worker.failure()!=null||System.nanoTime()-before>2_000_000_000L)
+                        throw new AssertionError("Missing pose "+i+" "+worker.failure());
+                    java.util.concurrent.locks.LockSupport.parkNanos(250_000L);
+                }
+                delays[i]=System.nanoTime()-before;
+            }
+            java.util.Arrays.sort(delays);
+            System.out.printf("Pose visibility in microseconds (80 samples at 20 Hz) p50=%d p95=%d%n",delays[39]/1000,delays[75]/1000);
+            for(int i=0;i<256;i++){
+                sample.addProperty("seq",delays.length+i);
+                worker.pose(sample);
+            }
+        }finally{
+            worker.close(null);
+            long stop=System.nanoTime();
+            while(!worker.finished()&&System.nanoTime()-stop<2_000_000_000L)Thread.sleep(1);
+        }
+        check(worker.finished()&&worker.failure()==null,"motion worker terminates cleanly");
+        check(worker.writes()>=81&&worker.writes()<=336,"bounded burst drained on close");
+        check(Files.readString(ready).equals(signal),"ready bytes preserved independently of later samples");
+        check(Files.readString(pose).equals(sample.toString()),"last accepted pose visible");
+        check(!Files.exists(out.resolve("gameplay-pose.json.tmp")),"atomic replacement completed");
+        reject(()->new GameplayMotionFiles(root,out,binding),"no motion file reuse");
     }
     private static JsonObject patch(){
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("run","0123456789abcdef0123456789abcdef");p.addProperty("grid_size",9);p.addProperty("spacing",1);p.addProperty("walking_area","wide");

@@ -396,13 +396,26 @@ int wmain(int argc,wchar_t **argv) {
             list.buffers.clear();check(!prior.matches(list,7),"missing root");
         }
         {
-            command_records<unsigned> lists;
+            scene_extent_cache cached;
+            constexpr std::uint64_t full=(2560ull<<32)|1440;
+            const api::viewport screen{0,0,2560,1440,0,1}, shadow{0,0,1024,1024,0,1};
+            check(!cached.accepts(full,1024,1024,shadow)&&!cached.accepts(full,1024,1024,shadow),"skip repeated square shadow pass");
+            check(cached.accepts(0,1024,1024,shadow)&&cached.accepts(full,0,0,shadow),"missing dimensions require full validation");
+            check(cached.accepts((1024ull<<32)|1024,1024,1024,shadow),"resizing the output changes coverage");
+            check(!cached.accepts(full,1024,1024,shadow),"recheck after returning to widescreen");
+            cached.invalidate();
+            check(cached.accepts(full,1024,1024,screen),"viewport alone can require full validation");
+            cached.invalidate();
+            check(cached.accepts(full,1280,720,shadow),"scaled depth alone can require full validation");
+            cached.invalidate();
+            check(!cached.accepts(full,1024,1024,shadow),"new depth binding discarded previous result");
+            command_records<unsigned> lists(true);
             std::array<std::jthread,8> workers;
             for(unsigned i=0;i<workers.size();++i)workers[i]=std::jthread([&,i]{
                 for(unsigned j=0;j<2000;++j){
                     auto *cmd=reinterpret_cast<api::command_list *>(std::uintptr_t(0x1000+16*(i%4)));
                     auto &bucket=lists.for_list(cmd);
-                    std::scoped_lock guard(bucket.mutex);
+                    auto guard=bucket.record(profile_category::list_push);
                     ++bucket.get(cmd);
                     ++bucket.cached_nonwriters;
                 }
@@ -424,6 +437,15 @@ int wmain(int argc,wchar_t **argv) {
             }
             lists.clear();
             check(lists.cached_nonwriters()==16000,"draw counts survive concurrent recording and list reset");
+            profile_snapshot total{true};
+            lists.add_timings(total);
+            const auto &push=total.categories[static_cast<std::size_t>(profile_category::list_push)];
+            check(push.calls==16000&&push.samples==64&&push.hold_ns>=push.max_hold_ns&&push.wait_ns>=push.max_wait_ns,
+                "combine list timings across concurrent workers and resets");
+            command_records<unsigned> unprofiled;
+            {auto guard=unprofiled.for_list(cmd).record(profile_category::list_push);}
+            unprofiled.add_timings(total);
+            check(push.calls==16000,"disabled command profiling leaves totals unchanged");
             {
                 std::scoped_lock guard(shard.mutex);
                 check(!shard.find(cmd),"device teardown clears last command lookup");

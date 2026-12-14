@@ -3,15 +3,15 @@
 ## Walking and fast camera turns
 
 Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-depth-20261214-a`. Keep the logged-in user's Play world out
+`runtime/hud-play-lists-20261214-b`. Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [walking performance](PROGRESS.md#camera-worker-and-graphics-command-costs)
+See [walking performance](PROGRESS.md#movement-delivery-and-command-list-overhead)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-161642-3a8184d2ae3f43e789b0fa576a1c9e20'
+$run = 'runtime/evidence/gameplay-kcd-20261214-164922-4a77f7951d8e49449f6167bc802cf8b7'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
@@ -24,6 +24,20 @@ Keep KCD2 in front. This records both FPS measurements on the same engine
 counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
 walk. Do not use the last 64 stationary samples to describe it.
+
+The latest session retained 2,959 / 2,959 turn frames with 103.33 FPS
+active, 124.58 inactive, 59.16 Minecraft and 8 / 15 ms draw orientation
+age. The earlier 107.90 / 130.42 pair had nearly the same relative
+overhead. Neither comparison establishes an overall speedup.
+
+To isolate the HUD, add `-MeasureComposition` and compare the two
+stationary pans. Earlier trials under `runtime/evidence` include
+
+- Before command-list changes, `gameplay-kcd-20261214-162646-ee5111993eab49a3b37cabe76020bad5`
+- After command-list changes, `gameplay-kcd-20261214-163318-82892241cdeb42c88b87957c55e0153b`
+- Normal launch with writer wake only, `gameplay-kcd-20261214-164029-59bc9b78f5c54acc83ec35d0d075aeec`
+- Interrupted walk with four input events, excluded, `gameplay-kcd-20261214-164549-f52636f757134ff7852694990eed8b57`
+- Previous release with additional read-only camera controls, `gameplay-kcd-20261214-161642-3a8184d2ae3f43e789b0fa576a1c9e20`
 
 The previous two-pass shader is in local
 `runtime/evidence/world-two-pass-20261214/MineComeWorldHud.fx`.
@@ -66,15 +80,19 @@ requests during walking stayed at 23 / 30 ms median / p95, and request
 to aim remained 12 / 20 ms. Capture to upload was 16 / 22 ms. Only two
 images completed on the third idle poll. Keep the 4 ms copy reserve.
 
-The current installation measured 110.98 / 131.14 FPS active / inactive,
+The previous release measured 110.98 / 131.14 FPS active / inactive,
 59.26 guest images/s and 3,176 / 3,176 turn frames. Request to aim was
 12 / 19 ms, request interval 24 / 29 ms and orientation age at draw 7 / 14 ms.
 The small reduction in additional frame time is within run-to-run variation.
 See `reader1-pan.json`, `reader2-pan.json` and `control-pan.json` in the
-latest directory for the separate read-only request experiment.
-Next, isolate CPU time in the active graphics callbacks, especially
-per-list locks on binds and draws. Compare against a guest-only workload
-to separate CPU competition from the cost of presenting a frame.
+previous release directory for the separate read-only request experiment.
+The new standing comparison measured 116.96 FPS before HUD activation
+and 111.66 with it, against 130.57 after shutdown. Next, separate the
+cost of running the movement bridge from running the offscreen renderer.
+Compare the same standing pan with and without full guest image readback
+in a disposable diagnostic. Keep normal Play and its input rules unchanged.
+Use engine markers and compare the number of actual guest renders as well
+as the frame rate of KCD2.
 
 Preserve the 60 FPS guest target, full output size, point sampling and
 depth checks. The five synthetic mask crossing differences on the previous build

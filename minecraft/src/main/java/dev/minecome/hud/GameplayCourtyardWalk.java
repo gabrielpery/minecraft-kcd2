@@ -33,8 +33,11 @@ final class GameplayCourtyardWalk {
             if(p==null||!armed||!movement.ready()||!p.isOnGround())return;
             origin=previous=p.getPos();began=System.nanoTime();startedUtc=System.currentTimeMillis();
         }
-        if(!client.isOnThread()||!client.isIntegratedServerRunning()||p==null||!armed||!movement.ready()||
-                client.currentScreen!=null||p.getAbilities().flying)throw new IOException("Courtyard walk lost control");
+        if(!client.isOnThread())throw new IOException("Courtyard walk left client thread");
+        if(!client.isIntegratedServerRunning()||p==null)throw new IOException("Courtyard walk lost world or player");
+        if(!armed||!movement.ready())throw new IOException("Courtyard walk lost input or movement authority");
+        if(client.currentScreen!=null)throw new IOException("Courtyard walk interrupted by a screen");
+        if(p.getAbilities().flying)throw new IOException("Courtyard walk interrupted by flight");
         var pos=p.getPos();
         distance+=pos.subtract(previous).horizontalLength();
         previous=pos;

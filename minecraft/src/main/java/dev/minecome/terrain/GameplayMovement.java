@@ -56,7 +56,7 @@ public final class GameplayMovement {
     public GameplayMovement(Path root,GameplayWorld save,Path groundFile,boolean fixture,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException{
         this.save=save;this.fixture=fixture;this.identity=identity;keys=new GameplayMovementKeys(flight);binding=GameplayTerrainBinding.open(save,groundFile,fixture,Boolean.getBoolean("minecome.gameplayBlocks"),Boolean.getBoolean("minecome.gameplayExplore"),flight);surface=binding.currentSurface();serverSurface=surface;resume=binding.resume();
         boundary=new GameplayBoundary(surface);views=new HudMovementViewReader(evidenceDirectory.resolve("host-view.json"),root.resolve("runtime/evidence"),identity,surface.run(),surface.sha256(),fixture);
-        files=new GameplayMotionFiles(root,evidenceDirectory,binding);views.start();files.start();
+        files=new GameplayMotionFiles(root,evidenceDirectory,binding);views.startGameplay();files.start();
         growth=binding.coverage()==null?null:new GameplayTerrainAdmission(evidenceDirectory,binding.coverage(),identity,save.id().toString());
     }
     public GroundSurface surface(){return surface;}

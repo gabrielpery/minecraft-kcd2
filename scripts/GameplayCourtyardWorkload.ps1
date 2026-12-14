@@ -63,3 +63,30 @@ function Measure-CourtyardLoad($Before,$After,$Pan){
     }
     return [pscustomobject]$result
 }
+
+# Compare the two stationary pans separately from walking. Only one
+# captures input and composites the world. Report both producer rates
+# so a slower guest cannot be mistaken for a host optimization.
+function Compare-CourtyardComposition($Background,$Composed,[string]$Run){
+    if($Run -cnotmatch '^[0-9a-f]{32}$' -or $Background.run -cne $Run -or $Composed.run -cne $Run -or
+       $Background.phase -cne 'guest' -or $Composed.phase -cne 'composed' -or
+       $Background.pan.tag -ceq $Composed.pan.tag -or $Background.last.seq -ge $Composed.first.seq -or
+       $Background.last.utc -ge $Composed.first.utc){throw 'Composition comparison phases differ.'}
+    foreach($axis in 'x','y','z'){
+        $a=$Background.origin.$axis;$b=$Composed.origin.$axis
+        if($a -isnot [ValueType] -or $b -isnot [ValueType] -or ![double]::IsFinite($a-$b) -or
+           [Math]::Abs($a-$b) -gt .3){throw 'Composition comparison origins differ.'}
+    }
+    foreach($p in $Background,$Composed){
+        $ms=$p.last.utc-$p.first.utc
+        if($p.pan.tag -cnotmatch '^[0-9a-f]{32}$' -or $p.pan.tag -ceq $Run -or
+           $ms -lt 14500 -or $ms -gt 15500 -or $p.first.seq -le 0 -or $p.last.seq -le $p.first.seq -or
+           [math]::Round(($p.last.seq-$p.first.seq)*1000/$ms,2) -ne $p.guest_fps -or
+           ![double]::IsFinite($p.pan.fps) -or $p.pan.fps -le 0){throw 'Composition comparison interval invalid.'}
+    }
+    [pscustomobject]@{
+        background_fps=$Background.pan.fps;composed_fps=$Composed.pan.fps
+        background_guest_fps=$Background.guest_fps;composed_guest_fps=$Composed.guest_fps
+        difference_ms_per_frame=[math]::Round(1000/$Composed.pan.fps-1000/$Background.pan.fps,3)
+    }
+}

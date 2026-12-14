@@ -33,7 +33,7 @@ $inside=@(foreach($line in [IO.File]::ReadLines($log)){
     }
     $previous=$timing
     $offset=($stamp.TotalMilliseconds-$origin+86400000)%86400000
-    if($offset -ge 500 -and $offset -le $span){@{offset=$offset;timing=$timing}}
+    if($offset -ge 500 -and $offset -le $span){@{offset=$offset;timing=$timing;locks=$row.categories}}
 })
 if($inside.Count -lt 2){throw 'No complete frame profile inside the pan. Enable MINECOME_DEPTH_PROFILE=1 before starting the tools.'}
 for($i=1;$i -lt $inside.Count;$i++){
@@ -49,7 +49,36 @@ foreach($name in $names){
     $ns=$last.$name.ns-$first.$name.ns
     $summary[$name]=[ordered]@{samples=$n;mean_us=if($n){[math]::Round($ns/1000/$n,2)}}
 }
+# The list counters include the fast paths which finish without taking
+# the device lock. Estimate aggregate thread time, including clock reads
+# and excluding unlock. Do not add this to wall time or GPU durations.
+$begin=$inside[0].locks
+$end=$inside[-1].locks
+$presents=$end.present.calls-$begin.present.calls
+if($presents -le 0){throw 'No graphics presentations in the measured interval.'}
+$locks=[ordered]@{}
+foreach($name in $begin.PSObject.Properties.Name){
+    $a=$begin.$name
+    $b=$end.$name
+    foreach($field in 'calls','samples','wait_ns','hold_ns'){
+        if($a.$field -isnot [long] -or $b.$field -isnot [long] -or $a.$field -lt 0 -or $b.$field -lt $a.$field){
+            throw "Invalid callback profile for $name.$field."
+        }
+    }
+    $count=$b.calls-$a.calls
+    $n=$b.samples-$a.samples
+    $wait=$b.wait_ns-$a.wait_ns
+    $hold=$b.hold_ns-$a.hold_ns
+    if($n -gt $count -or (!$n -and ($wait -or $hold))){throw "Inconsistent profile sample count for $name."}
+    $locks[$name]=[ordered]@{
+        calls_per_frame=[math]::Round($count/$presents,2)
+        samples=$n
+        mean_wait_ns=if($n){[math]::Round($wait/$n,1)}
+        mean_held_ns=if($n){[math]::Round($hold/$n,1)}
+        estimated_thread_us_per_frame=if($n){[math]::Round(($wait+$hold)/1000/$n*$count/$presents,2)}
+    }
+}
 [pscustomobject]@{
     run=$proof.run;elapsed_ms=$elapsed;unavailable=$last.unavailable-$first.unavailable
-    stages=$summary
+    stages=$summary;presents=$presents;callbacks=$locks
 }

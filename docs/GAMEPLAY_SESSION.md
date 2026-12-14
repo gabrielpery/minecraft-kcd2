@@ -1029,6 +1029,18 @@ threads. GPU time includes the process's 3D engines. A GPU percentage
 does not include work in other queues or processes. Use the engine FPS
 markers for elapsed frame time because these counters overlap.
 
+For a closer comparison add `-MeasureComposition` to `-Replay Courtyard
+-MeasureBaseline -MeasureWorkload`. This adds a stationary camera sweep
+before the HUD attaches and repeats it after both sides confirm input.
+Minecraft and the movement bridge run during both sweeps. The second
+also includes input, presentation feedback and drawing. The guest rate
+comes from two stream headers, without reading desktop pixels. The tool
+compares origins, ordered stream sequences and times, then verifies both
+sets of engine frame markers against the KCD2 log. Keep `guest-pan.json`
+and `composed-pan.json` alongside the ordinary walking and inactive pans.
+Use a separate normal run for whole-session direction age because the
+pre-attachment interval has no presentation feedback.
+
 For a separate comparison, run `Measure-KcdCourtyardBaseline.ps1` again
 in the same tools process with `-EvidenceDirectory`, `-ExpectedGamePid`,
 `-MeasureWorkload` and `-ReadOnlyCameraLoad`. Save its output separately
@@ -1044,6 +1056,12 @@ sizes and frame timings. Profiling is off by default. After a complete
 camera test run `./scripts/Measure-GameplayFrameTiming.ps1 -EvidenceDirectory <run>`.
 It first checks continuous turn coverage, then computes means between
 periodic reports fully inside the pan.
+
+The `callbacks` table includes command-list draws, bindings and buffer
+updates that bypass the device-wide lock. Each worker samples one in
+256 calls per category. The estimate multiplies mean wait plus hold time
+by calls per presentation. It includes clock reads and excludes unlock.
+It sums time across threads and can overlap other categories.
 
 Each fifth copy or composition is sampled. CPU times cover selecting and
 staging a buffer on the render thread, recording the copy, signalling the

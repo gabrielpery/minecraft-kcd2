@@ -1,8 +1,85 @@
 # MineCome progress — 2026-12-14
 
+## Movement delivery and command-list overhead
+
+**Installed** in `runtime/hud-play-lists-20261214-b`. The renderer keeps
+the most recently used command list next to its exclusive lock. It
+rechecks scene dimensions when the viewport, target or depth binding
+changes. Identical pipelines reuse the previous binding key while still
+checking the descriptor version and draw epoch. Play retains the 60 FPS
+guest target, full resolution, depth tests and point sampling.
+
+**Where the time goes.** Two profiled sessions used the same 60-block
+build and the KCD2 engine's 15-second frame counts. Both stationary
+passes run Minecraft and the movement bridge. The second adds the HUD,
+input and presentation feedback. Only the active walk changes position.
+The final pass runs after Minecraft saves and exits.
+
+| KCD2 FPS | Guest before HUD | HUD standing | HUD walking | Inactive |
+| --- | ---: | ---: | ---: | ---: |
+| Previous locks | 117.83 | 111.39 | 107.48 | 130.26 |
+| Revised locks and cache | 116.96 | 111.66 | 108.77 | 130.57 |
+
+The stationary HUD increment was 0.491 then 0.406 ms/frame. Minecraft
+published 59.38–59.45 images/s in the four standing pans. Estimated
+command-list draw wait plus hold time fell from 732 to 562 µs per
+presentation and constant-buffer updates from 556 to 450 µs. These
+totals span worker threads. The remaining gap starts before the HUD
+attaches, so attributing all of it to GPU composition would be misleading.
+
+**Movement.** The file writer wakes for each new pose, readiness and
+close. It drains the last pending sample on shutdown. Play now watches
+for camera file replacements. Missed notifications have a 16 ms fallback
+and I/O retries retain the 5 ms interval. Freshness still comes from
+the original timestamp and sequence. The terrain worker skips stationary
+frontier searches and compares at most two approaching edges directly.
+All 1,200 synthetic choices matched the old search, including no-ops.
+
+In the standalone 20 Hz test, median / p95 pose visibility changed from
+7.09 / 12.27 ms to 1.78 / 2.30 ms. For 64 camera replacements at 24 ms
+intervals, median / p95 Java reader delivery changed from 3.81 / 5.90 ms
+to 0.64 / 0.76 ms with 181 reads instead of 257. Both tests include
+filesystem work. Neither measures physical input to display latency.
+
+**Ordinary Play settings.** With profiling disabled, the writer change
+alone measured 107.90 FPS walking, 130.42 FPS inactive and 59.22 guest
+images/s. All 2,646 turn frames projected. Three stale camera frames
+and two frames without a sample were recorded in the first reporting
+interval, before the timed turns. An additional trial ended early with
+four external input events and a walking control error. It is excluded.
+The test now identifies which control check failed.
+
+The final run with both delivery changes and the terrain search measured
+**103.33 FPS walking, 124.58 inactive and 59.16 guest images/s**.
+KCD2 retained 82.9% of its inactive rate, compared with 82.7% previously.
+The additional time per frame was 1.651 ms versus 1.600 ms. There is
+no demonstrated whole-game FPS improvement. During the final walk,
+request to aim took 13 / 20 ms median / p95. Camera direction at
+Minecraft draw was 8 / 15 ms old, and capture to native upload took
+15 / 22 ms. These intervals overlap. The preceding run measured
+12 / 19 ms, 7 / 14 ms and 15 / 21 ms respectively.
+
+**Block stability.** The final walk covered 23.15 m in 36 strides with
+38 fast-turn intervals and a peak of 256.6 degrees/s. All 2,959 turn
+frames projected. Two startup frames lacked a camera sample. Across
+the three completed runs with the revised renderer, all 8,250 frames
+in the turn windows projected. The final replay used four captured
+images in 24 views. Worst centre error was below 0.184 px, minimum
+overlap was 99.64%, interior accuracy 99.98% and edge accuracy 96.66%.
+Of 563,183 strict mask pixels, 542 correctly showed nearer blocks.
+None leaked through nearer scenery. These replay checks cannot measure
+physical display blur or live foliage.
+
+**Checks.** All 52 native tests passed. The Java movement, terrain,
+admission and wire suites passed 5,033 checks. Host terrain, paired
+workload, missing layout and missing profile tests passed. Upload
+replay reconstructed 19 transitions exactly. The installed add-on and
+shader match the Play launcher profile. The 22 Play files and all
+21 source fixture files retained their hashes. Both games are closed.
+
 ## Camera worker and graphics command costs
 
-**Installed** in `runtime/hud-play-depth-20261214-a`. Play now keeps the
+**Previous build** in `runtime/hud-play-depth-20261214-a`. Play now keeps the
 first 16 binding-zero constant buffer slots in each graphics command
 list. Other slots use the full 64-bit key. Changing the root signature,
 overwriting a slot or destroying its resource still invalidates the old
@@ -58,7 +135,7 @@ then after Minecraft had saved and exited. Only the active pass walked.
 | Camera wake adjustment | 105.78 | 128.05 | 1.644 | 59.22 | 3,071 / 3,071 |
 | Fused depth check and native first-person tick | 110.98 | 131.14 | 1.385 | 59.26 | 3,176 / 3,176 |
 
-The installed build had the smallest measured gap. The difference from
+This build had the smallest measured gap in the table. The difference from
 the earlier 1.435 ms/frame is only 0.050 ms, within the variation between
 runs. A steady FPS gain has not been established.
 

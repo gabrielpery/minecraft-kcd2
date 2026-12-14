@@ -5,7 +5,7 @@
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
-      [switch]$MeasureBaseline,[switch]$MeasureWorkload)
+      [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -22,12 +22,13 @@ if($fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or $fixtur
 $walk=$Replay -eq 'Courtyard'
 if($MeasureBaseline -and !$walk){throw 'The paired baseline requires a courtyard walk.'}
 if($MeasureWorkload -and !$MeasureBaseline){throw 'Process counters require the paired baseline.'}
+if($MeasureComposition -and !$MeasureWorkload){throw 'Composition comparison requires the paired workload counters.'}
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
 }
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -47,7 +48,7 @@ $sweep={
     }
     # Capture guest atlases directly. Never read the desktop or hold
     # the producer's mutex over validation or disk I/O.
-    function Save-TurnAtlas([string]$Name) {
+    function Save-TurnAtlas([string]$Name,[switch]$HeaderOnly) {
         Assert-MineComeProbeContext $ctx
         $ready=Get-Content -LiteralPath (Join-Path $Directory 'capture/stream-ready.json') -Raw | ConvertFrom-Json
         $producer=[int]$ready.producer_pid
@@ -55,10 +56,15 @@ $sweep={
         $targetTime=$Started.ToFileTimeUtc()
         $expiry=[long]$ready.expires_utc_ms
         $arm="[HudStream]`nSchema=3`nRun=$Run`nTargetPid=$Target`nTargetStart=$targetTime`nProducerPid=$producer`nProducerStart=$source`nExpiresUtcMs=$expiry`n"
+        $receipt=Join-Path $Directory 'arm.ini'
         if($ready.run -cne $Run -or $ready.schema -ne 3 -or $ready.frame_format -ne 2 -or $ready.target_pid -ne $Target -or
-           $ready.target_start_filetime -ne $targetTime -or $ready.producer_start_filetime -ne $source -or
-           [IO.File]::ReadAllText((Join-Path $Directory 'arm.ini')) -cne $arm){throw 'Camera fixture activation differs.'}
-        $bytes=[byte[]]::new(256+1280*720*12)
+           $ready.target_start_filetime -ne $targetTime -or $ready.producer_start_filetime -ne $source){throw 'Camera fixture identity differs.'}
+        if($BeforeArm){
+            if(!$HeaderOnly -or [IO.File]::Exists($receipt)){throw 'Expected the pre-activation interval.'}
+            Assert-MineComeGameplayNoArms (Split-Path -Parent $ctx.GamePath)
+        }elseif([IO.File]::ReadAllText($receipt) -cne $arm){throw 'Camera fixture activation differs.'}
+        $length=if($HeaderOnly){256}else{256+1280*720*12}
+        $bytes=[byte[]]::new($length)
         $map=$lock=$reader=$null
         try{
             $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\MineComeHud_$Run",[IO.MemoryMappedFiles.MemoryMappedFileRights]::Read)
@@ -76,15 +82,19 @@ $sweep={
            [BitConverter]::ToInt64($bytes,56) -ne $source -or [BitConverter]::ToInt64($bytes,64) -ne $targetTime -or
            [BitConverter]::ToInt64($bytes,72) -ne $expiry -or $now -ge $expiry -or $age -lt 0 -or $age -gt 250 -or
            [BitConverter]::ToInt64($bytes,80) -le 0 -or [BitConverter]::ToInt64($bytes,128) -le 0){throw 'Stale or foreign camera fixture frame.'}
-        $fields=@{8=3;12=256;48=$producer;52=$Target;96=1280;100=720;104=5120;108=($bytes.Length-256);112=2;116=1;184=1}
+        $fields=@{8=3;12=256;48=$producer;52=$Target;96=1280;100=720;104=5120;108=(1280*720*12);112=2;116=1;184=1}
         foreach($entry in $fields.GetEnumerator()){
             if([BitConverter]::ToInt32($bytes,$entry.Key) -ne $entry.Value){throw "Camera fixture header differs at $($entry.Key)."}
+        }
+        if($HeaderOnly){
+            if([Text.Encoding]::ASCII.GetString($bytes,188,4) -cne 'MCV2'){throw 'Expected the raw Play stream.'}
+            return [pscustomobject]@{seq=[BitConverter]::ToInt64($bytes,80);utc=[BitConverter]::ToInt64($bytes,88)}
         }
         $file=[IO.File]::Open((Join-Path $Directory $Name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
         try{$file.Write($bytes,0,$bytes.Length)}finally{$file.Dispose()}
     }
     Start-Sleep -Seconds 5
-    if($Walking){
+    if($Walking -and !$BeforeArm){
         # A guest can publish frames while KCD2 is in the background.
         # Wait for the compositor's own input lease on this exact run.
         # Do not start scripted camera or movement on guest readiness alone.
@@ -99,7 +109,7 @@ $sweep={
             Start-Sleep -Milliseconds 200
         }
     }
-    Save-TurnAtlas 'turn-before.bin'
+    if(!$BeforeArm){Save-TurnAtlas 'turn-before.bin'}
     if($Workload){
         . (Join-Path $Scripts 'GameplayCourtyardWorkload.ps1')
         $guest=Get-Content -LiteralPath (Join-Path $Directory 'capture/stream-ready.json') -Raw|ConvertFrom-Json
@@ -107,6 +117,46 @@ $sweep={
         $null=Get-CourtyardLoadSnapshot $ctx $guest
     }
     $panShot=0
+    if($Compare){
+        . (Join-Path $Scripts 'GameplayHudProfile.ps1')
+        . (Join-Path $Scripts 'GameplayCourtyard.ps1')
+        $phase=if($BeforeArm){'guest'}else{'composed'}
+        $tag=[guid]::NewGuid().ToString('N')
+        $offset=(Get-Item -LiteralPath $ctx.GameLog).Length
+        $markAt=3
+        $startEye=(Read-SweepView).camera_origin
+        $minimum=1.;$maximum=-1.
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        try{
+            while($timer.Elapsed.TotalSeconds -lt 20){
+                $t=$timer.Elapsed.TotalSeconds
+                $code=Get-CourtyardCameraCommand $t
+                if($t -ge $markAt){
+                    if($markAt -eq 3){$headerA=Save-TurnAtlas -HeaderOnly;$before=Get-CourtyardLoadSnapshot $ctx $guest}
+                    if($markAt -eq 18){$headerB=Save-TurnAtlas -HeaderOnly;$after=Get-CourtyardLoadSnapshot $ctx $guest}
+                    $code+=Get-CourtyardPanMarker $tag $markAt
+                    $markAt+=5
+                }
+                Invoke-MineComeProbeConsole $ctx $code
+                Start-Sleep -Milliseconds 12
+                $v=Read-SweepView
+                foreach($axis in 'x','y','z'){
+                    if([Math]::Abs($v.camera_origin.$axis-$startEye.$axis) -gt .3){throw 'Standing camera moved.'}
+                }
+                $minimum=[math]::Min($minimum,[double]$v.camera_direction.x)
+                $maximum=[math]::Max($maximum,[double]$v.camera_direction.x)
+            }
+        }finally{Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'}
+        $span=$headerB.utc-$headerA.utc
+        if($span -lt 14500 -or $span -gt 15500 -or $headerB.seq -le $headerA.seq -or $maximum-$minimum -lt .65){
+            throw 'Incomplete standing camera or guest frame interval.'
+        }
+        $record=Measure-CourtyardPanMarkers $tag (Read-MineComeProbeLog $ctx $offset)
+        $control=[ordered]@{run=$Run;phase=$phase;pan=$record;origin=$startEye;log_offset=$offset;first=$headerA;last=$headerB
+            guest_fps=[math]::Round(($headerB.seq-$headerA.seq)*1000/$span,2);workload=Measure-CourtyardLoad $before $after $record}
+        $control|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory "$phase-pan.json") -Encoding utf8NoBOM -NoClobber
+        if($BeforeArm){return}
+    }
     Start-Sleep -Seconds 2
     $p=(Read-SweepView).camera_origin
     foreach($value in $p.x,$p.y,$p.z){
@@ -129,15 +179,10 @@ $sweep={
     try{
         while($clock.Elapsed.TotalSeconds -lt 21){
             $t=$clock.Elapsed.TotalSeconds
-            $pan=.70 + .60*[Math]::Sin(6.28*$t*(0.55+0.018*$t))
-            $tilt=.2*[Math]::Sin(5*$t)
-            $x=-[math]::Sin($pan)*[Math]::Cos($tilt)
-            $y=-[math]::Cos($pan)*[Math]::Cos($tilt)
-            $z=[math]::Sin($tilt)
             if($Walking){
                 # Follow confirmed feet on the game thread, as read in
                 # movement_session.lua snapshot(). Only the view is scripted.
-                $code="#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
+                $code=Get-CourtyardCameraCommand $t
                 if($t -ge $markAt){
                     if($Workload -and $markAt -eq 3){$before=Get-CourtyardLoadSnapshot $ctx $guest}
                     if($Workload -and $markAt -eq 18){$after=Get-CourtyardLoadSnapshot $ctx $guest}
@@ -146,6 +191,11 @@ $sweep={
                 }
                 Invoke-MineComeProbeConsole $ctx $code
             }else{
+                $pan=.70 + .60*[Math]::Sin(6.28*$t*(0.55+0.018*$t))
+                $tilt=.2*[Math]::Sin(5*$t)
+                $x=-[math]::Sin($pan)*[Math]::Cos($tilt)
+                $y=-[math]::Cos($pan)*[Math]::Cos($tilt)
+                $z=[math]::Sin($tilt)
                 Invoke-MineComeProbeConsole $ctx "#CryAction.SetViewCamera({x=$($p.x),y=$($p.y),z=$($p.z)},{$x,$y,$z})"
             }
             Start-Sleep -Milliseconds 12
@@ -180,12 +230,19 @@ $saved=$null
 $sessionFailure=$null
 try{
     & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds 54 -CourtyardCheck:$walk | ForEach-Object {
+        if($MeasureComposition -and $_ -is [string] -and $_ -cmatch '^COURTYARD_ATTACHED run=([0-9a-f]{32}) directory=(.+)$'){
+            $attachedRun=$Matches[1]
+            $attachedDirectory=Resolve-MineComeGameplayPath $Matches[2] -InRuntime
+            if(!$attachedDirectory.EndsWith("-$attachedRun") -or $job){throw 'Unexpected guest-only phase.'}
+            & $sweep $PSScriptRoot $attachedDirectory $attachedRun $fixture.world_id $ExpectedGamePid $context.GameStartedUtc $false $true $true $true $true
+        }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_READY run=([0-9a-f]{32}) stop_file=(.+)$'){
             if($job){throw 'Duplicate Play activation.'}
             $run=$Matches[1]
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload)
+            if($MeasureComposition -and ($dir -cne $attachedDirectory -or $run -cne $attachedRun)){throw 'Guest comparison run changed.'}
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload),([bool]$MeasureComposition)
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -203,6 +260,19 @@ try{
 if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
 $report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns
+if($MeasureComposition){
+    . (Join-Path $PSScriptRoot 'GameplayCourtyardWorkload.ps1')
+    $unarmed=Read-MineComeGameplayJson (Join-Path $saved 'guest-pan.json')
+    $composed=Read-MineComeGameplayJson (Join-Path $saved 'composed-pan.json')
+    $composition=Compare-CourtyardComposition $unarmed $composed $report.run
+    foreach($p in $unarmed,$composed){
+        $log=Read-MineComeProbeLog $context $p.log_offset
+        $confirmed=Measure-CourtyardPanMarkers $p.pan.tag $log
+        if($confirmed.fps -ne $p.pan.fps -or ($confirmed.markers.frame -join ',') -cne ($p.pan.markers.frame -join ',') -or
+           ($confirmed.markers.seconds -join ',') -cne ($p.pan.markers.seconds -join ',')){throw 'Standing pan log markers differ.'}
+    }
+    $report | Add-Member -NotePropertyName composition -NotePropertyValue $composition
+}
 if($Replay){
     $result=& (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Pillars:($Replay -eq 'Pillars') -DuringSweep:($Replay -eq 'Pillars' -or $walk) -Courtyard:$walk
     $report | Add-Member -NotePropertyName shader_replay -NotePropertyValue $result

@@ -323,6 +323,8 @@ public final class HudPhysicalMovementTests {
         check(condition.getAsBoolean(),"worker reached bounded expected state");
     }
     private static void reader()throws Exception{
+        cameraDelivery(false);
+        cameraDelivery(true);
         Path root=Files.createTempDirectory("minecome-view-test-").toRealPath(),file=root.resolve("view.json");
         try{
             var reader=new HudMovementViewReader(file,root,ID,PATCH,HASH);
@@ -339,6 +341,43 @@ public final class HudPhysicalMovementTests {
             }
             reject(()->new HudMovementViewReader(root.getParent().resolve("outside.json"),root,ID,PATCH,HASH),"camera parent outside evidence");
         }finally{try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}}
+    }
+    private static void cameraDelivery(boolean gameplay)throws Exception{
+        Path root=Files.createTempDirectory("minecome-camera-delivery-").toRealPath();
+        Path file=root.resolve("view.json"),temp=root.resolve("view.tmp"),unrelated=root.resolve("other");
+        try(var reader=new HudMovementViewReader(file,root,ID,PATCH,HASH)){
+            if(gameplay)reader.startGameplay();else reader.start();
+            long[] delays=new long[64];
+            long start=System.nanoTime();
+            for(int i=0;i<delays.length;i++){
+                long wait=start+i*24_000_000L-System.nanoTime();
+                if(wait>0)Thread.sleep(java.time.Duration.ofNanos(wait));
+                Files.writeString(unrelated,"noise");
+                long seq=i+1,utc=System.currentTimeMillis();
+                Files.write(temp,bytes(view(seq,utc)));
+                long before=System.nanoTime();
+                check(HudFixtureCameraFiles.replace(temp,file),"bounded camera publication");
+                waitFor(()->{
+                    var s=reader.current(System.currentTimeMillis(),System.nanoTime());
+                    return s!=null&&s.view().sequence()==seq;
+                });
+                var s=reader.current(System.currentTimeMillis(),System.nanoTime());
+                check(s.view().utcMs()==utc,"file delivery keeps original camera capture time");
+                delays[i]=s.publishedAtNs()-before;
+            }
+            Arrays.sort(delays);
+            var d=reader.diagnostics(System.currentTimeMillis(),System.nanoTime());
+            System.out.printf("Camera publication gameplay=%s reads=%s wakes=%s p50_us=%d p95_us=%d%n",
+                    gameplay,d.get("read_attempts"),d.get("notification_wakes"),delays[31]/1000,delays[60]/1000);
+            if(gameplay&&d.get("poll_interval_ms").getAsLong()>HudMovementViewReader.POLL_MS)
+                check(d.get("notification_wakes").getAsLong()>0,"camera replacements wake active watcher");
+            Files.write(temp,bytes(view(1,System.currentTimeMillis())));
+            check(HudFixtureCameraFiles.replace(temp,file),"deliver regressed camera for rejection");
+            waitFor(()->reader.failure()!=null);
+            check(reader.failure().contains("regressed"),"notification cannot bless a stale camera");
+        }finally{
+            Files.deleteIfExists(temp);Files.deleteIfExists(file);Files.deleteIfExists(unrelated);Files.deleteIfExists(root);
+        }
     }
     private static void readerRaces()throws Exception{
         Path root=Files.createTempDirectory("minecome-view-race-").toRealPath(),file=root.resolve("view.json");

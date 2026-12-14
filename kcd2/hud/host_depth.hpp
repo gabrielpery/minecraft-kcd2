@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -723,9 +724,11 @@ inline std::unique_lock<std::mutex> lock_recording(std::mutex &mutex,bool comple
 
 // Opt-in sampled CPU timing only. Counts share the existing tracker mutex;
 // normal gameplay adds no clocks or contended profiling atomics.
-enum class profile_category : std::size_t { draw,binding,descriptor_update,descriptor_copy,submit,reset,transfer,present,expected,read,resource_release,count };
+enum class profile_category : std::size_t { draw,binding,descriptor_update,descriptor_copy,submit,reset,transfer,present,expected,read,resource_release,
+    list_draw,list_pipeline,list_depth,list_push,list_tables,count };
 inline constexpr std::array<const char *,static_cast<std::size_t>(profile_category::count)> profile_category_names{
-    "draw","binding","descriptor_update","descriptor_copy","submit","reset","transfer","present","expected","read","resource_release"};
+    "draw","binding","descriptor_update","descriptor_copy","submit","reset","transfer","present","expected","read","resource_release",
+    "list_draw","list_pipeline","list_depth","list_push","list_tables"};
 struct profile_row { std::uint64_t calls{},samples{},wait_ns{},hold_ns{},max_wait_ns{},max_hold_ns{}; };
 struct profile_snapshot {
     bool enabled{};
@@ -742,21 +745,21 @@ inline profile_clock::time_point profile_started(const profile_snapshot &profile
     thread_local std::array<std::uint32_t,static_cast<std::size_t>(profile_category::count)> calls{};
     return ((calls[static_cast<std::size_t>(category)]++&(profile_snapshot::sample_interval-1))==0)?profile_clock::now():profile_clock::time_point{};
 }
-class profiled_lock {
-    std::unique_lock<std::mutex> lock_;
+template<class Mutex> class scoped_profile_lock {
+    std::unique_lock<Mutex> lock_;
     profile_row *row_{};
     profile_clock::time_point started_{},acquired_{};
 public:
-    profiled_lock(std::unique_lock<std::mutex> lock,profile_snapshot &profile,profile_category category,profile_clock::time_point started)
+    scoped_profile_lock(std::unique_lock<Mutex> lock,profile_snapshot &profile,profile_category category,profile_clock::time_point started)
         :lock_(std::move(lock)),started_(started){
         if(profile.enabled&&lock_.owns_lock()){
             if(started_!=profile_clock::time_point{})acquired_=profile_clock::now();
             row_=&profile.categories[static_cast<std::size_t>(category)];++row_->calls;
         }
     }
-    profiled_lock(profiled_lock &&other)noexcept:lock_(std::move(other.lock_)),row_(std::exchange(other.row_,nullptr)),started_(other.started_),acquired_(other.acquired_){}
-    profiled_lock(const profiled_lock &)=delete;
-    ~profiled_lock(){
+    scoped_profile_lock(scoped_profile_lock &&other)noexcept:lock_(std::move(other.lock_)),row_(std::exchange(other.row_,nullptr)),started_(other.started_),acquired_(other.acquired_){}
+    scoped_profile_lock(const scoped_profile_lock &)=delete;
+    ~scoped_profile_lock(){
         // Update before unique_lock releases the existing mutex. Unsampled
         // callbacks perform only the count increment above.
         if(!row_||acquired_==profile_clock::time_point{})return;
@@ -768,6 +771,7 @@ public:
     }
     bool owns_lock()const noexcept{return lock_.owns_lock();}
 };
+using profiled_lock=scoped_profile_lock<std::mutex>;
 
 // Immutable pipeline metadata, learned only by the full validation path.
 // Each command shard has two ways per bucket. A third colliding pipeline
@@ -812,9 +816,22 @@ public:
 // acquire the tracker first, then one list shard. Never acquire in reverse.
 template<class State> class command_records {
     struct alignas(64) shard {
-        std::mutex mutex;
+        // All access is exclusive, including lookups which update the
+        // last-used entry. MSVC implements this with a compact SRW lock.
+        std::shared_mutex mutex;
+    private:
+        api::command_list *last_cmd_{};
+        State *last_{};
+    public:
         std::uint64_t cached_nonwriters=0;
         std::unique_ptr<draw_metadata_cache> metadata=std::make_unique<draw_metadata_cache>();
+        // The flag is fixed before publication. Each list records locally,
+        // so a bind never needs the device lock or a shared counter.
+        profile_snapshot timings{};
+        scoped_profile_lock<std::shared_mutex> record(profile_category category){
+            const auto started=profile_started(timings,category);
+            return {std::unique_lock<std::shared_mutex>{mutex},timings,category,started};
+        }
         // All operations require the shard mutex. Rehash keeps references
         // valid. Reset and destruction retire a cached entry before erasure.
         State *find(api::command_list *cmd){
@@ -838,11 +855,26 @@ template<class State> class command_records {
         template<class F> void each(F &visit){for(auto &[cmd,state]:entries_)visit(cmd,state);}
     private:
         std::unordered_map<api::command_list *,State> entries_;
-        api::command_list *last_cmd_{};
-        State *last_{};
     };
     std::array<shard,64> shards_{};
 public:
+    explicit command_records(bool profile=false){
+        if(profile)for(auto &bucket:shards_)bucket.timings.enabled=true;
+    }
+    void add_timings(profile_snapshot &result){
+        if(!result.enabled)return;
+        for(auto &bucket:shards_){
+            std::scoped_lock lock(bucket.mutex);
+            for(std::size_t i=0;i<result.categories.size();++i){
+                auto &row=result.categories[i];
+                const auto &local=bucket.timings.categories[i];
+                row.calls+=local.calls;row.samples+=local.samples;
+                row.wait_ns+=local.wait_ns;row.hold_ns+=local.hold_ns;
+                row.max_wait_ns=std::max(row.max_wait_ns,local.max_wait_ns);
+                row.max_hold_ns=std::max(row.max_hold_ns,local.max_hold_ns);
+            }
+        }
+    }
     auto &for_list(api::command_list *cmd) {
         auto key=reinterpret_cast<std::uintptr_t>(cmd);
         return shards_[((key>>4)^(key>>10)^(key>>16))%shards_.size()];
@@ -971,6 +1003,26 @@ struct direct_draw {
     }
 };
 
+// A command list can issue thousands of draws between changes to the
+// viewport or depth target. Cache only the size test for this pair, never
+// a camera or a depth binding. Unknown sizes always take the full path.
+struct scene_extent_cache {
+    std::uint64_t checked{};
+    bool relevant{};
+    void invalidate() noexcept {checked=0;}
+    bool accepts(std::uint64_t extent,std::uint32_t width,std::uint32_t height,const api::viewport &viewport){
+        if(!extent||!width||!height)return true;
+        if(checked!=extent){
+            expected_view target{};
+            target.width=static_cast<std::uint32_t>(extent>>32);
+            target.height=static_cast<std::uint32_t>(extent);
+            relevant=viewport_matches({0,0,float(width),float(height),0,1},target)||viewport_matches(viewport,target);
+            checked=extent;
+        }
+        return relevant;
+    }
+};
+
 class tracker {
     struct device_state {
         std::unordered_map<std::uint64_t, reflected_layout> pipelines;
@@ -988,6 +1040,10 @@ class tracker {
             std::array<constant_selection::table_slot,8> tables{};std::uint32_t table_count{};
         };
         std::uint64_t pipeline{}, root_layout{}, sampled_generation{};
+        scene_extent_cache scene;
+        api::resource source_depth{};
+        std::uint32_t depth_width{},depth_height{};
+        api::viewport viewport{};
         root_cbvs buffers;
         std::unordered_map<std::uint64_t,descriptor_buffers::texture_view> resource_views;
         struct table_binding {
@@ -1001,10 +1057,7 @@ class tracker {
             }
         };
         root_tables<table_binding> tables;
-        api::viewport viewport{};
         api::rect scissor{};
-        api::resource source_depth{};
-        std::uint32_t depth_width{},depth_height{};
         std::optional<sample> candidate;
         std::uint64_t native_epoch{};
         std::vector<native_binding> native_bindings;
@@ -1025,7 +1078,8 @@ class tracker {
     std::atomic<DxcCreateInstanceProc> dxc_factory_{nullptr};
     std::mutex mutex_;
     std::unordered_map<api::device *, device_state> devices_;
-    command_records<command_state> commands_;
+    profile_snapshot profile_{profile_environment_enabled()};
+    command_records<command_state> commands_{profile_.enabled};
     std::atomic<std::uint64_t> target_extent_{};
     std::atomic<std::uint64_t> draw_epoch_{1};
     // Invalidate before mutation under mutex_. Cache publication also owns
@@ -1040,18 +1094,17 @@ class tracker {
     // description or a cropped viewport on a relevant DSV is never exempt.
     bool may_write_scene_depth(api::command_list *cmd){
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
-        const auto *entry=bucket.find(cmd);
+        auto lock=bucket.record(profile_category::list_draw);
+        auto *entry=bucket.find(cmd);
         if(!entry||!entry->source_depth.handle)return false;
-        const auto &s=*entry;
+        auto &s=*entry;
         const auto extent=target_extent_.load(std::memory_order_acquire);
-        expected_view target{};
-        target.width=static_cast<std::uint32_t>(extent>>32);
-        target.height=static_cast<std::uint32_t>(extent);
-        if(extent && s.depth_width && s.depth_height &&
-           !viewport_matches({0,0,float(s.depth_width),float(s.depth_height),0,1},target) &&
-           !viewport_matches(s.viewport,target))return false;
-        const auto *m=bucket.metadata->find(cmd->get_device(),metadata_epoch_.load(std::memory_order_acquire),s.pipeline,s.root_layout);
+        if(!s.scene.accepts(extent,s.depth_width,s.depth_height,s.viewport))return false;
+        // Identical pipeline/layout pairs already have the reflected key.
+        // matches() still checks the live epoch, viewport and CBV version.
+        const auto &last=s.last_direct;
+        const auto *m=last.epoch && last.pipeline==s.pipeline && last.layout==s.root_layout ? nullptr :
+            bucket.metadata->find(cmd->get_device(),metadata_epoch_.load(std::memory_order_acquire),s.pipeline,s.root_layout);
         if(m && m->access==depth_access::read_only){++bucket.cached_nonwriters;return false;}
         const auto &slot=s.last_direct.table;
         return !s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire),m,descriptor_buffers::version(slot.heap,slot.offset));
@@ -1072,7 +1125,6 @@ class tracker {
         if(!copy_diagnostic_ || (copy_diagnostic_->stage==6&&value.stage!=6))copy_diagnostic_=value;
     }
     diagnostics diagnostics_{};
-    profile_snapshot profile_{profile_environment_enabled()};
     std::atomic<std::uint64_t> invalidation_{0}, contention_{0};
     std::uint64_t observed_invalidation_{};
 
@@ -1303,7 +1355,12 @@ public:
         result.native_nonwriters+=commands_.cached_nonwriters(&result.secondary_hits);
         result.recording_contention=contention_.load(std::memory_order_relaxed); return result;
     }
-    profile_snapshot profile_counters(){std::scoped_lock lock(mutex_);return profile_;}
+    profile_snapshot profile_counters(){
+        profile_snapshot result;
+        {std::scoped_lock lock(mutex_);result=profile_;}
+        commands_.add_timings(result);
+        return result;
+    }
     std::optional<sample> take_sample(api::device *device,api::resource selected_depth) {
         auto lock=recording_lock(false,profile_category::read); if (!lock.owns_lock()) return {};
         auto result=submitted_.take(device,selected_depth);
@@ -1412,35 +1469,40 @@ public:
         // has the shard locked and is inspecting this command list's device.
         if (!destroying && !armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::reset);
         bucket.erase(cmd);
     }
     void bind_pipeline(api::command_list *cmd, api::pipeline_stage stages, api::pipeline pipeline) {
         if (!armed_.load() || (stages & api::pipeline_stage::all_graphics)==api::pipeline_stage{}) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::list_pipeline);
         if(armed_.load())bucket.get(cmd).pipeline=pipeline.handle;
     }
     void bind_viewports(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::viewport *views) {
         if (!armed_.load() || first!=0 || count==0 || !views) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
-        if(armed_.load())bucket.get(cmd).viewport= count==1 ? views[0] : api::viewport{};
+        auto lock=bucket.record(profile_category::binding);
+        if(armed_.load()){
+            auto &state=bucket.get(cmd);
+            state.scene.invalidate();
+            state.viewport=count==1 ? views[0] : api::viewport{};
+        }
     }
     void bind_scissors(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::rect *rects){
         if(!armed_.load()||first!=0||!count||!rects)return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::binding);
         if(armed_.load())bucket.get(cmd).scissor=count==1?rects[0]:api::rect{};
     }
     void bind_depth(api::command_list *cmd,api::resource_view dsv) {
         if (!armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::list_depth);
         if(!armed_.load())return;
         auto &state=bucket.get(cmd);
         const auto resource=dsv.handle ? cmd->get_device()->get_resource_from_view(dsv) : api::resource{};
         if(state.source_depth==resource)return;
+        state.scene.invalidate();
         state.source_depth=resource;state.depth_width=state.depth_height=0;
         if(resource.handle){
             const auto desc=cmd->get_device()->get_resource_desc(resource);
@@ -1467,7 +1529,7 @@ public:
                           std::uint32_t parameter,const api::descriptor_table_update &update) {
         if (!armed_.load() || (stages & api::shader_stage::all_graphics)==api::shader_stage{}) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::list_push);
         if(!armed_.load())return;
         auto &state=bucket.get(cmd);
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }
@@ -1481,7 +1543,7 @@ public:
                                 std::uint32_t first,std::uint32_t count,const api::descriptor_table *tables,std::uint32_t dynamic_count,const std::uint32_t *) {
         if (!armed_.load() || (stages & api::shader_stage::all_graphics)==api::shader_stage{}) return;
         auto &bucket=commands_.for_list(cmd);
-        std::scoped_lock lock(bucket.mutex);
+        auto lock=bucket.record(profile_category::list_tables);
         if(!armed_.load())return;
         auto &state=bucket.get(cmd);
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }

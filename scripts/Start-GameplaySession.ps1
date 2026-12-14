@@ -178,6 +178,9 @@ try{
   $attached=Read-MineComeGameplayJson $movementPath
   if(-not $attached.ready -or $attached.fixture -or $attached.run -cne $run -or $attached.world_id -cne $guest.world_id -or $attached.patch_sha256 -cne $patch.Hash){throw 'Gameplay movement attachment proof differs.'}
  }
+ # A synchronous consumer of the dedicated courtyard test may measure
+ # the running guest before the renderer and input channel are attached.
+ if($CourtyardCheck){Write-Output "COURTYARD_ATTACHED run=$run directory=$directory"}
  $armText="[HudStream]`nSchema=3`nRun=$run`nTargetPid=$($context.GamePid)`nTargetStart=$targetStart`nProducerPid=$($ready.producer_pid)`nProducerStart=$($ready.producer_start_filetime)`nExpiresUtcMs=$expires`n"
  $file=[IO.FileStream]::new($arm,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
  try{$bytes=[Text.Encoding]::UTF8.GetBytes($armText);$file.Write($bytes,0,$bytes.Length);$file.Flush($true);$armWritten=$true}finally{$file.Dispose()}

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 /** Constant-space latest observations; no disk operations in ongoing game callbacks. */
 final class GameplayMotionFiles {
@@ -22,9 +23,15 @@ final class GameplayMotionFiles {
         if(Files.exists(pose)||Files.exists(this.directory.resolve("gameplay-movement-ready.json")))throw new IOException("Movement output already exists");
     }
     void start(){worker=new Thread(this::run,"MineComeGameplayMotionFiles");worker.setDaemon(true);worker.start();}
-    void pose(JsonObject json){String text=json.toString();int bound=Boolean.getBoolean("minecome.gameplayWorldBlocks")?20480:4096;if(text.length()>bound)throw new IllegalArgumentException("Pose bound");latest.set(text);}
-    void ready(JsonObject json){ready.compareAndSet(null,json.toString());}
-    void close(GameplayTerrainBinding.Position position){checkpoint=position;closing=true;}
+    void pose(JsonObject json){
+        String text=json.toString();
+        int bound=Boolean.getBoolean("minecome.gameplayWorldBlocks")?20480:4096;
+        if(text.length()>bound)throw new IllegalArgumentException("Pose bound");
+        latest.set(text);
+        LockSupport.unpark(worker);
+    }
+    void ready(JsonObject json){if(ready.compareAndSet(null,json.toString()))LockSupport.unpark(worker);}
+    void close(GameplayTerrainBinding.Position position){checkpoint=position;closing=true;LockSupport.unpark(worker);}
     boolean finished(){return finished;}
     String failure(){return failure;}
     long writes(){return writes;}
@@ -46,10 +53,22 @@ final class GameplayMotionFiles {
     private void run(){
         try{
             while(true){
-                String signal=ready.getAndSet(null);if(signal!=null&&!write(directory.resolve("gameplay-movement-ready.json"),signal))ready.compareAndSet(null,signal);
-                String value=latest.getAndSet(null);if(value!=null){if(write(pose,value))writes++;else latest.compareAndSet(null,value);}
-                if(closing){if(checkpoint!=null)binding.checkpoint(checkpoint);break;}
-                Thread.sleep(10);
+                // Observe close before draining so a close during I/O gets one final pass.
+                boolean last=closing,retry=false;
+                String signal=ready.getAndSet(null);
+                if(signal!=null&&!write(directory.resolve("gameplay-movement-ready.json"),signal))
+                    retry=ready.compareAndSet(null,signal);
+                String value=latest.getAndSet(null);
+                if(value!=null){
+                    if(write(pose,value))writes++;
+                    else retry|=latest.compareAndSet(null,value);
+                }
+                if(last){if(checkpoint!=null)binding.checkpoint(checkpoint);break;}
+                // A signal between the empty check and park leaves a permit. Bursts
+                // coalesce without queuing wakes or making game threads wait for I/O.
+                if(!closing&&(retry||(latest.get()==null&&ready.get()==null)))
+                    LockSupport.parkNanos(this,retry?10_000_000L:100_000_000L);
+                if(Thread.interrupted())throw new InterruptedException();
             }
         }catch(Exception e){failure=e.toString();}finally{finished=true;}
     }

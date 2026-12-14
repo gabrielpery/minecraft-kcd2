@@ -148,20 +148,33 @@ function Find-GameplayTerrainInitialFrontier($State){
 function Find-GameplayTerrainFrontier($State,$Pose){
     if(-not $Pose){return $null};$old=$State.LastPose;$State.LastPose=$Pose
     if(-not $old -or $Pose.seq -le $old.seq -or $Pose.utc_ms-$old.utc_ms -gt 500 -or $Pose.utc_ms -lt $old.utc_ms){return $null}
-    $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
     $dx=[double]$Pose.position.x-$old.position.x;$dz=[double]$old.position.y-$Pose.position.y
+    if([Math]::Abs($dx) -le .001 -and [Math]::Abs($dz) -le .001){return $null}
+    $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
     $tx=[int][Math]::Floor(($x+4)/8);$tz=[int][Math]::Floor(($z+4)/8)
     if(-not $State.Known.ContainsKey("$tx,$tz")){return $null}
-    $candidates=[Collections.Generic.List[object]]::new()
-    foreach($v in @(@{dx=1;dz=0;motion=$dx;distance=8*$tx+4-$x},@{dx=-1;dz=0;motion=-$dx;distance=$x-(8*$tx-4)},@{dx=0;dz=1;motion=$dz;distance=8*$tz+4-$z},@{dx=0;dz=-1;motion=-$dz;distance=$z-(8*$tz-4)})){
-        $nx=$tx+$v.dx;$nz=$tz+$v.dz;$key="$nx,$nz"
+    # At most one direction on each axis can be approaching an edge.
+    # Compare crossing times directly. Equal times retain the X-first order.
+    $best=$null
+    foreach($axis in 0,1){
+        if($axis -eq 0){
+            $speed=[Math]::Abs($dx);if($speed -le .001){continue}
+            $step=[Math]::Sign($dx);$nx=$tx+$step;$nz=$tz;$distance=4+$step*(8*$tx-$x)
+        }else{
+            $speed=[Math]::Abs($dz);if($speed -le .001){continue}
+            $step=[Math]::Sign($dz);$nx=$tx;$nz=$tz+$step;$distance=4+$step*(8*$tz-$z)
+        }
         # Request before GameplayBoundary's conservative long-air-coast brake;
         # actual vanilla walking reaches that brake around1.3m on an8m tile.
-        if($v.motion -gt .001 -and $v.distance -le 3.25 -and $nx -ge -8 -and $nx -le 8 -and $nz -ge -8 -and $nz -le 8 -and -not $State.Known.ContainsKey($key) -and -not $State.Refused.Contains($key)){
-            $candidates.Add([pscustomobject]@{Tx=$nx;Tz=$nz;Score=$v.distance/$v.motion})
+        if($distance -gt 3.25 -or [Math]::Abs($nx) -gt 8 -or [Math]::Abs($nz) -gt 8){continue}
+        $key="$nx,$nz"
+        if($State.Known.ContainsKey($key) -or $State.Refused.Contains($key)){continue}
+        $score=$distance/$speed
+        if(!$best -or $score -lt $best.Score){
+            $best=[pscustomobject]@{Tx=$nx;Tz=$nz;Score=$score}
         }
     }
-    return ($candidates|Sort-Object Score|Select-Object -First 1)
+    return $best
 }
 function Test-GameplayTerrainCell($State,[int]$X,[int]$Z){
     if($X -lt -68 -or $X -gt 67 -or $Z -lt -68 -or $Z -gt 67){return $false}
