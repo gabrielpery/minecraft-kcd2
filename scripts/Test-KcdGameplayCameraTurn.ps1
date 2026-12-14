@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
       [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition,[switch]$RequireGpuDepth,[switch]$RequireInputWake,
+      [switch]$WaitForNativeHud,
       [ValidateCount(1,9)][ValidateSet(0,60,70,80,90,100,120)][int[]]$MinecraftFpsSweep)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -36,6 +37,24 @@ if($MinecraftFpsSweep -is [array]){
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
+}
+# The fresh tools world can already answer pose queries while its HUD
+# is still hidden by loading. Observe the same three UIAction clips as
+# kcd2/gameplay/hud_session.lua before starting the timed test. Never
+# write visibility here or override a later change during the session.
+if($WaitForNativeHud){
+    $timeout=[Diagnostics.Stopwatch]::StartNew()
+    $seen=0
+    while($seen -lt 2){
+        if($timeout.Elapsed.TotalSeconds -ge 60){throw 'KCD2 gameplay HUD did not become visible before the camera test.'}
+        $nonce=[guid]::NewGuid().ToString('N')
+        $offset=(Get-Item -LiteralPath $context.GameLog).Length
+        $query="#local function v(c) local ok,b=pcall(UIAction.IsVisible,'hud',0,c) return ok and b==true end if v('Stats') and v('QAMWeapon') and v('QAMFood') then System.LogAlways('[MineComeHudReady] $nonce') end"
+        Invoke-MineComeProbeConsole $context $query
+        Invoke-MineComeProbeConsole $context "#System.LogAlways('[MineComeHudCheck] $nonce')"
+        Start-Sleep -Milliseconds 500
+        if((Read-MineComeProbeLog $context $offset) -cmatch "(?m)^\[MineComeHudReady\] $nonce\r?$"){$seen++}else{$seen=0}
+    }
 }
 $sweep={
     param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false,[int[]]$Rates)

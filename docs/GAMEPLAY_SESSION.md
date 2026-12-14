@@ -1110,6 +1110,22 @@ from a live session. To check a saved courtyard run, pass
 `-RequireContinuousTurns`. This requires every direct depth transfer to
 use the GPU. Omit the flag for historical or fallback runs.
 
+On a current v6 installation, add `-RequireInputWake` to verify that the
+reader opened the camera notification event, woke at least once and
+closed its handles. The same option works on `Test-KcdGameplayCameraTurn.ps1`.
+Check `side_blocks` for counts of side-panel model submissions made and
+avoided across the full session. This compares the old tall bounds with
+the tighter bounds for verified cubes. One block can appear in several
+panels. The result excludes the primary view and cannot predict FPS.
+
+For a fresh development world, use `-WaitForNativeHud` on
+`Test-KcdGameplayCameraTurn.ps1`. The first pose can arrive while
+loading still hides the game's HUD. This optional check waits for two
+consecutive observations of Stats and both quick-access squares before
+the test starts. It only reads visibility and times out after a minute.
+Omit it if you have hidden these elements yourself. A later change by
+the game still ends the test and preserves the new visibility.
+
 For a closer comparison add `-MeasureComposition` to `-Replay Courtyard
 -MeasureBaseline -MeasureWorkload`. This adds a stationary camera sweep
 before the HUD attaches and repeats it after both sides confirm input.

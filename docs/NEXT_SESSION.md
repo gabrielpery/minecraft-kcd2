@@ -3,16 +3,16 @@
 ## Walking and fast camera turns
 
 Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-input-ready-20261214-a`. Keep the logged-in user's Play world out
+`runtime/hud-play-input-ready-20261214-b`. Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [the latest comparison](PROGRESS.md#camera-notifications-and-block-visibility)
+See [the latest comparison](PROGRESS.md#release-check-for-the-camera-and-side-panels)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
 $prior = 'runtime/evidence/gameplay-kcd-20261214-185848-919471af3efb41d889782cc99efe9b4d'
-$run = 'runtime/evidence/gameplay-kcd-20261214-211810-d01f93bed26b416cb7196269df6265ba'
+$run = 'runtime/evidence/gameplay-kcd-20261214-213222-834966f4b36a43cf82f1e7acd9c9fdbd'
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run -CompareWith $prior
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth -RequireInputWake
@@ -28,7 +28,7 @@ counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
 walk. Do not use the last 64 stationary samples to describe it.
 
-Use `-RequireGpuDepth -RequireInputWake -MinecraftFpsSweep 60,70,0,60` for the latest sequence. The last
+Use `-WaitForNativeHud -RequireGpuDepth -RequireInputWake -MinecraftFpsSweep 60,70,0,60` for the latest sequence. The last
 value controls walking. The other sequences below were `0,60` and
 `60,70,90,0`. They finish with capped and uncapped walking respectively.
 
@@ -39,15 +39,26 @@ value controls walking. The other sequences below were `0,60` and
 
 Keep 60 as the Play default. To try 70 for one launch, use
 `.\Play-MineCome.cmd -MinecraftFps 70`. The latest walking pan delivered
-59.06 published FPS with 101.07 KCD2 FPS and 12 / 19 ms camera age.
-This run used native profiling. The session receipt also records
+59.11 published FPS with 101.36 KCD2 FPS and 12 / 19 ms camera age.
+The inactive route measured 115.90 FPS. This run disabled profiling.
+The session receipt also records
 `side_block_draws` and `side_block_culled` across all rendering phases.
 Unlimited rendering made KCD2 slower and delivered older directions.
+The combined GPU colour and depth transfer, extra depth lock retries
+and process scheduling changes were tested and removed. The fresh
+composition comparison below put 0.770 ms of the 1.187 ms gap before
+HUD attachment. The next useful comparison would separate the background
+Minecraft render workload from the movement worker while checking the
+same two FPS counters, the original camera timestamps and turn coverage.
 Use the optional GPU depth check only on supported hardware. The
 conventional fallback can be tested without that flag.
 
 To isolate the HUD, add `-MeasureComposition` and compare the two
-stationary pans. Earlier trials under `runtime/evidence` include
+stationary pans. Omit `-MinecraftFpsSweep` for this test. The run in
+`runtime/evidence/gameplay-kcd-20261214-213913-6ac6c7dfa8894c2fb946ac1199955328`
+measured 106.05 FPS before attachment, 102.89 after attachment,
+101.56 while walking and 115.48 after exit. Earlier trials under
+`runtime/evidence` include
 
 - Direct publication with the two standing comparisons, `gameplay-kcd-20261214-171320-e98e754766894170bed5a15c760572c9`
 - Previous normal run, `gameplay-kcd-20261214-164922-4a77f7951d8e49449f6167bc802cf8b7`

@@ -1,5 +1,97 @@
 # MineCome progress — 2026-12-14
 
+## Release check for the camera and side panels
+
+The installed Play bundle includes camera wake notifications and tighter
+side-panel culling. The frame cap is still 60. The final run disabled
+profiling and repeated the earlier sequence on the same 60-block layout.
+Each phase measured 15 seconds with the engine's own frame markers.
+
+| Route and Minecraft limit | KCD2 FPS | MC rendered FPS | MC published FPS | Direction age at publication, median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Standing 60 | 104.16 | 59.14 | 59.14 | 12 / 18 ms |
+| Standing 70 | 101.94 | 68.70 | 68.70 | 13 / 19 ms |
+| Standing unlimited | 78.17 | 352.75 | 225.83 | 21 / 34 ms |
+| Walking 60 | 101.36 | 59.11 | 59.11 | 12 / 19 ms |
+
+In the walk the earlier build delivered 99.21 KCD2 and 58.90 Minecraft
+FPS with 13 / 19 ms camera age. Age starts at the original direction
+sample in KCD2 and ends at Minecraft publication. It excludes input before
+the sample, subsequent reprojection and display. At unlimited rate
+rendering increased from 348.81 FPS but publication fell from 235.39 FPS.
+When Minecraft runs ahead it can replace pending images between uploads.
+
+After Minecraft exited the same camera route reached 115.90 FPS, up from
+114.41 in the earlier session. The extra time per host frame decreased
+from 1.339 to 1.238 ms. The 114 FPS goal remains open. Both sessions had
+different inactive rates, so the entire 2.15 FPS walking gain cannot be
+attributed to the changes.
+
+**Verification.** The 36 strides covered 22.38 m in Minecraft and
+22.57 m in KCD2. Peak rotation reached 237.4°/s. The walk reprojected
+2,876 of 2,876 frames with no basis rejections. Two initial samples
+were missing before measurement. All four phase counts matched the
+game log. The reader recorded 10,750 event wakes. The renderer made
+1,022,636 side-panel submissions and avoided 130,825 (11.34%) over
+the entire session. All 10,317 direct depth transfers used the GPU.
+
+Replay of four saved images showed at most 0.266 px centre error, over
+99.98% interior checker accuracy, no occlusion leaks and no unintended
+exterior changes. The 19-transition upload replay passed. These are
+recorded-frame tests. The launcher passed preflight and all 22 Play
+files and 21 source fixture files kept their original hashes.
+
+**Where the time goes.** A separate run held the Minecraft limit at 60.
+The two standing pans used the same camera route. Only the second had
+input capture, feedback and composition enabled. The inactive pan ran
+after Minecraft exited. The table orders the measurements by workload.
+
+| Workload | KCD2 FPS | Added time vs previous row |
+| --- | ---: | ---: |
+| KCD2 after exit | 115.48 | — |
+| Background Minecraft and movement bridge | 106.05 | 0.770 ms |
+| HUD and world visible | 102.89 | 0.290 ms |
+| Walking and turning | 101.56 | 0.127 ms |
+
+Minecraft published 58.94 and 58.98 FPS during the standing pans.
+About 65% of the 1.187 ms gap appeared before attachment. These are
+sequential measurements. They do not isolate the individual costs of
+the bridge, the diagnostic camera driver, Minecraft or GPU scheduling.
+All 2,504 measured turn frames reprojected, with a peak speed of
+249.9°/s. Four more saved views had zero occlusion leaks, two analytic
+depth disagreements and at most 0.234 px centre error. The upload
+replay passed all 19 transitions. All 52 CTest tests passed.
+
+**Native depth lock experiment.** The first attempt stopped during
+the initial pan. All three native HUD elements were hidden at startup.
+KCD2 then made them visible. The visibility lease yielded, the guest
+saved and the incomplete attempt was excluded. The new optional
+`-WaitForNativeHud` check asks for two consecutive, separately tagged
+readbacks before the automated run. No visibility changes are forced.
+The replay tool also reports the side-view counts, when present.
+
+A clean profiled retry compared a short bounded processor pause before
+blocking on a busy depth lock with the original blocking path. The retry
+walked at 102.03 KCD2 FPS and 59.09 Minecraft FPS against 114.93 KCD2 FPS
+after exit. Sampled draw wait increased from 11.93 to 23.68 µs and the
+aggregate draw estimate from 287 to 408 µs per presentation. These are
+worker times that overlap other work. The 0.96 FPS difference was smaller
+than variation between segments, and uncapped publication fell from
+228.35 to 223.40 FPS. The pause was removed. The original event-enabled
+add-on was restored from the verified bundle before the final test.
+
+Seven invalid wake and cleanup records and four invalid side totals
+were rejected. Legacy records remain readable without the strict
+event flag. The readiness check also rejected a mismatched nonce, an
+echoed command and a broken sequence of observations.
+
+Local evidence under `runtime/evidence`
+
+- Excluded startup, `gameplay-kcd-20261214-212427-a213153acfdc47fa92d45c2ed3aaf933`
+- Profiled lock retry, `gameplay-kcd-20261214-212714-d6076e1110954cf49816e03a561ca118`
+- Unprofiled release, `gameplay-kcd-20261214-213222-834966f4b36a43cf82f1e7acd9c9fdbd`
+- Background and HUD comparison, `gameplay-kcd-20261214-213913-6ac6c7dfa8894c2fb946ac1199955328`
+
 ## Camera notifications and block visibility
 
 When the game presents a valid camera the v6 input writer now wakes

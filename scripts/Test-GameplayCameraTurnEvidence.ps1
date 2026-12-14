@@ -60,6 +60,16 @@ if($session.PSObject.Properties['input'] -and $session.input -and $session.input
 if($RequireInputWake -and (!$inputWake -or !$inputWake.opened -or !$inputWake.wakes)){
     throw 'Expected an active input wake event during the camera test.'
 }
+$sideBlocks=$null
+if($session.PSObject.Properties['side_block_draws'] -or $session.PSObject.Properties['side_block_culled']){
+    $sideDraws=$session.side_block_draws
+    $sideCulled=$session.side_block_culled
+    if($sideDraws -isnot [long] -or $sideDraws -lt 0 -or $sideCulled -isnot [long] -or $sideCulled -lt 0){
+        throw 'Invalid side panel block counts.'
+    }
+    $sideBlocks=[ordered]@{draws=$sideDraws;culled=$sideCulled
+        saved_percent=if($sideDraws -or $sideCulled){[math]::Round(100.0*$sideCulled/($sideDraws+$sideCulled),2)}}
+}
 $capture=$session.capture
 $worldReads=$null
 if($capture.PSObject.Properties['direct_world_reads']){
@@ -482,6 +492,7 @@ if($movement.ViewTiming.PSObject.Properties['Run']){
     sweep_poll_age_ms=Get-Distribution $sweep.age
     orientation_age_at_draw_ms=$axes
     camera_replies=$replyCounts;direct_world_readback=$worldReads;input_wake=$inputWake
+    side_blocks=$sideBlocks
     movement_host_requests=$movement.RequestCount;published_views=$movement.ViewCount
     camera_run=$cameraRun;camera_walk=$cameraWalk
     tail_request_interval_ms=if($tail.Count -gt 1){
