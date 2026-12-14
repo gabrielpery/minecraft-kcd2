@@ -85,15 +85,22 @@ public final class GameplayWorldRenderer {
             if(surround){
                 // All six views share one position, lighting update, world
                 // snapshot and readback. These five tiles contain blocks only.
-                int column=0;
-                for(var tile:tiles){
-                    var face=tile.face();
-                    RenderSystem.viewport(column++*256,0,256,160);
+                for(int column=0;column<tiles.size();column++){
+                    var tile=tiles.get(column);var face=tile.face();
+                    var planes=tile.planes();
+                    // A near-plane crossing conservatively packs a full face.
+                    // Leave empty children clear without renumbering the strip.
+                    boolean occupied=false;
+                    for(var pos:blocks.keySet()){
+                        if(GameplayBlockViews.visible(planes,pos,view.origin())){occupied=true;break;}
+                    }
+                    if(!occupied)continue;
+                    RenderSystem.viewport(column*256,0,256,160);
                     RenderSystem.setProjectionMatrix(new Matrix4f().setFrustum(tile.x(tile.left()),tile.x(tile.right()),
                             tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                     var side=rotation(face.forward(),face.up());
-                    GameplayTerrainDepth.render(side,view.origin(),surface,face);
-                    drawBlocks(client,view.origin(),side,blocks,face);
+                    GameplayTerrainDepth.render(side,view.origin(),surface,planes);
+                    drawBlocks(client,view.origin(),side,blocks,planes);
                     vertices.draw();
                 }
                 RenderSystem.viewport(0,160,1280,560);
@@ -145,12 +152,12 @@ public final class GameplayWorldRenderer {
         return matrices;
     }
     private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
-                                  Map<BlockPos,BlockState> blocks,GameplayBlockViews.Face face){
+                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
         for(var entry:blocks.entrySet()){
             var pos=entry.getKey();var state=entry.getValue();
-            if(face!=null&&!face.intersects(pos,origin))continue;
+            if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin))continue;
             if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
                 client.world.getBlockState(pos)!=state)continue;
             matrices.push();

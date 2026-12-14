@@ -1,4 +1,60 @@
-# MineCome progress — 2026-12-13
+# MineCome progress — 2026-12-14
+
+## Faster movement updates and offscreen blocks
+
+**Implemented, built and installed.** The Play bridge publishes the last
+confirmed walking direction during the next independent camera request.
+Both freshness checks and the original timestamp remain in force. Minecraft
+trims sparse views and checks each tile before drawing terrain or blocks.
+KCD2 can skip the side views when the entire set is out of sight. Native
+depth tracking now rechecks a cached buffer when its descriptor changes
+without invalidating every other buffer on unrelated writes.
+
+**Live Play on a disposable six-block world.** These are individual runs
+on the same PC, with 45 seconds of host counters and a 15-second interior
+pan. Minecraft still targets 60 FPS at 1280×720. The two latency columns
+use the final 64 game-thread requests in each run.
+
+| Build | KCD2 FPS | Pan FPS | Minecraft images/s | KCD2 uploads/s | Aim to movement p50 / p95 | Request to movement p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 13 Dec | 92.73 | 98.33 | 59.34 | 57.03 | 17 / 25 ms | 69 / 82 ms |
+| 14 Dec before offscreen check | 89.21 | 93.13 | 59.27 | 56.88 | 3 / 11 ms | 58 / 71 ms |
+| 14 Dec installed | 90.00 | 95.34 | 59.22 | 56.98 | 3 / 10 ms | 58 / 71 ms |
+
+The installed run processed all 2,325 frames around the turns, including
+five reverse views. Its first counter included all 12 initial omissions.
+It skipped 1,731 offscreen strips. The frozen 150° turn reached 99.83%
+intersection over union with the independent wall silhouette. Direct and
+geometry paths differed at one silhouette pixel. Play reopened the same
+six blocks with normal shutdown. A separate attempt without foreground
+focus never armed and was excluded.
+
+Drawing used a direction aged 9 ms median and 16 ms p95. Capture to native
+upload took 22 / 29 ms. The remaining request-to-aim time was 55 / 67 ms.
+These clocks cover different parts of the pipeline. The test doesn't measure
+mouse-to-screen delay or subjective blur. The results show a shorter movement
+handoff. KCD2 FPS remained below the previous day's result, and the small
+difference between the two runs today may include normal variation.
+
+**Standalone checks.** All six native suites passed, including compiled
+shader tests for a hidden striped wall that becomes visible on a 180°
+turn using the same pixels. The Java checks covered tile seams, sparse
+builds, a 32-block wall, odd pixel widths, reused buffers and every
+colour/alpha pair. Local timing of the conversion on a captured Play
+frame fell from 0.73 to 0.39 ms with byte-identical output. The movement
+host passed 50 checks including delayed responses and stale samples.
+The loopback HTTP tests also verified callback failures and error responses.
+
+**Third-person regression.** A fresh instance passed six strides from
+behind and six from the front, inventory movement suppression, collision
+generation checks and the return to first person. The depth test admitted
+430/430 stationary presentations and 935/940 in the walking sequence.
+All five rejections fell in the five-second window containing the rear to
+front camera change. The first moved the eye about 5 m, beyond the 4 m
+limit. Median direction age at draw was 13 ms and p95 was 21 ms in this
+recording fixture. The regular Play save matched all 22 backup file hashes.
+
+## 13 December 2026
 
 ## Sharper turns and lower frame cost
 

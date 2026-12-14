@@ -15,6 +15,58 @@ struct transform {
     bool rotation_only=false;
 };
 
+// McWarpPixel expands a source texel into a constant-depth quad. For a
+// translated eye the entire strip can be omitted only if EVERY occupied
+// camera cone misses the target at every depth. Test the full padded
+// rectangles, including the outermost texel corners. Re-evaluate against
+// each new presentation even when the exact same atlas stays resident.
+inline bool strip_outside(const transform &t,std::uint32_t panels,
+        const std::array<depth::vec4,5> &crops,float near_plane) {
+    if(t.rotation_only || panels<=32768 || !(near_plane>0))return false;
+    const auto &f=t.source_forward,&u=t.source_up;
+    const depth::vec3 r{f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]};
+    const float a=t.source_tan_half[0],b=t.source_tan_half[1];
+    if(!(a>0 && b>0))return false;
+    depth::vec3 shift{};
+    for(unsigned j=0;j<3;++j)shift[j]=t.source_position[j]-t.target_position[j];
+    unsigned remaining=panels&32767u;
+    // Inward homogeneous planes W +/- X, W +/- Y. For each plane, evaluate
+    // the affine ray at the rectangle corner furthest INSIDE that plane.
+    // A negative slope and a negative near endpoint prove separation.
+    for(unsigned side=0;side<4 && remaining;++side){
+        depth::vec4 plane{};
+        for(unsigned j=0;j<4;++j)plane[j]=t.clip[3][j]+(side%2?1.f:-1.f)*t.clip[side/2][j];
+        depth::vec3 n{};
+        for(unsigned j=0;j<3;++j)n[j]=plane[0]*t.target_right[j]+plane[1]*t.target_up[j]+plane[2]*t.target_forward[j];
+        const float x=depth::dot(n,r),y=depth::dot(n,u),z=depth::dot(n,f);
+        const float offset=depth::dot(n,shift)+plane[3];
+        const float margin=.0001f*(1+std::abs(x)+std::abs(y)+std::abs(z));
+        for(unsigned i=0;i<crops.size();++i){
+            const unsigned face=(remaining>>(3*i))&7;
+            if(!face)continue;
+            // Coefficients of the constant, horizontal and vertical terms
+            // in McWarpPixel, in each panel's own source depth units.
+            float centre,horizontal,vertical;
+            switch(face){
+            case 1:centre= x;horizontal=-z/a;vertical=y*b/a;break;
+            case 2:centre=-x;horizontal= z/a;vertical=y*b/a;break;
+            case 3:centre=-z;horizontal=-x*a;vertical=y*b;break;
+            case 4:centre= y;horizontal=x*a/b;vertical=-z/b;break;
+            case 5:centre=-y;horizontal=x*a/b;vertical= z/b;break;
+            default:return false;
+            }
+            const auto &c=crops[i];
+            const float dx=2*(c[0]+(horizontal>0?c[2]:0))-1;
+            const float dy=2*(c[1]+(vertical>0?c[3]:0))-1;
+            const float slope=centre+dx*horizontal+dy*vertical;
+            const float error=margin*(1+std::abs(horizontal)+std::abs(vertical));
+            if(slope < -error && offset+near_plane*slope < -(margin+near_plane*error))
+                remaining&=~(7u<<(3*i));
+        }
+    }
+    return remaining==0;
+}
+
 inline std::optional<transform> make(const depth::sample &s,const depth::expected_view &guest,
         std::uint32_t width,std::uint32_t height,std::uint64_t image_utc,std::uint64_t now,bool surround=false) {
     // This raster profile has one quad per source pixel. Unsupported images

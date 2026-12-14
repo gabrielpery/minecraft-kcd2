@@ -256,7 +256,7 @@ function Get-GameplayMovementWorker {
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
             if($null -eq $requestedUtc){throw 'Native gameplay sample was not dispatched.'}
             $at=$stopwatch.Elapsed.TotalMilliseconds
-            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L}
+            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
         }
         function Publish-Aim($Receipt,$Request){
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
@@ -270,8 +270,20 @@ function Get-GameplayMovementWorker {
             Publish-GameplayMovementView $aimTemp $aimFile
             return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
-        function Send([string[]]$Bodies,[string]$ViewCall=''){
+        function Publish-AcceptedView($AcceptedView){
+            # A slow process gate or file write cannot renew the original camera.
+            if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){return}
+            $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$AcceptedView.Sequence;utc_ms=$AcceptedView.RequestedUtcMs;forward=$AcceptedView.Receipt.forward;up=$AcceptedView.Receipt.up}
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
+            $f=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose()}
+            if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){[IO.File]::Delete($temp);return}
+            Publish-GameplayMovementView $temp $ViewFile
+            $AcceptedView.ViewPublicationUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        }
+        function Send([string[]]$Bodies,[string]$ViewCall='',[scriptblock]$AfterViewDispatch){
             $requests=@(ConvertTo-GameplayMovementRequests $run $Bodies)
+            if($AfterViewDispatch -and (!$ViewCall -or $requests.Count -ne 1 -or !$requests[0].Command.Contains($ViewCall))){throw 'View publication requires a standalone camera prefetch.'}
             foreach($request in $requests){
                 Assert-MineComeProbeContext $Context
                 Set-Variable -Name requestCount -Value ($requestCount+1) -Scope 1
@@ -289,7 +301,11 @@ function Get-GameplayMovementWorker {
                     if($request.Command.Contains('MineCome.GameplayCombatIncomingRotate(')){$CombatState.Incoming.RotationSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                 }
                 $httpStartedAt=$stopwatch.Elapsed.TotalMilliseconds
-                Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150|Out-Null
+                if($AfterViewDispatch){
+                    Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch $AfterViewDispatch|Out-Null
+                }else{
+                    Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150|Out-Null
+                }
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
                     Set-Variable -Name viewHttpCompletedUtc -Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -Scope 1
                     Set-Variable -Name viewHttpElapsedMs -Value ($stopwatch.Elapsed.TotalMilliseconds-$httpStartedAt) -Scope 1
@@ -493,27 +509,21 @@ function Get-GameplayMovementWorker {
                         if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge $viewInterval){
                             $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0;$pendingViewTiming=New-ViewTiming
                             $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$lastViewAt=$prefetchAt
-                            Send (RejectWrapper $nextCall) $nextCall
+                            # The old ACK already supplied aim. Publish the movement
+                            # view after the next identity check and SendAsync, while
+                            # this worker would otherwise wait for HTTP headers.
+                            Send (RejectWrapper $nextCall) $nextCall { Publish-AcceptedView $accepted }
                             $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
+                        }else{
+                            Publish-AcceptedView $accepted
                         }
-                        # Prefetch dispatch may be slow: recheck the saved
-                        # original timestamp instead of renewing its lease.
-                        $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$published=$now-$accepted.RequestedUtcMs -le 250
+                        $viewPublicationUtc=$accepted.ViewPublicationUtcMs
+                        $published=$viewPublicationUtc -gt 0
                         if($published){
-                            $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$accepted.Sequence;utc_ms=$accepted.RequestedUtcMs;forward=$r.forward;up=$r.up}
-                            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
-                            $f=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-                            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose()}
-                            $published=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$accepted.RequestedUtcMs -le 250
-                            if($published){
-                                Publish-GameplayMovementView $temp $ViewFile;$viewPublicationUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                                if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
-                                $views++
-                            }else{
-                                [IO.File]::Delete($temp)
-                            }
+                            if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
+                            $views++
                         }
-                        $publishedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        $publishedUtc=if($published){[Math]::Max($viewPublicationUtc,$aimPublicationUtc)}else{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                         $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
                         $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
                         $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)

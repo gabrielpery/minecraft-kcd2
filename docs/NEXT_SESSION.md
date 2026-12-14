@@ -1,12 +1,19 @@
-# Resume checkpoint — 13 December 2026
+# Resume checkpoint — 14 December 2026
 
 ## Camera turns and frame time
 
-Play discovers the installed WorldBlocks bundle `runtime/hud-play-adaptive-20261213-d`.
+Play discovers the installed WorldBlocks bundle `runtime/hud-play-adaptive-20261214-b`.
 Use `Play-MineCome.cmd`. Keep the pinned executable, ReShade and bundle checks.
 Earlier bundles were restored before installing the new one.
 
-See [measured results](PROGRESS.md#sharper-turns-and-lower-frame-cost).
+See [measured results](PROGRESS.md#faster-movement-updates-and-offscreen-blocks).
+The walking handoff after aim confirmation fell from 17 to 3 ms median.
+The earlier game-thread request to aim still took 55 ms median in the
+installed run. Render direction age held at 9 ms median. Treat the
+90.00 KCD2 FPS and 59.22 guest images/s as scene-specific. The 13 Dec
+KCD2 reference was faster. Use a matched comparison before claiming
+an overall FPS gain.
+
 Keep Play at its existing render cadence. The guest uses the latest verified
 presentation direction when it is fresh. Keep the game-thread sample for
 position, interactions and expiry. The Play client can
@@ -18,20 +25,21 @@ Use the separate fixture at `runtime/gameplay/pan-20261213-a` for the
 blocks southwest of the saved eye. Never run a sweep on the user's save.
 For replay without launching games, run `Test-GameplayCameraTurnEvidence.ps1`
 and `Test-GameplayTurnWall.ps1` on
-`runtime/evidence/gameplay-kcd-20261213-223110-622aefae2a4f4e4c901500b38daf505b`.
+`runtime/evidence/gameplay-kcd-20261214-111623-a3cb84d566a24be28e1ae3e8e8d02f9c`.
 The first checks delivery, orientation timing and turn coverage. The
 second replays a frozen frame with the real compiled shader.
 
-The walking check used `runtime/evidence/gameplay-kcd-20261213-221943-8a6b902a977e48a8b305434afd3050cf`
-before the final Play readback change. Back and front walking, inventory
+The walking check used `runtime/evidence/gameplay-kcd-20261214-111950-09306a740bd545408405d2f428a8fb4b`
+with the installed build. Back and front walking, inventory
 suppression and return to first person passed. This fixture retains test
 images and has a different cadence from Play. Its FPS cannot benchmark Play.
 
-If an interaction still feels late, separate the game-thread aiming and
-position timestamps from drawing and frame delivery. The official camera
-sweep does not measure physical input or final scanout. For further visual
-work, test multiple large builds at once, with particular attention to
-the transition between side and front detail and newly revealed surfaces.
+For the remaining gameplay delay, split the request-to-receipt interval
+into native log availability, local polling and per-record handling. The
+first log bytes can precede the matching camera receipt. The official
+camera sweep does not measure physical input or final scanout. A useful
+visual follow-up is a turn past multiple separated builds, checking the
+transition between side and front detail and newly revealed surfaces.
 Keep the four-metre safety limit on translation and time limits intact.
 
 ## Previous checkpoint — Elytra flight and rockets

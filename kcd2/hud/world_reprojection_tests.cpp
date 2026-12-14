@@ -146,6 +146,22 @@ void cpu_guards(){
  auto step=s;step.position[0]=.001f;
  auto moved=minecome::world_reprojection::make(step,v,1280,720,1000,1100);
  check(moved&&!moved->rotation_only,"even a millimetre of translation preserves geometry");
+ using minecome::world_reprojection::strip_outside;
+ std::array<vec4,5> crops{};crops.fill({.375f,.375f,.25f,.25f});
+ constexpr unsigned all=32768u|1u|(2u<<3)|(3u<<6)|(4u<<9)|(5u<<12);
+ check(strip_outside(*moved,all,crops,.05f),"all five side cones miss after small translation");
+ check(!strip_outside(*moved,0,crops,.05f)&&!strip_outside(*moved,32768,crops,.05f),"legacy and full-height images keep both bands");
+ check(!strip_outside(*t,all,crops,.05f),"rotation uses original inverse sampling");
+ auto translated=*moved;translated.target_position={0,-.2f,0};
+ check(!strip_outside(translated,32768|3,crops,.05f),"near rear texel can become visible after moving back");
+ check(strip_outside(translated,32768|3,crops,.4f),"farther rear texels still behind eye");
+ auto cut=*moved;cut.target_forward={0,-1,0};cut.target_right={-1,0,0};
+ check(!strip_outside(cut,all,crops,.05f),"turn reveals rear crop of same resident image");
+ crops[0]={0,0,1,1};
+ check(!strip_outside(*moved,32768|1,crops,.05f),"panel touching jittered target edge stays eligible");
+ crops[0]={.375f,.375f,.25f,.25f};
+ crops[4]={.4f,.875f,.2f,.125f};
+ check(!strip_outside(*moved,all,crops,.05f),"visible edge in last panel prevents rejection");
  auto column=s;column.projection_row_major=false;for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)column.projection[c*4+r]=s.projection[r*4+c];auto tc=minecome::world_reprojection::make(column,v,1280,720,1000,1100);check(tc&&tc->clip==t->clip,"reflected column-major packing matches row-major");
  auto negative=s;for(unsigned r=0;r<4;++r)negative.projection[r*4+2]*=-1;auto tn=minecome::world_reprojection::make(negative,v,1280,720,1000,1100);check(tn&&tn->clip==t->clip,"negative local camera Z convention canonicalized");
  auto bad=s;bad.projection[10]+=.01f;check(!minecome::world_reprojection::make(bad,v,1280,720,1000,1100),"projection incompatible with actual depth equation rejected");
@@ -179,6 +195,15 @@ void surround_turn(effect &e,bool rotate){
   {768,560,256,160,{0,0,1},{1,0,0},{0,-1,0},a,1},
   {1024,560,256,160,{0,0,-1},{1,0,0},{0,1,0},a,1}};
  for(const auto &v:views){
+  if(!rotate && v.y){
+   minecome::world_reprojection::transform target;
+   target.source_forward={0,1,0};target.source_up={0,0,1};target.source_tan_half={a,1};
+   target.target_position={.001f,0,0};target.target_forward=v.f;target.target_right=v.r;target.target_up=v.u;
+   target.clip[0][0]=1/a;target.clip[1][1]=1;target.clip[3][2]=1;
+   std::array<minecome::host_depth::vec4,5> regions{};
+   regions[0]={.5f,.5f,.25f,.25f};
+   check(!minecome::world_reprojection::strip_outside(target,32768|(v.x/256+1),regions,.05f),"visible face of translated camera retained");
+  }
   e.clear();e.b("McWarpSurround",true);e.rotation(rotate);
   e.patch(v.x+5*v.w/8-4,v.y+3*v.h/8-4,8,8,4,red8);
   e.set("McWarpTargetForward",v.f.data(),12);e.set("McWarpTargetRight",v.r.data(),12);e.set("McWarpTargetUp",v.u.data(),12);
@@ -215,6 +240,24 @@ void surround_turn(effect &e,bool rotate){
  e.f("McPanel0",{.4f,.4f,.2f,.2f});
  e.f("McWarpTargetForward",{0,-1,0});e.f("McWarpTargetRight",{-1,0,0});
  for(unsigned x=0;x<256;x++)e.patch(x,560,1,160,4,x%2?red8:blue8);
+ if(!rotate){
+  minecome::world_reprojection::transform view;
+  view.source_forward={0,1,0};view.source_up={0,0,1};view.source_tan_half={a,1};
+  view.target_position={0,-.001f,0};view.target_forward={0,1,0};view.target_right={1,0,0};view.target_up={0,0,1};
+  view.clip[0][0]=1/a;view.clip[1][1]=1;view.clip[3][2]=1;
+  std::array<minecome::host_depth::vec4,5> regions{};regions[0]={.4f,.4f,.2f,.2f};
+  auto aim=[&]{
+   e.set("McWarpTargetOrigin",view.target_position.data(),12);
+   e.set("McWarpTargetForward",view.target_forward.data(),12);
+   e.set("McWarpTargetRight",view.target_right.data(),12);
+   return minecome::world_reprojection::strip_outside(view,32768+3,regions,.05f);
+  };
+  check(aim(),"rejected strip is entirely behind translated eye");
+  const auto offscreen=e.render();hud(offscreen,e.width);
+  check(count(offscreen,red)==0&&count(offscreen,blue)==0,"unmodified shader agrees rear strip is invisible");
+  view.target_forward={0,-1,0};view.target_right={-1,0,0};
+  check(!aim(),"turn re-enables same striped atlas before new upload");
+ }
  const auto stripes=e.render();
  for(unsigned x=0;x<256;x++)check(same(stripes[360*1280+512+x],x%2?red:blue),"sharp alternating rear texels");
  if(!rotate)check_compact(e,stripes);

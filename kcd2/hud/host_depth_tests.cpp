@@ -239,6 +239,35 @@ float4 main(float4 position:SV_Position):SV_Target {
             descriptor_buffers descriptors;
             const api::descriptor_heap cpu{71},gpu{72};
             const api::buffer_range a_range{{81},256,1024},b_range{{82},512,2048};
+            {
+                descriptor_buffers indexed;
+                indexed.update(cpu,3,a_range);
+                const auto version=[&]{return indexed.version(cpu,3);};
+                auto before=version();
+                for(unsigned i=4;i<900;++i)indexed.copy(gpu,i,cpu,i,1);
+                check(before==version(),"unrelated texture copies leave the camera table valid");
+                auto changed=a_range;changed.offset+=256;
+                indexed.update(cpu,3,changed);
+                check(before!=version(),"same resource at a new offset invalidates the camera");
+                // Deliberately collide both occupancy and version buckets.
+                indexed.update(cpu,3+16384,b_range);
+                before=version();
+                indexed.erase_resource(b_range.buffer);
+                check(version()!=before && indexed.find(cpu,3)->offset==changed.offset &&
+                    !indexed.find(cpu,3+16384),"collision only forces a new lookup, never stale or missing proof");
+                before=version();
+                indexed.copy(gpu,50,cpu,3,1);
+                check(before!=version()&&!indexed.find(cpu,3),"untracked overwrite invalidates camera CBV");
+                indexed.update(cpu,3,b_range);before=version();indexed.erase_heap(cpu);
+                check(before!=version()&&!indexed.find(cpu,3),"heap removal invalidates camera CBV");
+                indexed.update(cpu,3,a_range);before=version();indexed.clear();
+                check(before!=version()&&!indexed.find(cpu,3),"clearing the registry invalidates the last camera");
+                for(unsigned i=0;i<65536;++i)indexed.update(cpu,3+i,a_range);
+                before=version();indexed.update(cpu,3+65536,b_range);
+                check(before!=version()&&!indexed.find(cpu,3)&&!indexed.find(cpu,3+65536),"capacity reset invalidates prior cached slots");
+                indexed.update(cpu,3,b_range);
+                check(indexed.find(cpu,3)->buffer==b_range.buffer,"slot can be reused after capacity reset");
+            }
             constant_selection selected;selected.observe(a_range,cpu,3);selected.observe(a_range,gpu,20);selected.observe(a_range,cpu,3);
             check(!selected.ambiguous&&selected.table_count==2,"identical CBV aliases share one camera and retain every distinct descriptor slot");
             auto ambiguous=selected;ambiguous.observe(b_range);

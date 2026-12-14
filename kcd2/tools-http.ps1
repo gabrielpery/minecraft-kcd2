@@ -7,7 +7,8 @@ function Invoke-MineComeToolsRequest {
         [Parameter(Mandatory=$true)][string]$PathAndQuery,
         [ValidateRange(1,65535)][int]$Port = 1403,
         [ValidateRange(1,30000)][int]$TimeoutMilliseconds = 3000,
-        [ValidateRange(1,1048576)][int]$MaximumResponseBytes = 1048576
+        [ValidateRange(1,1048576)][int]$MaximumResponseBytes = 1048576,
+        [scriptblock]$AfterDispatch
     )
     if ($PathAndQuery -notmatch '^/api(?:/|\?)' -or $PathAndQuery -match '[\r\n]') {
         throw 'Only a relative official-tools /api request is allowed'
@@ -28,7 +29,14 @@ function Invoke-MineComeToolsRequest {
     $stream = $null
     $output = [IO.MemoryStream]::new()
     try {
-        $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancellation.Token).GetAwaiter().GetResult()
+        $pending = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancellation.Token)
+        # Optional local work stays on the caller's runspace, inside the
+        # original timeout. Observe and dispose the response even if it fails.
+        try {
+            if ($AfterDispatch) { $null = & $AfterDispatch }
+        } finally {
+            $response = $pending.GetAwaiter().GetResult()
+        }
         $status = [int]$response.StatusCode
         if ($status -ne 200) { throw "Official tools returned HTTP $status; redirects are disabled" }
         if ($null -ne $response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -gt $MaximumResponseBytes) {

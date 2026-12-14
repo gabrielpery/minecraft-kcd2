@@ -731,6 +731,10 @@ Multiple tiles may cover disjoint parts of one face. Empty tiles donate
 their space to the least detailed areas. With no tiles, the main view uses
 all 1280×720 pixels. The receiver rejects inverted, overlapping, out-of-range
 and noncontiguous records. Older frames without a marker keep their layout.
+When an occupied face splits, the renderer trims each child to the padded
+block bounds within its half. It tests block and terrain bounds against the
+five planes of that tile. Objects crossing a plane stay eligible, including
+tall models, blocks on tile seams and terrain near the eye.
 
 The shader reconstructs each pixel using its lens and actual depth.
 At a shared eye (within 0.25 mm), it traces the current jittered screen ray
@@ -742,6 +746,14 @@ order. Larger bounds use the full grid. Both paths preserve host depth and
 the original source texel coordinates. The upload worker compares eight-row
 bands across all three planes. Partial copies require an exact resident base
 sequence. A missed base or dense change forces a full copy.
+
+Before scheduling geometry for a translated camera, KCD2 can discard the
+secondary row range if every adaptive panel lies entirely outside the
+target view. The check uses the current jittered clip planes and the full
+rectangle of every panel, from the guest near plane to infinity. It runs
+on each presentation and never changes the stored bounds. A turn can use
+the same resident pixels immediately. `offscreen_strips` counts omitted
+row ranges. A remaining primary range can still use the compact path.
 
 Only surround frames can cover a reverse turn with the previous frame. Extra views
 cover block models, including their terrain depth test. Moving entities and
@@ -761,12 +773,25 @@ by rendering the same image.
 The render callback never waits for the worker. Position, lens, perspective,
 hover, clicks and movement still use the original game-thread checks.
 
+The movement bridge can publish an accepted camera direction while the
+next standalone camera request is in flight. The previous sample must pass
+the same two freshness checks, including one immediately before the file
+rename. The next request still needs its own acknowledgement. The camera
+report separates request-to-aim, aim-to-movement and request-to-movement
+times from the age of the presentation axes at the Minecraft draw.
+
 Play first checks the readback fence after flushing the hidden window.
 If the image is still pending and the vanilla limiter has at least 6 ms
 left, Play takes one 2 ms portion of that wait and polls again. The outer
 Minecraft 1.21.1 loop recomputes the remaining wait against its original
 deadline. No busy wait or synchronous readback is added. This does not
 change the frame cap or the recording fixtures' cadence.
+
+The encoder reads pairs of fully transparent or fully opaque pixels at the
+start of each colour row. At the first mixed pair it converts the rest of
+that row one pixel at a time. Transparent pixels overwrite the previous
+buffer with zeroes, and the separate depth plane keeps every raw float bit.
+The wire format and resolution are unchanged.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.

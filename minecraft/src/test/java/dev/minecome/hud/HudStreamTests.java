@@ -208,6 +208,31 @@ public final class HudStreamTests {
         for(int y=0;y<height;y++)for(int x=0;x<row;x++)
             if(output[2*plane+y*row+x]!=input[2*plane+(height-1-y)*row+x])throw new AssertionError("Raw depth bits changed");
         check(true,"Opaque fast path never changes raw depth bits");
+        for(int w:new int[]{1,2,3,7,32,39,1279,1280,1920}){
+            int h=11,bytes=HudPixels.byteSize(w,h);
+            byte[] src=new byte[bytes*3],dst=new byte[src.length];
+            Random random=new Random(w);
+            for(int frame=0;frame<3;frame++){
+                random.nextBytes(src);
+                for(int i=0;i<bytes*2;i+=4){
+                    int x=i/4%w;
+                    // Unequal alphas, partially transparent starts, hidden RGB,
+                    // changing row boundaries and a fully clear final frame.
+                    if(frame==2)src[i+3]=0;
+                    else if(frame==0||x<(i/4/w)%h)src[i+3]=(byte)((x&2)==0?255:0);
+                }
+                HudLayerPixels.straightTopLeft(src,w,h,dst);
+                for(int layer=0;layer<2;layer++){
+                    int start=layer*bytes;
+                    byte[] expected=HudPixels.straightTopLeft(Arrays.copyOfRange(src,start,start+bytes),w,h);
+                    check(Arrays.equals(expected,0,bytes,dst,start,start+bytes),"Paired pixels match reference at width "+w+" frame "+frame);
+                }
+                for(int y=0;y<h;y++){
+                    int a=2*bytes+(h-1-y)*w*4,b=2*bytes+y*w*4;
+                    if(!Arrays.equals(src,a,a+w*4,dst,b,b+w*4))throw new AssertionError("Layer conversion crossed depth row");
+                }
+            }
+        }
     }
     private static void reusableLayerPublication(Path root,Path parent)throws Exception {
         var burst=new HudLayerPixels.ReadbackPool();

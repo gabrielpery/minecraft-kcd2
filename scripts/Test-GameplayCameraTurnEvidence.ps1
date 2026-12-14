@@ -118,6 +118,14 @@ foreach($line in [IO.File]::ReadAllLines($log)){
             throw 'Invalid adaptive camera counters.'
         }
         $compact=[bool]$row.PSObject.Properties['compact_frames']
+        $culled=[bool]$row.PSObject.Properties['offscreen_strips']
+        if(($depth -and $culled -ne [bool]$depth.PSObject.Properties['offscreen_strips']) -or
+           ($culled -and (!$compact -or !$adaptive -or $row.offscreen_strips -lt 0 -or
+            $row.offscreen_strips -gt ($row.adaptive_frames-$row.full_height_frames) -or
+            $row.offscreen_strips -gt ($row.reprojected-$row.rotation_frames-$row.empty_frames) -or
+            ($depth -and $row.offscreen_strips -lt $depth.offscreen_strips)))){
+            throw 'Invalid offscreen strip counters.'
+        }
         if($compact -ne [bool]$row.PSObject.Properties['empty_frames'] -or
            ($depth -and $compact -ne [bool]$depth.PSObject.Properties['compact_frames']) -or
            ($compact -and (!$adaptive -or $row.compact_frames -lt 0 -or $row.empty_frames -lt 0 -or
@@ -216,6 +224,7 @@ if($sweep[0].PSObject.Properties['observed_utc_ms']){
             rotation_frames=if($adaptive){$last.rotation_frames-$first.rotation_frames}
             compact_frames=if($compact){$last.compact_frames-$first.compact_frames}
             empty_frames=if($compact){$last.empty_frames-$first.empty_frames}
+            offscreen_strips=if($culled){$last.offscreen_strips-$first.offscreen_strips}
             full_height_frames=if($adaptive){$last.full_height_frames-$first.full_height_frames}
         }
     }
@@ -252,6 +261,7 @@ $tail=$movement.ViewTiming.Samples
     rotation_frames=if($adaptive){$depth.rotation_frames}
     compact_frames=if($compact){$depth.compact_frames}
     empty_frames=if($compact){$depth.empty_frames}
+    offscreen_strips=if($culled){$depth.offscreen_strips}
     full_height_frames=if($adaptive){$depth.full_height_frames}
     gpu_staging=$staging;delivery=$delivery
     reverse_frames=if($surround){$depth.reverse_frames}
@@ -262,6 +272,7 @@ $tail=$movement.ViewTiming.Samples
     sweep_first_observation_age_ms=Get-Distribution $views.age
     orientation_age_at_draw_ms=$axes
     tail_request_to_aim_ms=Get-Distribution @(foreach($r in $tail){if($r.AimPublished){$r.AimPublicationUtcMs-$r.RequestedUtcMs}})
+    tail_aim_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published -and $r.AimPublished){$r.ViewPublicationUtcMs-$r.AimPublicationUtcMs}})
     tail_request_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published){$r.ViewPublicationUtcMs-$r.RequestedUtcMs}})
     completed_readbacks=$capture.completed;uncompleted_at_stop=$outstanding;early_readbacks=$early
     layer_buffers_allocated=$capture.layer_buffers_allocated;layer_buffers_reused=$capture.layer_buffers_reused

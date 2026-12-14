@@ -16,8 +16,29 @@ final class GameplayBlockViews {
     // subfrusta use the exact same edge even if the split is asymmetric.
     static final int GRID=1024;
     record Tile(Face face,int left,int bottom,int right,int top){
-        float x(int edge){return (float)((edge*2.0/GRID-1)*face.tanX()*.05);}
-        float y(int edge){return (float)((edge*2.0/GRID-1)*face.tanY()*.05);}
+        private double slopeX(int edge){return (edge*2.0/GRID-1)*face.tanX();}
+        private double slopeY(int edge){return (edge*2.0/GRID-1)*face.tanY();}
+        float x(int edge){return (float)(slopeX(edge)*.05);}
+        float y(int edge){return (float)(slopeY(edge)*.05);}
+        // Inward planes through the eye for the same asymmetric frustum
+        // passed to setFrustum. A plane test rejects only whole boxes.
+        Vec3d[] planes(){
+            var f=face.forward();var r=face.right();var u=face.up();
+            return new Vec3d[]{f,r.subtract(f.multiply(slopeX(left))),f.multiply(slopeX(right)).subtract(r),
+                    u.subtract(f.multiply(slopeY(bottom))),f.multiply(slopeY(top)).subtract(u)};
+        }
+        // Intersect each padded footprint with this child BEFORE taking the
+        // union. A large empty gap between two builds need not spend texels.
+        Tile occupied(List<Tile> footprints){
+            int l=right,b=top,r=left,t=bottom;
+            for(var p:footprints){
+                if(p.face()!=face || p.right<=left || p.left>=right || p.top<=bottom || p.bottom>=top)continue;
+                l=Math.min(l,p.left);b=Math.min(b,p.bottom);
+                r=Math.max(r,p.right);t=Math.max(t,p.top);
+            }
+            if(l>=r||b>=t)return null;
+            return new Tile(face,Math.max(left,l),Math.max(bottom,b),Math.min(right,r),Math.min(top,t));
+        }
         // A one-unit edge cannot be split on the wire grid, even when a
         // very narrow primary lens gives this side face a large tangent.
         double width(){return right-left<2?0:(right-left)*face.tanX()/256;}
@@ -45,8 +66,10 @@ final class GameplayBlockViews {
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells){
         var result=new ArrayList<Tile>(5);
+        var footprints=new ArrayList<Tile>();
         for(var face:sides(view)){
-            var tile=face.crop(cells,view.origin());
+            face.project(cells,view.origin(),footprints);
+            var tile=new Tile(face,0,0,GRID,GRID).occupied(footprints);
             if(tile!=null)result.add(tile);
         }
         // Reallocate unused panels along the least sampled axis, stopping
@@ -57,7 +80,13 @@ final class GameplayBlockViews {
             for(int i=1;i<result.size();i++)if(result.get(i).demand()>result.get(index).demand())index=i;
             var tile=result.get(index);
             if(tile.demand()<=target)break;
-            result.remove(index).split(result);
+            result.remove(index);
+            int firstChild=result.size();
+            tile.split(result);
+            for(int i=result.size()-1;i>=firstChild;i--){
+                var clipped=result.get(i).occupied(footprints);
+                if(clipped==null)result.remove(i);else result.set(i,clipped);
+            }
         }
         return List.copyOf(result);
     }
@@ -65,10 +94,10 @@ final class GameplayBlockViews {
         Face(int column,Vec3d forward,Vec3d up,double tanX,double tanY){
             this(column,forward,forward.crossProduct(up),up,tanX,tanY);
         }
-        Tile crop(Iterable<BlockPos> cells,Vec3d eye){
-            double loX=1,loY=1,hiX=-1,hiY=-1;
+        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints){
+            var planes=planes();
             for(var cell:cells){
-                if(!intersects(cell,eye))continue;
+                if(!visible(planes,cell,eye))continue;
                 // Conservative box includes tall walls and fences. If the
                 // near plane crosses it we retain the full face. Otherwise
                 // projective extrema occur at one of its eight corners.
@@ -78,41 +107,38 @@ final class GameplayBlockViews {
                     double y=cell.getY()-eye.y+((corner&2)==0?-.01:1.51);
                     double z=cell.getZ()-eye.z+((corner&4)==0?-.01:1.01);
                     double d=x*forward.x+y*forward.y+z*forward.z;
-                    if(d<=.05)return new Tile(this,0,0,GRID,GRID);
+                    if(d<=.05){
+                        footprints.add(new Tile(this,0,0,GRID,GRID));
+                        return;
+                    }
                     double a=(x*right.x+y*right.y+z*right.z)/(d*tanX);
                     double b=(x*up.x+y*up.y+z*up.z)/(d*tanY);
                     minX=Math.min(minX,a);maxX=Math.max(maxX,a);
                     minY=Math.min(minY,b);maxY=Math.max(maxY,b);
                 }
                 if(minX>1||maxX< -1||minY>1||maxY< -1)continue;
-                loX=Math.min(loX,minX);hiX=Math.max(hiX,maxX);
-                loY=Math.min(loY,minY);hiY=Math.max(hiY,maxY);
+                footprints.add(new Tile(this,low(minX),low(minY),high(maxX),high(maxY)));
             }
-            if(loX>hiX)return null;
-            return new Tile(this,low(loX),low(loY),high(hiX),high(hiY));
         }
         private static int low(double edge){return Math.max(0,(int)Math.floor((edge+1)*(GRID/2))-2);}
         private static int high(double edge){return Math.min(GRID,(int)Math.ceil((edge+1)*(GRID/2))+2);}
         Vec3d[] planes(){
-            var x=forward.multiply(tanX);var y=forward.multiply(tanY);
-            return new Vec3d[]{forward,x.add(right),x.subtract(right),y.add(up),y.subtract(up)};
+            return new Tile(this,0,0,GRID,GRID).planes();
         }
-        // Enclose the complete supported model, including wall/fence tops.
-        // A block crossing a frustum boundary must be submitted to both faces.
-        boolean intersects(BlockPos cell,Vec3d eye){
-            var offset=Vec3d.ofCenter(cell).subtract(eye);
-            double d=forward.dotProduct(offset);
-            return d>=-1.25 && Math.abs(right.dotProduct(offset))<=d*tanX+1.25*Math.sqrt(1+tanX*tanX)
-                && Math.abs(up.dotProduct(offset))<=d*tanY+1.25*Math.sqrt(1+tanY*tanY);
-        }
+    }
+    static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye){
+        double x=cell.getX()-eye.x,y=cell.getY()-eye.y,z=cell.getZ()-eye.z;
+        return visible(planes,x-.01,y-.01,z-.01,x+1.01,y+1.51,z+1.01);
     }
     // Test each plane's farthest box corner. Slabs can be much wider than a
     // block and a slab with its centre outside can still occlude an edge.
     static boolean visible(Vec3d[] planes,GroundPatch.Slab box,Vec3d eye){
+        return visible(planes,box.minX()-eye.x,box.minY()-eye.y,box.minZ()-eye.z,
+                box.maxX()-eye.x,box.maxY()-eye.y,box.maxZ()-eye.z);
+    }
+    private static boolean visible(Vec3d[] planes,double x0,double y0,double z0,double x1,double y1,double z1){
         for(var n:planes){
-            double x=(n.x>=0?box.maxX():box.minX())-eye.x;
-            double y=(n.y>=0?box.maxY():box.minY())-eye.y;
-            double z=(n.z>=0?box.maxZ():box.minZ())-eye.z;
+            double x=n.x>=0?x1:x0,y=n.y>=0?y1:y0,z=n.z>=0?z1:z0;
             if(x*n.x+y*n.y+z*n.z<-.001)return false;
         }
         return true;

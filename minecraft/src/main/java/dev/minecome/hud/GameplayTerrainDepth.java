@@ -25,10 +25,9 @@ final class GameplayTerrainDepth {
     static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface){
         return render(matrices,origin,surface,null);
     }
-    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,GameplayBlockViews.Face face){
+    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,Vec3d[] planes){
         RenderSystem.assertOnRenderThread();
         if(surface==null||surface.slabs().isEmpty())return 0;
-        var planes=face==null?null:face.planes();
         var shader=RenderSystem.getShader();
         var mask=BufferUtils.createByteBuffer(4);GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,mask);
         boolean cull=GL11.glIsEnabled(GL11.GL_CULL_FACE),depth=GL11.glIsEnabled(GL11.GL_DEPTH_TEST);

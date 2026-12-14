@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -344,8 +345,20 @@ inline bool presentation_preserve_mode_supported(std::uint32_t mode){return mode
 // inspect heap memory or infer a GPU virtual-address/resource relationship.
 class descriptor_buffers {
     struct key { std::uint64_t heap{};std::uint32_t offset{};bool operator==(const key &)const=default; };
-    struct hash {std::size_t operator()(const key &k)const{return std::hash<std::uint64_t>{}(k.heap)^(std::size_t(k.offset)*0x9e3779b9u);}};
+    struct hash {
+        std::size_t operator()(const key &k)const noexcept {
+            return ((k.heap>>4)^(k.heap>>23)) + std::size_t(k.offset)*0x9e3779b9u;
+        }
+    };
+    // The command shards may re-use a single resolved CBV while other
+    // threads copy unrelated textures. A collision (including on another
+    // device) costs a lookup and can never make an old binding valid.
+    inline static std::array<std::atomic<std::uint64_t>,4096> revisions_{};
+    static auto &revision(key k){return revisions_[hash{}(k)%revisions_.size()];}
 public:
+    static std::uint64_t version(api::descriptor_heap heap,std::uint32_t offset){
+        return heap.handle ? revision({heap.handle,offset}).load(std::memory_order_acquire)+1 : 0;
+    }
     struct texture_view {api::resource resource{};api::resource_view_desc desc{};};
 private:
     // A temporary resource can die while multiple workers are recording the
@@ -356,6 +369,15 @@ private:
         struct entry {Value value;std::size_t index;};
         std::unordered_map<key,entry,hash> records_;
         std::unordered_map<std::uint64_t,std::vector<key>> by_resource_;
+        // A zero count proves absence. All hits still use the exact key.
+        // Counters fit the bounded registry, including a worst-case collision.
+        std::vector<std::uint32_t> occupancy_=std::vector<std::uint32_t>(16384);
+        auto &bucket(key k){return occupancy_[hash{}(k)%16384];}
+        static void invalidate(key k){
+            if constexpr(std::is_same_v<Value,api::buffer_range>)
+                revision(k).fetch_add(1,std::memory_order_release);
+        }
+        void retire(key k){invalidate(k);--bucket(k);}
         void unlink(const entry &e){
             auto group=by_resource_.find((e.value.*Resource).handle);
             auto &keys=group->second;
@@ -367,21 +389,30 @@ private:
             if(keys.empty())by_resource_.erase(group);
         }
     public:
-        void clear(){records_.clear();by_resource_.clear();}
+        void clear(){
+            for(const auto &item:records_)retire(item.first);
+            records_.clear();by_resource_.clear();
+        }
         std::optional<Value> find(key slot)const{
+            if(!occupancy_[hash{}(slot)%16384])return {};
             const auto it=records_.find(slot);
             return it==records_.end()?std::optional<Value>{}:it->second.value;
         }
         void erase(key slot){
+            if(!bucket(slot))return;
             auto it=records_.find(slot);
-            if(it!=records_.end()){unlink(it->second);records_.erase(it);}
+            if(it!=records_.end()){retire(slot);unlink(it->second);records_.erase(it);}
         }
         void assign(key slot,const Value &value){
             auto it=records_.find(slot);
             if(it!=records_.end()){
+                invalidate(slot);
                 if(it->second.value.*Resource==value.*Resource){it->second.value=value;return;}
                 unlink(it->second);
-            }else if(records_.size()>=Limit){clear();return;}
+            }else{
+                if(records_.size()>=Limit){clear();return;}
+                ++bucket(slot);
+            }
             auto &keys=by_resource_[(value.*Resource).handle];
             records_.insert_or_assign(slot,entry{value,keys.size()});
             keys.push_back(slot);
@@ -389,12 +420,12 @@ private:
         void erase_resource(api::resource resource){
             auto group=by_resource_.find(resource.handle);
             if(group==by_resource_.end())return;
-            for(const auto &slot:group->second)records_.erase(slot);
+            for(const auto &slot:group->second){retire(slot);records_.erase(slot);}
             by_resource_.erase(group);
         }
         void erase_heap(api::descriptor_heap heap){
             for(auto it=records_.begin();it!=records_.end();){
-                if(it->first.heap==heap.handle){unlink(it->second);it=records_.erase(it);}
+                if(it->first.heap==heap.handle){retire(it->first);unlink(it->second);it=records_.erase(it);}
                 else ++it;
             }
         }
@@ -666,7 +697,7 @@ public:
 // A scene pass often submits thousands of meshes under one root camera CBV.
 // An equivalent draw adds no new view to the list's existing proof. A
 // different shader must have the same reflected layout. A single table slot
-// may repeat only if no descriptor mutation has occurred since resolution.
+// may repeat only if its resolved CBV has not changed since resolution.
 // Submission still rechecks every alias and reads the buffer itself.
 struct direct_draw {
     std::uint64_t epoch{},pipeline{},layout{},key{};
@@ -761,7 +792,7 @@ class tracker {
     std::atomic<std::uint64_t> draw_epoch_{1};
     // Invalidate before mutation under mutex_. Cache publication also owns
     // mutex_, so readers observing a new generation cannot reuse old proof.
-    std::atomic<std::uint64_t> metadata_epoch_{1},descriptor_epoch_{1},cached_nonwriters_{};
+    std::atomic<std::uint64_t> metadata_epoch_{1},cached_nonwriters_{};
     void publish_extent(const expected_view &v){
         const auto extent=(std::uint64_t(v.width)<<32)|v.height;
         if(target_extent_.exchange(extent,std::memory_order_release)!=extent)++draw_epoch_;
@@ -784,7 +815,8 @@ class tracker {
            !viewport_matches(s.viewport,target))return false;
         const auto *m=bucket.metadata->find(cmd->get_device(),metadata_epoch_.load(std::memory_order_acquire),s.pipeline,s.root_layout);
         if(m && m->access==depth_access::read_only){cached_nonwriters_.fetch_add(1,std::memory_order_relaxed);return false;}
-        return !s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire),m,descriptor_epoch_.load(std::memory_order_acquire));
+        const auto &slot=s.last_direct.table;
+        return !s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire),m,descriptor_buffers::version(slot.heap,slot.offset));
     }
     expected_view expected_{};
     std::uint64_t generation_{1};
@@ -940,7 +972,7 @@ class tracker {
                 if(via_table && selected.table_count!=1)return;
                 cache.remember({device,metadata_epoch_.load(),state.pipeline,state.root_layout,root_key,access,reflected});
                 state.last_direct={draw_epoch_.load(),state.pipeline,state.root_layout,root_key,state.source_depth,range,state.viewport,
-                                   reflected,selected.tables[0],via_table?descriptor_epoch_.load():0};
+                                   reflected,selected.tables[0],via_table?descriptor_buffers::version(selected.tables[0].heap,selected.tables[0].offset):0};
             };
             for(const auto &cached:state.native_bindings){
                 if(cached.depth==state.source_depth && cached.buffer==range.buffer && cached.offset==range.offset && cached.layout==reflected &&
@@ -1118,7 +1150,7 @@ public:
     void destroy_resource(api::device *device,api::resource resource) {
         if (!compatible_.load()) return;
         auto lock=metadata_lock(profile_category::resource_release);
-        ++descriptor_epoch_;devices_[device].descriptors.erase_resource(resource);
+        devices_[device].descriptors.erase_resource(resource);
         if(!armed_.load())return;
         submitted_.erase(device,resource);
         presentations_.erase(device,resource);
@@ -1235,7 +1267,7 @@ public:
         if(!compatible_.load() || !updates)return;
         // D3D12Device::CreateConstantBufferView emits this after creating the
         // real CBV; non-CBV overwrites must erase previously tracked CBVs too.
-        auto lock=metadata_lock(profile_category::descriptor_update);++descriptor_epoch_;auto &descriptors=devices_[device].descriptors;
+        auto lock=metadata_lock(profile_category::descriptor_update);auto &descriptors=devices_[device].descriptors;
         if(count>4096){descriptors.clear();return;}
         for(std::uint32_t u=0;u<count;++u){const auto &update=updates[u];if(!update.table.handle)continue;
             api::descriptor_heap heap{};std::uint32_t offset{};
@@ -1259,7 +1291,7 @@ public:
     }
     void copy_descriptor_tables(api::device *device,std::uint32_t count,const api::descriptor_table_copy *copies){
         if(!compatible_.load() || !copies)return;
-        auto lock=metadata_lock(profile_category::descriptor_copy);++descriptor_epoch_;auto &descriptors=devices_[device].descriptors;
+        auto lock=metadata_lock(profile_category::descriptor_copy);auto &descriptors=devices_[device].descriptors;
         if(count>4096){descriptors.clear();return;}
         for(std::uint32_t i=0;i<count;++i){const auto &copy=copies[i];if(!copy.dest_table.handle)continue;
             if(profile_.enabled&&copy.count)++profile_.descriptor_copy_counts[copy.count==1?0:copy.count<=8?1:copy.count<=64?2:3];

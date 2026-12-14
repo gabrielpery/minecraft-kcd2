@@ -1,6 +1,9 @@
 package dev.minecome.hud;
 
 import dev.minecome.gameplay.GameplayMode;
+import dev.minecome.terrain.GroundPatch;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
@@ -61,6 +64,7 @@ public final class GameplayWireTests {
         for(var t:behind)check(t.face().column()==2&&t.right()-t.left()<160&&t.top()-t.bottom()<260);
         var near=GameplayBlockViews.pack(view,java.util.List.of(net.minecraft.util.math.BlockPos.ORIGIN));
         check(near.size()==5);
+        for(var t:near)check(t.left()==0&&t.bottom()==0&&t.right()==1024&&t.top()==1024);
         var around=new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
         for(var f:GameplayBlockViews.sides(view))around.add(net.minecraft.util.math.BlockPos.ofFloored(f.forward().multiply(6)));
         var full=GameplayBlockViews.pack(view,around);
@@ -75,13 +79,72 @@ public final class GameplayWireTests {
             var planes=face.planes();
             var centre=face.forward().multiply(5);
             var far=net.minecraft.util.math.BlockPos.ofFloored(centre);
-            check(face.intersects(far,eye)&&!face.intersects(net.minecraft.util.math.BlockPos.ofFloored(centre.negate()),eye));
+            check(GameplayBlockViews.visible(planes,far,eye)&&!GameplayBlockViews.visible(planes,BlockPos.ofFloored(centre.negate()),eye));
             check(GameplayBlockViews.visible(planes,new dev.minecome.terrain.GroundPatch.Slab(-20,-20,-20,20,20,20),eye));
             for(double d:new double[]{0,.5,1,1.5}){
                 var p=centre.add(face.right().multiply(5*face.tanX()*d)).add(face.up().multiply(5*face.tanY()*d));
                 var slab=new dev.minecome.terrain.GroundPatch.Slab(p.x-.02,p.y-.02,p.z-.02,p.x+.02,p.y+.02,p.z+.02);
                 check(GameplayBlockViews.visible(planes,slab,eye)==(d<=1));
             }
+        }
+        croppedTiles(view);
+    }
+    private static void croppedTiles(GameplayWorldRenderer.View view){
+        var eye=view.origin();
+        var separated=java.util.List.of(new BlockPos(-8,2,10),new BlockPos(7,-3,10));
+        var pair=GameplayBlockViews.pack(view,separated);
+        check(pair.size()==2);
+        for(var t:pair){
+            check(t.face().column()==2&&t.right()-t.left()<120&&t.top()-t.bottom()<160);
+            var planes=t.planes();
+            check(GameplayBlockViews.visible(planes,separated.get(0),eye)!=GameplayBlockViews.visible(planes,separated.get(1),eye));
+            check(!GameplayBlockViews.visible(planes,new GroundPatch.Slab(-1,-3,9,1,4,12),eye));
+            check(GameplayBlockViews.visible(planes,new GroundPatch.Slab(-12,-3,9,12,4,12),eye));
+        }
+        check(pair.get(0).right()<pair.get(1).left());
+
+        // A vertical seam through a cell retains its model and overlapping
+        // terrain on both sides. Test both halves of all five face bases.
+        for(var f:GameplayBlockViews.sides(view)){
+            var seam=f.forward().multiply(8);
+            var shifted=Vec3d.ofCenter(BlockPos.ORIGIN).subtract(seam);
+            for(int i=0;i<2;i++){
+                var planes=new GameplayBlockViews.Tile(f,i*512,0,(i+1)*512,1024).planes();
+                check(GameplayBlockViews.visible(planes,BlockPos.ORIGIN,shifted));
+                check(GameplayBlockViews.visible(planes,new GroundPatch.Slab(0,0,0,1,1,1),shifted));
+                var p=seam.add(f.right().multiply((i==0?-1:1)*4*f.tanX()));
+                check(GameplayBlockViews.visible(planes,BlockPos.ofFloored(p),eye));
+                check(!GameplayBlockViews.visible(planes,BlockPos.ofFloored(seam.multiply(2).subtract(p)),eye));
+            }
+        }
+        var rear=GameplayBlockViews.sides(view)[2];
+        var high=new GameplayBlockViews.Tile(rear,0,600,1024,1024).planes();
+        check(GameplayBlockViews.visible(high,new BlockPos(0,0,10),eye));
+        check(!GameplayBlockViews.visible(high,new GroundPatch.Slab(0,0,10,1,1,11),eye));
+
+        // All 32 blocks used to be submitted into every child. Independently
+        // project actual model corners to prove the remaining draws cover them.
+        var wall=new java.util.ArrayList<BlockPos>();
+        for(int x=-4;x<4;x++)for(int y=-2;y<2;y++)wall.add(new BlockPos(x,y,5));
+        var tiles=GameplayBlockViews.pack(view,wall);
+        check(tiles.size()==5);
+        int draws=0;
+        for(int i=0;i<tiles.size();i++){
+            var t=tiles.get(i);
+            check(t.face().column()==2&&t.left()>=0&&t.bottom()>=0&&t.left()<t.right()&&t.bottom()<t.top()&&t.right()<=1024&&t.top()<=1024);
+            for(int j=0;j<i;j++){
+                var other=tiles.get(j);
+                check(t.left()>=other.right()||t.right()<=other.left()||t.bottom()>=other.top()||t.top()<=other.bottom());
+            }
+            var planes=t.planes();
+            for(var cell:wall)if(GameplayBlockViews.visible(planes,cell,eye))draws++;
+        }
+        check(draws>=wall.size()&&3*draws<2*wall.size()*tiles.size());
+        for(var cell:wall)for(int corner=0;corner<8;corner++){
+            double x=cell.getX()+(corner&1),y=cell.getY()+((corner&2)==0?0:1.5),z=cell.getZ()+((corner&4)==0?0:1);
+            double u=512*(1-x/(z*rear.tanX())),v=512*(1+y/(z*rear.tanY()));
+            check(tiles.stream().anyMatch(t->u>=t.left()&&u<=t.right()&&v>=t.bottom()&&v<=t.top()&&
+                    GameplayBlockViews.visible(t.planes(),cell,eye)));
         }
     }
     private static void cameraCaptureCadence(){

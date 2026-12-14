@@ -104,6 +104,7 @@ std::atomic<std::uint64_t> depth_reprojected{0},depth_warp_rejected{0},depth_str
 std::atomic<std::uint64_t> depth_surround{0},depth_reverse{0};
 std::atomic<std::uint64_t> depth_rotation{0},depth_adaptive{0},depth_full_height{0};
 std::atomic<std::uint64_t> depth_compact{0},depth_empty{0};
+std::atomic<std::uint64_t> depth_offscreen_strip{0};
 // Five-second evidence must describe completed frames, not an atomic counter
 // read midway through one frame's considered/outcome/readiness updates.
 std::mutex depth_counters_mutex;
@@ -792,6 +793,7 @@ struct Service {
                         << ",\"surround_frames\":" << depth_surround.load() << ",\"reverse_frames\":" << depth_reverse.load()
                         << ",\"rotation_frames\":" << depth_rotation.load() << ",\"adaptive_frames\":" << depth_adaptive.load()
                         << ",\"compact_frames\":" << depth_compact.load() << ",\"empty_frames\":" << depth_empty.load()
+                        << ",\"offscreen_strips\":" << depth_offscreen_strip.load()
                         << ",\"full_height_frames\":" << depth_full_height.load()
                         << ",\"presentation_seals\":" << depth_stats.presentation_seals << ",\"presentation_accepted\":" << depth_stats.presentation_accepted
                         << ",\"presentation_identity\":" << depth_stats.presentation_identity << ",\"presentation_missing\":" << depth_stats.presentation_missing
@@ -1804,11 +1806,16 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
             ++depth_surround;
             if(depth::dot(warp->source_forward,warp->target_forward)<0)++depth_reverse;
         }
-        const auto &bounds=state.uploaded_bounds;
+        auto bounds=state.uploaded_bounds;
+        if(bounds.bottom[2] && bounds.top[2]<=hud::WorldBounds::compact_limit &&
+           minecome::world_reprojection::strip_outside(*warp,h.panels,h.crops,h.near_plane)){
+            bounds.bottom={0,1,0};
+            ++depth_offscreen_strip;
+        }
         runtime->set_uniform_value_bool(state.warp_ready,bounds.count()!=0);
         // hide() disables both techniques at the start of every callback.
         // Only read bounds from the exact resident publication.
-        if(!bounds.count())++depth_empty;
+        if(!bounds.count()){if(!state.uploaded_bounds.count())++depth_empty;}
         else if(warp->rotation_only)++depth_rotation;
         else if(bounds.compact()){
             runtime->set_uniform_value_int(state.warp_uniforms[20],bounds.top.data(),3);

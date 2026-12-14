@@ -9,10 +9,11 @@ namespace minecome::hud {
 // overlapping fragments tie in the depth resolve. Splitting at row 560
 // works both with and without a strip of secondary views.
 struct WorldBounds {
+    static constexpr int compact_limit=1280*180;
     using Rect=std::array<int,3>; // first pixel, width (nonzero), pixel count
     Rect top{0,1280,1280*560},bottom{1280*560,1280,1280*160};
     int count() const {return top[2]+bottom[2];}
-    bool compact() const {return count()>0 && count()<=1280*180;}
+    bool compact() const {return count()>0 && count()<=compact_limit;}
 };
 
 // Worker only. Conservative all-byte test on actual premultiplied world

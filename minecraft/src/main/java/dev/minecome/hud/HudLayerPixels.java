@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 /** Format2: overlay RGBA, world RGBA, raw GL depth float32; each plane is equally sized. */
 final class HudLayerPixels {
     private static final VarHandle RGBA=MethodHandles.byteArrayViewVarHandle(int[].class,ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle PAIR=MethodHandles.byteArrayViewVarHandle(long[].class,ByteOrder.LITTLE_ENDIAN);
+    private static final long PAIR_ALPHA=0xff000000ff000000L;
     private static final byte[] STRAIGHT=straightAlphaTable();
     private HudLayerPixels() {}
     private static byte[] straightAlphaTable(){
@@ -52,7 +54,18 @@ final class HudLayerPixels {
         if(result==bottomUp)throw new IllegalArgumentException("Layer conversion requires independent buffers");
         for(int p=0;p<2;p++)for(int y=0;y<height;y++){
             int source=p*plane+(height-1-y)*row,destination=p*plane+y*row;
-            for(int x=0;x<row;x+=4){
+            // Most rows start with large transparent or solid regions. Process two
+            // pixels per load until the first mixed pair, then finish the row
+            // scalarly, including an odd trailing pixel. Clear hidden RGB too.
+            int x=0;
+            for(;x<=row-8;x+=8){
+                long pair=(long)PAIR.get(bottomUp,source+x);
+                long alpha=pair&PAIR_ALPHA;
+                if(alpha==0)pair=0;
+                else if(alpha!=PAIR_ALPHA)break;
+                PAIR.set(result,destination+x,pair);
+            }
+            for(;x<row;x+=4){
                 int pixel=(int)RGBA.get(bottomUp,source+x),alpha=pixel>>>24;
                 // Every destination byte must be overwritten, including last frame's opaque pixels.
                 if(alpha==0)pixel=0;

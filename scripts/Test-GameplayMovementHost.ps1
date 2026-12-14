@@ -208,16 +208,19 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[i
         }
     }
     & $script:originalPublish $Temporary $Destination $RetryMilliseconds
-    # End the assembly case after a matched pair, so cancellation cannot
-    # interrupt the intentional gap between early aim and movement publication.
-    if($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $Destination -ceq $ViewFile -and $views -ge 2){$Shared['FixtureCancel'].Cancel()}
+    # Stop successful camera fixtures at the requested matched pair. Polling
+    # the previous snapshot from the controller can race the next early aim.
+    # The pipeline case independently cancels DURING its final delayed write.
+    if($WorldBlocks -and $Destination -ceq $ViewFile -and $views+1 -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses){
+        $Shared['FixtureCancel'].Cancel()
+    }
     if($capture){$queueKey=if($Destination -ceq $ViewFile){'FixturePublications'}else{'FixtureAimPublications'};$Shared[$queueKey].Enqueue([pscustomobject]@{Sequence=[long]$capture.seq;UtcMs=[long]$capture.utc_ms;StartedUtc=$started;CompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()})}
 }
 $script:fixtureSequence=0L
 $script:fixtureUnterminated=$false
 $script:fixtureBufferedSequence=0L
 $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
-function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds){
+function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds,[scriptblock]$AfterDispatch){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
     if($WorldBlocks -and $Context.FixtureFault -in @('pipeline','assembly') -and $pendingViewRequest -and $body.Contains('GameplayMovementPose(')){
@@ -275,7 +278,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $Shared['FixtureSamples'][[string]$r.seq]=[pscustomobject]@{GateStarted=$script:fixtureGateStarted;GateFinished=$script:fixtureGateFinished;RequestedUtc=$requestedUtc;ExecutedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
             # Simulate a late receipt after one good sample. The worker must
             # retain sample1's UTC, even when the transport returns sample2.
-            if($Context.FixtureFault -eq 'receipt_delay' -and $r.seq -ge 2){Start-Sleep -Milliseconds 270}
+            if($Context.FixtureFault -eq 'receipt_delay' -and $r.seq -ge 2){
+                if($AfterDispatch){$null=& $AfterDispatch;$AfterDispatch=$null}
+                Start-Sleep -Milliseconds 270
+            }
             $r.eye=@{x=1.;y=2.;z=4.62};$r.aim_direction=@{x=1.;y=0.;z=0.}
             $r.camera=@{x=1.;y=-1.;z=4.62};$r.camera_forward=@{x=0.;y=-1.;z=0.};$r.camera_up=@{x=0.;y=0.;z=1.}
             $r.perspective=$Context.FixturePerspective;$r.fov=1.2
@@ -305,7 +311,19 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             [IO.File]::WriteAllText($CombatState.Projectiles.SnapshotFile,($guest|ConvertTo-Json -Depth 8 -Compress))
             $Shared['FixtureProjectileCreated']=$requestUtc
             [MineCome.Tests.DelayedGameplayLog]::Append($Context.GameLog,$line,180)
-        }elseif($WorldBlocks -and $Context.FixtureFault -in @('pipeline','prefetch_slow') -and $r.event -eq 'view'){[MineCome.Tests.DelayedGameplayLog]::Append($Context.GameLog,$line,60)}else{[IO.File]::AppendAllText($Context.GameLog,$line)}
+        }elseif($WorldBlocks -and $Context.FixtureFault -in @('pipeline','prefetch_slow') -and $r.event -eq 'view'){[MineCome.Tests.DelayedGameplayLog]::Append($Context.GameLog,$line,60)}
+        elseif($WorldBlocks -and $Context.FixtureFault -eq 'prefetch_http' -and $r.event -eq 'view' -and $r.seq -eq 1){[MineCome.Tests.DelayedGameplayLog]::Append($Context.GameLog,$line,30)}
+        else{[IO.File]::AppendAllText($Context.GameLog,$line)}
+    }
+    # The command and its delayed log receipt are now in flight. Only
+    # the HTTP response is withheld, after the identity and command gates.
+    $delayHttp=$WorldBlocks -and $Context.FixtureFault -eq 'prefetch_http' -and $r.event -eq 'view' -and $r.seq -eq 2
+    if($delayHttp){$Shared['FixtureBeforeSend']=[IO.File]::Exists($ViewFile)}
+    if($AfterDispatch){$null=& $AfterDispatch}
+    if($delayHttp){
+        $Shared['FixtureViewDuringHttp']=[IO.File]::ReadAllText($ViewFile)|ConvertFrom-Json
+        Start-Sleep -Milliseconds 60
+        $Shared['FixtureHttpResponse']=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
     $script:fixtureSequence++
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;seq=$script:fixtureSequence;utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();source_ms=$script:fixtureSequence*10;position=@{x=1.;y=2.;z=3.}}
@@ -355,7 +373,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='cleanup_body'},@{Perspective=1;Fault='cleanup_hidden'},@{Perspective=1;Fault='cleanup_missing'},
         @{Perspective=1;Fault='cleanup_type'},@{Perspective=1;Fault='perspective_cleanup'},@{Perspective=0;Fault='buffered_view'},
         @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='assembly'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},
-        @{Perspective=1;Fault='';Boxes=512},@{Perspective=1;Fault='';CameraFault='incomplete'},
+        @{Perspective=1;Fault='prefetch_http'},@{Perspective=1;Fault='';Boxes=512},@{Perspective=1;Fault='';CameraFault='incomplete'},
         @{Perspective=1;Fault='';CameraFault='mutate'},@{Perspective=1;Fault='';CameraFault='regress'},@{Perspective=1;Fault='';CameraFault='fresh'})){
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
@@ -374,7 +392,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $cameraFault=if($case.ContainsKey('CameraFault')){[string]$case['CameraFault']}else{''}
         $minimumPoses=if($boxCount -gt 32){[int][Math]::Ceiling($boxCount/32.0)+3}elseif($cameraFault){6}else{3}
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -eq 'projectile_wait'){New-GameplayCombatState $identity $directory $expires}else{$null}
         $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($false).AddArgument($true).AddArgument($combatState)
@@ -416,6 +434,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $aim=Get-Content -LiteralPath $aimFile -Raw|ConvertFrom-Json;$view=Get-Content -LiteralPath $viewFile -Raw|ConvertFrom-Json
             $first=$shared['FixtureSamples']['1']
             Require ($view.seq -eq 1 -and $aim.seq -eq 1 -and $view.utc_ms -eq $aim.utc_ms -and $view.utc_ms -le $first.ExecutedUtc) 'Late receipt renewed or replaced the previous camera sample.'
+        }elseif($case.Fault -eq 'prefetch_http'){
+            Require (-not $s.Failure -and $s.ViewCount -ge 3 -and $shared.ContainsKey('FixtureHttpResponse')) 'Slow HTTP prefetch did not finish.'
+            $prior=$shared['FixtureViewDuringHttp'];$first=$shared['FixtureSamples']['1'];$second=$shared['FixtureSamples']['2']
+            $timing=@($s.ViewTiming.Samples|Where-Object Sequence -eq 1)[0]
+            Require (-not $shared['FixtureBeforeSend'] -and $prior.seq -eq 1 -and $prior.utc_ms -eq $first.RequestedUtc) 'View did not overlap its successor or lost its original sample timestamp.'
+            Require ($timing.AimPublicationUtcMs -le $second.ExecutedUtc -and $second.ExecutedUtc -le $timing.ViewPublicationUtcMs -and $timing.ViewPublicationUtcMs -lt $shared['FixtureHttpResponse']) 'Prior movement view waited for the next HTTP response or overtook aim.'
+            Write-Output ('HOST_HTTP_PREFETCH prior_view_ahead_ms='+($shared['FixtureHttpResponse']-$timing.ViewPublicationUtcMs))
         }elseif($case.Fault -eq 'prefetch_slow'){
             Require (-not $s.Failure -and $s.ViewCount -eq 0 -and $s.LastView.seq -ge 1 -and $shared['FixtureSamples'].Count -ge 2) 'Slow prefetch did not complete/cancel its pending native query normally.'
             Require (-not [IO.File]::Exists($viewFile) -and [IO.File]::Exists($aimFile)) 'Slow prefetch did not retain the earlier fresh aim while rejecting the expired legacy view.'

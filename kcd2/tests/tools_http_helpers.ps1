@@ -24,6 +24,15 @@ $env:ALL_PROXY = $env:HTTP_PROXY
 $env:NO_PROXY = ''
 $result = Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body'
 Assert-True ($result.StatusCode -eq 200 -and $result.Body -eq 'diagnostic-body') 'HTTP status/body were not preserved'
+$callback = @{ count = 0 }
+$responses = @(Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body' -AfterDispatch {
+    $callback.count++
+    'local publication output'
+})
+Assert-True ($callback.count -eq 1 -and $responses.Count -eq 1 -and $responses[0].Body -eq 'diagnostic-body') 'Prefetch callback changed the response'
+Assert-Fails { Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body' -AfterDispatch { throw 'local publication failed' } } 'local publication failed'
+Assert-Fails { Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/status-error' -AfterDispatch { $callback.count++ } } 'HTTP 500'
+Assert-True ($callback.count -eq 2) 'An HTTP response was required before dispatching independent local work'
 Assert-Fails { Invoke-MineComeToolsRequest -Port $Port -PathAndQuery 'http://example.invalid/api' } 'relative'
 Assert-Fails { Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '//example.invalid/api' } 'relative'
 Assert-Fails { Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body#fragment' } 'fixed'
