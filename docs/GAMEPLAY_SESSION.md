@@ -1081,6 +1081,20 @@ They exclude native composition, display scanout and the time before KCD2
 sampled the view. Overall camera report percentiles mix limits in a sweep.
 Use the per-phase report for comparisons.
 
+With the normal raw Play layout, compatible drivers copy depth into the
+mapped pixel buffer using a compute shader. The original depth read is
+available on unsupported hardware and when other bindings are in use.
+The final GPU fence still covers the entire frame. A verified camera
+with no owned blocks now sends the same raw images with zero side panels.
+The primary view uses all 720 rows in that case.
+
+The optional Gradle task `hudDepthTransferTest` compares the GPU output
+to a conventional depth read on a real OpenGL context. Run it separately
+from a live session. To check a saved courtyard run, pass
+`-RequireGpuDepth` to `Test-GameplayCameraTurnEvidence.ps1` alongside
+`-RequireContinuousTurns`. This requires every direct depth transfer to
+use the GPU. Omit the flag for historical or fallback runs.
+
 For a closer comparison add `-MeasureComposition` to `-Replay Courtyard
 -MeasureBaseline -MeasureWorkload`. This adds a stationary camera sweep
 before the HUD attaches and repeats it after both sides confirm input.

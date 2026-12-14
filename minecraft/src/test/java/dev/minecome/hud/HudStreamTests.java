@@ -173,6 +173,13 @@ public final class HudStreamTests {
         check(HudStreamProducer.rawPayload(live,true,planes)==planes,"Raw transport uses the original PBO array");
         ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).putInt(188,0x3256434d);
         check(Arrays.equals(live,original),"MCV2 changes only the version marker, preserving adaptive crops and timestamps");
+        var empty=eligible.deepCopy();
+        empty.add("tiles",GameplayBlockViews.encode(java.util.List.of()));
+        byte[] noBlocks=HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,empty);
+        var emptyHeader=ByteBuffer.wrap(noBlocks).order(ByteOrder.LITTLE_ENDIAN);
+        check(HudStreamProducer.rawPayload(noBlocks,true,planes)==planes&&emptyHeader.getInt(188)==0x3256434d&&
+                emptyHeader.getInt(192)==0x3150434d&&Arrays.equals(noBlocks,196,246,new byte[50],0,50),
+                "Play without owned blocks keeps the full-height adaptive layout and raw planes");
         for(byte[] legacy:new byte[][]{head.array(),feedback.array(),full.array(),packed.array(),
                 HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,2,3,2,eligible),
                 HudStreamProducer.header(id,456,88,0,0,0,0,0,0,0,3,2,null),

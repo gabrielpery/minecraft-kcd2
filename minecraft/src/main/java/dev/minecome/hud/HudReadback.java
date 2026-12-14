@@ -51,6 +51,11 @@ final class HudReadback implements AutoCloseable {
         int release(){int index=slot;slot=-1;return index;}
     }
     private final WorldStage staged=new WorldStage();
+    private final HudDepthTransfer depthTransfer=new HudDepthTransfer();
+    private long packedDepth;
+    private static final int[] STORES={GL11.GL_PACK_ALIGNMENT,GL11.GL_PACK_ROW_LENGTH,GL11.GL_PACK_SKIP_ROWS,
+            GL11.GL_PACK_SKIP_PIXELS,GL11.GL_PACK_SWAP_BYTES};
+    private final int[] previous=new int[STORES.length];
     private long directReads,directPairs,directDiscards,directBusyFallbacks;
     private boolean persistent,storageSupported;
     private long mappedFrames,mappingFallbacks,mappedAllocations;
@@ -124,8 +129,7 @@ final class HudReadback implements AutoCloseable {
         Slot free=slots[index];
         int pack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING), read=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int targetRead=-1,worldRead=-1;
-        int[] stores={GL11.GL_PACK_ALIGNMENT,GL11.GL_PACK_ROW_LENGTH,GL11.GL_PACK_SKIP_ROWS,GL11.GL_PACK_SKIP_PIXELS,GL11.GL_PACK_SWAP_BYTES};
-        int[] previous=new int[stores.length];for(int i=0;i<stores.length;i++)previous[i]=GL11.glGetInteger(stores[i]);
+        int changed=0;
         try {
             if(!finishWorld)free.share=false;
             if(free.mapping!=null&&(free.width!=framebuffer.textureWidth||free.height!=framebuffer.textureHeight||free.bytes!=size))
@@ -151,11 +155,17 @@ final class HudReadback implements AutoCloseable {
                 free.width=framebuffer.textureWidth;free.height=framebuffer.textureHeight;free.bytes=size;
             }
             free.layered=layered;
-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer.fbo);
+            if(read!=framebuffer.fbo)GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer.fbo);
             targetRead=GL11.glGetInteger(GL11.GL_READ_BUFFER);
             if(targetRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT,1);
-            for(int i=1;i<stores.length;i++)GlStateManager._pixelStore(stores[i],0);
+            // RGBA8 and float depth both have four bytes per pixel.
+            // The normal pack defaults already produce tightly packed rows.
+            for(int i=0;i<STORES.length;i++){
+                int value=GL11.glGetInteger(STORES[i]);
+                if(i==0?(free.width*4)%value==0:value==0)continue;
+                previous[i]=value;changed|=1<<i;
+                GlStateManager._pixelStore(STORES[i],i==0?1:0);
+            }
             if(pairedFenceDiagnostics){
                 free.preReadFence=GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE,0);
                 if(free.preReadFence==0)throw new IllegalStateException("HUD pre-read GL fence creation failed");
@@ -168,7 +178,9 @@ final class HudReadback implements AutoCloseable {
                     if(worldRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
                 }else staged.reserve(index,framebuffer.fbo,free.width,free.height,System.currentTimeMillis());
                 GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,(long)plane);
-                GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,2L*plane);
+                if(worldOnly&&free.mapping!=null&&depthTransfer.copy(world.getDepthAttachment(),free.buffer,free.width,free.height)){
+                    packedDepth++;
+                }else GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,2L*plane);
                 if(worldOnly){
                     free.enqueuedAt=begun;directReads++;
                     return true;
@@ -184,7 +196,7 @@ final class HudReadback implements AutoCloseable {
             deleteFences(free);free.enqueuedAt=0;free.metadata=null;
             discardStagedWorld();throw failure;
         } finally {
-            for(int i=0;i<stores.length;i++)GlStateManager._pixelStore(stores[i],previous[i]);
+            for(int i=0;i<STORES.length;i++)if((changed&(1<<i))!=0)GlStateManager._pixelStore(STORES[i],previous[i]);
             // GL_READ_BUFFER belongs to the FBO on which it was selected.
             if(worldRead>=0&&worldRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(worldRead);
             if(targetRead>=0&&targetRead!=GL30.GL_COLOR_ATTACHMENT0){
@@ -192,7 +204,7 @@ final class HudReadback implements AutoCloseable {
                 GL11.glReadBuffer(targetRead);
             }
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,pack);
-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
+            if(read!=framebuffer.fbo||worldRead>=0)GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
         }
     }
     void poll(Consumer<Completed> consumer) {
@@ -262,6 +274,8 @@ final class HudReadback implements AutoCloseable {
         maxPendingAge=Math.max(maxPendingAge,pendingAge);
         var result=new JsonObject();result.addProperty("capture_calls",captureCalls);result.addProperty("enqueued",enqueued);result.addProperty("busy_skips",busySkips);
         result.addProperty("direct_world_reads",directReads);result.addProperty("direct_world_pairs",directPairs);
+        result.addProperty("gpu_depth_packs",packedDepth);
+        result.addProperty("gpu_depth_program",depthTransfer.status());
         result.addProperty("mapped_frames",mappedFrames);result.addProperty("mapping_fallbacks",mappingFallbacks);
         result.addProperty("storage_supported",storageSupported);result.addProperty("mapped_allocations",mappedAllocations);
         result.addProperty("direct_world_discarded",directDiscards);result.addProperty("direct_world_busy_fallbacks",directBusyFallbacks);
@@ -294,6 +308,8 @@ final class HudReadback implements AutoCloseable {
     }
     @Override public void close(){
         discardStagedWorld();
-        RenderSystem.assertOnRenderThread();for(Slot slot:slots){deleteFences(slot);slot.releaseStorage();slot.enqueuedAt=0;slot.metadata=null;}
+        RenderSystem.assertOnRenderThread();
+        depthTransfer.close();
+        for(Slot slot:slots){deleteFences(slot);slot.releaseStorage();slot.enqueuedAt=0;slot.metadata=null;}
     }
 }

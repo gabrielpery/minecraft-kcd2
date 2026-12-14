@@ -1,5 +1,83 @@
 # MineCome progress — 2026-12-14
 
+## Background depth transfer
+
+Play uses a compute shader to copy Minecraft's depth texture directly
+into the depth plane of its mapped pixel buffer. It still
+renders at 1280 × 720, defaults to 60 FPS and uses point sampling. No
+installation or profile change is required. On the tested PC, this reduced
+Minecraft CPU time and camera age. KCD2 gained less than two FPS in the
+controlled standing comparison.
+
+**Live comparison.** Seven phases used one KCD2 tools process, one
+Minecraft client, a copied 60-block courtyard and a fixed 60 FPS limit.
+Temporary profiling code recorded render-thread wall time around the
+depth call and alternated how depth moved to the pixel buffer. The six
+standing pans ran in the order A, B, C, C, B, A. Each measured seconds
+3–18. The figures below average the two pans per method. The last two
+columns show individual pan timings.
+
+| Depth path and idle check | KCD2 FPS | MC rendered FPS | MC CPU cores | MC 3D engine | Depth call, median | Camera age, median / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · Original, 1 ms | 99.43 | 58.90 | 0.844 | 2.20% | 4.245 and 4.346 ms | 16 / 23 and 17 / 23 ms |
+| B · GPU, 1 ms | 100.76 | 59.05 | 0.600 | 2.72% | 0.031 and 0.031 ms | 13 / 20 and 13 / 19 ms |
+| C · GPU, 2 ms | 98.86 | 58.99 | 0.578 | 2.75% | 0.031 and 0.031 ms | 13 / 20 and 13 / 21 ms |
+
+Play uses B. The same process used roughly 29% less Minecraft CPU time
+per rendered frame than A, with a small increase in 3D engine use.
+The depth call returns while the GPU works. Its timing measures CPU
+time inside the call, including waits. It excludes later GPU work. Capture-to-publication
+fell from 8 / 11 ms to 5 / 7 ms. Camera age measures the direction
+used at draw until that image is published. It excludes input before
+the KCD2 sample, later reprojection and display. The final 36-stride
+walk in this comparison used C. It reprojected 2,838 of 2,838 frames
+through turns with 97.41 KCD2 and 58.99 Minecraft FPS.
+
+**Empty areas.** A separate 32-second Play session with no owned blocks
+used all 720 rows for the primary view and no side tiles. It published
+1,910 raw frames directly from the mapped buffers and averaged 58.88
+published FPS including startup. KCD2 recorded 2,655 full-height views
+and two initial missing samples. Minecraft saved and exited normally.
+
+**Production build.** The final run used B with all temporary profiling
+and switches removed. It compared three standing pans with a walk in
+the same process. All rates use the common 15-second pan interval,
+except the upload counter which samples the middle 10 seconds.
+
+| Route and limit | KCD2 FPS | MC rendered FPS | MC published FPS | HUD uploads/s | Camera age, median / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standing 60 | 99.74 | 59.01 | 59.01 | 58.00 | 13 / 20 ms |
+| Standing 70 | 98.46 | 68.58 | 68.58 | 66.49 | 13 / 19 ms |
+| Standing unlimited | 74.07 | 327.46 | 237.19 | 72.51 | 22 / 35 ms |
+| Walking 60 | 98.53 | 58.99 | 58.99 | 57.89 | 13 / 20 ms |
+
+The matching inactive pan reached 115.91 KCD2 FPS. The unlimited client
+often ran out of available readback buffers. Rendering faster than KCD2
+can display adds contention, so the launcher still defaults to 60.
+
+All 10,709 paired reads used GPU depth. During the walk, all 2,829
+world frames reprojected. The 36 strides covered 22.72 m in Minecraft
+and 22.82 m in KCD2. Peak turn speed was 242°/s. Replaying the recorded
+images through the shader gave 0.21 px worst centroid error, at least
+99.99% checker accuracy with translation, and no occlusion leaks.
+This measures shader alignment against the recorded camera, excluding
+any error in mapping the actual scenery to that camera.
+
+**Checks.** The OpenGL hardware test matched all 2,764,800 D24 depth
+samples bit for bit against conventional reads on three successive
+frames. It also checks both colour planes, binding restoration and
+fallback. Older or incompatible drivers use the previous readback.
+HUD, wire and movement tests passed, as did the native 19-transition
+upload replay. The launcher preflight and installed bundle hashes
+matched. All 22 Play save files and all 21 source fixture files were
+unchanged. Two earlier interrupted input sessions were excluded.
+
+Local evidence under `runtime/evidence` includes the following runs.
+
+- Depth comparison, `gameplay-kcd-20261214-182207-d477bee9644b4588bceee29f950196b2`
+- Empty world, `gameplay-kcd-20261214-182814-9a46fb2c1b424792b55abf8c2968defb`
+- Production sweep and walk, `gameplay-kcd-20261214-183513-23c8989d6a644922b472097b340d0efa`
+
 ## Minecraft frame rate comparison
 
 **Recommendation.** Keep the 60 FPS default. Double-clicking

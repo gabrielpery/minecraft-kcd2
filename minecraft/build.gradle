@@ -338,6 +338,13 @@ tasks.register('hudStreamTest', JavaExec) {
     mainClass = 'dev.minecome.hud.HudStreamTests'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
+// Optional hardware check. Requires a desktop OpenGL driver and no game process.
+tasks.register('hudDepthTransferTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.minecome.hud.HudDepthTransferTests'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
 tasks.register('hudInputTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath

@@ -2,7 +2,7 @@
 # Read-only replay of a Play smoke with a scripted camera sweep. Counters prove
 # compositor execution. They cannot measure pixel error or physical input lag.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$RequireContinuousTurns)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$RequireContinuousTurns,[switch]$RequireGpuDepth)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -55,6 +55,19 @@ if($capture.PSObject.Properties['direct_world_reads']){
         throw 'Unaccounted direct world capture.'
     }
     $worldReads=[ordered]@{paired=$capture.direct_world_pairs;discarded=$capture.direct_world_discarded;busy=$capture.direct_world_busy_fallbacks}
+    if($capture.PSObject.Properties['gpu_depth_packs']){
+        $packs=$capture.gpu_depth_packs
+        if($packs -isnot [long] -or $packs -lt 0 -or $packs -gt $capture.direct_world_reads -or
+           ($packs -gt 0 -and (!$capture.storage_supported -or $capture.mapped_allocations -lt 1))){
+            throw 'Inconsistent GPU depth transfer count.'
+        }
+        $worldReads.gpu_depth_packs=$packs
+        $worldReads.direct_depth_reads=$capture.direct_world_reads-$packs
+    }
+}
+if($RequireGpuDepth -and (!$worldReads -or !$worldReads.Contains('gpu_depth_packs') -or
+   $worldReads.gpu_depth_packs -le $worldReads.discarded -or $worldReads.direct_depth_reads -ne 0)){
+    throw 'Expected GPU packing for every direct world depth transfer.'
 }
 $replyCounts=$null
 if($movement.ViewTiming.PSObject.Properties['DirectReplies']){

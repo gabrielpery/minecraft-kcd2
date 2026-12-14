@@ -49,6 +49,7 @@ public final class GameplaySession {
     private final HudStreamLayout layout=HudStreamLayout.configured();
     private final HudReadback readback=new HudReadback();
     private GameplayCaptureCadence captureCadence;
+    private boolean rawLayers;
     private long postFlushCompletions,idlePolls,idleCompletions,thirdPolls,thirdCompletions;
     private long preDrawPolls,preDrawCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
@@ -462,7 +463,8 @@ public final class GameplaySession {
         if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
         captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
-        if(captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers"))readback.enablePersistent();
+        rawLayers=captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers");
+        if(rawLayers)readback.enablePersistent();
         output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);
         output.rateProbe=rateProbe;
         output.start();
@@ -663,7 +665,11 @@ public final class GameplaySession {
         var fb=client.getFramebuffer();
         // Only ordinary coupled play owns this layout. Image fixtures depend
         // on the original single-view pixel coordinates and lens.
-        boolean surround=!s.standalone && s.readbackPool!=null && !states.isEmpty() &&
+        // An empty owned set is also a complete survey of the side views.
+        // MCP1 with zero tiles preserves all 720 primary rows (McUsesStrip)
+        // and allows Play to keep sending the raw planes before the first build.
+        boolean surround=!s.standalone && s.readbackPool!=null &&
+                (!states.isEmpty()||s.rawLayers&&s.orientationFeedback()) &&
                 fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
         var tiles=surround?GameplayBlockViews.pack(view,states):null;
         return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);

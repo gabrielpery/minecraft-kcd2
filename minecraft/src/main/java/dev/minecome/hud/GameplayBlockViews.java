@@ -80,6 +80,7 @@ final class GameplayBlockViews {
         return pack(view,cells,p->false);
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
+        if(blocks.isEmpty())return List.of();
         return pack(view,blocks.keySet(),cell->{
             var state=blocks.get(cell);
             return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
