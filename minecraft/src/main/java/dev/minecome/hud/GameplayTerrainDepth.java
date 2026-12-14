@@ -21,6 +21,21 @@ import org.lwjgl.opengl.GL11;
  */
 final class GameplayTerrainDepth {
     private GameplayTerrainDepth(){}
+    static final int MIN_X=1,MAX_X=2,MIN_Y=4,MAX_Y=8,MIN_Z=16,MAX_Z=32,ALL_FACES=63;
+
+    // Coordinates are already relative to the eye. A ray into a convex box
+    // meets a facing side first, so its exit cannot win the LEQUAL test.
+    // When the near plane could remove the entry, keep all six sides.
+    // Use the actual view rotation for each panel, including tilted views.
+    static int depthFaces(Matrix4f rotation,float x0,float y0,float z0,float x1,float y1,float z1){
+        float nearestZ=rotation.m02()*(rotation.m02()>0?x1:x0)
+                +rotation.m12()*(rotation.m12()>0?y1:y0)
+                +rotation.m22()*(rotation.m22()>0?z1:z0);
+        if(nearestZ>=-.051f)return ALL_FACES; // .05 near distance plus a rounding margin
+        return (x0>0?MIN_X:x1<0?MAX_X:0)
+                |(y0>0?MIN_Y:y1<0?MAX_Y:0)
+                |(z0>0?MIN_Z:z1<0?MAX_Z:0);
+    }
 
     static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface){
         return render(matrices,origin,surface,null);
@@ -43,13 +58,14 @@ final class GameplayTerrainDepth {
                 if(vertices==null)vertices=Tessellator.getInstance().begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION);
                 float x0=(float)(slab.minX()-origin.x),y0=(float)(slab.minY()-origin.y),z0=(float)(slab.minZ()-origin.z);
                 float x1=(float)(slab.maxX()-origin.x),y1=(float)(slab.maxY()-origin.y),z1=(float)(slab.maxZ()-origin.z);
-                // Both faces matter when a captured step is viewed from its side.
-                quad(vertices,matrix,x0,y0,z0,x1,y0,z0,x1,y0,z1,x0,y0,z1);
-                quad(vertices,matrix,x0,y1,z0,x0,y1,z1,x1,y1,z1,x1,y1,z0);
-                quad(vertices,matrix,x0,y0,z0,x0,y1,z0,x1,y1,z0,x1,y0,z0);
-                quad(vertices,matrix,x0,y0,z1,x1,y0,z1,x1,y1,z1,x0,y1,z1);
-                quad(vertices,matrix,x0,y0,z0,x0,y0,z1,x0,y1,z1,x0,y1,z0);
-                quad(vertices,matrix,x1,y0,z0,x1,y1,z0,x1,y1,z1,x1,y0,z1);count++;
+                int faces=depthFaces(matrix,x0,y0,z0,x1,y1,z1);
+                if((faces&MIN_Y)!=0)quad(vertices,matrix,x0,y0,z0,x1,y0,z0,x1,y0,z1,x0,y0,z1);
+                if((faces&MAX_Y)!=0)quad(vertices,matrix,x0,y1,z0,x0,y1,z1,x1,y1,z1,x1,y1,z0);
+                if((faces&MIN_Z)!=0)quad(vertices,matrix,x0,y0,z0,x0,y1,z0,x1,y1,z0,x1,y0,z0);
+                if((faces&MAX_Z)!=0)quad(vertices,matrix,x0,y0,z1,x1,y0,z1,x1,y1,z1,x0,y1,z1);
+                if((faces&MIN_X)!=0)quad(vertices,matrix,x0,y0,z0,x0,y0,z1,x0,y1,z1,x0,y1,z0);
+                if((faces&MAX_X)!=0)quad(vertices,matrix,x1,y0,z0,x1,y1,z0,x1,y1,z1,x1,y0,z1);
+                count++;
             }
             if(vertices!=null)BufferRenderer.drawWithGlobalProgram(vertices.end());
             return count;

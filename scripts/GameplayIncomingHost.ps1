@@ -332,10 +332,19 @@ function Bind-GameplayIncomingActors($State,$Receipt){
 }
 function Read-GameplayIncomingClosedFiles([string]$Path){
     $files=[Collections.Generic.List[object]]::new()
-    foreach($entry in @(Get-ChildItem -LiteralPath $Path -File -ErrorAction Stop)){
+    # This runs on the camera thread for the new directory and up to
+    # eight previous ones. Enumerate each afresh, even if it was empty.
+    # Avoid setting up a PowerShell provider pipeline on every visit.
+    foreach($entry in [IO.DirectoryInfo]::new($Path).EnumerateFiles()){
         if($entry.Extension -cne '.json' -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $entry.Length -gt 1048576 -or $files.Count -ge 16){throw 'Incoming native directory contents invalid.'}
         $stream=[IO.FileStream]::new($entry.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-        try{$bytes=[byte[]]::new([int]$stream.Length);$stream.ReadExactly($bytes);$text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes);$doc=[Text.Json.JsonDocument]::Parse($text);$doc.Dispose()}finally{$stream.Dispose()}
+        try{
+            $length=$stream.Length
+            if($length -gt 1048576){throw 'Incoming native directory contents invalid.'}
+            $bytes=[byte[]]::new([int]$length);$stream.ReadExactly($bytes)
+            $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+            $doc=[Text.Json.JsonDocument]::Parse($text);$doc.Dispose()
+        }finally{$stream.Dispose()}
         $files.Add([pscustomobject]@{Name=$entry.Name;Text=$text})
     }
     return $files.ToArray()
@@ -397,6 +406,7 @@ function Update-GameplayIncomingEpochs($State,[long]$Now){
     }
 }
 function Get-GameplayIncomingFilesFingerprint([object[]]$Files){
+    if($null -eq $Files -or $Files.Length -eq 0){return ''}
     return (@($Files|ForEach-Object {$_.Name+'='+[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($_.Text))) }|Sort-Object) -join "`n")
 }
 function Get-GameplayIncomingCommands($State,[long]$Now){

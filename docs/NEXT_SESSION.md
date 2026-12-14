@@ -2,46 +2,55 @@
 
 ## Walking and fast camera turns
 
-Run `Play-MineCome.cmd`. The installed Play bundle is
-`runtime/hud-play-loop-20261214-g`. The test games exited normally.
-Keep the exact proxy, compiler, executable, add-on and shader checks,
-original timestamps, full resolution and 60 FPS guest target.
+Run `Play-MineCome.cmd`. The installed bundle is
+`runtime/hud-play-rank-20261214-c`. Keep the logged-in user's Play world out
+of all replay tests. The launcher preflight checks the exact tools
+executable, proxy, shader compiler, add-on and shader.
 
-See [camera delivery and steep walls](PROGRESS.md#camera-delivery-and-steep-walls)
+See [walking performance](PROGRESS.md#walking-performance-and-camera-stalls)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
-The 60-block walking test now covers fast turns, small gaps between
-surfaces, moving foreground masks and exact GPU depth winners.
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-142939-3b75c36883f54cb88d883625dc2eac39'
+$run = 'runtime/evidence/gameplay-kcd-20261214-150447-5ec02882f20b486b8c95fa12aa3cbde4'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
+Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
 ```
 
-Use `Prepare-NativeDepthFixture.ps1 -Courtyard` on the disposable
-`runtime/gameplay/walk-20261214-tiles-a` with a new destination. Use
-`Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard` with that copy and a
-new tools process. After the guest saves, `Measure-KcdCourtyardBaseline.ps1`
-takes the same evidence directory and game PID. Keep KCD2 in front.
-Never use the player's save for an automated walk.
+For a new trial use `Prepare-NativeDepthFixture.ps1 -Courtyard` on the
+disposable `runtime/gameplay/walk-20261214-tiles-a` with a fresh destination.
+Use a new tools process and `Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard -MeasureBaseline`.
+Keep KCD2 in front. This records both FPS measurements on the same engine
+counter and stops Minecraft normally. The inactive comparison requires
+the same KCD2 process and unchanged game log. `camera_walk` measures the
+walk. Do not use the last 64 stationary samples to describe it.
 
-Starting build `runtime/evidence/gameplay-kcd-20261214-133058-44046d3d25594138a667c99c356370ce`.
-Steep wall replay `runtime/evidence/gameplay-kcd-20261214-140418-18a9cdeda75a49ecba208d0515fe52a7`.
-Missing layout regression `runtime/evidence/gameplay-kcd-20261214-141529-46520b247bee4a1f8ffe4eeb04607e2b`.
-The latter must fail verification with the missing-layout diagnostic.
+The previous two-pass shader is in local
+`runtime/evidence/world-two-pass-20261214/MineComeWorldHud.fx`.
+Earlier captures for comparisons
 
-The installed run reached 102.83 KCD2 FPS overall and 109.13 in the pan,
-with 59.44 guest images/s and 11 / 21 ms median / p95 camera delivery.
-All 2,662 turn frames were drawn. Real display blur and physical mouse
-latency remain unmeasured. Keep the shader correction limits and the
-layout verification in AddonInit. ReShade reports the existing X4000
-warnings even on successful runs.
+- Before this pass, `runtime/evidence/gameplay-kcd-20261214-142939-3b75c36883f54cb88d883625dc2eac39`
+- Clock fix, `runtime/evidence/gameplay-kcd-20261214-144914-f902450f71e5463db16582b642dc05c7`
+- Directory reads, `runtime/evidence/gameplay-kcd-20261214-145324-64bbe9895f1048eb9dc7fb553adfc9b0`
+- Installed build with native profiling, `runtime/evidence/gameplay-kcd-20261214-150039-9ad05a81f9964c4cb1ed393746c86233`
 
-For further performance work, isolate camera dispatch from the engine's
-frame cadence and measure the upper tail over the entire walk. Retain
-the current reply checks and original timestamps. A single FPS sample
-is insufficient to attribute a small difference to one renderer change.
-Use the same captures for any shader comparison before a fresh run.
+Keep the exact identity, orientation, age and surface coverage guards,
+including layout registration at AddonInit. The old missing-layout run
+`runtime/evidence/gameplay-kcd-20261214-141529-46520b247bee4a1f8ffe4eeb04607e2b`
+must still fail verification.
+
+The unprofiled engine comparison measured 107.96 FPS active and 129.72
+inactive. The gap of 1.554 ms/frame remains. The walk's camera request
+gap was 25 / 36 ms median / p95, down from 25 / 44 ms before the folder
+change. Draw direction age was 7 / 14 ms. No turn frames were skipped.
+
+The next useful measurement is a same-process D3D12 trace that separates
+the render thread's upload copy and queue signal from command recording
+and GPU work. The isolated D3D11 timings cannot attribute the engine gap.
+Preserve the 60 FPS guest target, full output size, point sampling and
+depth checks. The five synthetic mask crossing differences in this run
+also occur with the previous depth buffer. Compare against both that
+buffer and the independent ideal geometry if changing depth reconstruction.
 
 ## Previous checkpoint — Elytra flight and rockets
 

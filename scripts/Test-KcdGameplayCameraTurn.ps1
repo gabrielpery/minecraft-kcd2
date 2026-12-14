@@ -4,7 +4,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
-      [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay)
+      [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
+      [switch]$MeasureBaseline)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -19,6 +20,7 @@ if($fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or $fixtur
     throw 'Camera sweeps require a separate, prepared block fixture.'
 }
 $walk=$Replay -eq 'Courtyard'
+if($MeasureBaseline -and !$walk){throw 'The paired baseline requires a courtyard walk.'}
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
@@ -105,6 +107,9 @@ $sweep={
     }
     $samples=[Collections.Generic.List[object]]::new()
     if($Walking){
+        . (Join-Path $Scripts 'GameplayCourtyard.ps1')
+        $offset=(Get-Item -LiteralPath $ctx.GameLog).Length
+        $markAt=3
         $marker=Join-Path $Directory 'courtyard-walk.start'
         # Publish only after closing the file. The client polls every tick.
         [IO.File]::WriteAllText("$marker.tmp",$Run)
@@ -125,7 +130,12 @@ $sweep={
             if($Walking){
                 # Follow confirmed feet on the game thread, as read in
                 # movement_session.lua snapshot(). Only the view is scripted.
-                Invoke-MineComeProbeConsole $ctx "#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
+                $code="#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
+                if($t -ge $markAt){
+                    $code+=Get-CourtyardPanMarker $Run $markAt
+                    $markAt+=5
+                }
+                Invoke-MineComeProbeConsole $ctx $code
             }else{
                 Invoke-MineComeProbeConsole $ctx "#CryAction.SetViewCamera({x=$($p.x),y=$($p.y),z=$($p.z)},{$x,$y,$z})"
             }
@@ -149,6 +159,11 @@ $sweep={
         Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'
     }
     $samples | ConvertTo-Json -Compress | Out-File -LiteralPath (Join-Path $Directory 'sweep.json') -Encoding utf8NoBOM -NoClobber
+    if($Walking){
+        $live=Measure-CourtyardPanMarkers $Run (Read-MineComeProbeLog $ctx $offset)
+        $live | Add-Member -NotePropertyName log_offset -NotePropertyValue $offset
+        $live | ConvertTo-Json -Depth 4 | Out-File -LiteralPath (Join-Path $Directory 'courtyard-pan.json') -Encoding utf8NoBOM -NoClobber
+    }
 }
 $job=$null
 $saved=$null
@@ -181,5 +196,10 @@ $report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -Evide
 if($Replay){
     $result=& (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Pillars:($Replay -eq 'Pillars') -DuringSweep:($Replay -eq 'Pillars' -or $walk) -Courtyard:$walk
     $report | Add-Member -NotePropertyName shader_replay -NotePropertyValue $result
+}
+if($MeasureBaseline){
+    $comparison=& (Join-Path $PSScriptRoot 'Measure-KcdCourtyardBaseline.ps1') -ExpectedGamePid $ExpectedGamePid -EvidenceDirectory $saved
+    $comparison | ConvertTo-Json -Depth 5 | Out-File -LiteralPath (Join-Path $saved 'inactive-pan.json') -Encoding utf8NoBOM -NoClobber
+    $report | Add-Member -NotePropertyName comparison -NotePropertyValue $comparison
 }
 $report

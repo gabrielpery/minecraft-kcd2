@@ -4,6 +4,7 @@ import dev.minecome.gameplay.GameplayMode;
 import dev.minecome.terrain.GroundPatch;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import org.joml.Matrix4f;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
@@ -52,8 +53,65 @@ public final class GameplayWireTests {
         chat(id);
         nativeViewAdmission();
         sideFrusta();
+        terrainDepthFaces();
         cameraCaptureCadence();
         System.out.println("GameplayWireTests: "+checks+" checks passed; no games");
+    }
+    private static void terrainDepthFaces(){
+        var identity=new Matrix4f();
+        check(GameplayTerrainDepth.depthFaces(identity,-.5f,-.25f,-2,.5f,.25f,-1)==GameplayTerrainDepth.MAX_Z);
+        check(GameplayTerrainDepth.depthFaces(identity,-.5f,-.25f,-1,.5f,.25f,-.04f)==GameplayTerrainDepth.ALL_FACES);
+        check(GameplayTerrainDepth.depthFaces(identity,-.5f,-.25f,-1,.5f,.25f,.2f)==GameplayTerrainDepth.ALL_FACES);
+        var tilted=new Matrix4f().setLookAt(0,0,0,1,0,-1,0,1,0);
+        check(GameplayTerrainDepth.depthFaces(tilted,-1,-2,-2,0,-1,-1)==GameplayTerrainDepth.ALL_FACES);
+
+        // Compare nearest depth along rays through a stepped 16 by 16 patch
+        // in the six views, from above and below the surface.
+        int original=0,submitted=0,rays=0;
+        for(double height:new double[]{1.7,-1.3}){
+            var eye=new Vec3d(.27,height,-.46);
+            var forward=new Vec3d(.3,-.2,-1).normalize();
+            var view=new GameplayWorldRenderer.View(eye,forward,forward.crossProduct(new Vec3d(1,0,0)).negate().normalize(),1.2);
+            var views=new java.util.ArrayList<>(java.util.List.of(GameplayBlockViews.sides(view)));
+            views.add(GameplayBlockViews.primary(view));
+            for(var face:views){
+                var f=face.forward();var u=face.up();
+                var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);
+                var planes=face.planes();
+                for(int x=-8;x<8;x++)for(int z=-8;z<8;z++){
+                    double top=((x+z)&3)*.25;
+                    if(!GameplayBlockViews.visible(planes,new GroundPatch.Slab(x,top-.5,z,x+1,top,z+1),eye))continue;
+                    float x0=(float)(x-eye.x),y0=(float)(top-.5-eye.y),z0=(float)(z-eye.z);
+                    int mask=GameplayTerrainDepth.depthFaces(rotation,x0,y0,z0,x0+1,y0+.5f,z0+1);
+                    original+=6;submitted+=Integer.bitCount(mask);
+                    double[] bounds={x0,x0+1,y0,y0+.5f,z0,z0+1};
+                    for(double t:new double[]{.01,.5,.99}){
+                        var ray=new Vec3d(x0+t,y0+.5*t,z0+1-t);
+                        if(ray.dotProduct(f)<=.05)continue;
+                        ray=ray.multiply(1/ray.dotProduct(f));
+                        double full=nearestFace(bounds,ray,GameplayTerrainDepth.ALL_FACES);
+                        check(Double.isFinite(full)&&nearestFace(bounds,ray,mask)==full);
+                        rays++;
+                    }
+                }
+            }
+        }
+        check(submitted>0&&submitted<original*.6&&rays>1000);
+        System.out.println("Terrain depth test compared "+rays+" rays with "+submitted+" of "+original+" quads");
+    }
+    private static double nearestFace(double[] bounds,Vec3d ray,int mask){
+        double[] direction={ray.x,ray.y,ray.z};
+        double nearest=Double.POSITIVE_INFINITY;
+        for(int side=0;side<6;side++){
+            int axis=side/2;
+            if((mask&(1<<side))==0||direction[axis]==0)continue;
+            double t=bounds[side]/direction[axis];
+            if(t<.05||t>=nearest)continue;
+            int a=(axis+1)%3,b=(axis+2)%3;
+            if(t*direction[a]>=bounds[2*a]&&t*direction[a]<=bounds[2*a+1]&&
+                    t*direction[b]>=bounds[2*b]&&t*direction[b]<=bounds[2*b+1])nearest=t;
+        }
+        return nearest;
     }
     private static void sideFrusta(){
         var eye=net.minecraft.util.math.Vec3d.ZERO;

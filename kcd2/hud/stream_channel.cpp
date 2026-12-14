@@ -124,7 +124,9 @@ constexpr std::uint32_t step=8;
 // Skip columns that we already know we will copy. Stop scanning a side
 // as soon as its first changed chunk is found. Pitch is a multiple of 512.
 RowBand trim_columns(const Frame &before,const Frame &after,std::uint32_t top,std::uint32_t bottom) noexcept {
-    constexpr std::uint32_t chunk=128;
+    // Each rectangle starts at its reserved row's aligned staging offset.
+    // Its horizontal extent only needs the 256-byte D3D12 row alignment.
+    constexpr std::uint32_t chunk=64;
     const auto width=after.header.width;
     RowBand band{top,bottom,width,0};
     for(auto row=top;row<bottom && (band.left || band.right!=width);++row){
@@ -148,23 +150,40 @@ RowBand trim_columns(const Frame &before,const Frame &after,std::uint32_t top,st
     }
     return band;
 }
-bool append_band(RowUpdates &plan,RowBand next,bool split) noexcept {
+RowBand joined_band(RowBand a,RowBand b) noexcept {
+    return {a.top,b.bottom,std::min(a.left,b.left),std::max(a.right,b.right)};
+}
+void append_band(RowUpdates &plan,RowBand next) noexcept {
     if(plan.count){
         auto &last=plan.bands[plan.count-1];
         if(next.top-last.bottom<=step){
-            RowBand joined{last.top,next.bottom,std::min(last.left,next.left),std::max(last.right,next.right)};
+            const auto joined=joined_band(last,next);
             // Avoid turning a narrow vertical stroke and a nearby wide strip
             // into one large upload. Keep the ordinary single-gap coalescing.
-            if(!split || (last.left==next.left && last.right==next.right) ||
+            if((last.left==next.left && last.right==next.right) ||
                joined.pixels()*8 <= (last.pixels()+next.pixels())*11){
                 last=joined;
-                return true;
+                return;
             }
         }
     }
-    if(plan.count==plan.bands.size())return false;
+    if(plan.count==plan.bands.size()){
+        // Keep the eight-copy limit. Merge the neighbouring pair which
+        // adds the fewest unchanged texels, including the incoming strip.
+        // All rows come from this complete image, even across a gap.
+        std::uint32_t extra=UINT32_MAX;
+        std::size_t first=0;
+        for(std::size_t i=0;i<plan.count;++i){
+            const auto a=plan.bands[i],b=i+1<plan.count?plan.bands[i+1]:next;
+            const auto cost=joined_band(a,b).pixels()-a.pixels()-b.pixels();
+            if(cost<extra){first=i;extra=cost;}
+        }
+        if(first+1==plan.count){plan.bands[first]=joined_band(plan.bands[first],next);return;}
+        plan.bands[first]=joined_band(plan.bands[first],plan.bands[first+1]);
+        for(auto i=first+1;i+1<plan.count;++i)plan.bands[i]=plan.bands[i+1];
+        --plan.count;
+    }
     plan.bands[plan.count++]=next;
-    return true;
 }
 // Compare the exact post-validation GPU bytes, including transparent clears
 // and depth. Run on the worker, outside the producer mutex. The consumer can
@@ -172,8 +191,7 @@ bool append_band(RowUpdates &plan,RowBand next,bool split) noexcept {
 RowUpdates changed_rows(const Frame &before,const Frame &after) noexcept {
     const auto &h=after.header;
     if(h.sequence!=before.header.sequence+1 || h.pitch%512!=0)return {};
-    RowUpdates compact,coalesced;
-    bool fits=true;
+    RowUpdates result;
     const auto rows=h.height*3;
     std::uint32_t minimum=0;
     for(std::uint32_t top=0;top<rows;top+=step){
@@ -183,12 +201,8 @@ RowUpdates changed_rows(const Frame &before,const Frame &after) noexcept {
         const auto band=trim_columns(before,after,top,bottom);
         minimum+=band.pixels();
         if(minimum*4>=rows*h.width*3)return {};
-        // If horizontal splits would exceed the command budget, retain the
-        // original vertical grouping with one bounding rectangle per group.
-        if(!append_band(coalesced,band,false))return {};
-        if(fits)fits=append_band(compact,band,true);
+        append_band(result,band);
     }
-    auto &result=fits?compact:coalesced;
     std::uint32_t copied=0;
     for(std::size_t i=0;i<result.count;++i)copied+=result.bands[i].pixels();
     if(copied*4>=rows*h.width*3)return {}; // Dense change: one ordinary upload.

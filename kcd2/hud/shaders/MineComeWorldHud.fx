@@ -58,10 +58,8 @@ uniform float4 McWarpClipX = float4(1,0,0,0);
 uniform float4 McWarpClipY = float4(0,1,0,0);
 uniform float4 McWarpClipZ = float4(0,0,1,0);
 uniform float4 McWarpClipW = float4(0,0,1,0);
-texture McWarpNearest { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=R32F; MipLevels=1; };
-texture McWarpWorld { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RGBA8; MipLevels=1; };
+texture McWarpNearest { Width=BUFFER_WIDTH; Height=BUFFER_HEIGHT; Format=RG32F; MipLevels=1; };
 sampler McWarpNearestSampler { Texture=McWarpNearest; AddressU=CLAMP; AddressV=CLAMP; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
-sampler McWarpWorldSampler { Texture=McWarpWorld; AddressU=CLAMP; AddressV=CLAMP; MinFilter=POINT; MagFilter=POINT; MipFilter=POINT; };
 
 float4 McPanelRect(uint column) {
     return column==0 ? McPanel0 : column==1 ? McPanel1 :
@@ -201,18 +199,17 @@ McWarpVertex McRowsVS(uint id : SV_VertexID) {
     if(id>=uint(McWarpBottom.z)*6)return McWarpPixel(MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6);
     return McWarpPixel(uint(McWarpBottom.x)*6+id);
 }
-float McWarpNearestPS(McWarpVertex input) : SV_Target {
+float2 McWarpNearestPS(McWarpVertex input) : SV_Target {
     if (!(input.targetDepth>0)) discard;
-    return 1.0/input.targetDepth;
-}
-float4 McWarpWorldPS(McWarpVertex input) : SV_Target {
-    if (!(input.targetDepth>0)) discard;
-    float inverseDepth=1.0/input.targetDepth;
-    float nearest=tex2D(McWarpNearestSampler,input.position.xy/float2(BUFFER_WIDTH,BUFFER_HEIGHT)).r;
-    // Both passes execute identical geometry/interpolation. R32F roundoff is
-    // allowed only at float precision, not a physical-depth surface dilation.
-    if (!(nearest>0) || inverseDepth<nearest-max(nearest*0.0000005,0.00000001)) discard;
-    return tex2D(McHudSampler1,float2(input.source.x,(input.source.y+1.0)/3.0));
+    float inverse=1.0/input.targetDepth;
+    // Red keeps every bit of inverse depth. Green orders the address
+    // by the high 27 bits of the same positive float for MAX blending.
+    // Within one bin (less than 4 ppm) the larger tag breaks ties.
+    uint2 cell=uint2(input.source*float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT));
+    uint panel=McUsesStrip() && cell.y>=560?1+cell.x/256:0;
+    uint tag=(panel<<2)|((cell.y&1)<<1)|(cell.x&1);
+    uint rank=(asuint(inverse)&0xffffffe0u)|tag;
+    return float2(inverse,asfloat(rank));
 }
 void McHudVS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD) {
     uv = float2((id << 1) & 2, id & 2);
@@ -235,16 +232,16 @@ float4 McRotation(float2 uv, out float metres) {
     float3 q=float3(dot(ray,cross(McWarpSourceForward,McWarpSourceUp)),dot(ray,McWarpSourceUp),dot(ray,McWarpSourceForward));
     q.xy/=McWarpSourceTanHalf;
     float3 a=abs(q);
-    float axial;
-    float2 pixel;
+    float axial=0;
+    float2 pixel=0;
     if(q.z>0 && q.z>=max(a.x,a.y)) {
         axial=q.z;
         float2 size=float2(MINECOME_WORLD_SOURCE_WIDTH,McUsesStrip()?560:MINECOME_WORLD_SOURCE_HEIGHT);
         pixel=min(size-1,floor((q.xy/q.z*float2(.5,-.5)+.5)*size));
     } else {
         if(!McUsesStrip()) return 0;
-        uint face;
-        float2 p;
+        uint face=0;
+        float2 p=0;
         if(a.z>=max(a.x,a.y)){
             face=3; axial=a.z; p=float2(-q.x,q.y)/a.z;
         } else if(a.x>=a.y){
@@ -281,6 +278,49 @@ float4 McRotation(float2 uv, out float metres) {
     if(!(clipZ>=0 && clipZ<=McWarpClipW.z*metres))return 0;
     return world;
 }
+// The translated view has already resolved visibility. Project the nearest
+// point back into the exact atlas panel which generated it. D3D rounds
+// raster edges to a subpixel grid. At a boundary choose the nearest centre
+// with the winning texel's X and Y parity, even across a crop or cube seam.
+float4 McTranslated(float2 uv, out float metres) {
+    metres=0;
+    float2 winner=tex2Dlod(McWarpNearestSampler,float4(uv,0,0)).rg;
+    if(!(winner.x>0))return 0;
+    metres=1.0/winner.x;
+    uint tag=asuint(winner.y)&31;
+    uint panel=tag>>2;
+    float2 screen=uv*float2(2,-2)+float2(-1,1);
+    float2 local=(screen*McWarpClipW.z-float2(McWarpClipX.z,McWarpClipY.z))/float2(McWarpClipX.x,McWarpClipY.y);
+    float3 ray=McWarpTargetForward+local.x*McWarpTargetRight+local.y*McWarpTargetUp;
+    ray+=(McWarpTargetOrigin-McWarpSourceOrigin)*winner.x;
+    float3 q=float3(dot(ray,cross(McWarpSourceForward,McWarpSourceUp)),dot(ray,McWarpSourceUp),dot(ray,McWarpSourceForward));
+    q.xy/=McWarpSourceTanHalf;
+    float2 base=0;
+    float2 size=float2(MINECOME_WORLD_SOURCE_WIDTH,McUsesStrip()?560:MINECOME_WORLD_SOURCE_HEIGHT);
+    float2 p=0;
+    if(panel==0){
+        if(!(q.z>0))return 0;
+        p=q.xy/q.z*float2(.5,-.5)+.5;
+    }else{
+        uint slot=panel-1;
+        uint face=McPanelFace(slot);
+        if(face==3)p=float2(-q.x,q.y)/abs(q.z);
+        else if(face==1 || face==2)p=float2(face==1?-q.z:q.z,q.y)/abs(q.x);
+        else p=float2(q.x,face==4?-q.z:q.z)/abs(q.y);
+        p=p*.5+.5;
+        if(McPanelFaces!=0){
+            float4 crop=McPanelRect(slot);
+            p=(p-crop.xy)/crop.zw;
+        }
+        p.y=1-p.y;
+        size=float2(256,160);
+        base=float2(slot*256,560);
+    }
+    float2 parity=float2(tag&1,(tag>>1)&1);
+    float2 cell=2*floor((p*size+.5-parity)*.5)+parity;
+    float2 st=(base+clamp(cell,0,size-1)+.5)/float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
+    return tex2Dlod(McHudSampler1,float4(st.x,(st.y+1)/3,0,0));
+}
 float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target {
     if (!McHudActive || any(McHudRect.zw <= 0)) return 0;
     float2 source = (uv - McHudRect.xy) / McHudRect.zw;
@@ -294,7 +334,7 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
         float guestMetres=0;
         if (McWorldWarpReady && McHostDepthReady && McHostDepthAvailable) {
             if(McWarpRotation)world=McRotation(uv,guestMetres);
-            else world=tex2D(McWarpWorldSampler,uv);
+            else world=McTranslated(uv,guestMetres);
         }
         if (world.a > 0) {
             float raw = tex2D(McHostDepthSampler,uv).r;
@@ -306,7 +346,6 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
                 float nearestMax = McHostProjection.y/(McHostNearest.z-McHostProjection.x);
                 if (normalized < nearestMax) normalized = McHostNearest.y/(raw-McHostNearest.x);
                 float metres = normalized*McHostProjection.z;
-                if(!McWarpRotation)guestMetres=1.0/max(tex2D(McWarpNearestSampler,uv).r,0.00000001);
                 if (metres > 0 && metres < McHostProjection.z && guestMetres > metres + 0.03)
                     world = 0;
             }
@@ -326,10 +365,8 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
     }
     return color;
 }
-// ReShade6.8.0 FX forcibly disables hardware depth writes/tests. Positive
-// reciprocal depth with MAX blending supplies nearest-surface arbitration in
-// an independently zero-cleared R32F target; the colour pass resolves against it.
-// Native must keep this technique ordered before MineComeHud.
+// ReShade 6.8.0 FX has no depth writes. Keep positive reciprocal depth
+// with MAX blending. The final HUD pass fetches the winning source pixel.
 technique MineComeWorldWarp {
     pass Nearest {
         VertexShader=McWarpVS; PixelShader=McWarpNearestPS;
@@ -340,16 +377,8 @@ technique MineComeWorldWarp {
         SRGBWriteEnable=false; ClearRenderTargets=true;
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
     }
-    pass Resolve {
-        VertexShader=McWarpVS; PixelShader=McWarpWorldPS;
-        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6; PrimitiveTopology=TRIANGLELIST;
-        RenderTarget=McWarpWorld;
-        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
-        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
-    }
 }
-// Only one geometry pair runs at a time. All pairs clear their
-// targets independently so a smaller next frame cannot inherit old blocks.
+// A single selected geometry pass clears the previous depth and address.
 technique MineComeCompactWarp {
     pass CompactNearest {
         VertexShader=McCompactVS; PixelShader=McWarpNearestPS;
@@ -358,13 +387,6 @@ technique MineComeCompactWarp {
         BlendEnable=true; SrcBlend=ONE; DestBlend=ONE; BlendOp=MAX;
         SrcBlendAlpha=ONE; DestBlendAlpha=ONE; BlendOpAlpha=MAX;
         SRGBWriteEnable=false; ClearRenderTargets=true;
-        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
-    }
-    pass CompactResolve {
-        VertexShader=McCompactVS; PixelShader=McWarpWorldPS;
-        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6/4; PrimitiveTopology=TRIANGLELIST;
-        RenderTarget=McWarpWorld;
-        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
     }
 }
@@ -378,13 +400,6 @@ technique MineComeHalfRows {
         SRGBWriteEnable=false; ClearRenderTargets=true;
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
     }
-    pass HalfResolve {
-        VertexShader=McRowsVS; PixelShader=McWarpWorldPS;
-        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6/2; PrimitiveTopology=TRIANGLELIST;
-        RenderTarget=McWarpWorld;
-        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
-        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
-    }
 }
 technique MineComeWideRows {
     pass WideNearest {
@@ -394,13 +409,6 @@ technique MineComeWideRows {
         BlendEnable=true; SrcBlend=ONE; DestBlend=ONE; BlendOp=MAX;
         SrcBlendAlpha=ONE; DestBlendAlpha=ONE; BlendOpAlpha=MAX;
         SRGBWriteEnable=false; ClearRenderTargets=true;
-        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
-    }
-    pass WideResolve {
-        VertexShader=McRowsVS; PixelShader=McWarpWorldPS;
-        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6*7/10; PrimitiveTopology=TRIANGLELIST;
-        RenderTarget=McWarpWorld;
-        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
     }
 }

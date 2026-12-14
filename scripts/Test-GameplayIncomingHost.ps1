@@ -22,6 +22,28 @@ function MissileEvent([long]$GameMs=1350){
 }
 function Json($Events){ConvertTo-Json -InputObject @($Events) -Depth 12 -Compress}
 try{
+ $audit=Join-Path $dir 'audit[1]'
+ Refuses {Read-GameplayIncomingClosedFiles $audit}
+ [void][IO.Directory]::CreateDirectory($audit)
+ $original=Get-GameplayIncomingFilesFingerprint @(Read-GameplayIncomingClosedFiles $audit)
+ Require ($original -ceq '') 'Empty audit directory fingerprint changed.'
+ $entry=Join-Path $audit 'eventlog_a.json'
+ [IO.File]::WriteAllText($entry,'[1]')
+ $first=Get-GameplayIncomingFilesFingerprint @(Read-GameplayIncomingClosedFiles $audit)
+ Require ($first -cne $original) 'Late file in an empty directory was missed.'
+ $stamp=[IO.File]::GetLastWriteTimeUtc($entry)
+ [IO.File]::WriteAllText($entry,'[2]')
+ [IO.File]::SetLastWriteTimeUtc($entry,$stamp)
+ Require ((Get-GameplayIncomingFilesFingerprint @(Read-GameplayIncomingClosedFiles $audit)) -cne $first) 'Same-size rewrite with unchanged timestamp was missed.'
+ [IO.File]::WriteAllText($entry,'{')
+ Refuses {Read-GameplayIncomingClosedFiles $audit}
+ [IO.File]::WriteAllText($entry,' ' * 1048577)
+ Refuses {Read-GameplayIncomingClosedFiles $audit}
+ [IO.File]::WriteAllText($entry,'[]')
+ foreach($index in 1..15){[IO.File]::WriteAllText((Join-Path $audit "eventlog_$index.json"),'[]')}
+ Require (@(Read-GameplayIncomingClosedFiles $audit).Count -eq 16) 'Full native directory rejected.'
+ [IO.File]::WriteAllText((Join-Path $audit 'eventlog_extra.json'),'[]')
+ Refuses {Read-GameplayIncomingClosedFiles $audit}
  $e=Event;$json=Json @($e);$batch=ConvertFrom-GameplayIncomingTelemetry $json $victim
  Require ($batch.TotalEvents -eq 1 -and $batch.Hits.Count -eq 1 -and $batch.Hits[0].AttributedDamage -eq 3.2 -and [Math]::Abs($batch.Hits[0].AppliedDamage-3.2) -lt .000001) 'Attributed/applied native damage differs.'
  Require ($batch.Hits[0].GameMs -eq 1000 -and $batch.Hits[0].LoggedWallTime -ceq '2026-11-09T09:31:56' -and $batch.Hits[0].AttackerGuid -ceq $attacker) 'Native source time/identity changed.'

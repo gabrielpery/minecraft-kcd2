@@ -41,7 +41,7 @@ D3D11_BLEND blend(fx::blend_factor v){
  throw std::runtime_error("unsupported actual FX blend factor");
 }
 struct effect {
- unsigned width,height;float tanx;
+ unsigned width,height,output_width,output_height;float tanx;
  std::unique_ptr<fx::codegen> backend;
  ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
  ComPtr<ID3D11Buffer> constants;ComPtr<ID3D11RasterizerState> raster;ComPtr<ID3D11DepthStencilState> no_depth;
@@ -74,21 +74,22 @@ struct effect {
   d.BindFlags=D3D11_BIND_SHADER_RESOURCE|(output?D3D11_BIND_RENDER_TARGET:0);hr(device->CreateTexture2D(&d,nullptr,&t.object),"texture");
   hr(device->CreateShaderResourceView(t.object.Get(),nullptr,&t.srv),"SRV");if(output)hr(device->CreateRenderTargetView(t.object.Get(),nullptr,&t.rtv),"RTV");return t;
  }
- effect(const std::filesystem::path &path,unsigned w,unsigned h,bool production,D3D_DRIVER_TYPE driver=D3D_DRIVER_TYPE_WARP):width(w),height(h),tanx(float(w)/h),atlas(std::size_t(w)*h*3),host_depth(std::size_t(w)*h,1.f){
+ effect(const std::filesystem::path &path,unsigned w,unsigned h,bool production,D3D_DRIVER_TYPE driver=D3D_DRIVER_TYPE_WARP,bool prior=false,unsigned scale=1):width(w),height(h),output_width(w*scale),output_height(h*scale),tanx(float(w)/h),atlas(std::size_t(w)*h*3),host_depth(std::size_t(output_width)*output_height,1.f){
   fx::preprocessor pp;pp.add_include_path(path.parent_path());
-  for(const auto &[name,value]:std::map<std::string,std::string>{{"__RESHADE__","60800"},{"__RESHADE_PERMUTATION__","0"},{"__RESHADE_PERFORMANCE_MODE__","0"},{"__RENDERER__","45056"},{"BUFFER_WIDTH",std::to_string(w)},{"BUFFER_HEIGHT",std::to_string(h)},{"BUFFER_RCP_WIDTH","(1.0 / BUFFER_WIDTH)"},{"BUFFER_RCP_HEIGHT","(1.0 / BUFFER_HEIGHT)"},{"BUFFER_COLOR_BIT_DEPTH","8"},{"BUFFER_COLOR_SPACE","1"}})pp.add_macro_definition(name,value);
+  for(const auto &[name,value]:std::map<std::string,std::string>{{"__RESHADE__","60800"},{"__RESHADE_PERMUTATION__","0"},{"__RESHADE_PERFORMANCE_MODE__","0"},{"__RENDERER__","45056"},{"BUFFER_WIDTH",std::to_string(output_width)},{"BUFFER_HEIGHT",std::to_string(output_height)},{"BUFFER_RCP_WIDTH","(1.0 / BUFFER_WIDTH)"},{"BUFFER_RCP_HEIGHT","(1.0 / BUFFER_HEIGHT)"},{"BUFFER_COLOR_BIT_DEPTH","8"},{"BUFFER_COLOR_SPACE","1"}})pp.add_macro_definition(name,value);
   if(!production){pp.add_macro_definition("MINECOME_WORLD_SOURCE_WIDTH",std::to_string(w));pp.add_macro_definition("MINECOME_WORLD_SOURCE_HEIGHT",std::to_string(h));}
   const bool preprocessed=pp.append_file(path);check(preprocessed,"FX preprocessing: "+pp.errors());
   backend.reset(fx::create_codegen_dxbc(50,false,false,1));fx::parser parser;
   const bool parsed=parser.parse(pp.output(),backend.get());check(parsed,"actual FX parsing: "+parser.errors());
   const auto &m=backend->module();check(m.techniques.size()==5&&m.techniques[0].name=="MineComeWorldWarp"&&m.techniques[1].name=="MineComeCompactWarp"&&m.techniques[2].name=="MineComeHalfRows"&&m.techniques[3].name=="MineComeWideRows"&&m.techniques[4].name=="MineComeHud","actual warp-before-HUD technique order");
+  const unsigned pass_count=prior?2:1;
   for(unsigned k:{2u,3u}){
    const unsigned capacity=k==2?w*h*6/2:w*h*6*7/10;
    const auto &passes=m.techniques[k].passes;
-   check(passes.size()==2&&passes[0].num_vertices==capacity&&passes[1].num_vertices==capacity,"row batch capacity");
+   check(passes.size()==pass_count&&passes[0].num_vertices==capacity,"row batch capacity");
   }
-  check(m.techniques[1].passes.size()==2&&m.techniques[1].passes[0].num_vertices==w*h*6/4&&m.techniques[1].passes[1].num_vertices==w*h*6/4,"compact batch capacity");
-  check(m.techniques[0].passes.size()==2&&m.techniques[0].passes[0].num_vertices==w*h*6,"actual source-grid draw count");
+  check(m.techniques[1].passes.size()==pass_count&&m.techniques[1].passes[0].num_vertices==w*h*6/4,"compact batch capacity");
+  check(m.techniques[0].passes.size()==pass_count&&m.techniques[0].passes[0].num_vertices==w*h*6,"actual source-grid draw count");
   D3D_FEATURE_LEVEL level{};const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;
   hr(D3D11CreateDevice(nullptr,driver,nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&level,&context),"headless D3D11 device");
   for(const auto &[name,type]:m.entry_points){std::string code,assembly,errors;check(backend->assemble_code_for_entry_point(name,code,assembly,errors),"actual FX DXBC "+name+": "+errors);
@@ -96,9 +97,9 @@ struct effect {
    else if(type==fx::shader_type::pixel)hr(device->CreatePixelShader(code.data(),code.size(),nullptr,&fragment[name]),"actual FX pixel shader");else throw std::runtime_error("unexpected FX stage");}
   for(const auto &t:m.textures){
    if(t.semantic.rfind("MINECOME_HUD_",0)==0)textures[t.unique_name]=make_texture(w,h*3,DXGI_FORMAT_R8G8B8A8_UNORM,false);
-   else if(t.semantic=="DEPTH")textures[t.unique_name]=make_texture(w,h,DXGI_FORMAT_R32_FLOAT,false);
-   else{check(t.semantic.empty()&&t.width==w&&t.height==h,"actual internal target dimensions");textures[t.unique_name]=make_texture(t.width,t.height,static_cast<DXGI_FORMAT>(t.format),true);}}
-  target=make_texture(w,h,DXGI_FORMAT_R32G32B32A32_FLOAT,true);
+   else if(t.semantic=="DEPTH")textures[t.unique_name]=make_texture(output_width,output_height,DXGI_FORMAT_R32_FLOAT,false);
+   else{check(t.semantic.empty()&&t.width==output_width&&t.height==output_height,"actual internal target dimensions");textures[t.unique_name]=make_texture(t.width,t.height,static_cast<DXGI_FORMAT>(t.format),true);}}
+  target=make_texture(output_width,output_height,DXGI_FORMAT_R32G32B32A32_FLOAT,true);
   for(const auto &s:m.samplers){D3D11_SAMPLER_DESC d{};d.Filter=static_cast<D3D11_FILTER>(s.filter);d.AddressU=static_cast<D3D11_TEXTURE_ADDRESS_MODE>(s.address_u);d.AddressV=static_cast<D3D11_TEXTURE_ADDRESS_MODE>(s.address_v);d.AddressW=static_cast<D3D11_TEXTURE_ADDRESS_MODE>(s.address_w);d.MinLOD=s.min_lod;d.MaxLOD=s.max_lod;d.MipLODBias=s.lod_bias;d.MaxAnisotropy=1;d.ComparisonFunc=D3D11_COMPARISON_NEVER;ComPtr<ID3D11SamplerState> state;hr(device->CreateSamplerState(&d,&state),"sampler");samplers.push_back(state);}
   uniforms.resize((m.total_uniform_size+15)&~15u);for(const auto &u:m.uniforms)if(u.has_initializer_value){check(u.size<=sizeof(u.initializer_value.as_uint),"bounded scalar/vector uniform initializer");std::memcpy(uniforms.data()+u.offset,u.initializer_value.as_uint,u.size);}
   D3D11_BUFFER_DESC cb{};cb.ByteWidth=static_cast<UINT>(uniforms.size());cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;hr(device->CreateBuffer(&cb,nullptr,&constants),"uniform buffer");
@@ -121,9 +122,9 @@ struct effect {
  void clear(){std::fill(atlas.begin(),atlas.end(),0);std::fill(atlas.begin()+width*height*2,atlas.end(),0x3f800000u);std::fill(host_depth.begin(),host_depth.end(),1.f);defaults();for(unsigned y=1;y<3;++y)for(unsigned x=1;x<5;++x)atlas[y*width+x]=green8;}
  void patch(unsigned x,unsigned y,unsigned w,unsigned h,float depth,std::uint32_t color){const float raw=512.f*(depth-.05f)/(depth*(512.f-.05f));std::uint32_t bits;std::memcpy(&bits,&raw,4);for(unsigned j=y;j<y+h;++j)for(unsigned i=x;i<x+w;++i){atlas[(height+j)*width+i]=color;atlas[(height*2+j)*width+i]=bits;}}
  std::vector<pixel> render(bool reverse=false,double *gpu_ms=nullptr,bool readback=true){
-  const auto &m=backend->module();for(const auto &t:m.textures){auto &resource=textures.at(t.unique_name);if(t.semantic.rfind("MINECOME_HUD_",0)==0)context->UpdateSubresource(resource.object.Get(),0,nullptr,atlas.data(),width*4,0);else if(t.semantic=="DEPTH")context->UpdateSubresource(resource.object.Get(),0,nullptr,host_depth.data(),width*4,0);}
+  const auto &m=backend->module();for(const auto &t:m.textures){auto &resource=textures.at(t.unique_name);if(t.semantic.rfind("MINECOME_HUD_",0)==0)context->UpdateSubresource(resource.object.Get(),0,nullptr,atlas.data(),width*4,0);else if(t.semantic=="DEPTH")context->UpdateSubresource(resource.object.Get(),0,nullptr,host_depth.data(),output_width*4,0);}
   context->UpdateSubresource(constants.Get(),0,nullptr,uniforms.data(),0,0);ID3D11Buffer *cb=constants.Get();context->VSSetConstantBuffers(0,1,&cb);context->PSSetConstantBuffers(0,1,&cb);context->RSSetState(raster.Get());context->OMSetDepthStencilState(no_depth.Get(),0);
-  D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};context->RSSetViewports(1,&viewport);context->ClearRenderTargetView(target.rtv.Get(),&background.r);
+  D3D11_VIEWPORT viewport{0,0,float(output_width),float(output_height),0,1};context->RSSetViewports(1,&viewport);context->ClearRenderTargetView(target.rtv.Get(),&background.r);
   ComPtr<ID3D11Query> disjoint,begin,end;
   if(gpu_ms){D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};hr(device->CreateQuery(&q,&disjoint),"GPU disjoint query");q.Query=D3D11_QUERY_TIMESTAMP;hr(device->CreateQuery(&q,&begin),"GPU begin timestamp");hr(device->CreateQuery(&q,&end),"GPU end timestamp");context->Begin(disjoint.Get());context->End(begin.Get());}
   const auto &chosen=m.techniques[compact?1:row_mode?1+row_mode:0];
@@ -145,7 +146,7 @@ struct effect {
   if(gpu_ms){context->End(end.Get());context->End(disjoint.Get());context->Flush();D3D11_QUERY_DATA_TIMESTAMP_DISJOINT frequency{};const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);HRESULT status;
    while((status=context->GetData(disjoint.Get(),&frequency,sizeof(frequency),0))==S_FALSE){check(std::chrono::steady_clock::now()<deadline,"bounded GPU query completion");Sleep(1);}hr(status,"GPU disjoint result");UINT64 first{},last{};hr(context->GetData(begin.Get(),&first,sizeof(first),0),"GPU begin result");hr(context->GetData(end.Get(),&last,sizeof(last),0),"GPU end result");check(!frequency.Disjoint&&frequency.Frequency>0&&last>=first,"valid GPU timing interval");*gpu_ms=1000.0*double(last-first)/frequency.Frequency;}
   context->OMSetRenderTargets(0,nullptr,nullptr);if(!readback)return {};
-  D3D11_TEXTURE2D_DESC desc{};target.object->GetDesc(&desc);desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;ComPtr<ID3D11Texture2D> staging;hr(device->CreateTexture2D(&desc,nullptr,&staging),"readback texture");context->CopyResource(staging.Get(),target.object.Get());D3D11_MAPPED_SUBRESOURCE mapped{};hr(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"actual GPU readback");std::vector<pixel> output(std::size_t(width)*height);for(unsigned y=0;y<height;++y)std::memcpy(output.data()+y*width,static_cast<const char *>(mapped.pData)+y*mapped.RowPitch,width*sizeof(pixel));context->Unmap(staging.Get(),0);return output;
+  D3D11_TEXTURE2D_DESC desc{};target.object->GetDesc(&desc);desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;ComPtr<ID3D11Texture2D> staging;hr(device->CreateTexture2D(&desc,nullptr,&staging),"readback texture");context->CopyResource(staging.Get(),target.object.Get());D3D11_MAPPED_SUBRESOURCE mapped{};hr(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"actual GPU readback");std::vector<pixel> output(std::size_t(output_width)*output_height);for(unsigned y=0;y<output_height;++y)std::memcpy(output.data()+y*output_width,static_cast<const char *>(mapped.pData)+y*mapped.RowPitch,output_width*sizeof(pixel));context->Unmap(staging.Get(),0);return output;
  }
 };
 unsigned count(const std::vector<pixel> &image,pixel value){return unsigned(std::count_if(image.begin(),image.end(),[&](pixel p){return same(p,value);}));}
@@ -541,6 +542,32 @@ struct foreground_score {
  unsigned views=0,covered=0,gaps=0,clear=0,leaks=0,changed=0,nearer=0,differences=0;
  float min_depth=512,max_depth_difference=0;
 };
+std::vector<float> read_nearest(effect &e,bool prior=false){
+ const auto &key=e.backend->module().techniques[0].passes[0].render_target_names[0];
+ auto *nearest=e.textures.at(key).object.Get();
+ D3D11_TEXTURE2D_DESC desc{};nearest->GetDesc(&desc);
+ check(desc.Width==e.output_width&&desc.Height==e.output_height,"depth matches output size");
+ check(desc.Format==(prior?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R32G32_FLOAT),"expected depth target format");
+ const unsigned stride=prior?1:2;
+ desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+ ComPtr<ID3D11Texture2D> staging;
+ hr(e.device->CreateTexture2D(&desc,nullptr,&staging),"nearest staging");
+ e.context->CopyResource(staging.Get(),nearest);
+ D3D11_MAPPED_SUBRESOURCE read{};
+ hr(e.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&read),"nearest read");
+ std::vector<float> winners(std::size_t(desc.Width)*desc.Height);
+ for(unsigned y=0;y<desc.Height;++y){
+  const auto *row=reinterpret_cast<const float *>(static_cast<const char*>(read.pData)+y*read.RowPitch);
+  for(unsigned x=0;x<desc.Width;++x)winners[y*desc.Width+x]=row[x*stride];
+ }
+ e.context->Unmap(staging.Get(),0);
+ return winners;
+}
+void compare_nearest(effect &e,effect &prior){
+ const auto now=read_nearest(e),before=read_nearest(prior,true);
+ check(now.size()==before.size()&&!std::memcmp(now.data(),before.data(),now.size()*sizeof(float)),
+       "identical depth bits for every output pixel, including transparent holes");
+}
 void courtyard_foreground(effect &e,const std::vector<pixel> &unobstructed,foreground_score &score,
                           const std::vector<float> &reference,float distance){
  // The test lens has near=.1, far=100. Alternate paired one-pixel
@@ -560,20 +587,7 @@ void courtyard_foreground(effect &e,const std::vector<pixel> &unobstructed,foreg
  // Read the actual depth winner, independently of composited colour.
  // At the edge of a wide lens a wall may pass in front of a 1.5 m
  // stem. Require the entire original pixel there, never a blend.
- const auto &key=e.backend->module().techniques[0].passes[0].render_target_names[0];
- auto *nearest=e.textures.at(key).object.Get();
- D3D11_TEXTURE2D_DESC desc{};nearest->GetDesc(&desc);
- check(desc.Format==DXGI_FORMAT_R32_FLOAT,"single-channel inverse depth");
- desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
- ComPtr<ID3D11Texture2D> staging;
- hr(e.device->CreateTexture2D(&desc,nullptr,&staging),"nearest staging");
- e.context->CopyResource(staging.Get(),nearest);
- D3D11_MAPPED_SUBRESOURCE read{};
- hr(e.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&read),"nearest read");
- std::vector<float> winners(masked.size());
- for(unsigned y=0;y<e.height;++y)
-  std::memcpy(winners.data()+y*e.width,static_cast<const char*>(read.pData)+y*read.RowPitch,e.width*sizeof(float));
- e.context->Unmap(staging.Get(),0);
+ const auto winners=read_nearest(e);
  const float cutoff=(-.1f/99.9f)/(nearby-100.f/99.9f)*100+.03f;
  unsigned covered=0,gaps=0,clear=0;
  for(unsigned i=0;i<masked.size();++i){
@@ -607,7 +621,7 @@ void courtyard_foreground(effect &e,const std::vector<pixel> &unobstructed,foreg
 // The game fixture contains two solid, perpendicular rows of blocks.
 // All ray tests are relative to the local host binding, independent of
 // the guest panel crop and the shader's reconstructed world depth.
-void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome::host_depth::vec3 &host){
+void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome::host_depth::vec3 &host,effect *prior=nullptr){
  using namespace minecome::host_depth;
  const auto scene=load_atlas(e,file);
  check(scene.adaptive,"courtyard requires a captured adaptive block atlas");
@@ -620,6 +634,17 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
  } results[2];
  unsigned row_checks[2]{};
  foreground_score foreground{},close_foreground{};
+ unsigned differing=0,lost=0,gained=0;
+ if(prior){
+  load_atlas(*prior,file);
+  check(prior->uniforms.size()==e.uniforms.size(),"comparable camera constant size");
+  const auto &reference=prior->backend->module().uniforms;
+  for(const auto &u:e.backend->module().uniforms){
+   check(std::any_of(reference.begin(),reference.end(),[&](const auto &v){
+    return u.name==v.name&&u.offset==v.offset&&u.size==v.size;
+   }),"same camera constant layout for comparison");
+  }
+ }
  for(unsigned moving=0;moving<2;++moving){
   auto &out=results[moving];
   const vec3 delta=moving?vec3{-.086f,.047f,.02f}:vec3{};
@@ -638,6 +663,17 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
    const vec3 r{f[1]/span,-f[0]/span,0},u{-f[0]*f[2]/span,-f[1]*f[2]/span,span};
    e.set("McWarpTargetForward",f.data(),12);e.set("McWarpTargetRight",r.data(),12);e.set("McWarpTargetUp",u.data(),12);
    const auto image=e.render();
+   if(prior){
+    prior->uniforms=e.uniforms;prior->rotation(!moving);
+    const auto before=prior->render();
+    if(moving)compare_nearest(e,*prior);
+    for(unsigned i=0;i<image.size();++i){
+     if(!std::memcmp(&before[i],&image[i],sizeof(pixel)))continue;
+     ++differing;
+     lost+=same(image[i],background)&&!same(before[i],background);
+     gained+=!same(image[i],background)&&same(before[i],background);
+    }
+   }
    if(moving){
     if(e.bounds().compact())check_compact(e,image);
     check_rows(e,image,row_checks);
@@ -730,6 +766,11 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
            <<key<<"edge_accuracy="<<s.edge<<key<<"contrast="<<s.contrast<<key<<"midtone_fraction="<<s.blur;
  }
  std::cout<<"\n";
+ if(prior){
+  std::cout<<"PASS_COMPARISON pixels="<<6*e.width*e.height<<" different="<<differing
+           <<" lost="<<lost<<" gained="<<gained<<" exact_depth_pixels="<<3*e.width*e.height<<"\n";
+  check(!lost&&!gained,"courtyard coverage identical to the prior shader");
+ }
  check(foreground.views==3&&foreground.leaks==0&&foreground.changed==0,"synthetic foreground hides only covered courtyard pixels");
  check(close_foreground.views==3&&close_foreground.nearer==0&&close_foreground.leaks==0&&
        close_foreground.changed==0&&close_foreground.differences==0,"near mask always wins and preserves every gap");
@@ -837,6 +878,70 @@ void bounds_cases(effect &e){
  check(row_checks[0]==1&&row_checks[1]==2,"both row capacities exercised against full rasterization");
  std::cout<<"ROW_BATCH_PASS identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1]<<" last_pixel=true thresholds=true\n";
 }
+// A/B at the actual 2560x1440 Play target, using the same 1280x720 atlas,
+// camera, draw budget and hardware. Include geometry, blending and final HUD.
+// Neither CPU transfers nor display scanout are part of the timing interval.
+void hardware_compare(const std::filesystem::path &path,const std::filesystem::path &prior,const std::filesystem::path &frame){
+ effect a(prior,1280,720,true,D3D_DRIVER_TYPE_HARDWARE,true,2);
+ effect b(path,1280,720,true,D3D_DRIVER_TYPE_HARDWARE,false,2);
+ const auto scene=load_atlas(a,frame);
+ load_atlas(b,frame);
+ check(scene.adaptive,"recorded adaptive image");
+ const auto area=a.bounds();
+ for(auto *e:{&a,&b}){
+  if(area.compact())e->compact_pass();
+  else if(area.row_batch())e->row_pass(area.row_batch());
+  const auto &f=scene.forward;
+  // The pre-sweep frame faces away from both walls. Exercise its rear panel.
+  const float yaw=std::atan2(f[0],f[1])+.14f+(f[1]>0?3.14159265f:0.f);
+  const float s=std::sin(yaw),c=std::cos(yaw);
+  const float h=std::hypot(f[0],f[1]);
+  e->f("McWarpTargetRight",{c,-s,0});
+  e->f("McWarpTargetForward",{s*h,c*h,f[2]});
+  e->f("McWarpTargetUp",{-s*f[2],-c*f[2],h});
+  e->f("McWarpTargetOrigin",{-.086f,.047f,.02f});
+  e->f("McWarpClipX",{1/scene.tx,0,.00037f,0});
+  e->f("McWarpClipY",{0,1/scene.ty,-.00083f,0});
+ }
+ const auto before=a.render(),after=b.render();
+ compare_nearest(b,a);
+ check(before.size()==2560*1440&&before.size()==after.size(),"same full-resolution images");
+ unsigned drawn=0,different=0,lost=0,gained=0;
+ for(unsigned i=0;i<before.size();++i){
+  const bool was=!same(before[i],background),now=!same(after[i],background);
+  drawn+=was;lost+=was&&!now;gained+=now&&!was;
+  different+=std::memcmp(&before[i],&after[i],sizeof(pixel))!=0;
+ }
+ std::array<double,21> old_ms{},new_ms{};
+ for(int i=-4;i<21;++i){
+  double left{},right{};
+  auto draw=[](effect &e,double &ms){e.render(false,&ms,false);};
+  if(i%2){draw(a,left);draw(b,right);}else{draw(b,right);draw(a,left);}
+  if(i>=0){old_ms[i]=left;new_ms[i]=right;}
+ }
+ std::sort(old_ms.begin(),old_ms.end());std::sort(new_ms.begin(),new_ms.end());
+ std::cout<<"HARDWARE_COMPARE pixels="<<before.size()<<" visible="<<drawn<<" different="<<different
+          <<" lost="<<lost<<" gained="<<gained<<" median_ms="<<old_ms[10]<<"/"<<new_ms[10]
+          <<" p95_ms="<<old_ms[19]<<"/"<<new_ms[19]<<" pairs=21 exact_depth_pixels="<<before.size()<<"\n";
+ check(drawn>10000,"comparison must contain visible blocks");
+ check(!lost&&!gained,"both shader versions cover the same pixels");
+}
+
+// The former presentation check used a different time source immediately
+// after capturing a native sample. Keep this a diagnostic since OS timer
+// granularity varies. Never require an inversion on a particular machine.
+void clock_compare(){
+ unsigned mixed=0,consistent=0;std::uint64_t largest=0;
+ for(unsigned i=0;i<100000;++i){
+  const auto captured=minecome::host_depth::unix_milliseconds();
+  FILETIME time{};GetSystemTimeAsFileTime(&time);
+  const auto ticks=(std::uint64_t(time.dwHighDateTime)<<32)|time.dwLowDateTime;
+  const auto coarse=(ticks-116444736000000000ULL)/10000;
+  if(coarse<captured){++mixed;if(captured-coarse>largest)largest=captured-coarse;}
+  consistent+=minecome::host_depth::unix_milliseconds()<captured;
+ }
+ std::cout<<"DEPTH_CLOCK samples=100000 mixed_future="<<mixed<<" max_ms="<<largest<<" same_future="<<consistent<<"\n";
+}
 void hardware_benchmark(const std::filesystem::path &path){
  ComPtr<ID3D11Device> probe;const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;D3D_FEATURE_LEVEL obtained{};
  if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&requested,1,D3D11_SDK_VERSION,&probe,&obtained,nullptr))){std::cout<<"WORLD_REPROJECTION_HARDWARE_SKIP no_d3d11_hardware_device=true\n";return;}
@@ -870,12 +975,16 @@ void hardware_benchmark(const std::filesystem::path &path){
   // Resource upload/readback and shader compilation are outside this interval.
   double elapsed{};for(unsigned i=0;i<3;++i)gpu.render(false,&elapsed,false);
   std::vector<double> samples;for(unsigned i=0;i<5;++i){gpu.render(false,&elapsed,false);samples.push_back(elapsed);}std::sort(samples.begin(),samples.end());
-  std::cout<<"WORLD_REPROJECTION_HARDWARE_TIMING occupied_percent="<<(filled?100:15)<<" gpu_median_ms="<<samples[2]<<" gpu_peak_ms="<<samples.back()<<" measured_frames=5 warmup_frames=3 geometry_passes="<<(rotation?0:2)<<" compact="<<compact<<" composition_passes=1 adapter_vendor="<<description.VendorId<<" adapter_device="<<description.DeviceId<<"\n";
+  std::cout<<"WORLD_REPROJECTION_HARDWARE_TIMING occupied_percent="<<(filled?100:15)<<" gpu_median_ms="<<samples[2]<<" gpu_peak_ms="<<samples.back()<<" measured_frames=5 warmup_frames=3 geometry_passes="<<(rotation?0:1)<<" compact="<<compact<<" composition_passes=1 adapter_vendor="<<description.VendorId<<" adapter_device="<<description.DeviceId<<"\n";
  }
 }
 }
 int wmain(int argc,wchar_t **argv){try{
- check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars")||(argc==7&&std::wstring(argv[3])==L"--courtyard"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3 | --courtyard hostX hostY hostZ>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
+ if(argc==2&&std::wstring(argv[1])==L"--clock-timing"){clock_compare();return 0;}
+ if(argc==5&&std::wstring(argv[2])==L"--hardware-compare"){
+  hardware_compare(std::filesystem::absolute(argv[1]),std::filesystem::absolute(argv[3]),argv[4]);return 0;
+ }
+ check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars")||((argc==7||argc==8)&&std::wstring(argv[3])==L"--courtyard"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3 | --courtyard hostX hostY hostZ [prior.fx]>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
@@ -883,7 +992,11 @@ int wmain(int argc,wchar_t **argv){try{
  separated_builds(production);walking_plane(production);
  auto centre=[&](int i){return minecome::host_depth::vec3{std::stof(argv[i]),std::stof(argv[i+1]),std::stof(argv[i+2])};};
  if(argc==6)replay_builds<1>(production,argv[2],{centre(3)});
- if(argc==7)replay_courtyard(production,argv[2],centre(4));
+ if(argc==7||argc==8){
+  std::unique_ptr<effect> prior;
+  if(argc==8)prior=std::make_unique<effect>(argv[7],1280,720,true,D3D_DRIVER_TYPE_WARP,true);
+  replay_courtyard(production,argv[2],centre(4),prior.get());
+ }
  if(argc==13)replay_builds<3>(production,argv[2],{centre(4),centre(7),centre(10)});
  hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

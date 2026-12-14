@@ -119,6 +119,21 @@ static void descriptor_churn_checks(){
     check(device.calls==5,"absent destination has no descriptor lookup");
     slots.clear();
 
+    // Removing a colliding head must keep the remaining bucket visible
+    // even when the other end of the next copy is in an empty bucket.
+    slots.update(heap,3,api::buffer_range{{21},0,1024});
+    slots.update(heap,3+65536,api::buffer_range{{22},0,1024});
+    slots.erase_resource({22});
+    slots.copy(heap,3,heap,7,1);
+    check(slots.find(heap,7) && slots.find(heap,7)->buffer.handle==21,"collision hid surviving CBV source");
+    const descriptor_buffers::texture_view depth{{23},api::resource_view_desc{api::format::r32_float}};
+    slots.update_view(heap,7,depth);
+    slots.update_view(heap,7+16384,depth);
+    slots.update_view(heap,7+16384,{});
+    slots.copy(heap,8,heap,7,1);
+    check(!slots.find_view(heap,7),"collision hid overwritten SRV destination");
+    slots.clear();
+
     // Deliberate long hash collisions and frequent re-use of freed indices.
     // Track each operation against an independent flat, slot-by-slot model.
     struct expected {std::uint64_t id{};bool view{};};
@@ -266,6 +281,7 @@ int wmain(int argc,wchar_t **argv) {
                     auto &bucket=lists.for_list(cmd);
                     std::scoped_lock guard(bucket.mutex);
                     ++bucket.get(cmd);
+                    ++bucket.cached_nonwriters;
                 }
             });
             for(auto &worker:workers)worker.join();
@@ -284,6 +300,7 @@ int wmain(int argc,wchar_t **argv) {
                 check(!shard.find(other)&&shard.get(other)==0,"list reset never resurrects previous binding");
             }
             lists.clear();
+            check(lists.cached_nonwriters()==16000,"draw counts survive concurrent recording and list reset");
             {
                 std::scoped_lock guard(shard.mutex);
                 check(!shard.find(cmd),"device teardown clears last command lookup");

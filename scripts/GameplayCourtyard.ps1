@@ -20,6 +20,30 @@ function Assert-GameplayCourtyard($Cells){
     if($actual.Count -ne 60 -or (Compare-Object $expect $actual -CaseSensitive)){throw 'Unexpected courtyard block layout.'}
 }
 
+# Pinned KCD2 System bindings as in kcd2/probes/timer_cadence_probe.lua.
+# Piggyback on a normal camera request. Additional requests inside the
+# measured window would perturb the timings we are trying to collect.
+function Get-CourtyardPanMarker([string]$Tag,[int]$Mark){
+    if($Tag -cnotmatch '^[0-9a-f]{32}$' -or $Mark -notin 3,8,13,18){throw 'Invalid courtyard marker identity.'}
+    return ";System.LogAlways('[MineComePan] $Tag $Mark '..System.GetFrameID()..' '..string.format('%.9f',System.GetCurrTime()))"
+}
+function Measure-CourtyardPanMarkers([string]$Tag,[string]$Log){
+    if($Tag -cnotmatch '^[0-9a-f]{32}$'){throw 'Invalid courtyard log identity.'}
+    $rows=@(foreach($line in $Log.Split("`n")){
+        if($line -cmatch "\[MineComePan\] $Tag (\d+) (\d+) (\d+\.\d+)\s*$"){
+            [pscustomobject]@{mark=[int]$Matches[1];frame=[long]$Matches[2];seconds=[double]$Matches[3]}
+        }
+    })
+    if(($rows.mark -join ',') -ne '3,8,13,18'){throw 'No matching game-thread pan markers.'}
+    $rates=foreach($i in 1..3){
+        $span=$rows[$i].seconds-$rows[$i-1].seconds
+        $frames=$rows[$i].frame-$rows[$i-1].frame
+        if(![double]::IsFinite($span) -or [math]::Abs($span-5) -gt .2 -or $frames -le 0){throw 'Incomplete frame measurements.'}
+        [math]::Round($frames/$span,2)
+    }
+    [pscustomobject]@{tag=$Tag;fps=[math]::Round(($rows[3].frame-$rows[0].frame)/($rows[3].seconds-$rows[0].seconds),2);segments=$rates;markers=$rows}
+}
+
 function Measure-GameplayMovingTurns($Sweep,$Walk){
     # Use pose timestamps, not the time the polling loop noticed the file.
     # X and Z alone bound the chord from below, even if the omitted

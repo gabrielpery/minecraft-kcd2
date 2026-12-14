@@ -3,6 +3,7 @@
 # Standalone pose-file and worker transport fixture; no game or network calls.
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
+. (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
 if(-not ('MineCome.Tests.DelayedGameplayLog' -as [type])){Add-Type -TypeDefinition @'
 using System;using System.IO;using System.Threading.Tasks;using System.Collections.Concurrent;
 namespace MineCome.Tests { public static class DelayedGameplayLog {
@@ -26,6 +27,63 @@ function New-CameraCollision{[ordered]@{generation=1;complete=$true;origin=@{x=0
 function Copy-WorldPose{$copy=Copy-Pose;$copy.perspective_request=1;$copy.camera_collision=New-CameraCollision;return $copy}
 function Refuses([scriptblock]$Action){$threw=$false;try{& $Action|Out-Null}catch{$threw=$true};Require $threw 'Invalid pose was accepted.'}
 try{
+    # Compare exact encoded bytes on a single request, a full batch and a
+    # split. Exactly 2,000 ASCII bytes still fit including the trailing flush.
+    $prefix='/api/System/Console/ExecuteString?command='
+    $suffix=";System.LogAlways('[MineComeGameplayFlush] $($identity.Run)')"
+    $full='x'*(2000-$prefix.Length-[Uri]::EscapeDataString('#'+$suffix).Length)
+    $camera="MineCome.GameplayMovementSample('$($identity.Run)',17,true)"
+    $pose="System.LogAlways('a b+/%&?é')"
+    foreach($batch in @(
+        @{Bodies=@($camera);Expected=@($camera)},
+        @{Bodies=@($pose,$camera);Expected=@("$pose;$camera")},
+        @{Bodies=@($full,$pose,$camera,$full);Expected=@($full,"$pose;$camera",$full)}
+    )){
+        $requests=@(ConvertTo-GameplayMovementRequests $identity.Run $batch.Bodies)
+        Require ($requests.Count -eq $batch.Expected.Count) 'Console request grouping changed.'
+        for($index=0;$index -lt $requests.Count;$index++){
+            $code='#'+$batch.Expected[$index]+$suffix
+            $expected=$prefix+[Uri]::EscapeDataString($code)
+            Require ($requests[$index].Command.Equals($code) -and $requests[$index].PathAndQuery.Equals($expected)) 'Encoded command bytes changed.'
+        }
+    }
+    Refuses {ConvertTo-GameplayMovementRequests $identity.Run @($camera,($full+'x'))}
+    $passed+=4
+
+    $tag=$identity.Run
+    $markers=(3,8,13,18 | ForEach-Object {"[MineComePan] $tag $_ $($_*112) $_.012345678"}) -join "`r`n"
+    $mixed=$markers.Replace($tag,'e'*32)+"`n"+$markers
+    $pan=Measure-CourtyardPanMarkers $tag $mixed
+    Require ($pan.fps -eq 112 -and ($pan.segments -join ',') -eq '112,112,112') 'Engine pan counted other runs or lost a segment.'
+    Refuses {Get-CourtyardPanMarker 'bad-tag' 8}
+    Refuses {Get-CourtyardPanMarker $tag 23}
+    Refuses {Measure-CourtyardPanMarkers $tag ($markers+"`n"+$markers)}
+    Refuses {Measure-CourtyardPanMarkers $tag $markers.Replace('18.012','19.012')}
+    Refuses {Measure-CourtyardPanMarkers $tag $markers.Replace('2016','1456')}
+    $passed+=6
+
+    # More than a ring of samples. An earlier, slower walk must not be
+    # represented by the last 64 stationary replies or lose its endpoints.
+    $tracker=[MineCome.Probes.GameplayCameraTiming]::new()
+    for($i=1;$i -le 5000;$i++){
+        $at=20L*$i
+        $delay=if($i -ge 2001 -and $i -le 2100){12}else{4}
+        $tracker.Add($at,$at+2,$at+$delay,$at+$delay+1)
+    }
+    $whole=$tracker.Run()
+    $walk=$tracker.Walk(40020,42000)
+    Require ($whole.request_to_view_ms.count -eq 5000 -and $whole.request_interval_ms.count -eq 4999 -and
+        $whole.request_interval_ms.p50 -eq 20 -and $whole.request_to_aim_ms.p95 -eq 4 -and
+        $whole.request_to_view_ms.max -eq 13) 'Full-run timing lost earlier requests.'
+    Require ($walk.timing.request_to_aim_ms.count -eq 100 -and $walk.timing.request_to_aim_ms.p95 -eq 12 -and
+        $walk.timing.view_interval_ms.count -eq 99 -and $walk.timing.view_interval_ms.max -eq 20 -and
+        $walk.timing.request_to_view_ms.p50 -eq 13) 'Walk timing included out-of-window requests.'
+    Require (!$tracker.Walk(20,42000) -and !$tracker.Walk(40020,100001)) 'An incomplete window was reported as a full walk.'
+    $tracker.Add(100020,100025,100028,0)
+    $partial=$tracker.Run()
+    Require ($partial.request_to_aim_ms.count -eq 5001 -and $partial.request_to_view_ms.count -eq 5000 -and
+        $partial.aim_to_view_ms.count -eq 5000) 'An unpublished view was counted.'
+    $passed+=4
     $directDir=Join-Path $directory "runtime/evidence/gameplay-kcd-20261214-123456-$($identity.Run)"
     [void][IO.Directory]::CreateDirectory($directDir)
     $channel=New-GameplayViewChannel (Join-Path $directDir 'view.json') $directory $identity.Run
@@ -313,6 +371,10 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[i
         }
     }
     & $script:originalPublish $Temporary $Destination $RetryMilliseconds
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $Destination -ceq $ViewFile -and $views -eq 2){
+        $receipt=@{run=$Identity.Run;started_utc_ms=$Shared['FixtureSamples']['1'].RequestedUtc;ended_utc_ms=$Shared['FixtureSamples']['3'].RequestedUtc}
+        [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $PoseFile) 'courtyard-walk.json'),($receipt|ConvertTo-Json -Compress))
+    }
     # Stop successful camera fixtures at the requested matched pair. Polling
     # the previous snapshot from the controller can race the next early aim.
     # The pipeline case independently cancels DURING its final delayed write.
@@ -588,6 +650,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 Require (@($commands|Where-Object {$_.Contains('GameplayMovementPose(') -and $_.Contains('GameplayMovementSample(')}).Count -ge 2) 'Direct samples were not batched with available poses.'
                 Require (@($commands|Where-Object {([regex]::Matches($_,'GameplayMovementCheck\(')).Count -eq 2}).Count -gt 0) 'Pose and sample did not use compact rejection checks.'
                 $samples=$s.ViewTiming.Samples.ToArray()
+                $report=$s.ViewTiming|ConvertTo-Json -Depth 8|ConvertFrom-Json
+                Require ($report.Run.request_to_http_ms.count -eq $report.Count -and $report.Run.request_to_view_ms.count -eq $s.ViewCount -and
+                    $report.Walk.timing.request_to_aim_ms.count -eq 3 -and $report.Walk.timing.view_interval_ms.count -eq 2) 'Worker timing was not saved for the matching walk.'
+                [IO.File]::Delete((Join-Path $directory 'courtyard-walk.json'))
                 for($n=1;$n -lt $samples.Count;$n++){
                     Require ($samples[$n].RequestedUtcMs-$samples[$n-1].RequestedUtcMs -ge 19) 'Direct camera exceeded the 50 Hz budget.'
                 }

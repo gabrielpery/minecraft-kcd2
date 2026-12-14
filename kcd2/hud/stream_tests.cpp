@@ -6,6 +6,8 @@
 #include <bit>
 #include <limits>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -329,8 +331,12 @@ void sparse_upload_tests(){
         check(changes.applies(resident)&&!changes.applies(0)&&!changes.applies(resident-1),"exact resident sequence only");
         for(std::size_t i=0;i<changes.count;++i){
             const auto &band=changes.bands[i];
-            check(band.bottom<=rows&&band.top<band.bottom&&band.top*pitch%512==0&&band.left==0&&band.right==w,"aligned and bounded footprint");
-            std::copy_n(frame->premultiplied.begin()+band.top*pitch,(band.bottom-band.top)*pitch,texture.begin()+band.top*pitch);
+            check(band.bottom<=rows&&band.top<band.bottom&&band.top*pitch%512==0&&band.left<band.right&&band.right<=w&&
+                  band.left%64==0&&band.right%64==0,"aligned and bounded footprint");
+            for(auto y=band.top;y<band.bottom;++y){
+                const auto at=y*pitch+band.left*4;
+                std::copy_n(frame->premultiplied.begin()+at,(band.right-band.left)*4,texture.begin()+at);
+            }
         }
         check(texture==frame->premultiplied,"sparse reconstruction matches every byte");
     };
@@ -343,7 +349,8 @@ void sparse_upload_tests(){
     check(texture==pixels,"disappeared pixels cleared");
     publish(6);check(frame->changes.base==0,"missed producer sequence needs a full copy");
     for(unsigned row=0;row<rows;row+=24)pixels[row*pitch+3]=0x3f;
-    publish(7);check(frame->changes.base==0,"fragmented updates bounded by eight copy commands");
+    publish(7);apply(6);
+    check(frame->changes.count==8,"fragmented updates merged into eight copy commands");
     std::fill(pixels.begin(),pixels.end(),std::uint8_t{0x3f});publish(8);
     check(frame->changes.base==0,"dense updates use full copy");
 }
@@ -397,15 +404,20 @@ void rectangle_upload_tests(std::uint32_t width){
     publish();
     if(pitch%512==0){
         const auto &plan=frame->changes;
-        check(plan.applies(1)&&plan.count==3&&plan.bands[0].left==128&&plan.bands[0].right==256&&
-              plan.bands[2].left==width-128&&plan.bands[2].right==width&&plan.bands[2].bottom==rows,"trimmed interior and rightmost tail");
+        check(plan.applies(1)&&plan.count==3&&plan.bands[0].left==128&&plan.bands[0].right==192&&
+              plan.bands[2].left==width-64&&plan.bands[2].right==width&&plan.bands[2].bottom==rows,"trimmed interior and rightmost tail");
     }
     std::fill(pixels.begin(),pixels.end(),std::uint8_t{0});publish();
     check(texture==pixels,"partial transparent and depth clears");
     // Nine alternating columns in one vertical group exceed the split budget.
     for(unsigned i=0;i<9;++i)pixels[i*8*pitch+(i%2?3:pitch-1)]=255;
     publish();
-    if(pitch%512==0)check(frame->changes.base!=0&&frame->changes.count==1,"split overflow falls back to vertical grouping");
+    if(pitch%512==0){
+        unsigned copied=0;
+        for(auto band:std::span(frame->changes.bands).first(frame->changes.count))copied+=band.pixels();
+        check(frame->changes.base!=0&&frame->changes.count==8&&copied==16*width+7*8*64,
+              "ninth strip widens only the cheapest pair");
+    }
     pixels[7]=255;publish(1,true);
     publish();
     if(pitch%512==0)check(frame->changes.count==0&&frame->changes.base==seq-1,"missed upload cannot use metadata-only delta");
@@ -549,8 +561,50 @@ void layered_channel_tests() {
     check(bounded.poll(frame)==st::Poll::failed&&bounded.reason()=="frame_dimensions","oversized layered byte count rejected before copy");
 }
 }
+// Replay the pixel planes alone with a local fixture identity. These are
+// separated views, so the byte counts measure large changes, not live FPS.
+static void replay_uploads(int argc,wchar_t **argv){
+    constexpr unsigned width=1280,height=720,pitch=4*width,bytes=pitch*height*3;
+    Fixture fixture(2401,0,3);st::Channel channel;
+    check(channel.open(fixture.id),"replay channel");
+    std::shared_ptr<const st::Frame> frame;
+    std::vector<std::uint8_t> texture(bytes),upload(bytes),raw(bytes);
+    unsigned seq=0;
+    std::uint64_t transferred=0,commands=0;
+    for(int i=2;i<argc;++i){
+        std::ifstream input(std::filesystem::path(argv[i]),std::ios::binary);
+        std::array<char,256> marker{};
+        check(input.read(marker.data(),marker.size()) && !std::memcmp(marker.data()+188,"MCV2",4) &&
+              input.read(reinterpret_cast<char *>(raw.data()),bytes) && input.peek()==EOF,"expected a full MCV2 image");
+        auto h=header(fixture.id,1,2);const auto now=st::utc_ms();
+        put64(h,80,++seq);put64(h,88,now);put64(h,128,now);
+        put32(h,96,width);put32(h,100,height);put32(h,104,pitch);put32(h,108,bytes);put32(h,184,1);put32(h,188,st::bottom_up_marker);
+        check(WaitForSingleObject(fixture.mutex.value,5)==WAIT_OBJECT_0,"replay lock");
+        std::memcpy(fixture.data,h.data(),h.size());
+        std::memcpy(fixture.data+h.size(),raw.data(),bytes);
+        check(ReleaseMutex(fixture.mutex.value)!=FALSE,"replay unlock");
+        check(channel.poll(frame)==st::Poll::frame,"replay frame");
+        if(seq==1){texture=frame->premultiplied;continue;}
+        const st::RowBand full{0,height*3,0,width};
+        std::span<const st::RowBand> plan(&full,1);
+        if(frame->changes.applies(seq-1))plan=std::span(frame->changes.bands).first(frame->changes.count);
+        commands+=plan.size();
+        for(auto band:plan){
+            band.stage(upload.data()+band.top*pitch,frame->premultiplied.data(),pitch);
+            transferred+=band.pixels()*4;
+        }
+        for(auto band:plan)for(unsigned y=band.top;y<band.bottom;++y)
+            std::memcpy(texture.data()+y*pitch+band.left*4,upload.data()+band.top*pitch+(y-band.top)*band.upload_pitch(),(band.right-band.left)*4);
+        check(texture==frame->premultiplied,"replayed texture differs from the complete frame");
+    }
+    std::cout<<"UPLOAD_REPLAY transitions="<<seq-1<<" bytes="<<transferred<<" commands="<<commands<<"\n";
+}
 int wmain(int argc, wchar_t **argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--child") { Sleep(500); return 0; }
-    try { contract_tests(); layered_contract_tests(); channel_tests(st::module_path()); layered_channel_tests(); std::cout << "HUD_STREAM_TESTS checks=" << checks << " PASS\n"; return 0; }
+    try {
+        if(argc>=4 && std::wstring_view(argv[1])==L"--upload-replay"){replay_uploads(argc,argv);return 0;}
+        contract_tests(); layered_contract_tests(); channel_tests(st::module_path()); layered_channel_tests();
+        std::cout << "HUD_STREAM_TESTS checks=" << checks << " PASS\n"; return 0;
+    }
     catch (const std::exception &e) { std::cerr << "HUD_STREAM_TESTS FAIL after " << checks << ": " << e.what() << '\n'; return 1; }
 }

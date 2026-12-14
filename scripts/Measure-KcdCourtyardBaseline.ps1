@@ -8,6 +8,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
+. (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
 $dir=Resolve-MineComeGameplayPath $EvidenceDirectory -InRuntime
 $live=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $dir -RequireContinuousTurns
 $proof=Read-MineComeGameplayJson (Join-Path $dir 'verification.json')
@@ -29,6 +30,18 @@ $points=foreach($s in $sweep){
     }
     [pscustomobject]@{t=$s.t;x=[double]$s.eye.x;y=[double]$s.eye.y;z=[double]$s.eye.z}
 }
+$active=$null
+$activePath=Join-Path $dir 'courtyard-pan.json'
+if([IO.File]::Exists($activePath)){
+    $record=Read-MineComeGameplayJson $activePath
+    if($record.tag -cne $proof.run){throw 'Mismatched active pan tag.'}
+    # Confirm the saved markers against the same process's log.
+    if($record.log_offset -isnot [long] -or $record.log_offset -lt 0){throw 'Invalid active game log offset.'}
+    $active=Measure-CourtyardPanMarkers $proof.run (Read-MineComeProbeLog $ctx $record.log_offset)
+    if($active.fps -ne $record.fps -or ($active.markers.frame -join ',') -cne ($record.markers.frame -join ',') -or
+       ($active.markers.seconds -join ',') -cne ($record.markers.seconds -join ',')){throw 'Live game log and saved pan differ.'}
+}
+$offset=(Get-Item -LiteralPath $ctx.GameLog).Length
 $tag=[guid]::NewGuid().ToString('N')
 $index=0
 $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -47,8 +60,7 @@ try{
         $z=[math]::Sin($tilt)
         $code="#CryAction.SetViewCamera({x=$($eye.x),y=$($eye.y),z=$($eye.z)},{$x,$y,$z})"
         if($t -ge $markAt){
-            # Pinned System bindings as in kcd2/probes/timer_cadence_probe.lua.
-            $code+=";System.LogAlways('[MineComePan] $tag $markAt '..System.GetFrameID()..' '..string.format('%.9f',System.GetCurrTime()))"
+            $code+=Get-CourtyardPanMarker $tag $markAt
             $markAt+=5
         }
         Invoke-MineComeProbeConsole $ctx $code
@@ -57,16 +69,6 @@ try{
     }
 }finally{Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'}
 Invoke-MineComeProbeConsole $ctx "#System.LogAlways('[MineComePanEnd] $tag')"
-$rows=@(foreach($line in Get-Content -LiteralPath $ctx.GameLog -Tail 300){
-    if($line -match "\[MineComePan\] $tag (\d+) (\d+) ([\d.]+)"){
-        [pscustomobject]@{mark=[int]$Matches[1];frame=[long]$Matches[2];seconds=[double]$Matches[3]}
-    }
-})
-if(($rows.mark -join ',') -ne '3,8,13,18'){throw 'No matching game-thread pan markers.'}
-$rates=foreach($i in 1..3){
-    $span=$rows[$i].seconds-$rows[$i-1].seconds
-    $frames=$rows[$i].frame-$rows[$i-1].frame
-    if([math]::Abs($span-5) -gt .2 -or $frames -le 0){throw 'Incomplete frame measurements.'}
-    [math]::Round($frames/$span,2)
-}
-[pscustomobject]@{run=$proof.run;live_pan_fps=$live.pan.host_fps;inactive_pan_fps=[math]::Round(($rows[3].frame-$rows[0].frame)/($rows[3].seconds-$rows[0].seconds),2);segments=$rates;calls=$calls;markers=$rows}
+$idle=Measure-CourtyardPanMarkers $tag (Read-MineComeProbeLog $ctx $offset)
+[pscustomobject]@{run=$proof.run;live_pan_fps=$live.pan.host_fps;inactive_pan_fps=$idle.fps;segments=$idle.segments;calls=$calls;markers=$idle.markers
+    active_engine=$active;extra_ms_per_frame=if($active){[math]::Round(1000/$active.fps-1000/$idle.fps,3)}}

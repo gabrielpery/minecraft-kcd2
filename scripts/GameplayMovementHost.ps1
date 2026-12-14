@@ -9,6 +9,78 @@
 if(-not ('MineCome.Probes.GameplayToolsConnection' -as [type])){
     Add-Type -Path (Join-Path $PSScriptRoot 'GameplayToolsConnection.cs')
 }
+if(-not ('MineCome.Probes.GameplayCameraTiming' -as [type])){
+    Add-Type -TypeDefinition @'
+namespace MineCome.Probes {
+    // No file access, per-sample allocations or sorting on the worker's hot path.
+    public sealed class GameplayCameraTiming {
+        sealed class Histogram {
+            readonly int[] bins = new int[4096];
+            int count, invalid;
+            long maximum;
+            public void Add(long ms) {
+                if (ms < 0) { invalid++; return; }
+                if (ms < bins.Length) bins[ms]++;
+                count++;
+                maximum = System.Math.Max(ms, maximum);
+            }
+            long? Percentile(int p) {
+                long rank = (count * (long)p + 99) / 100;
+                if (rank > 0)
+                    for (int i=0; i<bins.Length; i++)
+                        if ((rank -= bins[i]) <= 0) return i;
+                // Never report a clipped percentile for a multi-second stall.
+                return null;
+            }
+            public object Result() => new {count, invalid, p50=Percentile(50), p95=Percentile(95), max=maximum};
+        }
+        sealed class Totals {
+            readonly Histogram requests=new(), http=new(), aims=new(), paired=new(), views=new(), cadence=new();
+            long lastRequest, lastView;
+            public void Add(long request, long response, long aim, long view) {
+                if (lastRequest != 0) requests.Add(request-lastRequest);
+                lastRequest=request;
+                http.Add(response-request);
+                if (aim != 0) aims.Add(aim-request);
+                if (view == 0) return;
+                if (aim != 0) paired.Add(view-aim);
+                views.Add(view-request);
+                if (lastView != 0) cadence.Add(view-lastView);
+                lastView=view;
+            }
+            public object Result() => new {
+                request_interval_ms=requests.Result(), request_to_http_ms=http.Result(),
+                request_to_aim_ms=aims.Result(), aim_to_view_ms=paired.Result(),
+                request_to_view_ms=views.Result(), view_interval_ms=cadence.Result()
+            };
+        }
+        readonly Totals all=new();
+        // 128 KiB covers over 81 seconds at 50 Hz for the 54-second courtyard
+        // test. All-session histograms keep counting even after this wraps.
+        readonly (long request,long response,long aim,long view)[] rows=new (long,long,long,long)[4096];
+        int count;
+        public void Add(long request, long response, long aim, long view) {
+            all.Add(request,response,aim,view);
+            rows[count++ % rows.Length]=(request,response,aim,view);
+        }
+        public object Run() => all.Result();
+        public object Walk(long start, long end) {
+            int first=System.Math.Max(0,count-rows.Length);
+            if (count==0 || start>=end || rows[first % rows.Length].request>start ||
+                rows[(count-1) % rows.Length].request<end) return null;
+            var totals=new Totals();
+            // Group by dispatch UTC. Both ends of an interval must belong to
+            // this walk, so the first request and view have no prior interval.
+            for (int i=first; i<count; i++) {
+                var r=rows[i % rows.Length];
+                if (r.request>=start && r.request<=end) totals.Add(r.request,r.response,r.aim,r.view);
+            }
+            return new {started_utc_ms=start,ended_utc_ms=end,timing=totals.Result()};
+        }
+    }
+}
+'@
+}
 
 function Get-GameplayMovementBounds($Patch){
     $data=Get-Content -LiteralPath $Patch.Path -Raw|ConvertFrom-Json -Depth 16
@@ -30,18 +102,17 @@ function ConvertTo-GameplayMovementRequests([string]$Run,[string[]]$Bodies){
     $requests=[Collections.Generic.List[object]]::new();$pending=''
     foreach($body in $Bodies){
         if([string]::IsNullOrWhiteSpace($body)){throw 'Empty gameplay console statement.'}
-        $single='#'+$body+$suffix
-        if(($prefix+[Uri]::EscapeDataString($single)).Length -gt 2000){throw 'One gameplay console statement exceeds the encoded request bound.'}
         $candidate=if($pending){$pending+';'+$body}else{$body}
         $code='#'+$candidate+$suffix;$path=$prefix+[Uri]::EscapeDataString($code)
-        if($path.Length -gt 2000){
-            $previous='#'+$pending+$suffix
-            $requests.Add([pscustomobject]@{Command=$previous;PathAndQuery=($prefix+[Uri]::EscapeDataString($previous))})
-            $pending=$body
-        }else{$pending=$candidate}
+        if($path.Length -gt 2000 -and $pending){
+            $requests.Add([pscustomobject]@{Command=$pendingCode;PathAndQuery=$pendingPath})
+            $candidate=$body
+            $code='#'+$body+$suffix;$path=$prefix+[Uri]::EscapeDataString($code)
+        }
+        if($path.Length -gt 2000){throw 'One gameplay console statement exceeds the encoded request bound.'}
+        $pending=$candidate;$pendingCode=$code;$pendingPath=$path
     }
-    $code='#'+$pending+$suffix
-    $requests.Add([pscustomobject]@{Command=$code;PathAndQuery=($prefix+[Uri]::EscapeDataString($code))})
+    $requests.Add([pscustomobject]@{Command=$pendingCode;PathAndQuery=$pendingPath})
     # Construct every request before dispatch: an oversized later statement
     # must not partially send an otherwise invalid batch.
     return $requests.ToArray()
@@ -331,6 +402,7 @@ function Get-GameplayMovementWorker {
         $requestCount=0L;$maxRequestPathLength=0;$lastDispatch=$null
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
+        $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
         }else{$null}
@@ -739,6 +811,7 @@ function Get-GameplayMovementWorker {
                         $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
                         $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
                         $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
+                        if($cameraTiming){$cameraTiming.Add($accepted.RequestedUtcMs,$accepted.ViewHttpCompletedUtcMs,$aimPublicationUtc,$viewPublicationUtc)}
                         if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
                         $timing=$accepted.Timing
                         $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
@@ -861,6 +934,20 @@ function Get-GameplayMovementWorker {
             if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}
             if([IO.File]::Exists($aimTemp)){[IO.File]::Delete($aimTemp)}
             if([IO.File]::Exists($respawnTemp)){[IO.File]::Delete($respawnTemp)}
+            if($cameraTiming){
+                $viewTiming.Run=$cameraTiming.Run()
+                $walkPath=Join-Path (Split-Path -Parent $PoseFile) 'courtyard-walk.json'
+                # A missing or malformed optional receipt must never break cleanup.
+                # The evidence replay verifies the exact window against the guest.
+                if([IO.File]::Exists($walkPath)){
+                    try{
+                        if(!([IO.File]::GetAttributes($walkPath) -band [IO.FileAttributes]::ReparsePoint)){
+                            $walk=Read-GameplayAimSnapshot $walkPath
+                            if($walk.run -ceq $run){$viewTiming.Walk=$cameraTiming.Walk($walk.started_utc_ms,$walk.ended_utc_ms)}
+                        }
+                    }catch{$viewTiming.Walk=$null}
+                }
+            }
             $stage='stopped';Publish $true
         }
     }

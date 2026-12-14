@@ -14,6 +14,23 @@ function Get-Distribution([double[]]$Values){
     if($Values[0] -lt 0 -or ![double]::IsFinite($Values[-1])){throw 'Invalid timing sample.'}
     [ordered]@{count=$Values.Count;p50=$Values[[math]::Ceiling(.50*$Values.Count)-1];p95=$Values[[math]::Ceiling(.95*$Values.Count)-1]}
 }
+function Assert-CameraTiming($Timing,[long]$Requests,[long]$Views){
+    $aims=$Timing.request_to_aim_ms.count
+    $pairs=$Timing.aim_to_view_ms.count
+    if($Requests -lt 2 -or $Views -lt 2 -or $Views -gt $Requests -or
+       $Timing.request_to_http_ms.count -ne $Requests -or $Timing.request_interval_ms.count -ne $Requests-1 -or
+       $Timing.request_to_view_ms.count -ne $Views -or $Timing.view_interval_ms.count -ne $Views-1 -or
+       $aims -gt $Requests -or $pairs -gt $aims -or $pairs -gt $Views -or $pairs -lt $Views+$aims-$Requests){
+        throw 'Camera timing counts disagree with the completed requests or publications.'
+    }
+    foreach($name in 'request_interval_ms','request_to_http_ms','request_to_aim_ms','aim_to_view_ms','request_to_view_ms','view_interval_ms'){
+        $d=$Timing.$name
+        foreach($field in 'count','invalid','p50','p95','max'){
+            if($d.$field -isnot [long] -or $d.$field -lt 0){throw "Invalid or unavailable camera timing $name.$field."}
+        }
+        if(!$d.count -or $d.invalid -or $d.p50 -gt $d.p95 -or $d.p95 -gt $d.max){throw "Inconsistent camera timing $name."}
+    }
+}
 $proof=Read-Receipt 'verification.json'
 $launch=Read-Receipt 'play-launch.json'
 $session=Read-Receipt 'gameplay-session.json'
@@ -322,6 +339,29 @@ if($RequireContinuousTurns -and (!$tagged -or !$pan -or !$turnWindow -or
     throw 'Camera turn coverage was incomplete. Replay without -RequireContinuousTurns to inspect the counters.'
 }
 $tail=$movement.ViewTiming.Samples
+# Older receipts only have the 64-view tail. Never substitute that stationary
+# tail for either a full run or the concurrent walk/turn window.
+$cameraRun=$null;$cameraWalk=$null
+if($movement.ViewTiming.PSObject.Properties['Run']){
+    $cameraRun=$movement.ViewTiming.Run
+    Assert-CameraTiming $cameraRun $movement.ViewTiming.Count $movement.ViewCount
+    if([IO.File]::Exists((Join-Path $dir 'courtyard-walk.json'))){
+        $walk=Read-Receipt 'courtyard-walk.json'
+        $window=$movement.ViewTiming.Walk
+        if(!$window -or $walk.run -cne $run -or $walk.started_utc_ms -isnot [long] -or $walk.ended_utc_ms -isnot [long] -or
+           $walk.started_utc_ms -ge $walk.ended_utc_ms -or $walk.started_utc_ms -lt $sweep[0].observed_utc_ms-500 -or
+           $walk.ended_utc_ms -gt $sweep[-1].observed_utc_ms -or $window.started_utc_ms -ne $walk.started_utc_ms -or
+           $window.ended_utc_ms -ne $walk.ended_utc_ms){throw 'Walk camera timing does not match the recorded courtyard window.'}
+        $cameraWalk=$window.timing
+        Assert-CameraTiming $cameraWalk $cameraWalk.request_to_http_ms.count $cameraWalk.request_to_view_ms.count
+        foreach($item in $cameraWalk.PSObject.Properties){
+            $name=$item.Name
+            if($item.Value.count -gt $cameraRun.$name.count -or $item.Value.max -gt $cameraRun.$name.max){
+                throw "Walk camera timing exceeds full-run $name."
+            }
+        }
+    }elseif($movement.ViewTiming.PSObject.Properties['Walk']){throw 'Missing guest walk receipt for camera timings.'}
+}
 [pscustomobject][ordered]@{
     run=$run;normal_shutdown=$true;physical_input_verified=$false;visual_verified=$false
     periodic_host_fps=[math]::Round($frames/$seconds,2);periodic_frames=$frames;periodic_seconds=[math]::Round($seconds,3)
@@ -352,6 +392,7 @@ $tail=$movement.ViewTiming.Samples
     orientation_age_at_draw_ms=$axes
     camera_replies=$replyCounts;direct_world_readback=$worldReads
     movement_host_requests=$movement.RequestCount;published_views=$movement.ViewCount
+    camera_run=$cameraRun;camera_walk=$cameraWalk
     tail_request_interval_ms=if($tail.Count -gt 1){
         Get-Distribution @(for($i=1;$i -lt $tail.Count;$i++){$tail[$i].RequestedUtcMs-$tail[$i-1].RequestedUtcMs})
     }

@@ -409,7 +409,9 @@ class descriptor_buffers {
     struct key { std::uint64_t heap{};std::uint32_t offset{};bool operator==(const key &)const=default; };
     struct hash {
         std::size_t operator()(const key &k)const noexcept {
-            return ((k.heap>>4)^(k.heap>>23)) + std::size_t(k.offset)*0x9e3779b9u;
+            // Mix heap handles while keeping adjacent descriptors in the
+            // same cache line during a rolling table copy.
+            return ((k.heap>>4)^(k.heap>>23))*0x9e3779b9u + k.offset;
         }
     };
     // The command shards may re-use a single resolved CBV while other
@@ -436,6 +438,10 @@ private:
         static_assert(Limit<none);
         struct entry {key slot;Value value;std::uint32_t next,index;};
         std::vector<std::uint32_t> heads_=std::vector<std::uint32_t>(Limit,none);
+        // One bit per nonempty chain. Only removing its last entry clears
+        // the bit, including during resource and heap destruction.
+        static_assert(Limit%64==0);
+        std::array<std::uint64_t,Limit/64> occupied_{};
         std::vector<entry> records_;
         std::uint32_t free_=none;
         std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> by_resource_;
@@ -453,6 +459,8 @@ private:
             auto &e=records_[i];
             invalidate(e.slot);
             from=e.next;
+            const auto b=hash{}(e.slot)%Limit;
+            if(heads_[b]==none)occupied_[b/64]&=~(1ull<<(b%64));
             e.slot={};e.next=free_;free_=i;
         }
         void unlink(const entry &e){
@@ -469,7 +477,12 @@ private:
         void clear(){
             for(const auto &item:records_)if(item.slot.heap)invalidate(item.slot);
             std::fill(heads_.begin(),heads_.end(),none);free_=none;
+            occupied_.fill(0);
             records_.clear();by_resource_.clear();
+        }
+        bool occupied(key slot)const{
+            const auto b=hash{}(slot)%Limit;
+            return (occupied_[b/64]>>(b%64))&1;
         }
         const Value *find(key slot)const{
             for(auto i=heads_[hash{}(slot)%Limit];i!=none;i=records_[i].next)
@@ -499,6 +512,8 @@ private:
                     records_.push_back({slot,value,head,0});
                 }
                 head=i;
+                const auto b=hash{}(slot)%Limit;
+                occupied_[b/64]|=1ull<<(b%64);
             }
             auto &keys=by_resource_[(value.*Resource).handle];
             records_[i].index=static_cast<std::uint32_t>(keys.size());
@@ -546,6 +561,8 @@ public:
             // the matching value before changing its own registry.
             if(!destination.handle)return;
             const key src{source.handle,source_offset},dst{destination.handle,destination_offset};
+            // A collision only sends the copy through the full lookup.
+            if(!(values_.occupied(src)|views_.occupied(src)|values_.occupied(dst)|views_.occupied(dst)))return;
             if(const auto *buffer=values_.find(src)){
                 views_.erase(dst);values_.assign(dst,*buffer);
             }else if(const auto *view=views_.find(src)){
@@ -780,6 +797,7 @@ public:
 template<class State> class command_records {
     struct alignas(64) shard {
         std::mutex mutex;
+        std::uint64_t cached_nonwriters=0;
         std::unique_ptr<draw_metadata_cache> metadata=std::make_unique<draw_metadata_cache>();
         // All operations require the shard mutex. Rehash keeps references
         // valid. Reset and destruction retire a cached entry before erasure.
@@ -812,6 +830,16 @@ public:
     auto &for_list(api::command_list *cmd) {
         auto key=reinterpret_cast<std::uintptr_t>(cmd);
         return shards_[((key>>4)^(key>>10)^(key>>16))%shards_.size()];
+    }
+    // Count cached read-only draws under the lock already held by the
+    // recorder. Sum only when logging. Counts survive command-list resets.
+    std::uint64_t cached_nonwriters(){
+        std::uint64_t total=0;
+        for(auto &bucket:shards_){
+            std::scoped_lock lock(bucket.mutex);
+            total+=bucket.cached_nonwriters;
+        }
+        return total;
     }
     template<class F> void each(F visit){
         for(auto &bucket:shards_){
@@ -950,7 +978,7 @@ class tracker {
     std::atomic<std::uint64_t> draw_epoch_{1};
     // Invalidate before mutation under mutex_. Cache publication also owns
     // mutex_, so readers observing a new generation cannot reuse old proof.
-    std::atomic<std::uint64_t> metadata_epoch_{1},cached_nonwriters_{};
+    std::atomic<std::uint64_t> metadata_epoch_{1};
     void publish_extent(const expected_view &v){
         const auto extent=(std::uint64_t(v.width)<<32)|v.height;
         if(target_extent_.exchange(extent,std::memory_order_release)!=extent)++draw_epoch_;
@@ -972,7 +1000,7 @@ class tracker {
            !viewport_matches({0,0,float(s.depth_width),float(s.depth_height),0,1},target) &&
            !viewport_matches(s.viewport,target))return false;
         const auto *m=bucket.metadata->find(cmd->get_device(),metadata_epoch_.load(std::memory_order_acquire),s.pipeline,s.root_layout);
-        if(m && m->access==depth_access::read_only){cached_nonwriters_.fetch_add(1,std::memory_order_relaxed);return false;}
+        if(m && m->access==depth_access::read_only){++bucket.cached_nonwriters;return false;}
         const auto &slot=s.last_direct.table;
         return !s.last_direct.matches(s,draw_epoch_.load(std::memory_order_acquire),m,descriptor_buffers::version(slot.heap,slot.offset));
     }
@@ -1220,7 +1248,7 @@ public:
     }
     diagnostics counters() {
         std::scoped_lock lock(mutex_); auto result=diagnostics_;
-        result.native_nonwriters+=cached_nonwriters_.load(std::memory_order_relaxed);
+        result.native_nonwriters+=commands_.cached_nonwriters();
         result.recording_contention=contention_.load(std::memory_order_relaxed); return result;
     }
     profile_snapshot profile_counters(){std::scoped_lock lock(mutex_);return profile_;}

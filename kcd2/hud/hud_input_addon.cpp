@@ -1786,7 +1786,9 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
     const auto presented=depth::take_current_presentation(runtime,view);
     if(!presented){++depth_no_sample;return;}
     auto selected_sample=presented->view;
-    const auto depth_now=st::utc_ms();
+    // Use the same clock as capture and take_current_presentation. A coarse
+    // FILETIME read here can trail a just-accepted sample by one or more ms.
+    const auto depth_now=depth::unix_milliseconds();
     if(depth_now<selected_sample.captured_unix_ms || depth_now-selected_sample.captured_unix_ms>250){++depth_bad_view;++depth_sample_age;return;}
     const auto warp=minecome::world_reprojection::make(presented->view,expected,state.width,state.height,h.capture_utc_ms,depth_now,h.surround);
     if(!warp){

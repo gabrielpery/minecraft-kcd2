@@ -1,5 +1,133 @@
 # MineCome progress — 2026-12-14
 
+## Walking performance and camera stalls
+
+**Built and installed.** Play uses one geometry pass to find the front
+pixel when moving. Depth keeps full precision. A separate tag identifies
+the correct panel and source texel for a point read in the final overlay.
+In a near tie within four parts per million the larger tag wins colour.
+Rotation at the same eye still uses the direct path. Minecraft skips
+invisible back faces of terrain slabs when the near plane cannot cut them.
+This changed 4,122 quads to 1,978 in the standalone terrain fixture.
+All 2,061 tested rays retained the same depth.
+
+**Camera timing.** The first trial lost one of 2,700 turn frames with a
+sample age rejection. A follow-up clock check reproduced a possible cause.
+A coarse FILETIME read trailed a freshly captured C++ timestamp by up to
+2 ms. The age check now uses the capture clock. There were zero inversions
+in 100,000 consecutive comparisons. The log did not record the sign of
+that first rejection. The 250 ms limit and original timestamps remain.
+
+Every quarter second, listing nine empty folders in the camera worker
+took 13.38 / 19.46 ms median / p95 in a standalone test. Using .NET file
+enumeration and skipping the empty sorting pipeline took 1.01 / 2.33 ms
+in a second test. All recent directories still get checked for late files
+and content changes. The worker also reuses encoded commands and records
+timing over the full walk without adding file writes to the loop.
+
+**Live tests.** Fresh KCD2 tools processes and disposable Minecraft worlds,
+60 blocks and 36 strides. FPS in the first two columns comes from periodic
+submissions. The last three columns show walking median / p95 in ms.
+The first trial is excluded from continuous coverage results.
+
+| Change | KCD2 FPS | Pan FPS | Guest images/s | Request gap | Request to aim | Published view gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous build | 102.83 | 109.13 | 59.44 | — | — | — |
+| First one-pass trial | 103.75 | 111.56 | 59.28 | 24 / 42 | 12 / 18 | 25 / 46 |
+| Corrected clock and shader | 102.17 | 109.00 | 59.26 | 25 / 44 | 12 / 20 | 26 / 47 |
+| Faster directory checks | 102.86 | 109.13 | 59.32 | 24 / 33 | 11 / 19 | 25 / 37 |
+| Descriptor and upload changes | 102.13 | 108.52 | 59.27 | 25 / 31 | 12 / 19 | 26 / 36 |
+| Installed build, profiling off | 101.13 | 108.08 | 59.28 | 25 / 36 | 12 / 20 | 26 / 38 |
+
+The 95th percentile age at the turn observer fell from 50 ms to 39 and
+38 ms after changing directory reads. Direction age at Minecraft draw
+remained 7–8 / 14 ms. The corrected shader, directory and descriptor
+runs respectively drew all 2,646, 2,661 and 2,649 frames in the measured
+windows. Two startup frames per run lacked a camera sample.
+
+**Isolated costs.** With the same recorded Minecraft images, a hardware
+D3D11 comparison at 2560×1440 alternated 21 pairs after four warmups.
+On the clock-corrected run's three moving views the previous shader took
+0.450, 0.385 and 0.399 ms median. The installed shader took 0.319, 0.263
+and 0.276 ms. The pre-walk image is also translated in this benchmark.
+It measured 0.224 versus 0.221 ms, with an earlier recording measuring
+0.225 versus 0.246 ms. The four corrected images had one colour difference
+in 14,745,600 pixels and identical coverage. Software replay of the
+descriptor run had eight colour differences in 22,118,400 pixels and no
+lost or gained coverage. A trial that moved address calculation to the
+vertex stage changed edge coverage at 1440p and was discarded.
+
+The native tracker counts read-only draws under the existing command
+locks and skips descriptor copies when both exact hash buckets are empty.
+Occupied buckets always use the original exact lookup. Median cost per
+copy fell from 10.10 / 12.76 / 19.19 / 36.11 ns to 2.37 / 6.81 / 15.05 /
+31.71 ns in the Release fixture at 0, 1, 4 and 16 tracked slots per 16.
+The masks add 10 KiB per registry. Sampled descriptor lock hold time
+fell from 381 to 229 microseconds per frame across the last two profiled
+runs. Several threads contribute to this estimate.
+
+On 19 transitions between recorded MCV2 images, smaller aligned upload
+rectangles and bounded merges reduced traffic from 118,943,744 bytes
+in 114 copies to 117,067,776 bytes in 104. Every reconstructed byte
+matched. A tighter merge threshold took 148 copies for 115,963,904 bytes
+and was discarded. These are separated views. Per-session traffic
+depends on how much of the image changes.
+
+**Paired run without CPU profiling.** With the installed build KCD2's
+own engine counter measured 107.96 FPS with Play and 129.72 FPS after
+the guest saved and exited. The three segments were 107.61, 109.39
+and 106.89 versus 130.91, 128.30 and 129.93. This is 1.554 ms/frame
+additional time over the scored 15 seconds. The add-on stayed loaded.
+The player was walking only in the active half. Both halves moved the
+camera over the recorded route. The single-pass shader made measured
+GPU work cheaper, but there is no dependable whole-game FPS gain over
+the previous build. This comparison does not isolate individual costs
+or establish a performance ceiling.
+
+The walk covered 22.26 m over 36 strides, with 33 separate moving
+intervals exceeding 150 degrees/s and a peak of 249.9 degrees/s.
+All 2,622 measured turn frames drew. Two earlier startup frames had
+no native sample. Of 3,334 guest publications, four pending images were
+replaced and none expired. Aim delivery was 12 / 20 ms during the walk
+with a 55 ms maximum. The longest gap between requests was 79 ms.
+The turn observer saw sample age of 26 / 43 ms. Orientation age at draw
+was 7 / 14 ms. Capture to native upload took 14 / 21 ms. The stages
+overlap and none measures physical mouse to display delay.
+
+Software replay across 24 views showed at least 99.52% silhouette
+overlap, at most 0.358 px centre error, at least 99.98% interior accuracy
+and 96.84% edge accuracy. All 565,996 pixels behind the near test mask
+were hidden. There were no leaks or changes in the gaps. Five crossing
+pixels on the deeper mask differed from ideal ray-box geometry.
+The masks are synthetic. Live foliage motion, physical input and monitor
+blur remain unverified. ReShade still logs X4000 warnings on successful
+compiles.
+
+An exact comparison on this run's four captures matched the previous
+shader's depth bit for bit on 14,745,600 hardware pixels at 2560×1440
+and 11,059,200 translated software pixels at 1280×720, including the
+five disputed crossings. Coverage matched. Two colour pixels differed
+in the hardware comparison and nine across the six software views per
+capture. On the three hardware pan views, median GPU time fell from
+0.452 / 0.392 / 0.297 ms to 0.325 / 0.268 / 0.211 ms. The rear-panel
+pre-walk view took 0.246 ms versus 0.225 ms previously.
+
+**Validation.** Six focused Release CTests passed. Offline Minecraft
+assembly and 5,469 Java checks passed. The PowerShell suites passed 92
+movement and timing checks, 138 incoming reader checks, 6 combined worker
+checks, 12 terrain, 9 blocks and 13 respawn checks plus the host protocol
+suite. The paired camera test now records KCD2 engine IDs at the same
+four points during both pans. It validates the active IDs against the
+live log and only runs the inactive path after normal save, cleanup and
+strict coverage verification. Older captures retain their original
+submission metric. See [camera checks](GAMEPLAY_SESSION.md#camera-turn-check)
+for the replay commands.
+
+Play uses `runtime/hud-play-rank-20261214-c`. The test copies and saved
+recordings stay local. The add-on and shader match the pinned profile.
+All 22 original Play save files and all 21 original walking source files
+retained their SHA-256 values.
+
 ## Camera delivery and steep walls
 
 **Built and installed.** Play now keeps one HTTP connection to the checked

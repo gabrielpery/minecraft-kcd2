@@ -738,14 +738,31 @@ tall models, blocks on tile seams and terrain near the eye.
 
 The shader reconstructs each pixel using its lens and actual depth.
 At a shared eye (within 0.25 mm), it traces the current jittered screen ray
-back into the atlas and uses point sampling. This avoids two geometry passes.
+back into the atlas and uses point sampling without drawing any geometry.
 For larger translations the worker bounds occupied pixels in each of two
 row ranges. Empty world images draw only the HUD. If the two rectangles fit
-in one quarter of the atlas, two smaller passes process them in the original
-order. Larger bounds use the full grid. Both paths preserve host depth and
-the original source texel coordinates. The upload worker compares eight-row
-bands across all three planes. Partial copies require an exact resident base
-sequence. A missed base or dense change forces a full copy.
+in one quarter of the atlas, one compact pass processes them in the original
+order. Larger bounds use a row batch or the full grid.
+
+One geometry pass writes both components of an RG32F target with MAX
+blending. Red keeps the original reciprocal depth for occlusion. Green
+retains its upper 27 bits and stores the panel and even/odd source column
+and row in the other five. For depths in one bin (under four parts per
+million apart), the higher tag wins the colour tie. The final overlay
+projects the visible point into that panel with the current camera jitter,
+finds the nearest matching texel centre and reads it without filtering.
+This replaces redrawing all the geometry for colour. The target takes
+the same space as the old R32F and RGBA8 pair.
+
+The upload worker compares eight-row bands across all three planes and
+trims each side in 64-pixel steps. A new band that would require a ninth
+copy triggers a merge of the adjacent pair with the smallest extra area.
+The staging offset remains aligned to 512 bytes and each row to 256.
+Partial copies require an exact resident base sequence. A missed base or
+dense change forces a full copy. To check large differences between real
+frames, pass two or more MCV2 capture files to
+`minecome_hud_stream_tests.exe --upload-replay`. It compares each
+reconstructed texture byte for byte with the complete image.
 
 Before scheduling geometry for a translated camera, KCD2 can discard the
 secondary row range if every adaptive panel lies entirely outside the
@@ -873,6 +890,15 @@ The default replay still reports older captures without these counters.
 including repeated reads. `tail_request_interval_ms` measures the gaps
 between consecutive camera requests at the end of Play.
 
+New recordings include `camera_run` for all requests and `camera_walk`
+for requests issued within the scripted walk. Each reports median,
+95th percentile, maximum and counts for HTTP, aim and view publication
+and gaps between updates. The walk uses a rolling buffer of 4,096 requests
+and requires both ends of the walk to be present. Older recordings omit
+these measurements. The live camera worker still checks all eight recent
+log directories for late changes, including previously empty directories.
+It now lists them directly through .NET to avoid periodic pauses.
+
 The replay checks that the acknowledged direction changed, verifies normal
 cleanup and reports the average native submission rate between periodic counters. The last
 depth record covers only frames up to that record. Orientation timing compares
@@ -942,13 +968,35 @@ at those crossings and the largest depth difference for visible walls.
 Pixels in the openings must match the clear background pass exactly.
 This does not measure live foliage coverage or physical display blur.
 
-Once the guest has saved and exited, the same tools process can supply
-a comparison with Play inactive. Run
+For a paired shader comparison, keep a copy of the previous two-pass
+shader outside the checkout's tracked files. Run
+`minecome_world_reprojection_tests.exe <current.fx> --hardware-compare <previous.fx> <turn-frame.bin>`.
+This uses a hardware D3D11 device with a 2560×1440 output, a translated
+eye and the same recorded 1280×720 input on both paths. It reports
+pixel differences, requires identical coverage and bit-exact depth,
+and times 21 alternating
+pairs after four warmups. The pre-walk frame also uses translation and
+looks back at the walls. For the six-view software comparison, append
+the previous shader path after the three coordinates in the executable's
+`--courtyard` invocation. Use `--clock-timing` to compare the clocks
+used for the native sample and the presentation freshness check.
+
+Add `-MeasureBaseline` to `Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard`
+to run a paired comparison automatically. Leave KCD2 in front for both
+parts. The active sweep records KCD2 frame IDs and engine time at
+3, 8, 13 and 18 seconds in `courtyard-pan.json`. After Minecraft exits
+and the shader replay passes, the same tools process repeats the pan
+with Play inactive. The result in `inactive-pan.json` includes
+`active_engine.fps`, `inactive_pan_fps` and `extra_ms_per_frame`.
+
+To run the second part separately after the guest has saved and exited, use
 `./scripts/Measure-KcdCourtyardBaseline.ps1 -EvidenceDirectory <saved-directory> -ExpectedGamePid <pid>`.
 It follows the recorded eye path for the same 21-second pan and reports
 three five-second intervals of KCD2 engine frames. The installed add-on
-remains loaded. The live comparison uses compositor submissions, so the
-difference estimates cost and does not isolate a specific thread.
+remains loaded. Older recordings only provide compositor submissions
+for the active pan in `live_pan_fps`. The engine comparison fields stay
+empty for those recordings. The measured difference includes the guest,
+bridge and rendering work.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains
