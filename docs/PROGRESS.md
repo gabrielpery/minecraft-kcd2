@@ -123,7 +123,21 @@ strict coverage verification. Older captures retain their original
 submission metric. See [camera checks](GAMEPLAY_SESSION.md#camera-turn-check)
 for the replay commands.
 
-Play uses `runtime/hud-play-rank-20261214-c`. The test copies and saved
+**Discarded D3D12 experiment.** ReShade selective-r5 flushes the
+immediate command list before a fence signal. An experimental build
+moved the signal to `reshade_present` after effects. The relevant
+sources are `runtime.cpp:936`, `d3d12_impl_command_queue.cpp:130–134`,
+`dxgi_swapchain.cpp:1008–1009` and
+`d3d12_impl_command_list_immediate.cpp:119–125`. It issued 2,526 signals
+for 2,526 staged images with no drops. All 2,630 turn frames drew.
+The same paired engine test measured 107.99 FPS active and 129.84 FPS
+inactive, a difference of 1.558 ms/frame. Capture to upload measured
+16 / 22 ms versus 14 / 21 ms previously. The changed images required
+more bytes in this trial, so the cause of that variation is uncertain.
+The change failed to show a useful improvement. The original fence
+ordering and tested add-on were restored and their hashes checked.
+
+Play uses `runtime/hud-play-rank-20261214-e`. The test copies and saved
 recordings stay local. The add-on and shader match the pinned profile.
 All 22 original Play save files and all 21 original walking source files
 retained their SHA-256 values.

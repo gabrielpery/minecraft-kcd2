@@ -3,7 +3,7 @@
 ## Walking and fast camera turns
 
 Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-rank-20261214-c`. Keep the logged-in user's Play world out
+`runtime/hud-play-rank-20261214-e`. Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
@@ -44,9 +44,12 @@ inactive. The gap of 1.554 ms/frame remains. The walk's camera request
 gap was 25 / 36 ms median / p95, down from 25 / 44 ms before the folder
 change. Draw direction age was 7 / 14 ms. No turn frames were skipped.
 
-The next useful measurement is a same-process D3D12 trace that separates
-the render thread's upload copy and queue signal from command recording
-and GPU work. The isolated D3D11 timings cannot attribute the engine gap.
+Moving the fence signal to the end of the frame produced the same gap
+(1.558 ms/frame) and was rolled back. The local experiment and patch
+are in `runtime/evidence/gameplay-kcd-20261214-151426-d4a5b133af79449ebfaa442cb6065c89`.
+The remaining time has not been attributed to individual D3D12 work.
+Use a frame trace that separates command recording and GPU work before
+changing synchronization again.
 Preserve the 60 FPS guest target, full output size, point sampling and
 depth checks. The five synthetic mask crossing differences in this run
 also occur with the previous depth buffer. Compare against both that
