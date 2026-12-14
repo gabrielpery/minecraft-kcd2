@@ -367,10 +367,23 @@ void channels() {
     ui::Writer wrong_blocks;check(!wrong_blocks.create(identity(15),ui::Profile::gameplay_blocks),"blocks rejects legacy stream identity");
     auto chat_id=identity(16);chat_id.schema=3;chat_id.expires_utc_ms=st::utc_ms()+st::gameplay_max_lease_ms;
     ui::Writer chat;check(chat.create(chat_id,ui::Profile::gameplay_chat),"chat writer");
+    const auto name=L"Local\\MineComeHudInputReady_"+std::wstring(chat_id.run.begin(),chat_id.run.end());
+    st::Handle ready(OpenEventW(SYNCHRONIZE,FALSE,name.c_str()));
+    check(ready&&WaitForSingleObject(ready.value,0)==WAIT_TIMEOUT,"input hint starts clear");
     Guest chat_peer(chat_id);chat_peer.write(0);check(chat.poll()&&chat.arm(),"chat armed");
+    check(WaitForSingleObject(ready.value,0)==WAIT_OBJECT_0&&WaitForSingleObject(ready.value,0)==WAIT_TIMEOUT,"arming wakes once");
     chat.orientation({st::utc_ms(),{1,0,0},{0,0,1}});
     check(chat.poll()&&!std::memcmp(chat_peer.bytes+104,"MCV1",4)&&chat.status().sequence==0,"camera without synthetic event");
+    check(WaitForSingleObject(ready.value,0)==WAIT_OBJECT_0,"camera wakes guest after commit");
+    check(chat.poll()&&WaitForSingleObject(ready.value,0)==WAIT_TIMEOUT,"heartbeat alone stays quiet");
+    select.captured=st::utc_ms();
+    check(chat.append(std::span<const ui::Event>(&select,1))&&WaitForSingleObject(ready.value,0)==WAIT_OBJECT_0,"key wakes guest without camera change");
+    chat_peer.write(1);
+    check(chat.poll()&&WaitForSingleObject(ready.value,0)==WAIT_TIMEOUT,"guest acknowledgement stays quiet");
     chat.finish("explicit_stop");check(!chat_peer.bytes[104],"camera removed at close");
+    check(WaitForSingleObject(ready.value,0)==WAIT_OBJECT_0,"stopping wakes guest");
+    ui::Writer refused;
+    check(!refused.create(chat_id,ui::Profile::gameplay_chat)&&refused.reason()=="input_ready_exists","existing event refused");
 
 }
 }

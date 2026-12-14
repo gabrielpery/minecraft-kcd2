@@ -784,10 +784,16 @@ and up triples at 116 and 122 in KCD coordinates. These fields are little-endian
 All zeroes mean no feedback. Only a verified presentation can supply these
 axes, and only a newer sample at most 100ms old can affect the next world draw.
 The presentation wakes the host worker to copy the latest sample under the
-existing channel lock. Java polls at 1 ms while receiving orientation feedback
-and at 5 ms otherwise. A new draw can also wake that reader while the
-render thread prepares the scene. No acknowledgement or expiry time is renewed
-by rendering the same image.
+existing channel lock. After releasing the lock, the v6 writer signals
+`Local\MineComeHudInputReady_<run>` for changed axes, input or state. The
+reader waits on that auto-reset event for up to 3 ms while receiving camera
+feedback. Each wake or timeout still requires a fresh read and all the
+usual checks. Heartbeats alone do not signal the event.
+If the event is unavailable the reader uses the original 1 ms poll with
+an extra wake at draw time. Without orientation it polls at 5 ms.
+The session's `input` report includes `input_ready_opened`,
+`input_ready_wakes` and `input_ready_timeouts`. Reusing an image never
+renews its acknowledgement or expiry time.
 The render callback never waits for the worker. Position, lens, perspective,
 hover, clicks and movement still use the original game-thread checks.
 

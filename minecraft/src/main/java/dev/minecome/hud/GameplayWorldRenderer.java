@@ -13,10 +13,12 @@ import net.minecraft.client.render.Camera;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.VertexConsumer;
+import net.minecraft.client.render.model.BasicBakedModel;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.math.random.Random;
@@ -25,6 +27,7 @@ import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL14;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.List;
 
@@ -43,8 +46,13 @@ public final class GameplayWorldRenderer {
     public record Result(int blocks,BlockPos outlined,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
-                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails){
+                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int sideDraws,int sideCulled){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);}
+    }
+    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0);
+    private static final class SidePass {
+        final IdentityHashMap<BlockState,Boolean> cubes=new IdentityHashMap<>();
+        int draws,culled;
     }
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
@@ -60,11 +68,11 @@ public final class GameplayWorldRenderer {
     static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface,List<GameplayBlockViews.Tile> tiles){
         boolean surround=tiles!=null&&!tiles.isEmpty();
         RenderSystem.assertOnRenderThread();
-        if(view==null)return new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of());
+        if(view==null)return EMPTY;
         var client=MinecraftClient.getInstance();
-        if(client.world==null||client.player==null||client.getOverlay()!=null)return new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of());
+        if(client.world==null||client.player==null||client.getOverlay()!=null)return EMPTY;
         var framebuffer=client.getFramebuffer();
-        if(framebuffer.textureWidth<=0||framebuffer.textureHeight<=0)return new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of());
+        if(framebuffer.textureWidth<=0||framebuffer.textureHeight<=0)return EMPTY;
         var projection=new Matrix4f(RenderSystem.getProjectionMatrix());
         var sorting=RenderSystem.getVertexSorting();
         float lineWidth=RenderSystem.getShaderLineWidth();
@@ -74,6 +82,9 @@ public final class GameplayWorldRenderer {
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         // A model spanning multiple panels still counts once in the receipt.
         var submitted=surround?new java.util.HashSet<BlockPos>():null;
+        // A reload may change the baked model without changing the BlockState.
+        // Share the shape check only across panels of this one frame.
+        var panels=surround?new SidePass():null;
         int[] viewport=null;
         if(surround){viewport=new int[4];GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewport);}
         // All model/layer calls remain on Minecraft's render thread. The ordinary
@@ -100,7 +111,7 @@ public final class GameplayWorldRenderer {
                             tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                     var side=rotation(face.forward(),face.up());
                     GameplayTerrainDepth.render(side,view.origin(),surface,planes);
-                    drawBlocks(client,view.origin(),side,blocks,planes,submitted);
+                    panels.draws+=drawBlocks(client,view.origin(),side,blocks,planes,submitted,panels);
                     vertices.draw();
                 }
                 RenderSystem.viewport(0,160,1280,560);
@@ -112,7 +123,7 @@ public final class GameplayWorldRenderer {
             var matrices=rotation(view.forward(),view.up());
             var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
             int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
-            int rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted);
+            int rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted,null);
             if(submitted!=null)rendered=submitted.size();
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -137,7 +148,8 @@ public final class GameplayWorldRenderer {
                     }
                 }
             }
-            return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt);
+            return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,
+                    surround?panels.draws:0,surround?panels.culled:0);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
@@ -153,8 +165,21 @@ public final class GameplayWorldRenderer {
         var matrices=new MatrixStack();matrices.multiply(new Quaternionf().setFromNormalized(rotation));
         return matrices;
     }
+    // Yarn 1.21.1+build.3 BasicBakedModel.getQuads (0..24) returns fixed
+    // face lists. Weighted, custom and offset models retain the wider bounds.
+    private static boolean fitsCube(MinecraftClient client,BlockState state,Random random){
+        if(!GameplayBlockViews.plainCube(state)||state.hasModelOffset())return false;
+        var model=client.getBlockRenderManager().getModel(state);
+        if(model.getClass()!=BasicBakedModel.class)return false;
+        for(var quad:model.getQuads(state,null,random))
+            if(!GameplayBlockViews.insideCube(quad.getVertexData()))return false;
+        for(var face:Direction.values())for(var quad:model.getQuads(state,face,random))
+            if(!GameplayBlockViews.insideCube(quad.getVertexData()))return false;
+        return true;
+    }
     private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
-                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes,java.util.Set<BlockPos> submitted){
+                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes,java.util.Set<BlockPos> submitted,
+                                  SidePass panels){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
         for(var entry:blocks.entrySet()){
@@ -162,6 +187,13 @@ public final class GameplayWorldRenderer {
             if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin))continue;
             if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
                 client.world.getBlockState(pos)!=state)continue;
+            // Only side tiles contain blocks alone. Keep the original terrain
+            // coverage and main pass (including the independent outline).
+            if(panels!=null&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
+                    panels.cubes.computeIfAbsent(state,key->fitsCube(client,key,random))){
+                panels.culled++;
+                continue;
+            }
             matrices.push();
             matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
             client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,

@@ -1,12 +1,14 @@
 package dev.minecome.hud;
 
+import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.platform.win32.WinError;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** Independent wire fixtures and input ownership checks; no native objects or games. */
+/** Independent wire fixtures and input ownership checks, plus a local Windows wake event. */
 public final class HudInputTests {
     private static final long NOW = 1_800_000_000_000L;
     private static final long EXPIRES = NOW + 60_000;
@@ -320,13 +322,53 @@ public final class HudInputTests {
         check(gate.sequence() == 9, "gate cursor continues only at the next sequence");
     }
 
-    public static void main(String[] args) {
+    private static void inputReadyEvent() throws InterruptedException {
+        var api = Kernel32.INSTANCE;
+        String run = java.util.UUID.randomUUID().toString().replace("-", "");
+        var id = new HudInputProtocol.Identity(run, ID.producerPid(), ID.producerStart(),
+            ID.targetPid(), ID.targetStart(), ID.expires());
+        check(id.inputReadyName().equals("Local\\MineComeHudInputReady_" + run), "per-run input wake name");
+        var legacy = new HudInputReader(id, true, true, true, true);
+        check(legacy.openInputReady(api) == null, "missing host event leaves legacy polling available");
+        legacy.awaitOrientation(api, null);
+        check(!legacy.diagnostics().get("input_ready_opened").getAsBoolean(), "legacy polling has no event");
+
+        var host = api.CreateEvent(null, false, false, id.inputReadyName());
+        check(host != null, "create test event");
+        try {
+            check(api.GetLastError() != WinError.ERROR_ALREADY_EXISTS, "unique input wake event");
+            check(new HudInputReader(id, true, true, true, false).openInputReady(api) == null,
+                "non-chat profile ignores input wake event");
+            var guest = new HudInputReader(id, true, true, true, true);
+            var ready = guest.openInputReady(api);
+            check(ready != null && guest.diagnostics().get("input_ready_opened").getAsBoolean(),
+                "chat worker opened host event");
+            try {
+                // A host publish can land between reading the mailbox and waiting.
+                // Test the actual wake result without relying on scheduler timing.
+                check(api.SetEvent(host) && api.SetEvent(host), "coalesced early signals");
+                guest.awaitOrientation(api, ready);
+                check(guest.diagnostics().get("input_ready_wakes").getAsLong() == 1, "early signal consumed");
+                guest.awaitOrientation(api, ready);
+                check(guest.diagnostics().get("input_ready_timeouts").getAsLong() == 1, "auto-reset and bounded fallback");
+                check(guest.orientation() == null && guest.poll() == null && !guest.connected(),
+                    "wake alone cannot supply input or a camera");
+            } finally {
+                check(api.CloseHandle(ready), "reader event closed");
+            }
+        } finally {
+            check(api.CloseHandle(host), "host event closed");
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
         headerAndIdentity();
         acknowledgement();
         ringAndFreshness();
         waitingRecovery();
         recordValidation();
         clientGate();
-        System.out.println("HudInputTests: " + checks + " checks passed; pure reverse-input contract/gate; no games launched.");
+        if (System.getProperty("os.name", "").startsWith("Windows")) inputReadyEvent();
+        System.out.println("HudInputTests: " + checks + " checks passed; no games launched.");
     }
 }

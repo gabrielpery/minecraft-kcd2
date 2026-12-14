@@ -81,10 +81,10 @@ final class GameplayBlockViews {
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
         if(blocks.isEmpty())return List.of();
-        return pack(view,blocks.keySet(),cell->{
-            var state=blocks.get(cell);
-            return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
-        });
+        return pack(view,blocks.keySet(),cell->plainCube(blocks.get(cell)));
+    }
+    static boolean plainCube(BlockState state){
+        return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
     }
     // Only the palette's plain full-cube models have a supported state
     // equal to their bare id. Keep all shaped and unknown models padded.
@@ -161,8 +161,21 @@ final class GameplayBlockViews {
         }
     }
     static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye){
+        return visible(planes,cell,eye,false);
+    }
+    static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube){
         double x=cell.getX()-eye.x,y=cell.getY()-eye.y,z=cell.getZ()-eye.z;
-        return visible(planes,x-.01,y-.01,z-.01,x+1.01,y+1.51,z+1.01);
+        return visible(planes,x-.01,y-.01,z-.01,x+1.01,y+(cube?1.01:1.51),z+1.01);
+    }
+    // Yarn 1.21.1+build.3 BakedQuadFactory.packVertexData allocates 32
+    // words, then writes XYZ float bits at each vertex index times eight.
+    static boolean insideCube(int[] data){
+        if(data.length!=32)return false;
+        for(int i=0;i<32;i+=8)for(int j=0;j<3;j++){
+            float coordinate=Float.intBitsToFloat(data[i+j]);
+            if(!(coordinate>=0&&coordinate<=1))return false;
+        }
+        return true;
     }
     // Test each plane's farthest box corner. Slabs can be much wider than a
     // block and a slab with its centre outside can still occlude an edge.

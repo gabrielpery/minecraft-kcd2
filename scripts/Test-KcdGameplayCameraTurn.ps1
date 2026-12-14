@@ -5,7 +5,7 @@
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
-      [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition,[switch]$RequireGpuDepth,
+      [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition,[switch]$RequireGpuDepth,[switch]$RequireInputWake,
       [ValidateCount(1,9)][ValidateSet(0,60,70,80,90,100,120)][int[]]$MinecraftFpsSweep)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -305,7 +305,7 @@ try{
 }
 if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
-$report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns -RequireGpuDepth:$RequireGpuDepth
+$report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns -RequireGpuDepth:$RequireGpuDepth -RequireInputWake:$RequireInputWake
 if($MeasureComposition){
     . (Join-Path $PSScriptRoot 'GameplayCourtyardWorkload.ps1')
     $unarmed=Read-MineComeGameplayJson (Join-Path $saved 'guest-pan.json')

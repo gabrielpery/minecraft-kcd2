@@ -32,7 +32,7 @@ private:
     Identity identity_;
     Orientation orientation_;
     Profile profile_=Profile::ui;
-    stream::Handle mapping_,mutex_,producer_;
+    stream::Handle mapping_,mutex_,producer_,ready_;
     std::uint8_t *mapped_=nullptr;
     std::array<std::uint8_t,128> owned_{};
     Status status_;

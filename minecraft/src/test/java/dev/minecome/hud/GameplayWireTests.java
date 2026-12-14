@@ -172,6 +172,66 @@ public final class GameplayWireTests {
         }
         croppedTiles(view);
         stableWall();
+        cubeSubmissionBounds();
+    }
+    private static void cubeSubmissionBounds(){
+        int[] quad=new int[32];
+        for(int i=0;i<4;i++){
+            quad[8*i]=Float.floatToRawIntBits(i&1);
+            quad[8*i+1]=Float.floatToRawIntBits(i>>1);
+            quad[8*i+2]=Float.floatToRawIntBits(.5f);
+            quad[8*i+3]=-1; // Packed color is not a coordinate.
+        }
+        check(GameplayBlockViews.insideCube(quad)&&!GameplayBlockViews.insideCube(new int[28]));
+        for(int i=0;i<4;i++)for(int axis=0;axis<3;axis++)for(float value:new float[]{-.01f,1.01f,Float.NaN}){
+            int[] outside=quad.clone();
+            outside[8*i+axis]=Float.floatToRawIntBits(value);
+            check(!GameplayBlockViews.insideCube(outside));
+        }
+        // Recorded eyes, rotations and crops from the 60-cell courtyard,
+        // 14 December 18:58:48. Reuse the encoded asymmetric child frusta.
+        verifyCourtyard(new Vec3d(0.05792999,65.5621109,-0.33190918),
+                new Vec3d(0.1718473,0,-0.98512357),new Vec3d(0,1,0),
+                new int[]{1,897,593,1024,1024,2,0,593,1024,1024,3,0,570,1024,1024,4,0,0,324,512,4,0,512,1024,1024},108,96);
+        verifyCourtyard(new Vec3d(-0.30476379,65.6539917,-0.32055664),
+                new Vec3d(-0.22488824,0.18121678,0.95738488),new Vec3d(0.04144113,0.9834432,-0.17641471),
+                new int[]{1,0,426,1024,1024,2,814,414,1024,1024,3,0,721,41,1024,4,0,0,1024,512,4,0,512,1024,1024},69,58);
+        verifyCourtyard(new Vec3d(-0.21253967,65.73239136,-0.23852539),
+                new Vec3d(-0.90326399,-0.10611375,0.41575718),new Vec3d(-0.09639337,0.99435401,0.04436719),
+                new int[]{1,0,580,428,1024,2,94,508,1024,1024,4,0,0,512,512,4,0,512,316,1024,4,512,0,1024,473},88,81);
+        verifyCourtyard(new Vec3d(-0.16481781,65.57802963,-1.00195312),
+                new Vec3d(-0.5194599,-0.03228885,0.85388458),new Vec3d(-0.01678268,0.99947858,0.02758463),
+                new int[]{1,0,583,718,1024,2,643,580,1024,1024,4,0,0,512,422,4,512,0,1024,413,4,664,413,1024,827},79,70);
+    }
+    private static void verifyCourtyard(Vec3d eye,Vec3d forward,Vec3d up,int[] crops,int padded,int tight){
+        var sides=GameplayBlockViews.sides(new GameplayWorldRenderer.View(eye,forward,up,1.26514757));
+        int oldCount=0,newCount=0;
+        for(int i=0;i<crops.length;i+=5){
+            var face=sides[crops[i]-1];
+            var tile=new GameplayBlockViews.Tile(face,crops[i+1],crops[i+2],crops[i+3],crops[i+4]);
+            var planes=tile.planes();
+            for(int x=-4;x<4;x++)for(int z=-4;z<4;z++)if(x==-4||z==3)for(int y=66;y<=69;y++){
+                var pos=new BlockPos(x,y,z);
+                boolean before=GameplayBlockViews.visible(planes,pos,eye);
+                boolean after=GameplayBlockViews.visible(planes,pos,eye,true);
+                if(before)oldCount++;
+                if(after)newCount++;
+                if(before==after)continue;
+                // Independently check that all eight actual corners lie
+                // strictly outside the same half-space of this tile.
+                boolean separated=false;
+                for(var plane:planes){
+                    boolean outside=true;
+                    for(int n=0;n<8;n++){
+                        var corner=new Vec3d(x+(n&1),y+((n>>1)&1),z+(n>>2)).subtract(eye);
+                        if(corner.dotProduct(plane)>=0)outside=false;
+                    }
+                    if(outside)separated=true;
+                }
+                check(before&&separated);
+            }
+        }
+        check(oldCount==padded&&newCount==tight);
     }
     private static void stableWall(){
         check(GameplayBlockViews.unitCube("minecraft:magenta_concrete")&&GameplayBlockViews.unitCube("minecraft:stone"));
@@ -261,6 +321,8 @@ public final class GameplayWireTests {
         var rear=GameplayBlockViews.sides(view)[2];
         var high=new GameplayBlockViews.Tile(rear,0,600,1024,1024).planes();
         check(GameplayBlockViews.visible(high,new BlockPos(0,0,10),eye));
+        check(!GameplayBlockViews.visible(high,new BlockPos(0,0,10),eye,true));
+        check(GameplayBlockViews.visible(high,new BlockPos(0,0,10),eye,false));
         check(!GameplayBlockViews.visible(high,new GroundPatch.Slab(0,0,10,1,1,11),eye));
 
         // All 32 blocks used to be submitted into every child. Independently

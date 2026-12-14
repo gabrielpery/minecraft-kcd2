@@ -14,6 +14,7 @@ public final class HudInputProtocol {
         }
         public String mapping(){return "Local\\MineComeHudInput_"+run;}
         public String mutex(){return "Local\\MineComeHudInputLock_"+run;}
+        public String inputReadyName(){return "Local\\MineComeHudInputReady_"+run;}
     }
     public record Event(long sequence,long capturedUtcMs,int kind,int code,float x,float y,int value) {}
     /** KCD render basis only. No input sequence, aim, position or gameplay authority. */

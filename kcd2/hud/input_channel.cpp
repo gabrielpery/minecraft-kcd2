@@ -4,7 +4,7 @@
 
 namespace minecome::hud::input {
 Writer::~Writer() {if(mapped_&&status_.state!=2)finish("host_shutdown");dispose();}
-void Writer::dispose() {if(mapped_){UnmapViewOfFile(mapped_);mapped_=nullptr;}mapping_.reset();mutex_.reset();producer_.reset();}
+void Writer::dispose() {if(mapped_){UnmapViewOfFile(mapped_);mapped_=nullptr;}mapping_.reset();mutex_.reset();producer_.reset();ready_.reset();}
 bool Writer::create(const Identity &id,Profile profile) {
     if(consumed_)return false;consumed_=true;
     if((profile!=Profile::ui&&profile!=Profile::movement&&profile!=Profile::gameplay&&profile!=Profile::gameplay_movement&&profile!=Profile::gameplay_blocks&&profile!=Profile::gameplay_chat)||
@@ -19,6 +19,12 @@ bool Writer::create(const Identity &id,Profile profile) {
         reason_="guest_process_identity";dispose();return false;
     }
     const std::wstring token(id.run.begin(),id.run.end());
+    // Optional, auto-reset hint. Create it before exposing the mapping
+    // so the guest can open it once. Never reuse an existing event.
+    if(profile==Profile::gameplay_chat){
+        ready_.reset(CreateEventW(nullptr,FALSE,FALSE,(L"Local\\MineComeHudInputReady_"+token).c_str()));
+        if(ready_&&GetLastError()==ERROR_ALREADY_EXISTS){reason_="input_ready_exists";dispose();return false;}
+    }
     mapping_.reset(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,mapping_bytes,(L"Local\\MineComeHudInput_"+token).c_str()));
     if(!mapping_||GetLastError()==ERROR_ALREADY_EXISTS) {reason_="mapping_exists_or_failed";dispose();return false;}
     mutex_.reset(CreateMutexW(nullptr,TRUE,(L"Local\\MineComeHudInputLock_"+token).c_str()));
@@ -104,8 +110,14 @@ bool Writer::transact(std::span<const Event> events,bool closing) {
         ++status_.sequence;
         encode_event(std::span<std::uint8_t,40>(mapped_+header_bytes+((status_.sequence-1)%ring_count)*record_bytes,40),event,status_.sequence);
     }
-    encode_host(owned_,identity_,status_.sequence,received_utc,status_.state,profile_,orientation_);std::memcpy(mapped_,owned_.data(),128);
+    encode_host(owned_,identity_,status_.sequence,received_utc,status_.state,profile_,orientation_);
+    // State, ring occupancy and encoded axes follow the heartbeat. Only
+    // wake for changes a reader can use, including new input after the
+    // ring count saturates. The mutex still protects the actual data.
+    const bool notify=ready_&&(!events.empty()||std::memcmp(mapped_+96,owned_.data()+96,32)!=0);
+    std::memcpy(mapped_,owned_.data(),128);
     if(!ReleaseMutex(mutex_.value)) {status_.state=2;status_.live=false;reason_="mutex_release_failed";return false;}
+    if(notify&&!SetEvent(ready_.value))ready_.reset();
     return valid;
 }
 } // namespace minecome::hud::input

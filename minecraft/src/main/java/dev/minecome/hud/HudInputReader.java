@@ -26,11 +26,13 @@ public final class HudInputReader implements AutoCloseable {
     private volatile boolean cleanupComplete,closedAcknowledgementPublished;
     private volatile long maxAckAgeMs,maxHostAgeMs,firstConnectedUtcMs,lastAckWrittenUtcMs,closedAckWrittenUtcMs;
     private volatile long prearmOldAckPolls,prearmOldHeartbeatPolls;
+    private volatile boolean inputReadyOpened;
+    private volatile long inputReadyWakes,inputReadyTimeouts;
     private volatile long closedAckWaitMs;
     private volatile String closedAckFailure="not_closed";
     private volatile Thread worker;
     void requestOrientationPoll(){
-        if(orientation!=null)java.util.concurrent.locks.LockSupport.unpark(worker);
+        if(orientation!=null&&!inputReadyOpened)java.util.concurrent.locks.LockSupport.unpark(worker);
     }
     private final boolean movement,gameplay,blocks,chat;
     public HudInputReader(HudInputProtocol.Identity identity){this(identity,false);}
@@ -67,11 +69,33 @@ public final class HudInputReader implements AutoCloseable {
         var d=new JsonObject();d.addProperty("max_client_ack_age_ms",maxAckAgeMs);d.addProperty("max_host_heartbeat_age_ms",maxHostAgeMs);
         d.addProperty("first_connected_utc_ms",firstConnectedUtcMs);d.addProperty("last_ready_ack_written_utc_ms",lastAckWrittenUtcMs);d.addProperty("closed_ack_written_utc_ms",closedAckWrittenUtcMs);
         d.addProperty("prearm_old_ack_polls",prearmOldAckPolls);d.addProperty("prearm_old_heartbeat_polls",prearmOldHeartbeatPolls);
+        d.addProperty("input_ready_opened",inputReadyOpened);d.addProperty("input_ready_wakes",inputReadyWakes);d.addProperty("input_ready_timeouts",inputReadyTimeouts);
         d.addProperty("closed_ack_wait_ms",closedAckWaitMs);d.addProperty("closed_ack_failure",closedAckFailure);return d;
     }
     @Override public void close(){stopping.set(true);}
+    // The native gameplay writer creates this optional auto-reset event before
+    // the input mapping. Only the worker opens, waits on and closes the handle.
+    WinNT.HANDLE openInputReady(Kernel32 api){
+        if(!gameplay||!chat)return null;
+        var handle=api.OpenEvent(WinNT.SYNCHRONIZE,false,identity.inputReadyName());
+        inputReadyOpened=handle!=null;
+        return handle;
+    }
+    // A wake only schedules another ordinary read. Coalesced or missed signals
+    // cannot suppress the lease, liveness, mutex, sequence or freshness checks.
+    void awaitOrientation(Kernel32 api,WinNT.HANDLE ready)throws InterruptedException{
+        if(ready==null)java.util.concurrent.locks.LockSupport.parkNanos(this,1_000_000L);
+        else{
+            int result=api.WaitForSingleObject(ready,3);
+            if(result==WinBase.WAIT_OBJECT_0)inputReadyWakes++;
+            else if(result==WinError.WAIT_TIMEOUT)inputReadyTimeouts++;
+            else throw new IllegalStateException("Input ready wait failed: "+result);
+        }
+        if(Thread.interrupted())throw new InterruptedException("Input reader interrupted");
+    }
     private void read(){
         Kernel32 api=Kernel32.INSTANCE;WinNT.HANDLE producer=null,target=null,mapping=null,mutex=null;Pointer view=null;long lastFetched=0;int state=0;
+        WinNT.HANDLE inputReady=null;
         try {
             long remaining=identity.expires()-System.currentTimeMillis();if(remaining<=0 || remaining>(gameplay?dev.minecome.gameplay.GameplayMode.MAX_LEASE_MS:180_000))throw new IllegalStateException("Input initial lease out of bounds");
             long deadline=System.nanoTime()+remaining*1_000_000L;
@@ -98,6 +122,7 @@ public final class HudInputReader implements AutoCloseable {
                     }
                     view=api.MapViewOfFile(mapping,WinNT.FILE_MAP_ALL_ACCESS,0,0,HudInputProtocol.MAPPING_BYTES);
                     if(view==null)throw new IllegalStateException("Input mapping view unavailable");
+                    inputReady=openInputReady(api);
                 }
                 if(!lock(api,mutex)){Thread.sleep(2);continue;}
                 try {view.read(0,bytes,0,bytes.length);}finally{unlock(api,mutex);}
@@ -127,10 +152,7 @@ public final class HudInputReader implements AutoCloseable {
                 // Only the armed v6 host can supply a fresh orientation. Never
                 // poll on the render thread or spin while waiting for a view.
                 if(snapshot.orientation()==null)Thread.sleep(5);
-                else{
-                    java.util.concurrent.locks.LockSupport.parkNanos(this,1_000_000L);
-                    if(Thread.interrupted())throw new InterruptedException("Input reader interrupted");
-                }
+                else awaitOrientation(api,inputReady);
             }
         }catch(Exception e){reason.compareAndSet(null,e.toString());}
         finally {
@@ -157,7 +179,8 @@ public final class HudInputReader implements AutoCloseable {
             if(!closedAcknowledgementPublished && System.nanoTime()>=waitUntil)closedAckFailure+="_timeout";
             boolean unmap=view==null || api.UnmapViewOfFile(view),closeMutex=mutex==null || api.CloseHandle(mutex),closeMap=mapping==null || api.CloseHandle(mapping);
             boolean closeTarget=target==null || api.CloseHandle(target),closeProducer=producer==null || api.CloseHandle(producer);
-            cleanupComplete=unmap && closeMutex && closeMap && closeTarget && closeProducer;
+            boolean closeReady=inputReady==null || api.CloseHandle(inputReady);
+            cleanupComplete=unmap && closeMutex && closeMap && closeTarget && closeProducer && closeReady;
             finished.set(true);
         }
     }

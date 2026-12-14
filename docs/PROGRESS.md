@@ -1,5 +1,74 @@
 # MineCome progress — 2026-12-14
 
+## Camera notifications and block visibility
+
+When the game presents a valid camera the v6 input writer now wakes
+Minecraft's background reader after the updated sample is visible.
+The optional event also wakes the reader for keys and state changes.
+It never grants input ownership. The existing mapping, timestamps,
+mutex, sequence and expiry checks still apply. In a separate first
+walk, the new reader woke 10,562 times across the session and recorded
+25,589 timeouts. The 60 FPS walk measured 99.52 KCD2 FPS and 58.94
+published Minecraft FPS. Direction age at publication fell from
+13 / 19 to 12 / 19 ms median / p95. The prior run had a slightly
+smaller gap to its own inactive rate, so the event by itself has
+no demonstrated KCD2 throughput gain.
+
+For side views the renderer now omits confirmed plain cubes wholly
+outside a panel. It verifies the actual baked vertices and excludes
+offset, weighted and custom models from the tighter test. The model
+check lasts one frame to respect resource reloads. The initial wide
+bounds still govern panel occupancy and terrain. The primary view,
+selection outline, field of view and sampling are unchanged. In four
+recorded views this saved 39 of 344 side submissions. Independent
+corner tests found all eight vertices on the outside of a shared
+clipping plane in every case.
+
+**Alternatives measured and removed.** In paired 60 FPS standing pans,
+lowering Minecraft process priority or restricting its CPU set gave
+102.37 and 102.42 KCD2 FPS against 101.84 normally. These differences
+were small compared with variation within the pans. A GPU experiment
+packed both world colour and depth in one pass. All 2,764,800 pixel
+pairs matched in the hardware check. In Play it shortened the median
+draw-start to publication interval by about 0.5 ms, but increased guest
+3D engine use from 2.7% to 4.4% and KCD2 averaged 101.89 FPS versus
+102.91. A shorter first wait averaged 102.28. Play retains the original
+scheduling and depth-only compute pass.
+
+**Coupled verification.** The next fresh tools process ran the same
+60, 70, unlimited, 60 sequence with native profiling enabled. Across
+the session the guest submitted 1,016,974 side block models and
+avoided 127,803 (11.16%). The host recorded 103.27 FPS in the first
+60 FPS standing pan and 101.07 FPS in the walk. Camera direction
+age was 6 / 13 ms when drawing and 12 / 19 ms at publication for the
+walk. Those measurements exclude physical input and display. The identical pan after
+Minecraft exited reached 114.89 FPS. The added time per host frame was
+1.190 ms, down from 1.339 ms in the prior release trial. The size of a
+repeatable gain remains uncertain given run-to-run variation.
+
+Minecraft rendered and published 59.06 FPS while walking. The earlier
+release averaged 58.90. KCD2 reprojected 2,840 / 2,840 turn frames across
+36 strides, 22.48 m in KCD2 and a peak rotation of 240.3°/s. Two missing
+samples preceded the measured pans. The 19-transition upload replay
+passed. Replay of the four saved views had a maximum centre error of
+0.215 px, minimum interior accuracy above 99.98% and zero occlusion leaks.
+All 10,406 direct depth transfers used the GPU. The camera request to aim
+file interval stayed at 12 / 20 ms, a separate overlapping measurement.
+
+The live check required GPU depth, continuous turns and input event
+delivery. The input reader recorded 10,684 wakes and closed cleanly.
+Old evidence passes compatibility mode and fails when the event is
+required. Six native test suites and 366 input, 691 HUD, 4,080 gameplay
+wire and 55 movement checks passed. The launcher passed preflight.
+All 22 Play files and 21 source fixture files kept their original hashes.
+
+Local evidence under `runtime/evidence`
+
+- Scheduling, `gameplay-kcd-20261214-205857-c4c4aa5a3e3b4ea4a4bb9883e929bd39`
+- Combined transfer, `gameplay-kcd-20261214-210526-16597b1f115242ee93a19cf3a27a5190`
+- Camera notifications, `gameplay-kcd-20261214-211212-1256995cb9364919bf644fc2890072eb`
+- Side panel culling with profiling, `gameplay-kcd-20261214-211810-d01f93bed26b416cb7196269df6265ba`
+
 ## Camera updates and frame metadata
 
 The movement worker checks the collision generation, completeness, fixed

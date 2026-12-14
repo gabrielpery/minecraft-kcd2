@@ -2,7 +2,7 @@
 # Read-only replay of a Play smoke with a scripted camera sweep. Counters prove
 # compositor execution. They cannot measure pixel error or physical input lag.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$RequireContinuousTurns,[switch]$RequireGpuDepth)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$RequireContinuousTurns,[switch]$RequireGpuDepth,[switch]$RequireInputWake)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -46,6 +46,20 @@ if($run -cnotmatch '^[a-f0-9]{32}$' -or $proof.result -cne 'passed' -or !$proof.
    !$session.producer_finished -or $session.producer_failure -or $session.world_block_render_frames -le 0 -or
    $movement.Failure -or !$movement.ResourcesClosed -or $movement.Terminal.run -cne $run -or
    $movement.Terminal.result -cne 'explicit_stop' -or $movement.LastView.run -cne $run){throw 'Missing matching Play, world rendering or normal shutdown evidence.'}
+$inputWake=$null
+if($session.PSObject.Properties['input'] -and $session.input -and $session.input.PSObject.Properties['input_ready_opened']){
+    $channel=$session.input
+    if($channel.input_ready_opened -isnot [bool] -or $channel.input_ready_wakes -isnot [long] -or
+       $channel.input_ready_timeouts -isnot [long] -or $channel.input_ready_wakes -lt 0 -or $channel.input_ready_timeouts -lt 0 -or
+       (!$channel.input_ready_opened -and ($channel.input_ready_wakes -or $channel.input_ready_timeouts)) -or
+       $session.input_cleanup_complete -isnot [bool] -or !$session.input_cleanup_complete){
+        throw 'Invalid input wake counters or incomplete input cleanup.'
+    }
+    $inputWake=[ordered]@{opened=$channel.input_ready_opened;wakes=$channel.input_ready_wakes;timeouts=$channel.input_ready_timeouts}
+}
+if($RequireInputWake -and (!$inputWake -or !$inputWake.opened -or !$inputWake.wakes)){
+    throw 'Expected an active input wake event during the camera test.'
+}
 $capture=$session.capture
 $worldReads=$null
 if($capture.PSObject.Properties['direct_world_reads']){
@@ -467,7 +481,7 @@ if($movement.ViewTiming.PSObject.Properties['Run']){
     # aim file can see the same confirmed view between publications.
     sweep_poll_age_ms=Get-Distribution $sweep.age
     orientation_age_at_draw_ms=$axes
-    camera_replies=$replyCounts;direct_world_readback=$worldReads
+    camera_replies=$replyCounts;direct_world_readback=$worldReads;input_wake=$inputWake
     movement_host_requests=$movement.RequestCount;published_views=$movement.ViewCount
     camera_run=$cameraRun;camera_walk=$cameraWalk
     tail_request_interval_ms=if($tail.Count -gt 1){
