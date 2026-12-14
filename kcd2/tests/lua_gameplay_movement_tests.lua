@@ -221,6 +221,85 @@ local function perspective_fixture()
  function f:finishPerspective()MineCome.GameplayMovementEnd(A);for i=1,3 do if MineCome._gameplay_movement.active then self:fire('cleanup',.05)end end;eq(self:activeTimers(),0)end
  return f
 end
+test('compact movement batch keeps rejection identity and sanitization',function()
+ local f=fixture();f:begin()
+ local n=#f.logs
+ MineCome.GameplayMovementCheck(A,f:pose(1,0,1,2,3))
+ MineCome.GameplayMovementCheck('bad',false,'inactive')
+ eq(#f.logs,n)
+ MineCome.GameplayMovementCheck(A,MineCome.GameplayMovementSample(A,0,true))
+ eq(f.logs[n+1],'[MineComeGameplayMovement] {"schema":1,"run":"'..A..'","event":"rejected","result":"view_sequence_invalid"}')
+ MineCome.GameplayMovementCheck(A,false,'bad"input')
+ assert(f.logs[n+2]:find('"result":"invalid_reason"',1,true))
+ MineCome.GameplayMovementEnd(A)
+end)
+test('normal 20 Hz walk follows on every 100 Hz tick without predicting past the guest',function()
+ local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,0);f:fire('tick',.01)
+ local last=1;local lag,max_step,min_step=0,0,1
+ for i=1,30 do
+  local x=1+i*.2
+  -- The command and next timer can fall in the same game frame.
+  f.time=f.time+.01
+  eq(f:pose(i+1,50*i,x,2,3,0),true)
+  for j=1,5 do
+   f:fire('tick',j==1 and 0 or .01)
+   local dx=f.position.x-last
+   assert(dx>0 and f.position.x<=x)
+   if i>5 then max_step=math.max(max_step,dx);min_step=math.min(min_step,dx) end
+   last=f.position.x
+  end
+  lag=math.max(lag,x-last)
+ end
+ assert(lag<.065 and max_step-min_step<.001)
+ print(string.format('WALK_FOLLOW max_gap_at_50ms=%.5f step_spread=%.5f',lag,max_step-min_step))
+ -- A stationary heartbeat must allow the final short segment to finish.
+ eq(f:pose(32,1550,7,2,3,0),true);f:fire('tick',.02);eq(f.position.x,7)
+ local writes=f.writes;f:fire('tick',.02);eq(f.writes,writes)
+ f:finishPerspective()
+end)
+test('steady source steps do not freeze at the packet boundary across frame rates',function()
+ for _,fps in ipairs({60,100,120})do
+  for _,jitter in ipairs({false,true})do
+   local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,0);f:fire('tick',.01)
+   local launch=f.time;local next_index=1
+   local last,confirmed=1,1;local sum,square,n=0,0,0
+   for i=1,math.floor(fps*1.45)do
+    local now=i/fps;f.time=launch+now
+    local delay=jitter and (next_index%2)*.012 or 0
+    if now+1e-7>=(next_index-1)*.05+delay then
+     confirmed=1+.2*next_index
+     eq(f:pose(next_index+1,50*next_index,confirmed,2,3,0),true)
+     next_index=next_index+1
+    end
+    f:fire('tick',0)
+    local dx=f.position.x-last
+    assert(f.position.x<=confirmed and dx>=0)
+    if i>.3*fps then
+     assert(dx>.0001 and dx<1.35*4/fps)
+     n=n+1;sum=sum+dx;square=square+dx*dx
+    end
+    last=f.position.x
+   end
+   local spread=math.sqrt(math.max(0,square/n-(sum/n)^2))
+   assert(spread<(jitter and .013 or .002))
+   print(string.format('WALK_PACING fps=%d jitter=%s frames=%d step_sd_m=%.5f',fps,tostring(jitter),n,spread))
+   f:finishPerspective()
+  end
+ end
+end)
+test('uneven arrivals, reversal and a stalled tick stay between confirmed endpoints',function()
+ local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,1);f:fire('tick',.01)
+ for i,dt in ipairs({.024,.072,.046,.064,.031,.099,.14}) do
+  local x=i%2==1 and 1.2 or .9;local a=f.position.x
+  f.time=f.time+dt
+  eq(f:pose(i+1,50*i,x,2,3,1),true);f:fire('tick',0)
+  local fraction=(f.position.x-a)/(x-a)
+  assert(fraction>0 and fraction<=.25)
+  f:fire('tick',.01)
+  assert(f.position.x>=math.min(a,x) and f.position.x<=math.max(a,x))
+ end
+ f:fire('tick',.11);eq(f.position.x,1.2);f:finishPerspective()
+end)
 local evidence_suffix='/runtime/evidence/gameplay-kcd-20261214-112233-'..A
 local view_dir='D:/Projects (x86)/Mine.Come-v1_2'..evidence_suffix
 test('camera reply directory belongs to one active run before first pose and view',function()

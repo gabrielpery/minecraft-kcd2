@@ -99,6 +99,64 @@ public final class GameplayWireTests {
             }
         }
         croppedTiles(view);
+        stableWall();
+    }
+    private static void stableWall(){
+        check(GameplayBlockViews.unitCube("minecraft:magenta_concrete")&&GameplayBlockViews.unitCube("minecraft:stone"));
+        for(String id:new String[]{"minecraft:cobblestone_wall","minecraft:oak_fence","minecraft:oak_slab",
+                "minecraft:oak_slab[type=top,waterlogged=false]","minecraft:oak_stairs","minecome:unknown"})
+            check(!GameplayBlockViews.unitCube(id));
+
+        // Saved 3x2 concrete wall and camera from the 14 Dec turn test.
+        // Tiny yaw changes moved an edge by one grid unit, relocating the
+        // fifth panel and halving the sampling density on part of the wall.
+        var eye=new Vec3d(4.234711,67.002675,-3.7869);
+        var cells=new java.util.ArrayList<BlockPos>();
+        for(int x=0;x<3;x++)for(int y=66;y<=67;y++)cells.add(new BlockPos(x,y,-1));
+        var up=new Vec3d(0,1,0);
+        double yaw=Math.asin(.17181769),lens=1.2651476;
+        var reference=new GameplayWorldRenderer.View(eye,new Vec3d(Math.sin(yaw),0,-Math.cos(yaw)),up,lens);
+        var original=GameplayBlockViews.pack(reference,cells);
+        var cubes=GameplayBlockViews.pack(reference,cells,p->true);
+        check(original.size()==5&&cubes.size()==5);
+        int padded=largestHeight(original),tight=largestHeight(cubes);
+        check(padded==302&&tight==242&&padded>tight*1.2);
+        var mixed=GameplayBlockViews.pack(reference,cells,p->p.getY()==66);
+        check(mixed.equals(original));
+        var distant=java.util.List.of(new BlockPos(0,66,32));
+        var farTile=GameplayBlockViews.pack(reference,distant,p->true);
+        check(farTile.size()==1&&largestHeight(farTile)<largestHeight(GameplayBlockViews.pack(reference,distant)));
+        for(int step=-8;step<=8;step++){
+            double angle=yaw+.00025*step;
+            var view=new GameplayWorldRenderer.View(eye,new Vec3d(Math.sin(angle),0,-Math.cos(angle)),up,lens);
+            var packed=GameplayBlockViews.pack(view,cells,p->true);
+            check(packed.size()==5);
+            for(int i=0;i<packed.size();i++){
+                var a=cubes.get(i);var b=packed.get(i);
+                check(b.face().column()==2&&Math.abs(a.left()-b.left())<=3&&Math.abs(a.right()-b.right())<=3&&
+                        Math.abs(a.bottom()-b.bottom())<=3&&Math.abs(a.top()-b.top())<=3);
+            }
+            // Independently project all eight cube corners and the centre.
+            for(var cell:cells)for(int i=0;i<9;i++){
+                double x=cell.getX()+(i==8?.5:i&1)-eye.x;
+                double y=cell.getY()+(i==8?.5:(i>>1)&1)-eye.y;
+                double z=cell.getZ()+(i==8?.5:(i>>2)&1)-eye.z;
+                double depth=z*Math.cos(angle)-x*Math.sin(angle);
+                double u=512*(1-(x*Math.cos(angle)+z*Math.sin(angle))/(depth*Math.tan(lens/2)*16/9));
+                double v=512*(1+y/(depth*Math.tan(lens/2)));
+                check(packed.stream().anyMatch(t->u>=t.left()&&u<=t.right()&&v>=t.bottom()&&v<=t.top()&&
+                        GameplayBlockViews.visible(t.planes(),cell,eye)));
+            }
+        }
+        var face=GameplayBlockViews.sides(reference)[2];
+        for(int dx=-1;dx<=1;dx++){
+            var parts=new java.util.ArrayList<GameplayBlockViews.Tile>();
+            new GameplayBlockViews.Tile(face,0,0,360+dx,400).split(parts);
+            check(parts.size()==2&&parts.get(0).top()==400&&parts.get(1).left()==(360+dx)/2);
+        }
+    }
+    private static int largestHeight(java.util.List<GameplayBlockViews.Tile> tiles){
+        return tiles.stream().mapToInt(t->t.top()-t.bottom()).max().orElseThrow();
     }
     private static void croppedTiles(GameplayWorldRenderer.View view){
         var eye=view.origin();

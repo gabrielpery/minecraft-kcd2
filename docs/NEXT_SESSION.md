@@ -3,43 +3,46 @@
 ## Camera turns and frame time
 
 Run `Play-MineCome.cmd`. Play discovers the installed WorldBlocks bundle
-`runtime/hud-play-quickview-20261214-a`. Keep the pinned executable, ReShade
-and add-on checks. The launcher loads the current Lua and PowerShell
-scripts for each new session.
+`runtime/hud-play-tiles-20261214-a` and loads current Lua and PowerShell on
+each launch. Retain executable, ReShade and add-on identity checks.
 
-See [camera delivery and Play performance](PROGRESS.md#camera-delivery-and-play-performance).
-The earlier 55 ms median camera wait was dominated by buffered log delivery.
-The new file channel carries the original KCD2 sample. Keep the log fallback
-and the 250 ms publication checks. The guest can use fresher presentation axes
-for drawing. Position, clicks and walking retain game-thread authority.
+See [fast turns and walking cadence](PROGRESS.md#fast-turns-and-walking-cadence).
+The latest comparable wall sweep delivered 95.62 KCD2 FPS, 102.22 during
+the pan and 59.37 Minecraft images/s. Median request to aim was 15 ms.
+The original 55 ms delay came mostly from buffered log delivery. The new
+worker overlaps preparation with HTTP. Keep the log fallback, 250 ms
+age checks and original timestamps. Never publish a provisional view.
 
-Use only `runtime/gameplay/pan-20261213-a` or another disposable
-six-block wall for the [camera sweep](GAMEPLAY_SESSION.md#camera-turn-check).
-Keep a fresh KCD2 tools process for the sweep and never use the player's save.
-The run now requires continuous coverage during the pan and both sharp turns.
-For replay in PowerShell 7.3 or newer from the repository root, use
+Use a fresh KCD2 tools process and an isolated fixture for each
+[camera sweep](GAMEPLAY_SESSION.md#camera-turn-check). The matched wall
+instance is `runtime/gameplay/pan-20261213-a`. The three-column copy is
+`runtime/gameplay/pan-20261214-pillars-verify`. Use `-Replay Wall` or
+`-Replay Pillars` with the matching instance. The recording profile
+paces frames differently and cannot benchmark Play.
+
+For saved runs in PowerShell 7.3 or newer from the repository root, use
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-120018-8a2d53b465b345de87fa39cc747023f1'
-& ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
-& ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run
+$wall = 'runtime/evidence/gameplay-kcd-20261214-123415-1f2acd640dd1443baecff7ddb8bd2b43'
+$columns = 'runtime/evidence/gameplay-kcd-20261214-123805-7bda674468044f7ebecd7195d924570c'
+& ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $wall -RequireContinuousTurns
+& ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $wall
+& ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $columns -Pillars -DuringSweep
 ```
 
-Compare with the same-day pre-change reference
-`runtime/evidence/gameplay-kcd-20261214-112600-f94f5010a81a4f6abe77518b59647fe6` and the
-earlier batch run `runtime/evidence/gameplay-kcd-20261214-115305-a009d600d50f47e89bf7fbb7bd82d6bf`.
-The recording fixture uses different pacing from Play. Its FPS cannot
-benchmark Play.
+The previous wall reference is
+`runtime/evidence/gameplay-kcd-20261214-120018-8a2d53b465b345de87fa39cc747023f1`.
+Live walking passed in
+`runtime/evidence/gameplay-kcd-20261214-122628-e36164688edc4416ac03438b62fd798b`.
+Keep the four-metre translation guard. A perspective change exceeded it
+for one frame.
 
-The final third-person check used
-`runtime/evidence/gameplay-kcd-20261214-120401-0d4692db82a04e02827b18ad8e33ce6a`.
-Start a new KCD2 tools process before a second Play or walking session.
-
-The next useful test is a turn past several separated builds to check
-newly revealed surfaces and the transition between side and front detail.
-Keep the four-metre translation guard. The previous smoothness comparison
-measured the game-thread bridge, camera freshness and compositor coverage.
-It did not measure mouse-to-screen latency or perceptual image quality.
+The four captured views passed all 12 pillar projections. Mid-turn
+centres were within 0.20 px. Next, compare capture-to-upload time on a
+larger textured build while translating. Use the existing fast-turn test
+to protect small builds. Preserve full resolution, world depth, camera
+admission and the 60 FPS guest target. Physical mouse-to-display delay
+and subjective blur remain unmeasured.
 
 ## Previous checkpoint — Elytra flight and rockets
 

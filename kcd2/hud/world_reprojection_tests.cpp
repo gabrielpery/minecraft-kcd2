@@ -266,6 +266,85 @@ void surround_turn(effect &e,bool rotate){
  check(count(e.render(),red)==64,"unoccupied sides recover full-height primary");
  std::cout<<"SURROUND_TURN_PASS faces=6 seam=true adaptive=true rotation="<<rotate<<"\n";
 }
+// Freeze a synthetic five-build scene for the entire sequence. The rear
+// wall spans nonconsecutive atlas slots. The next rear build leaves a gap.
+// The reference knows only the walls in metres, never their panel layout.
+void separated_builds(effect &e){
+ using namespace minecome::host_depth;
+ e.clear();e.b("McWarpSurround",true);e.f("McWarpSourceTanHalf",{1,.5625f});
+ constexpr int faces=32768|3|(1<<3)|(3<<6)|(2<<9)|(3<<12);
+ e.panels(faces);
+ constexpr std::array<vec4,5> crops{{
+  {.125f,.25f,.25f,.5f},{.25f,.3125f,.125f,.5f},{.75f,.3125f,.125f,.375f},
+  {.25f,.125f,.5f,.5f},{.375f,.25f,.25f,.5f}}};
+ // Offset the stripes by a quarter-period and invert the top quarter.
+ // A flipped panel or a one-texel phase offset then changes the pattern.
+ auto paint=[&](unsigned x,unsigned y,unsigned h,unsigned stripe,float depth){
+  for(unsigned i=0;i<256;++i){
+   const bool odd=((i+stripe/4)/stripe)%2;
+   e.patch(x+i,y,1,h/4,depth,odd?red8:blue8);
+   e.patch(x+i,y+h/4,1,h-h/4,depth,odd?blue8:red8);
+  }
+ };
+ paint(512,252,56,4,10);
+ for(unsigned slot=0;slot<crops.size();++slot){
+  e.set(("McPanel"+std::to_string(slot)).c_str(),crops[slot].data(),16);
+  paint(256*slot,560,160,(slot==1||slot==2)?8:4,slot==3?4.f:8.f);
+ }
+ struct wall {double nx,ny,distance,left,right,base,top;};
+ constexpr wall builds[]={
+  {0,1,10,-2,2,-.5625,.5625}, {0,-1,8,-6,2,-2.25,2.25},
+  {0,-1,8,4,6,-1.6875,1.6875}, {1,0,8,-4,-2,-1.6875,2.8125}, {-1,0,4,-2,2,-1.6875,.5625}};
+ double min_overlap=1,min_detail=1,max_drift=0;
+ unsigned frames=0,seam=0,holes=0,soft=0,hits=0;
+ for(bool translated:{false,true}){
+  e.rotation(!translated);
+  if(translated)e.compact_pass();
+  const vec3 eye=translated?vec3{.081f,-.043f,.021f}:vec3{};
+  e.set("McWarpTargetOrigin",eye.data(),12);
+  for(int degrees:{0,180,90,-134,-90,154,123,180}){
+   const double yaw=degrees*std::acos(-1.)/180,s=std::sin(yaw),c=std::cos(yaw);
+   const float jx=frames%2?.00093f:-.00053f,jy=.0007f;
+   e.f("McWarpTargetForward",{float(s),float(c),0});e.f("McWarpTargetRight",{float(c),float(-s),0});
+   e.f("McWarpClipX",{1,0,jx,0});e.f("McWarpClipY",{0,1/.5625f,jy,0});
+   const auto image=e.render();hud(image,e.width);
+   unsigned expected=0,visible=0,matched=0,detail=0;
+   double expected_x=0,expected_y=0,visible_x=0,visible_y=0;
+   for(unsigned y=0;y<720;++y)for(unsigned x=0;x<1280;++x){
+    if(y>=1&&y<3&&x>=1&&x<5)continue; // independent foreground HUD
+    const auto p=image[y*1280+x];
+    const bool drawn=!same(p,background);
+    if(drawn){++visible;visible_x+=x;visible_y+=y;soft+=!same(p,red)&&!same(p,blue);}
+    const double r=(x+.5)/640-1-jx,dx=s+c*r,dy=c-s*r,dz=(1-(y+.5)/360-jy)*.5625;
+    for(const auto &w:builds){
+     const double normal=w.nx*dx+w.ny*dy;
+     if(normal<=0)continue;
+     const double t=(w.distance-w.nx*eye[0]-w.ny*eye[1])/normal;
+     const double h=w.ny*(eye[0]+dx*t)-w.nx*(eye[1]+dy*t),z=eye[2]+dz*t;
+     if(h<w.left||h>=w.right||z<w.base||z>=w.top)continue;
+     ++expected;expected_x+=x;expected_y+=y;matched+=drawn;
+     const bool stripe=int((h-w.left)*16+.25)%2;
+     const bool cap=z>w.top-(w.top-w.base)/4;
+     detail+=same(p,stripe!=cap?blue:red);
+     // The seam goes through one stripe. Any background here is a crack.
+     if(&w==&builds[1]&&std::abs(h+2)<.02&&std::abs(z)<2){++seam;holes+=!drawn;}
+     break; // These walls occupy disjoint bearings from both eyes.
+    }
+   }
+   check(expected>5000&&visible>5000,"separated builds visible at "+std::to_string(degrees));
+   min_overlap=std::min(min_overlap,double(matched)/(expected+visible-matched));
+   min_detail=std::min(min_detail,double(detail)/expected);
+   max_drift=std::max(max_drift,std::hypot(expected_x/expected-visible_x/visible,expected_y/expected-visible_y/visible));
+   ++frames;hits+=expected;
+  }
+ }
+ std::cout<<"SEPARATED_BUILDS builds=5 frozen_frames="<<frames<<" expected_pixels="<<hits<<" min_iou="<<min_overlap
+          <<" min_stripe_accuracy="<<min_detail<<" max_centroid_error_px="<<max_drift
+          <<" seam_pixels="<<seam<<" seam_holes="<<holes<<" blended_pixels="<<soft<<"\n";
+ check(min_overlap>.995&&max_drift<1,"all turning silhouettes follow fixed walls");
+ check(min_detail>.99&&soft==0,"sharp correctly phased stripes across all views");
+ check(seam>1000&&holes==0,"no cracks at split wall seam");
+}
 // Reproduce a real fast pitch/yaw change which rejected a perfectly valid
 // image in Play. Replay the original lens, positions, rotation and sample ages
 // through native admission AND the compiled effect. The patch is centred on a
@@ -301,8 +380,10 @@ void play_turn(effect &e){
 // Optional replay of the real, pre-turn Minecraft publication recorded by
 // Test-KcdGameplayCameraTurn. This deliberately holds the input image fixed
 // while turning the target camera. No fresh guest frame can fill a missing tile.
-void replay_wall(effect &e,const std::filesystem::path &file,const std::array<float,3> &centre){
+template<std::size_t N>
+void replay_builds(effect &e,const std::filesystem::path &file,const std::array<minecome::host_depth::vec3,N> &centres){
  using namespace minecome::host_depth;
+ static_assert(N==1||N==3);
  std::array<char,256> header{};
  const auto length=e.atlas.size()*sizeof(e.atlas[0]);
  check(std::filesystem::file_size(file)==header.size()+length,"exact camera snapshot length");
@@ -314,19 +395,11 @@ void replay_wall(effect &e,const std::filesystem::path &file,const std::array<fl
  check(input.good() && !std::memcmp(header.data(),"MCHUDS03",8) && word(8)==3 && word(12)==256 &&
        word(96)==1280 && word(100)==720 && word(104)==5120 && word(108)==length &&
        word(112)==2 && word(116)==1 && word(184)==1,"exact captured surround layout");
- vec3 origin{},forward{},up{},target{};
+ vec3 origin{},forward{},up{};
  float lens{},near_plane{},far_plane{};
  field(136,origin);field(148,forward);field(160,up);field(172,lens);field(176,near_plane);field(180,far_plane);
  check(unit(forward)&&unit(up)&&std::abs(dot(forward,up))<.02f&&std::isfinite(lens)&&
        lens>.05f&&lens<3&&near_plane==.05f&&far_plane==512.f,"captured lens and basis");
- for(unsigned i=0;i<3;++i)target[i]=centre[i]-origin[i];
- const float length_to_wall=std::sqrt(dot(target,target));
- check(length_to_wall>2 && length_to_wall<15,"controlled wall distance");
- for(float &v:target)v/=length_to_wall;
- const float horizontal=std::hypot(target[0],target[1]);
- check(horizontal>.1f,"horizontal fixture direction");
- const vec3 right{target[1]/horizontal,-target[0]/horizontal,0};
- const vec3 vertical{-target[0]*target[2]/horizontal,-target[1]*target[2]/horizontal,horizontal};
  const float ty=std::tan(lens*.5f),tx=ty*1280.f/720;
  e.b("McWarpSurround",true);e.f("McWarpSourceTanHalf",{tx,ty});
  const bool adaptive=word(192)==0x3150434d;
@@ -342,38 +415,82 @@ void replay_wall(effect &e,const std::filesystem::path &file,const std::array<fl
   e.panels(faces);
  }
  e.set("McWarpSourceForward",forward.data(),12);e.set("McWarpSourceUp",up.data(),12);
- e.set("McWarpTargetForward",target.data(),12);e.set("McWarpTargetRight",right.data(),12);e.set("McWarpTargetUp",vertical.data(),12);
  e.f("McWarpClipX",{1/tx,0,0,0});e.f("McWarpClipY",{0,1/ty,0,0});
  const auto n=e.width*e.height;
  std::fill_n(e.atlas.begin(),n,0u); // Evaluate only the block layer, under an unobstructed sky.
  const auto pixels=std::count_if(e.atlas.begin()+n+1280*560,e.atlas.begin()+n*2,[](unsigned c){return (c>>24)!=0;});
+ // One frozen frame. Aim at each surveyed centre and also score any
+ // neighbours visible in this lens, including partial pillars at the edges.
+ constexpr vec3 half{N==1?1.5f:.5f,.5f,1};
+ double worst_drift=0,min_overlap=1;
+ unsigned total_expected=0,total_visible=0,total_matched=0,total_disagreement=0,magenta=0;
+ for(const auto &centre:centres){
+ vec3 target{};
+ for(unsigned i=0;i<3;++i)target[i]=centre[i]-origin[i];
+ const float distance=std::sqrt(dot(target,target));
+ check(distance>2 && distance<15,"controlled build distance");
+ for(float &v:target)v/=distance;
+ const float horizontal=std::hypot(target[0],target[1]);
+ check(horizontal>.1f,"horizontal fixture direction");
+ const vec3 right{target[1]/horizontal,-target[0]/horizontal,0};
+ const vec3 vertical{-target[0]*target[2]/horizontal,-target[1]*target[2]/horizontal,horizontal};
+ e.set("McWarpTargetForward",target.data(),12);e.set("McWarpTargetRight",right.data(),12);e.set("McWarpTargetUp",vertical.data(),12);
  e.rotation(true);
  const auto image=e.render();
  e.rotation(false);
  const auto quad_image=e.render();
  if(e.bounds().compact())check_compact(e,quad_image);
- // Reference geometry is a three-wide, two-high, one-deep wall. Compare
- // the projected silhouette with independent world-ray/box intersections.
- constexpr vec3 half{1.5f,.5f,1};
+ // Independent world-ray/box intersections. A central 300-pixel strip
+ // isolates the aimed pillar from its more oblique neighbours.
  unsigned expected=0,visible=0,matched=0,disagreement=0;
+ double ex=0,ey=0,ax=0,ay=0,aim_expected=0,aim_visible=0,aim_matched=0;
  for(unsigned i=0;i<n;++i){
   const float x=(float(i%e.width)+.5f)/640-1, y=1-(float(i/e.width)+.5f)/360;
-  float d0=0,d1=512;
-  for(unsigned j=0;j<3;++j){
-   const float dir=target[j]+x*tx*right[j]+y*ty*vertical[j],c=centre[j]-origin[j];
-   if(std::abs(dir)<1e-7f){if(std::abs(c)>half[j])d1=-1;continue;}
-   const float a=(c-half[j])/dir,b=(c+half[j])/dir;
-   d0=std::max(d0,std::min(a,b));d1=std::min(d1,std::max(a,b));
+  bool hit=false;
+  for(const auto &build:centres){
+   float d0=0,d1=512;
+   for(unsigned j=0;j<3;++j){
+    const float dir=target[j]+x*tx*right[j]+y*ty*vertical[j],c=build[j]-origin[j];
+    if(std::abs(dir)<1e-7f){if(std::abs(c)>half[j])d1=-1;continue;}
+    const float a=(c-half[j])/dir,b=(c+half[j])/dir;
+    d0=std::max(d0,std::min(a,b));d1=std::min(d1,std::max(a,b));
+   }
+   if(d0<d1){hit=true;break;}
   }
-  const bool hit=d0<d1,drawn=!same(image[i],background);
+  const auto p=image[i];
+  const bool drawn=!same(p,background);
+  if constexpr(N==3){
+   if(drawn&&p.r>p.g&&p.b>p.g)++magenta;
+   if(std::abs(x)*640<150){
+    if(hit){++aim_expected;ex+=i%e.width;ey+=i/e.width;}
+    if(drawn){++aim_visible;ax+=i%e.width;ay+=i/e.width;}
+    aim_matched+=hit&&drawn;
+   }
+  }
   disagreement+=drawn!=(!same(quad_image[i],background));
   expected+=hit;visible+=drawn;matched+=hit&&drawn;
  }
  const float overlap=float(matched)/std::max(1u,expected+visible-matched);
- const auto angle=std::acos(std::clamp(dot(target,forward),-1.f,1.f))*180/3.14159265;
- std::cout<<"WALL_REPLAY angle="<<angle<<" expected="<<expected<<" visible="<<visible<<" matched="<<matched<<" iou="<<overlap<<" secondary_pixels="<<pixels<<" adaptive="<<adaptive<<" mask_disagreement="<<disagreement<<"\n";
- check(disagreement<expected/100,"rotation and geometry replay agree on wall coverage");
- check(angle>90 && expected>1000 && overlap>(adaptive?.98f:.94f),"real rear-facing wall projects into correct world silhouette");
+ if constexpr(N==1){
+  const auto angle=std::acos(std::clamp(dot(target,forward),-1.f,1.f))*180/3.14159265;
+  std::cout<<"WALL_REPLAY angle="<<angle<<" expected="<<expected<<" visible="<<visible<<" matched="<<matched<<" iou="<<overlap<<" secondary_pixels="<<pixels<<" adaptive="<<adaptive<<" mask_disagreement="<<disagreement<<"\n";
+  check(disagreement<expected/100,"rotation and geometry replay agree on wall coverage");
+  check(angle>90 && expected>1000 && overlap>(adaptive?.98f:.94f),"real rear-facing wall projects into correct world silhouette");
+ }else{
+  total_expected+=expected;total_visible+=visible;total_matched+=matched;total_disagreement+=disagreement;
+  min_overlap=std::min({min_overlap,double(overlap),aim_matched/std::max(1.,aim_expected+aim_visible-aim_matched)});
+  const double drift=aim_expected>1000&&aim_visible>1000?std::hypot(ex/aim_expected-ax/aim_visible,ey/aim_expected-ay/aim_visible):1280.;
+  worst_drift=std::max(worst_drift,drift);
+ }
+ }
+ if constexpr(N==3){
+  std::cout<<"PILLARS_REPLAY views=3 expected="<<total_expected<<" visible="<<total_visible<<" matched="<<total_matched
+           <<" min_iou="<<min_overlap<<" max_centroid_error_px="<<worst_drift<<" secondary_pixels="<<pixels
+           <<" adaptive="<<adaptive<<" mask_disagreement="<<total_disagreement<<" magenta_pixels="<<magenta<<"\n";
+  check(adaptive&&pixels>1000&&magenta>total_visible*.9,"real magenta pillars in adaptive panels");
+  check(total_disagreement<total_expected/100,"rotation and geometry agree on captured pillar coverage");
+  check(min_overlap>.97&&worst_drift<2,"three captured pillars follow independent world silhouettes");
+ }
 }
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
@@ -430,11 +547,14 @@ void hardware_benchmark(const std::filesystem::path &path){
 }
 }
 int wmain(int argc,wchar_t **argv){try{
- check(argc==2||argc==6,"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin centreX centreY centreZ]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
+ check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
  play_turn(production);surround_turn(production,false);surround_turn(production,true);bounds_cases(production);
- if(argc==6)replay_wall(production,argv[2],{std::stof(argv[3]),std::stof(argv[4]),std::stof(argv[5])});
+ separated_builds(production);
+ auto centre=[&](int i){return minecome::host_depth::vec3{std::stof(argv[i]),std::stof(argv[i+1]),std::stof(argv[i+2])};};
+ if(argc==6)replay_builds<1>(production,argv[2],{centre(3)});
+ if(argc==13)replay_builds<3>(production,argv[2],{centre(4),centre(7),centre(10)});
  hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

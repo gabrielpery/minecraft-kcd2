@@ -49,6 +49,10 @@ if($movement.ViewTiming.PSObject.Properties['DirectReplies']){
         throw 'Camera reply counts differ from completed requests.'
     }
     $replyCounts=[ordered]@{direct=$vt.DirectReplies;log=$vt.LogReplies}
+    if($vt.PSObject.Properties['PreparedReplies']){
+        if($vt.PreparedReplies -lt 0 -or $vt.PreparedReplies -gt $vt.DirectReplies){throw 'Invalid prepared camera count.'}
+        $replyCounts.prepared=$vt.PreparedReplies
+    }
 }
 $axes=$null
 if($capture.PSObject.Properties['orientation_timing']){

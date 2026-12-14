@@ -2,10 +2,16 @@ package dev.minecome.hud;
 
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.block.BlockState;
+import net.minecraft.registry.Registries;
+import dev.minecome.gameplay.GameplayBlocksPalette;
 import dev.minecome.terrain.GroundPatch;
 import com.google.gson.JsonArray;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
 
 /** The rays through the six faces of a box with half extents (a,b,1)
  * cover all directions. The ordinary Minecraft view owns its front face.
@@ -15,6 +21,11 @@ final class GameplayBlockViews {
     // Integer edges shared by the projection, wire and shader. Adjacent
     // subfrusta use the exact same edge even if the split is asymmetric.
     static final int GRID=1024;
+    // One rounded edge can change which half of a wall receives the last
+    // tile. Break close ties spatially without snapping any projected edges.
+    private static final double NEAR_TIE=.98;
+    private static final Comparator<Tile> SPATIAL=Comparator.comparingInt((Tile t)->t.face.column)
+            .thenComparingInt(Tile::left).thenComparingInt(Tile::bottom);
     record Tile(Face face,int left,int bottom,int right,int top){
         private double slopeX(int edge){return (edge*2.0/GRID-1)*face.tanX();}
         private double slopeY(int edge){return (edge*2.0/GRID-1)*face.tanY();}
@@ -44,8 +55,9 @@ final class GameplayBlockViews {
         double width(){return right-left<2?0:(right-left)*face.tanX()/256;}
         double height(){return top-bottom<2?0:(top-bottom)*face.tanY()/160;}
         double demand(){return Math.max(width(),height());}
-        void split(List<Tile> result){
-            if(width()>=height()){
+        void split(List<Tile> result){split(result,0);}
+        void split(List<Tile> result,double target){
+            if(width()>=height()||(width()>target&&width()>=NEAR_TIE*height())){
                 int mid=(left+right)/2;
                 result.add(new Tile(face,left,bottom,mid,top));
                 result.add(new Tile(face,mid,bottom,right,top));
@@ -65,10 +77,24 @@ final class GameplayBlockViews {
         return fields;
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells){
+        return pack(view,cells,p->false);
+    }
+    static List<Tile> pack(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
+        return pack(view,blocks.keySet(),cell->{
+            var state=blocks.get(cell);
+            return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
+        });
+    }
+    // Only the palette's plain full-cube models have a supported state
+    // equal to their bare id. Keep all shaped and unknown models padded.
+    static boolean unitCube(String id){
+        return id!=null&&id.indexOf('[')<0&&GameplayBlocksPalette.supportsState(id);
+    }
+    static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells,Predicate<BlockPos> cubes){
         var result=new ArrayList<Tile>(5);
         var footprints=new ArrayList<Tile>();
         for(var face:sides(view)){
-            face.project(cells,view.origin(),footprints);
+            face.project(cells,view.origin(),footprints,cubes);
             var tile=new Tile(face,0,0,GRID,GRID).occupied(footprints);
             if(tile!=null)result.add(tile);
         }
@@ -76,35 +102,42 @@ final class GameplayBlockViews {
         // when the panel already matches the central view's angular density.
         double target=GRID*Math.tan(.5*view.verticalFovRadians())/720;
         while(!result.isEmpty()&&result.size()<5){
-            int index=0;
-            for(int i=1;i<result.size();i++)if(result.get(i).demand()>result.get(index).demand())index=i;
-            var tile=result.get(index);
-            if(tile.demand()<=target)break;
-            result.remove(index);
+            double max=target;
+            for(var candidate:result)max=Math.max(max,candidate.demand());
+            if(max<=target)break;
+            int index=-1;
+            for(int i=0;i<result.size();i++){
+                var candidate=result.get(i);
+                if(candidate.demand()>target&&candidate.demand()>=NEAR_TIE*max&&
+                        (index<0||SPATIAL.compare(candidate,result.get(index))<0))index=i;
+            }
+            var tile=result.remove(index);
             int firstChild=result.size();
-            tile.split(result);
+            tile.split(result,target);
             for(int i=result.size()-1;i>=firstChild;i--){
                 var clipped=result.get(i).occupied(footprints);
                 if(clipped==null)result.remove(i);else result.set(i,clipped);
             }
         }
+        result.sort(SPATIAL);
         return List.copyOf(result);
     }
     record Face(int column,Vec3d forward,Vec3d right,Vec3d up,double tanX,double tanY){
         Face(int column,Vec3d forward,Vec3d up,double tanX,double tanY){
             this(column,forward,forward.crossProduct(up),up,tanX,tanY);
         }
-        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints){
+        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints,Predicate<BlockPos> cubes){
             var planes=planes();
             for(var cell:cells){
                 if(!visible(planes,cell,eye))continue;
-                // Conservative box includes tall walls and fences. If the
+                // Leave full height for tall walls and fences. If the
                 // near plane crosses it we retain the full face. Otherwise
                 // projective extrema occur at one of its eight corners.
+                double upper=cubes.test(cell)?1.01:1.51;
                 double minX=Double.POSITIVE_INFINITY,minY=minX,maxX=-minX,maxY=-minY;
                 for(int corner=0;corner<8;corner++){
                     double x=cell.getX()-eye.x+((corner&1)==0?-.01:1.01);
-                    double y=cell.getY()-eye.y+((corner&2)==0?-.01:1.51);
+                    double y=cell.getY()-eye.y+((corner&2)==0?-.01:upper);
                     double z=cell.getZ()-eye.z+((corner&4)==0?-.01:1.01);
                     double d=x*forward.x+y*forward.y+z*forward.z;
                     if(d<=.05){

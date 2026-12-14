@@ -33,7 +33,7 @@ function Invoke-MineComeToolsRequest {
         # Optional local work stays on the caller's runspace, inside the
         # original timeout. Observe and dispose the response even if it fails.
         try {
-            if ($AfterDispatch) { $null = & $AfterDispatch }
+            if ($AfterDispatch) { $null = & $AfterDispatch $pending }
         } finally {
             $response = $pending.GetAwaiter().GetResult()
         }

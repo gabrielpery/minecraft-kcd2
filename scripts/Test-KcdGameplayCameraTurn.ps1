@@ -3,7 +3,8 @@
 # game. Use the normal Play launcher, including its readiness and save checks.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstanceDirectory,
-      [Parameter(Mandatory)][int]$ExpectedGamePid)
+      [Parameter(Mandatory)][int]$ExpectedGamePid,
+      [ValidateSet('Wall','Pillars')][string]$Replay)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -18,7 +19,7 @@ if($fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or $fixtur
     throw 'Camera sweeps require a separate, prepared block fixture.'
 }
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -36,9 +37,9 @@ $sweep={
         }
         return $view
     }
-    # Capture one guest atlas before turning. Never read the desktop or hold
+    # Capture guest atlases directly. Never read the desktop or hold
     # the producer's mutex over validation or disk I/O.
-    function Save-TurnAtlas {
+    function Save-TurnAtlas([string]$Name) {
         Assert-MineComeProbeContext $ctx
         $ready=Get-Content -LiteralPath (Join-Path $Directory 'capture/stream-ready.json') -Raw | ConvertFrom-Json
         $producer=[int]$ready.producer_pid
@@ -71,11 +72,12 @@ $sweep={
         foreach($entry in $fields.GetEnumerator()){
             if([BitConverter]::ToInt32($bytes,$entry.Key) -ne $entry.Value){throw "Camera fixture header differs at $($entry.Key)."}
         }
-        $file=[IO.File]::Open((Join-Path $Directory 'turn-before.bin'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+        $file=[IO.File]::Open((Join-Path $Directory $Name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
         try{$file.Write($bytes,0,$bytes.Length)}finally{$file.Dispose()}
     }
     Start-Sleep -Seconds 5
-    Save-TurnAtlas
+    Save-TurnAtlas 'turn-before.bin'
+    $panShot=0
     Start-Sleep -Seconds 2
     $p=(Read-SweepView).camera_origin
     foreach($value in $p.x,$p.y,$p.z){
@@ -99,6 +101,15 @@ $sweep={
             $v=Read-SweepView
             $observed=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $samples.Add(@{run=$Run;t=$t;seq=$v.seq;x=$v.camera_direction.x;z=$v.camera_direction.z;age=$observed-$v.utc_ms;observed_utc_ms=$observed})
+            # Sample actual guest layouts on both sides of a pan and
+            # during a faster crossing. Keep the wall benchmark unchanged.
+            if($CapturePan -and (
+                ($panShot -eq 0 -and $t -gt 2 -and $v.camera_direction.x -gt -.23) -or
+                ($panShot -eq 1 -and $t -gt 8 -and $v.camera_direction.x -lt -.9) -or
+                ($panShot -eq 2 -and $t -gt 17 -and [Math]::Abs($v.camera_direction.x+.61) -lt .12))){
+                $panShot++
+                Save-TurnAtlas "turn-pan-$panShot.bin"
+            }
         }
     }finally{
         Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'
@@ -115,7 +126,7 @@ try{
             $run=$Matches[1]
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars')
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -132,4 +143,9 @@ try{
 }
 if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
-& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns
+$report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns
+if($Replay){
+    $result=& (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Pillars:($Replay -eq 'Pillars') -DuringSweep:($Replay -eq 'Pillars')
+    $report | Add-Member -NotePropertyName shader_replay -NotePropertyValue $result
+}
+$report

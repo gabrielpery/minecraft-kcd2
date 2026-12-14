@@ -428,68 +428,90 @@ private:
     // descriptor registry under the device lock, especially for unrelated frees.
     template<class Value,api::resource Value::*Resource,std::size_t Limit>
     class slots {
-        struct entry {Value value;std::size_t index;};
-        std::unordered_map<key,entry,hash> records_;
-        std::unordered_map<std::uint64_t,std::vector<key>> by_resource_;
-        // A zero count proves absence. All hits still use the exact key.
-        // Counters fit the bounded registry, including a worst-case collision.
-        std::vector<std::uint32_t> occupancy_=std::vector<std::uint32_t>(16384);
-        auto &bucket(key k){return occupancy_[hash{}(k)%16384];}
+        // Single-slot copies dominate Play. A bucket head proves absence or
+        // leads directly to the exact heap/offset, without a second hash table.
+        // Indices survive vector growth. Retired rows have no heap and use
+        // next for the free list, avoiding node allocation on slot churn.
+        static constexpr std::uint32_t none=UINT32_MAX;
+        static_assert(Limit<none);
+        struct entry {key slot;Value value;std::uint32_t next,index;};
+        std::vector<std::uint32_t> heads_=std::vector<std::uint32_t>(Limit,none);
+        std::vector<entry> records_;
+        std::uint32_t free_=none;
+        std::unordered_map<std::uint64_t,std::vector<std::uint32_t>> by_resource_;
+        std::uint32_t &link(key k){
+            auto *p=&heads_[hash{}(k)%Limit];
+            while(*p!=none && records_[*p].slot!=k)p=&records_[*p].next;
+            return *p;
+        }
         static void invalidate(key k){
             if constexpr(std::is_same_v<Value,api::buffer_range>)
                 revision(k).fetch_add(1,std::memory_order_release);
         }
-        void retire(key k){invalidate(k);--bucket(k);}
+        void retire(std::uint32_t &from){
+            const auto i=from;
+            auto &e=records_[i];
+            invalidate(e.slot);
+            from=e.next;
+            e.slot={};e.next=free_;free_=i;
+        }
         void unlink(const entry &e){
             auto group=by_resource_.find((e.value.*Resource).handle);
             auto &keys=group->second;
             if(e.index+1!=keys.size()){
                 keys[e.index]=keys.back();
-                records_.at(keys[e.index]).index=e.index;
+                records_[keys[e.index]].index=e.index;
             }
             keys.pop_back();
             if(keys.empty())by_resource_.erase(group);
         }
     public:
         void clear(){
-            for(const auto &item:records_)retire(item.first);
+            for(const auto &item:records_)if(item.slot.heap)invalidate(item.slot);
+            std::fill(heads_.begin(),heads_.end(),none);free_=none;
             records_.clear();by_resource_.clear();
         }
-        std::optional<Value> find(key slot)const{
-            if(!occupancy_[hash{}(slot)%16384])return {};
-            const auto it=records_.find(slot);
-            return it==records_.end()?std::optional<Value>{}:it->second.value;
+        const Value *find(key slot)const{
+            for(auto i=heads_[hash{}(slot)%Limit];i!=none;i=records_[i].next)
+                if(records_[i].slot==slot)return &records_[i].value;
+            return nullptr;
         }
         void erase(key slot){
-            if(!bucket(slot))return;
-            auto it=records_.find(slot);
-            if(it!=records_.end()){retire(slot);unlink(it->second);records_.erase(it);}
+            auto &from=link(slot);
+            if(from!=none){unlink(records_[from]);retire(from);}
         }
-        void assign(key slot,const Value &value){
-            auto it=records_.find(slot);
-            if(it!=records_.end()){
+        // Take a snapshot before an overlapping copy or vector reallocation.
+        void assign(key slot,Value value){
+            auto i=link(slot);
+            if(i!=none){
                 invalidate(slot);
-                if(it->second.value.*Resource==value.*Resource){it->second.value=value;return;}
-                unlink(it->second);
+                auto &e=records_[i];
+                if(e.value.*Resource==value.*Resource){e.value=value;return;}
+                unlink(e);e.value=value;
             }else{
-                if(records_.size()>=Limit){clear();return;}
-                ++bucket(slot);
+                auto &head=heads_[hash{}(slot)%Limit];
+                if(free_!=none){
+                    i=free_;free_=records_[i].next;
+                    records_[i]={slot,value,head,0};
+                }else{
+                    if(records_.size()>=Limit){clear();return;}
+                    i=static_cast<std::uint32_t>(records_.size());
+                    records_.push_back({slot,value,head,0});
+                }
+                head=i;
             }
             auto &keys=by_resource_[(value.*Resource).handle];
-            records_.insert_or_assign(slot,entry{value,keys.size()});
-            keys.push_back(slot);
+            records_[i].index=static_cast<std::uint32_t>(keys.size());
+            keys.push_back(i);
         }
         void erase_resource(api::resource resource){
             auto group=by_resource_.find(resource.handle);
             if(group==by_resource_.end())return;
-            for(const auto &slot:group->second){retire(slot);records_.erase(slot);}
+            for(const auto i:group->second)retire(link(records_[i].slot));
             by_resource_.erase(group);
         }
         void erase_heap(api::descriptor_heap heap){
-            for(auto it=records_.begin();it!=records_.end();){
-                if(it->first.heap==heap.handle){retire(it->first);unlink(it->second);it=records_.erase(it);}
-                else ++it;
-            }
+            if(heap.handle)for(const auto &e:records_)if(e.slot.heap==heap.handle)erase(e.slot);
         }
     };
     slots<api::buffer_range,&api::buffer_range::buffer,65536> values_;
@@ -499,7 +521,8 @@ public:
     void erase_heap(api::descriptor_heap heap){values_.erase_heap(heap);views_.erase_heap(heap);}
     void erase_resource(api::resource resource){values_.erase_resource(resource);views_.erase_resource(resource);}
     std::optional<api::buffer_range> find(api::descriptor_heap heap,std::uint32_t offset)const{
-        return values_.find({heap.handle,offset});
+        if(const auto *v=values_.find({heap.handle,offset}))return *v;
+        return {};
     }
     void update(api::descriptor_heap heap,std::uint32_t offset,const std::optional<api::buffer_range> &range){
         if(!heap.handle)return;const key slot{heap.handle,offset};
@@ -508,7 +531,8 @@ public:
         values_.assign(slot,*range);
     }
     std::optional<texture_view> find_view(api::descriptor_heap heap,std::uint32_t offset)const{
-        return views_.find({heap.handle,offset});
+        if(const auto *v=views_.find({heap.handle,offset}))return *v;
+        return {};
     }
     void update_view(api::descriptor_heap heap,std::uint32_t offset,const std::optional<texture_view> &view){
         if(!heap.handle)return;const key slot{heap.handle,offset};values_.erase(slot);
@@ -518,19 +542,39 @@ public:
     void copy(api::descriptor_heap source,std::uint32_t source_offset,api::descriptor_heap destination,std::uint32_t destination_offset,std::uint32_t count){
         if(count>4096 || count>UINT32_MAX-source_offset || count>UINT32_MAX-destination_offset){erase_heap(destination);return;}
         if(count==1){
-            // KCD2's observed descriptor copies are single-slot entries. Keep
-            // both source kinds alive before an overlapping destination write,
-            // without allocating a vector for each entry under the tracker lock.
-            const auto buffer=find(source,source_offset);
-            const auto view=find_view(source,source_offset);
-            if(view)update_view(destination,destination_offset,view);
-            else update(destination,destination_offset,buffer);
+            // A slot can hold only one descriptor kind. Assign snapshots
+            // the matching value before changing its own registry.
+            if(!destination.handle)return;
+            const key src{source.handle,source_offset},dst{destination.handle,destination_offset};
+            if(const auto *buffer=values_.find(src)){
+                views_.erase(dst);values_.assign(dst,*buffer);
+            }else if(const auto *view=views_.find(src)){
+                values_.erase(dst);views_.assign(dst,*view);
+            }else{values_.erase(dst);views_.erase(dst);}
             return;
         }
         struct saved {std::optional<api::buffer_range> buffer;std::optional<texture_view> view;};
         std::vector<saved> snapshot;snapshot.reserve(count);
         for(std::uint32_t i=0;i<count;++i)snapshot.push_back({find(source,source_offset+i),find_view(source,source_offset+i)});
         for(std::uint32_t i=0;i<count;++i){if(snapshot[i].view)update_view(destination,destination_offset+i,snapshot[i].view);else update(destination,destination_offset+i,snapshot[i].buffer);}
+    }
+};
+// ReShade 6.8.0 d3d12_device.cpp:671-795 passes the complete array to
+// the callback synchronously. d3d12_impl_device.cpp:1632 resolves addresses
+// independently of the descriptors stored at those addresses. Resolve a
+// small batch before taking the tracker lock, never across callbacks.
+// All actual reads, invalidations and writes still run together, in order.
+struct descriptor_copy_addresses {
+    api::descriptor_heap source,destination;
+    std::uint32_t source_offset,destination_offset;
+    template<class Device>
+    static descriptor_copy_addresses resolve(Device *device,const api::descriptor_table_copy &copy){
+        descriptor_copy_addresses a{};
+        if(!copy.dest_table.handle)return a;
+        device->get_descriptor_heap_offset(copy.dest_table,copy.dest_binding,0,&a.destination,&a.destination_offset);
+        if(copy.source_table.handle && !copy.source_array_offset && !copy.dest_array_offset)
+            device->get_descriptor_heap_offset(copy.source_table,copy.source_binding,0,&a.source,&a.source_offset);
+        return a;
     }
 };
 struct rejected_pipeline {
@@ -1353,15 +1397,16 @@ public:
     }
     void copy_descriptor_tables(api::device *device,std::uint32_t count,const api::descriptor_table_copy *copies){
         if(!compatible_.load() || !copies)return;
+        std::array<descriptor_copy_addresses,32> batch;
+        const bool prepared=count<=batch.size();
+        if(prepared)for(std::uint32_t i=0;i<count;++i)batch[i]=descriptor_copy_addresses::resolve(device,copies[i]);
         auto lock=metadata_lock(profile_category::descriptor_copy);auto &descriptors=devices_[device].descriptors;
         if(count>4096){descriptors.clear();return;}
         for(std::uint32_t i=0;i<count;++i){const auto &copy=copies[i];if(!copy.dest_table.handle)continue;
             if(profile_.enabled&&copy.count)++profile_.descriptor_copy_counts[copy.count==1?0:copy.count<=8?1:copy.count<=64?2:3];
-            api::descriptor_heap source{},destination{};std::uint32_t source_offset{},destination_offset{};
-            device->get_descriptor_heap_offset(copy.dest_table,copy.dest_binding,0,&destination,&destination_offset);
-            if(!copy.source_table.handle || copy.source_array_offset || copy.dest_array_offset){descriptors.erase_heap(destination);continue;}
-            device->get_descriptor_heap_offset(copy.source_table,copy.source_binding,0,&source,&source_offset);
-            descriptors.copy(source,source_offset,destination,destination_offset,copy.count);++diagnostics_.native_descriptor_copies;
+            const auto a=prepared?batch[i]:descriptor_copy_addresses::resolve(device,copy);
+            if(!copy.source_table.handle || copy.source_array_offset || copy.dest_array_offset){descriptors.erase_heap(a.destination);continue;}
+            descriptors.copy(a.source,a.source_offset,a.destination,a.destination_offset,copy.count);++diagnostics_.native_descriptor_copies;
         }
     }
     void draw(api::command_list *cmd,bool direct_copy_shape=false) {

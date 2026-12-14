@@ -311,7 +311,7 @@ function Get-GameplayMovementWorker {
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$lastViewAt=-1000.0;$failure=$null;$started=$false;$stage='starting'
         $requestCount=0L;$maxRequestPathLength=0;$lastDispatch=$null
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
-        $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L
+        $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
         }else{$null}
@@ -322,6 +322,43 @@ function Get-GameplayMovementWorker {
         $cameraGeometry=$null;$cameraGeometryText=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
         $temp=$ViewFile+'.'+$run+'.tmp'
         $aimFile=Join-Path (Split-Path -Parent $ViewFile) 'gameplay-aim.json';$aimTemp=$aimFile+'.'+$run+'.tmp'
+        # Only one camera request may own staging files. Open empty, private
+        # siblings while the game thread is servicing a proven direct channel.
+        # No data or timestamp is published before the response passes checks.
+        $staged=@{Aim=$null;View=$null;Signal=$null;Prepared=$null}
+        function Clear-CameraStaging {
+            $staged.Prepared=$null
+            foreach($key in @('Aim','View')){
+                $stream=$staged[$key]
+                if($stream){
+                    $staged[$key]=$null
+                    $stream.Dispose()
+                    [IO.File]::Delete($stream.Name)
+                }
+            }
+        }
+        function Start-CameraStaging($ResponseTask){
+            if($staged.Aim -or $staged.View){throw 'Overlapping camera publications.'}
+            $staged.Aim=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            $staged.View=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            # SaveXML often finishes several milliseconds before HTTP. Use
+            # that time for parsing and encoding only. Missed notifications,
+            # partial writes and stale sequences take the normal read path.
+            if($staged.Signal -and $staged.Signal.Arrived($ResponseTask) -and !$Token.IsCancellationRequested){
+                try{
+                    $earlyAt=$stopwatch.Elapsed.TotalMilliseconds
+                    $early=Read-GameplayViewReply $directFile $run $viewSequence
+                    if($early){
+                        $draft=@{Sequence=$viewSequence;RequestedUtcMs=$requestedUtc;Receipt=$early
+                            ParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                            ParseMs=$stopwatch.Elapsed.TotalMilliseconds-$earlyAt}
+                        $draft.AimBytes=Get-CameraAimBytes $early $draft
+                        $draft.ViewBytes=Get-CameraViewBytes $draft
+                        $staged.Prepared=$draft
+                    }
+                }catch{$staged.Prepared=$null}
+            }
+        }
         $respawnFile=Join-Path (Split-Path -Parent $PoseFile) 'respawn-ack.json';$respawnTemp=$respawnFile+'.'+$run+'.tmp';$respawnState=New-GameplayRespawnHostState
         function Publish([bool]$Stopped=$false){$Shared['Snapshot']=[pscustomobject]@{Stopped=$Stopped;Failure=$failure;Stage=$stage;PoseCount=$poses;ViewCount=$views;LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$requestCount;MaxRequestPathLength=$maxRequestPathLength;LastDispatch=$lastDispatch;ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView;Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null});Blocks=$(if($BlocksState){Get-GameplayBlocksHostState $BlocksState}else{$null});Terrain=$(if($TerrainState){Get-GameplayTerrainHostState $TerrainState}else{$null});Combat=$(if($CombatState){Get-GameplayCombatHostState $CombatState}else{$null})}}
         function Numeric($v){([double]$v).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
@@ -331,25 +368,37 @@ function Get-GameplayMovementWorker {
             $at=$stopwatch.Elapsed.TotalMilliseconds
             return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
         }
-        function Publish-Aim($Receipt,$Request){
-            if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
+        function Get-CameraAimBytes($Receipt,$Request){
             $aim=[ordered]@{schema=1;kind='minecome_gameplay_aim_v1';run=$run;world_id=$Identity.WorldId;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$Request.Sequence;utc_ms=$Request.RequestedUtcMs;origin=$Receipt.camera;direction=$Receipt.forward;range=$Receipt.aim.range;known=$Receipt.aim.known;distance=$Receipt.aim.distance;terrain_hit=$Receipt.aim.terrain_hit}
             if($WorldBlocks){
                 $aim.schema=3;$aim.kind='minecome_gameplay_aim_v3';$aim.origin=$Receipt.eye;$aim.direction=$Receipt.aim_direction
                 $aim.camera_origin=$Receipt.camera;$aim.camera_direction=$Receipt.camera_forward;$aim.camera_up=$Receipt.camera_up;$aim.vertical_fov=$Receipt.fov;$aim.perspective=$Receipt.perspective
             }
-            [IO.File]::WriteAllText($aimTemp,($aim|ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
+            return ,[Text.Encoding]::UTF8.GetBytes(($aim|ConvertTo-Json -Depth 5 -Compress))
+        }
+        function Publish-Aim($Receipt,$Request){
+            if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
+            if($Request.Timing['Prepared']){$bytes=$staged.Prepared.AimBytes}
+            else{$bytes=Get-CameraAimBytes $Receipt $Request}
+            $f=$staged.Aim
+            if(!$f){$f=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
+            try{$f.Write($bytes)}finally{$f.Dispose();$staged.Aim=$null}
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){[IO.File]::Delete($aimTemp);return 0L}
             Publish-GameplayMovementView $aimTemp $aimFile
             return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
+        function Get-CameraViewBytes($AcceptedView){
+            $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$AcceptedView.Sequence;utc_ms=$AcceptedView.RequestedUtcMs;forward=$AcceptedView.Receipt.forward;up=$AcceptedView.Receipt.up}
+            return ,[Text.Encoding]::UTF8.GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
+        }
         function Publish-AcceptedView($AcceptedView){
             # A slow process gate or file write cannot renew the original camera.
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){return}
-            $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$AcceptedView.Sequence;utc_ms=$AcceptedView.RequestedUtcMs;forward=$AcceptedView.Receipt.forward;up=$AcceptedView.Receipt.up}
-            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
-            $f=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose()}
+            if($AcceptedView.Timing['Prepared']){$bytes=$staged.Prepared.ViewBytes}
+            else{$bytes=Get-CameraViewBytes $AcceptedView}
+            $f=$staged.View
+            if(!$f){$f=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
+            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose();$staged.View=$null}
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){[IO.File]::Delete($temp);return}
             Publish-GameplayMovementView $temp $ViewFile
             $AcceptedView.ViewPublicationUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -388,9 +437,12 @@ function Get-GameplayMovementWorker {
                 }
                 $httpStartedAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($AfterViewDispatch){
-                    Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch $AfterViewDispatch|Out-Null
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch $AfterViewDispatch
+                }elseif($ViewCall -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $request.Command.Contains($ViewCall)){
+                    if($staged.Signal){$staged.Signal.Arm()}
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
                 }else{
-                    Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150|Out-Null
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150
                 }
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
                     Set-Variable -Name viewHttpCompletedUtc -Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -Scope 1
@@ -457,9 +509,17 @@ function Get-GameplayMovementWorker {
             # A previous XML answer can remain on disk after that transition.
             if($directFile -and !$viewTiming.LogReplies -and $pendingViewRequest -and !$pendingViewRequest.Receipt -and
                !$pendingViewTiming.ViewReceiptParsedUtcMs -and !$Token.IsCancellationRequested){
-                $direct=Read-GameplayViewReply $directFile $run $pendingViewRequest.Sequence
+                $prepared=$staged.Prepared
+                if($prepared -and $prepared.Sequence -eq $pendingViewRequest.Sequence -and
+                   $prepared.RequestedUtcMs -eq $pendingViewRequest.RequestedUtcMs){
+                    $direct=$prepared.Receipt
+                    $pendingViewTiming.Prepared=$true
+                    # This portion of parsing overlapped the HTTP exchange.
+                    $pendingViewTiming.ReceiptParseMs+=$prepared.ParseMs
+                    $pendingViewTiming.ViewReceiptParsedUtcMs=$prepared.ParsedUtcMs
+                }else{$direct=Read-GameplayViewReply $directFile $run $pendingViewRequest.Sequence}
                 if($direct){
-                    $pendingViewTiming.ViewReceiptParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                    if(!$pendingViewTiming['Prepared']){$pendingViewTiming.ViewReceiptParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                     $pendingViewTiming.ReceiptParseCount++
                     $pendingViewTiming.Direct=$true
                     $result.Add($direct)
@@ -469,6 +529,12 @@ function Get-GameplayMovementWorker {
             return $result.ToArray()
         }
         function RejectWrapper([string]$Call){
+            # Only single movement calls on the confirmed Play module. This
+            # keeps pose, sample and other due work inside one 2000-byte URL.
+            if($viewTiming.DirectReplies -and !$viewTiming.LogReplies -and
+               $Call -cmatch '^MineCome\.GameplayMovement(?:Pose|Sample)\([^;]*\)$'){
+                return "MineCome.GameplayMovementCheck('$run',$Call)"
+            }
             "local ok,why=$Call;if ok==false then if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end;System.LogAlways('[MineComeGameplayMovement] {`"schema`":1,`"run`":`"$run`",`"event`":`"rejected`",`"result`":`"'..why..'`"}') end"
         }
         function Accept-MovementReceipts([object[]]$Rows){
@@ -492,10 +558,14 @@ function Get-GameplayMovementWorker {
                 $query.Receipt=$r
                 $query.AckUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                 if($query.Timing['Direct']){$viewTiming.DirectReplies++}else{$viewTiming.LogReplies++}
+                if($query.Timing['Prepared']){$viewTiming.PreparedReplies++}
                 if($WorldBlocks){$query.AimPublicationUtcMs=Publish-Aim $r $query}
                 # Pair walking with aim before the next pose pass. A direct
                 # publication is attempted only once, even on expiry.
                 if($query.Timing['Direct']){Publish-AcceptedView $query}
+                # A late/expired response or transition to the log can leave
+                # unused handles. Discard these before another query starts.
+                if($staged.Aim -or $staged.View -or $staged.Prepared){Clear-CameraStaging}
                 Set-Variable -Name pendingViewTiming -Value $null -Scope 1
             }
         }
@@ -509,6 +579,10 @@ function Get-GameplayMovementWorker {
             do{foreach($r in @(Receipts)){if($r.event -ceq 'begin'){$begin=$r}elseif($r.event -in @('rejected','terminal')){throw "Native gameplay begin rejected: $($r.result)"}};if($begin){break};Start-Sleep -Milliseconds 5}while($stopwatch.Elapsed.TotalMilliseconds -lt $until)
             if(-not $begin -or $begin.result -cne 'ready' -or -not $begin.active){throw 'No native gameplay begin acknowledgement.'}
             if($directFile){Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)')")}
+            if($directFile){
+                try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}
+                catch{$staged.Signal=$null} # File notifications are optional.
+            }
             if($HideNativeVitals){
                 $hudStarted=$true
                 Send (RejectWrapper "MineCome.GameplayHudBegin('$run',$remaining)")
@@ -687,12 +761,14 @@ function Get-GameplayMovementWorker {
                 # A prefetched camera query already has its original deadline.
                 # Return through the outer pose/cancellation pass immediately;
                 # its pending-receipt loop retains a bounded polling wait.
-                # On the direct channel sleep only until the camera is due.
-                # Keep polling poses at least as often as the old idle wait.
+                # Allow the next pose/terrain read to start just before the
+                # direct sample is due. The dispatch gate still requires the
+                # full 20 ms. Never spin or hold an available pose for a view.
                 if($null -eq $pendingViewRequest){
                     $idleMs=10
                     if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                        $idleMs=[math]::Min(10,[int][math]::Ceiling($lastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds))
+                        $left=$lastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds
+                        $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-3),1,10)}
                     }
                     if($idleMs -gt 0){Start-Sleep -Milliseconds $idleMs}
                 }
@@ -755,6 +831,8 @@ function Get-GameplayMovementWorker {
                 if($terrainStarted -and -not (Get-GameplayTerrainHostState $TerrainState).CleanupComplete -and -not $failure){$failure='Native terrain cleanup incomplete.'}
             }catch{if(-not $failure){$failure=$_.Exception.Message}}}
             if($log){$log.Dispose()}
+            if($staged.Signal){$staged.Signal.Dispose()}
+            Clear-CameraStaging
             if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}
             if([IO.File]::Exists($aimTemp)){[IO.File]::Delete($aimTemp)}
             if([IO.File]::Exists($respawnTemp)){[IO.File]::Delete($respawnTemp)}

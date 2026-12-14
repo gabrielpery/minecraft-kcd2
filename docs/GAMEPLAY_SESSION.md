@@ -826,12 +826,30 @@ camera in a finally block and waits for Play to save. The sweep is centred on a
 southwest view. For a visible target, put the fixture wall about four metres
 southwest of the saved eye at eye height.
 
+Add `-Replay Wall` for a three-wide, two-high magenta wall or `-Replay Pillars`
+for three separated two-high columns. Build `minecome_world_reprojection_tests`
+first. To prepare the column layout, run `Prepare-NativeDepthFixture.ps1`
+with `-Pillars`, the closed Play instance as `-SourceInstance` and a new,
+disposable `-DestinationInstance` under the project. The sweep uses only
+that copy. It checks coverage before replaying the pre-turn image.
+Pillar mode also copies three guest images during the pan, near both
+extremes and during a faster crossing. Each adds about 11 MB of local
+evidence. This extra copying is excluded from the standard wall benchmark.
+
 The sweep reader opens one version of `gameplay-aim.json` at a time with
 Windows delete sharing so the host can replace it while the test reads.
 Only transient open conflicts get a bounded retry. A missing, invalid
 or expired sample cannot be replaced with cached aim. Run
 `./scripts/Test-GameplayMovementHost.ps1` to exercise concurrent replacement,
 the direct camera channel and the log fallback without either game.
+
+After one confirmed direct sample, the worker can prepare a pair of
+camera messages in memory while waiting for HTTP. A file notification
+is only a hint. The worker still requires a successful response, drains
+the log for rejections, checks the session and sequence and uses the
+original dispatch timestamp. If the notification is missing or the file
+is incomplete, the normal read path stays active. The count of prepared
+replies is a subset of direct replies.
 
 Replay the saved run with
 `./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory <saved-directory>`.
@@ -866,6 +884,12 @@ the wall from more than 90° away with at least 98% intersection over union
 for adaptive frames (94% for the original layout). The separate CTest
 `hud_world_reprojection_gpu` covers all six views, seams, single-pixel stripes,
 native foreground occlusion and pixel agreement between compact and full draws.
+For a saved column run, add `-Pillars` to `Test-GameplayTurnWall.ps1`. It
+checks each column separately against its projected position as new faces
+enter view. Add `-DuringSweep` for a pillar run containing the additional
+images. This checks frame ordering, time windows and a change in the
+guest's actual viewing direction. The comparison uses a clear background.
+They cannot measure perceived blur during physical mouse movement.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains

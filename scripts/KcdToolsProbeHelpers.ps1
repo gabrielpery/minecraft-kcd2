@@ -9,8 +9,34 @@ if(-not ('MineCome.Probes.TcpOwner' -as [type])) {
     # https://learn.microsoft.com/windows/win32/api/iprtrmib/ne-iprtrmib-tcp_table_class
     Add-Type -TypeDefinition @'
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 namespace MineCome.Probes {
+ // This is only a hint to parse a reply early. The single caller always
+ // checks the run and sequence and awaits the entire HTTP exchange.
+ public sealed class ViewReplySignal : IDisposable {
+  readonly FileSystemWatcher watcher;
+  volatile TaskCompletionSource<bool> signal;
+  public ViewReplySignal(string path) {
+   watcher=new FileSystemWatcher(Path.GetDirectoryName(path),Path.GetFileName(path));
+   try {
+    watcher.NotifyFilter=NotifyFilters.LastWrite | NotifyFilters.FileName;
+    watcher.Changed+=Wake;
+    watcher.Created+=Wake;
+    watcher.EnableRaisingEvents=true;
+   } catch { watcher.Dispose(); throw; }
+  }
+  void Wake(object sender,FileSystemEventArgs args) { signal?.TrySetResult(true); }
+  public void Arm() { signal=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); }
+  public bool Arrived(Task response) {
+   // Wait for either signal, at most one camera interval. No polling,
+   // no extra wait after HTTP and no open handle to the game's file.
+   return response!=null && !response.IsCompleted &&
+     Task.WaitAny(new Task[]{signal.Task,response},20)==0;
+  }
+  public void Dispose() { watcher.Dispose(); }
+ }
  public static class TcpOwner {
   const int TcpTableOwnerPidListener=3; // The API returns only listening endpoints.
   [DllImport("iphlpapi.dll", SetLastError=false)]

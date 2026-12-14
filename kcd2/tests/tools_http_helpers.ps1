@@ -26,6 +26,8 @@ $result = Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body'
 Assert-True ($result.StatusCode -eq 200 -and $result.Body -eq 'diagnostic-body') 'HTTP status/body were not preserved'
 $callback = @{ count = 0 }
 $responses = @(Invoke-MineComeToolsRequest -Port $Port -PathAndQuery '/api/test/body' -AfterDispatch {
+    param($pendingResponse)
+    Assert-True ($pendingResponse -is [Threading.Tasks.Task]) 'Dispatch callback missing response task'
     $callback.count++
     'local publication output'
 })

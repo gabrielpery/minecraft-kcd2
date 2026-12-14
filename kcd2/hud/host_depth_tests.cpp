@@ -7,6 +7,7 @@
 #include <iterator>
 #include <future>
 #include <thread>
+#include <random>
 
 using namespace minecome::host_depth;
 static void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
@@ -66,10 +67,100 @@ static void upload_timing() {
              <<" memcpy_pair_median_us="<<baseline[4]<<" guarded_pair_median_us="<<candidate[4]<<"\n";
 }
 
+// Local timing only. Vary the share of descriptors we can actually track.
+// Use the same sequence of source slots and a rolling destination heap.
+static void descriptor_timing(){
+    constexpr api::descriptor_heap cpu{0x27100},gpu{0x37200};
+    for(unsigned density:{0u,1u,4u,16u}){
+        descriptor_buffers slots;
+        for(unsigned i=0;i<4096;++i){
+            if(i%16>=density)continue;
+            if(i%64==0)slots.update_view(cpu,i,descriptor_buffers::texture_view{{i+1},api::resource_view_desc{api::format::r32_float}});
+            else slots.update(cpu,i,api::buffer_range{{1+i%64},256ull*i,1136});
+        }
+        std::array<double,9> times{};
+        constexpr unsigned copies=131072;
+        std::minstd_rand rng(731);
+        for(auto &time:times){
+            const auto begin=std::chrono::steady_clock::now();
+            for(unsigned i=0;i<copies;++i)slots.copy(cpu,rng()%4096,gpu,i%8192,1);
+            time=std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-begin).count()/copies;
+        }
+        std::sort(times.begin(),times.end());
+        unsigned tracked=0;
+        for(unsigned i=0;i<8192;++i)tracked+=slots.find(gpu,i).has_value()||slots.find_view(gpu,i).has_value();
+        std::cout<<"DESCRIPTOR_TIMING tracked_parts_per_16="<<density<<" destination_slots="<<tracked<<" ns_per_copy="<<times[4]<<"\n";
+    }
+}
+
+static void descriptor_churn_checks(){
+    const api::descriptor_heap heap{0x1000};
+    struct resolver {
+        unsigned calls{};
+        void get_descriptor_heap_offset(api::descriptor_table table,unsigned binding,unsigned array,
+                                        api::descriptor_heap *out,unsigned *offset){
+            ++calls;check(!array,"invalid array offset sent to ReShade");
+            *out={table.handle};*offset=binding;
+        }
+    } device;
+    descriptor_buffers slots;
+    const api::descriptor_table_copy first{{heap.handle},1,0,{heap.handle},2,0,1};
+    const api::descriptor_table_copy next{{heap.handle},2,0,{heap.handle},3,0,1};
+    const auto a=descriptor_copy_addresses::resolve(&device,first);
+    const auto b=descriptor_copy_addresses::resolve(&device,next);
+    slots.update(heap,1,api::buffer_range{{119},128,1024});
+    for(auto item:{a,b})slots.copy(item.source,item.source_offset,item.destination,item.destination_offset,1);
+    check(device.calls==4 && slots.find(heap,3) && slots.find(heap,3)->buffer.handle==119,
+          "address resolution never snapshots descriptor contents before the locked batch");
+    auto bad=first;bad.dest_array_offset=1;
+    const auto invalid=descriptor_copy_addresses::resolve(&device,bad);
+    check(device.calls==5 && invalid.destination==heap && !invalid.source.handle,"invalid array can only identify heap to erase");
+    bad.dest_table={};descriptor_copy_addresses::resolve(&device,bad);
+    check(device.calls==5,"absent destination has no descriptor lookup");
+    slots.clear();
+
+    // Deliberate long hash collisions and frequent re-use of freed indices.
+    // Track each operation against an independent flat, slot-by-slot model.
+    struct expected {std::uint64_t id{};bool view{};};
+    std::array<expected,96> reference{};
+    auto offset=[](unsigned i){return (i%32)*65536u+i/32;};
+    std::minstd_rand random(23);
+    for(unsigned n=0;n<8000;++n){
+        const unsigned dst=random()%96,src=random()%96;
+        const api::resource resource{1+random()%17};
+        switch(random()%12){
+        case 0:
+            slots.erase_resource(resource);
+            for(auto &v:reference)if(v.id==resource.handle)v={};
+            break;
+        case 1:
+            slots.update(heap,offset(dst),{});reference[dst]={};break;
+        case 2:case 3:case 4:
+            slots.update(heap,offset(dst),api::buffer_range{resource,256,1024});
+            reference[dst]={resource.handle,false};break;
+        case 5:case 6:
+            slots.update_view(heap,offset(dst),descriptor_buffers::texture_view{resource,api::resource_view_desc{api::format::r32_float}});
+            reference[dst]={resource.handle,true};break;
+        default:
+            slots.copy(heap,offset(src),heap,offset(dst),1);reference[dst]=reference[src];break;
+        }
+        if(n%64==0 || n==7999)for(unsigned i=0;i<reference.size();++i){
+            auto buffer=slots.find(heap,offset(i));auto view=slots.find_view(heap,offset(i));
+            check((buffer?buffer->buffer.handle:0)==(reference[i].view?0:reference[i].id) &&
+                  (view?view->resource.handle:0)==(reference[i].view?reference[i].id:0),"colliding records diverged from reference");
+        }
+    }
+    slots.erase_heap(heap);
+    for(unsigned i=0;i<reference.size();++i)
+        check(!slots.find(heap,offset(i))&&!slots.find_view(heap,offset(i)),"heap release left a recycled slot alive");
+}
+
 int wmain(int argc,wchar_t **argv) {
     try {
         upload_checks();
+        descriptor_churn_checks();
         if(argc==2 && std::wstring(argv[1])==L"--upload-timing"){upload_timing();return 0;}
+        if(argc==2 && std::wstring(argv[1])==L"--descriptor-timing"){descriptor_timing();return 0;}
         {
             struct bindings {
                 std::uint64_t pipeline{12},root_layout{43};
@@ -523,7 +614,7 @@ float4 main(float4 position:SV_Position):SV_Target {
                 "installed reflected offsets match independent dxc dump");
             FreeLibrary(module);
             std::cout << "host_depth_actual_installed_dxil_reflection PASS register=0 space=" << expected_space << " size=1136\n";
-        } else check(argc==1,"expected no args, --upload-timing, or shader+compiler fixture paths and optional expected register space");
+        } else check(argc==1,"expected no args, --upload-timing, --descriptor-timing, or shader+compiler fixture paths and optional expected register space");
         std::cout << "host_depth_reflection_and_projection PASS\n";
         return 0;
     } catch (const std::exception &error) {

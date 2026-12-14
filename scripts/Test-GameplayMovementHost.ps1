@@ -389,7 +389,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_cancel','direct_fallback') -and $r.event -eq 'view' -and
+        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_cancel','direct_fallback','direct_failed_http') -and $r.event -eq 'view' -and
            ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
             $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
             if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
@@ -414,7 +414,24 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # the HTTP response is withheld, after the identity and command gates.
     $delayHttp=$WorldBlocks -and $Context.FixtureFault -eq 'prefetch_http' -and $r.event -eq 'view' -and $r.seq -eq 2
     if($delayHttp){$Shared['FixtureBeforeSend']=[IO.File]::Exists($ViewFile)}
-    if($AfterDispatch){$null=& $AfterDispatch}
+    if($AfterDispatch){
+        $mockHttp=[Threading.Tasks.TaskCompletionSource[bool]]::new()
+        if($Context.FixtureFault -notin @('direct','direct_failed_http') -or $r.seq -eq 3){$mockHttp.SetResult($true)}
+        $null=& $AfterDispatch $mockHttp.Task
+        if($Context.FixtureFault -in @('direct','direct_failed_http') -and $r.seq -eq 2){
+            if(!$staged.Prepared -or $staged.Prepared.Sequence -ne 2 -or !$staged.Prepared.AimBytes -or !$staged.Prepared.ViewBytes){throw 'Missing in-flight camera preparation.'}
+        }
+        if($mockHttp.Task.IsCompleted -and $staged.Prepared){throw 'A completed request should take the normal read path.'}
+        $null=$mockHttp.TrySetResult($true)
+    }
+    if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_failed_http','direct_fallback') -and $r.event -eq 'view' -and $r.seq -eq 2){
+        if(!$staged.Aim -or !$staged.View -or $staged.Aim.Length -or $staged.View.Length -or
+           (Read-GameplayAimSnapshot $aimFile).seq -ne 1 -or (Read-GameplayAimSnapshot $ViewFile).seq -ne 1){
+            throw 'Camera staging exposed an unacknowledged sample.'
+        }
+        $Shared['FixtureStaged']=$true
+        if($Context.FixtureFault -eq 'direct_failed_http'){throw 'simulated camera HTTP failure'}
+    }
     if($delayHttp){
         $Shared['FixtureViewDuringHttp']=[IO.File]::ReadAllText($ViewFile)|ConvertFrom-Json
         Start-Sleep -Milliseconds 60
@@ -464,6 +481,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
+        @{Perspective=1;Fault='direct_failed_http'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
         @{Perspective=1;Fault='cleanup_result'},@{Perspective=1;Fault='cleanup_active'},@{Perspective=1;Fault='cleanup_camera'},
         @{Perspective=1;Fault='cleanup_body'},@{Perspective=1;Fault='cleanup_hidden'},@{Perspective=1;Fault='cleanup_missing'},
@@ -474,7 +492,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
-        if($case.Fault -in @('direct','direct_fallback','direct_cancel')){
+        if($case.Fault -in @('direct','direct_fallback','direct_cancel','direct_failed_http')){
             [IO.File]::Delete($reply)
             $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
         }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
@@ -503,7 +521,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Start-Sleep -Milliseconds 10
         }while($watch.ElapsedMilliseconds -lt 3000 -and -not $async.IsCompleted)
         $cancel.Cancel();Require ($async.AsyncWaitHandle.WaitOne(2000)) 'WorldBlocks worker cleanup timed out.'
-        $null=$pipeline.EndInvoke($async);Require (-not $pipeline.HadErrors) ("WorldBlocks worker errors ($($case.Perspective), $($case.Fault), $cameraFault): "+($pipeline.Streams.Error|Out-String)+$shared['Snapshot'].Failure)
+        $null=$pipeline.EndInvoke($async)
+        # PowerShell marks a thrown transport fault even when the worker
+        # caught it. No unhandled error is allowed in the error stream.
+        $injected=$case.Fault -eq 'direct_failed_http' -and !$pipeline.Streams.Error.Count -and
+            $shared['Snapshot'].Failure -ceq 'simulated camera HTTP failure'
+        Require (!$pipeline.HadErrors -or $injected) ("WorldBlocks worker errors ($($case.Perspective), $($case.Fault), $cameraFault): "+($pipeline.Streams.Error|Out-String)+$shared['Snapshot'].Failure)
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
         $commands=@($shared['FixtureCommands'].ToArray())
@@ -534,21 +557,27 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require (!$s.Failure -and $s.ViewTiming.DirectReplies -eq 2 -and
                 @($commands|Where-Object {$_.Contains('GameplayMovementSample(')}).Count -eq 2 -and
                 @($commands|Where-Object {$_.Contains('GameplayMovementEnd(')}).Count -eq 1) 'Cancelled camera batch was sent or cleanup was skipped.'
+        }elseif($case.Fault -eq 'direct_failed_http'){
+            Require ($s.Failure -ceq 'simulated camera HTTP failure' -and $shared.ContainsKey('FixtureStaged') -and
+                (Read-GameplayAimSnapshot $viewFile).seq -eq 1 -and (Read-GameplayAimSnapshot $aimFile).seq -eq 1) 'Failed HTTP exposed a staged camera or lost the original error.'
         }elseif($case.Fault -in @('direct','direct_fallback')){
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and @($commands|Where-Object {$_ -match 'GameplayMovementViewChannel'}).Count -eq 1) "Direct camera channel failed: $($s.Failure)"
+            Require ($shared.ContainsKey('FixtureStaged')) 'Camera staging did not run during HTTP.'
             if($case.Fault -eq 'direct'){
                 Require ($s.ViewTiming.DirectReplies -ge 3 -and $s.ViewTiming.LogReplies -eq 0) 'Direct view was not consumed exactly once.'
+                Require ($s.ViewTiming.PreparedReplies -ge 1 -and $s.ViewTiming.PreparedReplies -le $s.ViewTiming.DirectReplies-2) 'Expected both prepared and ordinary direct camera reads.'
                 Require ($shared.ContainsKey('FixtureEarlyPair')) 'The direct camera never exercised early paired publication.'
                 Require ($shared.ContainsKey('FixtureColdRead') -and $combatState.GuestSequence -eq 1 -and
                     $combatState.GuestUtcMs -eq $shared['FixtureColdRead']) 'Cold pose handling lost a newer valid snapshot.'
                 Require (@($commands|Where-Object {$_.Contains('GameplayMovementPose(') -and $_.Contains('GameplayMovementSample(')}).Count -ge 2) 'Direct samples were not batched with available poses.'
+                Require (@($commands|Where-Object {([regex]::Matches($_,'GameplayMovementCheck\(')).Count -eq 2}).Count -gt 0) 'Pose and sample did not use compact rejection checks.'
                 $samples=$s.ViewTiming.Samples.ToArray()
                 for($n=1;$n -lt $samples.Count;$n++){
                     Require ($samples[$n].RequestedUtcMs-$samples[$n-1].RequestedUtcMs -ge 19) 'Direct camera exceeded the 50 Hz budget.'
                 }
-                $passed+=3
+                $passed+=4
             }else{
-                Require ($s.ViewTiming.DirectReplies -eq 1 -and $s.ViewTiming.LogReplies -ge 2) 'Fallback reused an old direct reply.'
+                Require ($s.ViewTiming.DirectReplies -eq 1 -and !$s.ViewTiming.PreparedReplies -and $s.ViewTiming.LogReplies -ge 2) 'Fallback reused an old direct reply.'
             }
         }elseif($case.Fault -eq 'receipt_delay'){
             Require (-not $s.Failure -and $s.ViewCount -eq 1 -and $s.LastView.seq -ge 2) 'Late receipt did not exercise the original250ms publication limit.'

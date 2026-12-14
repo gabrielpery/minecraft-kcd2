@@ -628,7 +628,7 @@ public final class GameplaySession {
         // on the original single-view pixel coordinates and lens.
         boolean surround=!s.standalone && s.readbackPool!=null && !states.isEmpty() &&
                 fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
-        var tiles=surround?GameplayBlockViews.pack(view,states.keySet()):null;
+        var tiles=surround?GameplayBlockViews.pack(view,states):null;
         return new WorldFrame(view,states,isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}

@@ -436,6 +436,14 @@ function MineCome.GameplayMovementViewChannel(run,dir)
  p.view_channel=dir
  return true,'ready'
 end
+-- One small call around each pose/sample, instead of repeating the entire
+-- error handler twice in a length-limited console URL. Keep the same
+-- rejection receipt even if the wrapped call already ended the session.
+function MineCome.GameplayMovementCheck(run,ok,why)
+ if ok~=false or not token(run) then return end
+ if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end
+ System.LogAlways('[MineComeGameplayMovement] {"schema":1,"run":"'..run..'","event":"rejected","result":"'..why..'"}')
+end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
@@ -476,9 +484,21 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  if new_death then p.respawn_epoch=epoch;p.lifecycle={phase='dead',epoch=epoch,from=copy(target),target=copy(target),created=t,acked=false}
  elseif relocate then p.lifecycle={phase='respawn',epoch=epoch,from=copy(from),target=copy(target),created=t,acked=false}
  elseif lifecycle==nil then p.lifecycle=nil end
- -- Fresh frozen poses renew only their lease/sequence. Restarting this segment
- -- on every50ms heartbeat would prevent its100ms interpolation completing.
- if not continuing then p.segment={from=copy(p.last_owned),started=t} end
+ -- A 20 Hz pose stream otherwise restarts a 100 ms segment halfway through
+ -- every step. Follow the source cadence with a short cushion. Use at most
+ -- one recent tick of elapsed time so a packet arriving just before a tick
+ -- doesn't freeze that frame. Never advance past the confirmed endpoint.
+ local ordinary=p.allow_perspective and not first and not lifecycle and not life and
+  not gliding and not p.latest.gliding and requested_mode==p.requested_mode
+ local hold=ordinary and not p.latest.first and distance(p.latest.target,target)==0
+ if not continuing and not hold then
+  local duration=SMOOTH;local started=t
+  if ordinary then
+   duration=math.min(SMOOTH,math.max(.065,(source_ms-p.latest.source_ms)*.001+.015))
+   started=math.max(p.last_clock,t-.016)
+  end
+  p.segment={from=copy(p.last_owned),started=started,duration=duration}
+ end
  p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  return true,'queued'
@@ -516,7 +536,7 @@ function MineCome_GameplayMovementTick(data)
  if p.pending_view and sample_view(p,s,p.pending_view) then p.pending_view=nil
  elseif p.allow_perspective then admit_view(p,s) end
  if p.latest then
-  local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/SMOOTH))
+  local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
   local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
   local exact_lifecycle=f==1 and p.lifecycle and not p.lifecycle.acked
   if distance(s.position,target)>(exact_lifecycle and 0 or 0.0001) then

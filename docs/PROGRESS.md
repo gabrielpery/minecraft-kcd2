@@ -1,5 +1,87 @@
 # MineCome progress — 2026-12-14
 
+## Fast turns and walking cadence
+
+**Implemented, built and installed.** KCD2 now tracks individual descriptor
+copies in bounded indexed storage. It resolves public ReShade handles in
+small batches before locking. All metadata lookups, writes and invalidations
+still happen under the lock. On this machine the sampled time holding the
+lock for descriptor copies fell from 337 to 197 microseconds per frame in
+the first comparison. The measurements exclude handle resolution outside
+the lock. They do not isolate total frame cost.
+
+Minecraft keeps the detail allocation stable when two projected tiles
+differ by less than 2%. Plain cubes use their own height. Fences, walls
+and unknown states keep the taller allowance. The six-block wall gained
+24.8% in minimum vertical sampling density for the test viewpoint.
+All 918 tested points stayed covered through 17 nearby yaw angles.
+
+The host reserves private files while it waits for a direct camera sample.
+When KCD2 writes the XML first, the worker parses and encodes it while
+HTTP finishes. The worker writes only after validating the response,
+draining the log for rejections and matching the original request. Shorter error
+handlers let more pose and camera commands share the same dispatch.
+Walking uses a 65–100 ms smoothing window based on how often Minecraft
+sends positions. It accounts for up to 16 ms already elapsed when a
+position arrives. Repeat messages let the current step finish. Glide,
+lifecycle and perspective transitions keep their separate checks.
+
+**Live KCD2 and Minecraft.** Fresh processes with the same six blocks.
+The three-pillar runs used the same scripted sweep on separate saves.
+Each run has 45 seconds of frame counters and a 15-second interior pan.
+Aim and walking are median / p95 from the last 64 bridge requests.
+
+| Run | KCD2 FPS | Pan FPS | Minecraft images/s | Aim (ms) | Walking direction (ms) | Turn coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prior build | 91.92 | 98.25 | 59.32 | 17 / 23 | 19 / 25 | 2,387/2,387 |
+| Renderer and staging | 92.54 | 99.31 | 59.28 | 17 / 24 | 18 / 24 | 2,375/2,375 |
+| Separated pillars | 94.54 | 100.75 | 59.37 | 17 / 21 | 18 / 22 | 2,463/2,463 |
+| Shorter commands | 94.19 | 100.15 | 59.34 | 19 / 27 | 20 / 28 | 2,443/2,443 |
+| Early preparation | 95.62 | 102.22 | 59.37 | 15 / 23 | 17 / 24 | 2,491/2,491 |
+| Early preparation, pillar captures | 94.17 | 99.48 | 59.36 | 15 / 21 | 16 / 22 | 2,431/2,431 |
+
+The last wall run prepared 1,819 of 1,843 direct replies early. Available
+aim age at each sweep poll fell from 30 / 54 to 28 / 51 ms. Request
+spacing fell from 29 / 50 to 27 / 44 ms. The direction used at draw was
+9 / 16 ms old. Capture to upload was 19 / 26 ms. Eight frames were missed
+outside the turn window at startup. Save, shutdown and reopening the same
+six blocks passed. These individual runs vary with the scene and do not
+establish physical mouse-to-display latency.
+
+**Shader replay of Minecraft captures.** On a clear background, the
+compiled shader reproduced the last wall through a 150.13° change with
+99.85% intersection over union against independent ray-box intersections.
+The first three-pillar replay gave at least 98.33% overlap and at most
+0.43 pixels of centre error across three different target directions.
+
+The final pillar run sampled four different Minecraft images, one before
+turning and three during the sweep. Across the nine mid-turn projections
+the worst centre error was 0.195 px and minimum overlap was 98.93%.
+Including the pre-turn image, the worst centre error was 0.522 px and
+minimum overlap was 98.78%. All 921,361 visible pixels passed the magenta
+colour check. This measures projection against known coordinates, with
+no scenery in the replay. It cannot establish subjective image sharpness
+or exclude effects from the display, foliage or host post-processing.
+
+**Walking.** A separate live HUD session completed six strides in each
+third-person view with inventory suppression, re-entry and camera
+restoration. The final applied sequence matched the last requested pose
+(590). During walking 989 of 990 frames were covered. A change between
+third-person views exceeded the four-metre translation limit for one frame.
+In a standalone 4 m/s replay at 20 Hz source and 100 Hz host,
+12 ms of alternating arrival jitter previously left 24 of 115 frames
+stationary. With the new follow timing there were zero stationary frames.
+This is a controlled movement comparison.
+
+**Standalone checks.** Six native tests passed, including 8,000 descriptor
+operations against a reference model. A synthetic five-build shader test
+covered 16 views, including 180° cuts, with no holes in 10,892 seam pixels,
+no blended pixels and at least 99.82% stripe agreement. Java assembly and
+2,905 wire, HUD stream and input checks passed. The worker tests include
+failed HTTP after early preparation, log fallback and concurrent file
+replacement. The separate HTTP tests covered response status, size and
+deadline. No original Play save was used for the sweeps.
+
 ## Camera delivery and Play performance
 
 **Built and installed.** The native add-on reads aligned, verified D3D12
