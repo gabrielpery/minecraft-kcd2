@@ -50,6 +50,7 @@ public final class GameplaySession {
     private final HudReadback readback=new HudReadback();
     private GameplayCaptureCadence captureCadence;
     private long postFlushCompletions,idlePolls,idleCompletions,thirdPolls,thirdCompletions;
+    private long preDrawPolls,preDrawCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
@@ -78,6 +79,8 @@ public final class GameplaySession {
     private GameplayConnectedBlocksFixture connectedFixture; private GameplayShapeWalkingFixture shapeWalkingFixture;
     private GameplayNativeWalkingFixture nativeWalkingFixture;
     private GameplayCourtyardWalk courtyardWalk;
+    private GameplayRateProbe rateProbe;
+    private final int targetFps=Integer.parseInt(System.getProperty("minecome.gameplayFps",Integer.toString(GameplayCaptureCadence.RENDER_FPS)));
     private GameplayFoodFixture foodFixture;
     private final boolean combatMode=Boolean.getBoolean("minecome.gameplayCombat");
     private GameplayCombat combat;
@@ -136,6 +139,7 @@ public final class GameplaySession {
         if(Boolean.getBoolean("minecome.gameplayCourtyardCheck")){
             if(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||nativeWalkingCheck)throw new IllegalArgumentException("Connected courtyard test required");
             courtyardWalk=new GameplayCourtyardWalk(parent,identity.run());
+            rateProbe=new GameplayRateProbe(parent,identity.run());
         }
         if(!parent.startsWith(this.root.resolve("runtime/evidence")))throw new IOException("Gameplay session output must be inside runtime/evidence");
         Path requested=Path.of(System.getProperty("minecome.gameplayStopFile",parent.resolve("session.stop").toString())).toAbsolutePath().normalize();
@@ -250,7 +254,7 @@ public final class GameplaySession {
         if(s==null||s.stopping||s.captureCadence==null||!s.captureCadence.renderPaced()
                 ||s.lastReadbackId>=s.captureId||!s.offscreenAllowed(MinecraftClient.getInstance(),s.hiddenWindow))return false;
         RenderSystem.assertOnRenderThread();
-        double wait=s.captureCadence.firstWait(remaining);
+        double wait=s.captureCadence.firstWait(remaining,s.readback.onlyMappedPending());
         if(!(wait<remaining))return false;
         GLFW.glfwWaitEventsTimeout(wait);
         // GLFW can dispatch focus and close events. Recheck ownership and
@@ -401,7 +405,11 @@ public final class GameplaySession {
             if(!standalone)inputTick(client);
             if(combatFixture!=null&&!stopping)combatFixture.tick(client);
             if(nativeWalkingFixture!=null&&!stopping)nativeWalkingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
-            if(courtyardWalk!=null&&!stopping)courtyardWalk.tick(client,movement,input!=null&&input.connected()&&input.hostState()==1);
+            if(courtyardWalk!=null&&!stopping){
+                boolean armed=input!=null&&input.connected()&&input.hostState()==1;
+                rateProbe.tick(client,armed,desktopSwapsSkipped);
+                courtyardWalk.tick(client,movement,armed);
+            }
             if(nativeCombatFixture!=null&&!stopping)nativeCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(incomingCombatFixture!=null&&!stopping)incomingCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(respawnFixture!=null&&!stopping){if(nativeRespawnCheck)respawnFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else respawnFixture.tick(client);}
@@ -455,7 +463,9 @@ public final class GameplaySession {
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
         captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
         if(captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers"))readback.enablePersistent();
-        output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);output.start();
+        output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);
+        output.rateProbe=rateProbe;
+        output.start();
         var notice=evidence(client);notice.addProperty("ready",true);
         Files.writeString(directory.getParent().resolve("gameplay-ready.json"),notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
         LOG.info("GAMEPLAY_READY run={} world={} newWorld={} standalone={}",identity.run(),save.id(),save.newlyCreated(),standalone);
@@ -508,7 +518,7 @@ public final class GameplaySession {
         client.options.pauseOnLostFocus=false;client.options.hudHidden=false;client.options.getGraphicsMode().setValue(GraphicsMode.FAST);
         client.options.getFullscreen().setValue(false);client.getWindow().setWindowedSize(layout.width(),layout.height());
         client.options.getGuiScale().setValue(layout.guiScale());client.options.getEnableVsync().setValue(false);
-        client.options.getMaxFps().setValue(GameplayCaptureCadence.RENDER_FPS);client.onResolutionChanged();
+        client.options.getMaxFps().setValue(GameplayCaptureCadence.option(targetFps));client.onResolutionChanged();
     }
     private void restore(MinecraftClient client){
         if(oldPause==null)return;
@@ -648,6 +658,7 @@ public final class GameplaySession {
             long utc=System.currentTimeMillis();
             if(s.nativeView.frame(utc,System.nanoTime())!=admitted||s.aimReader.failure()!=null)return null;
             if(s.orientationFeedback())view=s.nativeView.drawingView(admitted,axes,utc);
+            if(s.rateProbe!=null&&s.nativeView.directionUtc()>0)s.rateProbe.draw(utc,s.nativeView.directionUtc());
         }
         var fb=client.getFramebuffer();
         // Only ordinary coupled play owns this layout. Image fixtures depend
@@ -699,7 +710,17 @@ public final class GameplaySession {
         // The reader may publish between 20 Hz client ticks. Admit immediately
         // before the custom world layer, then pin this exact view through capture.
         // Preserve its source UTC; rendering must never renew camera freshness.
-        try{admitNativeView(client,true);}
+        try{
+            // No limiter callback on uncapped frames. Hand off a completed
+            // prior image before generating this one. A busy fence returns
+            // immediately and keeps the normal after-render poll.
+            if(!stopping&&lastReadbackId<captureId&&readback.onlyMappedPending()){
+                preDrawPolls++;
+                pollReadbacks();
+                if(lastReadbackId==captureId)preDrawCompletions++;
+            }
+            admitNativeView(client,true);
+        }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
         frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedTerrainOccluders=0;outlinedBlock=null;
@@ -744,6 +765,7 @@ public final class GameplaySession {
         meta.addProperty("selected_slot",client.player.getInventory().selectedSlot);meta.addProperty("screen",client.currentScreen==null?0:1);
         meta.addProperty("screen_kind",client.currentScreen==null?"none":client.currentScreen.getClass().getSimpleName());
         meta.addProperty("captured_utc_ms",readback.captureUtc());meta.addProperty("world_id",save.id().toString());
+        if(rateProbe!=null&&nativeView.directionUtc()>0)meta.addProperty("rate_direction_utc",nativeView.directionUtc());
         meta.addProperty("gameplay",true);meta.addProperty("no_world_pixels",(!standalone||handsMode)&&suppressWorldPixels());
         if(!standalone||handsMode)meta.addProperty("hand_pixels",handsMode&&handFrameRendered);
         if(handsMode)meta.addProperty("hand_pass_rendered",handFrameRendered);if(worldBlocksMode){
@@ -817,8 +839,11 @@ public final class GameplaySession {
         if(fixtureResult!=null)e.add("fixture",fixtureResult.deepCopy());
         var capture=readback.diagnostics();
         if(captureCadence!=null&&captureCadence.renderPaced()){
-            capture.addProperty("render_paced_fps_limit",GameplayCaptureCadence.RENDER_FPS);
+            capture.addProperty("render_paced_fps_limit",targetFps);
+            if(rateProbe!=null)rateProbe.logRates(capture);
             capture.addProperty("post_flush_completions",postFlushCompletions);
+            capture.addProperty("pre_draw_polls",preDrawPolls);
+            capture.addProperty("pre_draw_completions",preDrawCompletions);
             capture.addProperty("idle_polls",idlePolls);
             capture.addProperty("idle_completions",idleCompletions);
             capture.addProperty("idle_poll_limit",GameplayCaptureCadence.IDLE_POLL_LIMIT);
@@ -890,6 +915,7 @@ public final class GameplaySession {
     }
     private void onClientStopping(MinecraftClient client){
         if(!stopping)requestStop(client,"client_closed",null);
+        boolean released=false;
         try{
             try{restoreBlend();worldLayers.close();restore(client);}
             catch(RuntimeException e){if(failure==null)failure="Client cleanup: "+e;LOG.error("GAMEPLAY_CLIENT_CLEANUP_FAILED",e);}
@@ -920,15 +946,17 @@ public final class GameplaySession {
                 if(output.failure()!=null&&failure==null)failure="Producer finalization: "+output.failure();
                 if(!output.isFinished()&&failure==null)failure="Producer shutdown deadline";
             }
+            // Keep mapped claims live until the writer has drained. The
+            // final report must reflect the released slots, including an
+            // unfinished read issued just before an uncapped stop.
+            readback.close();released=true;
             try{
                 Files.writeString(directory.getParent().resolve("gameplay-session.json"),evidence(client).toString(),StandardCharsets.UTF_8,
                         sessionReportWritten?StandardOpenOption.TRUNCATE_EXISTING:StandardOpenOption.CREATE_NEW);
                 sessionReportWritten=true;
             }catch(IOException e){if(failure==null)failure="Final session receipt: "+e;LOG.error("GAMEPLAY_FINAL_RECEIPT_FAILED",e);}
         }finally{
-            // An external close can arrive with a completed frame still in
-            // the publisher. Keep its mapped bytes live through the drain.
-            try{readback.close();}finally{active=null;}
+            try{if(!released)readback.close();}finally{active=null;}
         }
     }
     private void disconnectForSave(MinecraftClient client){

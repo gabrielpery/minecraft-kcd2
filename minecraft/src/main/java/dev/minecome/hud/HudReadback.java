@@ -80,6 +80,14 @@ final class HudReadback implements AutoCloseable {
         finally{maxEnqueueDuration=Math.max(maxEnqueueDuration,System.nanoTime()-begun);}
     }
     boolean hasStagedWorld(){return staged.pending();}
+    boolean onlyMappedPending(){
+        boolean pending=false;
+        for(Slot slot:slots)if(slot.fence!=0){
+            if(!slot.share)return false;
+            pending=true;
+        }
+        return pending;
+    }
     long captureUtc(){return staged.captureUtc(System.currentTimeMillis());}
     void discardStagedWorld(){
         RenderSystem.assertOnRenderThread();
@@ -196,7 +204,7 @@ final class HudReadback implements AutoCloseable {
         finally {maxPollDuration=Math.max(maxPollDuration,System.nanoTime()-begun);}
     }
     private void pollCompleted(HudLayerPixels.ReadbackPool pool,Consumer<Completed> consumer) {
-        int pack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+        int pack=0;boolean rebound=false; // Fence checks and mapped claims never change the binding.
         try {
             for(Slot slot:slots) {
                 if(slot.fence==0)continue;
@@ -227,6 +235,7 @@ final class HudReadback implements AutoCloseable {
                             copy.copyTo(ByteBuffer.wrap(pixels));
                         }
                     }else{
+                        if(!rebound){pack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);rebound=true;}
                         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,slot.buffer);
                         ByteBuffer mapped=GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER,0,slot.bytes,GL30.GL_MAP_READ_BIT);
                         if(mapped==null)throw new IllegalStateException("HUD completed PBO map failed");
@@ -244,7 +253,7 @@ final class HudReadback implements AutoCloseable {
                 slot.metadata=null;
                 }catch(RuntimeException|Error failure){deleteFences(slot);slot.enqueuedAt=0;slot.metadata=null;throw failure;}
             }
-        } finally {GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,pack);}
+        } finally {if(rebound)GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,pack);}
     }
     /** Bounded CPU-only evidence; never waits for, maps, or polls GPU work. */
     JsonObject diagnostics(){

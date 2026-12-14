@@ -832,11 +832,17 @@ full-size colour and depth copy. The timestamp comes from the world draw.
 
 Play first checks the readback fence after flushing the hidden window.
 If the image is still pending and the vanilla limiter has at least 5 ms
-left, Play uses 1 ms of that wait and polls again. It allows up to
-three such checks, each requiring the same 5 ms of remaining time. The outer
+left, Play uses 1 ms of that wait and polls again. When every outstanding
+image is a direct mapped claim, the publisher handles the copy and the
+threshold falls to 3 ms. Play allows up to three such checks. The outer
 Minecraft 1.21.1 loop recomputes the remaining wait against its original
 deadline. No busy wait or synchronous readback is added. This does not
 change the frame cap or the recording fixtures' cadence.
+
+If a mapped image is still pending when the next world draw begins,
+Play checks its fence once before preparing the new view. This also
+works when the vanilla limiter is disabled. An unfinished image keeps
+the ordinary post-render check. The render thread never waits on a fence.
 
 Connected WorldBlocks enables [raw layers](../protocol/HUD_STREAM.md)
 only on matching 1280×720 surround frames. This removes the Java
@@ -1044,6 +1050,36 @@ PowerShell camera test. CPU cores count concurrent processor time across
 threads. GPU time includes the process's 3D engines. A GPU percentage
 does not include work in other queues or processes. Use the engine FPS
 markers for elapsed frame time because these counters overlap.
+
+The disposable courtyard can also change the Minecraft limit inside
+one running pair of games. With the same copied instance and fresh test
+process as above, pass `-Replay Courtyard -MeasureBaseline -MeasureWorkload
+-MinecraftFpsSweep 60,0,90,70,60,0` to `Test-KcdGameplayCameraTurn.ps1`.
+Omit `-MeasureComposition` for this comparison. Keep KCD2 in front.
+The last value applies to walking. Earlier values select identical
+20-second standing pans. Choose one to nine values from 60, 70, 80, 90,
+100, 120 and 0. Zero selects Minecraft 1.21.1's unlimited option (260).
+The timed session lasts 54 seconds plus 20 for each standing pan.
+The fixture checks the window limit and VSync on the client thread.
+Normal Play keeps its own 60 FPS limit and restores the prior options
+on exit.
+
+Run `./scripts/Test-GameplayFpsSweep.ps1` to check the calculation and
+rejection of malformed data without either game. Replay a real run with
+`./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory <saved-directory>`.
+Every phase measures seconds 3 to 18. `render_fps` counts hidden-window
+render completions independently of GPU buffer availability. The writer
+counts `published_fps`, checked against shared-header sequence numbers.
+`upload_fps` uses the native counter intervals strictly inside that
+window. KCD2 can reuse a frame, skip an intervening publication or
+present a new view of the same pixels.
+
+`draw_p50_ms` and `draw_p95_ms` measure the age of the direction selected
+for the Minecraft draw. `orientation_publish_p50_ms` and its p95 follow
+that same direction on each published frame until shared memory is ready.
+They exclude native composition, display scanout and the time before KCD2
+sampled the view. Overall camera report percentiles mix limits in a sweep.
+Use the per-phase report for comparisons.
 
 For a closer comparison add `-MeasureComposition` to `-Replay Courtyard
 -MeasureBaseline -MeasureWorkload`. This adds a stationary camera sweep

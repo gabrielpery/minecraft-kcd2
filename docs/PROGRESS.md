@@ -1,5 +1,110 @@
 # MineCome progress — 2026-12-14
 
+## Minecraft frame rate comparison
+
+**Recommendation.** Keep the 60 FPS default. Double-clicking
+`Play-MineCome.cmd` uses it. The launcher accepts `-MinecraftFps 70`,
+`-MinecraftFps 90` or `-MinecraftFps 0` as one-session alternatives.
+Zero selects Minecraft's unlimited mode with VSync off. Only the Minecraft
+limit changes. The current HUD installation, host rendering, resolution,
+point sampling, terrain and camera checks are unchanged.
+
+**Measurement.** The test used disposable copies of the same 60-block
+courtyard, a verified tools game, real background Minecraft rendering,
+the active HUD and movement bridge. It counted Minecraft's hidden renders,
+published frames, KCD2's uploads and KCD2 engine frames separately.
+Each 15-second window begins after a three-second warmup. Upload rates
+use complete native samples inside that window. Camera age follows the
+direction selected at draw to the instant Minecraft publishes that image.
+This is an internal measurement. It excludes earlier physical input and
+later host composition, reprojection and display time.
+
+
+| Session and route | MC limit | MC rendered | MC published | KCD2 uploads | KCD2 FPS | Camera age at publication, median / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · Standing | Unlimited | 132.77 | 132.77 | 78.01 | 83.72 | 23 / 32 ms |
+| B · Standing | 60 | 58.85 | 58.85 | 57.79 | 97.53 | 18 / 24 ms |
+| B · Standing | 70 | 68.17 | 68.11 | 65.30 | 96.30 | 17 / 24 ms |
+| B · Standing | 90 | 86.83 | 86.83 | 72.09 | 91.80 | 19 / 29 ms |
+| C · Standing | 70 | 68.09 | 68.09 | 64.40 | 92.73 | 18 / 26 ms |
+| C · Standing | 60 | 58.79 | 58.79 | 57.89 | 95.55 | 18 / 24 ms |
+| C · Standing | Unlimited | 129.98 | 129.98 | 76.70 | 81.32 | 24 / 34 ms |
+| A · Walking | 60 | 58.80 | 58.80 | 57.88 | 95.21 | 18 / 24 ms |
+| C · Walking | 70 | 68.09 | 68.09 | 65.40 | 91.46 | 18 / 25 ms |
+| B · Walking | Unlimited | 139.34 | 139.34 | 77.33 | 82.19 | 23 / 32 ms |
+
+Rates are frames per second. KCD2 selects available Minecraft images for
+upload and can reuse an image across presentations. On the walk, removing
+the cap raised median direction age at draw from 8 to 10 ms and median
+time from capture to publication from 8 to 12 ms. The repeat in session C
+also showed older directions with unlimited rendering. Compare like
+routes, as machine load can vary between sessions.
+
+After Minecraft exited, a repeat on the same KCD2 engine counter reached
+109.77, 109.73 and 108.00 FPS in sessions A, B and C. The extra KCD2
+frame time with the bridge active was 1.39 ms at 60, 3.05 ms unlimited
+and 1.67 ms at 70. Choosing 70 delivered more Minecraft frames at a
+small cost on this PC. Uncapping more than doubled the cost per KCD2
+frame relative to 60.
+
+The uncapped walk used an average 1.84 CPU cores in the Minecraft
+process, up from 0.93 at 60. The movement bridge stayed close to 0.69
+cores in both. The Minecraft 3D engine counter rose from 2.20% to
+4.58%. These process counters overlap and do not isolate a bottleneck.
+Walking camera requests reached a view in 14 / 23 ms at 60 versus
+15 / 26 ms unlimited (median / p95). Those times overlap the direction
+age measurement and must not be added to it.
+
+**Live checks.** Each walk used 36 strides. The three walking turn
+windows reprojected every host frame considered (2,737, 2,471 and 2,624).
+The initial reports recorded six, two and two skips as the view came
+online. B also recorded 21 invalid views after the walk. No measured
+pan or walk showed a skipped world frame. No pauses in movement, outside
+input, pending slots or mapped-buffer fallbacks occurred.
+
+**Image replay.** Four captures per walk passed the shader replay.
+The largest centroid error including translated views was 0.276 px.
+Checker accuracy was at least 99.99% and no occlusion leak was found.
+The analytic check counted four disagreeing pixels in A and none in
+B or C. The native upload replay passed all 19 transitions. The 22 Play
+files and 21 original fixture save files matched their pre-test hashes.
+
+**Frame delivery.** The renderer now polls a still-pending direct
+readback before starting the following world draw. A completed image can
+reach the writer earlier, including in unlimited mode where the normal
+FPS limiter never runs. During the vanilla wait, a purely mapped queue
+needs 3 ms of remaining time to fit a 1 ms poll. Pooled copies still
+require 5 ms. Neither path adds a blocking GPU wait. Report generation
+now follows producer shutdown and release of outstanding readbacks.
+Across the three sessions, 3,111 pre-draw polls completed the latest
+outstanding image before the next draw.
+
+**Test reliability.** Only the copied courtyard can change the rate during
+a run. It acknowledges changes with an atomic rename, checks the actual
+window setting and VSync, and records the initial setting and each change.
+The aim reader retries a briefly missing generation inside its original
+35 ms bound. All identity, sequence and freshness checks still apply.
+The launcher preflight passed for all four options via Windows PowerShell
+and PowerShell 7. Java passed 686 HUD, 3,998 wire and 55 movement checks.
+The movement host passed 99 checks including missing and delayed files.
+The offline test in `Test-GameplayFpsSweep.ps1` checked a local midnight
+crossing and rejected nine malformed reports.
+
+The table excludes runs interrupted by file contention, focus loss or
+outside input. An early uncapped walk recorded a pending slot because
+the report preceded cleanup. It fails the strict verifier and is also
+excluded from the final results.
+
+Local evidence below `runtime/evidence`, in launch order
+
+- `gameplay-kcd-20261214-175245-6a443b49941846008a4359aec011492e` (unlimited, walk 60)
+- `gameplay-kcd-20261214-175711-304ca9c7e8da497caab201b67f8e5acd` (60, 70, 90, walk unlimited)
+- `gameplay-kcd-20261214-180352-84c29d922cfc4c5ca727e9165fc91144` (70, 60, unlimited, walk 70)
+
+Use [the courtyard procedure](GAMEPLAY_SESSION.md#camera-turn-check)
+to replay the measurements. No install, save or game assets were added
+to the repository.
+
 ## Background rendering and movement dispatch
 
 **Play** uses the existing `runtime/hud-play-lists-20261214-b` installation.

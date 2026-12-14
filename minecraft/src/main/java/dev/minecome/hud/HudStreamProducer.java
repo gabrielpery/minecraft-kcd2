@@ -14,6 +14,7 @@ import java.util.concurrent.locks.LockSupport;
 
 /** Protocol/HUD_STREAM.md. Native operations and pixel conversion are confined to one worker. */
 public final class HudStreamProducer implements AutoCloseable {
+    GameplayRateProbe rateProbe; // Set before worker start on the disposable courtyard only.
     public static final int HEADER_BYTES=256, MAPPING_BYTES=HEADER_BYTES+1920*1080*4, GAMEPLAY_MAPPING_BYTES=HEADER_BYTES+1920*1080*12;
     public record Identity(String run,int targetPid,long targetStart,long expiresUtcMs) {
         public Identity {
@@ -401,6 +402,7 @@ public final class HudStreamProducer implements AutoCloseable {
                     published.incrementAndGet();
                     lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
                     publishAges[(int)Math.min(251,Math.max(0,lastPublishedUtcMs-frame.capturedUtcMs()))]++;
+                    if(rateProbe!=null)rateProbe.published(meta,lastPublishedUtcMs,frame.capturedUtcMs());
                     String stage=meta.get("state").getAsString();
                     if(recordSampleState(states,stage,walkingAimedFixture)) {
                         String name="sample-"+stage+".png";

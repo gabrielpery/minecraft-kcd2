@@ -120,6 +120,16 @@ if($capture.PSObject.Properties['idle_polls']){
         $early.third_polls=$capture.third_polls
         $early.third_completions=$capture.third_completions
     }
+    if($capture.PSObject.Properties['pre_draw_polls']){
+        if($capture.pre_draw_polls -isnot [long] -or $capture.pre_draw_completions -isnot [long] -or
+           $capture.pre_draw_completions -lt 0 -or $capture.pre_draw_completions -gt $capture.pre_draw_polls -or
+           $capture.pre_draw_completions -gt $early.later_completions -or $capture.pre_draw_completions -gt $capture.mapped_frames){
+            throw 'Invalid mapped pre-draw readback counts.'
+        }
+        $early.pre_draw_polls=$capture.pre_draw_polls
+        $early.pre_draw_completions=$capture.pre_draw_completions
+        $early.later_completions-=$capture.pre_draw_completions
+    }
 }
 # A completed raw capture may now lend its slot directly to the writer.
 # Count each completion exactly once, even if the mailbox later drops it.

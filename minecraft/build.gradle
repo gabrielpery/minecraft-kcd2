@@ -69,6 +69,11 @@ loom {
                     vmArgs '-Dminecome.gameplayFlight=true'
                 if (project.hasProperty('minecomeGameplayWorldBlocks')) vmArg '-Dminecome.gameplayWorldBlocks=true'
                 if (project.hasProperty('minecomeGameplayRawLayers')) vmArg '-Dminecome.gameplayRawLayers=true'
+                if (project.hasProperty('minecomeGameplayFps')) {
+                    def rate = project.property('minecomeGameplayFps').toString()
+                    if (!(rate in ['0','60','70','90'])) throw new GradleException('Unsupported Minecraft frame rate')
+                    vmArg "-Dminecome.gameplayFps=${rate}"
+                }
             if (project.hasProperty('minecomeGameplayHands'))
                     vmArgs '-Dminecome.gameplayHands=true'
                 if (project.hasProperty('minecomeGameplayGroundFile'))

@@ -21,6 +21,13 @@ opens automatically; **F8 saves and stops**. KCD2's native health/stamina bars a
 equipped weapon/consumable icons hide during MineCome and restore afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine).
 This entry requires the existing development setup; it is not a packaged release.
 
+Play limits background Minecraft rendering to 60 FPS by default. To try a
+different limit for one session, open PowerShell in this folder and run
+`.\Play-MineCome.cmd -MinecraftFps 70`. The other choices are 60, 90 and
+0 (unlimited). KCD2 has its own frame rate. Unlimited rendering reduced
+KCD2 FPS and increased the age of the camera view in our
+[courtyard test](docs/PROGRESS.md#minecraft-frame-rate-comparison).
+
 The [product target](docs/PRODUCT.md) includes Minecraft's Steve, hands and equipment,
 Survival health/hunger and combat with KCD2 NPCs, general building/mining, crafting,
 commands such as `/gamemode survival`, Creative flight and Elytra flight. These are
@@ -215,7 +222,7 @@ eight-block fixture passes native back/front clearance checks. Henry's body is
 hidden while Steve is shown.
 During turns, Play feeds KCD2's latest verified camera direction back to
 Minecraft and projects each world pixel into KCD2's current view. Minecraft
-now sends a frame on each available render, up to its 60 FPS cap. It spends
+now sends a frame on each available render, with a default 60 FPS cap. It spends
 the five extra views on areas that actually contain blocks. A fast turn can
 show those blocks immediately, with more detail when they occupy a small
 part of the view. If no extra views are needed the main view gets all 720 rows.

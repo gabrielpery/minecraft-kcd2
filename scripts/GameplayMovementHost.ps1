@@ -155,7 +155,9 @@ function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$Retr
             break
         }catch{
             $cause=$_.Exception.GetBaseException()
-            if(($cause.HResult -band 0xffff) -notin @(5,32,33) -or
+            # A concurrent rename can also briefly return FILE_NOT_FOUND.
+            # Retry opening the path only, within the same bounded budget.
+            if(($cause.HResult -band 0xffff) -notin @(2,5,32,33) -or
                $watch.ElapsedMilliseconds -ge $RetryMilliseconds){throw}
             [Threading.Thread]::Sleep(1)
         }

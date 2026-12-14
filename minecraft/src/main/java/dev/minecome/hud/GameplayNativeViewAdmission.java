@@ -11,6 +11,8 @@ final class GameplayNativeViewAdmission {
     private boolean frameOpen;
     private final long[] originalAge=new long[251],drawAge=new long[251];
     private long draws,echoes;
+    private long directionUtc;
+    long directionUtc(){return directionUtc;}
 
     // This path is downstream of frame() admission. It changes only the
     // world draw axes. Never feed the result back into gameplay or extend
@@ -19,6 +21,7 @@ final class GameplayNativeViewAdmission {
         var view=sample.view();
         long original=sample.aim().capturedUtcMs();
         if(original>utc||utc-original>250)return view;
+        directionUtc=original;
         draws++;originalAge[(int)(utc-original)]++;
         if(axes==null||!axes.fresh(utc)||axes.capturedUtcMs()<=original){
             drawAge[(int)(utc-original)]++;
@@ -27,6 +30,7 @@ final class GameplayNativeViewAdmission {
         var forward=new Vec3d(axes.fx(),axes.fz(),-axes.fy()).normalize();
         var up=new Vec3d(axes.ux(),axes.uz(),-axes.uy());
         up=up.subtract(forward.multiply(up.dotProduct(forward))).normalize();
+        directionUtc=axes.capturedUtcMs();
         echoes++;drawAge[(int)(utc-axes.capturedUtcMs())]++;
         return new GameplayWorldRenderer.View(view.origin(),forward,up,view.verticalFovRadians());
     }
@@ -55,7 +59,7 @@ final class GameplayNativeViewAdmission {
     }
     RenderSample current(){return current;}
     RenderSample frame(long utc,long nanos){return frameOpen?fresh(frame,utc,nanos):null;}
-    void endFrame(){frame=null;frameOpen=false;}
+    void endFrame(){frame=null;frameOpen=false;directionUtc=0;}
     private static RenderSample fresh(RenderSample sample,long utc,long nanos){
         return sample!=null&&sample.aim().fresh(utc,nanos)?sample:null;
     }

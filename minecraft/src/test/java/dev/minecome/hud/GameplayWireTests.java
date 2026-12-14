@@ -14,6 +14,20 @@ public final class GameplayWireTests {
     private static void check(boolean ok){checks++;if(!ok)throw new AssertionError("Gameplay wire check "+checks);}
     private static void rejects(Runnable call){boolean rejected=false;try{call.run();}catch(IllegalArgumentException e){rejected=true;}check(rejected);}
     public static void main(String[] args){
+        check(GameplayCaptureCadence.option(0)==260&&GameplayCaptureCadence.option(60)==60&&GameplayCaptureCadence.option(90)==90);
+        rejects(()->GameplayCaptureCadence.option(-1));
+        rejects(()->GameplayCaptureCadence.option(260));
+        var rateWindow=new GameplayRateProbe.Window();
+        for(int n=1;n<=100;n++){
+            rateWindow.draw.add(n);
+            rateWindow.published(1000,995,n==1?0:1000-n);
+        }
+        var summary=rateWindow.summary();
+        check(summary.get("draw_p50_ms").getAsInt()==50&&summary.get("draw_p95_ms").getAsInt()==95);
+        check(summary.get("publish_p95_ms").getAsInt()==5&&summary.get("orientation_samples").getAsInt()==99);
+        check(summary.get("orientation_publish_p50_ms").getAsInt()==51);
+        rateWindow.published(2000,1900,1800);
+        check(summary.equals(rateWindow.summary()));
         String run="0123456789abcdef0123456789abcdef";
         var stream=new HudStreamProducer.Identity(run,12,56,100_000);
         byte[] legacy=HudStreamProducer.header(stream,11,34,1,1000,320,240,0,0,1);
@@ -291,6 +305,10 @@ public final class GameplayWireTests {
         check(idle.firstWait(.005)==.001&&idle.firstWait(.004)==.004&&idle.firstWait(.005)==.001);
         check(idle.firstWait(.004)==.004&&idle.firstWait(.005)==.001);
         check(idle.firstWait(.006)==.006);
+        idle.captured(start+33_333_333,1000);
+        check(idle.firstWait(.002999,true)==.002999&&idle.firstWait(.003,false)==.003);
+        check(idle.firstWait(.003,true)==.001&&idle.firstWait(.004,true)==.001&&idle.firstWait(.003,true)==.001);
+        check(idle.firstWait(.008,true)==.008&&idle.idlePolls()==3);
         var fixture=new GameplayCaptureCadence();
         fixture.captured(start,1000);
         check(fixture.firstWait(.012)==.012);

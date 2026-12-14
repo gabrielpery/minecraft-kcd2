@@ -5,7 +5,8 @@
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
-      [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition)
+      [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition,
+      [ValidateCount(1,9)][ValidateSet(0,60,70,80,90,100,120)][int[]]$MinecraftFpsSweep)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -23,12 +24,21 @@ $walk=$Replay -eq 'Courtyard'
 if($MeasureBaseline -and !$walk){throw 'The paired baseline requires a courtyard walk.'}
 if($MeasureWorkload -and !$MeasureBaseline){throw 'Process counters require the paired baseline.'}
 if($MeasureComposition -and !$MeasureWorkload){throw 'Composition comparison requires the paired workload counters.'}
+$duration=54
+$initialFps=60
+if($MinecraftFpsSweep -is [array]){
+    if(!$MeasureWorkload -or $MeasureComposition){throw 'A rate sweep requires the courtyard workload and its own standing pans.'}
+    # The last setting applies to the usual walk. Each prior setting
+    # adds one 20 second stationary pan, with all gameplay guards on.
+    $duration+=20*($MinecraftFpsSweep.Length-1)
+    if($MinecraftFpsSweep[0] -in 0,60,70,90){$initialFps=$MinecraftFpsSweep[0]}
+}
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
 }
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false,[int[]]$Rates)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -116,8 +126,33 @@ $sweep={
         if($guest.run -cne $Run){throw 'Workload producer differs.'}
         $null=Get-CourtyardLoadSnapshot $ctx $guest
     }
+    function Start-RatePhase([int]$Index){
+        $base=Join-Path $Directory "courtyard-rate-$Index"
+        $text="$Run $($Rates[$Index-1])"
+        [IO.File]::WriteAllText("$base.tmp",$text)
+        [IO.File]::Move("$base.tmp","$base.start")
+        $until=[DateTime]::UtcNow.AddSeconds(2)
+        $ack=$null
+        do{
+            if([IO.File]::Exists("$base.ready")){
+                try{$ack=[IO.File]::ReadAllText("$base.ready");break}
+                catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -notin 32,33){throw}}
+            }
+            if([DateTime]::UtcNow -ge $until){throw "No acknowledgement for rate phase $Index."}
+            Start-Sleep -Milliseconds 5
+        }while($true)
+        if($ack -cne $text){throw 'Rate acknowledgement differs.'}
+    }
+    function Save-RatePhase([int]$Index,$Pan,[bool]$Moving){
+        $span=$headerB.utc-$headerA.utc
+        if($span -lt 14500 -or $span -gt 15500 -or $headerB.seq -le $headerA.seq){throw 'Missing guest frame interval.'}
+        [ordered]@{run=$Run;phase=$Index;fps_limit=$Rates[$Index-1];walking=$Moving;pan=$Pan
+            first=$headerA;last=$headerB;guest_fps=[math]::Round(($headerB.seq-$headerA.seq)*1000/$span,2)
+        }|ConvertTo-Json -Depth 7|Out-File -LiteralPath (Join-Path $Directory "rate-pan-$Index.json") -Encoding utf8NoBOM -NoClobber
+    }
     $panShot=0
-    if($Compare){
+    $standing=if($Compare){1}elseif($null -ne $Rates){$Rates.Length-1}else{0}
+    for($index=1;$index -le $standing;$index++){
         . (Join-Path $Scripts 'GameplayHudProfile.ps1')
         . (Join-Path $Scripts 'GameplayCourtyard.ps1')
         $phase=if($BeforeArm){'guest'}else{'composed'}
@@ -126,6 +161,7 @@ $sweep={
         $markAt=3
         $startEye=(Read-SweepView).camera_origin
         $minimum=1.;$maximum=-1.
+        if(!$Compare){Start-RatePhase $index}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         try{
             while($timer.Elapsed.TotalSeconds -lt 20){
@@ -154,7 +190,13 @@ $sweep={
         $record=Measure-CourtyardPanMarkers $tag (Read-MineComeProbeLog $ctx $offset)
         $control=[ordered]@{run=$Run;phase=$phase;pan=$record;origin=$startEye;log_offset=$offset;first=$headerA;last=$headerB
             guest_fps=[math]::Round(($headerB.seq-$headerA.seq)*1000/$span,2);workload=Measure-CourtyardLoad $before $after $record}
-        $control|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory "$phase-pan.json") -Encoding utf8NoBOM -NoClobber
+        if(!$Compare){
+            $record|Add-Member -NotePropertyName workload -NotePropertyValue $control.workload
+            $record|Add-Member -NotePropertyName log_offset -NotePropertyValue $offset
+            Save-RatePhase $index $record $false
+        }else{
+            $control|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory "$phase-pan.json") -Encoding utf8NoBOM -NoClobber
+        }
         if($BeforeArm){return}
     }
     Start-Sleep -Seconds 2
@@ -168,6 +210,7 @@ $sweep={
         $offset=(Get-Item -LiteralPath $ctx.GameLog).Length
         $markAt=3
         $marker=Join-Path $Directory 'courtyard-walk.start'
+        if($null -ne $Rates){Start-RatePhase $Rates.Length}
         # Publish only after closing the file. The client polls every tick.
         [IO.File]::WriteAllText("$marker.tmp",$Run)
         [IO.File]::Move("$marker.tmp",$marker)
@@ -184,6 +227,8 @@ $sweep={
                 # movement_session.lua snapshot(). Only the view is scripted.
                 $code=Get-CourtyardCameraCommand $t
                 if($t -ge $markAt){
+                    if($null -ne $Rates -and $markAt -eq 3){$headerA=Save-TurnAtlas -HeaderOnly}
+                    if($null -ne $Rates -and $markAt -eq 18){$headerB=Save-TurnAtlas -HeaderOnly}
                     if($Workload -and $markAt -eq 3){$before=Get-CourtyardLoadSnapshot $ctx $guest}
                     if($Workload -and $markAt -eq 18){$after=Get-CourtyardLoadSnapshot $ctx $guest}
                     $code+=Get-CourtyardPanMarker $Run $markAt
@@ -222,6 +267,7 @@ $sweep={
         $live=Measure-CourtyardPanMarkers $Run (Read-MineComeProbeLog $ctx $offset)
         if($Workload){$live|Add-Member -NotePropertyName workload -NotePropertyValue (Measure-CourtyardLoad $before $after $live)}
         $live | Add-Member -NotePropertyName log_offset -NotePropertyValue $offset
+        if($null -ne $Rates){Save-RatePhase $Rates.Length $live $true}
         $live | ConvertTo-Json -Depth 4 | Out-File -LiteralPath (Join-Path $Directory 'courtyard-pan.json') -Encoding utf8NoBOM -NoClobber
     }
 }
@@ -229,7 +275,7 @@ $job=$null
 $saved=$null
 $sessionFailure=$null
 try{
-    & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds 54 -CourtyardCheck:$walk | ForEach-Object {
+    & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds $duration -CourtyardCheck:$walk -MinecraftFps $initialFps | ForEach-Object {
         if($MeasureComposition -and $_ -is [string] -and $_ -cmatch '^COURTYARD_ATTACHED run=([0-9a-f]{32}) directory=(.+)$'){
             $attachedRun=$Matches[1]
             $attachedDirectory=Resolve-MineComeGameplayPath $Matches[2] -InRuntime
@@ -242,7 +288,7 @@ try{
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
             if($MeasureComposition -and ($dir -cne $attachedDirectory -or $run -cne $attachedRun)){throw 'Guest comparison run changed.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload),([bool]$MeasureComposition)
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload),([bool]$MeasureComposition),$false,$MinecraftFpsSweep
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -281,5 +327,18 @@ if($MeasureBaseline){
     $comparison=& (Join-Path $PSScriptRoot 'Measure-KcdCourtyardBaseline.ps1') -ExpectedGamePid $ExpectedGamePid -EvidenceDirectory $saved -MeasureWorkload:$MeasureWorkload
     $comparison | ConvertTo-Json -Depth 5 | Out-File -LiteralPath (Join-Path $saved 'inactive-pan.json') -Encoding utf8NoBOM -NoClobber
     $report | Add-Member -NotePropertyName comparison -NotePropertyValue $comparison
+}
+if($MinecraftFpsSweep -is [array]){
+    $rates=@(& (Join-Path $PSScriptRoot 'Measure-GameplayFpsSweep.ps1') -EvidenceDirectory $saved)
+    if(($rates.fps_limit -join ',') -cne ($MinecraftFpsSweep -join ',')){throw 'Incomplete Minecraft rate sweep.'}
+    foreach($rate in $rates){
+        $p=Read-MineComeGameplayJson (Join-Path $saved "rate-pan-$($rate.phase).json")
+        $logged=Measure-CourtyardPanMarkers $p.pan.tag (Read-MineComeProbeLog $context $p.pan.log_offset)
+        if($logged.fps -ne $p.pan.fps -or ($logged.markers.frame -join ',') -cne ($p.pan.markers.frame -join ',') -or
+           ($logged.markers.seconds -join ',') -cne ($p.pan.markers.seconds -join ',')){
+            throw "KCD2 engine markers changed for rate phase $($p.phase)."
+        }
+    }
+    $report | Add-Member -NotePropertyName minecraft_rates -NotePropertyValue $rates
 }
 $report

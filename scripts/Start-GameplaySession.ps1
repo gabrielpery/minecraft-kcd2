@@ -1,6 +1,7 @@
 # Sustained HUD/inventory, with an explicit Minecraft walking profile.
 [CmdletBinding()]
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
+ [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
@@ -107,6 +108,7 @@ try{
  if($Flight){$arguments+='-Flight'}
  if($Hands){$arguments+='-Hands'}
  if($WorldBlocks){$arguments+='-WorldBlocks';$arguments+='-RawLayers'}
+ if($MinecraftFps -ne 60){$arguments+=@('-MinecraftFps',[string]$MinecraftFps)}
  if($Combat){$arguments+='-Combat'}
  if($CombatCheck){$arguments+='-CombatCheck'};if($ProjectileCheck){$arguments+='-ProjectileCheck'};if($CrossbowCheck){$arguments+='-CrossbowCheck'}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
@@ -120,7 +122,9 @@ try{
  if($DropsCheck){$arguments+='-DropsCheck'}
  if($ThirdPersonWalkingCheck){$arguments+='-ThirdPersonWalkingCheck'}
  if($CourtyardCheck){
-  if(!$Combat -or !$Explore -or $SmokeSeconds -ne 54){throw 'Courtyard walking requires the dedicated 54 second Play test.'}
+  if(!$Combat -or !$Explore -or $SmokeSeconds -lt 54 -or $SmokeSeconds -gt 214 -or ($SmokeSeconds-54)%20 -ne 0){
+   throw 'Courtyard walking requires the 54 second test plus at most eight 20 second rate comparisons.'
+  }
   $arguments+='-CourtyardCheck'
  }
  $quoted=@($arguments|ForEach-Object {ConvertTo-MineComeWindowsArgument $_})

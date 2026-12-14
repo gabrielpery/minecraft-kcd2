@@ -30,7 +30,12 @@ Require (Test-MineComePlayReadOnlyRetry ([Exception]::new('HTTP wrapper',[Net.So
 foreach($message in @('Captured tools process identity changed.','The captured tools process does not own the numeric loopback endpoint; no request sent.','Official tools response exceeded the bounded diagnostic size','Official tools returned HTTP 403; redirects are disabled')){
  Require (-not(Test-MineComePlayReadOnlyRetry ([Exception]::new($message)))) "Unrelated or identity failure became retryable: $message"
 }
-foreach($name in @('Play-MineCome.ps1','PlayMineComeHelpers.ps1')){
+. (Join-Path $PSScriptRoot 'powershell7.ps1')
+foreach($fps in 0,60,70,90){
+ $args7=Get-MineComePowerShell7Arguments (Join-Path $PSScriptRoot 'Play-MineCome.ps1') @{MinecraftFps=$fps;PreflightOnly=$true}
+ Require (($args7[-3..-1] -join ' ') -ceq "-MinecraftFps $fps -PreflightOnly:`$true") 'Windows PowerShell lost the Minecraft limit or preflight switch.'
+}
+foreach($name in @('Play-MineCome.ps1','PlayMineComeHelpers.ps1','Run-GameplayClient.ps1','Start-GameplaySession.ps1')){
  $tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$errors)
  Require ($errors.Count -eq 0) "PowerShell syntax failed: $name"
 }

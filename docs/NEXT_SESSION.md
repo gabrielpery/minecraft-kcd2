@@ -7,11 +7,12 @@ Run `Play-MineCome.cmd`. The installed bundle is
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [walking performance](PROGRESS.md#background-rendering-and-movement-dispatch)
+See [the frame rate comparison](PROGRESS.md#minecraft-frame-rate-comparison)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-172001-dd74c1f5577744ed8c05399c6ca127a2'
+$run = 'runtime/evidence/gameplay-kcd-20261214-180352-84c29d922cfc4c5ca727e9165fc91144'
+& ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
@@ -25,18 +26,24 @@ counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
 walk. Do not use the last 64 stationary samples to describe it.
 
-Play now lends completed raw images directly to the publisher. The
-Minecraft 60 FPS cap is deliberate. Leave it fixed for comparisons.
-The latest session retained 2,740 / 2,740 turn frames at 94.39 FPS
-active, 110.61 inactive, 58.63 Minecraft and 9 / 15 ms draw orientation
-age. All 3,194 eligible publications used the mapping. The previous
-normal run was 103.33 / 124.58 with 59.16 Minecraft. The difference in
-added time (1.554 vs 1.651 ms) is too small to establish a speedup.
+Use `-MinecraftFpsSweep 70,60,0,70` for the latest sequence. The last
+value controls walking. The other sequences below were `0,60` and
+`60,70,90,0`. They finish with capped and uncapped walking respectively.
 
-For the next performance change, isolate the background render and
-camera request costs within one process under stable machine load.
-Compare repeated pans in alternating order. Keep the raw publication,
-terrain and identity checks. A render-only local diagnostic in
+```powershell
+& ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory 'runtime/evidence/gameplay-kcd-20261214-175245-6a443b49941846008a4359aec011492e'
+& ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory 'runtime/evidence/gameplay-kcd-20261214-175711-304ca9c7e8da497caab201b67f8e5acd'
+```
+
+Keep 60 as the Play default. To try 70 for one launch, use
+`.\Play-MineCome.cmd -MinecraftFps 70`. The 70 FPS walk delivered
+more Minecraft frames and the same median camera age as 60. KCD2 ran
+at 91.46 FPS versus 95.21 FPS. Unlimited rendering made KCD2 slower
+and delivered older directions to the HUD on both routes.
+
+For the next performance change, separate time spent rendering Minecraft
+from time waiting to publish or upload a completed image. Keep the raw
+publication, terrain and identity checks. A render-only local diagnostic in
 `runtime/evidence/20261214-prearm-readback` suggested around 0.35 ms
 per KCD2 frame for the previous whole capture pipeline. That run lost
 focus after the standing pans and cannot establish walking performance.

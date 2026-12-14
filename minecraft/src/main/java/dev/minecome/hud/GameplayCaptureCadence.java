@@ -1,9 +1,18 @@
 package dev.minecome.hud;
 
-/** Play follows the capped render loop. Diagnostic and legacy streams retain their own cadence. */
+/** Play follows the render loop. Diagnostic and legacy streams retain their own cadence. */
 final class GameplayCaptureCadence {
     static final int RENDER_FPS=60;
     static final int IDLE_POLL_LIMIT=3;
+    // Inspected Yarn 1.21.1+build.3 GameOptions.method_42559 (4..14)
+    // and MinecraftClient.render(Z)V (570..592): 260 bypasses the limiter.
+    static int option(int fps){
+        return switch(fps){
+            case 0 -> 260;
+            case 60,70,80,90,100,120 -> fps;
+            default -> throw new IllegalArgumentException("Unsupported gameplay frame rate");
+        };
+    }
     private final boolean renderPaced;
     private long lastCaptureAt,lastCameraUtc;
     private boolean captured;
@@ -15,10 +24,13 @@ final class GameplayCaptureCadence {
     int idlePolls(){return idlePolls;}
 
     // Vanilla recomputes the remaining time after every GLFW wake. Spend
-    // only an existing wait. Allow two retries for a busy GPU while
-    // reserving at least 4 ms for copying a ready buffer.
+    // only an existing wait. Preserve the 4 ms copy reserve for pooled
+    // pixels. A mapped claim delegates the copy to the publisher.
     double firstWait(double remaining){
-        if(!renderPaced||!captured||idlePolls>=IDLE_POLL_LIMIT||!Double.isFinite(remaining)||remaining<.005)return remaining;
+        return firstWait(remaining,false);
+    }
+    double firstWait(double remaining,boolean mapped){
+        if(!renderPaced||!captured||idlePolls>=IDLE_POLL_LIMIT||!Double.isFinite(remaining)||remaining<(mapped ? .003 : .005))return remaining;
         idlePolls++;
         return .001;
     }

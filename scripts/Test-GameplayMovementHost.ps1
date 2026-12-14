@@ -9,6 +9,7 @@ using System;using System.IO;using System.Threading.Tasks;using System.Collectio
 namespace MineCome.Tests { public static class DelayedGameplayLog {
  static readonly ConcurrentBag<Task> jobs=new ConcurrentBag<Task>();
  public static void Append(string path,string text,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.AppendAllText(path,text);}));}
+ public static void Rename(string from,string to,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.Move(from,to);}));}
  public static void Drain(){Task job;while(jobs.TryTake(out job))job.GetAwaiter().GetResult();}
 }}
 '@}
@@ -265,7 +266,12 @@ try{
     # A live sweep samples a path that the real movement worker replaces.
     # Simulate a conflicting open, then publish repeatedly across a reader.
     $aimProbe=Join-Path $directory 'aim-probe.json'
-    [IO.File]::WriteAllText($aimProbe,'{"seq":0,"utc_ms":1000}')
+    Refuses {Read-GameplayAimSnapshot $aimProbe -RetryMilliseconds 5}
+    [IO.File]::WriteAllText($aimProbe+'.new','{"seq":0,"utc_ms":1000}')
+    [MineCome.Tests.DelayedGameplayLog]::Rename($aimProbe+'.new',$aimProbe,15)
+    $arrival=Read-GameplayAimSnapshot $aimProbe -RetryMilliseconds 100
+    Require ($arrival.seq -eq 0 -and $arrival.utc_ms -eq 1000) 'Missing generation retry changed the camera sample.'
+    $passed+=2
     $held=[IO.File]::Open($aimProbe,'Open','ReadWrite','None')
     try{
         $timer=[Diagnostics.Stopwatch]::StartNew()
