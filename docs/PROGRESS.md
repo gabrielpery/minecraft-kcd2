@@ -1,5 +1,87 @@
 # MineCome progress — 2026-12-14
 
+## Camera updates and frame metadata
+
+The movement worker checks the collision generation, completeness, fixed
+origin and packed boxes directly after validating a pose. A stable build
+no longer goes back through the JSON writer every tick. The same request
+cadence, expiry and ownership rules apply. Cancelling the worker now wakes
+its short polling waits immediately. HTTP failure, fallback to the log
+and shutdown still go through the existing receipt checks.
+
+Each gameplay frame now carries its captured metadata through readback
+and publication. The text for observers and the 16,384-character limit
+are unchanged. The publisher makes a private copy when annotating a
+saved screenshot. The camera used for the closing header keeps its
+original timestamp.
+
+**Isolated checks.** Repeating the collision comparison on a captured
+60-block pose took about 4–6 µs after warmup, previously about 22 µs.
+With 512 boxes the new path took 8–11 µs. A local Java loop using the
+recorded hotbar fields and a camera built from the final aim sample
+allocated 10,072 bytes per iteration versus 34,400. That loop includes
+constructing the test frame. It excludes rendering, transport and game
+logic. These figures cannot establish an FPS gain.
+
+**GPU submission experiment.** With the worker changes, four standing
+pans at the 60 FPS limit alternated ordinary submission, earlier world
+submission twice, then ordinary submission. KCD2 averaged 99.87 and
+100.58 FPS respectively. Capture to publication was 5 / 7 ms median /
+p95 in all four pans. The difference in FPS was small compared with the
+spread of individual five-second intervals. The extra flush was removed.
+The final walk in the same session used ordinary submission and projected
+all 2,864 frames with 97.97 KCD2 and 59.07 published Minecraft FPS.
+
+**Final build.** Two fresh tools sessions used copies of the same
+60-block courtyard and the same ordered frame limits. The earlier
+session already had GPU depth transfer. The later one added the movement
+and metadata changes. Each row covers seconds 3–18 of one pan.
+
+| Route and limit | KCD2 FPS | MC rendered FPS | MC published FPS | Camera age, median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Standing 60 | 100.57 | 58.99 | 58.99 | 13 / 19 ms |
+| Standing 70 | 99.07 | 68.64 | 68.64 | 13 / 19 ms |
+| Standing unlimited | 75.00 | 348.81 | 235.39 | 21 / 35 ms |
+| Walking 60 | 99.21 | 58.90 | 58.90 | 13 / 19 ms |
+
+Walking went from 98.53 to 99.21 KCD2 FPS and from 58.99 to 58.90
+Minecraft FPS. The respective inactive pans reached 115.91 and 114.41
+FPS. The added time per KCD2 frame fell from 1.522 to 1.339 ms. These
+are observations from two sessions. Background workload can change.
+Unlimited rendering increased render throughput while publishing 1.80
+fewer images per second than before. The default remains 60.
+
+The camera direction was 7 / 13 ms old at draw and 13 / 19 ms old at
+publication during walking. The previous publication ages were 13 / 20 ms.
+The movement worker's separate request-to-aim timing improved from
+13 / 21 to 12 / 20 ms. These intervals overlap and exclude physical
+input and display latency.
+
+All 2,807 world frames reprojected through the walking turns. Three
+misses were recorded before the first timed pan. The 36 strides covered
+22.46 m in Minecraft and 22.57 m in KCD2, with peak rotation of 227°/s.
+All 10,713 direct depth transfers ran on the GPU. Shader replay measured
+at most 0.29 px centre error, 99.99% interior checker accuracy or better
+and no occlusion leaks. The 19-transition upload replay also passed.
+An earlier attempt completed the walk but reported an invalid Windows
+GPU counter interval. It was excluded and the full sweep reran with
+the same timer checks.
+
+**Checks.** The live sweep required GPU depth for every direct read.
+Offline tests passed 691 HUD, 3,998 wire and 55 movement checks plus
+2,764,800 hardware depth comparisons, 100 worker checks, the local HTTP
+fixture, six integrated block worker checks and 15 terrain checks.
+The workload and rate tests rejected malformed data. Comparing the two
+saved sweeps in either direction produced opposite deltas. Comparing a
+run with itself or a different sequence failed as intended. All 22 Play
+save files and 21 source fixture files retained their original hashes.
+
+Local evidence under `runtime/evidence` includes the following runs.
+
+- Early submission trial, `gameplay-kcd-20261214-184708-f28f523ec77c4930ae84144a305ee0e2`
+- Incomplete GPU interval, excluded, `gameplay-kcd-20261214-185358-0df8971ca4d04facaf67e2c3b3f4cec0`
+- Final comparison, `gameplay-kcd-20261214-185848-919471af3efb41d889782cc99efe9b4d`
+
 ## Background depth transfer
 
 Play uses a compute shader to copy Minecraft's depth texture directly

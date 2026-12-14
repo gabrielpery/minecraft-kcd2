@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 # Read-only, paired KCD2 engine, Minecraft render, publication and upload rates.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[string]$CompareWith)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -133,4 +133,50 @@ $report=foreach($i in 1..$count){
         orientation_samples=$rate.orientation_samples
     }
 }
-$report
+if(!$CompareWith){$report;return}
+
+# Compare the same sequence of workload phases. Use the engine clock in
+# both directions. A faster inactive session can inflate the raw FPS delta.
+function Get-SweepCost([string]$Folder,[object[]]$Rows){
+    $last=$Rows[-1]
+    $idle=Read-MineComeGameplayJson (Join-Path $Folder 'inactive-pan.json')
+    $walk=(Read-MineComeGameplayJson (Join-Path $Folder "rate-pan-$($last.phase).json")).pan
+    if($idle.run -cne $last.run -or $idle.active_engine.tag -cne $last.run -or
+       ($idle.active_engine.markers.frame -join ',') -cne ($walk.markers.frame -join ',') -or
+       ($idle.active_engine.markers.seconds -join ',') -cne ($walk.markers.seconds -join ',') -or
+       $idle.read_only_camera_load -or (Measure-EngineRate $idle.active_engine) -ne $last.kcd_fps){
+        throw 'Inactive comparison does not match the walking phase.'
+    }
+    $inactive=Measure-EngineRate ([pscustomobject]@{tag=$last.run;markers=$idle.markers;fps=$idle.inactive_pan_fps})
+    $cost=[math]::Round(1000/$last.kcd_fps-1000/$inactive,3)
+    if($cost -ne $idle.extra_ms_per_frame){throw 'Inactive comparison frame cost differs.'}
+    return $cost
+}
+$other=Resolve-MineComeGameplayPath $CompareWith -InRuntime
+$reference=@(& $PSCommandPath -EvidenceDirectory $other)
+$current=@($report)
+$previous=Read-MineComeGameplayJson (Join-Path $other 'gameplay-session.json')
+if(!$session.world_id -or $previous.world_id -cne $session.world_id -or $previous.run -ceq $run -or
+   $reference.Count -ne $count -or ($reference.fps_limit -join ',') -cne ($current.fps_limit -join ',')){
+    throw 'Expected two distinct trials of the same world and ordered frame limits.'
+}
+foreach($folder in $dir,$other){
+    $null=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $folder -RequireContinuousTurns
+}
+$cost=Get-SweepCost $dir $current
+$priorCost=Get-SweepCost $other $reference
+for($i=0;$i -lt $count;$i++){
+    $a=$reference[$i];$b=$current[$i]
+    [pscustomobject]@{
+        run=$run;reference_run=$previous.run
+        phase=$b.phase;fps_limit=$b.fps_limit;walking=$b.walking
+        kcd_fps=$b.kcd_fps;kcd_delta=[math]::Round($b.kcd_fps-$a.kcd_fps,2)
+        render_fps=$b.render_fps;render_delta=[math]::Round($b.render_fps-$a.render_fps,2)
+        published_fps=$b.published_fps;published_delta=[math]::Round($b.published_fps-$a.published_fps,2)
+        orientation_p50_ms=$b.orientation_publish_p50_ms;p50_delta_ms=$b.orientation_publish_p50_ms-$a.orientation_publish_p50_ms
+        orientation_p95_ms=$b.orientation_publish_p95_ms;p95_delta_ms=$b.orientation_publish_p95_ms-$a.orientation_publish_p95_ms
+        skipped_world_frames=$b.skipped_world_frames
+        extra_ms_per_frame=if($b.walking){$cost}
+        extra_delta_ms=if($b.walking){[math]::Round($cost-$priorCost,3)}
+    }
+}

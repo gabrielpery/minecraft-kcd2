@@ -49,7 +49,9 @@ function Measure-CourtyardLoad($Before,$After,$Pan){
             if(!$b.engines.ContainsKey($name)){throw '3D engine instance changed.'}
             $dt=$b.engines[$name][0]-$a.engines[$name][0]
             $ticks=$b.engines[$name][1]-$a.engines[$name][1]
-            if([math]::Abs($dt/1e7-$seconds) -gt .1 -or $ticks -lt 0 -or $ticks -gt $dt){throw 'Invalid GPU timer delta.'}
+            if([math]::Abs($dt/1e7-$seconds) -gt .1 -or $ticks -lt 0 -or $ticks -gt $dt){
+                throw "Invalid GPU timer delta for $key. Counter interval $dt, active $ticks (100 ns units), process interval $seconds s."
+            }
             $busy+=$ticks/[double]$dt
         }
         $result[$key]=[ordered]@{

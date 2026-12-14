@@ -52,6 +52,14 @@ public final class HudStreamTests {
         rejects(()->HudStreamProducer.header(id,1,1,0,1,1,1,0,0,1),"zero frame sequence");
         rejects(()->new HudStreamProducer.Frame(1,1,new byte[3],1,0,0,"{}"),"incorrect pixels");
         rejects(()->new HudStreamProducer.Frame(1,1,new byte[4],1,9,0,"{}"),"invalid selected slot");
+        var info=JsonParser.parseString("{\"state\":\"hotbar\",\"captured_utc_ms\":1234,\"selected_slot\":1,\"screen\":0}").getAsJsonObject();
+        String original=info.toString();
+        var complete=new HudReadback.Completed(1,1,1,new byte[4],HudFrameMetadata.take(info),null,null);
+        var offered=new HudStreamProducer.Frame(1,1,complete.bottomUp(),1234,1,0,complete.description(),null,null);
+        check(complete.metadata().equals(original)&&offered.metadata().equals(original),"Fixture metadata text preserved");
+        check(offered.description().readOnly()==info,"The fenced camera reaches the publisher without reparsing");
+        var large=new JsonObject();large.addProperty("label","x".repeat(16384));
+        rejects(()->new HudStreamProducer.Frame(1,1,new byte[4],1,0,0,HudFrameMetadata.take(large),null,null),"Captured metadata limit");
         Path root=Path.of("..").toAbsolutePath().normalize(), evidence=root.resolve("runtime/evidence");Files.createDirectories(evidence);
         Path parent=Files.createDirectory(evidence.resolve("hud-stream-java-tests-"+UUID.randomUUID()));
         var liveId=new HudStreamProducer.Identity(UUID.randomUUID().toString().replace("-",""),123,123456789,System.currentTimeMillis()+30_000);
@@ -388,6 +396,7 @@ public final class HudStreamTests {
             int plane=1280*720*4;
             var source=ByteBuffer.allocateDirect(plane*3);
             var mapping=new HudLayerMapping(source);
+            HudFrameMetadata firstProof=null;
             for(int i=0;i<5;i++){
                 boolean raw=i!=1;
                 camera.addProperty("surround",raw);
@@ -400,7 +409,11 @@ public final class HudStreamTests {
                 if(i>=3){
                     source.put(0,layers);
                     pool.release(layers);
-                    producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),null,mapping.claim()));
+                    var captured=HudFrameMetadata.take(meta.deepCopy());
+                    producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,captured,null,mapping.claim()));
+                }else if(i==0){
+                    firstProof=HudFrameMetadata.take(meta.deepCopy());
+                    producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,firstProof,layers,null));
                 }else producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),layers));
                 long sequence=i+1;
                 waitFor(()->producer.publishedFrames()==sequence&&"awaiting_frame".equals(producer.diagnostics().get("stage").getAsString()),"Raw publication completed");
@@ -410,6 +423,8 @@ public final class HudStreamTests {
             }
             producer.finish("fixture",null);
             check(producer.awaitFinished(3000)&&producer.failure()==null,"Raw producer finished");
+            check(firstProof!=null&&firstProof.text().equals(firstProof.readOnly().toString()),
+                    "Annotating the first sample and closing the stream left the original camera and metadata untouched");
             check(view.getInt(116)==2&&view.getInt(188)==0x3156434d,"Closed header restores MCV1");
             var result=JsonParser.parseString(Files.readString(folder.resolve("stream-result.json"))).getAsJsonObject();
             check(result.get("mapped_frames").getAsLong()==2&&result.get("raw_layer_frames").getAsLong()==4&&result.get("published_frames").getAsLong()==5,"Count only successful raw publications");

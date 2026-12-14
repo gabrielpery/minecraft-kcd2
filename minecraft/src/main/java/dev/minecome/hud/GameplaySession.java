@@ -1,7 +1,6 @@
 package dev.minecome.hud;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.gameplay.GameplayBlocks;
@@ -751,12 +750,12 @@ public final class GameplaySession {
                 return;
             }
             lastReadbackId=frame.id();
-            var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+            var meta=frame.description().readOnly();
             for(var observer:captureObservers)observer.accept(frame);
             output.offer(new HudStreamProducer.Frame(frame.width(),frame.height(),
                     frame.layersBottomUp()==null&&frame.mapped()==null?frame.bottomUp():null,
                     meta.get("captured_utc_ms").getAsLong(),meta.get("selected_slot").getAsInt(),meta.get("screen").getAsInt(),
-                    frame.metadata(),frame.layersBottomUp(),frame.mapped()));
+                    frame.description(),frame.layersBottomUp(),frame.mapped()));
         });
     }
     private void capture(MinecraftClient client){
@@ -783,7 +782,8 @@ public final class GameplaySession {
             meta.addProperty("projectile_render_count",renderedProjectiles);
             var projectiles=new com.google.gson.JsonArray();for(var item:renderedProjectileDetails.subList(0,Math.min(32,renderedProjectileDetails.size()))){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("type",item.type());d.addProperty("owner",item.owner().toString());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());projectiles.add(d);}meta.add("projectiles",projectiles);meta.addProperty("projectiles_truncated",renderedProjectileDetails.size()>32);
             meta.addProperty("player_pixels",playerFrameRendered);meta.addProperty("perspective",client.options.getPerspective().name());
-            meta.addProperty("frame_format",2);if(frameWorldCamera!=null)meta.add("world_camera",frameWorldCamera.deepCopy());
+            // worldCamera builds a new lens for each draw. Never mutate it after capture.
+            meta.addProperty("frame_format",2);if(frameWorldCamera!=null)meta.add("world_camera",frameWorldCamera);
             meta.addProperty("world_block_pixels",renderedWorldBlocks>0);meta.addProperty("rendered_world_blocks",renderedWorldBlocks);meta.addProperty("world_block_outline",outlinedBlock!=null);
             meta.addProperty("terrain_depth_occlusion",renderedTerrainOccluders>0);meta.addProperty("terrain_depth_boxes",renderedTerrainOccluders);
             if(outlinedBlock!=null){var position=new JsonObject();position.addProperty("x",outlinedBlock.getX());position.addProperty("y",outlinedBlock.getY());position.addProperty("z",outlinedBlock.getZ());meta.add("outline_position",position);}
@@ -804,7 +804,7 @@ public final class GameplaySession {
         if(dropsFixture!=null){var stage=dropsFixture.captureStage();if(stage!=null)meta.addProperty("drops_fixture_stage",stage);}
         if(handsFixture!=null){var stage=handsFixture.captureStage();if(stage!=null)meta.addProperty("hands_fixture_stage",stage);}
         meta.addProperty("health_client",client.player.getHealth());meta.addProperty("food_client",client.player.getHungerManager().getFoodLevel());
-        if(readback.capture(client.getFramebuffer(),worldBlocksMode?worldLayers.framebuffer():null,++captureId,meta.toString())){captureCadence.captured(now,cameraUtc);if(handFrameRendered)handCapturedFrames++;}
+        if(readback.capture(client.getFramebuffer(),worldBlocksMode?worldLayers.framebuffer():null,++captureId,HudFrameMetadata.take(meta))){captureCadence.captured(now,cameraUtc);if(handFrameRendered)handCapturedFrames++;}
     }
 
     private JsonObject evidence(MinecraftClient client){

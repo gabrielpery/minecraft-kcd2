@@ -231,7 +231,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
             return $null
         }
         $fields=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks)
-        $p=$json|ConvertFrom-Json -Depth 6
+        $p=ConvertFrom-Json -InputObject $json -Depth 6
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     finally{if($file){$file.Dispose()}}
     $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
@@ -406,12 +406,17 @@ function Read-GameplayViewReply([string]$File,[string]$Run,[long]$Sequence){
     }catch [IO.IOException]{return}
     catch [Xml.XmlException]{return}
     finally{if($reader){$reader.Dispose()};if($stream){$stream.Dispose()}}
-    $r=$payload|ConvertFrom-Json -Depth 6
+    $r=ConvertFrom-Json -InputObject $payload -Depth 6
     if($r.schema -ne 1 -or $r.run -cne $Run -or $r.event -cne 'view' -or
        !(Test-GameplayHostNumber $r.seq) -or $r.seq -lt 1 -or $r.seq -ne [math]::Floor($r.seq) -or $r.seq -gt $Sequence){
         throw 'Gameplay camera reply identity differs.'
     }
     if($r.seq -eq $Sequence){return $r}
+}
+function Wait-GameplayMovementTick([Threading.WaitHandle]$Cancellation,[int]$Milliseconds){
+    # The loop rechecks cancellation before any further dispatch. Startup
+    # and cleanup use their own waits even when cancellation is signalled.
+    $null=$Cancellation.WaitOne($Milliseconds)
 }
 function Get-GameplayMovementWorker {
     return {
@@ -441,7 +446,8 @@ function Get-GameplayMovementWorker {
         # Layered captures can consume a new camera between 20 Hz game ticks.
         # Keep a single outstanding sample, with a bounded 50 Hz request rate.
         $viewInterval=if($WorldBlocks){20}else{40}
-        $cameraGeometry=$null;$cameraGeometryText=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
+        $cameraGeometry=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
+        $cancelWait=$Token.WaitHandle
         $temp=$ViewFile+'.'+$run+'.tmp'
         $aimFile=Join-Path (Split-Path -Parent $ViewFile) 'gameplay-aim.json';$aimTemp=$aimFile+'.'+$run+'.tmp'
         # Only one camera request may own staging files. Open empty, private
@@ -496,7 +502,7 @@ function Get-GameplayMovementWorker {
                 $aim.schema=3;$aim.kind='minecome_gameplay_aim_v3';$aim.origin=$Receipt.eye;$aim.direction=$Receipt.aim_direction
                 $aim.camera_origin=$Receipt.camera;$aim.camera_direction=$Receipt.camera_forward;$aim.camera_up=$Receipt.camera_up;$aim.vertical_fov=$Receipt.fov;$aim.perspective=$Receipt.perspective
             }
-            return ,[Text.Encoding]::UTF8.GetBytes(($aim|ConvertTo-Json -Depth 5 -Compress))
+            return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $aim -Depth 5 -Compress))
         }
         function Publish-Aim($Receipt,$Request){
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
@@ -511,7 +517,7 @@ function Get-GameplayMovementWorker {
         }
         function Get-CameraViewBytes($AcceptedView){
             $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$AcceptedView.Sequence;utc_ms=$AcceptedView.RequestedUtcMs;forward=$AcceptedView.Receipt.forward;up=$AcceptedView.Receipt.up}
-            return ,[Text.Encoding]::UTF8.GetBytes(($value|ConvertTo-Json -Depth 5 -Compress))
+            return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Depth 5 -Compress))
         }
         function Publish-AcceptedView($AcceptedView){
             # A slow process gate or file write cannot renew the original camera.
@@ -752,11 +758,21 @@ function Get-GameplayMovementWorker {
                     $applied=Get-GameplayIncomingAppliedCommand $CombatState $utc;if($applied){$parts.Add((RejectWrapper $applied))}
                 }
                 if($WorldBlocks -and $pose){
-                    $collision=$pose.camera_collision;$text=$collision|ConvertTo-Json -Depth 4 -Compress
-                    if($cameraGeometry -and ($collision.generation -lt $cameraGeometry.generation -or ($collision.generation -eq $cameraGeometry.generation -and $text -cne $cameraGeometryText))){throw 'Gameplay camera collision generation regressed or changed.'}
+                    # Read-GameplayMovementPose has checked the exact field set,
+                    # origin, types and every packed box. Compare that snapshot
+                    # directly, including the complete/empty distinction.
+                    # Both packed strings contain only ASCII 0-9 and a-f.
+                    $collision=$pose.camera_collision
                     if(-not $cameraGeometry -or $collision.generation -gt $cameraGeometry.generation){
-                        $cameraGeometry=$collision;$cameraGeometryText=$text;$cameraGeometryNext=1
+                        $cameraGeometry=$collision;$cameraGeometryNext=1
                         $cameraGeometryChunks=[int][Math]::Max(1,[Math]::Ceiling($collision.boxes.Length/768.0))
+                    }elseif($collision.generation -lt $cameraGeometry.generation -or
+                            $collision.complete -ne $cameraGeometry.complete -or
+                            $collision.origin.x -ne $cameraGeometry.origin.x -or
+                            $collision.origin.y -ne $cameraGeometry.origin.y -or
+                            $collision.origin.z -ne $cameraGeometry.origin.z -or
+                            $collision.boxes -cne $cameraGeometry.boxes){
+                        throw 'Gameplay camera collision generation regressed or changed.'
                     }
                 }
                 if($WorldBlocks -and $cameraGeometry -and $cameraGeometryNext -le $cameraGeometryChunks){
@@ -885,8 +901,8 @@ function Get-GameplayMovementWorker {
                         $pendingViewRequest.LastFlushAt=$stopwatch.Elapsed.TotalMilliseconds
                         continue
                     }
-                    if($quickPoll){Start-Sleep -Milliseconds 2}
-                    else{Start-Sleep -Milliseconds 5}
+                    if($quickPoll){Wait-GameplayMovementTick $cancelWait 2}
+                    else{Wait-GameplayMovementTick $cancelWait 5}
                 }while($stopwatch.Elapsed.TotalMilliseconds -lt $until -and -not $Token.IsCancellationRequested)
                 if($requestView -and -not $Token.IsCancellationRequested){throw 'Native gameplay camera acknowledgement expired.'}
                 Publish
@@ -905,7 +921,7 @@ function Get-GameplayMovementWorker {
                         # Wake 1 ms early to batch both on the first pass.
                         $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-1),1,10)}
                     }
-                    if($idleMs -gt 0){Start-Sleep -Milliseconds $idleMs}
+                    if($idleMs -gt 0){Wait-GameplayMovementTick $cancelWait $idleMs}
                 }
             }
         }catch{$failure=$_.Exception.Message}

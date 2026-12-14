@@ -15,7 +15,7 @@ function Measure-Fixture {& (Join-Path $PSScriptRoot 'Measure-GameplayFpsSweep.p
 try {
     Write-Fixture 'verification.json' @{result='passed';normal_client_exit=$true;run=$run;smoke_seconds=54}
     $session=@{
-        run=$run;failure=$null;controls_released=$true;normal_shutdown_requested=$true;producer_finished=$true
+        run=$run;world_id=[guid]::NewGuid().ToString();failure=$null;controls_released=$true;normal_shutdown_requested=$true;producer_finished=$true
         producer_failure=$null;input_events_applied=0;capture=@{pending_slots=0;render_paced_fps_sweep=@(0)}
         movement=@{source_pauses=0;held_source_pauses=0;cleanup_complete=$true}
     }
@@ -49,6 +49,11 @@ try {
         throw 'Synthetic frame rates, native interval or camera age differ.'
     }
 
+    try{
+        $null=& (Join-Path $PSScriptRoot 'Measure-GameplayFpsSweep.ps1') -EvidenceDirectory $dir -CompareWith $dir
+        throw 'Used a run as its own reference.'
+    }catch{if($_.Exception.Message -notlike '*distinct trials*'){throw}}
+
     $cases=@(
         @($rate,'fps_limit',120,'identity or limit'),
         @($pan,'run',('0'*32),'identity or limit'),
@@ -71,7 +76,7 @@ try {
         try {Measure-Fixture | Out-Null; throw "Accepted corrupt $key"}
         catch {if($_.Exception.Message -notlike "*$expected*"){throw}}
     }
-    "PASS midnight rate comparison and $($cases.Count) malformed receipts"
+    "PASS midnight rate comparison, self-comparison rejection and $($cases.Count) malformed receipts"
 }finally{
     $checked=Resolve-MineComeGameplayPath $dir -InRuntime
     if((Split-Path -Leaf $checked) -ceq "test-rate-$run"){

@@ -13,16 +13,15 @@ import java.util.function.Consumer;
 final class HudReadback implements AutoCloseable {
     static final class Completed {
         private final HudLayerMapping.Claim mapped;
-        private final int id,width,height;private byte[] bottomUp;private final String metadata;private final byte[] layersBottomUp;
-        Completed(int id,int width,int height,byte[] bottomUp,String metadata){this(id,width,height,bottomUp,metadata,null);}
-        Completed(int id,int width,int height,byte[] bottomUp,String metadata,byte[] layersBottomUp){this(id,width,height,bottomUp,metadata,layersBottomUp,null);}
-        Completed(int id,int width,int height,byte[] bottomUp,String metadata,byte[] layersBottomUp,HudLayerMapping.Claim mapped){this.id=id;this.width=width;this.height=height;this.bottomUp=bottomUp;this.metadata=metadata;this.layersBottomUp=layersBottomUp;this.mapped=mapped;}
+        private final int id,width,height;private byte[] bottomUp;private final HudFrameMetadata metadata;private final byte[] layersBottomUp;
+        Completed(int id,int width,int height,byte[] bottomUp,HudFrameMetadata metadata,byte[] layersBottomUp,HudLayerMapping.Claim mapped){this.id=id;this.width=width;this.height=height;this.bottomUp=bottomUp;this.metadata=metadata;this.layersBottomUp=layersBottomUp;this.mapped=mapped;}
         HudLayerMapping.Claim mapped(){return mapped;}
-        int id(){return id;}int width(){return width;}int height(){return height;}String metadata(){return metadata;}byte[] layersBottomUp(){return layersBottomUp;}
+        HudFrameMetadata description(){return metadata;}
+        int id(){return id;}int width(){return width;}int height(){return height;}String metadata(){return metadata.text();}byte[] layersBottomUp(){return layersBottomUp;}
         byte[] bottomUp(){if(bottomUp==null)bottomUp=HudLayerPixels.flattenBottomUp(layersBottomUp,width,height);return bottomUp;}
     }
     private static final class Slot {
-        int buffer,width,height,id,bytes; boolean layered,share; long fence,preReadFence,preReadObservedAt,enqueuedAt; String metadata;
+        int buffer,width,height,id,bytes; boolean layered,share; long fence,preReadFence,preReadObservedAt,enqueuedAt; HudFrameMetadata metadata;
         HudLayerMapping mapping;
         boolean busy(){return fence!=0||mapping!=null&&mapping.busy();}
         void releaseStorage(){
@@ -104,14 +103,14 @@ final class HudReadback implements AutoCloseable {
         directDiscards++;
     }
     boolean capture(Framebuffer framebuffer,int id,String metadata) {
-        return capture(framebuffer,null,id,metadata);
+        return capture(framebuffer,null,id,HudFrameMetadata.encoded(metadata));
     }
-    boolean capture(Framebuffer framebuffer,Framebuffer world,int id,String metadata) {
+    boolean capture(Framebuffer framebuffer,Framebuffer world,int id,HudFrameMetadata metadata) {
         RenderSystem.assertOnRenderThread();long begun=System.nanoTime();captureCalls++;
         try {return enqueue(framebuffer,world,id,metadata,begun,false);}
         finally {maxEnqueueDuration=Math.max(maxEnqueueDuration,System.nanoTime()-begun);}
     }
-    private boolean enqueue(Framebuffer framebuffer,Framebuffer world,int id,String metadata,long begun,boolean worldOnly) {
+    private boolean enqueue(Framebuffer framebuffer,Framebuffer world,int id,HudFrameMetadata metadata,long begun,boolean worldOnly) {
         boolean finishWorld=staged.pending();
         boolean layered=world!=null||finishWorld;int plane=HudPixels.byteSize(framebuffer.textureWidth,framebuffer.textureHeight),size=layered?plane*3:plane;
         if(world!=null&&(world.textureWidth!=framebuffer.textureWidth||world.textureHeight!=framebuffer.textureHeight||!world.useDepthAttachment))throw new IllegalArgumentException("World readback dimensions/depth differ");

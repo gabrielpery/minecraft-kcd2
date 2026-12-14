@@ -1074,6 +1074,15 @@ counts `published_fps`, checked against shared-header sequence numbers.
 window. KCD2 can reuse a frame, skip an intervening publication or
 present a new view of the same pixels.
 
+To compare saved sweeps, add `-CompareWith <earlier-directory>` to
+`Measure-GameplayFpsSweep.ps1`. Both runs must use the same world and
+ordered limits, include an ordinary inactive baseline and pass continuous
+turn verification. Deltas are current minus earlier. The walk's
+`extra_ms_per_frame` is the difference in KCD2 frame time between
+the active and inactive pans in that session. Lower values are better.
+Compare the raw FPS and the cost together, since other work on the PC
+can affect both measurements.
+
 `draw_p50_ms` and `draw_p95_ms` measure the age of the direction selected
 for the Minecraft draw. `orientation_publish_p50_ms` and its p95 follow
 that same direction on each published frame until shared memory is ready.

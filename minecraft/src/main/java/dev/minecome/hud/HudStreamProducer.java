@@ -26,7 +26,11 @@ public final class HudStreamProducer implements AutoCloseable {
         public String frameReadyName(){return "Local\\MineComeHudFrameReady_"+run;}
     }
     /** Ownership of bottomUp transfers to the mailbox; no caller may mutate it afterward. */
-    public record Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp,HudLayerMapping.Claim mapped) {
+    public record Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,HudFrameMetadata description,byte[] layersBottomUp,HudLayerMapping.Claim mapped) {
+        public Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp,HudLayerMapping.Claim mapped){
+            this(width,height,bottomUp,capturedUtcMs,selectedSlot,screen,HudFrameMetadata.encoded(metadata),layersBottomUp,mapped);
+        }
+        public String metadata(){return description.text();}
         public Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp){
             this(width,height,bottomUp,capturedUtcMs,selectedSlot,screen,metadata,layersBottomUp,null);
         }
@@ -35,7 +39,7 @@ public final class HudStreamProducer implements AutoCloseable {
             int plane=HudPixels.byteSize(width,height);
             if(mapped!=null&&(layersBottomUp!=null||bottomUp!=null||width!=1280||height!=720||mapped.size()!=plane*3))
                 throw new IllegalArgumentException("Invalid mapped frame");
-            if((bottomUp==null&&layersBottomUp==null&&mapped==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || metadata==null || metadata.length()>16384)
+            if((bottomUp==null&&layersBottomUp==null&&mapped==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || description==null || description.text().length()>16384)
                 throw new IllegalArgumentException("Invalid stream frame");
         }
         @Override public byte[] bottomUp(){
@@ -367,7 +371,7 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(frame.capturedUtcMs()>now+250 || frame.capturedUtcMs()<now-1000){staleDrops++;continue;}
                     if(width!=0 && (frame.width()!=width || frame.height()!=height))throw new IOException("Stream dimensions changed");
                     if((frame.layersBottomUp()!=null||frame.mapped()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
-                    JsonObject meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+                    JsonObject meta=frame.description().readOnly();
                     byte[] head=header(identity,pid,start,sequence+1,frame.capturedUtcMs(),frame.width(),frame.height(),frame.selectedSlot(),frame.screen(),1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
                     publicationStage("pixel_conversion");long convertAt=System.nanoTime();
                     var mapped=frame.mapped();
@@ -391,7 +395,7 @@ public final class HudStreamProducer implements AutoCloseable {
                         sequence++;
                         if(raw)rawLayerFrames++;
                         width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
-                        lastCamera=meta.has("world_camera")?meta.getAsJsonObject("world_camera").deepCopy():null;
+                        lastCamera=meta.getAsJsonObject("world_camera");
                         maxMapWriteNanos=Math.max(maxMapWriteNanos,System.nanoTime()-writeAt);
                     } finally {unlock(api,mutex);}
                     if(frameReady!=null&&api.SetEvent(frameReady))frameSignals++;
@@ -407,7 +411,8 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(recordSampleState(states,stage,walkingAimedFixture)) {
                         String name="sample-"+stage+".png";
                         byte[] sample=frameFormat==2?HudPixels.straightTopLeft(frame.bottomUp(),width,height):payload;
-                        meta.addProperty("width",width);meta.addProperty("height",height);meta.addProperty("sequence",sequence);pendingSamples.add(new Sample(sample,width,height,meta,name));
+                        var proof=meta.deepCopy();
+                        proof.addProperty("width",width);proof.addProperty("height",height);proof.addProperty("sequence",sequence);pendingSamples.add(new Sample(sample,width,height,proof,name));
                     }
                 } finally {release(frame);}
             }

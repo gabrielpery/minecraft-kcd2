@@ -318,11 +318,13 @@ try{
     $helper=(Join-Path $PSScriptRoot 'GameplayMovementHost.ps1').Replace("'","''")
     $mock=@'
 . '__HELPER__'
-function Start-Sleep([int]$Milliseconds){
+$script:originalWait=${function:Wait-GameplayMovementTick}
+function Wait-GameplayMovementTick($Cancellation,[int]$Milliseconds){
+    if(![object]::ReferenceEquals($Cancellation,$Token.WaitHandle)){throw 'Wait is not owned by the worker cancellation token.'}
     if($WorldBlocks -and $Context.FixtureFault -in @('pipeline','sample_cadence','buffered_view') -and $stage -eq 'running'){
         $Shared['FixtureSleeps'].Enqueue([pscustomobject]@{Milliseconds=$Milliseconds;PendingView=($null -ne $pendingViewRequest)})
     }
-    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+    & $script:originalWait $Cancellation $Milliseconds
 }
 function Assert-MineComeProbeContext($Context){
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct_cancel' -and $request.Command -match "GameplayMovementSample\('[a-f0-9]+',3,true\)"){
@@ -541,11 +543,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     if($WorldBlocks){
         $p.perspective_request=$Context.FixturePerspective
         $p.camera_collision=[ordered]@{generation=1;complete=$true;origin=@{x=0.;y=0.;z=-64.};boxes=('000004000000001004100010'*$Context.FixtureBoxCount)}
-        if($Context.FixtureCameraFault -eq 'incomplete'){$p.camera_collision.complete=$false;$p.camera_collision.boxes=''}
+        if($Context.FixtureCameraFault -in @('incomplete','completeness')){$p.camera_collision.complete=$false;$p.camera_collision.boxes=''}
         if($Context.FixtureCameraFault -eq 'regress'){$p.camera_collision.generation=2}
         if($script:fixtureSequence -ge 5){
             switch($Context.FixtureCameraFault){
                 'mutate' {$p.camera_collision.boxes='001004000000002004100010'}
+                'completeness' {$p.camera_collision.complete=$true}
                 'regress' {$p.camera_collision.generation=1}
                 'fresh' {$p.camera_collision.generation=2;$p.camera_collision.boxes='001004000000002004100010'}
             }
@@ -587,7 +590,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='cleanup_type'},@{Perspective=1;Fault='perspective_cleanup'},@{Perspective=0;Fault='buffered_view'},
         @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='assembly'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},
         @{Perspective=1;Fault='prefetch_http'},@{Perspective=1;Fault='';Boxes=512},@{Perspective=1;Fault='';CameraFault='incomplete'},
-        @{Perspective=1;Fault='';CameraFault='mutate'},@{Perspective=1;Fault='';CameraFault='regress'},@{Perspective=1;Fault='';CameraFault='fresh'})){
+        @{Perspective=1;Fault='';CameraFault='mutate'},@{Perspective=1;Fault='';CameraFault='completeness'},
+        @{Perspective=1;Fault='';CameraFault='regress'},@{Perspective=1;Fault='';CameraFault='fresh'})){
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
@@ -643,7 +647,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }})
         Require ($geometry.Count -gt 0) 'WorldBlocks never dispatched camera geometry.'
         foreach($chunk in $geometry){Require ($chunk.Boxes.Length -le 768 -and $chunk.Boxes.Length%24 -eq 0) 'Camera dispatch split a box or exceeded32 boxes.'}
-        if($cameraFault -in @('mutate','regress')){
+        if($cameraFault -in @('mutate','completeness','regress')){
             Require ($s.Failure -ceq 'Gameplay camera collision generation regressed or changed.') "Camera $cameraFault was admitted: $($s.Failure)"
             Require ($geometry.Count -eq 1) 'Changed/replayed camera generation was partially dispatched.'
         }elseif($case.Fault.StartsWith('cleanup_')){
@@ -779,7 +783,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 Write-Output "HOST_PIPELINE overlaps=$overlaps shortened_intervals=$shortIntervals pose_gaps=$poseGaps early_cameras=$($shared['FixtureEarlyAimCount'])"
             }
         }
-        if(-not $case.Fault -and $cameraFault -notin @('mutate','regress')){
+        if(-not $case.Fault -and $cameraFault -notin @('mutate','completeness','regress')){
             if($cameraFault -eq 'fresh'){
                 Require ($geometry.Count -eq 2 -and $geometry[0].Generation -eq 1 -and $geometry[1].Generation -eq 2 -and $geometry[0].Boxes -cne $geometry[1].Boxes) 'Fresh geometry replacement was lost or repeated.'
             }else{

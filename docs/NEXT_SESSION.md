@@ -7,11 +7,13 @@ Run `Play-MineCome.cmd`. The installed bundle is
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [the depth comparison](PROGRESS.md#background-depth-transfer)
+See [the latest comparison](PROGRESS.md#camera-updates-and-frame-metadata)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-183513-23c8989d6a644922b472097b340d0efa'
+$prior = 'runtime/evidence/gameplay-kcd-20261214-183513-23c8989d6a644922b472097b340d0efa'
+$run = 'runtime/evidence/gameplay-kcd-20261214-185848-919471af3efb41d889782cc99efe9b4d'
+& ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run -CompareWith $prior
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
@@ -26,7 +28,7 @@ counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
 walk. Do not use the last 64 stationary samples to describe it.
 
-Use `-MinecraftFpsSweep 60,70,0,60` for the latest sequence. The last
+Use `-RequireGpuDepth -MinecraftFpsSweep 60,70,0,60` for the latest sequence. The last
 value controls walking. The other sequences below were `0,60` and
 `60,70,90,0`. They finish with capped and uncapped walking respectively.
 
@@ -37,7 +39,7 @@ value controls walking. The other sequences below were `0,60` and
 
 Keep 60 as the Play default. To try 70 for one launch, use
 `.\Play-MineCome.cmd -MinecraftFps 70`. The latest walking pan delivered
-58.99 published FPS with 98.53 KCD2 FPS and 13 / 20 ms camera age.
+58.90 published FPS with 99.21 KCD2 FPS and 13 / 19 ms camera age.
 Unlimited rendering made KCD2 slower and delivered older directions.
 Use the optional GPU depth check only on supported hardware. The
 conventional fallback can be tested without that flag.
