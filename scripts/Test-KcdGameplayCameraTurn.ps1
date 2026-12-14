@@ -21,13 +21,13 @@ $sweep={
     param($Scripts,$Directory,$Run,$World,$Target,$Started)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
-    . (Join-Path $Scripts 'KcdToolsProbeHelpers.ps1')
+    . (Join-Path $Scripts 'GameplayMovementHost.ps1')
     $ctx=Get-MineComeProbeContext
     if($ctx.GamePid -ne $Target -or $ctx.GameStartedUtc -ne $Started){throw 'Camera test target changed.'}
     $path=Join-Path $Directory 'gameplay-aim.json'
     $stop=Join-Path $Directory 'gameplay-stopping.json'
     function Read-SweepView {
-        $view=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $view=Read-GameplayAimSnapshot $path
         $age=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$view.utc_ms
         if($view.run -cne $Run -or $view.kind -cne 'minecome_gameplay_aim_v3' -or $view.world_id -cne $World -or
            $view.target_pid -ne $Target -or $view.target_start_filetime -ne $Started.ToFileTimeUtc() -or
@@ -107,6 +107,7 @@ $sweep={
 }
 $job=$null
 $saved=$null
+$sessionFailure=$null
 try{
     & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds 54 | ForEach-Object {
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_READY run=([0-9a-f]{32}) stop_file=(.+)$'){
@@ -119,8 +120,16 @@ try{
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
     }
+}catch{
+    $sessionFailure=$_
 }finally{
-    if($job){Receive-Job -Job $job -Wait -AutoRemoveJob}
+    # A stopped producer also ends the sampler. Preserve Play's original
+    # failure instead of replacing it with a missing-process error.
+    if($job){
+        try{Receive-Job -Job $job -Wait -AutoRemoveJob -ErrorAction Stop}
+        catch{if(!$sessionFailure){throw};Write-Warning "Camera sampler also stopped. $($_.Exception.Message)"}
+    }
 }
+if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
-& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved
+& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns

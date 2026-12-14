@@ -773,12 +773,28 @@ by rendering the same image.
 The render callback never waits for the worker. Position, lens, perspective,
 hover, clicks and movement still use the original game-thread checks.
 
-The movement bridge can publish an accepted camera direction while the
-next standalone camera request is in flight. The previous sample must pass
-the same two freshness checks, including one immediately before the file
-rename. The next request still needs its own acknowledgement. The camera
-report separates request-to-aim, aim-to-movement and request-to-movement
+Play creates a `camera-layout.xml` in its new run directory. The KCD2
+1.5.5 `CryAction.SaveXML` binding writes the confirmed camera sample to
+`camera-reply.xml` using the [CryEngine XML definition format](https://www.cryengine.com/docs/static/engines/cryengine-3/categories/1638401/pages/1933313).
+The worker checks the game log for errors first. It accepts one complete
+reply for the outstanding run and sequence, and publishes aim and walking
+direction together with the original request time. When the next request
+is due, the worker combines it with an available pose. The 20 ms minimum
+interval starts at camera dispatch, so time spent preparing a split batch
+does not count toward the next interval. An unsupported path,
+missing binding or failed write uses the game log instead. After a logged
+reply the worker ignores any XML left over for that run.
+
+On the log path the bridge can publish an accepted walking direction while
+the next standalone request is in flight. Both paths check freshness again
+before the file rename. Each request needs its own acknowledgement. The
+camera report separates request-to-aim, aim-to-movement and request-to-movement
 times from the age of the presentation axes at the Minecraft draw.
+
+For normal Play, Minecraft queues the world colour and depth into a reserved
+pixel buffer before clearing the target for the HUD. The foreground goes
+into the same buffer before one completion fence. This avoids an extra
+full-size colour and depth copy. The timestamp comes from the world draw.
 
 Play first checks the readback fence after flushing the hidden window.
 If the image is still pending and the vanilla limiter has at least 6 ms
@@ -810,10 +826,26 @@ camera in a finally block and waits for Play to save. The sweep is centred on a
 southwest view. For a visible target, put the fixture wall about four metres
 southwest of the saved eye at eye height.
 
+The sweep reader opens one version of `gameplay-aim.json` at a time with
+Windows delete sharing so the host can replace it while the test reads.
+Only transient open conflicts get a bounded retry. A missing, invalid
+or expired sample cannot be replaced with cached aim. Run
+`./scripts/Test-GameplayMovementHost.ps1` to exercise concurrent replacement,
+the direct camera channel and the log fallback without either game.
+
 Replay the saved run with
 `./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory <saved-directory>`.
-It checks that the acknowledged direction changed, verifies normal cleanup and
-reports the average native submission rate between periodic counters. The last
+Add `-RequireContinuousTurns` to apply the live test's coverage check. This
+requires a tagged sweep and no world omissions in the interval bracketing
+both sharp turns or the interior pan. Startup is outside those intervals.
+The default replay still reports older captures without these counters.
+`sweep_first_observation_age_ms` counts each confirmed direction once.
+`sweep_poll_age_ms` measures how old the available sample is at every poll,
+including repeated reads. `tail_request_interval_ms` measures the gaps
+between consecutive camera requests at the end of Play.
+
+The replay checks that the acknowledged direction changed, verifies normal
+cleanup and reports the average native submission rate between periodic counters. The last
 depth record covers only frames up to that record. Orientation timing compares
 the request age and the selected direction's age on the same Minecraft draws.
 It does not measure physical mouse latency.

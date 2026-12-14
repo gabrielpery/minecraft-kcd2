@@ -639,7 +639,13 @@ public final class GameplaySession {
         s.frameWorldCamera=frame==null?null:worldCamera(frame);
         if(frame!=null&&frame.cameraUtcMs()>0&&s.orientationFeedback())
             s.frameWorldCamera.addProperty("orientation_echo",true);
-        s.worldLayers.capture(MinecraftClient.getInstance().getFramebuffer(),frame!=null);
+        var client=MinecraftClient.getInstance();
+        var target=client.getFramebuffer();
+        // Recording fixtures and an absent camera retain the original
+        // snapshot/clear path. A full PBO ring can still free up at HUD end.
+        boolean queued=frame!=null&&s.captureCadence!=null&&s.captureCadence.renderPaced()&&
+                s.output!=null&&s.output.isReady()&&client.getOverlay()==null&&s.readback.stageWorld(target);
+        s.worldLayers.capture(target,frame!=null,queued);
     }
     private static JsonObject worldCamera(WorldFrame frame){
         var view=frame.view();var surface=frame.surface();var origin=view.origin();
@@ -681,7 +687,7 @@ public final class GameplaySession {
             s.capture(client);
         }}
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
-        finally{s.restoreBlend();}
+        finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
     private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
@@ -707,11 +713,11 @@ public final class GameplaySession {
         var meta=new JsonObject();meta.addProperty("state",inventory?"inventory":HudVanillaUiAdapter.chat(client.currentScreen)?"chat":client.currentScreen==null?"hotbar":"screen");
         meta.addProperty("selected_slot",client.player.getInventory().selectedSlot);meta.addProperty("screen",client.currentScreen==null?0:1);
         meta.addProperty("screen_kind",client.currentScreen==null?"none":client.currentScreen.getClass().getSimpleName());
-        meta.addProperty("captured_utc_ms",System.currentTimeMillis());meta.addProperty("world_id",save.id().toString());
+        meta.addProperty("captured_utc_ms",readback.captureUtc());meta.addProperty("world_id",save.id().toString());
         meta.addProperty("gameplay",true);meta.addProperty("no_world_pixels",(!standalone||handsMode)&&suppressWorldPixels());
         if(!standalone||handsMode)meta.addProperty("hand_pixels",handsMode&&handFrameRendered);
         if(handsMode)meta.addProperty("hand_pass_rendered",handFrameRendered);if(worldBlocksMode){
-            if(worldLayers.framebuffer()==null)return;
+            if(!readback.hasStagedWorld()&&worldLayers.framebuffer()==null)return;
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
             var drops=new com.google.gson.JsonArray();for(var item:renderedDropDetails.subList(0,Math.min(32,renderedDropDetails.size()))){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("item",item.item());d.addProperty("count",item.count());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());drops.add(d);}meta.add("dropped_items",drops);meta.addProperty("dropped_items_truncated",renderedDropDetails.size()>32);
             meta.addProperty("tnt_render_count",renderedTnt);

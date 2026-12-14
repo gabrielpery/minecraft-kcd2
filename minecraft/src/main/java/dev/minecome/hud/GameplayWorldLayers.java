@@ -18,11 +18,18 @@ final class GameplayWorldLayers implements AutoCloseable {
     private boolean captured;
     void beginFrame(){RenderSystem.assertOnRenderThread();captured=false;}
     Framebuffer framebuffer(){return captured?world:null;}
-    void capture(Framebuffer source,boolean hasWorld){
+    void capture(Framebuffer source,boolean hasWorld,boolean worldReadQueued){
         RenderSystem.assertOnRenderThread();HudPixels.byteSize(source.textureWidth,source.textureHeight);
         captured=false;
         try(var saved=new State()){
             RenderSystem.disableScissor();RenderSystem.colorMask(true,true,true,true);RenderSystem.depthMask(true);
+            // The main framebuffer's colour and depth are already queued
+            // into Play's reserved PBO. GL command ordering protects those
+            // reads across the following clear and vanilla hands/UI draws.
+            if(worldReadQueued){
+                clearForOverlay(source);
+                return;
+            }
             if(world==null||world.textureWidth!=source.textureWidth||world.textureHeight!=source.textureHeight){
                 if(world!=null)world.delete();world=new OwnedFramebuffer();
                 try{world.resize(source.textureWidth,source.textureHeight,MinecraftClient.IS_SYSTEM_MAC);}
@@ -42,11 +49,14 @@ final class GameplayWorldLayers implements AutoCloseable {
                 RenderSystem.clearColor(0,0,0,0);GlStateManager._clearDepth(1);
                 RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT|GL11.GL_DEPTH_BUFFER_BIT,MinecraftClient.IS_SYSTEM_MAC);
             }
-            GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,source.fbo);
-            RenderSystem.clearColor(0,0,0,0);
-            RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT,MinecraftClient.IS_SYSTEM_MAC);
+            clearForOverlay(source);
             captured=true;
         }
+    }
+    private static void clearForOverlay(Framebuffer source){
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,source.fbo);
+        RenderSystem.clearColor(0,0,0,0);
+        RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT,MinecraftClient.IS_SYSTEM_MAC);
     }
     @Override public void close(){
         RenderSystem.assertOnRenderThread();captured=false;

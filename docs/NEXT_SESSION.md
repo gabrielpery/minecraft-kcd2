@@ -2,45 +2,44 @@
 
 ## Camera turns and frame time
 
-Play discovers the installed WorldBlocks bundle `runtime/hud-play-adaptive-20261214-b`.
-Use `Play-MineCome.cmd`. Keep the pinned executable, ReShade and bundle checks.
-Earlier bundles were restored before installing the new one.
+Run `Play-MineCome.cmd`. Play discovers the installed WorldBlocks bundle
+`runtime/hud-play-quickview-20261214-a`. Keep the pinned executable, ReShade
+and add-on checks. The launcher loads the current Lua and PowerShell
+scripts for each new session.
 
-See [measured results](PROGRESS.md#faster-movement-updates-and-offscreen-blocks).
-The walking handoff after aim confirmation fell from 17 to 3 ms median.
-The earlier game-thread request to aim still took 55 ms median in the
-installed run. Render direction age held at 9 ms median. Treat the
-90.00 KCD2 FPS and 59.22 guest images/s as scene-specific. The 13 Dec
-KCD2 reference was faster. Use a matched comparison before claiming
-an overall FPS gain.
+See [camera delivery and Play performance](PROGRESS.md#camera-delivery-and-play-performance).
+The earlier 55 ms median camera wait was dominated by buffered log delivery.
+The new file channel carries the original KCD2 sample. Keep the log fallback
+and the 250 ms publication checks. The guest can use fresher presentation axes
+for drawing. Position, clicks and walking retain game-thread authority.
 
-Keep Play at its existing render cadence. The guest uses the latest verified
-presentation direction when it is fresh. Keep the game-thread sample for
-position, interactions and expiry. The Play client can
-collect a completed image during the existing frame-limit wait. This
-does not apply to legacy or recording fixtures.
+Use only `runtime/gameplay/pan-20261213-a` or another disposable
+six-block wall for the [camera sweep](GAMEPLAY_SESSION.md#camera-turn-check).
+Keep a fresh KCD2 tools process for the sweep and never use the player's save.
+The run now requires continuous coverage during the pan and both sharp turns.
+For replay in PowerShell 7.3 or newer from the repository root, use
 
-Use the separate fixture at `runtime/gameplay/pan-20261213-a` for the
-[camera sweep](GAMEPLAY_SESSION.md#camera-turn-check). It contains six
-blocks southwest of the saved eye. Never run a sweep on the user's save.
-For replay without launching games, run `Test-GameplayCameraTurnEvidence.ps1`
-and `Test-GameplayTurnWall.ps1` on
-`runtime/evidence/gameplay-kcd-20261214-111623-a3cb84d566a24be28e1ae3e8e8d02f9c`.
-The first checks delivery, orientation timing and turn coverage. The
-second replays a frozen frame with the real compiled shader.
+```powershell
+$run = 'runtime/evidence/gameplay-kcd-20261214-120018-8a2d53b465b345de87fa39cc747023f1'
+& ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
+& ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run
+```
 
-The walking check used `runtime/evidence/gameplay-kcd-20261214-111950-09306a740bd545408405d2f428a8fb4b`
-with the installed build. Back and front walking, inventory
-suppression and return to first person passed. This fixture retains test
-images and has a different cadence from Play. Its FPS cannot benchmark Play.
+Compare with the same-day pre-change reference
+`runtime/evidence/gameplay-kcd-20261214-112600-f94f5010a81a4f6abe77518b59647fe6` and the
+earlier batch run `runtime/evidence/gameplay-kcd-20261214-115305-a009d600d50f47e89bf7fbb7bd82d6bf`.
+The recording fixture uses different pacing from Play. Its FPS cannot
+benchmark Play.
 
-For the remaining gameplay delay, split the request-to-receipt interval
-into native log availability, local polling and per-record handling. The
-first log bytes can precede the matching camera receipt. The official
-camera sweep does not measure physical input or final scanout. A useful
-visual follow-up is a turn past multiple separated builds, checking the
-transition between side and front detail and newly revealed surfaces.
-Keep the four-metre safety limit on translation and time limits intact.
+The final third-person check used
+`runtime/evidence/gameplay-kcd-20261214-120401-0d4692db82a04e02827b18ad8e33ce6a`.
+Start a new KCD2 tools process before a second Play or walking session.
+
+The next useful test is a turn past several separated builds to check
+newly revealed surfaces and the transition between side and front detail.
+Keep the four-metre translation guard. The previous smoothness comparison
+measured the game-thread bridge, camera freshness and compositor coverage.
+It did not measure mouse-to-screen latency or perceptual image quality.
 
 ## Previous checkpoint — Elytra flight and rockets
 

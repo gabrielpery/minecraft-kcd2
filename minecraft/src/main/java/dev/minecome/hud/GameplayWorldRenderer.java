@@ -72,6 +72,8 @@ public final class GameplayWorldRenderer {
         int blendSourceAlpha=GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),blendDestinationAlpha=GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
         var modelView=RenderSystem.getModelViewStack();
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
+        // A model spanning multiple panels still counts once in the receipt.
+        var submitted=surround?new java.util.HashSet<BlockPos>():null;
         int[] viewport=null;
         if(surround){viewport=new int[4];GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewport);}
         // All model/layer calls remain on Minecraft's render thread. The ordinary
@@ -100,7 +102,7 @@ public final class GameplayWorldRenderer {
                             tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                     var side=rotation(face.forward(),face.up());
                     GameplayTerrainDepth.render(side,view.origin(),surface,planes);
-                    drawBlocks(client,view.origin(),side,blocks,planes);
+                    drawBlocks(client,view.origin(),side,blocks,planes,submitted);
                     vertices.draw();
                 }
                 RenderSystem.viewport(0,160,1280,560);
@@ -110,8 +112,10 @@ public final class GameplayWorldRenderer {
             RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
                 (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
             var matrices=rotation(view.forward(),view.up());
-            int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface);
-            int rendered=drawBlocks(client,view.origin(),matrices,blocks,null);
+            var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
+            int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
+            int rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted);
+            if(submitted!=null)rendered=submitted.size();
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -152,7 +156,7 @@ public final class GameplayWorldRenderer {
         return matrices;
     }
     private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
-                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes){
+                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes,java.util.Set<BlockPos> submitted){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
         for(var entry:blocks.entrySet()){
@@ -164,6 +168,7 @@ public final class GameplayWorldRenderer {
             matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
             client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
                 vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
+            if(submitted!=null)submitted.add(pos);
             matrices.pop();rendered++;
         }
         return rendered;

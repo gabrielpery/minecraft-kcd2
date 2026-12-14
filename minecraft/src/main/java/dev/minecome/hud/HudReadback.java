@@ -20,6 +20,26 @@ final class HudReadback implements AutoCloseable {
     }
     private static final class Slot { int buffer,width,height,id,bytes; boolean layered; long fence,preReadFence,preReadObservedAt,enqueuedAt; String metadata; }
     private final Slot[] slots={new Slot(),new Slot(),new Slot()};
+    // Render-paced Play reserves one slot between the world and HUD draws.
+    // No fence means pollCompleted cannot map the half-written slot.
+    static final class WorldStage {
+        private int slot=-1,source,width,height;
+        private long utc;
+        boolean pending(){return slot>=0;}
+        void reserve(int index,int framebuffer,int w,int h,long captured){
+            if(pending()||index<0)throw new IllegalStateException("World read already reserved or missing");
+            slot=index;source=framebuffer;width=w;height=h;utc=captured;
+        }
+        int require(int framebuffer,int w,int h){
+            if(!pending()||source!=framebuffer||width!=w||height!=h)
+                throw new IllegalStateException("World and HUD targets differ within one frame");
+            return slot;
+        }
+        long captureUtc(long fallback){return pending()?utc:fallback;}
+        int release(){int index=slot;slot=-1;return index;}
+    }
+    private final WorldStage staged=new WorldStage();
+    private long directReads,directPairs,directDiscards,directBusyFallbacks;
     private final boolean pairedFenceDiagnostics;
     private long captureCalls,enqueued,busySkips,fenceTimeouts,completed;
     private long maxPendingAge,maxCompletionAge,maxEnqueueDuration,maxPollDuration,maxMapCopyDuration;
@@ -27,21 +47,51 @@ final class HudReadback implements AutoCloseable {
     private long preReadCompleted,preReadTimeouts,maxPreReadObservedAge,maxPostReadAfterPreObserved;
     HudReadback(){this(false);}
     HudReadback(boolean pairedFenceDiagnostics){this.pairedFenceDiagnostics=pairedFenceDiagnostics;}
+    boolean stageWorld(Framebuffer source){
+        RenderSystem.assertOnRenderThread();
+        if(staged.pending()||pairedFenceDiagnostics)throw new IllegalStateException("Invalid split HUD readback");
+        long begun=System.nanoTime();
+        try{return enqueue(source,source,0,null,begun,true);}
+        finally{maxEnqueueDuration=Math.max(maxEnqueueDuration,System.nanoTime()-begun);}
+    }
+    boolean hasStagedWorld(){return staged.pending();}
+    long captureUtc(){return staged.captureUtc(System.currentTimeMillis());}
+    void discardStagedWorld(){
+        RenderSystem.assertOnRenderThread();
+        if(!staged.pending())return;
+        // A cancelled render has no completion fence. Retire its storage
+        // instead of making the next frame reuse an unfinished read.
+        Slot slot=slots[staged.release()];
+        if(slot.buffer!=0)GL15.glDeleteBuffers(slot.buffer);
+        slot.buffer=0;slot.bytes=0;slot.enqueuedAt=0;
+        directDiscards++;
+    }
     boolean capture(Framebuffer framebuffer,int id,String metadata) {
         return capture(framebuffer,null,id,metadata);
     }
     boolean capture(Framebuffer framebuffer,Framebuffer world,int id,String metadata) {
         RenderSystem.assertOnRenderThread();long begun=System.nanoTime();captureCalls++;
-        try {return enqueue(framebuffer,world,id,metadata,begun);}
+        try {return enqueue(framebuffer,world,id,metadata,begun,false);}
         finally {maxEnqueueDuration=Math.max(maxEnqueueDuration,System.nanoTime()-begun);}
     }
-    private boolean enqueue(Framebuffer framebuffer,Framebuffer world,int id,String metadata,long begun) {
-        boolean layered=world!=null;int plane=HudPixels.byteSize(framebuffer.textureWidth,framebuffer.textureHeight),size=layered?plane*3:plane;
-        if(layered&&(world.textureWidth!=framebuffer.textureWidth||world.textureHeight!=framebuffer.textureHeight||!world.useDepthAttachment))throw new IllegalArgumentException("World readback dimensions/depth differ");
+    private boolean enqueue(Framebuffer framebuffer,Framebuffer world,int id,String metadata,long begun,boolean worldOnly) {
+        boolean finishWorld=staged.pending();
+        boolean layered=world!=null||finishWorld;int plane=HudPixels.byteSize(framebuffer.textureWidth,framebuffer.textureHeight),size=layered?plane*3:plane;
+        if(world!=null&&(world.textureWidth!=framebuffer.textureWidth||world.textureHeight!=framebuffer.textureHeight||!world.useDepthAttachment))throw new IllegalArgumentException("World readback dimensions/depth differ");
         if(layered&&java.nio.ByteOrder.nativeOrder()!=java.nio.ByteOrder.LITTLE_ENDIAN)throw new IllegalStateException("Layered HUD requires little-endian GL floats");
-        Slot free=null; for(Slot slot:slots)if(slot.fence==0){free=slot;break;} if(free==null){busySkips++;return false;}
+        int index;
+        if(finishWorld){
+            index=staged.require(framebuffer.fbo,framebuffer.textureWidth,framebuffer.textureHeight);
+            if(world!=null||slots[index].bytes!=size||slots[index].buffer==0||slots[index].fence!=0)
+                throw new IllegalStateException("Reserved world PBO changed");
+        }else{
+            index=0;
+            while(index<slots.length&&slots[index].fence!=0)index++;
+            if(index==slots.length){if(worldOnly)directBusyFallbacks++;else busySkips++;return false;}
+        }
+        Slot free=slots[index];
         int pack=GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING), read=GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-        int readBuffer=GL11.glGetInteger(GL11.GL_READ_BUFFER);
+        int targetRead=-1,worldRead=-1;
         int[] stores={GL11.GL_PACK_ALIGNMENT,GL11.GL_PACK_ROW_LENGTH,GL11.GL_PACK_SKIP_ROWS,GL11.GL_PACK_SKIP_PIXELS,GL11.GL_PACK_SWAP_BYTES};
         int[] previous=new int[stores.length];for(int i=0;i<stores.length;i++)previous[i]=GL11.glGetInteger(stores[i]);
         try {
@@ -51,27 +101,48 @@ final class HudReadback implements AutoCloseable {
                 GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER,size,GL15.GL_STREAM_READ);free.width=framebuffer.textureWidth;free.height=framebuffer.textureHeight;free.bytes=size;
             }
             free.layered=layered;
-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer.fbo);GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer.fbo);
+            targetRead=GL11.glGetInteger(GL11.GL_READ_BUFFER);
+            if(targetRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
             GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT,1);
             for(int i=1;i<stores.length;i++)GlStateManager._pixelStore(stores[i],0);
             if(pairedFenceDiagnostics){
                 free.preReadFence=GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE,0);
                 if(free.preReadFence==0)throw new IllegalStateException("HUD pre-read GL fence creation failed");
             }
-            GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,0L);
-            if(layered){
-                GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,world.fbo);GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            if(!worldOnly)GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,0L);
+            if(world!=null){
+                if(!worldOnly){
+                    GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,world.fbo);
+                    worldRead=GL11.glGetInteger(GL11.GL_READ_BUFFER);
+                    if(worldRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+                }else staged.reserve(index,framebuffer.fbo,free.width,free.height,System.currentTimeMillis());
                 GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,(long)plane);
                 GL11.glReadPixels(0,0,free.width,free.height,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,2L*plane);
+                if(worldOnly){
+                    free.enqueuedAt=begun;directReads++;
+                    return true;
+                }
             }
+            // The final fence always follows all three planes in this GL
+            // context, including any reads issued before the hand pass.
             free.fence=GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE,0);
             if(free.fence==0)throw new IllegalStateException("HUD GL fence creation failed");
-            free.id=id;free.metadata=metadata;free.enqueuedAt=begun;enqueued++;lastEnqueueUtc=System.currentTimeMillis();return true;
+            if(finishWorld){staged.release();directPairs++;}else free.enqueuedAt=begun;
+            free.id=id;free.metadata=metadata;enqueued++;lastEnqueueUtc=System.currentTimeMillis();return true;
         } catch(RuntimeException|Error failure){
-            deleteFences(free);free.enqueuedAt=0;free.metadata=null;throw failure;
+            deleteFences(free);free.enqueuedAt=0;free.metadata=null;
+            discardStagedWorld();throw failure;
         } finally {
             for(int i=0;i<stores.length;i++)GlStateManager._pixelStore(stores[i],previous[i]);
-            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,pack);GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);GL11.glReadBuffer(readBuffer);
+            // GL_READ_BUFFER belongs to the FBO on which it was selected.
+            if(worldRead>=0&&worldRead!=GL30.GL_COLOR_ATTACHMENT0)GL11.glReadBuffer(worldRead);
+            if(targetRead>=0&&targetRead!=GL30.GL_COLOR_ATTACHMENT0){
+                if(worldRead>=0)GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer.fbo);
+                GL11.glReadBuffer(targetRead);
+            }
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER,pack);
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,read);
         }
     }
     void poll(Consumer<Completed> consumer) {
@@ -128,6 +199,8 @@ final class HudReadback implements AutoCloseable {
         for(Slot slot:slots)if(slot.fence!=0){pending++;pendingAge=Math.max(pendingAge,now-slot.enqueuedAt);}
         maxPendingAge=Math.max(maxPendingAge,pendingAge);
         var result=new JsonObject();result.addProperty("capture_calls",captureCalls);result.addProperty("enqueued",enqueued);result.addProperty("busy_skips",busySkips);
+        result.addProperty("direct_world_reads",directReads);result.addProperty("direct_world_pairs",directPairs);
+        result.addProperty("direct_world_discarded",directDiscards);result.addProperty("direct_world_busy_fallbacks",directBusyFallbacks);
         result.addProperty("fence_timeout_polls",fenceTimeouts);result.addProperty("completed",completed);result.addProperty("pending_slots",pending);
         result.addProperty("current_pending_age_ms",pendingAge/1_000_000);result.addProperty("max_pending_age_ms",maxPendingAge/1_000_000);result.addProperty("max_completion_age_ms",maxCompletionAge/1_000_000);
         result.addProperty("max_enqueue_duration_ms",maxEnqueueDuration/1_000_000.0);result.addProperty("max_poll_duration_ms",maxPollDuration/1_000_000.0);result.addProperty("max_map_copy_duration_ms",maxMapCopyDuration/1_000_000.0);
@@ -156,6 +229,7 @@ final class HudReadback implements AutoCloseable {
         slot.preReadObservedAt=0;
     }
     @Override public void close(){
+        discardStagedWorld();
         RenderSystem.assertOnRenderThread();for(Slot slot:slots){deleteFences(slot);if(slot.buffer!=0)GL15.glDeleteBuffers(slot.buffer);slot.buffer=0;slot.bytes=0;slot.enqueuedAt=0;slot.metadata=null;}
     }
 }

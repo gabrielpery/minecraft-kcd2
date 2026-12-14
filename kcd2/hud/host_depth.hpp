@@ -24,6 +24,10 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+#include <intrin.h>
+#include <smmintrin.h>
+#endif
 #include "native_depth_copy.hpp"
 
 namespace minecome::host_depth {
@@ -31,6 +35,64 @@ namespace api = reshade::api;
 using vec3 = std::array<float, 3>;
 using vec4 = std::array<float, 4>;
 constexpr std::size_t max_constant_bytes = 4096;
+
+// Play reads only the already verified D3D12 upload range. ReShade's
+// d3d12_impl_device.cpp:630-653 returns the mapped base plus the requested
+// offset, so alignment must be checked on that address. MOVNTDQA can load
+// successive vectors from one write-combined line without fetching it anew.
+inline bool upload_streaming_supported() noexcept {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    static const bool supported=[]{
+        int cpu[4]{};
+        __cpuid(cpu,1);
+        return (cpu[2]&(1<<19))!=0; // SSE4.1
+    }();
+    return supported;
+#else
+    return false;
+#endif
+}
+struct upload_observations {
+    alignas(64) std::array<std::byte,max_constant_bytes> first,second;
+    std::size_t size{};
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+    static __declspec(noinline) void stream(std::byte *dest,void *mapped,std::size_t length) noexcept {
+        auto *src=static_cast<std::byte *>(mapped);
+        std::size_t i=0;
+        for(;i+16<=length;i+=16){
+            const auto v=_mm_stream_load_si128(reinterpret_cast<__m128i *>(src+i));
+            _mm_store_si128(reinterpret_cast<__m128i *>(dest+i),v);
+        }
+        if(i<length)std::memcpy(dest+i,src+i,length-i);
+    }
+#endif
+    void read(void *mapped,std::size_t length,bool allow_streaming=true) noexcept {
+        size=0;
+        if(!mapped || !length || length>max_constant_bytes)return;
+        size=length;
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        if(allow_streaming && length>=16 && (reinterpret_cast<std::uintptr_t>(mapped)&15)==0 &&
+           upload_streaming_supported()){
+            // Keep two independent passes over every byte. A compiler
+            // barrier alone does not order the weakly ordered WC reads.
+            _mm_mfence();
+            stream(first.data(),mapped,length);
+            _mm_mfence();
+            stream(second.data(),mapped,length);
+            _mm_mfence();
+            return;
+        }
+#else
+        (void)allow_streaming;
+#endif
+        std::memcpy(first.data(),mapped,length);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        std::memcpy(second.data(),mapped,length);
+    }
+    bool coherent() const noexcept {
+        return size>0 && std::memcmp(first.data(),second.data(),size)==0;
+    }
+};
 
 inline std::uint64_t unix_milliseconds() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -994,13 +1056,13 @@ class tracker {
                 std::abs(float(depth_desc.texture.height)-state.viewport.height)>1){++diagnostics_.native_resource_rejected;reject();return;}
             void *mapped=nullptr;
             if(!device->map_buffer_region(range.buffer,range.offset,reflected.size,api::map_access::read_only,&mapped)||!mapped){++diagnostics_.native_map_failed;reject();return;}
-            std::array<std::byte,max_constant_bytes> first{},second{};
-            std::memcpy(first.data(),mapped,reflected.size);std::atomic_thread_fence(std::memory_order_seq_cst);
-            std::memcpy(second.data(),mapped,reflected.size);device->unmap_buffer_region(range.buffer);
+            upload_observations bytes;
+            bytes.read(mapped,reflected.size);
+            device->unmap_buffer_region(range.buffer);
             sample value{};value.viewport=state.viewport;value.source_depth=state.source_depth;value.device=device;
             const auto now=unix_milliseconds();
-            if(std::memcmp(first.data(),second.data(),reflected.size)!=0){++diagnostics_.native_incoherent;reject();return;}
-            if(!parse(reflected,first.data(),reflected.size,value) || !validate_native(value,expected_.width,expected_.height,now)){++diagnostics_.native_invalid_view;reject();return;}
+            if(!bytes.coherent()){++diagnostics_.native_incoherent;reject();return;}
+            if(!parse(reflected,bytes.first.data(),reflected.size,value) || !validate_native(value,expected_.width,expected_.height,now)){++diagnostics_.native_invalid_view;reject();return;}
             value.captured_unix_ms=now;
             state.native_bindings.push_back({state.source_depth,range.buffer,range.offset,reflected,state.viewport,value,selected.tables,selected.table_count});
             remember();
@@ -1384,10 +1446,10 @@ public:
                 void *mapped=nullptr;sample observed{};observed.device=cmd->get_device();observed.source_depth=binding.depth;observed.viewport=binding.viewport;
                 bool valid=false;
                 if(cmd->get_device()->map_buffer_region(binding.buffer,binding.offset,binding.layout.size,api::map_access::read_only,&mapped)&&mapped){
-                    std::array<std::byte,max_constant_bytes> first{},second{};
-                    std::memcpy(first.data(),mapped,binding.layout.size);std::atomic_thread_fence(std::memory_order_seq_cst);
-                    std::memcpy(second.data(),mapped,binding.layout.size);cmd->get_device()->unmap_buffer_region(binding.buffer);
-                    valid=std::memcmp(first.data(),second.data(),binding.layout.size)==0 && parse(binding.layout,first.data(),binding.layout.size,observed)&&same_native_view(observed,binding.value);
+                    upload_observations bytes;
+                    bytes.read(mapped,binding.layout.size);
+                    cmd->get_device()->unmap_buffer_region(binding.buffer);
+                    valid=bytes.coherent() && parse(binding.layout,bytes.first.data(),binding.layout.size,observed)&&same_native_view(observed,binding.value);
                 }
                 if(!valid){++diagnostics_.native_submission_changed;state.native_views.invalidate(cmd->get_device(),binding.depth);}
             }

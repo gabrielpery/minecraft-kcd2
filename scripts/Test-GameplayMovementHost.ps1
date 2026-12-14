@@ -26,6 +26,26 @@ function New-CameraCollision{[ordered]@{generation=1;complete=$true;origin=@{x=0
 function Copy-WorldPose{$copy=Copy-Pose;$copy.perspective_request=1;$copy.camera_collision=New-CameraCollision;return $copy}
 function Refuses([scriptblock]$Action){$threw=$false;try{& $Action|Out-Null}catch{$threw=$true};Require $threw 'Invalid pose was accepted.'}
 try{
+    $directDir=Join-Path $directory "runtime/evidence/gameplay-kcd-20261214-123456-$($identity.Run)"
+    [void][IO.Directory]::CreateDirectory($directDir)
+    $channel=New-GameplayViewChannel (Join-Path $directDir 'view.json') $directory $identity.Run
+    Require ($channel -and (Test-Path (Join-Path $channel 'camera-layout.xml'))) 'Missing XML reply definition.'
+    Require (!(New-GameplayViewChannel $viewFile $directory $identity.Run)) 'Unowned output path admitted.'
+    $reply=Join-Path $channel 'camera-reply.xml'
+    $encoded='<Data sample="{&quot;schema&quot;:1,&quot;run&quot;:&quot;'+$identity.Run+'&quot;,&quot;event&quot;:&quot;view&quot;,&quot;seq&quot;:2}" />'
+    [IO.File]::WriteAllText($reply,$encoded)
+    Require ((Read-GameplayViewReply $reply $identity.Run 2).seq -eq 2) 'Direct reply did not round-trip.'
+    Require (!(Read-GameplayViewReply $reply $identity.Run 3)) 'A prior view was reused.'
+    Refuses {Read-GameplayViewReply $reply $identity.Run 1}
+    Refuses {Read-GameplayViewReply $reply ('c'*32) 2}
+    [IO.File]::WriteAllText($reply,'<Data sample="')
+    Require (!(Read-GameplayViewReply $reply $identity.Run 2)) 'Partial write accepted.'
+    [IO.File]::WriteAllText($reply,'<!DOCTYPE Data [<!ENTITY a "sample">]><Data sample="&a;" />')
+    Require (!(Read-GameplayViewReply $reply $identity.Run 2)) 'Entity expansion allowed.'
+    [IO.File]::WriteAllText($reply,'x'*16385)
+    Refuses {Read-GameplayViewReply $reply $identity.Run 2}
+    [IO.File]::Delete($reply)
+    $passed+=9
     Write-Pose $valid
     $p=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now
     Require ($p.seq -eq 1 -and $p.position.z -eq 3) 'Fresh pose read differs.';$passed++
@@ -153,6 +173,51 @@ try{
         Require ([IO.File]::ReadAllText($replaceTarget) -ceq $original -and -not [IO.File]::Exists($replaceTemp)) 'Retried replacement lost original capture or atomic temp.'
     }finally{$held.Dispose();$release.Dispose()};$passed++
 
+    # A live sweep samples a path that the real movement worker replaces.
+    # Simulate a conflicting open, then publish repeatedly across a reader.
+    $aimProbe=Join-Path $directory 'aim-probe.json'
+    [IO.File]::WriteAllText($aimProbe,'{"seq":0,"utc_ms":1000}')
+    $held=[IO.File]::Open($aimProbe,'Open','ReadWrite','None')
+    try{
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        Refuses {Read-GameplayAimSnapshot $aimProbe -RetryMilliseconds 15}
+        Require ($timer.ElapsedMilliseconds -lt 500) 'Aim reader did not time out on a permanent lock.'
+    }finally{$held.Dispose()}
+    $writer=[PowerShell]::Create()
+    $signal=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
+    try{
+        $null=$writer.AddScript({
+            param($script,$path,$signal)
+            $ErrorActionPreference='Stop'
+            . $script
+            $held=[IO.File]::Open($path,'Open','ReadWrite','None')
+            try{$signal['ready']=$true;[Threading.Thread]::Sleep(12)}finally{$held.Dispose()}
+            for($i=1;$i -le 250;$i++){
+                [IO.File]::WriteAllText($path+'.tmp',('{"seq":'+$i+',"utc_ms":'+(1000+$i)+'}'))
+                Publish-GameplayMovementView ($path+'.tmp') $path
+                [Threading.Thread]::Sleep(1)
+            }
+        }).AddArgument((Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')).AddArgument($aimProbe).AddArgument($signal)
+        $async=$writer.BeginInvoke()
+        $limit=[Diagnostics.Stopwatch]::StartNew()
+        while(!$signal.ContainsKey('ready') -and !$async.IsCompleted -and $limit.ElapsedMilliseconds -lt 3000){[Threading.Thread]::Sleep(1)}
+        $last=-1;$changes=0
+        do{
+            $sample=Read-GameplayAimSnapshot $aimProbe -RetryMilliseconds 80
+            Require ($sample.seq -ge $last -and $sample.utc_ms -eq 1000+$sample.seq) 'Torn or regressing aim snapshot.'
+            if($last -ne $sample.seq){$changes++}
+            $last=$sample.seq
+        }while(!$async.IsCompleted -and $limit.ElapsedMilliseconds -lt 5000)
+        $null=$writer.EndInvoke($async)
+        Require (!$writer.HadErrors -and $changes -gt 2 -and (Read-GameplayAimSnapshot $aimProbe).seq -eq 250) 'Concurrent sweep reads missed camera publications.'
+        Write-Output "AIM_REPLACEMENT_PASS observed=$changes writes=250"
+    }finally{$writer.Dispose()}
+    [IO.File]::WriteAllText($aimProbe,'x'*8193)
+    Refuses {Read-GameplayAimSnapshot $aimProbe}
+    [IO.File]::WriteAllText($aimProbe,'{"seq":')
+    Refuses {Read-GameplayAimSnapshot $aimProbe}
+    $passed+=4
+
     # The real worker runs in a separate runspace against a simulated console/log.
     # Only this private fixture overrides the exact-process gate and transport.
     $helper=(Join-Path $PSScriptRoot 'GameplayMovementHost.ps1').Replace("'","''")
@@ -165,6 +230,9 @@ function Start-Sleep([int]$Milliseconds){
     Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
 }
 function Assert-MineComeProbeContext($Context){
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct_cancel' -and $request.Command -match "GameplayMovementSample\('[a-f0-9]+',3,true\)"){
+        $Shared['FixtureCancel'].Cancel()
+    }
     if($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait' -and $request.Command.Contains('GameplayProjectileTrace')){
         $Shared['FixtureProjectileGuard']=[pscustomobject]@{Sequence=$pendingViewRequest.Sequence;DeadlineAt=$pendingViewRequest.DeadlineAt;RequestedUtcMs=$pendingViewRequest.RequestedUtcMs}
     }
@@ -179,7 +247,28 @@ $script:originalPublish=${function:Publish-GameplayMovementView}
 $script:originalPoseRead=${function:Read-GameplayMovementPose}
 $script:queuedView=''
 function Read-GameplayMovementPose {
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $viewTiming.DirectReplies){
+        if($pendingViewRequest){throw 'Direct dispatch bypassed the pose batch.'}
+        $paired=Read-GameplayAimSnapshot $ViewFile
+        $aim=Read-GameplayAimSnapshot $aimFile
+        if($paired.seq -ne $viewSequence -or $aim.seq -ne $paired.seq -or
+            $paired.utc_ms -ne $aim.utc_ms -or $paired.utc_ms -ne $Shared['FixtureSamples'][[string]$viewSequence].RequestedUtc){
+            throw 'Early camera acknowledgement was not paired before the next pose pass.'
+        }
+        $Shared['FixtureEarlyPair']=$true
+    }
     $pose=& $script:originalPoseRead @args
+    # A cold first pose read can outlast the 50 ms clock skew allowance.
+    # The next feed can legitimately be newer than the loop start.
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $CombatState.Begin -and !$Shared.ContainsKey('FixtureColdRead')){
+        Start-Sleep -Milliseconds 80
+        $published=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $guest=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$Identity.Run;world_id=$Identity.WorldId;
+            target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;
+            seq=1;utc_ms=$published;hurt_ack=0;hit=$null}
+        [IO.File]::WriteAllText($CombatState.SnapshotFile,($guest|ConvertTo-Json -Compress))
+        $Shared['FixtureColdRead']=$published
+    }
     if($script:queuedView){
         # Simulate an ACK arriving just after the outer early poll, while
         # the worker reads the next pose and builds its command batch.
@@ -211,7 +300,8 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[i
     # Stop successful camera fixtures at the requested matched pair. Polling
     # the previous snapshot from the controller can race the next early aim.
     # The pipeline case independently cancels DURING its final delayed write.
-    if($WorldBlocks -and $Destination -ceq $ViewFile -and $views+1 -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses){
+    if($WorldBlocks -and $Destination -ceq $ViewFile -and $views+1 -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses -and
+       ($Context.FixtureFault -notin @('direct','direct_fallback') -or $views -ge $Context.MinimumViews)){
         $Shared['FixtureCancel'].Cancel()
     }
     if($capture){$queueKey=if($Destination -ceq $ViewFile){'FixturePublications'}else{'FixtureAimPublications'};$Shared[$queueKey].Enqueue([pscustomobject]@{Sequence=[long]$capture.seq;UtcMs=[long]$capture.utc_ms;StartedUtc=$started;CompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()})}
@@ -232,7 +322,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $Shared['FixtureEarlyAimCount']++
         }
     }
-    if($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait'){
+    if($WorldBlocks -and $Context.FixtureFault -in @('projectile_wait','direct')){
         $combat=$null
         if($body.Contains('GameplayCombatBegin')){$combat=@{schema=1;run=$Identity.Run;event='begin';result='ready';active=$true;lock_policy_active=$true}}
         elseif($body.Contains('GameplayCombatEnd')){$combat=@{schema=1;run=$Identity.Run;event='terminal';result='explicit_stop';active=$false;timers_cancelled=$true;lock_policy_restored=$true}}
@@ -299,7 +389,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $r.event -eq 'view'){
+        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_cancel','direct_fallback') -and $r.event -eq 'view' -and
+           ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
+            $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
+            if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
+            [IO.File]::WriteAllText((Join-Path $Identity.CameraDirectory 'camera-reply.xml'),'<Data sample="'+$encoded+'" />')
+        }elseif($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $r.event -eq 'view'){
             Start-Sleep -Milliseconds 25
             if($r.seq -eq 1){[IO.File]::AppendAllText($Context.GameLog,$line)}
             else{$script:queuedView=$line}
@@ -368,6 +463,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # Run the production worker in all three requested perspectives. Deliberately
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
+        @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
         @{Perspective=1;Fault='cleanup_result'},@{Perspective=1;Fault='cleanup_active'},@{Perspective=1;Fault='cleanup_camera'},
         @{Perspective=1;Fault='cleanup_body'},@{Perspective=1;Fault='cleanup_hidden'},@{Perspective=1;Fault='cleanup_missing'},
@@ -378,6 +474,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
+        if($case.Fault -in @('direct','direct_fallback','direct_cancel')){
+            [IO.File]::Delete($reply)
+            $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
+        }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
         $shared['FixtureCommands']=[Collections.Concurrent.ConcurrentQueue[string]]::new()
         $shared['FixtureSamples']=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
         $shared['FixtureFlushes']=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
@@ -394,7 +494,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
-        $combatState=if($case.Fault -eq 'projectile_wait'){New-GameplayCombatState $identity $directory $expires}else{$null}
+        $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
+        if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
         $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($false).AddArgument($true).AddArgument($combatState)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
@@ -429,6 +530,26 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 'cleanup_type' {'Native gameplay camera/body cleanup proof missing.'}
             }
             Require ($s.Failure -ceq $expected -and $s.ViewCount -ge 3 -and $s.PoseCount -ge 3) "Native cleanup fault $($case.Fault) was accepted: $($s.Failure)"
+        }elseif($case.Fault -eq 'direct_cancel'){
+            Require (!$s.Failure -and $s.ViewTiming.DirectReplies -eq 2 -and
+                @($commands|Where-Object {$_.Contains('GameplayMovementSample(')}).Count -eq 2 -and
+                @($commands|Where-Object {$_.Contains('GameplayMovementEnd(')}).Count -eq 1) 'Cancelled camera batch was sent or cleanup was skipped.'
+        }elseif($case.Fault -in @('direct','direct_fallback')){
+            Require (!$s.Failure -and $s.ViewCount -ge 3 -and @($commands|Where-Object {$_ -match 'GameplayMovementViewChannel'}).Count -eq 1) "Direct camera channel failed: $($s.Failure)"
+            if($case.Fault -eq 'direct'){
+                Require ($s.ViewTiming.DirectReplies -ge 3 -and $s.ViewTiming.LogReplies -eq 0) 'Direct view was not consumed exactly once.'
+                Require ($shared.ContainsKey('FixtureEarlyPair')) 'The direct camera never exercised early paired publication.'
+                Require ($shared.ContainsKey('FixtureColdRead') -and $combatState.GuestSequence -eq 1 -and
+                    $combatState.GuestUtcMs -eq $shared['FixtureColdRead']) 'Cold pose handling lost a newer valid snapshot.'
+                Require (@($commands|Where-Object {$_.Contains('GameplayMovementPose(') -and $_.Contains('GameplayMovementSample(')}).Count -ge 2) 'Direct samples were not batched with available poses.'
+                $samples=$s.ViewTiming.Samples.ToArray()
+                for($n=1;$n -lt $samples.Count;$n++){
+                    Require ($samples[$n].RequestedUtcMs-$samples[$n-1].RequestedUtcMs -ge 19) 'Direct camera exceeded the 50 Hz budget.'
+                }
+                $passed+=3
+            }else{
+                Require ($s.ViewTiming.DirectReplies -eq 1 -and $s.ViewTiming.LogReplies -ge 2) 'Fallback reused an old direct reply.'
+            }
         }elseif($case.Fault -eq 'receipt_delay'){
             Require (-not $s.Failure -and $s.ViewCount -eq 1 -and $s.LastView.seq -ge 2) 'Late receipt did not exercise the original250ms publication limit.'
             $aim=Get-Content -LiteralPath $aimFile -Raw|ConvertFrom-Json;$view=Get-Content -LiteralPath $viewFile -Raw|ConvertFrom-Json

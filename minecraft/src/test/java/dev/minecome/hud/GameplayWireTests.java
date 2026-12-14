@@ -58,6 +58,17 @@ public final class GameplayWireTests {
     private static void sideFrusta(){
         var eye=net.minecraft.util.math.Vec3d.ZERO;
         var view=new GameplayWorldRenderer.View(eye,new net.minecraft.util.math.Vec3d(0,0,-1),new net.minecraft.util.math.Vec3d(0,1,0),1.2);
+        var main=GameplayBlockViews.primary(view);
+        var mainPlanes=main.planes();
+        check(Math.abs(main.tanX()/main.tanY()-1280.0/720)<1e-9);
+        check(GameplayBlockViews.visible(mainPlanes,BlockPos.ORIGIN,eye));
+        check(GameplayBlockViews.visible(mainPlanes,new BlockPos(0,0,-8),eye));
+        check(!GameplayBlockViews.visible(mainPlanes,new BlockPos(0,0,5),eye));
+        check(!GameplayBlockViews.visible(mainPlanes,new GroundPatch.Slab(-30,-3,2,30,1,4),eye));
+        for(int sx:new int[]{-1,1})for(int sy:new int[]{-1,1}){
+            var corner=main.forward().add(main.right().multiply(main.tanX()*sx)).add(main.up().multiply(main.tanY()*sy)).multiply(16);
+            check(GameplayBlockViews.visible(mainPlanes,BlockPos.ofFloored(corner),eye));
+        }
         check(GameplayBlockViews.pack(view,java.util.List.of(new net.minecraft.util.math.BlockPos(0,0,-8))).isEmpty());
         var behind=GameplayBlockViews.pack(view,java.util.List.of(new net.minecraft.util.math.BlockPos(0,0,5)));
         check(!behind.isEmpty()&&behind.size()<=5);

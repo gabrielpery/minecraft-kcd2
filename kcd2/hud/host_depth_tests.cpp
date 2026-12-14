@@ -11,8 +11,65 @@
 using namespace minecome::host_depth;
 static void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 
+static void upload_checks() {
+    alignas(64) std::array<std::byte,max_constant_bytes+64> input;
+    for(std::size_t i=0;i<input.size();++i)input[i]=std::byte((i*97+i/13)&255);
+    upload_observations snapshot;
+    for(const auto offset:{0u,1u,8u,15u,16u,32u})for(const bool stream:{false,true}){
+        for(const auto n:{1u,15u,16u,17u,31u,32u,63u,64u,65u,1136u,4095u,4096u}){
+            snapshot.first.fill(std::byte{0xab});snapshot.second.fill(std::byte{0xcd});
+            snapshot.read(input.data()+offset,n,stream);
+            check(snapshot.size==n && snapshot.coherent() &&
+                  std::memcmp(snapshot.first.data(),input.data()+offset,n)==0,"independent upload reads match source bytes");
+            if(n<max_constant_bytes)check(snapshot.first[n]==std::byte{0xab} && snapshot.second[n]==std::byte{0xcd},"partial vector does not overwrite tail");
+            snapshot.second[n-1]^=std::byte{1};
+            check(!snapshot.coherent(),"last byte disagreement rejects mapped range");
+        }
+    }
+    snapshot.read(input.data(),0);check(!snapshot.coherent(),"zero length ruled out");
+    snapshot.read(input.data(),max_constant_bytes+1);check(!snapshot.coherent(),"oversized range ruled out");
+    snapshot.read(nullptr,1136);check(!snapshot.coherent(),"null mapping ruled out");
+}
+
+// Optional local comparison on a CPU mapping. Never a test pass threshold
+// or an estimate of the driver's mapping cost or KCD2 frame time.
+static void upload_timing() {
+    constexpr std::size_t bytes=1136; // Size confirmed by the installed fixture below.
+    const auto release=[](void *p){VirtualFree(p,0,MEM_RELEASE);};
+    std::unique_ptr<void,decltype(release)> wc(
+        VirtualAlloc(nullptr,max_constant_bytes,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE|PAGE_WRITECOMBINE),release);
+    if(!wc){std::cout<<"UPLOAD_TIMING skipped=write_combine_unavailable\n";return;}
+    alignas(64) std::array<std::byte,bytes> expected;
+    for(std::size_t i=0;i<bytes;++i)expected[i]=std::byte((31*i+i/43)&255);
+    std::memcpy(wc.get(),expected.data(),bytes);
+    MemoryBarrier();
+    upload_observations snapshot;
+    auto measure=[&](bool streaming){
+        constexpr int repeats=128;
+        const auto start=std::chrono::steady_clock::now();
+        for(int i=0;i<repeats;++i){
+            snapshot.read(wc.get(),bytes,streaming);
+            check(snapshot.coherent(),"write-combined observations disagree");
+        }
+        const auto duration=std::chrono::steady_clock::now()-start;
+        check(std::memcmp(snapshot.first.data(),expected.data(),bytes)==0,"write-combined mapping bytes differ");
+        return std::chrono::duration<double,std::micro>(duration).count()/repeats;
+    };
+    measure(false);measure(true);
+    std::array<double,9> baseline{},candidate{};
+    for(std::size_t i=0;i<baseline.size();++i){
+        if(i%2){candidate[i]=measure(true);baseline[i]=measure(false);}
+        else{baseline[i]=measure(false);candidate[i]=measure(true);}
+    }
+    std::sort(baseline.begin(),baseline.end());std::sort(candidate.begin(),candidate.end());
+    std::cout<<"UPLOAD_TIMING mapping=PAGE_WRITECOMBINE bytes="<<bytes<<" sse41="<<upload_streaming_supported()
+             <<" memcpy_pair_median_us="<<baseline[4]<<" guarded_pair_median_us="<<candidate[4]<<"\n";
+}
+
 int wmain(int argc,wchar_t **argv) {
     try {
+        upload_checks();
+        if(argc==2 && std::wstring(argv[1])==L"--upload-timing"){upload_timing();return 0;}
         {
             struct bindings {
                 std::uint64_t pipeline{12},root_layout{43};
@@ -466,7 +523,7 @@ float4 main(float4 position:SV_Position):SV_Target {
                 "installed reflected offsets match independent dxc dump");
             FreeLibrary(module);
             std::cout << "host_depth_actual_installed_dxil_reflection PASS register=0 space=" << expected_space << " size=1136\n";
-        } else check(argc==1,"expected no args or shader+compiler fixture paths and optional expected register space");
+        } else check(argc==1,"expected no args, --upload-timing, or shader+compiler fixture paths and optional expected register space");
         std::cout << "host_depth_reflection_and_projection PASS\n";
         return 0;
     } catch (const std::exception &error) {

@@ -143,11 +143,18 @@ final class GameplayBlockViews {
         }
         return true;
     }
-    static Face[] sides(GameplayWorldRenderer.View view){
+    static Face primary(GameplayWorldRenderer.View view){
         var f=view.forward().normalize();
         var r=f.crossProduct(view.up()).normalize();
         var u=r.crossProduct(f);
+        // The 560-row primary viewport still uses the full framebuffer lens.
         double b=Math.tan(view.verticalFovRadians()*.5),a=b*(1280.0/720);
+        return new Face(-1,f,r,u,a,b);
+    }
+    static Face[] sides(GameplayWorldRenderer.View view){
+        var main=primary(view);
+        var f=main.forward();var r=main.right();var u=main.up();
+        double a=main.tanX(),b=main.tanY();
         return new Face[]{
             new Face(0,r,u,1/a,b/a),new Face(1,r.negate(),u,1/a,b/a),
             new Face(2,f.negate(),u,a,b),

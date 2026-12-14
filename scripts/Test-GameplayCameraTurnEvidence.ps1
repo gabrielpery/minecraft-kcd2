@@ -2,7 +2,7 @@
 # Read-only replay of a Play smoke with a scripted camera sweep. Counters prove
 # compositor execution. They cannot measure pixel error or physical input lag.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$RequireContinuousTurns)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -30,6 +30,26 @@ if($run -cnotmatch '^[a-f0-9]{32}$' -or $proof.result -cne 'passed' -or !$proof.
    $movement.Failure -or !$movement.ResourcesClosed -or $movement.Terminal.run -cne $run -or
    $movement.Terminal.result -cne 'explicit_stop' -or $movement.LastView.run -cne $run){throw 'Missing matching Play, world rendering or normal shutdown evidence.'}
 $capture=$session.capture
+$worldReads=$null
+if($capture.PSObject.Properties['direct_world_reads']){
+    if($capture.direct_world_pairs -lt 0 -or $capture.direct_world_pairs -gt $capture.enqueued -or
+       $capture.direct_world_discarded -lt 0 -or $capture.direct_world_busy_fallbacks -lt 0 -or
+       $capture.direct_world_reads -ne ($capture.direct_world_pairs+$capture.direct_world_discarded)){
+        throw 'Unaccounted direct world capture.'
+    }
+    $worldReads=[ordered]@{paired=$capture.direct_world_pairs;discarded=$capture.direct_world_discarded;busy=$capture.direct_world_busy_fallbacks}
+}
+$replyCounts=$null
+if($movement.ViewTiming.PSObject.Properties['DirectReplies']){
+    $vt=$movement.ViewTiming
+    # A prefetched reply can be admitted just before cancellation and still
+    # be awaiting the normal pose pass. There is at most one such reply.
+    $accepted=$vt.DirectReplies+$vt.LogReplies
+    if($vt.DirectReplies -lt 0 -or $vt.LogReplies -lt 0 -or $accepted -lt $vt.Count -or $accepted -gt $vt.Count+1){
+        throw 'Camera reply counts differ from completed requests.'
+    }
+    $replyCounts=[ordered]@{direct=$vt.DirectReplies;log=$vt.LogReplies}
+}
 $axes=$null
 if($capture.PSObject.Properties['orientation_timing']){
     $axes=$capture.orientation_timing
@@ -247,6 +267,11 @@ if($sweep[0].PSObject.Properties['observed_utc_ms']){
         reverse_frames=if($surround){$b.depth.reverse_frames-$a.depth.reverse_frames}
     }
 }
+if($RequireContinuousTurns -and (!$tagged -or !$pan -or !$turnWindow -or
+    $turnWindow.considered -lt $pan.considered -or $turnWindow.skipped_world_frames -ne 0 -or
+    $turnWindow.basis_rejections -ne 0 -or $pan.skipped_world_frames -ne 0)){
+    throw 'Camera turn coverage was incomplete. Replay without -RequireContinuousTurns to inspect the counters.'
+}
 $tail=$movement.ViewTiming.Samples
 [pscustomobject][ordered]@{
     run=$run;normal_shutdown=$true;physical_input_verified=$false;visual_verified=$false
@@ -270,7 +295,15 @@ $tail=$movement.ViewTiming.Samples
     sweep_run_tagged=$tagged;sweep_views=$views.Count;sweep_direction_changes=$changes
     negative_x_range=@($x.Minimum,$x.Maximum);z_range=@($z.Minimum,$z.Maximum)
     sweep_first_observation_age_ms=Get-Distribution $views.age
+    # Include repeated observations here only. The reader of the current
+    # aim file can see the same confirmed view between publications.
+    sweep_poll_age_ms=Get-Distribution $sweep.age
     orientation_age_at_draw_ms=$axes
+    camera_replies=$replyCounts;direct_world_readback=$worldReads
+    movement_host_requests=$movement.RequestCount;published_views=$movement.ViewCount
+    tail_request_interval_ms=if($tail.Count -gt 1){
+        Get-Distribution @(for($i=1;$i -lt $tail.Count;$i++){$tail[$i].RequestedUtcMs-$tail[$i-1].RequestedUtcMs})
+    }
     tail_request_to_aim_ms=Get-Distribution @(foreach($r in $tail){if($r.AimPublished){$r.AimPublicationUtcMs-$r.RequestedUtcMs}})
     tail_aim_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published -and $r.AimPublished){$r.ViewPublicationUtcMs-$r.AimPublicationUtcMs}})
     tail_request_to_view_ms=Get-Distribution @(foreach($r in $tail){if($r.Published){$r.ViewPublicationUtcMs-$r.RequestedUtcMs}})

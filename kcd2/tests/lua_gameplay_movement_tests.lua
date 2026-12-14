@@ -221,6 +221,73 @@ local function perspective_fixture()
  function f:finishPerspective()MineCome.GameplayMovementEnd(A);for i=1,3 do if MineCome._gameplay_movement.active then self:fire('cleanup',.05)end end;eq(self:activeTimers(),0)end
  return f
 end
+local evidence_suffix='/runtime/evidence/gameplay-kcd-20261214-112233-'..A
+local view_dir='D:/Projects (x86)/Mine.Come-v1_2'..evidence_suffix
+test('camera reply directory belongs to one active run before first pose and view',function()
+ local f=fixture();eq(MineCome.GameplayMovementViewChannel(A,view_dir),false)
+ eq(f:begin(),true);eq(MineCome.GameplayMovementViewChannel(A,view_dir),false);MineCome.GameplayMovementEnd(A)
+ f=perspective_fixture();eq(f:beginPerspective(),true);eq(MineCome.GameplayMovementViewChannel(B,view_dir),false)
+ local atLimit='C:/'..string.rep('a',215-3-#evidence_suffix)..evidence_suffix
+ for _,dir in ipairs({false,42,'','C:',view_dir..'/',view_dir..'/camera-reply.xml',view_dir:sub(1,-33)..B,
+  'C:/extra'..evidence_suffix:gsub('112233','11223'),'C:/extra'..evidence_suffix:gsub('20261214','202614'),
+  'C:/extra'..evidence_suffix:gsub('evidence','other'),'C:/x'..atLimit:sub(3),'//'..view_dir,
+  'A:relative'..evidence_suffix,'/tmp'..evidence_suffix,'D:\\Test'..evidence_suffix,
+  'C:/a//b'..evidence_suffix,'C:/a/../b'..evidence_suffix,'C:/.'..evidence_suffix,
+  'C:/d.'..evidence_suffix,'C:/d '..evidence_suffix,'C:/nul.txt'..evidence_suffix,
+  'C:/aux'..evidence_suffix,'C:/COM4'..evidence_suffix,'C:/lpT1.dat'..evidence_suffix,
+  'C:/x:y'..evidence_suffix,'C:/x\0y'..evidence_suffix,'C:/a\nb'..evidence_suffix,
+  "C:/quote'"..evidence_suffix,'C:/a%b'..evidence_suffix})do
+  local ok,why=MineCome.GameplayMovementViewChannel(A,dir);eq(ok,false);eq(why,'view_channel_path')
+ end
+ eq(MineCome.GameplayMovementViewChannel(A,nil),false)
+ eq(MineCome.GameplayMovementViewChannel(A,atLimit),true);eq(MineCome.GameplayMovementViewChannel(A,view_dir),false)
+ f:finishPerspective();eq(MineCome.GameplayMovementViewChannel(A,view_dir),false)
+ f=perspective_fixture();f:beginPerspective();eq(f:pose(1,0,1,2,3,0),true)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir),false);f:finishPerspective()
+ f=perspective_fixture();f:beginPerspective();eq(MineCome.GameplayMovementSample(A,1,true),true)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir),false);f:finishPerspective()
+end)
+test('camera XML preserves logged JSON exactly and leaves other events on the log',function()
+ local function sample(f)
+  eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+  eq(MineCome.GameplayMovementSample(A,8,true),true)
+ end
+ local reference=perspective_fixture();reference:beginPerspective();sample(reference)
+ local expected=reference.logs[#reference.logs]:sub(#'[MineComeGameplayMovement] '+1)
+ reference:finishPerspective()
+ local f=perspective_fixture();local captured={}
+ CryAction.SaveXML=function(definition,output,data)
+  captured[#captured+1]={definition=definition,output=output,sample=data.sample};return true
+ end
+ eq(f:beginPerspective(),true);eq(#captured,0);f:lastReason('ready')
+ local count=#f.raw_logs
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir),true);sample(f)
+ eq(#captured,1);eq(#f.raw_logs,count);eq(captured[1].sample,expected)
+ eq(captured[1].definition,view_dir..'/camera-layout.xml');eq(captured[1].output,view_dir..'/camera-reply.xml')
+ eq(MineCome.GameplayMovementSample(A,9,true),true);eq(#captured,2);eq(#f.raw_logs,count)
+ assert(captured[2].sample:find('"seq":9,',1,true))
+ f:finishPerspective();f:lastReason('explicit_stop');eq(#captured,2)
+end)
+test('failed or missing XML binding logs the original view and disables further writes',function()
+ for _,fault in ipairs({'missing','throw','false','nil','truthy'})do
+  local f=perspective_fixture();f:beginPerspective()
+  local attempts,written=0,nil
+  if fault~='missing' then CryAction.SaveXML=function(_,_,data)
+   attempts=attempts+1;written=data.sample
+   if fault=='throw' then error('write refused')elseif fault=='false' then return false elseif fault=='truthy' then return 1 end
+  end end
+  eq(MineCome.GameplayMovementViewChannel(A,view_dir),true)
+  eq(f:pose(1,0,1,2,3,1),true);f:fire('tick',.01)
+  local count=#f.raw_logs
+  local ok,why=MineCome.GameplayMovementSample(A,7,true);eq(ok,true);eq(why,'camera_pending');eq(attempts,0)
+  f:fire('tick',.01);eq(#f.raw_logs,count+2);eq(f.raw_logs[#f.raw_logs],'[MineComeGameplayViewFlush] '..A)
+  if written then eq(f.logs[#f.logs],'[MineComeGameplayMovement] '..written)end
+  eq(attempts,fault=='missing' and 0 or 1)
+  CryAction.SaveXML=function()attempts=attempts+1;return true end
+  eq(MineCome.GameplayMovementSample(A,8,true),true);eq(attempts,fault=='missing' and 0 or 1)
+  eq(#f.raw_logs,count+4);assert(f.logs[#f.logs]:find('"seq":8,',1,true));f:finishPerspective()
+ end
+end)
 test('perspective is explicit and initial first person remains camera-write free',function()
  local f=perspective_fixture();eq(MineCome.GameplayMovementBegin(A,1000,-10,10,-10,10,-10,10,false,'true'),false)
  eq(f:beginPerspective(),true);eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)

@@ -152,6 +152,19 @@ local function emit(p,event,result,s,seq)
  if event=='terminal' and result=='native_input_or_velocity' and p.rejected_motion then local d=p.rejected_motion;local r=d.reaction
   t=t:sub(1,-2)..',"rejected_motion":{"sampled_engine_seconds":'..number(d.at)..',"velocity":'..vec(d.velocity)..',"position":'..vec(d.position)..',"last_owned":'..vec(d.last_owned)..',"guest_target":'..vec(d.target)..',"source_age_ms":'..number(d.source_age_ms)..',"reaction_reason":'..quote(r.reason)..',"injury_age_ms":'..number(r.injury_age_ms)..',"guest_hurt_ack":'..number(r.guest_hurt_ack)..',"guest_hurt_age_ms":'..number(r.guest_hurt_age_ms)..',"native_health":'..number(r.native_health)..',"native_maximum":'..number(r.native_maximum)..'}}'
  end
+ -- KCD2 1.5.5 script_bind.zip, CScriptBindAction__SaveXML. The binding
+ -- takes definition file, output file and a data table in that order.
+ -- https://www.cryengine.com/docs/static/engines/cryengine-3/categories/1638401/pages/1933313
+ -- Only a confirmed write replaces the matching camera log record. If
+ -- unavailable, fall through with the exact same sample, including its time.
+ if event=='view' and p.view_channel then
+  local save=field(CryAction,'SaveXML')
+  if type(save)=='function' then
+   local ok,written=pcall(save,p.view_channel..'/camera-layout.xml',p.view_channel..'/camera-reply.xml',{sample=t})
+   if ok and written==true then return true end
+  end
+  p.view_channel=false
+ end
  local ok,v=pcall(System.LogAlways,'[MineComeGameplayMovement] '..t)
  if ok and v~=false and event=='view' then
   -- A deferred camera readback can emit after the console request's marker.
@@ -401,6 +414,26 @@ function MineCome.GameplayMovementBegin(run,duration_ms,minx,maxx,miny,maxy,minz
  if not arm(p,'hard','MineCome_GameplayMovementExpiry',duration_ms) or not arm(p,'tick','MineCome_GameplayMovementTick',1) then finish(p,'initial_timer_failed');return false,'initial_timer_failed' end
  if p.allow_perspective and not draw_body(p,1) then finish(p,'body_baseline_failed');return false,'body_baseline_failed' end
  if not emit(p,'begin','ready',s) then finish(p,'log_failed');return false,'log_failed' end
+ return true,'ready'
+end
+-- One opt-in per perspective session, before the first pose or camera
+-- query. Never take a filename or allow directory traversal / Windows aliases.
+local function view_directory(dir,run)
+ if type(dir)~='string' or #dir>215 or not dir:match('^[A-Za-z]:/[A-Za-z0-9 _.()/%-]+$') or dir:find('//',1,true) then return false end
+ if not dir:match('/runtime/evidence/gameplay%-kcd%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-'..run..'$') then return false end
+ for segment in dir:sub(4):gmatch('[^/]+') do
+  if segment:match('[ .]$') then return false end
+  local device=segment:match('^[^.]*'):upper():gsub(' +$','')
+  if device=='CON' or device=='PRN' or device=='AUX' or device=='NUL' or device:match('^COM[1-9]$') or device:match('^LPT[1-9]$') then return false end
+ end
+ return true
+end
+function MineCome.GameplayMovementViewChannel(run,dir)
+ local p=state.active
+ if not token(run) or not p or p.run~=run or p.stopping or p.terminal or not p.allow_perspective then return false,'inactive' end
+ if p.sequence~=0 or p.view_sequence~=0 or p.view_channel~=nil then return false,'view_channel_unavailable' end
+ if not view_directory(dir,run) then return false,'view_channel_path' end
+ p.view_channel=dir
  return true,'ready'
 end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding)

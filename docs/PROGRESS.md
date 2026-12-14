@@ -1,5 +1,82 @@
 # MineCome progress — 2026-12-14
 
+## Camera delivery and Play performance
+
+**Built and installed.** The native add-on reads aligned, verified D3D12
+upload ranges with SSE4.1 where available. It still compares two complete
+reads and falls back to normal copies for other CPUs and addresses. Play
+in Minecraft skips offscreen geometry and stages world colour, depth and
+the foreground with a single fence. At 1280×720 that avoids an intermediate
+7.37 MB copy per frame. Resolution and the 60 FPS guest cap are unchanged.
+
+KCD2 sends the original, confirmed camera sample through a session-specific
+XML file. This removes the wait for the game log to flush. The log remains
+available on unsupported paths and after a failed write. The host publishes
+aim and walking direction from the same sample before processing the next
+pose. The sweep now allows Windows to replace the aim file while it reads
+one complete version. An earlier run stopped recording during the file
+conflict and is excluded from the comparison.
+
+**Live, offline Play.** Same PC, same copied six-block save, new KCD2 tools
+process each time. Each session ran for 54 seconds. The native counters span
+45 seconds including 15 seconds of panning. Timing pairs show the median
+and 95th percentile of the last 64 camera requests.
+
+| 14 December build | KCD2 FPS | Pan FPS | Minecraft images/s | Uploads/s | Request to aim | Request to walking direction | Interval between requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same-day reference | 89.50 | 94.07 | 59.28 | 56.99 | 54 / 66 ms | 58 / 69 ms | 57 / 67 ms |
+| Direct replies | 98.71 | 104.31 | 59.38 | 57.80 | 15 / 23 ms | 16 / 24 ms | 36 / 58 ms |
+| Batched camera and pose | 94.28 | 100.77 | 59.38 | 57.49 | 18 / 23 ms | 19 / 25 ms | 29 / 49 ms |
+| Batched with startup fix | 91.92 | 98.25 | 59.32 | 58.18 | 17 / 23 ms | 19 / 25 ms | 29 / 50 ms |
+
+The two batched runs made 1,760 and 1,708 host requests versus 2,560 in
+the reference and 2,623 with standalone prefetch. Both kept the available
+direction fresher between requests. At every sweep poll, including repeated
+reads, the age distribution fell from 80 / 108 ms in the reference to
+34 / 59 ms with direct replies and 30 / 55 then 30 / 54 ms with batching.
+We kept batching for that consistency and lower request count. The standalone
+run had the highest KCD2 rate. These are individual measurements in a
+variable scene. No general FPS gain is guaranteed.
+
+The initial direct run covered 2,558/2,558 turn frames. The batched runs
+covered 2,449/2,449 and 2,387/2,387, including the sharp turns and reset.
+The last run missed five frames at startup. It paired 3,235 world captures
+with no abandoned or busy slots. At the Minecraft draw, direction age was
+9 / 16 ms. Capture to native upload was 19 / 26 ms, down from 22 / 28 ms.
+The real shader replayed a frozen pre-turn image through 150.13° with
+99.82% intersection over union against an independent wall silhouette.
+Play reopened the same six blocks and shut down normally. These are
+scripted camera and compositor checks. Physical mouse-to-display latency
+and perceived blur are still unmeasured.
+
+**Reliability.** A repeat stopped during first-pose processing. The worker
+had taken its timestamp before parsing the pose, so a fresh guest file
+could appear more than 50 ms in the future. An 80 ms delay reproduced the
+same failure in the worker test. Refreshing the comparison clock after the
+pose read fixed the test without changing timestamps or widening the skew
+or expiry limits. The failed run has no performance result.
+
+**Automated checks.** The 69 worker checks include cancellation at the
+dispatch boundary, fallback to the buffered log and 250 competing atomic
+replacements of the aim file after a deliberate lock. The reader observed
+all 251 versions including the initial file. Six combined worker checks,
+the guest snapshot validation tests, the Lua movement tests and six native
+suites passed. The Java checks passed for gameplay wire (881), HUD stream
+(637) and input (353). The Play save matched all 22 original SHA-256 hashes.
+
+**Third-person regression with direct replies.** The recording fixture
+passed six strides in each perspective, inventory suppression, collision
+generation checks and first-person return. Native depth and reprojection
+checks admitted all 419 stationary presentations and 989/990 during the
+walking sequence. The skipped frame moved the eye about 5 m during a
+perspective switch, beyond the 4 m reprojection limit. This fixture uses
+a different capture cadence from Play.
+
+**Final batched build.** The same third-person sequence and cleanup passed
+in a fresh process. All 416 stationary frames and 965/966 walking frames
+were reprojected. The same five-metre perspective change accounted for the
+one skipped frame. The camera and player body were restored at shutdown.
+
 ## Faster movement updates and offscreen blocks
 
 **Implemented, built and installed.** The Play bridge publishes the last
@@ -19,9 +96,9 @@ use the final 64 game-thread requests in each run.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 13 Dec | 92.73 | 98.33 | 59.34 | 57.03 | 17 / 25 ms | 69 / 82 ms |
 | 14 Dec before offscreen check | 89.21 | 93.13 | 59.27 | 56.88 | 3 / 11 ms | 58 / 71 ms |
-| 14 Dec installed | 90.00 | 95.34 | 59.22 | 56.98 | 3 / 10 ms | 58 / 71 ms |
+| 14 Dec offscreen check | 90.00 | 95.34 | 59.22 | 56.98 | 3 / 10 ms | 58 / 71 ms |
 
-The installed run processed all 2,325 frames around the turns, including
+The offscreen check processed all 2,325 frames around the turns, including
 five reverse views. Its first counter included all 12 initial omissions.
 It skipped 1,731 offscreen strips. The frozen 150° turn reached 99.83%
 intersection over union with the independent wall silhouette. Direct and

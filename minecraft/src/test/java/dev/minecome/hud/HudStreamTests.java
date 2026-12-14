@@ -26,6 +26,7 @@ public final class HudStreamTests {
         rejects(()->new HudStreamLayout(1280,720,0),"automatic GUI scale refused");
         var id=new HudStreamProducer.Identity("0123456789abcdef0123456789abcdef",123,0x0102030405060708L,1_800_000_000_000L);
         layeredFrames(id);
+        splitWorldReadback();
         exhaustiveLayerConversion();
         byte[] bytes=HudStreamProducer.header(id,456,0x1122334455667788L,9,1_700_000_000_000L,2,1,3,1,1);
         var b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
@@ -184,6 +185,24 @@ public final class HudStreamTests {
         check(Arrays.equals(frame.bottomUp(),flat),"Layered frame retains lazy legacy fixture pixels");
         rejects(()->new HudStreamProducer.Frame(1,2,null,1235,0,0,"{}",new byte[23]),"Truncated depth plane rejected");
         check(HudStreamProducer.GAMEPLAY_MAPPING_BYTES==256+1920*1080*12&&HudStreamProducer.MAPPING_BYTES==256+1920*1080*4,"Schema3 mapping reserves all planes while schema1 remains unchanged");
+    }
+    private static void splitWorldReadback(){
+        var stage=new HudReadback.WorldStage();
+        check(!stage.pending()&&stage.captureUtc(7)==7,"Ordinary capture uses its own UTC");
+        stage.reserve(2,41,1280,720,100);
+        check(stage.pending()&&stage.require(41,1280,720)==2&&stage.captureUtc(116)==100,
+                "The overlay completes the reserved PBO with the earlier world timestamp");
+        for(Runnable invalid:List.<Runnable>of(()->stage.reserve(0,41,1280,720,117),
+                ()->stage.require(42,1280,720),()->stage.require(41,720,1280),()->stage.require(41,1280,721))){
+            try{invalid.run();throw new AssertionError("Nested or mismatched split read accepted");}
+            catch(IllegalStateException expected){check(stage.require(41,1280,720)==2,"Mismatch preserves original reservation for cleanup");}
+        }
+        check(stage.release()==2&&!stage.pending()&&stage.captureUtc(117)==117,"Cancelled render drops its slot and UTC");
+        try{stage.require(41,1280,720);throw new AssertionError("Unpaired overlay accepted");}
+        catch(IllegalStateException expected){check(stage.release()==-1,"Prior reservation cannot replay");}
+        stage.reserve(0,43,640,360,118);
+        check(stage.require(43,640,360)==0&&stage.captureUtc(130)==118&&stage.release()==0,
+                "A fresh render may reuse the ring after cancellation");
     }
     private static void exhaustiveLayerConversion(){
         int width=256,height=256,row=width*4,plane=row*height;byte[] input=new byte[plane*3];
