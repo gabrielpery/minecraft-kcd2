@@ -23,7 +23,14 @@ std::wstring module_path(HMODULE module = nullptr);
 // Fixed local regular files only; bounded cancellable worker reads. No render use.
 bool read_file(const std::wstring &path, std::uint64_t maximum, HANDLE stop,
                std::vector<std::uint8_t> *bytes, std::string *sha256);
-struct RowBand { std::uint32_t top=0,bottom=0; }; // Bottom is exclusive.
+struct RowBand {
+    std::uint32_t top=0,bottom=0,left=0,right=0; // Bottom and right are exclusive.
+    std::uint32_t pixels() const noexcept { return (bottom-top)*(right-left); }
+    // Pack a rectangle at the start of its reserved rows. D3D12 requires
+    // 256-byte pitches even on unaligned widths in the full-image path.
+    std::uint32_t upload_pitch() const noexcept { return ((right-left)*4+255u)&~255u; }
+    void stage(std::uint8_t *destination,const std::uint8_t *source,std::uint32_t source_pitch) const noexcept;
+};
 struct RowUpdates {
     // A zero base forces the complete image, including at startup. A nonzero
     // base with no bands means only camera/observation metadata changed.

@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
-      [ValidateSet('Wall','Pillars')][string]$Replay)
+      [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -18,8 +18,13 @@ if($fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or $fixtur
    $instance -eq (Join-Path $script:mcGameplayRoot 'runtime/gameplay/play/instance') -or !$fixture.cells.Count){
     throw 'Camera sweeps require a separate, prepared block fixture.'
 }
+$walk=$Replay -eq 'Courtyard'
+if($walk){
+    . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+    Assert-GameplayCourtyard $fixture.cells
+}
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -76,6 +81,21 @@ $sweep={
         try{$file.Write($bytes,0,$bytes.Length)}finally{$file.Dispose()}
     }
     Start-Sleep -Seconds 5
+    if($Walking){
+        # A guest can publish frames while KCD2 is in the background.
+        # Wait for the compositor's own input lease on this exact run.
+        # Do not start scripted camera or movement on guest readiness alone.
+        $renderLog=Join-Path (Split-Path -Parent $ctx.GamePath) 'ReShade.log'
+        $armed='"event":"input_armed","run":"'+$Run+'","reason":"","host_state":1,"guest_state":1'
+        $until=[DateTime]::UtcNow.AddSeconds(16)
+        while(!((Get-Content -LiteralPath $renderLog -Tail 300) -like ('*'+$armed+'*'))){
+            Assert-MineComeProbeContext $ctx
+            if([DateTime]::UtcNow -ge $until -or (Test-Path -LiteralPath $stop)){
+                throw 'Courtyard test requires an active foreground KCD2 compositor and input lease.'
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    }
     Save-TurnAtlas 'turn-before.bin'
     $panShot=0
     Start-Sleep -Seconds 2
@@ -84,6 +104,12 @@ $sweep={
         if($value -isnot [ValueType] -or ![double]::IsFinite($value)){throw 'Invalid camera origin.'}
     }
     $samples=[Collections.Generic.List[object]]::new()
+    if($Walking){
+        $marker=Join-Path $Directory 'courtyard-walk.start'
+        # Publish only after closing the file. The client polls every tick.
+        [IO.File]::WriteAllText("$marker.tmp",$Run)
+        [IO.File]::Move("$marker.tmp",$marker)
+    }
     $clock=[Diagnostics.Stopwatch]::StartNew()
     # Same official camera calls as kcd2/probes/perspective_probe.lua. The
     # angular speed rises during the run. Sample the returned KCD view rather
@@ -96,11 +122,19 @@ $sweep={
             $x=-[math]::Sin($pan)*[Math]::Cos($tilt)
             $y=-[math]::Cos($pan)*[Math]::Cos($tilt)
             $z=[math]::Sin($tilt)
-            Invoke-MineComeProbeConsole $ctx "#CryAction.SetViewCamera({x=$($p.x),y=$($p.y),z=$($p.z)},{$x,$y,$z})"
+            if($Walking){
+                # Follow confirmed feet on the game thread, as read in
+                # movement_session.lua snapshot(). Only the view is scripted.
+                Invoke-MineComeProbeConsole $ctx "#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
+            }else{
+                Invoke-MineComeProbeConsole $ctx "#CryAction.SetViewCamera({x=$($p.x),y=$($p.y),z=$($p.z)},{$x,$y,$z})"
+            }
             Start-Sleep -Milliseconds 12
             $v=Read-SweepView
             $observed=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            $samples.Add(@{run=$Run;t=$t;seq=$v.seq;x=$v.camera_direction.x;z=$v.camera_direction.z;age=$observed-$v.utc_ms;observed_utc_ms=$observed})
+            $sample=@{run=$Run;t=$t;seq=$v.seq;x=$v.camera_direction.x;z=$v.camera_direction.z;age=$observed-$v.utc_ms;observed_utc_ms=$observed}
+            if($Walking){$sample.eye=$v.camera_origin}
+            $samples.Add($sample)
             # Sample actual guest layouts on both sides of a pan and
             # during a faster crossing. Keep the wall benchmark unchanged.
             if($CapturePan -and (
@@ -120,13 +154,13 @@ $job=$null
 $saved=$null
 $sessionFailure=$null
 try{
-    & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds 54 | ForEach-Object {
+    & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds 54 -CourtyardCheck:$walk | ForEach-Object {
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_READY run=([0-9a-f]{32}) stop_file=(.+)$'){
             if($job){throw 'Duplicate Play activation.'}
             $run=$Matches[1]
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars')
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -145,7 +179,7 @@ if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
 $report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns
 if($Replay){
-    $result=& (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Pillars:($Replay -eq 'Pillars') -DuringSweep:($Replay -eq 'Pillars')
+    $result=& (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Pillars:($Replay -eq 'Pillars') -DuringSweep:($Replay -eq 'Pillars' -or $walk) -Courtyard:$walk
     $report | Add-Member -NotePropertyName shader_replay -NotePropertyValue $result
 }
 $report

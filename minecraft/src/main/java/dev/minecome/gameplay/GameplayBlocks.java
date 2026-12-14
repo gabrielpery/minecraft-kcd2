@@ -60,6 +60,10 @@ public final class GameplayBlocks {
     private final Map<GameplayBlocksLedger.Cell,String> serverCells=new TreeMap<>();
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverContainers=new HashMap<>();
     private final AtomicReference<Map<GameplayBlocksLedger.Cell,String>> owned=new AtomicReference<>();
+    // Client thread only. Each server revision replaces the immutable owner
+    // map. A client prediction can change a state without changing that map.
+    private Map<GameplayBlocksLedger.Cell,String> renderedRevision;
+    private Map<BlockPos,BlockState> renderedStates=Map.of();
     private final boolean worldBlocks;
     private final GameplayCameraCollision cameraCollision=new GameplayCameraCollision();
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
@@ -132,10 +136,21 @@ public final class GameplayBlocks {
     /** Render-thread snapshot: never invent state from a palette or expose predicted unconfirmed blocks. */
     public Map<BlockPos,BlockState> ownedBlockStates(MinecraftClient client){
         if(!ready()||client.world!=clientWorld||client.player!=clientPlayer||!client.isOnThread())return Map.of();
+        var confirmed=owned.get();
+        if(renderedRevision==confirmed && renderedStates.size()==confirmed.size()){
+            boolean current=true;
+            for(var entry:renderedStates.entrySet()){
+                if(client.world.getBlockState(entry.getKey())!=entry.getValue()){current=false;break;}
+            }
+            if(current)return renderedStates;
+        }
         var result=new HashMap<BlockPos,BlockState>();
-        for(var entry:owned.get().entrySet()){var position=pos(entry.getKey());var state=client.world.getBlockState(position);
-            if(entry.getValue().equals(stateName(state)))result.put(position,state);}
-        return Map.copyOf(result);
+        var names=new java.util.IdentityHashMap<BlockState,String>();
+        for(var entry:confirmed.entrySet()){var position=pos(entry.getKey());var state=client.world.getBlockState(position);
+            if(entry.getValue().equals(names.computeIfAbsent(state,GameplayBlocks::stateName)))result.put(position,state);}
+        renderedStates=Map.copyOf(result);
+        renderedRevision=confirmed;
+        return renderedStates;
     }
     /** Called by the pose publisher on END_SERVER_TICK, after observe reconciles
      * confirmed ownership. Never read a client world or predict placement here. */

@@ -82,8 +82,6 @@ public final class GameplayWorldRenderer {
         modelView.pushMatrix();
         try {
             modelView.identity();RenderSystem.applyModelViewMatrix();
-            client.world.runQueuedChunkUpdates();
-            client.world.getChunkManager().getLightingProvider().doLightUpdates();
             if(surround){
                 // All six views share one position, lighting update, world
                 // snapshot and readback. These five tiles contain blocks only.

@@ -1,7 +1,7 @@
 # Creates a disposable visual-test save. It never edits the source save or starts either game.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$SourceInstance,
- [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars)
+ [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars,[switch]$Courtyard)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -52,7 +52,13 @@ $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw
 if($clients.Count){throw 'Close the MineCome Minecraft client normally before copying its save.'}
 $lockPath=Join-Path $save 'session.lock'
 if(Test-Path -LiteralPath $lockPath){$lock=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$lock.Dispose()}
-if($Pillars){
+if($Courtyard){
+ if($Pillars -or $CellsJson){throw 'Choose one fixture layout.'}
+ . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+ if(!$binding.PSObject.Properties['resume'] -or [Math]::Abs($binding.resume.x) -gt .6 -or [Math]::Abs($binding.resume.z) -gt .6 -or
+    ($binding.resume.PSObject.Properties['flying'] -and $binding.resume.flying)){throw 'Start with a grounded test save near the captured centre.'}
+ $cells=@(Get-GameplayCourtyard)
+}elseif($Pillars){
  if($CellsJson){throw 'Use either the pillar preset or explicit cells.'}
  $cells=@(foreach($pos in @(@(-2,-4),@(0,0),@(3,3))){
   foreach($height in 66,67){[pscustomobject]@{x=$pos[0];y=$height;z=$pos[1];state='minecraft:magenta_concrete'}}
@@ -60,7 +66,7 @@ if($Pillars){
 }elseif($CellsJson){$cells=@($CellsJson | ConvertFrom-Json -Depth 8)}else{
  $cells=@(foreach($x in -1,0,1){foreach($y in 65,66){[pscustomobject]@{x=$x;y=$y;z=-4;state='minecraft:magenta_concrete'}}})
 }
-if($cells.Count -lt 1 -or $cells.Count -gt 16){throw 'Choose 1 to 16 controlled visual fixture cells.'}
+if(!$Courtyard -and ($cells.Count -lt 1 -or $cells.Count -gt 16)){throw 'Choose 1 to 16 controlled visual fixture cells.'}
 $seen=[Collections.Generic.HashSet[string]]::new();$normalized=@(foreach($cell in $cells){
  if((@($cell.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'state,x,y,z'){throw 'Each cell needs only x,y,z,state.'}
  foreach($axis in 'x','y','z'){if($cell.$axis -is [string] -or [double]$cell.$axis -ne [math]::Truncate([double]$cell.$axis)){throw 'Cell coordinates must be integers.'}}

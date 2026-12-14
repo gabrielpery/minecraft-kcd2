@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('trosecko','kutnohorsko','klaster')][string]$Level='trosecko',
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $playExit=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -160,7 +160,7 @@ if(-not(Test-Path -LiteralPath $worldIdentityPath)){
  Write-MineComeGameplayJson $worldIdentityPath ([ordered]@{schema=1;kind='minecome_play_world_v1';level=$Level})
 }
 $savedDirectory=$null
-& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds | ForEach-Object {
+& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck | ForEach-Object {
  if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$savedDirectory=Resolve-MineComeGameplayPath $Matches[1] -InRuntime}
  Write-Output $_
 }

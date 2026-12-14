@@ -142,6 +142,14 @@ foreach($line in [IO.File]::ReadAllLines($log)){
             throw 'Invalid adaptive camera counters.'
         }
         $compact=[bool]$row.PSObject.Properties['compact_frames']
+        $shortRows=[bool]$row.PSObject.Properties['half_row_frames']
+        if($shortRows -ne [bool]$row.PSObject.Properties['wide_row_frames'] -or
+           ($depth -and $shortRows -ne [bool]$depth.PSObject.Properties['half_row_frames']) -or
+           ($shortRows -and (!$compact -or $row.half_row_frames -lt 0 -or $row.wide_row_frames -lt 0 -or
+            ($row.half_row_frames+$row.wide_row_frames+$row.compact_frames+$row.rotation_frames+$row.empty_frames) -gt $row.reprojected -or
+            ($depth -and ($row.half_row_frames -lt $depth.half_row_frames -or $row.wide_row_frames -lt $depth.wide_row_frames))))){
+            throw 'Invalid reduced geometry frame counts.'
+        }
         $culled=[bool]$row.PSObject.Properties['offscreen_strips']
         if(($depth -and $culled -ne [bool]$depth.PSObject.Properties['offscreen_strips']) -or
            ($culled -and (!$compact -or !$adaptive -or $row.offscreen_strips -lt 0 -or
@@ -247,6 +255,8 @@ if($sweep[0].PSObject.Properties['observed_utc_ms']){
             reverse_frames=if($surround){$last.reverse_frames-$first.reverse_frames}
             rotation_frames=if($adaptive){$last.rotation_frames-$first.rotation_frames}
             compact_frames=if($compact){$last.compact_frames-$first.compact_frames}
+            half_row_frames=if($shortRows){$last.half_row_frames-$first.half_row_frames}
+            wide_row_frames=if($shortRows){$last.wide_row_frames-$first.wide_row_frames}
             empty_frames=if($compact){$last.empty_frames-$first.empty_frames}
             offscreen_strips=if($culled){$last.offscreen_strips-$first.offscreen_strips}
             full_height_frames=if($adaptive){$last.full_height_frames-$first.full_height_frames}
@@ -289,6 +299,8 @@ $tail=$movement.ViewTiming.Samples
     adaptive_frames=if($adaptive){$depth.adaptive_frames}
     rotation_frames=if($adaptive){$depth.rotation_frames}
     compact_frames=if($compact){$depth.compact_frames}
+    half_row_frames=if($shortRows){$depth.half_row_frames}
+    wide_row_frames=if($shortRows){$depth.wide_row_frames}
     empty_frames=if($compact){$depth.empty_frames}
     offscreen_strips=if($culled){$depth.offscreen_strips}
     full_height_frames=if($adaptive){$depth.full_height_frames}

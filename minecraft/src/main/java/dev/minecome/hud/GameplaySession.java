@@ -77,6 +77,7 @@ public final class GameplaySession {
     private GameplayPlayerFixture playerFixture; private boolean playerFrameRendered; private long playerRenderFrames; private net.minecraft.client.option.Perspective oldPerspective;
     private GameplayConnectedBlocksFixture connectedFixture; private GameplayShapeWalkingFixture shapeWalkingFixture;
     private GameplayNativeWalkingFixture nativeWalkingFixture;
+    private GameplayCourtyardWalk courtyardWalk;
     private GameplayFoodFixture foodFixture;
     private final boolean combatMode=Boolean.getBoolean("minecome.gameplayCombat");
     private GameplayCombat combat;
@@ -132,6 +133,10 @@ public final class GameplaySession {
         if(!root.isAbsolute()||!directory.isAbsolute())throw new IllegalArgumentException("Absolute gameplay paths required");
         this.root=root.toRealPath();this.directory=directory.normalize();this.identity=identity;
         Path parent=directory.getParent().toRealPath();
+        if(Boolean.getBoolean("minecome.gameplayCourtyardCheck")){
+            if(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||nativeWalkingCheck)throw new IllegalArgumentException("Connected courtyard test required");
+            courtyardWalk=new GameplayCourtyardWalk(parent,identity.run());
+        }
         if(!parent.startsWith(this.root.resolve("runtime/evidence")))throw new IOException("Gameplay session output must be inside runtime/evidence");
         Path requested=Path.of(System.getProperty("minecome.gameplayStopFile",parent.resolve("session.stop").toString())).toAbsolutePath().normalize();
         if(!requested.getParent().equals(parent))throw new IOException("Gameplay stop file must be in this session directory");
@@ -391,6 +396,7 @@ public final class GameplaySession {
             if(!standalone)inputTick(client);
             if(combatFixture!=null&&!stopping)combatFixture.tick(client);
             if(nativeWalkingFixture!=null&&!stopping)nativeWalkingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
+            if(courtyardWalk!=null&&!stopping)courtyardWalk.tick(client,movement,input!=null&&input.connected()&&input.hostState()==1);
             if(nativeCombatFixture!=null&&!stopping)nativeCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(incomingCombatFixture!=null&&!stopping)incomingCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(respawnFixture!=null&&!stopping){if(nativeRespawnCheck)respawnFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else respawnFixture.tick(client);}
@@ -596,6 +602,7 @@ public final class GameplaySession {
     public static WorldFrame worldBlocksFrame(){
         var s=active;if(!worldBlocksEnabled()||s.blocks==null)return null;
         GameplayWorldRenderer.View view;GameplayBlocks.Aim ray;
+        GameplayAimReader.RenderSample admitted=null;
         if(s.combatFixture!=null&&s.standalone){view=s.combatFixture.view();ray=s.combatFixture.renderAim();}
         else if(s.respawnFixture!=null&&s.standalone){view=s.respawnFixture.view();ray=s.respawnFixture.renderAim();}
         else if(s.tntFixture!=null&&s.standalone){view=s.tntFixture.view();ray=s.tntFixture.renderAim();}
@@ -610,26 +617,39 @@ public final class GameplaySession {
         else if(s.shapesFixture!=null){view=s.shapesFixture.view();ray=s.shapesFixture.renderAim();}
         else if(s.worldBlocksFixture!=null){view=s.worldBlocksFixture.view();ray=s.worldBlocksFixture.renderAim();}
         else{
-            var axes=s.input!=null?s.input.orientation():null;
             long utc=System.currentTimeMillis();
             var sample=s.nativeView.frame(utc,System.nanoTime());
             if(sample==null||s.aimReader==null||s.aimReader.failure()!=null)return null;
-            view=s.orientationFeedback()?s.nativeView.drawingView(sample,axes,utc):sample.view();
+            admitted=sample;
+            view=sample.view();
             ray=sample.aim();
         }
         // A valid rendering view does not require a hover ray. Fixtures and
         // ordinary denied/missed targets deliberately omit the outline ray.
         if(view==null)return null;
         var client=MinecraftClient.getInstance();
+        if(s.frameTransparent&&client.world!=null&&client.player!=null&&client.getOverlay()==null){
+            client.world.runQueuedChunkUpdates();
+            client.world.getChunkManager().getLightingProvider().doLightUpdates();
+        }
         boolean isolateTnt=s.tntFixture!=null&&s.tntFixture.isolateTntRender();
         var states=isolateTnt?java.util.Map.<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState>of():s.blocks.ownedBlockStates(client);
+        var hover=isolateTnt?null:s.blocks.hoveredBlock(client,ray);
+        // Read the latest presentation axes after client updates. Keep the
+        // admitted eye and ray fixed, and pack and draw with this one lens.
+        if(admitted!=null){
+            var axes=s.input!=null?s.input.orientation():null;
+            long utc=System.currentTimeMillis();
+            if(s.nativeView.frame(utc,System.nanoTime())!=admitted||s.aimReader.failure()!=null)return null;
+            if(s.orientationFeedback())view=s.nativeView.drawingView(admitted,axes,utc);
+        }
         var fb=client.getFramebuffer();
         // Only ordinary coupled play owns this layout. Image fixtures depend
         // on the original single-view pixel coordinates and lens.
         boolean surround=!s.standalone && s.readbackPool!=null && !states.isEmpty() &&
                 fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
         var tiles=surround?GameplayBlockViews.pack(view,states):null;
-        return new WorldFrame(view,states,isolateTnt?null:s.blocks.hoveredBlock(client,ray),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
+        return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
     public static void worldRenderCompleted(GameplayWorldRenderer.Result result){var s=active;if(worldBlocksEnabled()&&s.frameTransparent){s.playerFrameRendered=result.playerRendered();if(s.playerFrameRendered)s.playerRenderFrames++;s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();if(result.droppedItems()>0)s.droppedItemRenderFrames++;s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();if(result.tnt()>0)s.tntRenderFrames++;s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();if(result.projectiles()>0)s.projectileRenderFrames++;s.renderedWorldBlocks=result.blocks();s.outlinedBlock=result.outlined();s.renderedTerrainOccluders=result.terrainOccluders();if(result.blocks()>0)s.worldBlockFrames++;if(s.outlinedBlock!=null)s.worldOutlineFrames++;if(result.terrainOccluders()>0)s.terrainDepthFrames++;}}

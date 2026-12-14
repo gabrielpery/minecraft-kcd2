@@ -14,6 +14,21 @@ struct WorldBounds {
     Rect top{0,1280,1280*560},bottom{1280*560,1280,1280*160};
     int count() const {return top[2]+bottom[2];}
     bool compact() const {return count()>0 && count()<=compact_limit;}
+    // Larger builds commonly fill the width but only part of the height.
+    // A contiguous span per layer preserves tie order and needs no dynamic
+    // divide in the vertex shader. Never omit a partially occupied row.
+    WorldBounds row_bounds() const {
+        auto expand=[](const Rect &r)->Rect {
+            if(!r[2])return {0,1,0};
+            return {r[0]/1280*1280,1280,r[2]/r[1]*1280};
+        };
+        return {expand(top),expand(bottom)};
+    }
+    int row_batch() const {
+        if(!count()||compact())return 0;
+        const int cells=row_bounds().count();
+        return cells<=1280*360?1:cells<=1280*504?2:0;
+    }
 };
 
 // Worker only. Conservative all-byte test on actual premultiplied world

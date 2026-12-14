@@ -258,9 +258,13 @@ if(MSVC)
     set_target_properties(minecome_hud_gameplay_chat_compositor PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(minecome_hud_gameplay_chat_compositor PRIVATE /W4 /permissive- /utf-8 /EHsc)
 endif()
-add_custom_command(TARGET minecome_hud_gameplay_chat_compositor POST_BUILD
+# A shader-only edit must reach the bundle even when the linker is idle.
+add_custom_target(minecome_gameplay_world_shader
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:minecome_hud_gameplay_chat_compositor>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/shaders/MineComeWorldHud.fx"
-    "$<TARGET_FILE_DIR:minecome_hud_gameplay_chat_compositor>/MineComeHud.fx")
+    "$<TARGET_FILE_DIR:minecome_hud_gameplay_chat_compositor>/MineComeHud.fx"
+    VERBATIM)
+add_dependencies(minecome_hud_gameplay_chat_compositor minecome_gameplay_world_shader)
 if(BUILD_TESTING)
     add_executable(minecome_hud_gameplay_chat_tests gameplay_chat_tests.cpp)
     add_executable(minecome_host_depth_tests host_depth_tests.cpp)

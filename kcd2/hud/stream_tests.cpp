@@ -5,6 +5,7 @@
 #include <limits>
 #include <cstring>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -304,7 +305,7 @@ void sparse_upload_tests(){
         check(changes.applies(resident)&&!changes.applies(0)&&!changes.applies(resident-1),"exact resident sequence only");
         for(std::size_t i=0;i<changes.count;++i){
             const auto &band=changes.bands[i];
-            check(band.bottom<=rows&&band.top<band.bottom&&band.top*pitch%512==0,"aligned and bounded footprint");
+            check(band.bottom<=rows&&band.top<band.bottom&&band.top*pitch%512==0&&band.left==0&&band.right==w,"aligned and bounded footprint");
             std::copy_n(frame->premultiplied.begin()+band.top*pitch,(band.bottom-band.top)*pitch,texture.begin()+band.top*pitch);
         }
         check(texture==frame->premultiplied,"sparse reconstruction matches every byte");
@@ -321,6 +322,81 @@ void sparse_upload_tests(){
     publish(7);check(frame->changes.base==0,"fragmented updates bounded by eight copy commands");
     std::fill(pixels.begin(),pixels.end(),std::uint8_t{0x3f});publish(8);
     check(frame->changes.base==0,"dense updates use full copy");
+}
+void rectangle_upload_tests(std::uint32_t width){
+    Fixture fixture(500+width,0,3);st::Channel channel;
+    check(channel.open(fixture.id),"rectangle channel opens");
+    std::shared_ptr<const st::Frame> frame;
+    constexpr std::uint32_t height=73,rows=height*3;
+    const auto pitch=width*4,staging_pitch=(pitch+255u)&~255u;
+    std::vector<std::uint8_t> pixels(pitch*rows),texture(pitch*rows,0xcc),upload(staging_pitch*rows);
+    unsigned seq=0,resident=0;
+    auto publish=[&](unsigned advance=1,bool skip_upload=false){
+        auto bytes=header(fixture.id,1,2);seq+=advance;
+        put64(bytes,80,seq);put64(bytes,88,st::utc_ms());
+        put32(bytes,96,width);put32(bytes,100,height);put32(bytes,104,pitch);put32(bytes,108,pitch*rows);
+        check(WaitForSingleObject(fixture.mutex.value,5)==WAIT_OBJECT_0,"rectangle fixture lock");
+        std::memcpy(fixture.data,bytes.data(),bytes.size());
+        std::memcpy(fixture.data+bytes.size(),pixels.data(),pixels.size());
+        check(ReleaseMutex(fixture.mutex.value)!=FALSE,"rectangle fixture unlock");
+        check(channel.poll(frame)==st::Poll::frame,"rectangle publication received");
+        if(skip_upload)return;
+        const auto &changes=frame->changes;
+        const bool partial=changes.applies(resident);
+        check(!partial || (resident+1==seq && pitch%512==0),"missing sequences and unaligned pitches require full upload");
+        const st::RowBand full{0,rows,0,width};
+        std::span<const st::RowBand> plan(&full,1);
+        if(partial)plan=std::span(changes.bands).first(changes.count);
+        check(plan.size()<=8,"copy count bounded");
+        std::fill(upload.begin(),upload.end(),std::uint8_t{0xcd});
+        std::uint32_t end=0;
+        for(auto band:plan){
+            const auto at=band.top*staging_pitch;
+            check(band.top>=end&&band.top<band.bottom&&band.bottom<=rows&&band.left<band.right&&band.right<=width,"ordered bounded rectangles");
+            check(at%512==0&&band.upload_pitch()%256==0&&band.upload_pitch()<=staging_pitch,"valid D3D12 placed footprint");
+            band.stage(upload.data()+at,frame->premultiplied.data(),pitch);
+            end=band.bottom;
+        }
+        // Simulate the GPU reading the packed footprints after all staging writes.
+        for(auto band:plan){
+            const auto at=band.top*staging_pitch;
+            for(auto row=band.top;row<band.bottom;++row)
+                std::memcpy(texture.data()+row*pitch+band.left*4,upload.data()+at+(row-band.top)*band.upload_pitch(),(band.right-band.left)*4);
+        }
+        check(texture==frame->premultiplied,"all overlay, world and raw depth bytes reconstruct exactly");
+        resident=seq;
+    };
+    publish();
+    pixels[129*4+3]=255;
+    pixels[height*pitch+pitch-1]=255;
+    putf(pixels,pixels.size()-4,1.f);
+    publish();
+    if(pitch%512==0){
+        const auto &plan=frame->changes;
+        check(plan.applies(1)&&plan.count==3&&plan.bands[0].left==128&&plan.bands[0].right==256&&
+              plan.bands[2].left==width-128&&plan.bands[2].right==width&&plan.bands[2].bottom==rows,"trimmed interior and rightmost tail");
+    }
+    std::fill(pixels.begin(),pixels.end(),std::uint8_t{0});publish();
+    check(texture==pixels,"partial transparent and depth clears");
+    // Nine alternating columns in one vertical group exceed the split budget.
+    for(unsigned i=0;i<9;++i)pixels[i*8*pitch+(i%2?3:pitch-1)]=255;
+    publish();
+    if(pitch%512==0)check(frame->changes.base!=0&&frame->changes.count==1,"split overflow falls back to vertical grouping");
+    pixels[7]=255;publish(1,true);
+    publish();
+    if(pitch%512==0)check(frame->changes.count==0&&frame->changes.base==seq-1,"missed upload cannot use metadata-only delta");
+    publish(2);check(frame->changes.base==0,"missed publication disables rectangles");
+    std::mt19937 rng(43071+width);
+    for(unsigned trial=0;trial<96;++trial){
+        if(trial%13==0)std::fill(pixels.begin(),pixels.end(),std::uint8_t{0});
+        for(unsigned i=0;i<trial%18;++i){
+            const auto row=rng()%rows,x=rng()%width;
+            const auto at=row*pitch+x*4;
+            if(row>=height*2)putf(pixels,at,float(rng()%1025)/1024.f);
+            else put32(pixels,at,rng());
+        }
+        publish(trial%19?1:2,trial%17==5);
+    }
 }
 void depth_lane_tests() {
     constexpr unsigned count=9,pitch=count*4;
@@ -344,6 +420,7 @@ void depth_lane_tests() {
 void layered_channel_tests() {
     depth_lane_tests();
     sparse_upload_tests();
+    for(auto width:{139u,1280u,1920u})rectangle_upload_tests(width);
     Fixture layered(101,0,3);layered.write(1,1,2);st::Channel channel;
     check(channel.open(layered.id),"layered shared mapping opens");std::shared_ptr<const st::Frame> frame;
     check(channel.poll(frame)==st::Poll::frame&&frame&&frame->header.format==2&&frame->premultiplied.size()==24,"layered coherent publication received");

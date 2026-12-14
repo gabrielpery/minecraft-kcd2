@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','shapes','shapes-resume','depth','connected','connected-resume','shape-walking','player')][string]$FixturePhase='',
- [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck)
+ [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck)
 $ErrorActionPreference='Stop'
 if($CrossbowCheck){$ProjectileCheck=$true;if(-not $Connected){$BowCheck=$true}}
 if($TntCombatCheck){$Combat=$true;$TntCheck=$true}
@@ -22,6 +22,17 @@ $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','runClient','--conso
  "-PminecomeHudStreamTargetStart=$TargetStart","-PminecomeHudStreamExpiresUtcMs=$Expires")
 if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
 if($FixturePhase){$arguments+="-PminecomeGameplayFixture=$FixturePhase"}
+if($CourtyardCheck){
+ if(!$Connected -or !$WorldBlocks -or !$Explore -or $FixturePhase -or $ThirdPersonWalkingCheck -or $CombatCheck){throw 'Courtyard requires an isolated, connected Play test.'}
+ . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+ . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+ $copy=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+ $layout=Read-MineComeGameplayJson (Join-Path $copy 'native-depth-fixture.json')
+ if($copy -eq (Join-Path $root 'runtime/gameplay/play/instance') -or $copy -ne $layout.destination_instance -or
+    $layout.source_instance -eq $copy -or $layout.fixture_only -ne $true -or $layout.kind -cne 'minecome_native_depth_fixture_preparation_v1'){throw 'Disposable walking copy required.'}
+ Assert-GameplayCourtyard $layout.cells
+ $arguments+='-PminecomeGameplayCourtyardCheck'
+}
 if($IncomingCombatCheck){if(-not $Connected -or $FixturePhase -or $CombatCheck -or $BowCheck -or $ProjectileCheck -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $RespawnCheck -or $TntCheck){throw 'Incoming combat check requires connected Combat without another fixture.'};$arguments+=@('-PminecomeGameplayIncomingCombatCheck',"-PminecomeGameplayIncomingWeapon=$IncomingWeapon")}
 if($BowCheck){if($Connected -or -not $Combat -or $FixturePhase -cne 'combat'){throw 'BowCheck requires isolated standalone combat.'};$arguments+='-PminecomeGameplayBowFixture'}
 if($CrossbowCheck){$arguments+=if($Connected){'-PminecomeGameplayCrossbowCheck'}else{'-PminecomeGameplayCrossbowFixture'}}

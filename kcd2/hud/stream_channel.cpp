@@ -84,6 +84,16 @@ bool read_file(const std::wstring &path, std::uint64_t maximum, HANDLE stop,
     if (sha256) { *sha256 = hash.finish(); if (sha256->empty()) return false; }
     return WaitForSingleObject(stop,0) == WAIT_TIMEOUT;
 }
+void RowBand::stage(std::uint8_t *destination,const std::uint8_t *source,std::uint32_t source_pitch) const noexcept {
+    const auto pitch=upload_pitch(),bytes=(right-left)*4;
+    source+=std::size_t(top)*source_pitch+left*4;
+    if(bytes==source_pitch && bytes==pitch){
+        std::memcpy(destination,source,std::size_t(bottom-top)*bytes);
+        return;
+    }
+    for(std::uint32_t row=0;row<bottom-top;++row)
+        std::memcpy(destination+std::size_t(row)*pitch,source+std::size_t(row)*source_pitch,bytes);
+}
 namespace {
 // IEEE positive encodings are ordered. Check bits so denormals, signed zero
 // and NaNs are handled identically even when the game enables DAZ/FTZ.
@@ -109,32 +119,79 @@ bool valid_depth(std::span<const std::uint8_t> bytes) noexcept {
     }
     return true;
 }
+constexpr std::uint32_t step=8;
+// Skip columns that we already know we will copy. Stop scanning a side
+// as soon as its first changed chunk is found. Pitch is a multiple of 512.
+RowBand trim_columns(const Frame &before,const Frame &after,std::uint32_t top,std::uint32_t bottom) noexcept {
+    constexpr std::uint32_t chunk=128;
+    const auto width=after.header.width;
+    RowBand band{top,bottom,width,0};
+    for(auto row=top;row<bottom && (band.left || band.right!=width);++row){
+        const auto offset=std::size_t(row)*after.header.pitch;
+        auto different=[&](std::uint32_t x){
+            const auto at=offset+x*4;
+            return std::memcmp(before.premultiplied.data()+at,after.premultiplied.data()+at,chunk*4)!=0;
+        };
+        for(std::uint32_t x=0;x<band.left;x+=chunk){
+            if(!different(x))continue;
+            band.left=x;
+            if(!band.right)band.right=x+chunk;
+            break;
+        }
+        if(!band.right)continue;
+        for(auto end=width;end>band.right;end-=chunk){
+            if(!different(end-chunk))continue;
+            band.right=end;
+            break;
+        }
+    }
+    return band;
+}
+bool append_band(RowUpdates &plan,RowBand next,bool split) noexcept {
+    if(plan.count){
+        auto &last=plan.bands[plan.count-1];
+        if(next.top-last.bottom<=step){
+            RowBand joined{last.top,next.bottom,std::min(last.left,next.left),std::max(last.right,next.right)};
+            // Avoid turning a narrow vertical stroke and a nearby wide strip
+            // into one large upload. Keep the ordinary single-gap coalescing.
+            if(!split || (last.left==next.left && last.right==next.right) ||
+               joined.pixels()*8 <= (last.pixels()+next.pixels())*11){
+                last=joined;
+                return true;
+            }
+        }
+    }
+    if(plan.count==plan.bands.size())return false;
+    plan.bands[plan.count++]=next;
+    return true;
+}
 // Compare the exact post-validation GPU bytes, including transparent clears
 // and depth. Run on the worker, outside the producer mutex. The consumer can
 // always fall back to this frame's complete image if it missed the base.
 RowUpdates changed_rows(const Frame &before,const Frame &after) noexcept {
     const auto &h=after.header;
     if(h.sequence!=before.header.sequence+1 || h.pitch%512!=0)return {};
-    RowUpdates result;result.base=before.header.sequence;
-    constexpr std::uint32_t step=8;
+    RowUpdates compact,coalesced;
+    bool fits=true;
     const auto rows=h.height*3;
-    std::uint32_t copied=0;
+    std::uint32_t minimum=0;
     for(std::uint32_t top=0;top<rows;top+=step){
         const auto bottom=std::min(top+step,rows);
         const auto at=std::size_t(top)*h.pitch;
         if(!std::memcmp(before.premultiplied.data()+at,after.premultiplied.data()+at,std::size_t(bottom-top)*h.pitch))continue;
-        // Bridge a single small gap to keep the command count bounded.
-        if(result.count && top-result.bands[result.count-1].bottom<=step){
-            auto &last=result.bands[result.count-1];
-            copied+=bottom-last.bottom;
-            last.bottom=bottom;
-        }else{
-            if(result.count==result.bands.size())return {};
-            result.bands[result.count++]={top,bottom};
-            copied+=bottom-top;
-        }
-        if(copied*4>=rows*3)return {}; // Dense change: one ordinary upload.
+        const auto band=trim_columns(before,after,top,bottom);
+        minimum+=band.pixels();
+        if(minimum*4>=rows*h.width*3)return {};
+        // If horizontal splits would exceed the command budget, retain the
+        // original vertical grouping with one bounding rectangle per group.
+        if(!append_band(coalesced,band,false))return {};
+        if(fits)fits=append_band(compact,band,true);
     }
+    auto &result=fits?compact:coalesced;
+    std::uint32_t copied=0;
+    for(std::size_t i=0;i<result.count;++i)copied+=result.bands[i].pixels();
+    if(copied*4>=rows*h.width*3)return {}; // Dense change: one ordinary upload.
+    result.base=before.header.sequence;
     return result;
 }
 }

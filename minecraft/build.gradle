@@ -55,6 +55,8 @@ loom {
                     vmArgs '-Dminecome.gameplayDropsCheck=true'
                 if (project.hasProperty('minecomeGameplayThirdPersonWalkingCheck'))
                     vmArgs '-Dminecome.gameplayThirdPersonWalkingCheck=true'
+                if (project.hasProperty('minecomeGameplayCourtyardCheck'))
+                    vmArgs '-Dminecome.gameplayCourtyardCheck=true'
                 if (project.hasProperty('minecomeGameplayMovement'))
                     vmArgs '-Dminecome.gameplayMovement=true'
                 if (project.hasProperty('minecomeGameplayBlocks'))

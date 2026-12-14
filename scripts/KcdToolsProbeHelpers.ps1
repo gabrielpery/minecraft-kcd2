@@ -13,6 +13,29 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 namespace MineCome.Probes {
+ public static class CameraGeometry {
+  // Each wire box contains six signed 16-bit coordinates in sixteenths
+  // of a block. Decode without allocating a string per coordinate.
+  public static bool ValidBoxes(string packed) {
+   if(packed==null || packed.Length>512*24 || packed.Length%24!=0)return false;
+   Span<int> low=stackalloc int[3];
+   for(int i=0;i<packed.Length;i+=24) {
+    for(int j=0;j<6;j++) {
+     int value=0;
+     for(int n=0;n<4;n++){
+      char c=packed[i+j*4+n];
+      int digit=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;
+      if(digit<0)return false;
+      value=(value<<4)|digit;
+     }
+     if(value>=32768)value-=65536;
+     if(j<3)low[j]=value;
+     else if(value<=low[j-3] || value-low[j-3]>32)return false;
+    }
+   }
+   return true;
+  }
+ }
  // This is only a hint to parse a reply early. The single caller always
  // checks the run and sequence and awaits the entire HTTP exchange.
  public sealed class ViewReplySignal : IDisposable {

@@ -1,5 +1,93 @@
 # MineCome progress — 2026-12-14
 
+## Walking past textured walls
+
+**Built and installed.** The Play renderer now trims unchanged columns
+from GPU uploads as well as skipping unchanged rows. It compares all
+three layers, including depth and clears. If publication order changes
+or an update cannot fit the command budget, it retains the full transfer
+path. For larger scenes, two shorter geometry draws cover up to 360 or
+504 occupied rows. They operate on the exact uploaded image and preserve
+raster order. The full draw remains available.
+
+**Camera and movement.** The guest reuses a confirmed block map only
+while its ownership revision and every client block state still match.
+Lighting and queued chunk work finish before it reads the latest drawing
+axes. The sampled eye, click ray and freshness limits stay unchanged.
+The host checks the packed camera boxes without per-coordinate strings.
+Replaying one 60-block pose 400 times after warmup reduced median read
+and validation time from 3.40 ms to 1.45 ms.
+
+**Live Play.** Each run started with a fresh copy of the same grounded
+save in a new KCD2 tools process. Two walls of 60 blocks total used
+brick and black and white concrete. During a 21-second camera sweep,
+the guest applied ordinary movement presses and releases. The KCD2
+camera followed the confirmed player position at a 1.62 m eye height.
+The player stayed within 1.8 m of the starting point. Travel below is
+cumulative horizontal distance. These are individual scripted runs,
+with 45 seconds of periodic counters and a 15-second interior pan.
+Camera delivery is median / p95 of the final 64 requests to published aim.
+
+| Build | KCD2 FPS | Pan FPS | Minecraft images/s | Camera ms | Walked | Turn frames drawn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prior renderer | 97.51 | 103.85 | 59.36 | 17 / 23 | 22.68 m | 2,501 / 2,501 |
+| Shorter draws and uploads | 100.18 | 105.28 | 59.39 | 14 / 21 | 22.23 m | 2,586 / 2,586 |
+| With shared corner correction | 101.31 | 107.48 | 59.40 | 15 / 22 | 23.25 m | 2,627 / 2,627 |
+
+The final run had 36 strides and 277 samples with simultaneous motion
+and rotation. There were 34 distinct moving intervals at 150 degrees/s
+or faster. The estimated lower bound on angular speed over moving
+100–150 ms windows reached 191 degrees/s at p95 and peaked at
+252 degrees/s, using timestamps from the poses. Two startup
+frames were skipped outside the turn window. The compositor used the
+360-row draw 467 times and the 504-row draw 1,343 times during turns.
+Total bytes copied to GPU staging fell from 12.25 GB to 10.23 GB.
+Capture to upload fell from 19 / 26 to 18 / 24 ms and the age of the
+orientation at draw fell from 9 / 16 to 8 / 15 ms. These intervals
+overlap. None measures physical input to display latency.
+
+One launch never acquired foreground input and produced no compositor
+frames. It is excluded. The driver now requires both sides of the input
+lease for the exact run before starting the walk. ReShade compiled the
+installed shader with X4000 warnings about possible uninitialised output
+in McWarpPixel and McRotation. The GPU checks below passed.
+
+**Image quality.** A sideways step can open cracks between adjacent
+samples on a sloped surface. The shader now estimates each shared corner
+from inverse depth at diagonally adjacent sample centres. It never mixes
+colour samples. It skips panel boundaries and large depth changes and
+limits the correction to 3 cm and about 1% along the source axis.
+An isolated test of the old shader on 100,800 single-pixel stripe samples
+showed 1,820 gaps and 140 colour mismatches. The repaired shader had no
+gaps, mismatches or blended samples on the same test.
+
+**Captured frame replay.** On the same four captures from the prior
+renderer, the worst silhouette centre error with a 10 cm simulated eye
+shift fell from 2.78 to 0.31 pixels. Minimum silhouette overlap rose
+from 98.19% to 99.61% and interior checker accuracy from 98.37% to
+99.88%. The shorter draws matched full geometry exactly in all 15
+applicable comparisons.
+
+On the final live run's four captures, the D3D11 replay checked three
+directions and two eye positions each. Worst centre error was 0.17 px
+or less at the captured eye and 0.27 px or less with the extra shift.
+Minimum silhouette overlap was 99.52%. Interior checker classification
+was 100% at the captured eye and at least 99.93% after translation.
+The least accurate translated edge region scored 96.65%. All 12
+applicable shorter draws matched full geometry. The earlier wall and
+three-pillar captures also passed with the final shader. These tests
+use a clear background. They do not score occlusion by native foliage,
+subjective motion blur or a physical mouse sweep.
+
+**Other checks.** Six native test targets passed. With 320 occupied
+rows, GPU time on a synthetic D3D11 frame fell from 0.41 to 0.22 ms.
+With 460 rows it fell from 0.42 to 0.30 ms. The stream tests include
+random rectangle reconstruction, clears and skipped updates. Java
+assembly and 3,372 checks passed. There were 73 host movement and six
+combined worker checks. The separate Minecraft world-block test placed
+real models, checked outline pixels and reopened the saved world.
+The standalone tests do not establish KCD2 frame rates.
+
 ## Fast turns and walking cadence
 
 **Implemented, built and installed.** KCD2 now tracks individual descriptor

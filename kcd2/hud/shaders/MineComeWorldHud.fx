@@ -145,6 +145,24 @@ McWarpVertex McWarpPixel(uint id) {
         vertex==2?float2(0,1):vertex==3?float2(0,1):vertex==4?float2(1,0):float2(1,1);
     relative+=sourceRight*((corner.x-0.5)*2.0*halfExtent.x)+
         sourceUp*((0.5-corner.y)*2.0*halfExtent.y);
+    // Inverse depth is affine on a planar face. The corner shared with
+    // a diagonal neighbour is halfway between their sample centres.
+    // Correct its parallax without filtering colour or expanding silhouettes.
+    // Reject discontinuities, panel crossings and fragments close to the
+    // target eye. The near check covers every possible corner of the quad.
+    float2 offset=corner*2.0-1.0;
+    float2 adjacent=tileCell+offset;
+    float3 translation=McWarpSourceOrigin-McWarpTargetOrigin;
+    if (all(adjacent>=0) && all(adjacent<faceSize) &&
+        minimumDepth>0.00011+0.01*abs(dot(translation,McWarpTargetForward))) {
+        float2 neighborUV=source+offset/float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
+        uint4 db=(uint4)round(tex2Dlod(McHudSampler1,float4(neighborUV.x,(neighborUV.y+2.0)/3.0,0,0))*255.0);
+        float other=asfloat(db.x | (db.y<<8) | (db.z<<16) | (db.w<<24));
+        float ratio=(raw-other)*0.5*depth*(1.0/McGuestProjection.x-1.0/McGuestProjection.y);
+        // Bound the correction to 1% and at most 3 cm along the source axis.
+        if (other>=0 && other<1 && abs(ratio)<=0.01 && abs(ratio)*depth<=0.0297)
+            relative=(relative+ratio*translation)/(1.0+ratio);
+    }
     float4 local=float4(dot(relative,McWarpTargetRight),dot(relative,McWarpTargetUp),dot(relative,McWarpTargetForward),1);
     float4 clip=float4(dot(McWarpClipX,local),dot(McWarpClipY,local),dot(McWarpClipZ,local),dot(McWarpClipW,local));
     if (any(isnan(clip)) || any(isinf(clip))) return output;
@@ -162,6 +180,15 @@ McWarpVertex McCompactVS(uint id : SV_VertexID) {
     if(index>=rect.z)return McWarpPixel(MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6);
     uint pixel=rect.x+(index/rect.y)*MINECOME_WORLD_SOURCE_WIDTH+(index%rect.y);
     return McWarpPixel(pixel*6+id%6);
+}
+// Two disjoint whole-row spans in original raster order. The CPU only
+// selects a shorter draw when both spans fit completely in that draw.
+McWarpVertex McRowsVS(uint id : SV_VertexID) {
+    uint first=uint(McWarpTop.z)*6;
+    if(id<first)return McWarpPixel(uint(McWarpTop.x)*6+id);
+    id-=first;
+    if(id>=uint(McWarpBottom.z)*6)return McWarpPixel(MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6);
+    return McWarpPixel(uint(McWarpBottom.x)*6+id);
 }
 float McWarpNearestPS(McWarpVertex input) : SV_Target {
     if (!(input.targetDepth>0)) discard;
@@ -310,7 +337,7 @@ technique MineComeWorldWarp {
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
     }
 }
-// The compact pair is exclusive with the full pair. Both clear their
+// Only one geometry pair runs at a time. All pairs clear their
 // targets independently so a smaller next frame cannot inherit old blocks.
 technique MineComeCompactWarp {
     pass CompactNearest {
@@ -325,6 +352,42 @@ technique MineComeCompactWarp {
     pass CompactResolve {
         VertexShader=McCompactVS; PixelShader=McWarpWorldPS;
         VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6/4; PrimitiveTopology=TRIANGLELIST;
+        RenderTarget=McWarpWorld;
+        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
+        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
+    }
+}
+technique MineComeHalfRows {
+    pass HalfNearest {
+        VertexShader=McRowsVS; PixelShader=McWarpNearestPS;
+        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6/2; PrimitiveTopology=TRIANGLELIST;
+        RenderTarget=McWarpNearest;
+        BlendEnable=true; SrcBlend=ONE; DestBlend=ONE; BlendOp=MAX;
+        SrcBlendAlpha=ONE; DestBlendAlpha=ONE; BlendOpAlpha=MAX;
+        SRGBWriteEnable=false; ClearRenderTargets=true;
+        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
+    }
+    pass HalfResolve {
+        VertexShader=McRowsVS; PixelShader=McWarpWorldPS;
+        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6/2; PrimitiveTopology=TRIANGLELIST;
+        RenderTarget=McWarpWorld;
+        BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
+        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
+    }
+}
+technique MineComeWideRows {
+    pass WideNearest {
+        VertexShader=McRowsVS; PixelShader=McWarpNearestPS;
+        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6*7/10; PrimitiveTopology=TRIANGLELIST;
+        RenderTarget=McWarpNearest;
+        BlendEnable=true; SrcBlend=ONE; DestBlend=ONE; BlendOp=MAX;
+        SrcBlendAlpha=ONE; DestBlendAlpha=ONE; BlendOpAlpha=MAX;
+        SRGBWriteEnable=false; ClearRenderTargets=true;
+        StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;
+    }
+    pass WideResolve {
+        VertexShader=McRowsVS; PixelShader=McWarpWorldPS;
+        VertexCount=MINECOME_WORLD_SOURCE_WIDTH*MINECOME_WORLD_SOURCE_HEIGHT*6*7/10; PrimitiveTopology=TRIANGLELIST;
         RenderTarget=McWarpWorld;
         BlendEnable=false; SRGBWriteEnable=false; ClearRenderTargets=true;
         StencilEnable=false; StencilWriteMask=0; GenerateMipmaps=false;

@@ -104,6 +104,7 @@ std::atomic<std::uint64_t> depth_reprojected{0},depth_warp_rejected{0},depth_str
 std::atomic<std::uint64_t> depth_surround{0},depth_reverse{0};
 std::atomic<std::uint64_t> depth_rotation{0},depth_adaptive{0},depth_full_height{0};
 std::atomic<std::uint64_t> depth_compact{0},depth_empty{0};
+std::atomic<std::uint64_t> depth_half_rows{0},depth_wide_rows{0};
 std::atomic<std::uint64_t> depth_offscreen_strip{0};
 // Five-second evidence must describe completed frames, not an atomic counter
 // read midway through one frame's considered/outcome/readiness updates.
@@ -793,6 +794,7 @@ struct Service {
                         << ",\"surround_frames\":" << depth_surround.load() << ",\"reverse_frames\":" << depth_reverse.load()
                         << ",\"rotation_frames\":" << depth_rotation.load() << ",\"adaptive_frames\":" << depth_adaptive.load()
                         << ",\"compact_frames\":" << depth_compact.load() << ",\"empty_frames\":" << depth_empty.load()
+                        << ",\"half_row_frames\":" << depth_half_rows.load() << ",\"wide_row_frames\":" << depth_wide_rows.load()
                         << ",\"offscreen_strips\":" << depth_offscreen_strip.load()
                         << ",\"full_height_frames\":" << depth_full_height.load()
                         << ",\"presentation_seals\":" << depth_stats.presentation_seals << ",\"presentation_accepted\":" << depth_stats.presentation_accepted
@@ -910,6 +912,7 @@ struct RuntimeState {
     std::array<api::effect_uniform_variable,std::size(warp_uniform_names)> warp_uniforms{};
     api::effect_technique warp_technique{};
     api::effect_technique compact_technique{};
+    api::effect_technique half_rows{},wide_rows{};
     hud::WorldBounds uploaded_bounds{};
     st::Header uploaded_header{};
     bool depth_armed=false;
@@ -1557,6 +1560,8 @@ void hide(api::effect_runtime *runtime, RuntimeState &state) {
     if(state.warp_ready!=0)runtime->set_uniform_value_bool(state.warp_ready,false);
     if(state.warp_technique!=0)runtime->set_technique_state(state.warp_technique,false);
     if(state.compact_technique!=0)runtime->set_technique_state(state.compact_technique,false);
+    if(state.half_rows!=0)runtime->set_technique_state(state.half_rows,false);
+    if(state.wide_rows!=0)runtime->set_technique_state(state.wide_rows,false);
 #endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
     if(state.cursor_visible!=0)runtime->set_uniform_value_bool(state.cursor_visible,false);
@@ -1566,6 +1571,7 @@ void forget(RuntimeState &state) { state.active={}; state.frame={}; state.rect={
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     state.layers={};state.depth_ready={};state.depth_projection={};state.depth_nearest={};state.guest_projection={};state.host_depth={};
     state.warp_ready={};state.warp_uniforms={};state.warp_technique={};state.compact_technique={};
+    state.half_rows={};state.wide_rows={};
 #endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
     state.cursor_visible={};state.cursor={};
@@ -1587,6 +1593,8 @@ bool handles(api::effect_runtime *runtime, RuntimeState &state) {
         state.warp_ready=runtime->find_uniform_variable(effect_name,"McWorldWarpReady");
         state.warp_technique=runtime->find_technique(effect_name,"MineComeWorldWarp");
         state.compact_technique=runtime->find_technique(effect_name,"MineComeCompactWarp");
+        state.half_rows=runtime->find_technique(effect_name,"MineComeHalfRows");
+        state.wide_rows=runtime->find_technique(effect_name,"MineComeWideRows");
         for(std::size_t i=0;i<state.warp_uniforms.size();++i)state.warp_uniforms[i]=runtime->find_uniform_variable(effect_name,warp_uniform_names[i]);
 #endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
@@ -1658,14 +1666,9 @@ bool copy_rows(api::effect_runtime *runtime,api::command_list *commands,RuntimeS
     }
     std::uint64_t copied=0;
     for(const auto band:rows){
-        const auto bytes=std::size_t(band.bottom-band.top)*frame.header.pitch;
-        copied+=bytes;
-        if(state.pitch==frame.header.pitch){
-            const auto at=std::size_t(band.top)*state.pitch;
-            std::memcpy(static_cast<std::uint8_t *>(mapped)+at,frame.premultiplied.data()+at,bytes);
-        }else for (auto row=band.top;row<band.bottom;++row)
-            std::memcpy(static_cast<std::uint8_t *>(mapped)+std::size_t(row)*state.pitch,
-                frame.premultiplied.data()+std::size_t(row)*frame.header.pitch,frame.header.pitch);
+        copied+=band.pixels()*4;
+        band.stage(static_cast<std::uint8_t *>(mapped)+std::size_t(band.top)*state.pitch,
+            frame.premultiplied.data(),frame.header.pitch);
     }
     device->unmap_buffer_region(slot->buffer);
     commands->barrier(state.texture,api::resource_usage::shader_resource,api::resource_usage::copy_dest);
@@ -1673,9 +1676,9 @@ bool copy_rows(api::effect_runtime *runtime,api::command_list *commands,RuntimeS
     // extents for the footprint and its origin for the destination. Partial
     // copies require 512-byte aligned source offsets, guarded on the worker.
     for(const auto band:rows){
-        const api::subresource_box box{0,band.top,0,state.width,band.bottom,1};
+        const api::subresource_box box{band.left,band.top,0,band.right,band.bottom,1};
         commands->copy_buffer_to_texture(slot->buffer,std::uint64_t(band.top)*state.pitch,
-            state.pitch/4,band.bottom-band.top,state.texture,0,&box);
+            band.upload_pitch()/4,band.bottom-band.top,state.texture,0,&box);
     }
     commands->barrier(state.texture,api::resource_usage::copy_dest,api::resource_usage::shader_resource);
     // Pinned ReShade signal flushes its immediate command list before Signal.
@@ -1693,7 +1696,7 @@ bool upload(api::effect_runtime *runtime, api::command_list *commands, RuntimeSt
     if (!allocate(runtime,state,frame)) return false;
     // A dropped frame, a new runtime or a new session always starts with a
     // complete copy. Identical payloads need no GPU command or staging slot.
-    const st::RowBand full{0,state.texture_height};
+    const st::RowBand full{0,state.texture_height,0,state.width};
     std::span<const st::RowBand> rows(&full,1);
     if(resident&&frame.changes.applies(state.uploaded_sequence))
         rows=std::span(frame.changes.bands).first(frame.changes.count);
@@ -1813,7 +1816,7 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
             ++depth_offscreen_strip;
         }
         runtime->set_uniform_value_bool(state.warp_ready,bounds.count()!=0);
-        // hide() disables both techniques at the start of every callback.
+        // hide() disables every geometry technique before this callback.
         // Only read bounds from the exact resident publication.
         if(!bounds.count()){if(!state.uploaded_bounds.count())++depth_empty;}
         else if(warp->rotation_only)++depth_rotation;
@@ -1822,6 +1825,12 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
             runtime->set_uniform_value_int(state.warp_uniforms[21],bounds.bottom.data(),3);
             runtime->set_technique_state(state.compact_technique,true);
             ++depth_compact;
+        }else if(const int batch=bounds.row_batch()){
+            const auto rows=bounds.row_bounds();
+            runtime->set_uniform_value_int(state.warp_uniforms[20],rows.top.data(),3);
+            runtime->set_uniform_value_int(state.warp_uniforms[21],rows.bottom.data(),3);
+            runtime->set_technique_state(batch==1?state.half_rows:state.wide_rows,true);
+            if(batch==1)++depth_half_rows;else ++depth_wide_rows;
         }else runtime->set_technique_state(state.warp_technique,true);
         ++depth_reprojected;
     }
@@ -1971,12 +1980,12 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
             runtime->update_texture_bindings(semantic,state.view,state.view);
             runtime->set_uniform_value_int(state.frame,0);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            if(state.warp_technique==0 || state.compact_technique==0 || state.warp_ready==0 ||
+            if(state.warp_technique==0 || state.compact_technique==0 || state.half_rows==0 || state.wide_rows==0 || state.warp_ready==0 ||
                std::any_of(state.warp_uniforms.begin(),state.warp_uniforms.end(),[](auto value){return value==0;})){fail(state,9);return;}
-            // ReShade preset sorting can override declaration order. Either
+            // ReShade preset sorting can override declaration order. Each
             // geometry technique must run before foreground composition.
             // This precedes runtime.cpp's technique iteration in begin-effects.
-            const api::effect_technique order[]={state.warp_technique,state.compact_technique,state.technique};
+            const api::effect_technique order[]={state.warp_technique,state.compact_technique,state.half_rows,state.wide_rows,state.technique};
             runtime->reorder_techniques(std::size(order),order);
 #endif
             runtime->set_technique_state(state.technique,true);

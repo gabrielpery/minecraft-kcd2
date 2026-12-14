@@ -52,6 +52,7 @@ struct effect {
  std::vector<std::uint32_t> atlas;
  std::vector<float> host_depth;
  bool rotation_only=false,compact=false;
+ int row_mode=0;
  minecome::hud::WorldBounds bounds()const{
   const auto n=width*height;
   return minecome::hud::world_bounds({reinterpret_cast<const std::uint8_t*>(atlas.data()+n),n*4u},width,height);
@@ -59,6 +60,11 @@ struct effect {
  void compact_pass(){
   const auto area=bounds();check(area.compact(),"occupied pixels fit compact batch");
   set("McWarpTop",area.top.data(),12);set("McWarpBottom",area.bottom.data(),12);compact=true;
+ }
+ void row_pass(int mode){
+  const auto area=bounds().row_bounds();
+  check(!rotation_only&&!compact&&(mode==1||mode==2)&&area.count()>0&&area.count()<=1280*(mode==1?360:504),"occupied rows fit selected batch");
+  set("McWarpTop",area.top.data(),12);set("McWarpBottom",area.bottom.data(),12);row_mode=mode;
  }
  void rotation(bool enabled){rotation_only=enabled;b("McWarpRotation",enabled);}
  void panels(int value){set("McPanelFaces",&value,4);}
@@ -74,7 +80,12 @@ struct effect {
   const bool preprocessed=pp.append_file(path);check(preprocessed,"FX preprocessing: "+pp.errors());
   backend.reset(fx::create_codegen_dxbc(50,false,false,1));fx::parser parser;
   const bool parsed=parser.parse(pp.output(),backend.get());check(parsed,"actual FX parsing: "+parser.errors());
-  const auto &m=backend->module();check(m.techniques.size()==3&&m.techniques[0].name=="MineComeWorldWarp"&&m.techniques[1].name=="MineComeCompactWarp"&&m.techniques[2].name=="MineComeHud","actual warp-before-HUD technique order");
+  const auto &m=backend->module();check(m.techniques.size()==5&&m.techniques[0].name=="MineComeWorldWarp"&&m.techniques[1].name=="MineComeCompactWarp"&&m.techniques[2].name=="MineComeHalfRows"&&m.techniques[3].name=="MineComeWideRows"&&m.techniques[4].name=="MineComeHud","actual warp-before-HUD technique order");
+  for(unsigned k:{2u,3u}){
+   const unsigned capacity=k==2?w*h*6/2:w*h*6*7/10;
+   const auto &passes=m.techniques[k].passes;
+   check(passes.size()==2&&passes[0].num_vertices==capacity&&passes[1].num_vertices==capacity,"row batch capacity");
+  }
   check(m.techniques[1].passes.size()==2&&m.techniques[1].passes[0].num_vertices==w*h*6/4&&m.techniques[1].passes[1].num_vertices==w*h*6/4,"compact batch capacity");
   check(m.techniques[0].passes.size()==2&&m.techniques[0].passes[0].num_vertices==w*h*6,"actual source-grid draw count");
   D3D_FEATURE_LEVEL level{};const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;
@@ -98,7 +109,7 @@ struct effect {
  void f(const char *name,std::initializer_list<float> values){set(name,values.begin(),values.size()*sizeof(float));}
  void b(const char *name,bool value){const std::uint32_t v=value?1:0;set(name,&v,4);}
  void defaults(){
-  rotation(false);compact=false;panels(0);
+  rotation(false);compact=false;row_mode=0;panels(0);
   b("McWarpSurround",false);
   b("McHudActive",true);b("McHudLayers",true);b("McWorldWarpReady",true);b("McHostDepthReady",true);b("McHostDepthAvailable",true);b("McHudCursorVisible",false);
   f("McHudRect",{0,0,1,1});f("McGuestProjection",{.05f,512});f("McWarpSourceOrigin",{0,0,0});f("McWarpSourceForward",{0,1,0});f("McWarpSourceUp",{0,0,1});f("McWarpSourceTanHalf",{tanx,1});
@@ -114,8 +125,9 @@ struct effect {
   D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};context->RSSetViewports(1,&viewport);context->ClearRenderTargetView(target.rtv.Get(),&background.r);
   ComPtr<ID3D11Query> disjoint,begin,end;
   if(gpu_ms){D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};hr(device->CreateQuery(&q,&disjoint),"GPU disjoint query");q.Query=D3D11_QUERY_TIMESTAMP;hr(device->CreateQuery(&q,&begin),"GPU begin timestamp");hr(device->CreateQuery(&q,&end),"GPU end timestamp");context->Begin(disjoint.Get());context->End(begin.Get());}
+  const auto &chosen=m.techniques[compact?1:row_mode?1+row_mode:0];
   for(const auto &tech:m.techniques)for(const auto &p:tech.passes){
-   if(tech.name!="MineComeHud"&&(rotation_only||compact!=(tech.name=="MineComeCompactWarp")))continue;
+   if(tech.name!="MineComeHud"&&(rotation_only||&tech!=&chosen))continue;
    ID3D11ShaderResourceView *empty[16]{};context->VSSetShaderResources(0,16,empty);context->PSSetShaderResources(0,16,empty);
    auto &out=p.render_target_names[0].empty()?target:textures.at(p.render_target_names[0]);ID3D11RenderTargetView *rt=out.rtv.Get();context->OMSetRenderTargets(1,&rt,nullptr);if(p.clear_render_targets){const float zero[4]{};context->ClearRenderTargetView(rt,zero);}
    D3D11_BLEND_DESC bd{};auto &r=bd.RenderTarget[0];r.BlendEnable=p.blend_enable[0];r.SrcBlend=blend(p.source_color_blend_factor[0]);r.DestBlend=blend(p.dest_color_blend_factor[0]);r.BlendOp=static_cast<D3D11_BLEND_OP>(p.color_blend_op[0]);r.SrcBlendAlpha=blend(p.source_alpha_blend_factor[0]);r.DestBlendAlpha=blend(p.dest_alpha_blend_factor[0]);r.BlendOpAlpha=static_cast<D3D11_BLEND_OP>(p.alpha_blend_op[0]);r.RenderTargetWriteMask=p.render_target_write_mask[0];ComPtr<ID3D11BlendState> bs;hr(device->CreateBlendState(&bd,&bs),"actual pass blend");context->OMSetBlendState(bs.Get(),nullptr,0xffffffff);
@@ -181,6 +193,18 @@ void cpu_guards(){
 void check_compact(effect &e,const std::vector<pixel> &reference){
  e.compact_pass();const auto compact=e.render();e.compact=false;
  check(std::equal(compact.begin(),compact.end(),reference.begin(),[](pixel a,pixel b){return same(a,b);}),"compact and full passes agree at every pixel");
+}
+// Compare every applicable row pass to the full draw with the same
+// source, camera and depth. The smaller input must also fit the wide pass.
+void check_rows(effect &e,const std::vector<pixel> &reference,unsigned (&counts)[2]){
+ const auto area=e.bounds().row_bounds();
+ for(int mode:{1,2}){
+  if(!area.count()||area.count()>1280*(mode==1?360:504))continue;
+  e.row_pass(mode);const auto image=e.render();e.row_mode=0;
+  check(image.size()==reference.size()&&!std::memcmp(image.data(),reference.data(),image.size()*sizeof(pixel)),
+        "row mode "+std::to_string(mode)+" and full passes are bit-identical");
+  ++counts[mode-1];
+ }
 }
 void surround_turn(effect &e,bool rotate){
  // Isolate the six different frusta. Each carries a rectangle displaced
@@ -380,10 +404,14 @@ void play_turn(effect &e){
 // Optional replay of the real, pre-turn Minecraft publication recorded by
 // Test-KcdGameplayCameraTurn. This deliberately holds the input image fixed
 // while turning the target camera. No fresh guest frame can fill a missing tile.
-template<std::size_t N>
-void replay_builds(effect &e,const std::filesystem::path &file,const std::array<minecome::host_depth::vec3,N> &centres){
+struct frozen_atlas {
+ minecome::host_depth::vec3 origin,forward;
+ float tx,ty;
+ bool adaptive;
+ std::ptrdiff_t pixels;
+};
+frozen_atlas load_atlas(effect &e,const std::filesystem::path &file){
  using namespace minecome::host_depth;
- static_assert(N==1||N==3);
  std::array<char,256> header{};
  const auto length=e.atlas.size()*sizeof(e.atlas[0]);
  check(std::filesystem::file_size(file)==header.size()+length,"exact camera snapshot length");
@@ -419,6 +447,14 @@ void replay_builds(effect &e,const std::filesystem::path &file,const std::array<
  const auto n=e.width*e.height;
  std::fill_n(e.atlas.begin(),n,0u); // Evaluate only the block layer, under an unobstructed sky.
  const auto pixels=std::count_if(e.atlas.begin()+n+1280*560,e.atlas.begin()+n*2,[](unsigned c){return (c>>24)!=0;});
+ return {origin,forward,tx,ty,adaptive,pixels};
+}
+template<std::size_t N>
+void replay_builds(effect &e,const std::filesystem::path &file,const std::array<minecome::host_depth::vec3,N> &centres){
+ using namespace minecome::host_depth;
+ static_assert(N==1||N==3);
+ const auto [origin,forward,tx,ty,adaptive,pixels]=load_atlas(e,file);
+ const auto n=e.width*e.height;
  // One frozen frame. Aim at each surveyed centre and also score any
  // neighbours visible in this lens, including partial pillars at the edges.
  constexpr vec3 half{N==1?1.5f:.5f,.5f,1};
@@ -492,6 +528,123 @@ void replay_builds(effect &e,const std::filesystem::path &file,const std::array<
   check(min_overlap>.97&&worst_drift<2,"three captured pillars follow independent world silhouettes");
  }
 }
+// The game fixture contains two solid, perpendicular rows of blocks.
+// All ray tests are relative to the local host binding, independent of
+// the guest panel crop and the shader's reconstructed world depth.
+void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome::host_depth::vec3 &host){
+ using namespace minecome::host_depth;
+ const auto scene=load_atlas(e,file);
+ check(scene.adaptive,"courtyard requires a captured adaptive block atlas");
+ struct box {vec3 lo,hi;};
+ constexpr box arms[]={{{-4,-4,2},{-3,4,6}},{{-3,-4,2},{4,-3,6}}};
+ constexpr vec3 aims[]={{-3,.5f,4},{.5f,-3,4},{-3,-3,4}};
+ struct score {
+  double iou=1,drift=0,checker=1,edge=1,contrast=1,blur=0;
+  unsigned expected=0,interior=0,edges=0;
+ } results[2];
+ unsigned row_checks[2]{};
+ for(unsigned moving=0;moving<2;++moving){
+  auto &out=results[moving];
+  const vec3 delta=moving?vec3{-.086f,.047f,.02f}:vec3{};
+  vec3 eye{};
+  for(unsigned j=0;j<3;++j)eye[j]=scene.origin[j]-host[j]+delta[j];
+  e.rotation(!moving);
+  e.set("McWarpTargetOrigin",delta.data(),12);
+  for(const auto &aim:aims){
+   vec3 f{};
+   for(unsigned j=0;j<3;++j)f[j]=aim[j]-eye[j];
+   const float distance=std::sqrt(dot(f,f));
+   check(distance>2&&distance<16,"courtyard target in range");
+   for(float &v:f)v/=distance;
+   const float span=std::hypot(f[0],f[1]);
+   check(span>.1f,"courtyard aim has horizontal component");
+   const vec3 r{f[1]/span,-f[0]/span,0},u{-f[0]*f[2]/span,-f[1]*f[2]/span,span};
+   e.set("McWarpTargetForward",f.data(),12);e.set("McWarpTargetRight",r.data(),12);e.set("McWarpTargetUp",u.data(),12);
+   const auto image=e.render();
+   if(moving){
+    if(e.bounds().compact())check_compact(e,image);
+    check_rows(e,image,row_checks);
+   }
+   unsigned expected=0,visible=0,matched=0;
+   double ex=0,ey=0,ax=0,ay=0;
+   // Histograms include holes separately as misses. Use known interior
+   // whites and blacks to compensate for the world's current lighting.
+   struct histogram {
+    unsigned bins[256]{},count=0,drawn=0;
+    double sum=0;
+    double mean()const{return sum/std::max(1u,drawn);}
+   } tone[2][2]{}; // interior/edge, black/white
+   for(unsigned i=0;i<image.size();++i){
+    const auto p=image[i];const bool drawn=!same(p,background);
+    if(drawn){++visible;ax+=i%e.width;ay+=i/e.width;}
+    const float dx=((float(i%e.width)+.5f)/640-1)*scene.tx,dy=(1-(float(i/e.width)+.5f)/360)*scene.ty;
+    vec3 ray{};for(unsigned j=0;j<3;++j)ray[j]=f[j]+r[j]*dx+u[j]*dy;
+    float nearest=512;int axis=-1;
+    for(const auto &arm:arms){
+     float entry=0,exit=512;int face=-1;
+     for(int j=0;j<3;++j){
+      if(std::abs(ray[j])<1e-7f){if(eye[j]<arm.lo[j]||eye[j]>arm.hi[j])exit=-1;continue;}
+      const float a=(arm.lo[j]-eye[j])/ray[j],b=(arm.hi[j]-eye[j])/ray[j];
+      if(std::min(a,b)>entry){entry=std::min(a,b);face=j;}
+      exit=std::min(exit,std::max(a,b));
+     }
+     if(entry<exit&&entry<nearest){nearest=entry;axis=face;}
+    }
+    if(axis<0)continue;
+    ++expected;ex+=i%e.width;ey+=i/e.width;matched+=drawn;
+    if(axis==2)continue;
+    // Step just inside the solid to resolve integer cell boundaries.
+    const float t=nearest+.0001f;
+    const float x=eye[0]+ray[0]*t,z=-(eye[1]+ray[1]*t),y=64+eye[2]+ray[2]*t;
+    const int row=int(std::floor(y));
+    if(row==67)continue; // Mortar and bricks do not form a binary checker.
+    const bool white=(int(std::floor(x))+int(std::floor(z))+row)%2==0;
+    const float h=axis==0?z:x;
+    const float border=std::min(std::abs(h-std::round(h)),std::abs(y-std::round(y)));
+    auto &bin=tone[border<.15f][white];++bin.count;
+    if(drawn){
+     const auto level=unsigned(std::clamp(std::round(85*(p.r+p.g+p.b)),0.f,255.f));
+     ++bin.bins[level];++bin.drawn;bin.sum+=level;
+    }
+   }
+   check(expected>10000&&visible>10000,"visible courtyard silhouette");
+   out.expected+=expected;
+   out.iou=std::min(out.iou,double(matched)/(expected+visible-matched));
+   out.drift=std::max(out.drift,std::hypot(ex/expected-ax/visible,ey/expected-ay/visible));
+   const double dark=tone[0][0].mean(),light=tone[0][1].mean();
+   out.contrast=std::min(out.contrast,(light-dark)/255.);
+   for(int edge=0;edge<2;++edge){
+    unsigned correct=0,soft=0,count=0;
+    for(int white=0;white<2;++white){
+     const auto &bin=tone[edge][white];
+     check(bin.drawn>1000,"both concrete colours visible");
+     count+=bin.count;
+     for(unsigned k=0;k<256;++k){
+      if((k>(light+dark)/2)==bool(white))correct+=bin.bins[k];
+      if(k>dark+.25*(light-dark)&&k<light-.25*(light-dark))soft+=bin.bins[k];
+     }
+    }
+    if(edge){out.edges+=count;out.edge=std::min(out.edge,double(correct)/count);out.blur=std::max(out.blur,double(soft)/count);}
+    else{out.interior+=count;out.checker=std::min(out.checker,double(correct)/count);}
+   }
+  }
+ }
+ std::cout<<"COURTYARD_REPLAY views=6 secondary_pixels="<<scene.pixels
+          <<" occupied_rows="<<e.bounds().row_bounds().count()/1280<<" row_batch="<<e.bounds().row_batch()
+          <<" identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1];
+ for(unsigned i=0;i<2;++i){
+  const auto &s=results[i];const char *key=i?" translated_":" ";
+  std::cout<<key<<"expected="<<s.expected<<key<<"min_iou="<<s.iou<<key<<"max_centroid_error_px="<<s.drift
+           <<key<<"interior_pixels="<<s.interior<<key<<"checker_accuracy="<<s.checker<<key<<"edge_pixels="<<s.edges
+           <<key<<"edge_accuracy="<<s.edge<<key<<"contrast="<<s.contrast<<key<<"midtone_fraction="<<s.blur;
+ }
+ std::cout<<"\n";
+ for(unsigned i=0;i<2;++i){
+  const auto &s=results[i];
+  check(s.iou>.99&&s.drift<1.0,"courtyard silhouette remains fixed");
+  check(s.contrast>.15&&s.checker>.995&&s.edge>.90&&s.blur<.10,"courtyard checker detail retained");
+ }
+}
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
  e.clear();e.patch(32,18,4,4,10,red8);const auto identity=e.render();check(count(identity,red)==16,"identity preserves all16 source pixels");hud(identity,w);const float baseline=centroid(identity,w,red);
@@ -515,23 +668,91 @@ void gpu_cases(effect &e){
  e.clear();e.patch(32,18,2,2,10,red8);for(unsigned y=18;y<20;++y)for(unsigned x=32;x<34;++x)e.atlas[(e.height*2+y)*w+x]=0x3f800000u;e.patch(36,18,2,2,5,0x000000ff);auto invalid=e.render();check(count(invalid,red)==0&&count(invalid,blue)==0,"sky and zero-alpha cells generate no world fragments");hud(invalid,w);
  e.clear();e.patch(32,18,4,4,10,red8);e.f("McWarpTargetOrigin",{0,20,0});auto behind=e.render();check(count(behind,red)==0,"entire pixel behind target eye is rejected");hud(behind,w);
 }
+void walking_plane(effect &e){
+ // Inverse depth varies linearly across this sloping wall. A sideways
+ // step opens cracks if neighbouring texels project at unrelated depths.
+ e.clear();
+ constexpr double slope=.0008,base=.33;
+ for(unsigned x=480;x<800;++x)
+  e.patch(x,280,1,160,float(1/(base-slope*(x+.5-640))),x%2?red8:blue8);
+ unsigned samples=0,holes=0,blended=0,mismatch=0;
+ for(float shift:{.08f,.12f,-.12f}){
+  e.f("McWarpTargetOrigin",{shift,0,0});
+  const auto image=e.render();
+  check_compact(e,image);
+  for(unsigned x=520;x<760;++x){
+   // Analytic inverse of the translated horizontal projection. Ignore
+   // subpixel ties for stripe phase only. Count every hole or soft pixel.
+   const auto source=640+(x+.5-640+shift*360*base)/(1+shift*360*slope);
+   const pixel expected=int(source)%2?red:blue;
+   for(unsigned y=290;y<430;++y){
+    const auto p=image[y*e.width+x];++samples;
+    if(same(p,background))++holes;
+    else if(!same(p,red)&&!same(p,blue))++blended;
+    else if(std::abs(source-std::round(source))>.01&&!same(p,expected))++mismatch;
+   }
+  }
+ }
+ std::cout<<"WALKING_PLANE samples="<<samples<<" holes="<<holes<<" blended="<<blended<<" wrong_stripe="<<mismatch<<"\n";
+ check(!holes&&!blended&&!mismatch,"translated tilted single-pixel stripes stay opaque, sharp and anchored");
+}
 void bounds_cases(effect &e){
  e.clear();check(e.bounds().count()==0,"empty world with opaque HUD and clear depth");
+ check(e.bounds().row_batch()==0,"empty world uses no row batch");
  e.patch(1279,559,1,1,4,0x01000000u);e.patch(0,560,1,1,4,0x01000000u);
  auto area=e.bounds();
  check(area.compact()&&area.count()==128&&area.top[0]==560*1280-64&&area.bottom[0]==560*1280,"alpha edges across row split");
- e.clear();e.patch(0,0,1280,180,4,red8);check(e.bounds().compact(),"quarter grid exactly fits");
+ e.clear();e.patch(0,0,1280,180,4,red8);check(e.bounds().compact()&&e.bounds().row_batch()==0,"quarter grid exactly fits and keeps compact priority");
  e.patch(1279,719,1,1,3,red8);check(!e.bounds().compact(),"last texel forces dense path");
+ check(e.bounds().row_batch()==1,"quarter plus one isolated final texel uses half rows");
  e.clear();e.patch(22,2,140,75,4,red8);e.patch(510,519,70,62,3,blue8);
  check(!e.bounds().compact(),"sparse but widely separated needs full path");
  e.clear();e.patch(22,455,140,75,4,red8);e.patch(510,519,70,62,3,blue8);
  e.f("McWarpTargetOrigin",{.18f,-.25f,.06f});check_compact(e,e.render());
+ unsigned row_checks[2]{};
+ for(int mode:{1,2}){
+  const unsigned rows=mode==1?360:504,upper=rows-160;
+  // Nonzero X on both ranges and a large gap before the bottom band.
+  // The very last pixel has a distinct colour and survives translation.
+  e.clear();e.patch(112,32,960,upper,5,red8);e.patch(448,560,832,160,7,blue8);
+  e.patch(1279,719,1,1,7,green8);
+  const auto area=e.bounds(),expanded=area.row_bounds();
+  check(area.row_batch()==mode&&expanded.count()==int(rows*1280)&&
+        expanded.top==minecome::hud::WorldBounds::Rect{32*1280,1280,int(upper*1280)}&&
+        expanded.bottom==minecome::hud::WorldBounds::Rect{560*1280,1280,160*1280},"expand partial columns and retain row boundaries");
+  e.f("McWarpTargetOrigin",{0,-.005f,0});
+  const auto full=e.render();
+  check(same(full.back(),green),"translated reference includes the last pixel");
+  check_rows(e,full,row_checks);
+  e.patch(123,31,1,1,5,red8);
+  check(e.bounds().row_batch()==(mode==1?2:0),"one extra row promotes to the next safe capacity");
+ }
+ check(row_checks[0]==1&&row_checks[1]==2,"both row capacities exercised against full rasterization");
+ std::cout<<"ROW_BATCH_PASS identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1]<<" last_pixel=true thresholds=true\n";
 }
 void hardware_benchmark(const std::filesystem::path &path){
  ComPtr<ID3D11Device> probe;const D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0;D3D_FEATURE_LEVEL obtained{};
  if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&requested,1,D3D11_SDK_VERSION,&probe,&obtained,nullptr))){std::cout<<"WORLD_REPROJECTION_HARDWARE_SKIP no_d3d11_hardware_device=true\n";return;}
  ComPtr<IDXGIDevice> dxgi;hr(probe.As(&dxgi),"DXGI device");ComPtr<IDXGIAdapter> adapter;hr(dxgi->GetAdapter(&adapter),"hardware adapter");DXGI_ADAPTER_DESC description{};hr(adapter->GetDesc(&description),"hardware description");probe.Reset();
  effect gpu(path,1280,720,true,D3D_DRIVER_TYPE_HARDWARE);
+ for(unsigned rows:{320u,460u}){
+  gpu.clear();gpu.patch(96,24,1024,rows-160,5,red8);gpu.patch(320,560,960,160,7,blue8);
+  gpu.f("McWarpTargetOrigin",{.1f,-.04f,.02f});
+  const int mode=gpu.bounds().row_batch();
+  check(mode==(rows==320?1:2),"hardware scene selects intended row capacity");
+  auto median=[&]{
+   double elapsed{};for(unsigned i=0;i<3;++i)gpu.render(false,&elapsed,false);
+   std::array<double,5> samples{};
+   for(auto &value:samples)gpu.render(false,&value,false);
+   std::sort(samples.begin(),samples.end());return samples[2];
+  };
+  const auto full=gpu.render();const auto full_ms=median();
+  gpu.row_pass(mode);const auto reduced=gpu.render();
+  check(!std::memcmp(full.data(),reduced.data(),full.size()*sizeof(pixel))&&count(full,red)>100000&&count(full,blue)>100000,
+        "hardware row timing compares identical visible scenes");
+  const auto row_ms=median();
+  std::cout<<"ROW_BATCH_HARDWARE_TIMING rows="<<rows<<" mode="<<mode<<" full_median_ms="<<full_ms<<" row_median_ms="<<row_ms<<" measured_frames=5 warmup_frames=3\n";
+ }
  for(const bool rotation:{false,true})for(const bool filled:{false,true})for(const bool compact:{false,true}){
   if(compact&&(rotation||filled))continue;
   gpu.clear();if(filled)gpu.patch(0,0,1280,720,10,red8);else gpu.patch(512,90,256,540,10,red8);
@@ -547,14 +768,15 @@ void hardware_benchmark(const std::filesystem::path &path){
 }
 }
 int wmain(int argc,wchar_t **argv){try{
- check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
+ check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars")||(argc==7&&std::wstring(argv[3])==L"--courtyard"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3 | --courtyard hostX hostY hostZ>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
  play_turn(production);surround_turn(production,false);surround_turn(production,true);bounds_cases(production);
- separated_builds(production);
+ separated_builds(production);walking_plane(production);
  auto centre=[&](int i){return minecome::host_depth::vec3{std::stof(argv[i]),std::stof(argv[i+1]),std::stof(argv[i+2])};};
  if(argc==6)replay_builds<1>(production,argv[2],{centre(3)});
+ if(argc==7)replay_courtyard(production,argv[2],centre(4));
  if(argc==13)replay_builds<3>(production,argv[2],{centre(4),centre(7),centre(10)});
  hardware_benchmark(path);return 0;
  }catch(const std::exception &e){std::cerr<<"WORLD_REPROJECTION_GPU_FAIL "<<e.what()<<'\n';return 1;}}

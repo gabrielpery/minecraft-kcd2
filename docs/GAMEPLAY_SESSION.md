@@ -891,6 +891,39 @@ images. This checks frame ordering, time windows and a change in the
 guest's actual viewing direction. The comparison uses a clear background.
 They cannot measure perceived blur during physical mouse movement.
 
+For the combined first-person walking and turn test, use a grounded
+MineCome test save with an empty block ledger and a resume point within
+0.6 m of the captured centre on each horizontal axis. Use
+`Prepare-NativeDepthFixture.ps1 -Courtyard` with the source and a new
+destination. The preset uses 60 of 64 available positions to build an
+L-shaped checkerboard, including a brick row. The free-form fixture
+limit remains 16. Always give the camera test the disposable **copy**.
+
+Run `Test-KcdGameplayCameraTurn.ps1` with `-Replay Courtyard`, the copy
+and the expected tools PID. It waits for the compositor's input lease for that run before
+starting the 19.5-second movement sequence. The camera follows the measured KCD2 feet and the guest
+sends ordinary movement key events during the sweep.
+The comparison requires matching press counts, held ticks, grounded
+motion, server displacement, simultaneous camera translation and
+rotation, and no terrain boundary pauses. It never sends physical
+keyboard or mouse input.
+
+The replay requires at least five non-overlapping 100–150 ms windows
+with at least 3 cm of horizontal travel and 150 degrees/s of rotation.
+It uses pose timestamps and a conservative estimate from the two saved
+direction components. It excludes the initial half-second and stops
+at the end of the scripted walk.
+
+After both games close, replay the saved files with
+`./scripts/Test-GameplayTurnWall.ps1 -Courtyard -DuringSweep -EvidenceDirectory <saved-directory>`.
+This checks the ledger and the walk, then evaluates the actual shader
+at three look directions for each of four Minecraft captures. It tests
+both the original eye and an additional 10 cm translation. Each reduced
+draw that fits must exactly match full geometry. The ray-box reference
+scores silhouette overlap, centre error and checker detail. It excludes
+the brick row from black/white classification. The background is clear,
+so live foliage occlusion and physical display blur are separate checks.
+
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains
 `native_depth_profile` records with sampled callback mutex wait/hold times and
