@@ -193,7 +193,22 @@ try{
     foreach($bad in '8000fff07fdf802100107fff','8000fff07fdf802000108000','8000fff07fdf8020fff07fff','8000fff07fdf802000107ffF'){
         Require (![MineCome.Probes.CameraGeometry]::ValidBoxes(($signed*511)+$bad)) 'Malformed last collision cell accepted.'
     }
-    Refuses {Get-GameplayPoseKeys @('x,y','z')};$passed+=2
+    # Field sets are ordinal and order-independent. An escaped duplicate
+    # must fail before conversion into PowerShell properties loses a key.
+    $v=Copy-WorldPose;$v.position=[ordered]@{z=3.;x=1.;y=2.};Write-Pose $v
+    Require ((Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true).position.x -eq 1) 'Reordered position rejected.'
+    $json=$v|ConvertTo-Json -Depth 6 -Compress
+    foreach($invalid in @(
+        $json.Replace('"position":{','"position":{"\u0078":1,'),
+        $json.Replace('"position":{','"position":{"extra":0,'),
+        $json.Replace('"seq":','"Seq":'),
+        $json.Replace('"generation":','"Generation":')
+    )){
+        [IO.File]::WriteAllText($poseFile,$invalid)
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true}
+    }
+    $v.position=@{'x,y'=1.;z=3.};Write-Pose $v
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true};$passed+=7
     foreach($complete in @($true,$false)){$v=Copy-WorldPose;$v.camera_collision.complete=$complete;$v.camera_collision.boxes='';Write-Pose $v
         $p=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true;Require ($p.camera_collision.complete -eq $complete) 'Empty collision completeness changed.'};$passed++
     foreach($change in @(@{generation=0},@{generation=1.5},@{generation='1'},@{generation=10000001},@{complete='true'},@{complete=$false},@{boxes='g'*24},@{boxes='F'*24},@{boxes='0000'},@{boxes='0'*24},@{boxes='000004000000002104100010'},@{boxes='000004000000001004100010'*513},@{boxes=$null},@{extra=1})){

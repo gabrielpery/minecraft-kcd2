@@ -697,6 +697,7 @@ inline float linear_metres(const sample &s, float device_depth) {
 }
 
 struct diagnostics {
+    std::uint64_t secondary_hits{};
     std::uint64_t shaders_reflected{}, reflection_rejected{}, map_attempts{}, non_upload_rejected{},
         map_failed{}, incoherent_rejected{}, view_rejected{}, accepted{}, submitted{}, recording_contention{};
     std::uint64_t presentation_seals{},presentation_accepted{},presentation_identity{},presentation_missing{},
@@ -768,8 +769,8 @@ public:
 };
 
 // Immutable pipeline metadata, learned only by the full validation path.
-// Each command shard owns a bounded, direct-mapped cache. A collision is
-// just a miss. No device, constant buffer or sample is retained by reference.
+// Each command shard has two ways per bucket. A third colliding pipeline
+// replaces the older entry. Never cache a constant buffer or camera sample.
 struct draw_metadata {
     api::device *device{};
     std::uint64_t epoch{},pipeline{},layout{},key{};
@@ -777,16 +778,30 @@ struct draw_metadata {
     reflected_layout reflection{};
 };
 class draw_metadata_cache {
-    std::array<draw_metadata,256> entries_{};
+    std::array<draw_metadata,256> entries_{},previous_{};
+    std::uint64_t secondary_hits_{};
     static unsigned index(std::uint64_t pipeline,std::uint64_t layout){
         const auto key=pipeline^(layout<<3);
         return static_cast<unsigned>((key*0x9e3779b97f4a7c15ull)>>56);
     }
 public:
-    void remember(const draw_metadata &m){entries_[index(m.pipeline,m.layout)]=m;}
-    const draw_metadata *find(api::device *device,std::uint64_t epoch,std::uint64_t pipeline,std::uint64_t layout)const{
-        const auto &m=entries_[index(pipeline,layout)];
-        return m.epoch==epoch && m.device==device && m.pipeline==pipeline && m.layout==layout?&m:nullptr;
+    void remember(const draw_metadata &m){
+        const auto i=index(m.pipeline,m.layout);
+        auto &first=entries_[i];
+        if(first.epoch==m.epoch && (first.device!=m.device||first.pipeline!=m.pipeline||first.layout!=m.layout))
+            previous_[i]=first;
+        first=m;
+    }
+    std::uint64_t secondary_hits()const{return secondary_hits_;}
+    const draw_metadata *find(api::device *device,std::uint64_t epoch,std::uint64_t pipeline,std::uint64_t layout){
+        const auto i=index(pipeline,layout);
+        const auto exact=[&](const draw_metadata &m){
+            return m.epoch==epoch && m.device==device && m.pipeline==pipeline && m.layout==layout;
+        };
+        if(exact(entries_[i]))return &entries_[i];
+        if(!exact(previous_[i]))return nullptr;
+        ++secondary_hits_;
+        return &previous_[i];
     }
 };
 
@@ -833,11 +848,12 @@ public:
     }
     // Count cached read-only draws under the lock already held by the
     // recorder. Sum only when logging. Counts survive command-list resets.
-    std::uint64_t cached_nonwriters(){
+    std::uint64_t cached_nonwriters(std::uint64_t *secondary_hits=nullptr){
         std::uint64_t total=0;
         for(auto &bucket:shards_){
             std::scoped_lock lock(bucket.mutex);
             total+=bucket.cached_nonwriters;
+            if(secondary_hits)*secondary_hits+=bucket.metadata->secondary_hits();
         }
         return total;
     }
@@ -1248,7 +1264,7 @@ public:
     }
     diagnostics counters() {
         std::scoped_lock lock(mutex_); auto result=diagnostics_;
-        result.native_nonwriters+=commands_.cached_nonwriters();
+        result.native_nonwriters+=commands_.cached_nonwriters(&result.secondary_hits);
         result.recording_contention=contention_.load(std::memory_order_relaxed); return result;
     }
     profile_snapshot profile_counters(){std::scoped_lock lock(mutex_);return profile_;}

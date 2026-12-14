@@ -49,7 +49,7 @@ public final class GameplaySession {
     private final HudStreamLayout layout=HudStreamLayout.configured();
     private final HudReadback readback=new HudReadback();
     private GameplayCaptureCadence captureCadence;
-    private long postFlushCompletions,idlePolls,idleCompletions;
+    private long postFlushCompletions,idlePolls,idleCompletions,thirdPolls,thirdCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
@@ -258,8 +258,13 @@ public final class GameplaySession {
         if(active==s&&!s.stopping&&s.offscreenAllowed(MinecraftClient.getInstance(),s.hiddenWindow)){
             try{
                 s.idlePolls++;
+                boolean third=s.captureCadence.idlePolls()==3;
+                if(third)s.thirdPolls++;
                 s.pollReadbacks();
-                if(s.lastReadbackId==s.captureId)s.idleCompletions++;
+                if(s.lastReadbackId==s.captureId){
+                    s.idleCompletions++;
+                    if(third)s.thirdCompletions++;
+                }
             }catch(Exception e){s.requestStop(MinecraftClient.getInstance(),"render_failure",e.toString());}
         }
         return true;
@@ -814,6 +819,9 @@ public final class GameplaySession {
             capture.addProperty("post_flush_completions",postFlushCompletions);
             capture.addProperty("idle_polls",idlePolls);
             capture.addProperty("idle_completions",idleCompletions);
+            capture.addProperty("idle_poll_limit",GameplayCaptureCadence.IDLE_POLL_LIMIT);
+            capture.addProperty("third_polls",thirdPolls);
+            capture.addProperty("third_completions",thirdCompletions);
         }
         if(orientationFeedback())capture.add("orientation_timing",nativeView.drawTiming());
         if(readbackPool!=null){

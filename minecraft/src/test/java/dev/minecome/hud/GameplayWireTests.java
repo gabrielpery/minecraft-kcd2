@@ -281,10 +281,15 @@ public final class GameplayWireTests {
         check(play.firstWait(.012)==.012);
         var idle=new GameplayCaptureCadence(true);
         idle.captured(start,1000);
-        check(idle.firstWait(.005)==.005&&idle.firstWait(.012)==.001&&idle.firstWait(.010)==.001);
-        check(idle.firstWait(.009)==.009);
+        check(Double.isNaN(idle.firstWait(Double.NaN))&&idle.firstWait(Double.POSITIVE_INFINITY)==Double.POSITIVE_INFINITY);
+        check(idle.idlePolls()==0);
+        check(idle.firstWait(.004999)==.004999&&idle.firstWait(.012)==.001&&idle.firstWait(.010)==.001);
+        check(idle.firstWait(.009)==.001&&idle.firstWait(.008)==.008);
+        check(idle.idlePolls()==3);
         idle.captured(start+16_666_667,1000);
-        check(idle.firstWait(.006)==.001&&idle.firstWait(.004)==.004&&idle.firstWait(.005)==.001);
+        check(idle.idlePolls()==0);
+        check(idle.firstWait(.005)==.001&&idle.firstWait(.004)==.004&&idle.firstWait(.005)==.001);
+        check(idle.firstWait(.004)==.004&&idle.firstWait(.005)==.001);
         check(idle.firstWait(.006)==.006);
         var fixture=new GameplayCaptureCadence();
         fixture.captured(start,1000);

@@ -3,6 +3,7 @@ package dev.minecome.hud;
 /** Play follows the capped render loop. Diagnostic and legacy streams retain their own cadence. */
 final class GameplayCaptureCadence {
     static final int RENDER_FPS=60;
+    static final int IDLE_POLL_LIMIT=3;
     private final boolean renderPaced;
     private long lastCaptureAt,lastCameraUtc;
     private boolean captured;
@@ -11,12 +12,13 @@ final class GameplayCaptureCadence {
     GameplayCaptureCadence(){this(false);}
     GameplayCaptureCadence(boolean renderPaced){this.renderPaced=renderPaced;}
     boolean renderPaced(){return renderPaced;}
+    int idlePolls(){return idlePolls;}
 
     // Vanilla recomputes the remaining time after every GLFW wake. Spend
-    // only an existing long wait. Poll after 1 ms and allow one retry
-    // if the GPU was busy, still leaving 4 ms for the ready buffer copy.
+    // only an existing wait. Allow two retries for a busy GPU while
+    // reserving at least 4 ms for copying a ready buffer.
     double firstWait(double remaining){
-        if(!renderPaced||!captured||idlePolls>=2||!Double.isFinite(remaining)||remaining<(idlePolls==0?.006:.005))return remaining;
+        if(!renderPaced||!captured||idlePolls>=IDLE_POLL_LIMIT||!Double.isFinite(remaining)||remaining<.005)return remaining;
         idlePolls++;
         return .001;
     }

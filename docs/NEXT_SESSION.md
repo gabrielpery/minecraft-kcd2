@@ -3,15 +3,15 @@
 ## Walking and fast camera turns
 
 Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-rank-20261214-e`. Keep the logged-in user's Play world out
+`runtime/hud-play-local-20261214-b`. Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [walking performance](PROGRESS.md#walking-performance-and-camera-stalls)
+See [walking performance](PROGRESS.md#moving-texture-uploads-off-the-render-thread)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-150447-5ec02882f20b486b8c95fa12aa3cbde4'
+$run = 'runtime/evidence/gameplay-kcd-20261214-154758-0324a95a5f3342c8ac06215571f1c5b0'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
@@ -32,26 +32,40 @@ Earlier captures for comparisons
 - Before this pass, `runtime/evidence/gameplay-kcd-20261214-142939-3b75c36883f54cb88d883625dc2eac39`
 - Clock fix, `runtime/evidence/gameplay-kcd-20261214-144914-f902450f71e5463db16582b642dc05c7`
 - Directory reads, `runtime/evidence/gameplay-kcd-20261214-145324-64bbe9895f1048eb9dc7fb553adfc9b0`
-- Installed build with native profiling, `runtime/evidence/gameplay-kcd-20261214-150039-9ad05a81f9964c4cb1ed393746c86233`
+- Earlier descriptor build with native profiling, `runtime/evidence/gameplay-kcd-20261214-150039-9ad05a81f9964c4cb1ed393746c86233`
+- Previous build without profiling, `runtime/evidence/gameplay-kcd-20261214-150447-5ec02882f20b486b8c95fa12aa3cbde4`
+- CPU and GPU profiling with ordinary uploads, `runtime/evidence/gameplay-kcd-20261214-152944-01aed76eb448482880cc068d2ef01dfa`
+- CPU and GPU profiling with local uploads, `runtime/evidence/gameplay-kcd-20261214-153746-827efac86261444ea3d66278c863ae58`
+- Early buffer return before the readback change, `runtime/evidence/gameplay-kcd-20261214-154304-fb3c3256c6174d579881168ee6a27687`
 
 Keep the exact identity, orientation, age and surface coverage guards,
 including layout registration at AddonInit. The old missing-layout run
 `runtime/evidence/gameplay-kcd-20261214-141529-46520b247bee4a1f8ffe4eeb04607e2b`
 must still fail verification.
 
-The unprofiled engine comparison measured 107.96 FPS active and 129.72
-inactive. The gap of 1.554 ms/frame remains. The walk's camera request
-gap was 25 / 36 ms median / p95, down from 25 / 44 ms before the folder
-change. Draw direction age was 7 / 14 ms. No turn frames were skipped.
+On the first unprofiled run with local uploads KCD2 measured 108.64 FPS
+active and 129.63 inactive. The walk's camera request gap was 23 / 30 ms
+median / p95. Draw direction age was 8 / 14 ms. No turn frames were skipped.
+Use `Measure-GameplayFrameTiming.ps1 -EvidenceDirectory <run>` on the
+two CPU and GPU profiling runs above. The mean GPU copy fell from
+431 to 58 µs, while the moving effect group still cost about 275 µs.
+The CPU and GPU stages overlap. Do not infer a guaranteed FPS improvement
+from those savings. Check `gpu_staging.worker_copies` before interpreting
+results on systems that may lack D3D12 GPU upload support.
 
 Moving the fence signal to the end of the frame produced the same gap
 (1.558 ms/frame) and was rolled back. The local experiment and patch
 are in `runtime/evidence/gameplay-kcd-20261214-151426-d4a5b133af79449ebfaa442cb6065c89`.
-The remaining time has not been attributed to individual D3D12 work.
-Use a frame trace that separates command recording and GPU work before
-changing synchronization again.
+The installed readback change ran at 107.76 / 128.11 FPS active / inactive.
+It delivered 59.31 guest frames/s and all 2,620 turn frames. Camera
+requests during walking stayed at 23 / 30 ms median / p95, and request
+to aim remained 12 / 20 ms. Capture to upload was 16 / 22 ms. Only two
+images completed on the third idle poll. Keep the 4 ms copy reserve.
+The remaining whole-game gap also includes the guest and the cost of
+the walking bridge. Isolate GPU scheduling and CPU contention across both
+processes before making another change to synchronization.
 Preserve the 60 FPS guest target, full output size, point sampling and
-depth checks. The five synthetic mask crossing differences in this run
+depth checks. The five synthetic mask crossing differences on the previous build
 also occur with the previous depth buffer. Compare against both that
 buffer and the independent ideal geometry if changing depth reconstruction.
 

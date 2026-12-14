@@ -1,5 +1,113 @@
 # MineCome progress — 2026-12-14
 
+## Moving texture uploads off the render thread
+
+Play now uses two persistently mapped video-memory buffers when the
+D3D12 device supports GPU upload heaps. They require about 21.1 MiB for
+the current 1280×720 three-plane image. The worker writes only validated
+rows. The renderer checks both sequence and resident base before using
+a buffer and returns it only after the copy fence completes. Device loss
+stops new offers. The regular upload ring remains available for missed
+deltas, busy buffers and other hardware. Replay reconstructed all bytes
+across 15 recorded image transitions and 87 copy commands.
+
+**Why use a worker?** In a standalone hardware test, a full frame took
+412 µs median to write to a regular upload buffer and 977 µs to a local
+one. Streaming stores took 430 and 977 µs respectively. Writing the
+local buffer directly on the render thread would be expensive.
+
+**Live timing.** Two diagnostic trials sampled every fifth copy and
+composition. These are mean microseconds over 15 seconds during the
+moving pan. GPU times are measured asynchronously, with zero unreadable
+timestamp pairs in either interval. The effects timings include the
+enabled ReShade techniques. CPU and GPU work overlap.
+
+| Stage | Ordinary upload | Local worker upload |
+| --- | ---: | ---: |
+| CPU staging on the render thread | 247.47 | 22.95 |
+| CPU recording copies | 17.98 | 18.10 |
+| CPU signalling the fence | 71.43 | 72.90 |
+| CPU view setup | 97.53 | 93.51 |
+| GPU copies | 431.47 | 58.00 |
+| GPU effects on rotation | 88.74 | 69.44 |
+| GPU effects on translation | 287.01 | 275.45 |
+
+The local buffer trial used 2,410 worker copies and 148 render-thread
+copies. The next build also checks for completed copies when KCD2
+redisplays the same image. It used 2,443 worker copies and 132
+render-thread copies. Neither run dropped an upload.
+
+**Camera and tracking.** The draw tracker now keeps two exact pipeline
+records per hash bucket. On the two profiled runs the second entry
+matched 550 and 412 times per frame, and 15.5 and 18.4 draws per frame
+still acquired the main lock. Previous runs had 48–83 such draws.
+The pose worker checks duplicate fields and exact field sets together.
+With 128 boxes, median / p95 pose preparation went from 1.610 / 2.378
+to 1.086 / 1.628 ms in 1,500 alternating samples per version.
+The same process handle now covers the executable path, creation
+time and listener check on every command. Most listener tables fit
+the first read. In 2,000 paired checks on a local test listener, gate
+time fell from 244 / 293 to 120 / 158 µs. The 20 ms minimum interval
+and original freshness limits still apply.
+
+**Whole-game comparisons.** Fresh KCD2 tools launches and disposable
+Minecraft copies used 60 blocks and 36 strides. The engine measured
+the same recorded route after Minecraft saved and exited. Only the live
+phase walked the player. The FPS gap varies between runs.
+
+| Trial | Active FPS | Inactive FPS | Extra ms/frame | Guest frames/s | Turn frames drawn |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous build | 107.96 | 129.72 | 1.554 | 59.28 | 2,622 / 2,622 |
+| Ordinary uploads, profiling | 106.14 | 125.39 | 1.446 | 59.20 | 2,571 / 2,571 |
+| Local uploads, profiling | 104.83 | 129.24 | 1.802 | 59.14 | 2,581 / 2,581 |
+| Early buffer return, profiling off | 108.64 | 129.63 | 1.490 | 59.25 | 2,633 / 2,633 |
+| Earlier readback check, profiling off | 107.76 | 128.11 | 1.474 | 59.31 | 2,620 / 2,620 |
+
+An initial attempt stopped after a stale render and a tools request
+timeout before the pan. Minecraft saved and exited. In the profiled
+local upload run an inactive marker interval was 5.238 seconds, outside
+the allowed 5 ± 0.2 seconds. Only that inactive comparison was repeated
+in the same process. All complete runs passed continuous turn checks.
+
+With early buffer return, the median / p95 walking request interval
+was 23 / 30 ms, request to aim 12 / 19 ms and observed sample age
+25 / 36 ms. Across 24 replay views, maximum centre error was 0.211 px,
+minimum silhouette overlap 99.60% and minimum edge accuracy 96.70%.
+The deeper synthetic mask had zero leaks or crossing disagreements.
+
+**Installed session.** The hidden Minecraft window now starts polling a
+pending image when at least 5 ms remain in the original 60 FPS wait.
+It can make up to three checks during that wait. The last two runs had
+154 of 3,333 and 94 of 3,347 readbacks complete later. Only two frames
+needed and completed on the third check. The first check also started
+earlier and the scene varied. Capture to native upload stayed at 16 / 22 ms
+compared with 14 / 21 ms before this iteration. Two pending publications
+were replaced, none expired, and 2,467 of 2,568 transfers used local memory.
+
+In the final walk the request gap was again 23 / 30 ms median / p95,
+compared with 25 / 36 ms before this iteration. Request to aim stayed
+at 12 / 20 ms with a 55 ms maximum during the walk. The highest value
+across the entire session was 162 ms. The observer saw 25 / 40 ms sample
+age and Minecraft drew with 8 / 15 ms direction age. The full-session
+periodic rate was 100.49 submissions/s. The paired measurements still
+show about 1.5 ms/frame of cost with Minecraft active. The copy savings
+are clear, but whole-game FPS and physical input response remain open.
+
+The 36 strides covered 23.17 m with 35 fast-turn intervals and a peak
+of 245.6 degrees/s. All measured turn frames drew. Two earlier startup
+frames lacked a camera sample. Across the final 24 replay views, worst
+centre error was 0.291 px rounded up, minimum silhouette overlap 99.58%,
+minimum interior accuracy 99.98% and minimum edge accuracy 96.81%.
+The near mask hid all 555,466 test pixels. The deeper mask had zero leaks,
+outside changes or disagreements with the reference geometry. Replays
+cannot measure physical mouse latency, monitor blur or live foliage.
+
+The Release add-on and shader match the pinned launcher profile for
+`runtime/hud-play-local-20261214-b`. Eleven native tests, 4,493 Minecraft
+checks, 97 movement and six combined worker checks and the loopback owner
+test passed. The original 22 Play save files and 21 source fixture files
+kept their SHA-256 hashes. The diagnostic logs and test worlds stay local.
+
 ## Walking performance and camera stalls
 
 **Built and installed.** Play uses one geometry pass to find the front

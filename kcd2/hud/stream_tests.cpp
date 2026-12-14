@@ -1,4 +1,5 @@
 #include "stream_channel.hpp"
+#include "worker_upload.hpp"
 #include "stream_bottom_up.hpp"
 #include "hud_contract.hpp"
 #include <algorithm>
@@ -563,6 +564,57 @@ void layered_channel_tests() {
 }
 // Replay the pixel planes alone with a local fixture identity. These are
 // separated views, so the byte counts measure large changes, not live FPS.
+static void worker_upload_tests(){
+    st::WorkerUpload pool;
+    pool.width=128;pool.height=3;pool.pitch=512;
+    std::vector<std::uint8_t> a(9*512),b(9*512);
+    pool.slots[0].mapped=a.data();pool.slots[1].mapped=b.data();
+    st::Frame frame{};
+    frame.header.width=128;frame.header.height=3;frame.header.pitch=512;frame.header.format=2;
+    frame.header.sequence=1;
+    frame.premultiplied.assign(a.size(),23);
+    check(pool.prepare(frame)&&a==frame.premultiplied,"full worker copy");
+    check(!pool.claim(0,2,0)&&pool.claim(0,1,0),"match full frame");
+    frame.header.sequence=2;frame.changes.base=1;
+    check(!pool.prepare(frame),"metadata uses no upload");
+    frame.changes.count=1;frame.changes.bands[0]={2,4,64,128};
+    frame.premultiplied[2*512+256]=77;frame.premultiplied[3*512+256]=78;
+    check(pool.prepare(frame)&&b[2*512]==77&&b[2*512+256]==78&&b[3*512]==0,
+          "packed rows in a second buffer");
+    check(!pool.claim(1,2,0)&&!pool.claim(1,2,3)&&pool.claim(1,2,1),"reject wrong resident");
+    pool.recycle(0,5,4);
+    pool.recycle(1,6,UINT64_MAX);
+    frame.header.sequence=3;
+    check(!pool.prepare(frame)&&a[2*512]==23,"never overwrite pending GPU reads");
+    pool.recycle(0,5,5);
+    check(pool.prepare(frame)&&!pool.claim(1,2,1),"reuse only signalled buffer");
+    frame.header.sequence=4;
+    check(pool.prepare(frame)&&!pool.claim(0,3,1),"supersede old offer");
+    pool.discard_offers();
+    check(!pool.claim(0,4,1)&&pool.prepare(frame)&&pool.claim(0,4,1)&&!pool.prepare(frame),
+          "new session drops offers and preserves outstanding reads");
+    pool.recycle(0,7,7);pool.retire();
+    check(!pool.prepare(frame),"retired mapping never touched");
+    st::WorkerUpload concurrent;
+    concurrent.width=128;concurrent.height=3;concurrent.pitch=512;
+    concurrent.slots[0].mapped=a.data();concurrent.slots[1].mapped=b.data();
+    check(concurrent.prepare(frame)&&concurrent.claim(0,4,1),"claim before concurrent publication");
+    const auto held=a;
+    std::thread producer([&]{
+        for(unsigned seq=5;seq<1005;++seq){
+            frame.header.sequence=seq;
+            frame.premultiplied[2*512+256]=static_cast<std::uint8_t>(seq);
+            if(!concurrent.prepare(frame))break;
+        }
+    });
+    for(unsigned i=0;i<1000;++i)concurrent.recycle(0,11,10);
+    producer.join();
+    check(a==held&&concurrent.claim(1,1004,1)&&b[2*512]==static_cast<std::uint8_t>(1004),
+          "concurrent supersession leaves in-flight bytes untouched");
+    concurrent.stop();
+    concurrent.recycle(0,11,11);
+    check(!concurrent.prepare(frame),"renderer failure disables further offers without waiting");
+}
 static void replay_uploads(int argc,wchar_t **argv){
     constexpr unsigned width=1280,height=720,pitch=4*width,bytes=pitch*height*3;
     Fixture fixture(2401,0,3);st::Channel channel;
@@ -589,10 +641,10 @@ static void replay_uploads(int argc,wchar_t **argv){
         std::span<const st::RowBand> plan(&full,1);
         if(frame->changes.applies(seq-1))plan=std::span(frame->changes.bands).first(frame->changes.count);
         commands+=plan.size();
-        for(auto band:plan){
-            band.stage(upload.data()+band.top*pitch,frame->premultiplied.data(),pitch);
-            transferred+=band.pixels()*4;
-        }
+        st::WorkerUpload pool;
+        pool.width=width;pool.height=height;pool.pitch=pitch;pool.slots[0].mapped=upload.data();
+        if(!plan.empty())check(pool.prepare(*frame)&&pool.claim(0,seq,frame->changes.base),"worker replay");
+        for(auto band:plan)transferred+=band.pixels()*4;
         for(auto band:plan)for(unsigned y=band.top;y<band.bottom;++y)
             std::memcpy(texture.data()+y*pitch+band.left*4,upload.data()+band.top*pitch+(y-band.top)*band.upload_pitch(),(band.right-band.left)*4);
         check(texture==frame->premultiplied,"replayed texture differs from the complete frame");
@@ -604,6 +656,7 @@ int wmain(int argc, wchar_t **argv) {
     try {
         if(argc>=4 && std::wstring_view(argv[1])==L"--upload-replay"){replay_uploads(argc,argv);return 0;}
         contract_tests(); layered_contract_tests(); channel_tests(st::module_path()); layered_channel_tests();
+        worker_upload_tests();
         std::cout << "HUD_STREAM_TESTS checks=" << checks << " PASS\n"; return 0;
     }
     catch (const std::exception &e) { std::cerr << "HUD_STREAM_TESTS FAIL after " << checks << ": " << e.what() << '\n'; return 1; }

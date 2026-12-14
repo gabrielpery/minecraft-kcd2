@@ -7,11 +7,14 @@ if(-not ('MineCome.Probes.TcpOwner' -as [type])) {
     # https://learn.microsoft.com/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable
     # https://learn.microsoft.com/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid
     # https://learn.microsoft.com/windows/win32/api/iprtrmib/ne-iprtrmib-tcp_table_class
+    # https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew
+    # https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes
     Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 namespace MineCome.Probes {
  public static class CameraGeometry {
   // Each wire box contains six signed 16-bit coordinates in sixteenths
@@ -61,16 +64,42 @@ namespace MineCome.Probes {
   public void Dispose() { watcher.Dispose(); }
  }
  public static class TcpOwner {
+  const uint ProcessQueryLimitedInformation=0x1000;
+  [DllImport("kernel32.dll",SetLastError=true)]
+  static extern SafeProcessHandle OpenProcess(uint access,bool inherit,int pid);
+  [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
+  static extern bool QueryFullProcessImageNameW(SafeProcessHandle process,uint flags,[Out] char[] path,ref int length);
+  [DllImport("kernel32.dll",SetLastError=true)]
+  static extern bool GetProcessTimes(SafeProcessHandle process,out long created,out long exited,out long kernel,out long user);
+  public static void AssertOwner(int port,int pid,string path,DateTime startedUtc) {
+   // One fresh handle per dispatch. Keep the PID pinned across both
+   // identity queries and the listener snapshot. Never cache a match.
+   if(pid<=0 || string.IsNullOrEmpty(path) || path.Length>=32768 || startedUtc.Kind!=DateTimeKind.Utc)
+    throw new InvalidOperationException("Invalid captured tools process identity.");
+   using(var process=OpenProcess(ProcessQueryLimitedInformation,false,pid)) {
+    if(process.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    int length=Math.Max(512,path.Length+1);
+    char[] image=new char[length];
+    if(!QueryFullProcessImageNameW(process,0,image,ref length) ||
+       !GetProcessTimes(process,out long created,out _,out _,out _))
+     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    if(length!=path.Length || !path.AsSpan().Equals(image.AsSpan(0,length),StringComparison.OrdinalIgnoreCase) ||
+       created!=startedUtc.ToFileTimeUtc()) throw new InvalidOperationException("Captured tools process identity changed.");
+    if(!OwnsLoopback(port,pid))
+     throw new InvalidOperationException("The captured tools process does not own the numeric loopback endpoint; no request sent.");
+   }
+  }
   const int TcpTableOwnerPidListener=3; // The API returns only listening endpoints.
   [DllImport("iphlpapi.dll", SetLastError=false)]
   static extern uint GetExtendedTcpTable(IntPtr table,ref int size,bool order,int family,int tableClass,uint reserved);
   public static bool OwnsLoopback(int port,int expectedPid) {
-   int size=0; uint result=GetExtendedTcpTable(IntPtr.Zero,ref size,false,2,TcpTableOwnerPidListener,0);
-   if(result!=122 || size<4 || size>1048576) throw new InvalidOperationException("IPv4 listener table sizing failed");
-   for(int attempt=0;attempt<3;attempt++) {
+   // Most tables fit in this first read. A larger table gets the same
+   // three bounded retries as after the former size-only query.
+   int size=4096;
+   for(int attempt=0;attempt<4;attempt++) {
     int capacity=size;IntPtr buffer=Marshal.AllocHGlobal(capacity);
     try {
-     result=GetExtendedTcpTable(buffer,ref size,false,2,TcpTableOwnerPidListener,0);
+     uint result=GetExtendedTcpTable(buffer,ref size,false,2,TcpTableOwnerPidListener,0);
      if(result==122) {if(size<4 || size>1048576) throw new InvalidOperationException("Listener table bound exceeded");continue;}
      if(result!=0 || size<4 || size>capacity) throw new InvalidOperationException("IPv4 listener table read failed");
      int count=Marshal.ReadInt32(buffer);if(count<0 || count>(size-4)/24) throw new InvalidOperationException("Malformed listener table");
@@ -113,11 +142,8 @@ function Get-MineComeProbeContext {
     $context
 }
 function Assert-MineComeProbeContext($Context) {
-    $process=[Diagnostics.Process]::GetProcessById($Context.GamePid)
-    try{
-        if($process.MainModule.FileName -ne $Context.GamePath -or $process.StartTime.ToUniversalTime() -ne $Context.GameStartedUtc) { throw 'Captured tools process identity changed.' }
-    }finally{$process.Dispose()}
-    if(-not [MineCome.Probes.TcpOwner]::OwnsLoopback(1403,$Context.GamePid)) { throw 'The captured tools process does not own the numeric loopback endpoint; no request sent.' }
+    try{[MineCome.Probes.TcpOwner]::AssertOwner(1403,$Context.GamePid,$Context.GamePath,$Context.GameStartedUtc)}
+    catch{throw $_.Exception.GetBaseException()}
 }
 function Invoke-MineComeProbeConsole($Context,[string]$Command) {
     Assert-MineComeProbeContext $Context

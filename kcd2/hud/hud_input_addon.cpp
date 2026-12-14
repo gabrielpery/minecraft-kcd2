@@ -77,6 +77,8 @@
 #include <reshade.hpp>
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
 #include "host_depth.hpp"
+#include "frame_profile.hpp"
+#include "worker_upload.hpp"
 #include "world_reprojection.hpp"
 #endif
 #include <algorithm>
@@ -97,6 +99,8 @@ namespace st = minecome::hud::stream;
 namespace ui = minecome::hud::input;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
 namespace depth = minecome::host_depth;
+namespace fp = minecome::frame_profile;
+bool frame_profile_enabled=false;
 std::atomic<std::uint64_t> depth_frames{0};
 std::atomic<std::uint64_t> depth_considered{0},depth_no_sample{0},depth_bad_view{0},depth_bad_source{0},depth_ready_changes{0};
 std::atomic<std::uint64_t> depth_sample_age{0},depth_camera_age{0},depth_position{0},depth_basis{0},depth_projection{0},depth_other{0};
@@ -330,6 +334,9 @@ struct Service {
     std::thread worker;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     HMODULE renderer_module=nullptr,shader_compiler_module=nullptr;
+    fp::totals frame_totals;
+    std::atomic<std::shared_ptr<st::WorkerUpload>> worker_pool;
+    std::atomic<std::uint64_t> worker_copies{0};
     // A coalescing wake only. The worker still owns all mapping I/O and
     // validates the same original timestamps and channel identities.
     st::Handle view_ready{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
@@ -490,6 +497,9 @@ struct Service {
                  << "\",\"uploaded\":" << uploaded.load() << ",\"dropped\":" << dropped.load()
                  << ",\"payload_bytes\":" << payload_bytes.load() << ",\"copied_bytes\":" << copied_bytes.load()
                  << ",\"metadata_only\":" << metadata_only.load()
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                 << ",\"worker_copies\":" << worker_copies.load()
+#endif
                  << ",\"frame_wakes\":" << frame_wakes << ",\"frames_on_wake\":" << frames_on_wake
                  << ",\"upload_age_p50_ms\":" << upload_percentile(50) << ",\"upload_age_p95_ms\":" << upload_percentile(95)
                  << ",\"submitted\":" << submitted.load()
@@ -766,6 +776,9 @@ struct Service {
                     return;
                 }
                 if (next) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    if(auto pool=worker_pool.load())pool->prepare(*next);
+#endif
                     publication.store(std::move(next),std::memory_order_release);
                     if (!first) { receipt("frame","first_received",identity.run); first=true; }
                 }
@@ -844,7 +857,8 @@ struct Service {
                         << ",\"native_copy_draws\":" << depth_stats.native_copy_draws << ",\"native_copy_accepted\":" << depth_stats.native_copy_accepted
                         << ",\"native_copy_source_missing\":" << depth_stats.native_copy_source_missing << ",\"native_copy_rejected\":" << depth_stats.native_copy_rejected
                         << ",\"native_descriptor_updates\":" << depth_stats.native_descriptor_updates
-                        << ",\"native_descriptor_copies\":" << depth_stats.native_descriptor_copies << "}";
+                        << ",\"native_descriptor_copies\":" << depth_stats.native_descriptor_copies
+                        << ",\"secondary_hits\":" << depth_stats.secondary_hits << "}";
                     const auto warp_rejection=warp_rejection_reported?std::optional<WarpRejection>{}:first_warp_rejection;
                     if(warp_rejection)warp_rejection_reported=true;
                     depth_count_lock.unlock();
@@ -864,7 +878,9 @@ struct Service {
                         }
                         timing << "},\"descriptor_copy_counts\":[";
                         for(std::size_t i=0;i<profile.descriptor_copy_counts.size();++i){if(i)timing << ',';timing << profile.descriptor_copy_counts[i];}
-                        timing << "]}";
+                        timing << "],\"frame_timing\":";
+                        frame_totals.write(timing);
+                        timing << "}";
                         reshade::log::message(reshade::log::level::info,timing.str().c_str());
                     }
                     if(warp_rejection){
@@ -929,6 +945,40 @@ struct Service {
 };
 Service *service=nullptr;
 struct Upload { api::resource buffer{}; std::uint64_t completion=0; };
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+struct FrameTiming {
+    api::query_heap heap{};
+    std::uint64_t hz=0;
+    fp::ring slots;
+    api::command_list *writing=nullptr;
+    fp::stage mode=fp::gpu_empty;
+    fp::clock::time_point start{};
+    unsigned uploads=0,frames=0;
+    bool tried=false;
+    bool begin(api::effect_runtime *runtime,api::command_list *cmd){
+        auto *device=runtime->get_device();
+        if(!tried){
+            tried=true;
+            hz=runtime->get_command_queue()->get_timestamp_frequency();
+            if(!hz||!device->create_query_heap(api::query_type::timestamp,2*slots.size,&heap)){
+                ++service->frame_totals.unavailable;heap={};
+            }
+        }
+        if(heap==0||writing||!slots.available(service->frame_totals,hz,[&](auto index,auto *pair){
+            return device->get_query_heap_results(heap,api::query_type::timestamp,index,2,pair,sizeof(std::uint64_t));
+        }))return false;
+        cmd->end_query(heap,api::query_type::timestamp,slots.next*2);
+        writing=cmd;
+        return true;
+    }
+    void end(api::command_list *cmd,fp::stage which){
+        if(cmd&&writing==cmd){
+            cmd->end_query(heap,api::query_type::timestamp,slots.next*2+1);
+            slots.complete(which);writing=nullptr;
+        }
+    }
+};
+#endif
 struct RuntimeState {
 #ifdef MINECOME_HUD_REPEAT_SESSION
     bool repeat_retired=false;
@@ -948,6 +998,9 @@ struct RuntimeState {
     api::effect_technique compact_technique{};
     api::effect_technique half_rows{},wide_rows{};
     hud::WorldBounds uploaded_bounds{};
+    FrameTiming timing;
+    std::shared_ptr<st::WorkerUpload> worker_pool;
+    std::array<Upload,st::WorkerUpload::size> local_uploads{};
     st::Header uploaded_header{};
     bool depth_armed=false;
     bool previous_depth_ready=false;
@@ -1642,6 +1695,44 @@ bool handles(api::effect_runtime *runtime, RuntimeState &state) {
 #endif
     return true;
 }
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+void release_local_uploads(api::device *device,RuntimeState &state){
+    auto &pool=state.worker_pool;
+    if(!pool)return;
+    auto expected=pool;
+    if(service)service->worker_pool.compare_exchange_strong(expected,{});
+    pool->retire();
+    for(unsigned i=0;i<pool->size;++i){
+        auto &slot=state.local_uploads[i];
+        if(pool->slots[i].mapped)device->unmap_buffer_region(slot.buffer);
+        if(slot.buffer!=0)device->destroy_resource(slot.buffer);
+        slot={};
+    }
+    pool.reset();
+}
+// ReShade 6.8.0 checks OPTIONS16 before exposing a CPU-writable local
+// heap. The ordinary fenced ring remains usable on every device, including
+// for a missed base, a busy mapping or a partial allocation failure.
+void allocate_local_uploads(api::device *device,RuntimeState &state){
+    if(state.format!=2||!device->check_capability(api::device_caps::gpu_upload_heap))return;
+    auto pool=std::make_shared<st::WorkerUpload>();
+    state.worker_pool=pool;
+    pool->width=state.width;pool->height=state.height;pool->pitch=state.pitch;
+    const auto bytes=std::uint64_t(state.pitch)*state.texture_height;
+    for(unsigned i=0;i<pool->size;++i){
+        auto &slot=state.local_uploads[i];
+        void *mapped=nullptr;
+        if(!device->create_resource(api::resource_desc(bytes,api::memory_heap::gpu_upload,api::resource_usage::copy_source),
+                nullptr,api::resource_usage::cpu_access,&slot.buffer)||
+           !device->map_buffer_region(slot.buffer,0,bytes,api::map_access::write_only,&mapped)||!mapped){
+            release_local_uploads(device,state);
+            return;
+        }
+        pool->slots[i].mapped=static_cast<std::uint8_t *>(mapped);
+    }
+    service->worker_pool.store(pool);
+}
+#endif
 void release(api::effect_runtime *runtime, RuntimeState &state, bool after_reset) {
 #ifdef MINECOME_HUD_LIVE_MOUSE
     release_mouse(runtime,state);
@@ -1655,6 +1746,11 @@ void release(api::effect_runtime *runtime, RuntimeState &state, bool after_reset
         // cannot protect texture retirement; queue idle protects all of them.
         runtime->get_command_queue()->wait_idle();
         auto *device=runtime->get_device();
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        release_local_uploads(device,state);
+        if(state.timing.heap!=0)device->destroy_query_heap(state.timing.heap);
+        state.timing={};
+#endif
         for (auto &slot : state.uploads) { if (slot.buffer != 0) device->destroy_resource(slot.buffer); slot={}; }
         if (state.view != 0) device->destroy_resource_view(state.view);
         if (state.texture != 0) device->destroy_resource(state.texture);
@@ -1663,6 +1759,9 @@ void release(api::effect_runtime *runtime, RuntimeState &state, bool after_reset
     state.texture={}; state.view={}; state.fence={}; forget(state);
 }
 bool fail(RuntimeState &state, unsigned code) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(state.worker_pool)state.worker_pool->stop();
+#endif
     state.failed=true;
     if (service) service->renderer_error.store(code,std::memory_order_relaxed);
     return false;
@@ -1686,25 +1785,51 @@ bool allocate(api::effect_runtime *runtime, RuntimeState &state, const st::Frame
         if (!device->create_resource(api::resource_desc(std::uint64_t(state.pitch)*state.texture_height,api::memory_heap::upload,
             api::resource_usage::copy_source),nullptr,api::resource_usage::cpu_access,&slot.buffer)) return fail(state,2);
     }
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    allocate_local_uploads(device,state);
+#endif
     return true;
 }
 bool copy_rows(api::effect_runtime *runtime,api::command_list *commands,RuntimeState &state,const st::Frame &frame,
                std::span<const st::RowBand> rows) {
     auto *device=runtime->get_device(); auto *queue=runtime->get_command_queue();
     const auto completed=device->get_completed_fence_value(state.fence);
-    const auto slot=std::find_if(state.uploads.begin(),state.uploads.end(),[&](const auto &item) { return item.completion <= completed; });
-    if (slot == state.uploads.end()) { ++service->dropped; return false; }
-    void *mapped=nullptr;
-    if (!device->map_buffer_region(slot->buffer,0,std::uint64_t(state.pitch)*state.texture_height,api::map_access::write_only,&mapped)) {
-        ++service->dropped; return false;
+    // D3D12 reports device removal with UINT64_MAX. No slot is reusable.
+    if(completed==UINT64_MAX)return fail(state,4);
+    Upload *slot=nullptr;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    const bool sample=frame_profile_enabled && ++state.timing.uploads%5==0;
+    auto stamp=sample?fp::clock::now():fp::clock::time_point{};
+    if(auto &pool=state.worker_pool){
+        const auto base=frame.changes.applies(state.uploaded_sequence)?state.uploaded_sequence:0;
+        for(unsigned i=0;i<pool->size;++i){
+            auto &local=state.local_uploads[i];
+            pool->recycle(i,local.completion,completed);
+            if(!slot&&pool->claim(i,frame.header.sequence,base))slot=&local;
+        }
+    }
+    const bool local_copy=slot!=nullptr;
+#endif
+    if(!slot){
+        for(auto &item:state.uploads)if(item.completion<=completed){slot=&item;break;}
+        void *mapped=nullptr;
+        if (!slot||!device->map_buffer_region(slot->buffer,0,std::uint64_t(state.pitch)*state.texture_height,api::map_access::write_only,&mapped)) {
+            ++service->dropped; return false;
+        }
+        for(const auto band:rows)
+            band.stage(static_cast<std::uint8_t *>(mapped)+std::size_t(band.top)*state.pitch,
+                frame.premultiplied.data(),frame.header.pitch);
+        device->unmap_buffer_region(slot->buffer);
     }
     std::uint64_t copied=0;
-    for(const auto band:rows){
-        copied+=band.pixels()*4;
-        band.stage(static_cast<std::uint8_t *>(mapped)+std::size_t(band.top)*state.pitch,
-            frame.premultiplied.data(),frame.header.pitch);
+    for(const auto band:rows)copied+=band.pixels()*4;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(sample){
+        service->frame_totals.cpu(fp::stage_upload,stamp);
+        state.timing.begin(runtime,commands);
+        stamp=fp::clock::now();
     }
-    device->unmap_buffer_region(slot->buffer);
+#endif
     commands->barrier(state.texture,api::resource_usage::shader_resource,api::resource_usage::copy_dest);
     // ReShade 6.8.0 d3d12_impl_command_list.cpp:711-740 uses the box's
     // extents for the footprint and its origin for the destination. Partial
@@ -1719,12 +1844,36 @@ bool copy_rows(api::effect_runtime *runtime,api::command_list *commands,RuntimeS
     // This fences staging reads only; later effects and next uploads share the
     // same ordered queue. No explicit wait or busy-slot retry loop here.
     slot->completion=++state.next_fence;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(sample){
+        service->frame_totals.cpu(fp::record_copy,stamp);
+        state.timing.end(commands,fp::gpu_copy);
+        stamp=fp::clock::now();
+    }
+#endif
     if (!queue->signal(state.fence,slot->completion)) return fail(state,4);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(local_copy)++service->worker_copies;
+    if(sample)service->frame_totals.cpu(fp::signal_copy,stamp);
+#endif
     service->copied_bytes.fetch_add(copied,std::memory_order_relaxed);
     return true;
 }
 bool upload(api::effect_runtime *runtime, api::command_list *commands, RuntimeState &state, const st::Frame &frame) {
     const bool resident=state.texture!=0&&state.uploaded_sequence!=0;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    // KCD2 often presents twice between guest frames. Return finished
+    // mappings on those intervening frames so the worker can fill the next
+    // one before a new publication. No waiting and no extra video memory.
+    const bool unchanged=frame.header.sequence==state.uploaded_sequence||
+        (frame.changes.applies(state.uploaded_sequence)&&!frame.changes.count);
+    if(resident&&unchanged&&state.worker_pool){
+        const auto completed=runtime->get_device()->get_completed_fence_value(state.fence);
+        if(completed==UINT64_MAX)return fail(state,4);
+        for(unsigned i=0;i<state.worker_pool->size;++i)
+            state.worker_pool->recycle(i,state.local_uploads[i].completion,completed);
+    }
+#endif
     if (resident && frame.header.sequence == state.uploaded_sequence) return true;
     if (commands != runtime->get_command_queue()->get_immediate_command_list()) return fail(state,3);
     if (!allocate(runtime,state,frame)) return false;
@@ -1852,6 +2001,7 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
             ++depth_offscreen_strip;
         }
         runtime->set_uniform_value_bool(state.warp_ready,bounds.count()!=0);
+        if(frame_profile_enabled&&bounds.count())state.timing.mode=warp->rotation_only?fp::gpu_rotation:fp::gpu_translation;
         // hide() disables every geometry technique before this callback.
         // Only read bounds from the exact resident publication.
         if(!bounds.count()){if(!state.uploaded_bounds.count())++depth_empty;}
@@ -1887,6 +2037,11 @@ bool prepare_repeat_generation() {
         next.texture=state.texture;next.view=state.view;next.fence=state.fence;next.uploads=state.uploads;
         next.width=state.width;next.height=state.height;next.pitch=state.pitch;next.next_fence=state.next_fence;
         next.texture_height=state.texture_height;next.format=state.format;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        next.timing.heap=state.timing.heap;next.timing.hz=state.timing.hz;next.timing.tried=state.timing.tried;
+        next.worker_pool=state.worker_pool;next.local_uploads=state.local_uploads;
+        if(next.worker_pool)next.worker_pool->discard_offers();
+#endif
         state=std::move(next);
     }
     service->session.store({});service->publication.store({});service->input_status.store({});
@@ -1894,6 +2049,10 @@ bool prepare_repeat_generation() {
     service->pending_click={};service->input_request.store(0);service->input_owner.store(nullptr);service->last_input_render.store(0);
     service->uploaded.store(0);service->dropped.store(0);service->submitted.store(0);
     service->payload_bytes.store(0);service->copied_bytes.store(0);service->metadata_only.store(0);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    service->frame_totals.reset();
+    service->worker_copies=0;
+#endif
     for(auto &count:service->upload_age)count.store(0);
     input_signals.store(std::make_shared<InputSignals>(),std::memory_order_release);
     service->terminal.store(false,std::memory_order_release);service->retiring.store(false,std::memory_order_release);
@@ -1919,6 +2078,27 @@ void retire_render_generation(api::effect_runtime *runtime,RuntimeState &state) 
     } else if(state.mouse_leased) return;
     state.uploaded_sequence=0;state.uploaded_observation=0;state.uploaded_screen=0;
     state.repeat_retired=true;
+}
+#endif
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+// selective-r5 runtime.cpp:4020-4060 encloses the enabled techniques in
+// this begin/finish pair. Never stall for a lock or an unfinished result.
+struct ProfileScope { api::effect_runtime *runtime{}; api::command_list *cmd{}; };
+thread_local ProfileScope active_profile;
+void on_finish_profile(api::effect_runtime *runtime,api::command_list *cmd,api::resource_view,api::resource_view){
+    // The immediate command list can be reused next frame. A missed finish
+    // discards this measurement, even if the next begin returns early.
+    const auto scope=active_profile;
+    active_profile={};
+    if(!cmd||scope.cmd!=cmd||scope.runtime!=runtime)return;
+    std::unique_lock lock(runtimes_mutex,std::try_to_lock);
+    if(!lock.owns_lock()||!service)return;
+    auto it=runtimes.find(runtime);
+    if(it==runtimes.end())return;
+    auto &timing=it->second.timing;
+    if(!cmd||timing.writing!=cmd)return;
+    service->frame_totals.cpu(fp::record_effects,timing.start);
+    timing.end(cmd,timing.mode);
 }
 #endif
 void on_init(api::effect_runtime *runtime) {
@@ -1952,6 +2132,9 @@ bool on_overlay(api::effect_runtime *runtime,bool open,api::input_source) {
     return false; // Observe ReShade's UI; never prevent it opening.
 }
 void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::resource_view rtv, api::resource_view) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(frame_profile_enabled)active_profile={};
+#endif
     const auto callback_signals=input_signals.load(std::memory_order_acquire);
     std::unique_lock lock(runtimes_mutex,std::try_to_lock);
     if (!lock.owns_lock()) {
@@ -2009,6 +2192,11 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
 #endif
         if (rectangle.width <= 0 || rectangle.height <= 0) return;
         input_frame.composition_stage=7;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        // If the preceding finish callback missed the lock, discard its
+        // incomplete pair. No game timestamp or publication depends on it.
+        if(frame_profile_enabled)state.timing.writing=nullptr;
+#endif
         upload(runtime,commands,state,*frame);
         if (state.failed || state.uploaded_sequence == 0 || state.view == 0) return;
         input_frame.composition_stage=8;
@@ -2036,12 +2224,21 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         input_frame.composition_stage=10;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         if(state.layers==0 || state.depth_ready==0 || state.depth_projection==0 || state.depth_nearest==0 || state.guest_projection==0 || state.host_depth==0){fail(state,8);return;}
+        const bool sample=frame_profile_enabled&&++state.timing.frames%5==0;
+        if(sample){state.timing.mode=fp::gpu_empty;state.timing.start=fp::clock::now();}
         update_layers(runtime,state);
+        if(sample)service->frame_totals.cpu(fp::set_view,state.timing.start);
 #endif
         runtime->set_uniform_value_float(state.rect,rectangle.x,rectangle.y,rectangle.width,rectangle.height);
         runtime->set_uniform_value_bool(state.active,true); ++service->submitted;
         input_frame.composition_stage=11;
         input_frame.composed=true;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(sample&&commands==runtime->get_command_queue()->get_immediate_command_list()&&state.timing.begin(runtime,commands)){
+            active_profile={runtime,commands};
+            state.timing.start=fp::clock::now();
+        }
+#endif
     } catch (...) { fail(state,5); hide(runtime,state); }
 }
 } // namespace
@@ -2134,6 +2331,8 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
         service->worker=std::thread([] { service->run(); });
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         depth::register_callbacks();
+        frame_profile_enabled=depth::profile_environment_enabled();
+        if(frame_profile_enabled)reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_profile);
 #endif
         reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init);
         reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy);
@@ -2148,6 +2347,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade_module) {
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(frame_profile_enabled)reshade::unregister_event<reshade::addon_event::reshade_finish_effects>(on_finish_profile);
     depth::unregister_callbacks();
 #endif
     reshade::unregister_event<reshade::addon_event::init_effect_runtime>(on_init);

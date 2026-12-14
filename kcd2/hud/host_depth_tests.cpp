@@ -1,4 +1,5 @@
 #include "host_depth.hpp"
+#include "frame_profile.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -205,6 +206,41 @@ static void root_timing(){
 int wmain(int argc,wchar_t **argv) {
     try {
         upload_checks();
+        {
+            namespace fp=minecome::frame_profile;
+            fp::ring ring;
+            fp::totals stats;
+            const auto ready=[](unsigned,auto *times){times[0]=123;times[1]=223;return true;};
+            for(unsigned i=0;i<ring.size;++i){
+                check(ring.available(stats,1000000,ready),"unused timestamp pair");
+                ring.complete(i==1?fp::gpu_rotation:fp::gpu_copy);
+            }
+            check(!ring.available(stats,1000000,[](unsigned,auto *){return false;})&&stats.unavailable==1,
+                  "pending timestamp read never spins or permits re-use");
+            check(ring.available(stats,1000000,ready)&&stats.rows[fp::gpu_rotation].ns==100000&&
+                  !stats.rows[fp::gpu_copy].samples,"GPU timing attributed to original render path");
+            ring.complete(fp::gpu_empty);
+            check(ring.available(stats,1000000,[](unsigned,auto *t){t[0]=100;t[1]=3;return true;})&&stats.unavailable==2,
+                  "reversed timestamps discarded");
+            ring.reset();stats.reset();
+            check(!stats.rows[fp::gpu_rotation].samples&&!stats.unavailable&&ring.pending[0]==fp::count,"fresh profiling epoch");
+        }
+        {
+            draw_metadata_cache cache;
+            auto *device=reinterpret_cast<api::device *>(0x1357);
+            // These three different keys have identical pipeline ^ (layout << 3).
+            cache.remember({device,5,1,0,0,depth_access::read_only});
+            cache.remember({device,5,9,1,2,depth_access::writing});
+            cache.remember({device,5,9,1,4,depth_access::writing});
+            const auto *older=cache.find(device,5,1,0);
+            const auto *current=cache.find(device,5,9,1);
+            check(older&&older->access==depth_access::read_only&&current&&current->key==4&&cache.secondary_hits()==1,
+                  "repeated primary writes preserve exact second entry");
+            check(!cache.find(nullptr,5,1,0)&&!cache.find(device,6,1,0)&&!cache.find(device,5,17,2),
+                  "collision never substitutes wrong device, epoch or layout");
+            cache.remember({device,5,17,2,0,depth_access::read_only});
+            check(!cache.find(device,5,1,0)&&cache.find(device,5,9,1)&&cache.find(device,5,17,2),"third entry evicts oldest");
+        }
         descriptor_churn_checks();
         if(argc==2 && std::wstring(argv[1])==L"--root-timing"){root_timing();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--upload-timing"){upload_timing();return 0;}

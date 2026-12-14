@@ -170,10 +170,44 @@ function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$Retr
     # substitute an earlier result or change the publisher's own timestamp.
     return [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -Depth 6
 }
-function Get-GameplayPoseKeys([string[]]$Names){
-    if($Names -match ','){throw 'Invalid gameplay pose field name.'}
-    [Array]::Sort($Names,[StringComparer]::Ordinal)
-    return $Names -join ','
+if(-not ('MineCome.Probes.GameplayPoseFields' -as [type])){
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+namespace MineCome.Probes {
+    public static class GameplayPoseFields {
+        // Check names on the original JSON before ConvertFrom-Json can fold
+        // duplicates. Never compare joined names that could contain commas.
+        static HashSet<string> Fields(JsonElement element) {
+            if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject())
+                if (!fields.Add(property.Name)) throw new FormatException("Gameplay pose contains duplicate fields.");
+            return fields;
+        }
+        static void Point(JsonElement point) {
+            var fields = Fields(point);
+            if (fields.Count != 3 || !fields.Contains("x") || !fields.Contains("y") || !fields.Contains("z"))
+                throw new FormatException("Gameplay position fields differ.");
+        }
+        public static HashSet<string> Read(string json, bool worldBlocks) {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            var fields = Fields(root);
+            Point(root.GetProperty("position"));
+            if (worldBlocks) {
+                var collision = root.GetProperty("camera_collision");
+                if (!Fields(collision).SetEquals(new[]{"boxes","complete","generation","origin"}))
+                    throw new FormatException("Gameplay camera collision fields differ.");
+                Point(collision.GetProperty("origin"));
+            }
+            if (root.TryGetProperty("respawn_from", out var from)) Point(from);
+            return fields;
+        }
+    }
+}
+'@
 }
 function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null){
     if(-not [IO.File]::Exists($Path)){return $null}
@@ -194,20 +228,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
             $LastValidated['Skipped']++
             return $null
         }
-        $document=[Text.Json.JsonDocument]::Parse($json)
-        try{
-            if($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object){throw 'Gameplay pose must be an object.'}
-            $objects=@($document.RootElement,$document.RootElement.GetProperty('position'))
-            if($WorldBlocks){$objects+=@($document.RootElement.GetProperty('camera_collision'),$document.RootElement.GetProperty('camera_collision').GetProperty('origin'))}
-            $from=[Text.Json.JsonElement]::new();if($document.RootElement.TryGetProperty('respawn_from',[ref]$from)){$objects+=@($from)}
-            foreach($element in $objects){
-                if($element.ValueKind -ne [Text.Json.JsonValueKind]::Object){throw 'Gameplay pose position must be an object.'}
-                $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                foreach($property in $element.EnumerateObject()){
-                    if(!$names.Add($property.Name)){throw 'Gameplay pose contains duplicate fields.'}
-                }
-            }
-        }finally{$document.Dispose()}
+        $fields=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks)
         $p=$json|ConvertFrom-Json -Depth 6
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     finally{if($file){$file.Dispose()}}
@@ -219,11 +240,11 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
         if($p.lifecycle -cnotin @('dead','respawn') -or -not(Test-GameplayHostNumber $p.respawn_epoch) -or $p.respawn_epoch -lt 1 -or $p.respawn_epoch -gt 10000000 -or $p.respawn_epoch -ne [Math]::Floor($p.respawn_epoch)){throw 'Invalid gameplay lifecycle epoch.'}
         if($p.lifecycle -ceq 'respawn'){
             $keys+=@('respawn_from')
-            if($p.respawn_from -isnot [pscustomobject] -or (Get-GameplayPoseKeys $p.respawn_from.PSObject.Properties.Name) -cne 'x,y,z'){throw 'Invalid respawn previous target.'}
+            if($p.respawn_from -isnot [pscustomobject]){throw 'Invalid respawn previous target.'}
             foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $p.respawn_from.$axis) -or [Math]::Abs($p.respawn_from.$axis) -ge 10000000){throw 'Invalid respawn previous target.'}}
         }
     }
-    if($p -isnot [pscustomobject] -or (Get-GameplayPoseKeys $p.PSObject.Properties.Name) -cne (Get-GameplayPoseKeys $keys) -or
+    if($p -isnot [pscustomobject] -or !$fields.SetEquals([string[]]$keys) -or
         $p.schema -ne 1 -or $p.kind -cne 'minecome_gameplay_pose_v1' -or $p.run -cne $Identity.Run -or $p.world_id -cne $Identity.WorldId -or
         $p.target_pid -ne $Identity.Pid -or $p.target_start_filetime -cne $Identity.Start -or $p.patch_run -cne $Identity.PatchRun -or $p.patch_sha256 -cne $Identity.PatchHash){throw 'Gameplay pose identity differs.'}
     foreach($key in @('schema','target_pid','seq','utc_ms','source_ms')){if(-not(Test-GameplayHostNumber $p.$key)){throw "Invalid gameplay pose number: $key"}}
@@ -234,17 +255,17 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($WorldBlocks -and (-not(Test-GameplayHostNumber $p.perspective_request) -or $p.perspective_request -notin @(0,1,2))){throw 'Invalid gameplay perspective request.'}
     if($WorldBlocks){
         $c=$p.camera_collision
-        if($c -isnot [pscustomobject] -or (Get-GameplayPoseKeys $c.PSObject.Properties.Name) -cne 'boxes,complete,generation,origin' -or
+        if($c -isnot [pscustomobject] -or
            -not(Test-GameplayHostNumber $c.generation) -or $c.generation -lt 1 -or $c.generation -gt 10000000 -or $c.generation -ne [Math]::Floor($c.generation) -or
            $c.complete -isnot [bool] -or $c.boxes -isnot [string] -or
-           (-not $c.complete -and $c.boxes.Length -ne 0) -or $c.origin -isnot [pscustomobject] -or (Get-GameplayPoseKeys $c.origin.PSObject.Properties.Name) -cne 'x,y,z'){throw 'Invalid gameplay camera collision snapshot.'}
+           (-not $c.complete -and $c.boxes.Length -ne 0) -or $c.origin -isnot [pscustomobject]){throw 'Invalid gameplay camera collision snapshot.'}
         foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $c.origin.$axis) -or [Math]::Abs($c.origin.$axis) -ge 10000000 -or
             -not $Identity.PSObject.Properties['CameraOrigin'] -or -not(Test-GameplayHostNumber $Identity.CameraOrigin.$axis) -or
             $c.origin.$axis -ne $Identity.CameraOrigin.$axis){throw 'Invalid camera collision origin.'}}
         if(![MineCome.Probes.CameraGeometry]::ValidBoxes($c.boxes)){throw 'Invalid camera collision box.'}
     }
     if($p.seq -lt 1 -or $p.seq -gt 10000000 -or $p.seq -ne [Math]::Floor($p.seq) -or $p.utc_ms -le 0 -or $p.utc_ms -ne [Math]::Floor($p.utc_ms) -or $p.utc_ms -gt $Now+50 -or $p.source_ms -lt 0 -or $p.source_ms -gt 86400000){throw 'Gameplay pose clock/sequence differs.'}
-    if($p.position -isnot [pscustomobject] -or (Get-GameplayPoseKeys $p.position.PSObject.Properties.Name) -cne 'x,y,z'){throw 'Gameplay position differs.'}
+    if($p.position -isnot [pscustomobject]){throw 'Gameplay position differs.'}
     foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $p.position.$axis)){throw 'Gameplay position is not finite.'}}
     if($p.position.x -lt $Bounds.MinX -or $p.position.x -gt $Bounds.MaxX -or $p.position.y -lt $Bounds.MinY -or $p.position.y -gt $Bounds.MaxY -or $p.position.z -lt $Bounds.MinZ -or $p.position.z -gt $Bounds.MaxZ){throw 'Gameplay pose leaves captured coverage.'}
     if($p.seq -lt $LastSequence -or ($p.seq -gt $LastSequence -and $p.source_ms -le $LastSource)){throw 'Gameplay pose sequence/source clock regressed.'}

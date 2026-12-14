@@ -86,9 +86,18 @@ if($movement.ViewTiming.PSObject.Properties['DirectReplies']){
 $outstanding=$capture.enqueued-$capture.completed
 $early=$null
 if($capture.PSObject.Properties['idle_polls']){
-    # Frame-event builds may test a busy readback a second time, still
-    # inside the same vanilla wait. A completed slot cannot be polled again.
+    # Accepted retries are bounded inside the original vanilla wait.
     $pollLimit=if($stream.PSObject.Properties['frame_signals']){2}else{1}
+    if($capture.PSObject.Properties['idle_poll_limit']){
+        if($pollLimit -ne 2 -or $capture.idle_poll_limit -ne 3 -or $capture.third_polls -isnot [long] -or
+           $capture.third_completions -isnot [long] -or $capture.third_polls -lt 0 -or
+           3*$capture.third_polls -gt $capture.idle_polls -or $capture.third_completions -lt 0 -or
+           $capture.third_completions -gt $capture.third_polls -or $capture.third_completions -gt $capture.idle_completions -or
+           $capture.idle_polls-$capture.third_polls -gt 2*($capture.enqueued-$capture.post_flush_completions)){
+            throw 'Invalid third readback poll accounting.'
+        }
+        $pollLimit=3
+    }
     if($capture.idle_polls -lt 0 -or $capture.idle_polls -gt $pollLimit*($capture.enqueued-$capture.post_flush_completions) -or
        $capture.idle_completions -lt 0 -or $capture.idle_completions -gt $capture.idle_polls -or
        $capture.post_flush_completions -lt 0 -or
@@ -98,6 +107,11 @@ if($capture.PSObject.Properties['idle_polls']){
     $early=[ordered]@{
         post_flush=$capture.post_flush_completions;idle_polls=$capture.idle_polls
         idle_completions=$capture.idle_completions
+        later_completions=$capture.completed-$capture.post_flush_completions-$capture.idle_completions
+    }
+    if($pollLimit -eq 3){
+        $early.third_polls=$capture.third_polls
+        $early.third_completions=$capture.third_completions
     }
 }
 if($outstanding -lt 0 -or $outstanding -gt 3 -or $capture.pending_slots -ne 0 -or
@@ -255,6 +269,14 @@ if($final.PSObject.Properties['payload_bytes']){
         payload_bytes=$final.payload_bytes;copied_bytes=$final.copied_bytes
         saved_percent=[math]::Round(100*(1-$final.copied_bytes/$final.payload_bytes),2)
         identical_frames=$final.metadata_only
+    }
+    if($final.PSObject.Properties['worker_copies']){
+        $copies=$final.uploaded-$final.metadata_only
+        if($final.worker_copies -isnot [long] -or $final.worker_copies -lt 0 -or $final.worker_copies -gt $copies){
+            throw 'Worker copies exceed staged images.'
+        }
+        $staging.worker_copies=$final.worker_copies
+        $staging.render_copies=$copies-$final.worker_copies
     }
 }
 

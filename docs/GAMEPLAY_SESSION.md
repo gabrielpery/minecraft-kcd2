@@ -804,8 +804,10 @@ missing binding or failed write uses the game log instead. After a logged
 reply the worker ignores any XML left over for that run.
 
 After a direct reply the movement worker keeps one loopback connection
-for camera requests. Each command still checks the exact process, start
-time and listener. A lost response cannot trigger a transparent reconnect
+for camera requests. Each command checks the executable path and creation
+FILETIME on the same fresh process handle, then checks the listener before
+closing the handle. The first read allows 4 KiB for the listener table.
+Larger tables retain the bounded retries and 1 MiB limit. A lost response cannot trigger a transparent reconnect
 and resend the command. Cleanup uses independent requests. Repeated
 pose files only skip parsing if they exactly match the last validated
 and dispatched pose in the same worker. Neither path extends a lease.
@@ -822,9 +824,9 @@ into the same buffer before one completion fence. This avoids an extra
 full-size colour and depth copy. The timestamp comes from the world draw.
 
 Play first checks the readback fence after flushing the hidden window.
-If the image is still pending and the vanilla limiter has at least 6 ms
-left, Play takes 1 ms of that wait and polls again. If the GPU is still
-busy it can retry once when at least 5 ms remain. The outer
+If the image is still pending and the vanilla limiter has at least 5 ms
+left, Play uses 1 ms of that wait and polls again. It allows up to
+three such checks, each requiring the same 5 ms of remaining time. The outer
 Minecraft 1.21.1 loop recomputes the remaining wait against its original
 deadline. No busy wait or synchronous readback is added. This does not
 change the frame cap or the recording fixtures' cadence.
@@ -836,6 +838,17 @@ The native worker reverses rows and clamps colour during its existing
 copy. Other frames use the original encoder. The optional frame-ready
 event wakes the native worker after publication. The 5 ms polling
 fallback and all timestamp and channel checks remain in force.
+
+If D3D12 reports support for GPU upload heaps, Play offers the stream
+worker two persistently mapped local buffers. These cost about 21.1 MiB
+at 1280×720 for three planes. The worker stages validated rows before
+publication and never calls the graphics API. The renderer claims only
+an exact sequence and matching resident base. A new session discards
+old offers. A submitted buffer remains protected by the staging fence
+across session changes. If a mapping is unavailable or a delta has lost
+its base, the render thread still has the ordinary upload ring and the
+complete current image. Identical payloads still skip GPU copies.
+The camera evidence report counts both copy paths under `gpu_staging`.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
@@ -998,11 +1011,24 @@ for the active pan in `live_pan_fps`. The engine comparison fields stay
 empty for those recordings. The measured difference includes the guest,
 bridge and rendering work.
 
-For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
-in that process's environment. Its run-filtered ReShade log then contains
-`native_depth_profile` records with sampled callback mutex wait/hold times and
-descriptor-copy sizes. Profiling is disabled by default. These samples measure
-renderer tracking overhead, not end-to-end input latency or GPU frame time.
+For diagnostics, launch only the test process with `MINECOME_DEPTH_PROFILE=1`.
+Its ReShade log includes sampled mutex waits and hold times, descriptor-copy
+sizes and frame timings. Profiling is off by default. After a complete
+camera test run `./scripts/Measure-GameplayFrameTiming.ps1 -EvidenceDirectory <run>`.
+It first checks continuous turn coverage, then computes means between
+periodic reports fully inside the pan.
+
+Each fifth copy or composition is sampled. CPU times cover selecting and
+staging a buffer on the render thread, recording the copy, signalling the
+fence, setting up the view and recording effects. Work performed earlier
+on the worker is outside these CPU intervals. GPU timestamps bracket
+the copy and the enabled ReShade techniques on the immediate command list.
+The latter are grouped by rotation, translation or empty view. The eight
+pairs of timestamps are read several samples later, so a few samples at
+the boundaries can belong to an adjacent interval. Unavailable results
+are counted separately. CPU and GPU work overlaps. Use the paired engine
+counter to measure total frame time. Physical mouse latency needs a
+separate measurement.
 
 Input, pose, camera admission and cleanup also have automated contract/lifecycle
 coverage. F5 applies only to WorldBlocks; legacy `-Hands` and flat-stream profiles
