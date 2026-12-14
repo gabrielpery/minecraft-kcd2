@@ -1,5 +1,113 @@
 # MineCome progress — 2026-12-14
 
+## Camera worker and graphics command costs
+
+**Installed** in `runtime/hud-play-depth-20261214-a`. Play now keeps the
+first 16 binding-zero constant buffer slots in each graphics command
+list. Other slots use the full 64-bit key. Changing the root signature,
+overwriting a slot or destroying its resource still invalidates the old
+binding. The frame reader can convert eight pixels together on Windows
+x64 with AVX2. The ordinary implementation remains available and depth
+is still copied bit for bit. Unchanged idle combat state is published
+every 100 ms. Changed state and active events retain
+the original poll cadence. The pose worker rechecks the complete bytes,
+owner, acknowledgement, sequence and age before reusing a parsed packet.
+
+**Standalone measurements.** Nine alternating pairs of 262,144 synthetic
+graphics updates and lookups per sample measured 25.68 to 6.56 ns with
+a reset every 16 updates, and 6.72 to 4.43 ns with a reset every 65,536.
+For six rotating pairs of full-size frame buffers, the median frame
+conversion fell from 905 to 699 µs. Both paths matched the reference
+for every 8-bit colour and alpha combination. All 19 recorded image
+transitions reconstructed exactly. With the same idle files across
+1,000 paired reads, host processing averaged 0.961 versus 0.433 ms.
+
+**Movement.** The worker now wakes 1 ms before the camera is due.
+The 20 ms gate still starts at dispatch. A pose ready before the camera
+is sent immediately. In the first comparison with this change, 1,075 of
+1,078 poses were scheduled with a view. Three were sent just ahead of it.
+The number of requests in excess of the view count fell from 190 to 31.
+This includes split and unrelated commands. During the walk the median
+request interval went from 23 to 24 ms, p95 from 39 to 29 ms.
+
+**Additional changes in the installed build.** First-person movement now
+omits the unused second snapshot and the construction of a view when
+there is no pending request or camera override. Each tick still checks
+all five player flags and verifies position writes. Camera overrides
+and release keep their fresh readback. In a standalone Lua 5.2 simulation
+with 20 Hz poses, the median time per 100 Hz tick across nine alternating
+7,500-tick trials fell from 53.1 to 28.8 µs. Real engine calls cost extra.
+
+On AVX2 machines, validating depth during the row copy saves a second
+read of 3.52 MiB per Minecraft image. Negative zero is accepted and
+copied unchanged. Three 288-sample comparisons using six rotating images
+saved about 80 µs per frame over a separate SSE2 check. The median
+producer lock interval increased by 10–13 µs. Separate AVX2 validation
+saved 47–60 µs in the same test. The fallback still checks every value
+after releasing the mutex.
+
+**Live 60-block courtyard.** Each trial used a new KCD2 tools process
+and an offline copy of the same Minecraft world. The engine timed the
+same 15 seconds of the scripted camera path, first with 36 strides and
+then after Minecraft had saved and exited. Only the active pass walked.
+
+| Change | KCD2 active FPS | Inactive FPS | Extra ms/frame | Guest frames/s | Turn frames drawn |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous build with workload counters | 108.81 | 128.95 | 1.435 | 59.16 | 3,114 / 3,114 |
+| Inline slots, colour conversion, idle state | 109.47 | 129.53 | 1.415 | 59.29 | 2,649 / 2,649 |
+| Camera wake adjustment | 105.78 | 128.05 | 1.644 | 59.22 | 3,071 / 3,071 |
+| Fused depth check and native first-person tick | 110.98 | 131.14 | 1.385 | 59.26 | 3,176 / 3,176 |
+
+The installed build had the smallest measured gap. The difference from
+the earlier 1.435 ms/frame is only 0.050 ms, within the variation between
+runs. A steady FPS gain has not been established.
+
+Walking request to aim was 12 / 19 ms median / p95, with a 59 ms
+maximum. Request to view was 13 / 20 ms. The camera direction used
+by Minecraft was 7 / 14 ms old at draw time. The sweep observer saw
+24 / 37 ms. Image capture to native upload took 15 / 21 ms. These
+intervals overlap. They cannot measure physical mouse-to-screen latency.
+The full session had one 125 ms request to aim outside the scored walk.
+
+There were two initial frames without a camera sample. During the turns
+there were no missed projections. Minecraft skipped one publication on
+a busy mutex and replaced two queued images. No images expired. The
+previous build also skipped one publication on a busy mutex.
+
+**Process counters.** During the installed build's moving pan, Windows
+reported 85.59% 3D engine activity for KCD2 and 2.32% for Minecraft.
+With the bridge inactive KCD2 used 95.52%. Each game had one reported
+3D engine. This gives about 7.70 ms and 0.21 ms of 3D work per host
+frame versus 7.27 ms inactive. CPU time summed across KCD2 threads
+went from 39.56 ms/frame inactive to 48.86 active. Minecraft occupied
+0.97 cores and the bridge including the test harness occupied 0.63.
+The measurements overlap and exclude other GPU queues.
+
+**Read-only control.** The same process ran two more pans with about
+40 additional read-only camera commands per second on one persistent
+connection, then a final ordinary pan. In order, the measurements were
+131.14, 130.94, 130.25 and 130.25 FPS. The middle passes completed 590
+and 593 timed HTTP requests. The largest paired difference was 0.012 ms
+per frame. This test isolates the additional connection and simple reads.
+It excludes movement callbacks, XML, guest work and active drawing.
+
+**Image checks.** The installed build covered 36 strides, 22.58 m in
+Minecraft and 22.69 m in KCD2, reaching 225.9 degrees/s. Four captured
+images were replayed in 24 views with synthetic occlusion. Worst centre
+error was 0.228 px rounded up. Minimum silhouette overlap was 99.58%,
+interior accuracy 99.98% and edge accuracy 96.81%. All 558,618 pixels
+behind the near mask were hidden. The deeper mask had zero leaks,
+outside changes or analytic disagreements. An earlier trial before
+the wake adjustment had one analytic disagreement. These tests do not
+measure display blur or every kind of live foliage.
+
+**Verification.** The Release add-on and shader match the installed
+launcher profile. All 52 CTest cases passed. The 97 movement checks, six combined worker checks,
+424 Java protocol checks, idle snapshot, HTTP, owner and counter tests
+passed. Missing layout and timing evidence still failed verification.
+The 22 Play save files and 21 source files all retained their hashes.
+The tools test has closed and Play is unarmed.
+
 ## Moving texture uploads off the render thread
 
 Play now uses two persistently mapped video-memory buffers when the

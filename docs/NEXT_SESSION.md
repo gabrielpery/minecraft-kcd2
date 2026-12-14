@@ -3,15 +3,15 @@
 ## Walking and fast camera turns
 
 Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-local-20261214-b`. Keep the logged-in user's Play world out
+`runtime/hud-play-depth-20261214-a`. Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [walking performance](PROGRESS.md#moving-texture-uploads-off-the-render-thread)
+See [walking performance](PROGRESS.md#camera-worker-and-graphics-command-costs)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-154758-0324a95a5f3342c8ac06215571f1c5b0'
+$run = 'runtime/evidence/gameplay-kcd-20261214-161642-3a8184d2ae3f43e789b0fa576a1c9e20'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
@@ -19,7 +19,7 @@ Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
 
 For a new trial use `Prepare-NativeDepthFixture.ps1 -Courtyard` on the
 disposable `runtime/gameplay/walk-20261214-tiles-a` with a fresh destination.
-Use a new tools process and `Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard -MeasureBaseline`.
+Use a new tools process and `Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard -MeasureBaseline -MeasureWorkload`.
 Keep KCD2 in front. This records both FPS measurements on the same engine
 counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
@@ -29,6 +29,10 @@ The previous two-pass shader is in local
 `runtime/evidence/world-two-pass-20261214/MineComeWorldHud.fx`.
 Earlier captures for comparisons
 
+- Before the depth and first-person changes, `runtime/evidence/gameplay-kcd-20261214-160651-dc1d3a06541f43c8a05a9a1cff295517`
+- Before the wake adjustment, `runtime/evidence/gameplay-kcd-20261214-160208-be6c88f1f29147309e54a5a09b277889`
+- Previous build with workload counters, `runtime/evidence/gameplay-kcd-20261214-155622-10fe074f2cdc462a96903b4fd9510df4`
+- Previous build without workload counters, `runtime/evidence/gameplay-kcd-20261214-154758-0324a95a5f3342c8ac06215571f1c5b0`
 - Before this pass, `runtime/evidence/gameplay-kcd-20261214-142939-3b75c36883f54cb88d883625dc2eac39`
 - Clock fix, `runtime/evidence/gameplay-kcd-20261214-144914-f902450f71e5463db16582b642dc05c7`
 - Directory reads, `runtime/evidence/gameplay-kcd-20261214-145324-64bbe9895f1048eb9dc7fb553adfc9b0`
@@ -56,14 +60,22 @@ results on systems that may lack D3D12 GPU upload support.
 Moving the fence signal to the end of the frame produced the same gap
 (1.558 ms/frame) and was rolled back. The local experiment and patch
 are in `runtime/evidence/gameplay-kcd-20261214-151426-d4a5b133af79449ebfaa442cb6065c89`.
-The installed readback change ran at 107.76 / 128.11 FPS active / inactive.
+The preceding readback change ran at 107.76 / 128.11 FPS active / inactive.
 It delivered 59.31 guest frames/s and all 2,620 turn frames. Camera
 requests during walking stayed at 23 / 30 ms median / p95, and request
 to aim remained 12 / 20 ms. Capture to upload was 16 / 22 ms. Only two
 images completed on the third idle poll. Keep the 4 ms copy reserve.
-The remaining whole-game gap also includes the guest and the cost of
-the walking bridge. Isolate GPU scheduling and CPU contention across both
-processes before making another change to synchronization.
+
+The current installation measured 110.98 / 131.14 FPS active / inactive,
+59.26 guest images/s and 3,176 / 3,176 turn frames. Request to aim was
+12 / 19 ms, request interval 24 / 29 ms and orientation age at draw 7 / 14 ms.
+The small reduction in additional frame time is within run-to-run variation.
+See `reader1-pan.json`, `reader2-pan.json` and `control-pan.json` in the
+latest directory for the separate read-only request experiment.
+Next, isolate CPU time in the active graphics callbacks, especially
+per-list locks on binds and draws. Compare against a guest-only workload
+to separate CPU competition from the cost of presenting a frame.
+
 Preserve the 60 FPS guest target, full output size, point sampling and
 depth checks. The five synthetic mask crossing differences on the previous build
 also occur with the previous depth buffer. Compare against both that

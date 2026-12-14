@@ -428,8 +428,10 @@ frozen_atlas load_atlas(effect &e,const std::filesystem::path &file){
  if(word(188)==0x3256434d){
   auto bottom_up=std::vector<std::uint8_t>(length);
   std::memcpy(bottom_up.data(),e.atlas.data(),length);
+  minecome::hud::stream::depth_check depth{};
   check(minecome::hud::stream::decode_bottom_up(bottom_up,
-      std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(e.atlas.data()),length)),"decode raw camera atlas");
+      std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(e.atlas.data()),length),depth) &&
+      depth!=minecome::hud::stream::depth_check::invalid,"decode raw camera atlas");
  }else check(word(188)==0||word(188)==0x3156434d,"unknown capture orientation marker");
  vec3 origin{},forward{},up{};
  float lens{},near_plane{},far_plane{};

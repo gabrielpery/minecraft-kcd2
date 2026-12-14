@@ -423,6 +423,7 @@ function Get-GameplayMovementWorker {
         $requestCount=0L;$maxRequestPathLength=0;$lastDispatch=$null
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
+        $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -794,7 +795,15 @@ function Get-GameplayMovementWorker {
                 if($parts.Count){
                     Send $parts.ToArray() $viewCall
                     if($startView -and $null -eq $requestedUtc -and $Token.IsCancellationRequested){break}
-                    if($pose){$sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed}
+                    if($pose){
+                        $sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed
+                        # Count scheduling decisions, including batches that
+                        # the encoded URL limit later splits into two calls.
+                        if($startView){$viewTiming.PosesWithView++}
+                        elseif(!$pendingViewRequest -and $viewInterval-($sampleAt-$lastViewAt) -le 3){
+                            $viewTiming.PosesJustBeforeView++
+                        }
+                    }
                 }
                 $dispatchMs=$stopwatch.Elapsed.TotalMilliseconds-$dispatchAt
                 if($startView){$pendingViewRequest=Capture-ViewRequest $utc $dispatchMs}
@@ -883,7 +892,10 @@ function Get-GameplayMovementWorker {
                     $idleMs=10
                     if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){
                         $left=$lastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds
-                        $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-3),1,10)}
+                        # A validated idle snapshot now makes this pass fast
+                        # enough to dispatch the pose before the view is due.
+                        # Wake 1 ms early to batch both on the first pass.
+                        $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-1),1,10)}
                     }
                     if($idleMs -gt 0){Start-Sleep -Milliseconds $idleMs}
                 }

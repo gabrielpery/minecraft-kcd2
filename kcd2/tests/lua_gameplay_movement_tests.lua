@@ -233,6 +233,27 @@ test('compact movement batch keeps rejection identity and sanitization',function
  assert(f.logs[n+2]:find('"result":"invalid_reason"',1,true))
  MineCome.GameplayMovementEnd(A)
 end)
+test('native first person keeps one safety read and verifies every position write',function()
+ local f=perspective_fixture();eq(f:beginPerspective(),true)
+ local reads=0
+ System.GetViewCameraFov=function()reads=reads+1;return 1 end
+ eq(f:pose(1,0,2,2,3,0),true)
+ reads=0;f:fire('tick',.01);eq(reads,2);eq(f.writes,1)
+ reads=0;f:fire('tick',.01);eq(reads,1);eq(f.writes,1)
+ eq(MineCome.GameplayMovementSample(A,1,true),true)
+ eq(reads,2);eq(f.camera_writes,0)
+ f:finishPerspective()
+end)
+test('every unsafe, unavailable or malformed player flag rejects movement',function()
+ for _,pair in ipairs({{'actor','IsDead'},{'actor','IsUnconscious'},{'player','IsSitting'},{'player','IsLaying'},{'human','IsMounted'}})do
+  for _,bad in ipairs({false,function()return true end,function()return 0 end,function()error('failed')end})do
+   local f=perspective_fixture();eq(f:beginPerspective(),true)
+   eq(f:pose(1,0,2,2,3,0),true)
+   player[pair[1]][pair[2]]=bad or nil
+   f:fire('tick',.01);f:lastReason('unsafe_player_state');eq(f.writes,0)
+  end
+ end
+end)
 test('normal 20 Hz walk follows on every 100 Hz tick without predicting past the guest',function()
  local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,0);f:fire('tick',.01)
  local last=1;local lag,max_step,min_step=0,0,1

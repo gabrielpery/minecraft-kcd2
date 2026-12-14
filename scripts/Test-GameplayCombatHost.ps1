@@ -16,6 +16,35 @@ try{
  $hit.damage_fraction=.2;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$hit.damage_fraction=.1
  $hit.token=257;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$hit.token=1
  $raw=($valid|ConvertTo-Json -Depth 8 -Compress).Replace('"token":1','"token":1,"token":2');[IO.File]::WriteAllText($file,$raw);Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ # Exact accepted idle bytes may skip parsing, without freezing admission
+ # checks, exposing mutable cached state, or replaying pre-attack snapshots.
+ $quiet=New-GameplayCombatState $id $dir ($now+10000)
+ $valid.hit=$null;Write-Snapshot $valid;$idleText=[IO.File]::ReadAllText($file)
+ $idle=Read-GameplayCombatGuest $quiet $now
+ Require ($quiet.GuestIdle.Json -ceq $idleText -and $idle.seq -eq 1) 'Missing initial idle snapshot.'
+ $idle.seq=99
+ $repeat=Read-GameplayCombatGuest $quiet ($now+500)
+ Require ($repeat.seq -eq 1 -and $repeat.utc_ms -eq $now) 'Cached poll changed sequence or UTC.'
+ Refuses {Read-GameplayCombatGuest $quiet ($now-51)}
+ Require ($null -eq (Read-GameplayCombatGuest $quiet ($now+501)) -and $quiet.LastGuestUtcMs -eq $now+500) 'Cached stale snapshot renewed.'
+ $quiet.Identity=$id.PSObject.Copy();$quiet.Identity.Pid++
+ Refuses {Read-GameplayCombatGuest $quiet $now};$quiet.Identity=$id
+ [IO.File]::Delete($file);Require ($null -eq (Read-GameplayCombatGuest $quiet $now)) 'Missing file reused old guest.'
+ foreach($bad in @($idleText.Replace('"hurt_ack":0','"hurt_ack":0,"hurt_ack":0'),$idleText.Replace('"hurt_ack":0','"hurt_ack":1'),$idleText.Replace('"hit":null','"hit":{}'),$idleText.Replace($id.Run,'d'*32))){
+    [IO.File]::WriteAllText($file,$bad);Refuses {Read-GameplayCombatGuest $quiet $now}
+ }
+ [IO.File]::WriteAllBytes($file,[byte[]]@(0xc3,0x28));Refuses {Read-GameplayCombatGuest $quiet $now}
+ $valid.seq=2;$valid.hurt_ack=1;Write-Snapshot $valid
+ Refuses {Read-GameplayCombatGuest $quiet $now}
+ Require ($quiet.GuestIdle.Json -ceq $idleText -and $quiet.GuestSequence -eq 1) 'Rejected packet replaced the last accepted guest.'
+ $quiet.Incoming.HurtSequence=1;$updated=Read-GameplayCombatGuest $quiet $now
+ Require ($updated.hurt_ack -eq 1 -and $quiet.Incoming.HurtAck -eq 1) 'New cumulative ACK missed.'
+ $quiet.Incoming.HurtSequence=2;Accept-GameplayIncomingAck $quiet 2
+ Refuses {Read-GameplayCombatGuest $quiet $now}
+ $valid.seq=3;$valid.hurt_ack=2;$valid.hit=$hit;Write-Snapshot $valid
+ Require ((Read-GameplayCombatGuest $quiet $now).hit.token -eq 1 -and !$quiet.GuestIdle) 'Idle cache concealed a new hit.'
+ [IO.File]::WriteAllText($file,$idleText);Refuses {Read-GameplayCombatGuest $quiet $now}
+ $valid.seq=1;$valid.hurt_ack=0
  $state=New-GameplayCombatState $id $dir ($now+10000)
  Require ((Get-GameplayCombatCommands $state $now) -cmatch '^MineCome\.GameplayCombatBegin\(''[0-9a-f]{32}'',10000,32,8\)$') 'Combat discovery must cover retreating ranged NPCs while retaining the eight-actor bound.'
  foreach($policy in @($false,'True')){Refuses {Accept-GameplayCombatReceipt $state ([pscustomobject]@{schema=1;run=$id.Run;event='begin';result='ready';active=$true;lock_policy_active=$policy}) $now}}

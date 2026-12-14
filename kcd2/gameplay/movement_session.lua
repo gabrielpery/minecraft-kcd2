@@ -48,17 +48,29 @@ end
 local function quote(v) return '"'..tostring(v):gsub('[%z\1-\31\\"]',function(c)return string.format('\\u%04x',string.byte(c))end)..'"' end
 local function number(v) return finite(v) and string.format('%.17g',v) or 'null' end
 local function vec(v) return vector(v) and ('{"x":'..number(v.x)..',"y":'..number(v.y)..',"z":'..number(v.z)..'}') or 'null' end
-local function field(o,k) if type(o)~='table' and type(o)~='userdata' then return nil end local ok,v=pcall(function()return o[k]end);return ok and v or nil end
+local function lookup(o,k) return o[k] end
+local function field(o,k) if type(o)~='table' and type(o)~='userdata' then return nil end local ok,v=pcall(lookup,o,k);return ok and v or nil end
 local function read(o,k,global) local f=field(o,k);if type(f)~='function' then return nil,false end local ok,v;if global then ok,v=pcall(f) else ok,v=pcall(f,o) end return v,ok end
 local function clock() local v,ok=read(System,'GetCurrTime',true);return ok and finite(v) and v>=0 and v<1000000000000 and v or nil end
 local function handle(v) return type(v)=='userdata' or (finite(v) and v>0 and v==math.floor(v)) end
+local function flag_clear(o,k)
+ local v,ok=read(o,k)
+ return ok and v==false
+end
 local function snapshot()
  local e=type(player)=='table' and player or nil
  local s={entity=e,id=field(e,'id')};s.position=read(e,'GetWorldPos');s.velocity=read(e,'GetVelocity')
  s.forward=read(System,'GetViewCameraDir',true);s.up=read(System,'GetViewCameraUpDir',true);s.camera=read(System,'GetViewCameraPos',true);s.fov=read(System,'GetViewCameraFov',true)
  s.head_position=read(field(e,'actor'),'GetHeadPos');s.head_direction=read(field(e,'actor'),'GetHeadDir')
  s.link,s.link_ok=read(field(e,'actor'),'GetLinkedEntity')
- s.flags={};for _,item in ipairs({{field(e,'actor'),'IsDead'},{field(e,'actor'),'IsUnconscious'},{field(e,'player'),'IsSitting'},{field(e,'player'),'IsLaying'},{field(e,'human'),'IsMounted'}}) do local v,ok=read(item[1],item[2]);s.flags[#s.flags+1]={value=v,ok=ok} end
+ -- Keep all five reads, including on an unsafe frame. A missing binding,
+ -- an exception or a non-boolean result must still fail closed.
+ local alive=flag_clear(field(e,'actor'),'IsDead')
+ local conscious=flag_clear(field(e,'actor'),'IsUnconscious')
+ local standing=flag_clear(field(e,'player'),'IsSitting')
+ local upright=flag_clear(field(e,'player'),'IsLaying')
+ local unmounted=flag_clear(field(e,'human'),'IsMounted')
+ s.flags_clear=alive and conscious and standing and upright and unmounted
  return s
 end
 local function normal(s,p)
@@ -88,7 +100,7 @@ end
 local function safe(s,p)
  if not s.entity or s.entity~=player or s.id==nil or field(s.entity,'id')~=s.id or not vector(s.position) or not vector(s.velocity) then return 'player_unavailable' end
  if type(s.id)~='userdata' and not(finite(s.id) and s.id>0 and s.id==math.floor(s.id)) then return 'identity_unavailable' end
- for _,f in ipairs(s.flags) do if not f.ok or type(f.value)~='boolean' or f.value then return 'unsafe_player_state' end end
+ if not s.flags_clear then return 'unsafe_player_state' end
  if not s.link_ok or (s.link~=nil and s.link~=0) then return 'linked_player' end
  if not normal(s,p) then return 'camera_unavailable' end
  settle_resume_head(s,p)
@@ -347,9 +359,10 @@ local function sample_view(p,s,request)
  if request.with_aim then admitted.aim=aim_sample(admitted) end
  return emit(p,'view','sampled',admitted,request.seq)
 end
-local function update_camera(p,s,t)
+local function update_camera(p,t)
  if not p.allow_perspective then return true end
  if (p.requested_mode==0 and not posed_eye(p)) or p.camera_releasing then
+  local s=p.camera_releasing and snapshot()
   if not restore_body(p) then return false,'body_restore_failed' end
   if not p.camera_owned then return true end
   if p.camera_releasing and restored(s,p) then p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.camera_restored=true;return true end
@@ -362,6 +375,10 @@ local function update_camera(p,s,t)
   local ok,v=pcall(p.reset_camera);if not ok or v==false then return false,'camera_release_failed' end
   return true
  end
+ -- An override needs the live eye after applying movement. Native first
+ -- person never consumes this extra readback. Position writes retain their
+ -- own independent verification in the tick.
+ local s=snapshot()
  local forward=unit(s.head_direction);local up=forward and up_for(forward)
  local eye=camera_eye(s,p)
  if not forward or not up or not eye then return false,'head_camera_unavailable' end
@@ -534,7 +551,7 @@ function MineCome_GameplayMovementTick(data)
  if reason then return finish(p,reason) end
  p.last_clock=t
  if p.pending_view and sample_view(p,s,p.pending_view) then p.pending_view=nil
- elseif p.allow_perspective then admit_view(p,s) end
+ elseif p.allow_perspective and p.camera_owned then admit_view(p,s) end
  if p.latest then
   local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
   local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
@@ -556,7 +573,7 @@ function MineCome_GameplayMovementTick(data)
    p.lifecycle.acked=true
   end
  end
- local ok,why=update_camera(p,snapshot(),t);if not ok then return finish(p,why) end
+ local ok,why=update_camera(p,t);if not ok then return finish(p,why) end
  if not arm(p,'tick','MineCome_GameplayMovementTick',1) then return finish(p,'tick_timer_failed') end
  return true
 end

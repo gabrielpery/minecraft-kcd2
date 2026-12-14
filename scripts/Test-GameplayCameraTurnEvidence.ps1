@@ -66,6 +66,13 @@ if($movement.ViewTiming.PSObject.Properties['DirectReplies']){
         throw 'Camera reply counts differ from completed requests.'
     }
     $replyCounts=[ordered]@{direct=$vt.DirectReplies;log=$vt.LogReplies}
+    if($vt.PSObject.Properties['PosesWithView']){
+        if($vt.PosesWithView -isnot [long] -or $vt.PosesJustBeforeView -isnot [long] -or
+           $vt.PosesWithView -lt 0 -or $vt.PosesJustBeforeView -lt 0 -or
+           $vt.PosesWithView+$vt.PosesJustBeforeView -gt $movement.PoseCount){throw 'Invalid pose scheduling counts.'}
+        $replyCounts.poses_with_view=$vt.PosesWithView
+        $replyCounts.poses_just_before_view=$vt.PosesJustBeforeView
+    }
     if($vt.PSObject.Properties['PreparedReplies']){
         if($vt.PreparedReplies -lt 0 -or $vt.PreparedReplies -gt $vt.DirectReplies){throw 'Invalid prepared camera count.'}
         $replyCounts.prepared=$vt.PreparedReplies

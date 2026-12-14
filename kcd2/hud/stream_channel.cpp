@@ -253,7 +253,9 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     // Copy and validate the small private header before trusting its payload
     // length. The mutex makes all three planes one coherent publication.
     // MCV2 folds row reversal and alpha clamping into this private copy.
-    // Depth validation, bounds and change detection stay outside the mutex.
+    // AVX2 checks the same depth values it copies. The fallback depth check,
+    // bounds and change detection stay outside the mutex.
+    depth_check depth=depth_check::unchecked;
     std::array<std::uint8_t,header_bytes> snapshot;
     std::memcpy(snapshot.data(),mapped_,header_bytes);
     Header header;
@@ -264,7 +266,7 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
             payload_bytes_=header.bytes;
             scratch_.resize(payload_bytes_); // first frame establishes immutable dimensions
             if(header.bottom_up){
-                if(!decode_bottom_up({mapped_+header_bytes,payload_bytes_},scratch_)){
+                if(!decode_bottom_up({mapped_+header_bytes,payload_bytes_},scratch_,depth)){
                     validator_.invalidate("bottom_up_payload");accepted=Result::invalid;
                 }
             }else std::memcpy(scratch_.data(),mapped_+header_bytes,payload_bytes_);
@@ -292,7 +294,8 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
         if (!header.bottom_up && !minecome::hud::premultiply_rgba(payload.subspan(plane,plane),header.width,header.height)) return fail("premultiply_failed");
         // Do not reinterpret depth as RGBA/alpha. Reject malformed depth rather
         // than letting NaN/Inf or out-of-range samples affect native visibility.
-        if(!valid_depth(payload.subspan(plane*2)))return fail("depth_sample_invalid");
+        if(depth==depth_check::invalid || (depth==depth_check::unchecked && !valid_depth(payload.subspan(plane*2))))
+            return fail("depth_sample_invalid");
         frame->bounds=world_bounds(payload.subspan(plane,plane),header.width,header.height);
         // Validator pins format, dimensions and pitch for this channel.
         if(previous_)frame->changes=changed_rows(*previous_,*frame);

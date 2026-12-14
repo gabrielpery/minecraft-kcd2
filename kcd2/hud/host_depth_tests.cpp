@@ -171,6 +171,91 @@ static void descriptor_churn_checks(){
         check(!slots.find(heap,offset(i))&&!slots.find_view(heap,offset(i)),"heap release left a recycled slot alive");
 }
 
+using prior_cbvs=std::unordered_map<std::uint64_t,api::buffer_range>;
+static void cbv_checks(){
+    root_cbvs slots;
+    prior_cbvs reference;
+    const auto key=[](unsigned p,unsigned b){return (std::uint64_t(p)<<32)|b;};
+    std::minstd_rand random(671);
+    const std::array<unsigned,6> params{0,1,14,15,16,UINT32_MAX};
+    const std::array<unsigned,5> bindings{0,1,2,UINT32_MAX-1,UINT32_MAX};
+    for(unsigned i=0;i<4096;++i){
+        const auto k=key(params[random()%params.size()],bindings[random()%bindings.size()]);
+        const api::resource resource{random()%7};
+        if(i%107==0){slots.clear();reference.clear();}
+        else if(i%7==0){
+            const auto erased=std::erase_if(reference,[&](const auto &v){return v.second.buffer==resource;});
+            check(slots.erase_resource(resource)==(erased!=0),"CBV release must report any removed alias");
+        }else if(i%5==0){slots.erase(k);reference.erase(k);}
+        else slots[k]=reference[k]={resource,i,UINT64_MAX-i};
+        for(auto p:params)for(auto b:bindings){
+            const auto *v=slots.find(key(p,b));
+            const auto it=reference.find(key(p,b));
+            check(it==reference.end()?!v:v&&v->buffer==it->second.buffer&&v->offset==it->second.offset&&v->size==it->second.size,
+                  "packed CBV keys and resource invalidations match exact map");
+        }
+    }
+    slots.clear();
+    const api::buffer_range ranges[]{{{67},123,512},{{68},234,256}};
+    const api::descriptor_table_update write{{},0,0,2,api::descriptor_type::constant_buffer,ranges};
+    slots.push(15,write);
+    check(slots.find(key(15,0))->offset==123&&slots.find(key(15,1))->offset==234,"multi-binding write");
+    for(unsigned i=0;i<3;++i){
+        slots.push(15,write);
+        auto bad=write;bad.count=1;
+        if(i==0)bad.type=api::descriptor_type::shader_resource_view;
+        if(i==1)bad.array_offset=1;
+        if(i==2)bad.descriptors=nullptr;
+        slots.push(15,bad);
+        check(!slots.find(key(15,0))&&slots.find(key(15,1)),"overwrites erase only addressed bindings");
+    }
+    for(unsigned i=0;i<2;++i){
+        slots.push(15,write);
+        auto bad=write;
+        if(i)bad.count=257;else bad.binding=UINT32_MAX-1;
+        slots.push(4,bad);
+        check(!slots.find(key(15,0))&&!slots.find(key(15,1)),"malformed CBV range clears both stores");
+    }
+    slots.push(2,write);
+    slots.clear();
+    check(!slots[key(2,0)].buffer.handle&&!slots[key(2,1)].buffer.handle,"reset cannot resurrect CBVs");
+}
+
+static void cbv_benchmark(){
+    root_cbvs slots;
+    prior_cbvs prior;
+    for(unsigned reset:{16u,256u,65536u}){
+        auto run=[reset](auto &storage){
+            storage.clear();
+            std::uint64_t sum=0;
+            const auto start=std::chrono::steady_clock::now();
+            for(unsigned i=0;i<262144;++i){
+                if(i%reset==0)storage.clear();
+                const auto parameter=(i*7)%12;
+                const api::buffer_range value{{i+1},i*256ull,UINT64_MAX};
+                const auto read=std::uint64_t((i*5)%12)<<32;
+                if constexpr(std::is_same_v<decltype(storage),root_cbvs &>){
+                    storage.push(parameter,{{},0,0,1,api::descriptor_type::constant_buffer,&value});
+                    if(const auto *v=storage.find(read))sum+=v->buffer.handle+v->offset;
+                }else{
+                    storage.insert_or_assign(std::uint64_t(parameter)<<32,value);
+                    if(auto it=storage.find(read);it!=storage.end())sum+=it->second.buffer.handle+it->second.offset;
+                }
+            }
+            return std::pair{sum,std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-start).count()/262144};
+        };
+        std::array<double,9> a{},b{};
+        for(unsigned i=0;i<=a.size();++i){
+            const auto left=i%2?run(prior):run(slots);
+            const auto right=i%2?run(slots):run(prior);
+            check(left.first&&left.first==right.first,"CBV timing checksum mismatch");
+            if(i){a[i-1]=i%2?left.second:right.second;b[i-1]=i%2?right.second:left.second;}
+        }
+        std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+        std::cout<<"CBV_BENCHMARK reset="<<reset<<" map_ns="<<a[4]<<" inline_ns="<<b[4]<<"\n";
+    }
+}
+
 static void root_timing(){
     struct slot {api::descriptor_table pending{};api::descriptor_heap heap{};std::uint32_t offset{};};
     root_tables<slot> local;
@@ -242,6 +327,8 @@ int wmain(int argc,wchar_t **argv) {
             check(!cache.find(device,5,1,0)&&cache.find(device,5,9,1)&&cache.find(device,5,17,2),"third entry evicts oldest");
         }
         descriptor_churn_checks();
+        cbv_checks();
+        if(argc==2 && std::wstring(argv[1])==L"--cbv-benchmark"){cbv_benchmark();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--root-timing"){root_timing();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--upload-timing"){upload_timing();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--descriptor-timing"){descriptor_timing();return 0;}
@@ -249,7 +336,7 @@ int wmain(int argc,wchar_t **argv) {
             struct bindings {
                 std::uint64_t pipeline{12},root_layout{43};
                 api::resource source_depth{55};
-                std::unordered_map<std::uint64_t,api::buffer_range> buffers;
+                root_cbvs buffers;
                 struct slot {api::descriptor_table pending{};api::descriptor_heap heap{};std::uint32_t offset{};};
                 root_tables<slot> tables;
                 api::viewport viewport{0,0,2560,1440,0,1};

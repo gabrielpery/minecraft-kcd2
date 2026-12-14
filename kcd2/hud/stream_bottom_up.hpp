@@ -1,20 +1,86 @@
 #pragma once
 #include "stream_contract.hpp"
 #include <cstring>
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+#include <Windows.h>
+#include <immintrin.h>
+#endif
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #endif
 
 namespace minecome::hud::stream {
+enum class depth_check { unchecked, valid, invalid };
+namespace detail {
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+// Keep this routine isolated from the baseline instruction set. All
+// three planes are full rows. Reversing rows leaves each pixel intact.
+__declspec(noinline) inline void decode_colours_avx2(const std::uint8_t *source,std::uint8_t *destination) noexcept {
+    constexpr std::size_t pitch=1280*4,height=720,plane=pitch*height;
+    const auto indices=_mm256_setr_epi8(3,3,3,3,7,7,7,7,11,11,11,11,15,15,15,15,
+                                         3,3,3,3,7,7,7,7,11,11,11,11,15,15,15,15);
+    for(std::size_t layer=0;layer<2;++layer)for(std::size_t y=0;y<height;++y){
+        const auto *in=source+layer*plane+(height-1-y)*pitch;
+        auto *out=destination+layer*plane+y*pitch;
+        for(std::size_t x=0;x<pitch;x+=32){
+            const auto rgba=_mm256_loadu_si256(reinterpret_cast<const __m256i *>(in+x));
+            const auto alpha=_mm256_shuffle_epi8(rgba,indices);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(out+x),_mm256_min_epu8(rgba,alpha));
+        }
+    }
+    _mm256_zeroupper();
+}
+// IEEE nonnegative bit patterns are ordered as unsigned integers. Ignore
+// negative zero in the comparison only. Keep the original depth bytes, even
+// for malformed frames, and check both halves of every cache line.
+__declspec(noinline) inline depth_check copy_depth_avx2(const std::uint8_t *source,std::uint8_t *destination) noexcept {
+    constexpr std::size_t pitch=1280*4,height=720;
+    static_assert(pitch%64==0);
+    const auto negative_zero=_mm256_set1_epi32(INT32_MIN);
+    auto a=_mm256_setzero_si256(),b=a;
+    for(std::size_t y=0;y<height;++y){
+        const auto *in=source+(height-1-y)*pitch;
+        auto *out=destination+y*pitch;
+        for(std::size_t x=0;x<pitch;x+=64){
+            const auto p=_mm256_loadu_si256(reinterpret_cast<const __m256i *>(in+x));
+            const auto q=_mm256_loadu_si256(reinterpret_cast<const __m256i *>(in+x+32));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(out+x),p);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(out+x+32),q);
+            a=_mm256_max_epu32(a,_mm256_andnot_si256(_mm256_cmpeq_epi32(p,negative_zero),p));
+            b=_mm256_max_epu32(b,_mm256_andnot_si256(_mm256_cmpeq_epi32(q,negative_zero),q));
+        }
+    }
+    const auto one=_mm256_set1_epi32(0x3f800000);
+    const auto high=_mm256_max_epu32(a,b);
+    const bool ok=_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_max_epu32(high,one),one))==-1;
+    _mm256_zeroupper();
+    return ok ? depth_check::valid : depth_check::invalid;
+}
+#endif
+} // namespace detail
+
 // MCV2 only. Snapshot into separate private storage, reversing rows within
 // each plane. For every 8-bit channel the Java straight-alpha conversion
 // followed by premultiply_rgba yields min(channel,alpha), including alpha 0.
-// The depth plane stays bit-exact for validation after releasing the mutex.
-inline bool decode_bottom_up(std::span<const std::uint8_t> source,std::span<std::uint8_t> destination) noexcept {
+// True means the byte copy completed. Only the AVX2 path also validates
+// depth here. All other paths use the ordinary validator after the copy.
+inline bool decode_bottom_up(std::span<const std::uint8_t> source,std::span<std::uint8_t> destination,
+                             depth_check &depth,bool allow_avx2=true) noexcept {
     constexpr std::size_t pitch=1280*4,height=720,plane=pitch*height;
+    depth=depth_check::unchecked;
     if(source.size()!=3*plane || destination.size()!=3*plane)return false;
     const auto src=reinterpret_cast<std::uintptr_t>(source.data()),dst=reinterpret_cast<std::uintptr_t>(destination.data());
     if((src<dst?dst-src:src-dst)<3*plane)return false;
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+    static const bool avx2=IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)!=FALSE;
+    if(avx2&&allow_avx2){
+        detail::decode_colours_avx2(source.data(),destination.data());
+        depth=detail::copy_depth_avx2(source.data()+2*plane,destination.data()+2*plane);
+        return true;
+    }
+#else
+    (void)allow_avx2;
+#endif
     for(std::size_t layer=0;layer<2;++layer)for(std::size_t y=0;y<height;++y){
         const auto *in=source.data()+layer*plane+(height-1-y)*pitch;
         auto *out=destination.data()+layer*plane+y*pitch;

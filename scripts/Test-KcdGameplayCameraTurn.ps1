@@ -5,7 +5,7 @@
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
-      [switch]$MeasureBaseline)
+      [switch]$MeasureBaseline,[switch]$MeasureWorkload)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -21,12 +21,13 @@ if($fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or $fixtur
 }
 $walk=$Replay -eq 'Courtyard'
 if($MeasureBaseline -and !$walk){throw 'The paired baseline requires a courtyard walk.'}
+if($MeasureWorkload -and !$MeasureBaseline){throw 'Process counters require the paired baseline.'}
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
 }
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -99,6 +100,12 @@ $sweep={
         }
     }
     Save-TurnAtlas 'turn-before.bin'
+    if($Workload){
+        . (Join-Path $Scripts 'GameplayCourtyardWorkload.ps1')
+        $guest=Get-Content -LiteralPath (Join-Path $Directory 'capture/stream-ready.json') -Raw|ConvertFrom-Json
+        if($guest.run -cne $Run){throw 'Workload producer differs.'}
+        $null=Get-CourtyardLoadSnapshot $ctx $guest
+    }
     $panShot=0
     Start-Sleep -Seconds 2
     $p=(Read-SweepView).camera_origin
@@ -132,6 +139,8 @@ $sweep={
                 # movement_session.lua snapshot(). Only the view is scripted.
                 $code="#local p=player:GetWorldPos();CryAction.SetViewCamera({x=p.x,y=p.y,z=p.z+1.62},{$x,$y,$z})"
                 if($t -ge $markAt){
+                    if($Workload -and $markAt -eq 3){$before=Get-CourtyardLoadSnapshot $ctx $guest}
+                    if($Workload -and $markAt -eq 18){$after=Get-CourtyardLoadSnapshot $ctx $guest}
                     $code+=Get-CourtyardPanMarker $Run $markAt
                     $markAt+=5
                 }
@@ -161,6 +170,7 @@ $sweep={
     $samples | ConvertTo-Json -Compress | Out-File -LiteralPath (Join-Path $Directory 'sweep.json') -Encoding utf8NoBOM -NoClobber
     if($Walking){
         $live=Measure-CourtyardPanMarkers $Run (Read-MineComeProbeLog $ctx $offset)
+        if($Workload){$live|Add-Member -NotePropertyName workload -NotePropertyValue (Measure-CourtyardLoad $before $after $live)}
         $live | Add-Member -NotePropertyName log_offset -NotePropertyValue $offset
         $live | ConvertTo-Json -Depth 4 | Out-File -LiteralPath (Join-Path $Directory 'courtyard-pan.json') -Encoding utf8NoBOM -NoClobber
     }
@@ -175,7 +185,7 @@ try{
             $run=$Matches[1]
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload)
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -198,7 +208,7 @@ if($Replay){
     $report | Add-Member -NotePropertyName shader_replay -NotePropertyValue $result
 }
 if($MeasureBaseline){
-    $comparison=& (Join-Path $PSScriptRoot 'Measure-KcdCourtyardBaseline.ps1') -ExpectedGamePid $ExpectedGamePid -EvidenceDirectory $saved
+    $comparison=& (Join-Path $PSScriptRoot 'Measure-KcdCourtyardBaseline.ps1') -ExpectedGamePid $ExpectedGamePid -EvidenceDirectory $saved -MeasureWorkload:$MeasureWorkload
     $comparison | ConvertTo-Json -Depth 5 | Out-File -LiteralPath (Join-Path $saved 'inactive-pan.json') -Encoding utf8NoBOM -NoClobber
     $report | Add-Member -NotePropertyName comparison -NotePropertyValue $comparison
 }

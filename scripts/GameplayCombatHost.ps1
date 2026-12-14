@@ -18,21 +18,28 @@ function Assert-GameplayCombatJson($Element){
         foreach($p in $Element.EnumerateObject()){if(-not $seen.Add($p.Name)){throw 'Duplicate combat JSON field.'};Assert-GameplayCombatJson $p.Value}
     }elseif($Element.ValueKind -eq [Text.Json.JsonValueKind]::Array){foreach($v in $Element.EnumerateArray()){Assert-GameplayCombatJson $v}}
 }
-function Read-GameplayCombatSnapshot([string]$Path,$Identity,[long]$Now){
+function Read-GameplayCombatText([string]$Path){
     if(-not [IO.File]::Exists($Path)){return $null};$file=$null
     try{
         $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         if($file.Length -lt 2 -or $file.Length -gt 8192){throw 'Combat snapshot exceeds8192 bytes.'}
         $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes);if($file.ReadByte() -ne -1){throw 'Combat snapshot changed size.'}
-        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes);$doc=[Text.Json.JsonDocument]::Parse($json)
-        try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
-        $v=$json|ConvertFrom-Json -Depth 8
+        return [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     finally{if($file){$file.Dispose()}}
+}
+function Read-GameplayCombatSnapshot([string]$Path,$Identity,[long]$Now){
+    $json=Read-GameplayCombatText $Path
+    if($null -ne $json){ConvertFrom-GameplayCombatSnapshot $json $Identity $Now}
+}
+function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
+    $doc=[Text.Json.JsonDocument]::Parse($Json)
+    try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
+    $v=$Json|ConvertFrom-Json -Depth 8
     Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
-    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_combat_guest_v1' -or $v.run -cne $Identity.Run -or $v.world_id -cne $Identity.WorldId -or
-        -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_pid -ne $Identity.Pid -or $v.target_start_filetime -isnot [string] -or $v.target_start_filetime -cne $Identity.Start -or
-        $v.patch_run -cne $Identity.PatchRun -or $v.patch_sha256 -cne $Identity.PatchHash){throw 'Combat snapshot identity differs.'}
+    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_combat_guest_v1' -or
+        -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_start_filetime -isnot [string]){throw 'Combat snapshot identity differs.'}
+    Assert-GameplayCombatGuestIdentity $v $Identity
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50)) -or -not(Test-GameplayCombatInteger $v.hurt_ack 0 10000000)){throw 'Combat clock/sequence invalid.'}
     if($null -ne $v.hit){
         $h=$v.hit;Assert-GameplayCombatKeys $h @('seq','token','damage_mc','damage_fraction','weapon','source_seq','origin','target')
@@ -45,13 +52,18 @@ function Read-GameplayCombatSnapshot([string]$Path,$Identity,[long]$Now){
     if($Now-$v.utc_ms -gt 500){return $null}
     return $v
 }
+function Assert-GameplayCombatGuestIdentity($v,$Identity){
+    if($v.run -cne $Identity.Run -or $v.world_id -cne $Identity.WorldId -or $v.target_pid -ne $Identity.Pid -or
+       $v.target_start_filetime -cne $Identity.Start -or $v.patch_run -cne $Identity.PatchRun -or
+       $v.patch_sha256 -cne $Identity.PatchHash){throw 'Combat snapshot identity differs.'}
+}
 function New-GameplayCombatState($Identity,[string]$Directory,[long]$ExpiresUtcMs){
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     if($Identity.Run -cnotmatch '^[0-9a-f]{32}$' -or $Identity.WorldId -cnotmatch '^[0-9a-f-]{36}$' -or $Identity.PatchRun -cnotmatch '^[0-9a-f]{32}$' -or $Identity.PatchHash -cnotmatch '^[0-9a-f]{64}$' -or
         -not(Test-GameplayCombatInteger $Identity.Pid 1 2147483647) -or $Identity.Start -isnot [string] -or $Identity.Start -cnotmatch '^[0-9]{16,20}$' -or $ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Combat identity/expiry invalid.'}
     [pscustomobject]@{Identity=$Identity;Directory=$Directory;SnapshotFile=(Join-Path $Directory 'combat.json');HostFile=(Join-Path $Directory 'host-combat.json');ExpiresUtcMs=$ExpiresUtcMs;StartedUtcMs=$now;Probe=$null;
         BeginSent=$false;Begin=$null;Terminal=$null;Failure=$null;Stopping=$false;LastSendUtcMs=0L;Sequence=0L;PublishedSequence=0L;LastSampleUtcMs=0L;SampleTimes=@{};Actors=@();Projectiles=(New-GameplayProjectilesState $Identity $Directory);Blasts=(New-GameplayBlastsState $Identity $Directory);Incoming=(New-GameplayIncomingState $Directory);
-        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';LastGuestUtcMs=0L;HitAck=0L;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true}
+        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true}
 }
 function New-GameplayCombatHost {
     param($Context,$Identity,[string]$Directory,[long]$ExpiresUtcMs)
@@ -134,13 +146,26 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied){
     return [string]::Join(';',$commands)
 }
 function Read-GameplayCombatGuest($State,[long]$Now){
-    $snapshot=Read-GameplayCombatSnapshot $State.SnapshotFile $State.Identity $Now
-    if($snapshot){
+    # Read the entire bounded file every poll. Only the most recent accepted
+    # idle packet can skip parsing, never the clock, owner or ACK checks.
+    $json=Read-GameplayCombatText $State.SnapshotFile
+    if($null -eq $json){return $null}
+    $same=$State.GuestIdle -and [string]::Equals($State.GuestIdle.Json,$json,[StringComparison]::Ordinal)
+    if($same){
+        $snapshot=$State.GuestIdle.Snapshot.PSObject.Copy()
+        Assert-GameplayCombatGuestIdentity $snapshot $State.Identity
+        if($snapshot.utc_ms -gt $Now+50){throw 'Combat clock/sequence invalid.'}
+        if($Now-$snapshot.utc_ms -gt 500){return $null}
+        $canonical=$State.GuestCanonical
+    }else{
+        $snapshot=ConvertFrom-GameplayCombatSnapshot $json $State.Identity $Now
+        if(!$snapshot){return $null}
         $canonical=$snapshot|ConvertTo-Json -Depth 8 -Compress
-        if($snapshot.seq -lt $State.GuestSequence -or $snapshot.utc_ms -lt $State.GuestUtcMs -or ($snapshot.seq -eq $State.GuestSequence -and $canonical -cne $State.GuestCanonical)){throw 'Combat guest sequence changed or regressed.'}
-        Accept-GameplayIncomingAck $State ([long]$snapshot.hurt_ack)
-        $State.GuestSequence=[long]$snapshot.seq;$State.GuestUtcMs=[long]$snapshot.utc_ms;$State.GuestCanonical=$canonical;$State.LastGuestUtcMs=$Now
     }
+    if($snapshot.seq -lt $State.GuestSequence -or $snapshot.utc_ms -lt $State.GuestUtcMs -or ($snapshot.seq -eq $State.GuestSequence -and $canonical -cne $State.GuestCanonical)){throw 'Combat guest sequence changed or regressed.'}
+    Accept-GameplayIncomingAck $State ([long]$snapshot.hurt_ack)
+    $State.GuestSequence=[long]$snapshot.seq;$State.GuestUtcMs=[long]$snapshot.utc_ms;$State.GuestCanonical=$canonical;$State.LastGuestUtcMs=$Now
+    if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
     return $snapshot
 }
 function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming){

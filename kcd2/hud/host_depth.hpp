@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -871,29 +872,64 @@ public:
 // Root signatures repeatedly rebind the same low parameter numbers. Keep
 // these values inside the command list. Preserve unrestricted indices and
 // mutable lazy heap resolution for the less common higher parameters.
-template<class Value> class root_tables {
+template<class Value,class Key=std::uint32_t> class root_tables {
     std::array<Value,16> local_{};
     std::uint32_t valid_=0;
-    std::unordered_map<std::uint32_t,Value> overflow_;
+    std::unordered_map<Key,Value> overflow_;
+    static std::uint32_t index(Key key){
+        // ReShade d3d12_command_list.cpp:657-675 pushes one graphics root
+        // CBV at binding zero. Keep every other packed key in full.
+        if constexpr(std::is_same_v<Key,std::uint64_t>)
+            return static_cast<std::uint32_t>(key)?UINT32_MAX:static_cast<std::uint32_t>(key>>32);
+        else return key;
+    }
 public:
-    const Value *find(std::uint32_t i)const{
+    const Value *find(Key key)const{
+        const auto i=index(key);
         if(i<local_.size())return valid_&(1u<<i)?&local_[i]:nullptr;
-        const auto it=overflow_.find(i);
+        const auto it=overflow_.find(key);
         return it==overflow_.end()?nullptr:&it->second;
     }
-    Value *find(std::uint32_t i){return const_cast<Value *>(std::as_const(*this).find(i));}
-    bool contains(std::uint32_t i)const{return find(i)!=nullptr;}
-    Value &operator[](std::uint32_t i){
-        if(i>=local_.size())return overflow_[i];
+    Value *find(Key key){return const_cast<Value *>(std::as_const(*this).find(key));}
+    bool contains(Key key)const{return find(key)!=nullptr;}
+    Value &operator[](Key key){
+        const auto i=index(key);
+        if(i>=local_.size())return overflow_[key];
         const auto bit=1u<<i;
         if(!(valid_&bit)){local_[i]={};valid_|=bit;}
         return local_[i];
     }
-    void erase(std::uint32_t i){
+    void erase(Key key){
+        const auto i=index(key);
         if(i<local_.size())valid_&=~(1u<<i);
-        else overflow_.erase(i);
+        else overflow_.erase(key);
+    }
+    template<class Predicate> bool erase_if(Predicate predicate){
+        const auto before=valid_;
+        for(auto bits=valid_;bits;bits&=bits-1){
+            const auto i=std::countr_zero(bits);
+            if(predicate(local_[i]))valid_&=~(1u<<i);
+        }
+        const auto erased=std::erase_if(overflow_,[&](const auto &entry){return predicate(entry.second);});
+        return erased!=0||valid_!=before;
     }
     void clear(){valid_=0;if(!overflow_.empty())overflow_.clear();}
+};
+
+class root_cbvs : public root_tables<api::buffer_range,std::uint64_t> {
+public:
+    void push(std::uint32_t parameter,const api::descriptor_table_update &update){
+        if(update.count>256 || update.count>UINT32_MAX-update.binding){clear();return;}
+        for(std::uint32_t i=0;i<update.count;++i){
+            const auto key=(std::uint64_t(parameter)<<32)|(update.binding+i);
+            if(update.type==api::descriptor_type::constant_buffer && update.descriptors && !update.array_offset)
+                (*this)[key]=static_cast<const api::buffer_range *>(update.descriptors)[i];
+            else erase(key);
+        }
+    }
+    bool erase_resource(api::resource resource){
+        return erase_if([&](const auto &range){return range.buffer==resource;});
+    }
 };
 
 // A scene pass often submits thousands of meshes under one root camera CBV.
@@ -930,8 +966,8 @@ struct direct_draw {
         }
         if(root)return false;
         const auto entry=s.buffers.find(binding);
-        return entry!=s.buffers.end() && entry->second.buffer==range.buffer &&
-               entry->second.offset==range.offset && entry->second.size==range.size;
+        return entry && entry->buffer==range.buffer &&
+               entry->offset==range.offset && entry->size==range.size;
     }
 };
 
@@ -952,7 +988,7 @@ class tracker {
             std::array<constant_selection::table_slot,8> tables{};std::uint32_t table_count{};
         };
         std::uint64_t pipeline{}, root_layout{}, sampled_generation{};
-        std::unordered_map<std::uint64_t, api::buffer_range> buffers;
+        root_cbvs buffers;
         std::unordered_map<std::uint64_t,descriptor_buffers::texture_view> resource_views;
         struct table_binding {
             api::descriptor_table pending{};
@@ -1074,7 +1110,7 @@ class tracker {
             return data.descriptors.find(table->heap,table->offset+binding);
         }
         const auto found=state.buffers.find((static_cast<std::uint64_t>(parameter)<<32)|binding);
-        return found==state.buffers.end()?std::optional<api::buffer_range>{}:found->second;
+        return found?std::optional<api::buffer_range>{*found}:std::nullopt;
     }
     void record_native_work(command_state &state){
         state.submission_guard.observe(native_epoch_);
@@ -1361,9 +1397,8 @@ public:
             if(state.last_direct.depth==resource || state.last_direct.range.buffer==resource)state.last_direct={};
             for(const auto &binding:state.native_bindings)if(binding.buffer==resource || binding.depth==resource)state.native_views.invalidate(device,binding.depth);
             std::erase_if(state.native_bindings,[&](const auto &binding){return binding.buffer==resource || binding.depth==resource;});
-            const auto previous=state.buffers.size();
-            std::erase_if(state.buffers,[&](const auto &entry) { return entry.second.buffer==resource; });
-            if (state.source_depth==resource || previous!=state.buffers.size()) {
+            const bool removed=state.buffers.erase_resource(resource);
+            if (state.source_depth==resource || removed) {
                 if (state.source_depth==resource) state.source_depth={};
                 state.candidate.reset(); state.sampled_generation=0;
                 // Keep poisoned source entries until submission/present; losing
@@ -1439,13 +1474,7 @@ public:
         state.tables.erase(parameter);
         // Only reflected root ranges are consumed later, under the tracker
         // lock. Recording a root CBV needs no device-wide layout lookup.
-        if(update.count>256 || update.count>UINT32_MAX-update.binding){state.buffers.clear();return;}
-        for(std::uint32_t i=0;i<update.count;++i){
-            const auto key=(std::uint64_t(parameter)<<32)|(update.binding+i);
-            if(update.type==api::descriptor_type::constant_buffer && update.descriptors && !update.array_offset)
-                state.buffers.insert_or_assign(key,static_cast<const api::buffer_range *>(update.descriptors)[i]);
-            else state.buffers.erase(key);
-        }
+        state.buffers.push(parameter,update);
     }
     // A table bind can change the root signature without a root-CBV write.
     void bind_descriptor_tables(api::command_list *cmd,api::shader_stage stages,api::pipeline_layout layout,

@@ -291,8 +291,28 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(r.targetBox()!=null){var b=r.targetBox();var bounds=new JsonObject();bounds.add("min",point(new Vec3d(b.minX,b.minY,b.minZ)));bounds.add("max",point(new Vec3d(b.maxX,b.maxY,b.maxZ)));d.add("target_box",bounds);}j.add("last_rejection",d);}
         if(failure.get()!=null)j.addProperty("failure",failure.get());return j;
     }
+    // Suppress only idle repetitions of the complete guest payload. Changes,
+    // pending attacks and the first clear after an attack keep the 20 ms poll.
+    static final class GuestPublisher {
+        private final Path temporary,guestFile;
+        private JsonObject lastIdle;
+        private long sequence,lastUtc,lastNanos;
+        GuestPublisher(Path temporary,Path guestFile){this.temporary=temporary;this.guestFile=guestFile;}
+        void publish(JsonObject payload,long utc,long nanos)throws IOException{
+            boolean idle=payload.get("hit").isJsonNull();
+            if(idle&&utc>=lastUtc&&utc-lastUtc<100&&nanos-lastNanos<100_000_000L&&payload.equals(lastIdle))return;
+            var packet=payload.deepCopy();
+            packet.addProperty("seq",++sequence);packet.addProperty("utc_ms",utc);
+            Files.writeString(temporary,packet.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
+            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+            catch(AccessDeniedException busy){return;} // Retry from current state on the next poll.
+            packet.remove("seq");packet.remove("utc_ms");
+            lastIdle=idle?packet:null;lastUtc=utc;lastNanos=nanos;
+        }
+    }
     private void files(){
-        long sequence=0,lastSeq=0,lastUtc=0;String lastText=null;
+        long lastSeq=0,lastUtc=0;String lastText=null;
+        var publisher=new GuestPublisher(temporary,guestFile);
         try{
             while(!closing){
                 projectiles.filesStep();
@@ -305,10 +325,9 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                         snapshot=next;lastSeq=next.seq();lastUtc=next.utc();lastText=text;lastHostAt=System.nanoTime();
                     }
                 }
-                var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("seq",++sequence);j.addProperty("utc_ms",System.currentTimeMillis());j.addProperty("hurt_ack",hurtAck);
+                var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
                 var h=outgoing.get();if(h==null)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
-                Files.writeString(temporary,j.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-                try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}catch(AccessDeniedException busy){/* Retry next bounded publication; keep immutable hit pending. */}
+                publisher.publish(j,System.currentTimeMillis(),System.nanoTime());
                 Thread.sleep(20);
             }
         }catch(Exception e){if(!closing)failure.compareAndSet(null,e.toString());}

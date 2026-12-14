@@ -812,6 +812,13 @@ and resend the command. Cleanup uses independent requests. Repeated
 pose files only skip parsing if they exactly match the last validated
 and dispatched pose in the same worker. Neither path extends a lease.
 
+The same worker reads the guest's combat state. Minecraft checks it
+every 20 ms. When the full idle payload is unchanged it republishes
+after 100 ms. Changes and pending events keep the regular poll cadence.
+Only identical idle files can reuse a parsed snapshot. The original
+timestamp, 500 ms expiry, owner, sequence and acknowledgement checks
+still apply on every read.
+
 On the log path the bridge can publish an accepted walking direction while
 the next standalone request is in flight. Both paths check freshness again
 before the file rename. Each request needs its own acknowledgement. The
@@ -1010,6 +1017,26 @@ remains loaded. Older recordings only provide compositor submissions
 for the active pan in `live_pan_fps`. The engine comparison fields stay
 empty for those recordings. The measured difference includes the guest,
 bridge and rendering work.
+
+Add `-MeasureWorkload` to a courtyard run with `-MeasureBaseline` for
+process CPU and Windows GPU Engine counters over the same 3–18 second
+interval. This requires the Windows performance counter category named
+`GPU Engine` with `Utilization Percentage` timers. The live results are
+in `courtyard-pan.json` under `workload`, and the second pass is in
+`inactive-pan.json` under `inactive_workload`. The bridge includes the
+PowerShell camera test. CPU cores count concurrent processor time across
+threads. GPU time includes the process's 3D engines. A GPU percentage
+does not include work in other queues or processes. Use the engine FPS
+markers for elapsed frame time because these counters overlap.
+
+For a separate comparison, run `Measure-KcdCourtyardBaseline.ps1` again
+in the same tools process with `-EvidenceDirectory`, `-ExpectedGamePid`,
+`-MeasureWorkload` and `-ReadOnlyCameraLoad`. Save its output separately
+from `inactive-pan.json`. This repeats the inactive camera path with a
+second loopback connection reading position, direction, up and FOV about
+40 times per second. The report counts completed HTTP requests. It does
+not attest to a sampled camera, execute the movement bridge, publish XML
+or start Minecraft. The normal baseline omits this traffic.
 
 For diagnostics, launch only the test process with `MINECOME_DEPTH_PROFILE=1`.
 Its ReShade log includes sampled mutex waits and hold times, descriptor-copy

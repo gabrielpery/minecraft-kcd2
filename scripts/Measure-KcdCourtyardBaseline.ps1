@@ -3,7 +3,8 @@
 # Repeat the pan on the same test process after the guest has shut down.
 # This is a comparison against idle installed Play, not an unmodified game.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][int]$ExpectedGamePid)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][int]$ExpectedGamePid,
+      [switch]$MeasureWorkload,[switch]$ReadOnlyCameraLoad)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
@@ -44,7 +45,45 @@ if([IO.File]::Exists($activePath)){
 $offset=(Get-Item -LiteralPath $ctx.GameLog).Length
 $tag=[guid]::NewGuid().ToString('N')
 $index=0
-$clock=[Diagnostics.Stopwatch]::StartNew()
+if($MeasureWorkload){
+    . (Join-Path $PSScriptRoot 'GameplayCourtyardWorkload.ps1')
+    $null=Get-CourtyardLoadSnapshot $ctx
+}
+$clock=[Diagnostics.Stopwatch]::new()
+$reader=$null
+$traffic=$null
+if($ReadOnlyCameraLoad){
+    # Isolate a second stream of loopback commands at Play's observed
+    # cadence. No movement, XML publication or Minecraft process here.
+    if(-not ('MineCome.Probes.GameplayToolsConnection' -as [type])){
+        Add-Type -Path (Join-Path $PSScriptRoot 'GameplayToolsConnection.cs')
+    }
+    $cancel=[Threading.CancellationTokenSource]::new()
+    $reader=Start-ThreadJob -ArgumentList $PSScriptRoot,$ctx,$clock,$cancel.Token -ScriptBlock {
+        param($Scripts,$Context,$Timer,$Token)
+        $ErrorActionPreference='Stop'
+        . (Join-Path $Scripts 'KcdToolsProbeHelpers.ps1')
+        $connection=[MineCome.Probes.GameplayToolsConnection]::new()
+        try{
+            $command='#local p=System.GetViewCameraPos();local d=System.GetViewCameraDir();local u=System.GetViewCameraUpDir();local f=System.GetViewCameraFov()'
+            $path='/api/System/Console/ExecuteString?command='+[Uri]::EscapeDataString($command)
+            $next=100.0
+            $timed=0
+            while(!$Token.IsCancellationRequested -and $Timer.Elapsed.TotalSeconds -lt 21){
+                $remaining=$next-$Timer.Elapsed.TotalMilliseconds
+                if($remaining -gt 0){Start-Sleep -Milliseconds ([int][math]::Ceiling($remaining));continue}
+                Assert-MineComeProbeContext $Context
+                $now=$Timer.Elapsed.TotalMilliseconds
+                if($Token.IsCancellationRequested -or $now -ge 21000){break}
+                $next=$now+24
+                $null=Invoke-MineComeToolsRequest -PathAndQuery $path -TimeoutMilliseconds 150 -GameplayConnection $connection
+                if($now -ge 3000 -and $now -lt 18000){$timed++}
+            }
+            [pscustomobject]@{requests=$connection.Requests;connections=$connection.Connections;timed_requests=$timed}
+        }finally{$connection.Dispose()}
+    }
+}
+$clock.Start()
 $markAt=3
 $calls=0
 try{
@@ -60,6 +99,8 @@ try{
         $z=[math]::Sin($tilt)
         $code="#CryAction.SetViewCamera({x=$($eye.x),y=$($eye.y),z=$($eye.z)},{$x,$y,$z})"
         if($t -ge $markAt){
+            if($MeasureWorkload -and $markAt -eq 3){$before=Get-CourtyardLoadSnapshot $ctx}
+            if($MeasureWorkload -and $markAt -eq 18){$after=Get-CourtyardLoadSnapshot $ctx}
             $code+=Get-CourtyardPanMarker $tag $markAt
             $markAt+=5
         }
@@ -67,8 +108,21 @@ try{
         $calls++
         Start-Sleep -Milliseconds 12
     }
-}finally{Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'}
+}finally{
+    if($reader){$cancel.Cancel()}
+    try{Invoke-MineComeProbeConsole $ctx '#CryAction.ResetToNormalCamera()'}
+    finally{
+        if($reader){
+            try{$traffic=Receive-Job -Job $reader -Wait -AutoRemoveJob -ErrorAction Stop}
+            finally{$cancel.Dispose()}
+        }
+    }
+}
+if($ReadOnlyCameraLoad -and (!$traffic -or $traffic.timed_requests -lt 525 -or
+   $traffic.timed_requests -gt 626 -or $traffic.connections -ne 1)){throw 'Unrepresentative camera traffic interval.'}
 Invoke-MineComeProbeConsole $ctx "#System.LogAlways('[MineComePanEnd] $tag')"
 $idle=Measure-CourtyardPanMarkers $tag (Read-MineComeProbeLog $ctx $offset)
 [pscustomobject]@{run=$proof.run;live_pan_fps=$live.pan.host_fps;inactive_pan_fps=$idle.fps;segments=$idle.segments;calls=$calls;markers=$idle.markers
+    read_only_camera_load=$traffic
+    inactive_workload=if($MeasureWorkload){Measure-CourtyardLoad $before $after $idle}
     active_engine=$active;extra_ms_per_frame=if($active){[math]::Round(1000/$active.fps-1000/$idle.fps,3)}}

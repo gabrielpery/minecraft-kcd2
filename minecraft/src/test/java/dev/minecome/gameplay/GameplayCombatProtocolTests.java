@@ -79,11 +79,55 @@ public final class GameplayCombatProtocolTests {
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW+51);reject(altered,"Future native damage source rejected");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW-5000);check(parse(altered.toString()).hurts().getFirst().sourceUtc()==NOW-5000,"Parser retains pending source time; only first admission checks expiry");
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
-        projectileReplies();snapshotFiles();
+        projectileReplies();snapshotFiles();guestHeartbeat();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayBlastTests.run();
         checks+=GameplayIncomingDamageTests.run();
         System.out.println("GameplayCombatProtocolTests: "+checks+" checks passed; no games");
+    }
+    private static void guestHeartbeat()throws Exception{
+        Path dir=Files.createTempDirectory("minecome-combat-idle-"),temp=dir.resolve("combat.json.tmp"),file=dir.resolve("combat.json");
+        try{
+            var publisher=new GameplayCombat.GuestPublisher(temp,file);
+            var idle=GameplayCombatProtocol.identity(ID,WORLD,SURFACE,"minecome_gameplay_combat_guest_v1");
+            idle.addProperty("hurt_ack",0);idle.add("hit",JsonNull.INSTANCE);
+            publisher.publish(idle,NOW,0);
+            String first=Files.readString(file);
+            for(int t=20;t<100;t+=20)publisher.publish(idle.deepCopy(),NOW+t,t*1_000_000L);
+            check(Files.readString(file).equals(first)&&!Files.exists(temp),"Idle polls left original bytes and UTC intact");
+            publisher.publish(idle.deepCopy(),NOW+100,100_000_000L);
+            var pulse=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            check(pulse.get("seq").getAsLong()==2&&pulse.get("utc_ms").getAsLong()==NOW+100,"Idle heartbeat published at 100 ms");
+            var ack=idle.deepCopy();ack.addProperty("hurt_ack",1);
+            publisher.publish(ack,NOW+120,120_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("hurt_ack").getAsLong()==1,"New ACK sent on first poll");
+            var active=ack.deepCopy();var hit=new JsonObject();hit.addProperty("seq",1);active.add("hit",hit);
+            publisher.publish(active,NOW+140,140_000_000L);
+            publisher.publish(active,NOW+160,160_000_000L);
+            var attack=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            check(attack.get("seq").getAsLong()==5&&attack.get("hit").equals(hit),"Pending attacks retain the original cadence");
+            publisher.publish(ack,NOW+180,180_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("hit").isJsonNull(),"First idle poll cleared attack");
+            var other=ack.deepCopy();other.addProperty("patch_sha256","f".repeat(64));
+            publisher.publish(other,NOW+200,200_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("seq").getAsLong()==7,"All payload fields participate");
+            publisher.publish(other,NOW+201,300_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("seq").getAsLong()==8,"Monotonic heartbeat despite slow wall clock");
+            other.addProperty("hurt_ack",2);
+            publisher.publish(other,NOW+202,301_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("hurt_ack").getAsLong()==2,"Mutating a later ACK cannot change the last published payload");
+            publisher.publish(other,NOW+302,302_000_000L);
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("seq").getAsLong()==10,"Wall clock jump triggers a fresh snapshot");
+            if(System.getProperty("os.name").startsWith("Windows")){
+                other.addProperty("hurt_ack",3);
+                try(var held=FileChannel.open(file,StandardOpenOption.READ,ExtendedOpenOption.NOSHARE_DELETE)){
+                    publisher.publish(other,NOW+322,322_000_000L);
+                    check(Files.exists(temp),"Blocked rename retained the unpublished update");
+                }
+                publisher.publish(other,NOW+342,342_000_000L);
+                check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("hurt_ack").getAsLong()==3,"A blocked ACK retries before the heartbeat");
+            }
+        }finally{Files.deleteIfExists(temp);Files.deleteIfExists(file);Files.delete(dir);}
     }
     private static void projectileReplies(){
         var envelope=GameplayCombatProtocol.identity(ID,WORLD,SURFACE,"minecome_gameplay_projectiles_host_v1");envelope.addProperty("seq",1);envelope.addProperty("utc_ms",NOW);envelope.addProperty("request_utc_ms",NOW-30);

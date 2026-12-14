@@ -463,10 +463,31 @@ void bottom_up_tests(){
     {
         std::vector<std::uint8_t> output(bytes+3,0x77);
         auto decoded=std::span(output).subspan(3);
-        check(!st::decode_bottom_up(raw.first(bytes-1),decoded)&&!st::decode_bottom_up(raw,decoded.first(bytes-1))&&
-              !st::decode_bottom_up(raw,raw)&&!st::decode_bottom_up(raw,std::span(storage).first(bytes)),"incorrect or overlapping raw buffers rejected");
-        check(st::decode_bottom_up(raw,decoded)&&output[2]==0x77&&std::equal(decoded.begin(),decoded.end(),expected.begin()),
+        st::depth_check depth=st::depth_check::valid;
+        check(st::decode_bottom_up(raw,decoded,depth,false)&&depth==st::depth_check::unchecked&&
+              output[2]==0x77&&std::equal(decoded.begin(),decoded.end(),expected.begin()),
+              "baseline path matches every channel/alpha pair and exact depth");
+        std::fill(decoded.begin(),decoded.end(),std::uint8_t{0x77});
+        check(!st::decode_bottom_up(raw.first(bytes-1),decoded,depth)&&!st::decode_bottom_up(raw,decoded.first(bytes-1),depth)&&
+              !st::decode_bottom_up(raw,raw,depth)&&!st::decode_bottom_up(raw,std::span(storage).first(bytes),depth),"incorrect or overlapping raw buffers rejected");
+        check(st::decode_bottom_up(raw,decoded,depth)&&depth!=st::depth_check::invalid&&
+              output[2]==0x77&&std::equal(decoded.begin(),decoded.end(),expected.begin()),
               "unaligned MCV2 snapshot matches all original colour and depth bytes");
+        if(depth==st::depth_check::valid){
+            const unsigned cases[]={0u,0x80000000u,1u,0x3f7fffffu,0x3f800000u,0x3f800001u,
+                0x80000001u,0xff800000u,0x7f800000u,0x7f800001u,0xffffffffu};
+            for(unsigned lane=0;lane<32;++lane){
+                const auto offset=lane<16 ? 2*plane+lane*4 : bytes-128+lane*4;
+                std::uint32_t old;
+                std::memcpy(&old,raw.data()+offset,4);
+                for(auto bits:cases){
+                    put32(raw,offset,bits);
+                    const auto result=bits<=0x3f800000u||bits==0x80000000u ? st::depth_check::valid : st::depth_check::invalid;
+                    check(st::decode_bottom_up(raw,decoded,depth)&&depth==result,"first and last depth vectors checked in every lane");
+                }
+                put32(raw,offset,old);
+            }
+        }
     }
     Fixture fixture(1700,0,3);st::Channel channel;
     check(channel.open(fixture.id),"MCV2 channel opens");
@@ -494,7 +515,9 @@ void bottom_up_tests(){
 
     // The row copy must not clamp invalid depth to a valid value.
     put32(raw,bytes-4,0x7fc00123u);
-    check(st::decode_bottom_up(raw,expected)&&std::memcmp(raw.data()+bytes-4,expected.data()+2*plane+pitch-4,4)==0,"NaN payload copied bit-exactly");
+    st::depth_check result{};
+    check(st::decode_bottom_up(raw,expected,result)&&result!=st::depth_check::valid&&
+          std::memcmp(raw.data()+bytes-4,expected.data()+2*plane+pitch-4,4)==0,"NaN payload copied bit-exactly");
     for(auto bits:{0x7fc00123u,0x7f800000u,0x80000001u,0x3f800001u}){
         put32(raw,bytes-4,bits);
         st::Channel invalid;
