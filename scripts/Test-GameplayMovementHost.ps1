@@ -458,7 +458,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     elseif($body -match "GameplayMovementSample\('[a-f0-9]+',(\d+)(,true)?\)"){
         $r.event='view';$r.result='sampled';$r.seq=[long]$Matches[1]
         if($WorldBlocks){
-            $Shared['FixtureSamples'][[string]$r.seq]=[pscustomobject]@{GateStarted=$script:fixtureGateStarted;GateFinished=$script:fixtureGateFinished;RequestedUtc=$requestedUtc;ExecutedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+            $Shared['FixtureSamples'][[string]$r.seq]=[pscustomobject]@{GateStarted=$script:fixtureGateStarted;GateFinished=$script:fixtureGateFinished;RequestedUtc=$wire.RequestedUtc;ExecutedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
             # Simulate a late receipt after one good sample. The worker must
             # retain sample1's UTC, even when the transport returns sample2.
             if($Context.FixtureFault -eq 'receipt_delay' -and $r.seq -ge 2){
@@ -623,6 +623,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
         $commands=@($shared['FixtureCommands'].ToArray())
+        Require ($s.RequestCount -eq $commands.Count) 'Request count differs from the actual dispatches.'
+        $longest=0
+        foreach($cmd in $commands){$longest=[Math]::Max($longest,$prefix.Length+[Uri]::EscapeDataString($cmd).Length)}
+        Require ($s.MaxRequestPathLength -eq $longest) 'Request length differs from the largest transmitted URL.'
+        Require ($commands -ccontains $s.LastDispatch.Command -and !$s.LastDispatch.Command.Contains('GameplayMovementStop(')) 'Last dispatch includes cleanup or an unissued command.'
         Require (@($commands|Where-Object {$_ -match "GameplayMovementBegin\('[a-f0-9]+',[^)]*,true,true\)"}).Count -eq 1) 'WorldBlocks begin did not enable flight and camera authority.'
         Require (@($commands|Where-Object {$_ -match "GameplayMovementPose\('[a-f0-9]+',\d+,[0-9.]+,1,2,3,$($case.Perspective),[12],nil,nil,nil,nil,nil,1.62,false\)"}).Count -gt 0) 'WorldBlocks pose omitted its perspective request/collision generation or legacy aerial defaults.'
         Require (@($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',\d+,true\)"}).Count -gt 0) 'WorldBlocks did not request native aim.'

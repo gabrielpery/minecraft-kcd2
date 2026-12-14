@@ -1,5 +1,72 @@
 # MineCome progress — 2026-12-14
 
+## Background rendering and movement dispatch
+
+**Play** uses the existing `runtime/hud-play-lists-20261214-b` installation.
+Java and the host script load the changes on launch. The guest stays at
+1280×720, VSync off and a 60 FPS limit. KCD2 presents independently.
+
+**Implementation.** On compatible drivers, the writer reads finished raw
+layers directly from Minecraft’s mapped pixel buffer. The completion fence
+and a single reader per slot protect the image through publication. The
+pooled path handles other frames. The renderer clears colour without
+saving unused framebuffer state and avoids setting up depth draws for
+terrain outside the view. The movement worker updates its counters and
+log cursor directly. It keeps the identity checks, one outstanding camera
+request, 20 ms minimum interval and original timestamps.
+
+**Isolated checks.** With the actual GL 3.2 context and `ARB_buffer_storage`,
+nine alternating pairs of 80 full frames each measured a median 1.054 ms
+for the old transfer and 0.496 ms for direct publication. This measures the
+copy after fence completion, excluding GPU rendering and mutex acquisition.
+A seven-pair mock of camera dispatch and receipt processing fell from
+1.054 to 0.445 ms per iteration with HTTP and the process gate stubbed.
+These savings occur on different threads. They do not add up to a KCD2
+frame-time gain.
+
+**Live comparison.** Each courtyard trial walked 36 strides through a
+60-block build and replayed the camera turns in the same KCD2 process
+after Minecraft exited. The paired engine frame counters gave
+
+| Trial | KCD2 walk FPS | Inactive FPS | Added ms/frame | Minecraft images/s |
+| --- | ---: | ---: | ---: | ---: |
+| Previous Play | 103.33 | 124.58 | 1.651 | 59.16 |
+| Direct with standing comparisons | 94.33 | 101.50 | 0.749 | 58.77 |
+| Direct ordinary Play | 94.39 | 110.61 | 1.554 | 58.63 |
+
+The first run also measured 98.88 FPS standing before HUD activation
+and 93.15 with composition. It published all 5,060 eligible frames
+directly, avoiding 55.96 GB of heap copies. The game saved and shut
+down normally. After correcting the verifier to count pooled and mapped
+completions separately, the saved evidence passed and the inactive pan
+ran separately in the same process. The two earlier background-window
+attempts never activated input and are excluded.
+
+Ordinary Play published 3,194 direct images, one fewer than it borrowed.
+There was one busy mutex skip, one replaced queued frame and no stale
+drops. Neither trial had a mapping fallback or a source pause. The guest
+rate was within 1% of the prior normal run. The inactive baselines varied
+too much to establish an overall FPS gain. The ordinary walk’s median /
+p95 request-to-aim time was 13 / 22 ms, orientation age at draw 9 / 15 ms
+and capture-to-upload time 17 / 24 ms. These stages overlap. They do
+not measure physical input to display delay.
+
+**Verification.** The two live windows projected 2,305 / 2,305 and
+2,740 / 2,740 frames through turns. Each session missed two initial camera
+samples before the sweep. Four images per session replayed through the
+shader on WARP. The maximum centroid error including translation was
+0.260 px, with no occlusion leaks and two analytic depth disagreements
+in the second set. Recorded upload replay matched all 19 transitions.
+The host suite passed 97 checks. Offline Java tests passed 686 HUD,
+3,988 gameplay wire and 55 movement checks. Five malformed mapping reports
+were rejected. Play preflight passed and all 22 Play save files and 21
+source fixture files matched their original hashes.
+
+Local evidence
+- Standing comparisons and walk, `gameplay-kcd-20261214-171320-e98e754766894170bed5a15c760572c9`
+- Ordinary walk, `gameplay-kcd-20261214-172001-dd74c1f5577744ed8c05399c6ca127a2`
+- GL copy test, `runtime/evidence/20261214-prearm-readback/gpu-copy-results.txt`
+
 ## Movement delivery and command-list overhead
 
 **Installed** in `runtime/hud-play-lists-20261214-b`. The renderer keeps

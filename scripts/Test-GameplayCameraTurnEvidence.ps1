@@ -121,9 +121,29 @@ if($capture.PSObject.Properties['idle_polls']){
         $early.third_completions=$capture.third_completions
     }
 }
+# A completed raw capture may now lend its slot directly to the writer.
+# Count each completion exactly once, even if the mailbox later drops it.
+$borrowed=0L
+$mappingReused=$false
+if($capture.PSObject.Properties['storage_supported']){
+    foreach($value in $capture.mapped_frames,$capture.mapped_allocations,$capture.mapping_fallbacks,$stream.mapped_frames){
+        if($value -isnot [long] -or $value -lt 0){throw 'Invalid persistent readback counter.'}
+    }
+    $borrowed=$capture.mapped_frames
+    $mappingReused=$borrowed -gt $capture.mapped_allocations
+    if($capture.storage_supported -isnot [bool] -or $capture.mapping_fallbacks -gt 1 -or
+       (!$capture.storage_supported -and ($capture.mapped_allocations -or $capture.mapping_fallbacks)) -or
+       (!$capture.mapped_allocations -and $borrowed) -or
+       $borrowed -gt $capture.direct_world_pairs -or $borrowed -gt $capture.completed -or
+       $stream.mapped_frames -gt $borrowed -or $stream.mapped_frames -gt $stream.raw_layer_frames){
+        throw 'Mapped layer counts disagree with completed and published frames.'
+    }
+}
 if($outstanding -lt 0 -or $outstanding -gt 3 -or $capture.pending_slots -ne 0 -or
-   $capture.layer_buffers_reused -le 0 -or $capture.layer_buffers_allocated -le 0 -or
-   $capture.completed -ne ($capture.layer_buffers_allocated+$capture.layer_buffers_reused)){
+   $capture.layer_buffers_reused -lt 0 -or $capture.layer_buffers_allocated -lt 0 -or
+   (!$capture.layer_buffers_allocated -and $capture.layer_buffers_reused) -or
+   (!$capture.layer_buffers_reused -and !$mappingReused) -or
+   $capture.completed -ne ($capture.layer_buffers_allocated+$capture.layer_buffers_reused+$borrowed)){
     throw 'Missing completed captures or buffer reuse.'
 }
 $timing=$stream.publication_timing
@@ -264,6 +284,11 @@ if($final.PSObject.Properties['upload_age_p50_ms']){
                 throw 'Invalid raw layer count.'
             }
             $delivery.raw_frames=$stream.raw_layer_frames
+            if($capture.PSObject.Properties['storage_supported']){
+                $delivery.mapped_frames=$stream.mapped_frames
+                $delivery.mapping_fallbacks=$capture.mapping_fallbacks
+                $delivery.heap_copy_bytes_avoided=1280L*720*12*$stream.mapped_frames
+            }
         }
     }
 }

@@ -846,6 +846,22 @@ copy. Other frames use the original encoder. The optional frame-ready
 event wakes the native worker after publication. The 5 ms polling
 fallback and all timestamp and channel checks remain in force.
 
+Play sets Minecraft to 60 FPS with VSync off and restores the prior
+options on exit. The KCD2 renderer runs independently. On OpenGL 4.4 or
+`ARB_buffer_storage`, Play can read completed images through a persistent,
+coherent mapping. Only a validated raw surround frame goes straight from
+the mapped pixel buffer to the shared payload. The writer holds the existing
+mutex, copies the three planes once and writes the header last. The render
+thread polls the completion fence, skips slots the writer owns and retires
+the mapping before deleting storage. A driver without this support keeps
+the pooled readback path. Frames without the required camera metadata keep
+their ordinary encoding.
+
+In the camera report, `delivery.mapped_frames` counts directly published
+images. Each saves one 11,059,200-byte heap copy. The byte total measures
+copy volume, not the size of a new allocation. The movement host retains
+its 20 ms minimum request interval and one outstanding camera request.
+
 If D3D12 reports support for GPU upload heaps, Play offers the stream
 worker two persistently mapped local buffers. These cost about 21.1 MiB
 at 1280×720 for three planes. The worker stages validated rows before

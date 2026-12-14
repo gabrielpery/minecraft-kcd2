@@ -454,6 +454,7 @@ public final class GameplaySession {
         if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
         captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
+        if(captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers"))readback.enablePersistent();
         output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);output.start();
         var notice=evidence(client);notice.addProperty("ready",true);
         Files.writeString(directory.getParent().resolve("gameplay-ready.json"),notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
@@ -669,7 +670,8 @@ public final class GameplaySession {
         // Recording fixtures and an absent camera retain the original
         // snapshot/clear path. A full PBO ring can still free up at HUD end.
         boolean queued=frame!=null&&s.captureCadence!=null&&s.captureCadence.renderPaced()&&
-                s.output!=null&&s.output.isReady()&&client.getOverlay()==null&&s.readback.stageWorld(target);
+                s.output!=null&&s.output.isReady()&&client.getOverlay()==null&&s.readback.stageWorld(target,
+                    s.frameWorldCamera.has("surround")&&s.frameWorldCamera.has("orientation_echo"));
         s.worldLayers.capture(target,frame!=null,queued);
     }
     private static JsonObject worldCamera(WorldFrame frame){
@@ -702,11 +704,7 @@ public final class GameplaySession {
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
         frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         frameWorldCamera=null;worldLayers.beginFrame();
-        float[] color=new float[4];GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE,color);
-        var mask=org.lwjgl.BufferUtils.createByteBuffer(4);GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,mask);
-        boolean scissor=GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);int[] box=new int[4];GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,box);
-        try{RenderSystem.disableScissor();RenderSystem.colorMask(true,true,true,true);RenderSystem.clearColor(0,0,0,0);RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT,MinecraftClient.IS_SYSTEM_MAC);}
-        finally{RenderSystem.clearColor(color[0],color[1],color[2],color[3]);RenderSystem.colorMask(mask.get(0)!=0,mask.get(1)!=0,mask.get(2)!=0,mask.get(3)!=0);if(scissor)RenderSystem.enableScissor(box[0],box[1],box[2],box[3]);}
+        worldLayers.clearCurrentColour();
     }
     public static void afterRender(){
         var s=active;if(s==null)return;var client=MinecraftClient.getInstance();
@@ -721,13 +719,17 @@ public final class GameplaySession {
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
-                if(readbackPool!=null)readbackPool.release(frame.layersBottomUp());
+                if(frame.mapped()!=null)frame.mapped().close();
+                else if(readbackPool!=null)readbackPool.release(frame.layersBottomUp());
                 return;
             }
             lastReadbackId=frame.id();
             var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
             for(var observer:captureObservers)observer.accept(frame);
-            output.offer(new HudStreamProducer.Frame(frame.width(),frame.height(),frame.layersBottomUp()==null?frame.bottomUp():null,meta.get("captured_utc_ms").getAsLong(),meta.get("selected_slot").getAsInt(),meta.get("screen").getAsInt(),frame.metadata(),frame.layersBottomUp()));
+            output.offer(new HudStreamProducer.Frame(frame.width(),frame.height(),
+                    frame.layersBottomUp()==null&&frame.mapped()==null?frame.bottomUp():null,
+                    meta.get("captured_utc_ms").getAsLong(),meta.get("selected_slot").getAsInt(),meta.get("screen").getAsInt(),
+                    frame.metadata(),frame.layersBottomUp(),frame.mapped()));
         });
     }
     private void capture(MinecraftClient client){
@@ -889,7 +891,7 @@ public final class GameplaySession {
     private void onClientStopping(MinecraftClient client){
         if(!stopping)requestStop(client,"client_closed",null);
         try{
-            try{restoreBlend();try{readback.close();}finally{worldLayers.close();}restore(client);}
+            try{restoreBlend();worldLayers.close();restore(client);}
             catch(RuntimeException e){if(failure==null)failure="Client cleanup: "+e;LOG.error("GAMEPLAY_CLIENT_CLEANUP_FAILED",e);}
             // An external window close has no further client ticks. Drain the
             // already-requested shutdown here before recording its final state.
@@ -923,7 +925,11 @@ public final class GameplaySession {
                         sessionReportWritten?StandardOpenOption.TRUNCATE_EXISTING:StandardOpenOption.CREATE_NEW);
                 sessionReportWritten=true;
             }catch(IOException e){if(failure==null)failure="Final session receipt: "+e;LOG.error("GAMEPLAY_FINAL_RECEIPT_FAILED",e);}
-        }finally{active=null;}
+        }finally{
+            // An external close can arrive with a completed frame still in
+            // the publisher. Keep its mapped bytes live through the drain.
+            try{readback.close();}finally{active=null;}
+        }
     }
     private void disconnectForSave(MinecraftClient client){
         if(movement==null)return;

@@ -417,10 +417,15 @@ function Get-GameplayMovementWorker {
         $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
         . (Join-Path $ProjectRoot 'scripts/GameplayMovementHost.ps1')
         $run=$Identity.Run;$stopwatch=[Diagnostics.Stopwatch]::StartNew();$limit=$ExpiresUtcMs-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        $log=$null;$position=$LogOffset;$lastLength=$LogOffset;$begin=$null;$terminal=$null;$latestView=$null
+        # Worker-local state shared by nested Send and Receipts. Keep cursor
+        # and clock changes synchronous without invoking Set-Variable for
+        # every field, poll and camera dispatch.
+        $cursor=@{Position=$LogOffset;LastLength=$LogOffset}
+        $log=$null;$begin=$null;$terminal=$null;$latestView=$null
         $hud=@{Begin=$null;Terminal=$null};$hudStarted=$false
-        $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$lastViewAt=-1000.0;$failure=$null;$started=$false;$stage='starting'
-        $requestCount=0L;$maxRequestPathLength=0;$lastDispatch=$null
+        $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
+        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null
+                LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L
@@ -428,7 +433,7 @@ function Get-GameplayMovementWorker {
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
         }else{$null}
-        $pendingViewTiming=$null;$pendingViewRequest=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0
+        $pendingViewRequest=$null
         $cameraConnection=[MineCome.Probes.GameplayToolsConnection]::new()
         $lastValidated=@{Skipped=0L}
         # Layered captures can consume a new camera between 20 Hz game ticks.
@@ -464,7 +469,7 @@ function Get-GameplayMovementWorker {
                     $earlyAt=$stopwatch.Elapsed.TotalMilliseconds
                     $early=Read-GameplayViewReply $directFile $run $viewSequence
                     if($early){
-                        $draft=@{Sequence=$viewSequence;RequestedUtcMs=$requestedUtc;Receipt=$early
+                        $draft=@{Sequence=$viewSequence;RequestedUtcMs=$wire.RequestedUtc;Receipt=$early
                             ParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                             ParseMs=$stopwatch.Elapsed.TotalMilliseconds-$earlyAt}
                         $draft.AimBytes=Get-CameraAimBytes $early $draft
@@ -475,13 +480,13 @@ function Get-GameplayMovementWorker {
             }
         }
         $respawnFile=Join-Path (Split-Path -Parent $PoseFile) 'respawn-ack.json';$respawnTemp=$respawnFile+'.'+$run+'.tmp';$respawnState=New-GameplayRespawnHostState
-        function Publish([bool]$Stopped=$false){$Shared['Snapshot']=[pscustomobject]@{Stopped=$Stopped;Failure=$failure;Stage=$stage;PoseCount=$poses;ViewCount=$views;LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$requestCount;MaxRequestPathLength=$maxRequestPathLength;LastDispatch=$lastDispatch;ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView;Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null});Blocks=$(if($BlocksState){Get-GameplayBlocksHostState $BlocksState}else{$null});Terrain=$(if($TerrainState){Get-GameplayTerrainHostState $TerrainState}else{$null});Combat=$(if($CombatState){Get-GameplayCombatHostState $CombatState}else{$null})}}
+        function Publish([bool]$Stopped=$false){$Shared['Snapshot']=[pscustomobject]@{Stopped=$Stopped;Failure=$failure;Stage=$stage;PoseCount=$poses;ViewCount=$views;LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$wire.RequestCount;MaxRequestPathLength=$wire.MaxRequestPathLength;LastDispatch=$wire.LastDispatch;ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView;Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null});Blocks=$(if($BlocksState){Get-GameplayBlocksHostState $BlocksState}else{$null});Terrain=$(if($TerrainState){Get-GameplayTerrainHostState $TerrainState}else{$null});Combat=$(if($CombatState){Get-GameplayCombatHostState $CombatState}else{$null})}}
         function Numeric($v){([double]$v).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
         function New-ViewTiming {return [ordered]@{FirstLogBytesUtcMs=0L;ViewReceiptParsedUtcMs=0L;ReceiptReadCalls=0L;ReceiptReadBytes=0L;ReceiptReadMs=0.0;ReceiptParseCount=0L;ReceiptParseMs=0.0}}
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
-            if($null -eq $requestedUtc){throw 'Native gameplay sample was not dispatched.'}
+            if($null -eq $wire.RequestedUtc){throw 'Native gameplay sample was not dispatched.'}
             $at=$stopwatch.Elapsed.TotalMilliseconds
-            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$requestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$viewHttpCompletedUtc;ViewHttpElapsedMs=$viewHttpElapsedMs;Timing=$pendingViewTiming;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
+            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$wire.RequestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$wire.ViewHttpCompletedUtc;ViewHttpElapsedMs=$wire.ViewHttpElapsedMs;Timing=$wire.Timing;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
         }
         function Get-CameraAimBytes($Receipt,$Request){
             $aim=[ordered]@{schema=1;kind='minecome_gameplay_aim_v1';run=$run;world_id=$Identity.WorldId;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$Request.Sequence;utc_ms=$Request.RequestedUtcMs;origin=$Receipt.camera;direction=$Receipt.forward;range=$Receipt.aim.range;known=$Receipt.aim.known;distance=$Receipt.aim.distance;terrain_hit=$Receipt.aim.terrain_hit}
@@ -531,19 +536,19 @@ function Get-GameplayMovementWorker {
                     if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs -or
                        $stopwatch.Elapsed.TotalMilliseconds -ge $limit){throw 'Gameplay host identity expired.'}
                 }
-                Set-Variable -Name requestCount -Value ($requestCount+1) -Scope 1
-                Set-Variable -Name maxRequestPathLength -Value ([Math]::Max($maxRequestPathLength,$request.PathAndQuery.Length)) -Scope 1
-                if($stage -ne 'stopping'){Set-Variable -Name lastDispatch -Value ([pscustomobject]@{UtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();EncodedPathLength=$request.PathAndQuery.Length;Command=$request.Command}) -Scope 1}
+                $wire.RequestCount++
+                $wire.MaxRequestPathLength=[Math]::Max($wire.MaxRequestPathLength,$request.PathAndQuery.Length)
+                if($stage -ne 'stopping'){$wire.LastDispatch=[pscustomobject]@{UtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();EncodedPathLength=$request.PathAndQuery.Length;Command=$request.Command}}
                 # Timestamp this new sample at its actual dispatch boundary, not
                 # before file parsing, identity checks or earlier split batches.
                 # Lua has not executed it yet, so this remains a conservative
                 # lower bound. Flushes/old ACKs never renew the timestamp.
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
-                    Set-Variable -Name requestedUtc -Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -Scope 1
+                    $wire.RequestedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                     if($directFile -and !$viewTiming.LogReplies){
                         # Earlier split commands and pose preparation must not
                         # consume the next camera's 20 ms cadence budget.
-                        Set-Variable -Name lastViewAt -Value $stopwatch.Elapsed.TotalMilliseconds -Scope 1
+                        $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
                     }
                 }
                 if($CombatState -and $CombatState.Incoming.Enabled){
@@ -560,20 +565,21 @@ function Get-GameplayMovementWorker {
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150
                 }
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
-                    Set-Variable -Name viewHttpCompletedUtc -Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -Scope 1
-                    Set-Variable -Name viewHttpElapsedMs -Value ($stopwatch.Elapsed.TotalMilliseconds-$httpStartedAt) -Scope 1
+                    $wire.ViewHttpCompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                    $wire.ViewHttpElapsedMs=$stopwatch.Elapsed.TotalMilliseconds-$httpStartedAt
                 }
             }
         }
         function Receipts {
             $readAt=$stopwatch.Elapsed.TotalMilliseconds
+            $pendingViewTiming=$wire.Timing
             $length=$log.Length
-            if($length -lt $lastLength -or $length-$position -gt 2MB){throw 'Gameplay game-log identity/unread bound changed.'}
+            if($length -lt $cursor.LastLength -or $length-$cursor.Position -gt 2MB){throw 'Gameplay game-log identity/unread bound changed.'}
             if($pendingViewTiming){
                 $pendingViewTiming.ReceiptReadCalls++
-                if($length -gt $position -and $pendingViewTiming.FirstLogBytesUtcMs -eq 0){$pendingViewTiming.FirstLogBytesUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+                if($length -gt $cursor.Position -and $pendingViewTiming.FirstLogBytesUtcMs -eq 0){$pendingViewTiming.FirstLogBytesUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
             }
-            $log.Position=$position;$bytes=[byte[]]::new([int]($length-$position));$offset=0
+            $log.Position=$cursor.Position;$bytes=[byte[]]::new([int]($length-$cursor.Position));$offset=0
             while($offset -lt $bytes.Length){$n=$log.Read($bytes,$offset,$bytes.Length-$offset);if($n -eq 0){throw 'Gameplay log shrank.'};$offset+=$n}
             $parseAt=$stopwatch.Elapsed.TotalMilliseconds
             if($pendingViewTiming){$pendingViewTiming.ReceiptReadMs+=$parseAt-$readAt;$pendingViewTiming.ReceiptReadBytes+=$bytes.Length}
@@ -614,9 +620,9 @@ function Get-GameplayMovementWorker {
                     if($m.Groups[1].Value -ceq 'Incoming'){if($CombatState){Accept-GameplayIncomingReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
                     $result.Add($r)
                 }
-                Set-Variable -Name position -Value ($position+$lf+1) -Scope 1
+                $cursor.Position+=$lf+1
             }
-            Set-Variable -Name lastLength -Value $length -Scope 1
+            $cursor.LastLength=$length
             # Drain the regular log first so rejection/lifecycle/terminal
             # receipts and combat work retain priority. Only one view can
             # be outstanding, and Lua emits it over exactly one channel.
@@ -681,7 +687,7 @@ function Get-GameplayMovementWorker {
                 # A late/expired response or transition to the log can leave
                 # unused handles. Discard these before another query starts.
                 if($staged.Aim -or $staged.View -or $staged.Prepared){Clear-CameraStaging}
-                Set-Variable -Name pendingViewTiming -Value $null -Scope 1
+                $wire.Timing=$null
             }
         }
         try{
@@ -772,7 +778,7 @@ function Get-GameplayMovementWorker {
                 # Parsing a new pose, terrain, and combat snapshots can take
                 # long enough for the prefetched camera to arrive. Check for
                 # new log bytes before another synchronous tools request.
-                if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and $log.Length -ne $lastLength){
+                if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and $log.Length -ne $cursor.LastLength){
                     $receiptFailure=Accept-MovementReceipts @(Receipts)
                     if($receiptFailure){throw $receiptFailure}
                     if($Token.IsCancellationRequested){break}
@@ -781,26 +787,26 @@ function Get-GameplayMovementWorker {
                 # camera in this pose batch even if it only became due
                 # during preparation. Never wait on a camera to send a pose.
                 $sampleAt=if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){$stopwatch.Elapsed.TotalMilliseconds}else{$elapsed}
-                $startView=$null -eq $pendingViewRequest -and $sampleAt-$lastViewAt -ge $viewInterval
+                $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
                 $viewCall=''
                 if($startView){
-                    $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0
+                    $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0
                     # Timing observations never participate in expiry/authority.
                     # FirstLogBytes can precede this ACK (for example pose logs);
                     # ViewReceiptParsed identifies the matching sequence exactly.
-                    $pendingViewTiming=New-ViewTiming
-                    $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''};$viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)";$parts.Add((RejectWrapper $viewCall));$lastViewAt=$elapsed
+                    $wire.Timing=New-ViewTiming
+                    $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''};$viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)";$parts.Add((RejectWrapper $viewCall));$wire.LastViewAt=$elapsed
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){
                     Send $parts.ToArray() $viewCall
-                    if($startView -and $null -eq $requestedUtc -and $Token.IsCancellationRequested){break}
+                    if($startView -and $null -eq $wire.RequestedUtc -and $Token.IsCancellationRequested){break}
                     if($pose){
                         $sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed
                         # Count scheduling decisions, including batches that
                         # the encoded URL limit later splits into two calls.
                         if($startView){$viewTiming.PosesWithView++}
-                        elseif(!$pendingViewRequest -and $viewInterval-($sampleAt-$lastViewAt) -le 3){
+                        elseif(!$pendingViewRequest -and $viewInterval-($sampleAt-$wire.LastViewAt) -le 3){
                             $viewTiming.PosesJustBeforeView++
                         }
                     }
@@ -824,9 +830,9 @@ function Get-GameplayMovementWorker {
                         # already published both files and can batch with poses.
                         if(!$accepted.Timing['Direct']){
                             $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                            if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$lastViewAt -ge $viewInterval){
-                                $viewSequence++;$requestedUtc=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0;$pendingViewTiming=New-ViewTiming
-                                $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$lastViewAt=$prefetchAt
+                            if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$wire.LastViewAt -ge $viewInterval){
+                                $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0;$wire.Timing=New-ViewTiming
+                                $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$wire.LastViewAt=$prefetchAt
                                 Send (RejectWrapper $nextCall) $nextCall { Publish-AcceptedView $accepted }
                                 $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
                             }else{Publish-AcceptedView $accepted}
@@ -870,7 +876,7 @@ function Get-GameplayMovementWorker {
                     # processing other work. The cursor never consumes a partial
                     # line, and a delimiter must not add an extra polling sleep.
                     $quickPoll=$WorldBlocks -and $stopwatch.Elapsed.TotalMilliseconds -lt $pendingViewRequest.QuickPollUntil
-                    if($quickPoll -and $log.Length -ne $lastLength){continue}
+                    if($quickPoll -and $log.Length -ne $cursor.LastLength){continue}
                     $flushInterval=if($quickPoll){6}else{15}
                     if(-not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds-$pendingViewRequest.LastFlushAt -ge $flushInterval){
                         Send "System.LogAlways('[MineComeGameplayViewFlush] $run')"
@@ -891,7 +897,7 @@ function Get-GameplayMovementWorker {
                 if($null -eq $pendingViewRequest){
                     $idleMs=10
                     if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                        $left=$lastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds
+                        $left=$wire.LastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds
                         # A validated idle snapshot now makes this pass fast
                         # enough to dispatch the pose before the view is due.
                         # Wake 1 ms early to batch both on the first pass.

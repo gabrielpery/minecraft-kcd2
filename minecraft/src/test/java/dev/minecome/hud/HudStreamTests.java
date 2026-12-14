@@ -23,6 +23,7 @@ public final class HudStreamTests {
     private static HudStreamProducer producer(Path root,Path parent,String child,HudStreamProducer.Identity id){return new HudStreamProducer(root,parent.resolve(child),id,"MineCome-HudStream-"+UUID.randomUUID(),false);}
     private static HudStreamProducer.Frame frame(long time){return new HudStreamProducer.Frame(2,1,new byte[]{64,0,0,(byte)128,0,0,0,0},time,1,0,"{\"state\":\"fixture\"}");}
     public static void main(String[] args)throws Exception {
+        mappedLifetime();
         sampleStates();
         var layout=HudStreamLayout.configured();
         check(layout.width()==1280 && layout.height()==720 && layout.guiScale()==2,"stream default1280x720 GUI2");
@@ -338,6 +339,31 @@ public final class HudStreamTests {
             if(world==null)System.clearProperty("minecome.gameplayWorldBlocks");else System.setProperty("minecome.gameplayWorldBlocks",world);
         }
     }
+    private static void unavailable(Runnable action){
+        try{action.run();throw new AssertionError("Reused or invalidated mapping accepted");}
+        catch(IllegalStateException expected){checks++;}
+    }
+    private static void mappedLifetime(){
+        rejects(()->new HudLayerMapping(ByteBuffer.allocate(4)),"No borrowed heap storage");
+        var source=ByteBuffer.allocateDirect(16).putLong(0,789);
+        var storage=new HudLayerMapping(source);
+        var first=storage.claim();
+        check(storage.busy(),"Writer owns the slot");
+        unavailable(storage::claim);
+        var out=ByteBuffer.allocateDirect(16);
+        rejects(()->first.copyTo(ByteBuffer.allocate(15)),"Short mapping rejected");
+        first.copyTo(out);
+        check(out.getLong(0)==789&&out.position()==0,"Mapped copy retains bytes and position");
+        first.close();
+        var second=storage.claim();
+        first.close();
+        unavailable(()->first.copyTo(out));
+        check(storage.busy(),"Stale release cannot free newer frame");
+        storage.retire();
+        unavailable(()->second.copyTo(out));
+        unavailable(storage::claim);
+        second.close();
+    }
     private static void rawLayerPublication(Path root,Path parent)throws Exception {
         var id=new HudStreamProducer.Identity(UUID.randomUUID().toString().replace("-",""),123,123456789,System.currentTimeMillis()+15_000);
         var folder=parent.resolve("layered-raw");
@@ -353,7 +379,9 @@ public final class HudStreamTests {
             var camera=JsonParser.parseString("{\"utc_ms\":1234,\"origin\":{\"x\":0,\"y\":0,\"z\":1},\"forward\":{\"x\":0,\"y\":1,\"z\":0},\"up\":{\"x\":0,\"y\":0,\"z\":1},\"vertical_fov\":1.2,\"near\":0.05,\"far\":512,\"orientation_echo\":true}").getAsJsonObject();
             var meta=new JsonObject();meta.addProperty("state","hotbar");meta.add("world_camera",camera);
             int plane=1280*720*4;
-            for(int i=0;i<3;i++){
+            var source=ByteBuffer.allocateDirect(plane*3);
+            var mapping=new HudLayerMapping(source);
+            for(int i=0;i<5;i++){
                 boolean raw=i!=1;
                 camera.addProperty("surround",raw);
                 byte[] layers=pool.acquire(1280,720);
@@ -362,17 +390,22 @@ public final class HudStreamTests {
                 data.putInt(0,0x800030e0+i).putInt(plane-4,0x00112233).putInt(plane,0xffcc2211);
                 data.putInt(plane*2,0x7fc01234+i).putInt(plane*3-4,0x3f800000);
                 byte[] expected=raw?layers.clone():HudLayerPixels.straightTopLeft(layers,1280,720);
-                producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),layers));
+                if(i>=3){
+                    source.put(0,layers);
+                    pool.release(layers);
+                    producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),null,mapping.claim()));
+                }else producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),layers));
                 long sequence=i+1;
                 waitFor(()->producer.publishedFrames()==sequence&&"awaiting_frame".equals(producer.diagnostics().get("stage").getAsString()),"Raw publication completed");
                 check(view.getLong(80)==sequence&&view.getInt(188)==(raw?0x3256434d:0x3156434d),"Marker follows the current camera on every frame");
                 check(view.getByteBuffer(256,expected.length).equals(ByteBuffer.wrap(expected)),"Mapped colours and depth match this frame's declared encoding");
+                check(!mapping.busy(),"Writer returned mapped slot");
             }
             producer.finish("fixture",null);
             check(producer.awaitFinished(3000)&&producer.failure()==null,"Raw producer finished");
             check(view.getInt(116)==2&&view.getInt(188)==0x3156434d,"Closed header restores MCV1");
             var result=JsonParser.parseString(Files.readString(folder.resolve("stream-result.json"))).getAsJsonObject();
-            check(result.get("raw_layer_frames").getAsLong()==2&&result.get("published_frames").getAsLong()==3,"Count only successful raw publications");
+            check(result.get("mapped_frames").getAsLong()==2&&result.get("raw_layer_frames").getAsLong()==4&&result.get("published_frames").getAsLong()==5,"Count only successful raw publications");
         }finally{
             if(flag==null)System.clearProperty("minecome.gameplayRawLayers");else System.setProperty("minecome.gameplayRawLayers",flag);
             if(view!=null)api.UnmapViewOfFile(view);

@@ -21,6 +21,7 @@ import org.lwjgl.opengl.GL11;
  */
 final class GameplayTerrainDepth {
     private GameplayTerrainDepth(){}
+    private static final java.nio.ByteBuffer mask=BufferUtils.createByteBuffer(4);
     static final int MIN_X=1,MAX_X=2,MIN_Y=4,MAX_Y=8,MIN_Z=16,MAX_Z=32,ALL_FACES=63;
 
     // Coordinates are already relative to the eye. A ray into a convex box
@@ -42,9 +43,15 @@ final class GameplayTerrainDepth {
     }
     static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,Vec3d[] planes){
         RenderSystem.assertOnRenderThread();
-        if(surface==null||surface.slabs().isEmpty())return 0;
+        if(surface==null)return 0;
+        var slabs=surface.slabs();
+        int first=0;
+        if(planes!=null)while(first<slabs.size()&&!GameplayBlockViews.visible(planes,slabs.get(first),origin))first++;
+        // Upward and narrow panels frequently have no terrain. Test this
+        // before changing GL state, without re-testing the accepted prefix.
+        if(first==slabs.size())return 0;
         var shader=RenderSystem.getShader();
-        var mask=BufferUtils.createByteBuffer(4);GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,mask);
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,mask);
         boolean cull=GL11.glIsEnabled(GL11.GL_CULL_FACE),depth=GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean write=GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);int function=GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
         try{
@@ -53,8 +60,9 @@ final class GameplayTerrainDepth {
             RenderSystem.disableCull();RenderSystem.setShader(GameRenderer::getPositionProgram);
             net.minecraft.client.render.BufferBuilder vertices=null;
             var matrix=matrices.peek().getPositionMatrix();int count=0;
-            for(var slab:surface.slabs()){
-                if(planes!=null&&!GameplayBlockViews.visible(planes,slab,origin))continue;
+            for(int i=first;i<slabs.size();i++){
+                var slab=slabs.get(i);
+                if(i!=first&&planes!=null&&!GameplayBlockViews.visible(planes,slab,origin))continue;
                 if(vertices==null)vertices=Tessellator.getInstance().begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION);
                 float x0=(float)(slab.minX()-origin.x),y0=(float)(slab.minY()-origin.y),z0=(float)(slab.minZ()-origin.z);
                 float x1=(float)(slab.maxX()-origin.x),y1=(float)(slab.maxY()-origin.y),z1=(float)(slab.maxZ()-origin.z);

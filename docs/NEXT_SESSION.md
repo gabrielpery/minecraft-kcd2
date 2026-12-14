@@ -7,11 +7,11 @@ Run `Play-MineCome.cmd`. The installed bundle is
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 
-See [walking performance](PROGRESS.md#movement-delivery-and-command-list-overhead)
+See [walking performance](PROGRESS.md#background-rendering-and-movement-dispatch)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-164922-4a77f7951d8e49449f6167bc802cf8b7'
+$run = 'runtime/evidence/gameplay-kcd-20261214-172001-dd74c1f5577744ed8c05399c6ca127a2'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
@@ -25,14 +25,27 @@ counter and stops Minecraft normally. The inactive comparison requires
 the same KCD2 process and unchanged game log. `camera_walk` measures the
 walk. Do not use the last 64 stationary samples to describe it.
 
-The latest session retained 2,959 / 2,959 turn frames with 103.33 FPS
-active, 124.58 inactive, 59.16 Minecraft and 8 / 15 ms draw orientation
-age. The earlier 107.90 / 130.42 pair had nearly the same relative
-overhead. Neither comparison establishes an overall speedup.
+Play now lends completed raw images directly to the publisher. The
+Minecraft 60 FPS cap is deliberate. Leave it fixed for comparisons.
+The latest session retained 2,740 / 2,740 turn frames at 94.39 FPS
+active, 110.61 inactive, 58.63 Minecraft and 9 / 15 ms draw orientation
+age. All 3,194 eligible publications used the mapping. The previous
+normal run was 103.33 / 124.58 with 59.16 Minecraft. The difference in
+added time (1.554 vs 1.651 ms) is too small to establish a speedup.
+
+For the next performance change, isolate the background render and
+camera request costs within one process under stable machine load.
+Compare repeated pans in alternating order. Keep the raw publication,
+terrain and identity checks. A render-only local diagnostic in
+`runtime/evidence/20261214-prearm-readback` suggested around 0.35 ms
+per KCD2 frame for the previous whole capture pipeline. That run lost
+focus after the standing pans and cannot establish walking performance.
 
 To isolate the HUD, add `-MeasureComposition` and compare the two
 stationary pans. Earlier trials under `runtime/evidence` include
 
+- Direct publication with the two standing comparisons, `gameplay-kcd-20261214-171320-e98e754766894170bed5a15c760572c9`
+- Previous normal run, `gameplay-kcd-20261214-164922-4a77f7951d8e49449f6167bc802cf8b7`
 - Before command-list changes, `gameplay-kcd-20261214-162646-ee5111993eab49a3b37cabe76020bad5`
 - After command-list changes, `gameplay-kcd-20261214-163318-82892241cdeb42c88b87957c55e0153b`
 - Normal launch with writer wake only, `gameplay-kcd-20261214-164029-59bc9b78f5c54acc83ec35d0d075aeec`

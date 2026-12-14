@@ -15,21 +15,25 @@ final class GameplayWorldLayers implements AutoCloseable {
         OwnedFramebuffer(){super(true);}
     }
     private OwnedFramebuffer world;
+    private final java.nio.ByteBuffer colourMask=BufferUtils.createByteBuffer(4);
+    private final java.nio.FloatBuffer transparent=BufferUtils.createFloatBuffer(4);
     private boolean captured;
     void beginFrame(){RenderSystem.assertOnRenderThread();captured=false;}
     Framebuffer framebuffer(){return captured?world:null;}
     void capture(Framebuffer source,boolean hasWorld,boolean worldReadQueued){
         RenderSystem.assertOnRenderThread();HudPixels.byteSize(source.textureWidth,source.textureHeight);
         captured=false;
+        // The direct read already owns both planes. Only the colour clear
+        // remains, so no texture, viewport, read-buffer or depth state changes.
+        if(worldReadQueued){
+            int draw=GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            if(draw!=source.fbo)GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,source.fbo);
+            try{clearCurrentColour();}
+            finally{if(draw!=source.fbo)GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,draw);}
+            return;
+        }
         try(var saved=new State()){
             RenderSystem.disableScissor();RenderSystem.colorMask(true,true,true,true);RenderSystem.depthMask(true);
-            // The main framebuffer's colour and depth are already queued
-            // into Play's reserved PBO. GL command ordering protects those
-            // reads across the following clear and vanilla hands/UI draws.
-            if(worldReadQueued){
-                clearForOverlay(source);
-                return;
-            }
             if(world==null||world.textureWidth!=source.textureWidth||world.textureHeight!=source.textureHeight){
                 if(world!=null)world.delete();world=new OwnedFramebuffer();
                 try{world.resize(source.textureWidth,source.textureHeight,MinecraftClient.IS_SYSTEM_MAC);}
@@ -51,6 +55,24 @@ final class GameplayWorldLayers implements AutoCloseable {
             }
             clearForOverlay(source);
             captured=true;
+        }
+    }
+    // Pinned 1.21.1 main framebuffer has one normalized colour attachment.
+    // ClearBuffer leaves GL_COLOR_CLEAR_VALUE unchanged. Toggling the
+    // scissor test through GlStateManager preserves its cached box.
+    void clearCurrentColour(){
+        RenderSystem.assertOnRenderThread();
+        boolean scissor=GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK,colourMask);
+        boolean r=colourMask.get(0)!=0,g=colourMask.get(1)!=0,b=colourMask.get(2)!=0,a=colourMask.get(3)!=0;
+        boolean masked=!(r&&g&&b&&a);
+        try{
+            if(scissor)GlStateManager._disableScissorTest();
+            if(masked)RenderSystem.colorMask(true,true,true,true);
+            GL30.glClearBufferfv(GL11.GL_COLOR,0,transparent);
+        }finally{
+            if(masked)RenderSystem.colorMask(r,g,b,a);
+            if(scissor)GlStateManager._enableScissorTest();
         }
     }
     private static void clearForOverlay(Framebuffer source){

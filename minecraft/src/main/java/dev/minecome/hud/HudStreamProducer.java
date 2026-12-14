@@ -25,14 +25,24 @@ public final class HudStreamProducer implements AutoCloseable {
         public String frameReadyName(){return "Local\\MineComeHudFrameReady_"+run;}
     }
     /** Ownership of bottomUp transfers to the mailbox; no caller may mutate it afterward. */
-    public record Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp) {
+    public record Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp,HudLayerMapping.Claim mapped) {
+        public Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp){
+            this(width,height,bottomUp,capturedUtcMs,selectedSlot,screen,metadata,layersBottomUp,null);
+        }
         public Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata){this(width,height,bottomUp,capturedUtcMs,selectedSlot,screen,metadata,null);}
         public Frame {
             int plane=HudPixels.byteSize(width,height);
-            if((bottomUp==null&&layersBottomUp==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || metadata==null || metadata.length()>16384)
+            if(mapped!=null&&(layersBottomUp!=null||bottomUp!=null||width!=1280||height!=720||mapped.size()!=plane*3))
+                throw new IllegalArgumentException("Invalid mapped frame");
+            if((bottomUp==null&&layersBottomUp==null&&mapped==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || metadata==null || metadata.length()>16384)
                 throw new IllegalArgumentException("Invalid stream frame");
         }
-        @Override public byte[] bottomUp(){return bottomUp!=null?bottomUp:HudLayerPixels.flattenBottomUp(layersBottomUp,width,height);}
+        @Override public byte[] bottomUp(){
+            if(bottomUp!=null)return bottomUp;
+            byte[] layers=layersBottomUp;
+            if(mapped!=null){layers=new byte[mapped.size()];mapped.copyTo(ByteBuffer.wrap(layers));}
+            return HudLayerPixels.flattenBottomUp(layers,width,height);
+        }
     }
     private record Sample(byte[] rgba,int width,int height,JsonObject metadata,String name){}
     private static final Set<String> WALKING_AIMED_SAMPLE_STATES=Set.of(
@@ -158,6 +168,7 @@ public final class HudStreamProducer implements AutoCloseable {
         LockSupport.unpark(worker);
     }
     private void release(Frame frame){
+        if(frame!=null&&frame.mapped()!=null)frame.mapped().close();
         if(readbackPool!=null&&frame!=null&&frame.layersBottomUp()!=null)readbackPool.release(frame.layersBottomUp());
     }
     public void finish(String result,JsonObject evidence) {
@@ -238,14 +249,17 @@ public final class HudStreamProducer implements AutoCloseable {
     // Select the PBO bytes and change their marker together, using the validated
     // wire header. A null result leaves the ordinary top-down conversion intact.
     static byte[] rawPayload(byte[] header,boolean enabled,byte[] layersBottomUp){
-        if(!enabled)return null;
+        return markRaw(header,enabled,layersBottomUp==null?0:layersBottomUp.length)?layersBottomUp:null;
+    }
+    private static boolean markRaw(byte[] header,boolean enabled,int length){
+        if(!enabled)return false;
         var b=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
         if(b.getInt(8)!=3||b.getInt(112)!=2||b.getInt(116)!=1||b.getInt(96)!=1280||b.getInt(100)!=720||
-                b.getInt(184)!=1||b.getInt(188)!=0x3156434d)return null;
-        if(layersBottomUp==null||layersBottomUp.length!=1280*720*12||layersBottomUp.length!=b.getInt(108))
+                b.getInt(184)!=1||b.getInt(188)!=0x3156434d)return false;
+        if(length!=1280*720*12||length!=b.getInt(108))
             throw new IllegalArgumentException("Raw gameplay layer length mismatch");
         b.putInt(188,0x3256434d); // MCV2: bottom-up premultiplied HUD, world, then float depth.
-        return layersBottomUp;
+        return true;
     }
     private static void putVector(ByteBuffer b,JsonObject value){for(String axis:List.of("x","y","z"))b.putFloat(finiteFloat(value,axis));}
     private static float finiteFloat(JsonObject value,String key){float number=value.get(key).getAsFloat();if(!Float.isFinite(number))throw new IllegalArgumentException("Nonfinite world camera "+key);return number;}
@@ -283,7 +297,7 @@ public final class HudStreamProducer implements AutoCloseable {
     }
     private void run() {
         Kernel32 api=null;WinNT.HANDLE mapping=null,mutex=null,frameReady=null;Pointer view=null;
-        long frameSignals=0,rawLayerFrames=0;
+        long frameSignals=0,rawLayerFrames=0,mappedFrames=0;
         int[] publishAges=new int[252];
         Path target=null;int pid=0,width=0,height=0,selected=0,screen=0;long start=0,sequence=0,lastCaptured=0,skippedBusy=0,staleDrops=0;
         JsonObject lastCamera=null;
@@ -319,6 +333,7 @@ public final class HudStreamProducer implements AutoCloseable {
             }
             view=api.MapViewOfFile(mapping,WinNT.FILE_MAP_ALL_ACCESS,0,0,mappingBytes);
             if(view==null)throw nativeFailure(api,"MapViewOfFile");
+            ByteBuffer directTarget=rawLayers?view.getByteBuffer(HEADER_BYTES,1280*720*12):null;
             if(!lock(api,mutex))throw new IOException("Fresh mutex unexpectedly busy");
             try {view.clear(mappingBytes);view.write(0,header(identity,pid,start,0,0,0,0,0,0,0,gameplay?3:1,frameFormat,null),0,HEADER_BYTES);}
             finally {unlock(api,mutex);}
@@ -350,12 +365,14 @@ public final class HudStreamProducer implements AutoCloseable {
                     long now=System.currentTimeMillis();
                     if(frame.capturedUtcMs()>now+250 || frame.capturedUtcMs()<now-1000){staleDrops++;continue;}
                     if(width!=0 && (frame.width()!=width || frame.height()!=height))throw new IOException("Stream dimensions changed");
-                    if((frame.layersBottomUp()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
+                    if((frame.layersBottomUp()!=null||frame.mapped()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
                     JsonObject meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
                     byte[] head=header(identity,pid,start,sequence+1,frame.capturedUtcMs(),frame.width(),frame.height(),frame.selectedSlot(),frame.screen(),1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
                     publicationStage("pixel_conversion");long convertAt=System.nanoTime();
-                    byte[] payload=rawPayload(head,rawLayers,frame.layersBottomUp());
-                    boolean raw=payload!=null;
+                    var mapped=frame.mapped();
+                    byte[] payload=mapped==null?rawPayload(head,rawLayers,frame.layersBottomUp()):null;
+                    boolean raw=mapped==null?payload!=null:markRaw(head,rawLayers,mapped.size());
+                    if(mapped!=null&&!raw)throw new IOException("Ineligible direct frame");
                     if(!raw&&frameFormat==2){
                         if(layeredPayload==null||layeredPayload.length!=frame.layersBottomUp().length)
                             layeredPayload=new byte[frame.layersBottomUp().length];
@@ -367,7 +384,9 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(!lock(api,mutex)){skippedBusy++;continue;}
                     try {
                         publicationStage("mapping_write");long writeAt=System.nanoTime();
-                        view.write(HEADER_BYTES,payload,0,payload.length);view.write(0,head,0,head.length);
+                        if(mapped!=null){mapped.copyTo(directTarget);mappedFrames++;}
+                        else view.write(HEADER_BYTES,payload,0,payload.length);
+                        view.write(0,head,0,head.length);
                         sequence++;
                         if(raw)rawLayerFrames++;
                         width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
@@ -454,6 +473,7 @@ public final class HudStreamProducer implements AutoCloseable {
                 if(gameplay&&frameFormat==2){
                     receipt.addProperty("frame_signals",frameSignals);
                     receipt.addProperty("raw_layer_frames",rawLayerFrames);
+                    receipt.addProperty("mapped_frames",mappedFrames);
                     for(int pct:new int[]{50,95}){
                         long count=0;
                         for(int age=0;age<publishAges.length;age++){
