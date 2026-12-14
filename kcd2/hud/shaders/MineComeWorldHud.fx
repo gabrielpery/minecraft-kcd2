@@ -72,9 +72,8 @@ uint McPanelFace(uint column) {
 }
 bool McUsesStrip() { return McWarpSurround && McPanelFaces!=32768; }
 
-// One independent constant-depth quad per actual source pixel. Neighboring
-// pixels never share a triangle: depth jumps and disocclusions cannot acquire
-// invented connecting surfaces. Uncovered target pixels remain transparent.
+// One independent quad per source pixel, with bounded corner corrections.
+// Adjacent pixels never share a triangle. Uncovered pixels remain transparent.
 struct McWarpVertex {
     float4 position : SV_Position;
     float2 source : TEXCOORD0;
@@ -154,13 +153,25 @@ McWarpVertex McWarpPixel(uint id) {
     float2 adjacent=tileCell+offset;
     float3 translation=McWarpSourceOrigin-McWarpTargetOrigin;
     if (all(adjacent>=0) && all(adjacent<faceSize) &&
-        minimumDepth>0.00011+0.01*abs(dot(translation,McWarpTargetForward))) {
+        minimumDepth>0.00011+0.042*abs(dot(translation,McWarpTargetForward))) {
         float2 neighborUV=source+offset/float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
         uint4 db=(uint4)round(tex2Dlod(McHudSampler1,float4(neighborUV.x,(neighborUV.y+2.0)/3.0,0,0))*255.0);
         float other=asfloat(db.x | (db.y<<8) | (db.z<<16) | (db.w<<24));
         float ratio=(raw-other)*0.5*depth*(1.0/McGuestProjection.x-1.0/McGuestProjection.y);
-        // Bound the correction to 1% and at most 3 cm along the source axis.
-        if (other>=0 && other<1 && abs(ratio)<=0.01 && abs(ratio)*depth<=0.0297)
+        // Retain the 1% and 3 cm limits for an unconfirmed slope.
+        bool close=abs(ratio)<=0.01 && abs(ratio)*depth<=0.0297;
+        // Near a grazing angle a single texel can span more than 3 cm.
+        // Permit the steeper slope only if a third sample in the SAME
+        // panel confirms a constant inverse-depth gradient through it.
+        float2 opposite=tileCell-offset;
+        if (!close && abs(ratio)<=0.04 && abs(ratio)*depth<=0.0864 &&
+            all(opposite>=0) && all(opposite<faceSize)) {
+            float2 oppositeUV=source-offset/float2(MINECOME_WORLD_SOURCE_WIDTH,MINECOME_WORLD_SOURCE_HEIGHT);
+            uint4 backBytes=(uint4)round(tex2Dlod(McHudSampler1,float4(oppositeUV.x,(oppositeUV.y+2.0)/3.0,0,0))*255.0);
+            float back=asfloat(backBytes.x | (backBytes.y<<8) | (backBytes.z<<16) | (backBytes.w<<24));
+            close=back>=0 && back<1 && abs((back-raw)-(raw-other))<0.000004;
+        }
+        if (close && other>=0 && other<1)
             relative=(relative+ratio*translation)/(1.0+ratio);
     }
     float4 local=float4(dot(relative,McWarpTargetRight),dot(relative,McWarpTargetUp),dot(relative,McWarpTargetForward),1);

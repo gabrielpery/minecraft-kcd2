@@ -139,7 +139,11 @@ Result Validator::accept(std::span<const std::uint8_t> bytes, std::uint64_t utc,
             }
         }
         const auto echo=u32(bytes,188);
-        if(echo && (echo!=0x3156434d || !h.camera_utc_ms || h.width!=1280 || h.height!=720))return bad("frame_orientation_echo");
+        // Only a schema-3 layered frame with a camera reaches this branch.
+        // MCV2 retains MCV1 orientation consent, and requires surround.
+        h.bottom_up=echo==bottom_up_marker;
+        if(echo && ((h.bottom_up ? !h.surround : echo!=0x3156434d) ||
+                    !h.camera_utc_ms || h.width!=1280 || h.height!=720))return bad("frame_orientation_echo");
         h.orientation_echo=echo!=0;
         for(unsigned i=0;i<3;++i){h.camera_position[i]=f32(bytes,136+i*4);h.camera_direction[i]=f32(bytes,148+i*4);h.camera_up[i]=f32(bytes,160+i*4);}
         h.vertical_fov=f32(bytes,172);h.near_plane=f32(bytes,176);h.far_plane=f32(bytes,180);

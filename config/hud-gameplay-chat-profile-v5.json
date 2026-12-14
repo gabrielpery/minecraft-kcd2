@@ -34,13 +34,13 @@
     },
     {
       "path": "minecome-hud/addons/MineComeHudCompositor.addon64",
-      "bytes": 521728,
-      "sha256": "a1e9db61a95e4ddc239eaf648800949ce222be1f0c91e0fa900ea3c941e37a3c"
+      "bytes": 525312,
+      "sha256": "0372d7eff734c26a66c4587160327b8e73c94035efce5ba97cea2ca30ed606ab"
     },
     {
       "path": "minecome-hud/shaders/MineComeHud.fx",
-      "bytes": 21108,
-      "sha256": "faf5c47884363f1c96b88c4804820bea2b9b627eaeac489bb3f5b89749da6eac"
+      "bytes": 21853,
+      "sha256": "977c03aceec49548243165a7a1b877edc29ddcc8bbfe82774ec2a81c1b590c51"
     }
   ],
   "shader_source": "build/native/kcd2/hud/gameplay_chat/Release/MineComeHud.fx"

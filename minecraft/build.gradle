@@ -68,6 +68,7 @@ loom {
                 if (project.hasProperty('minecomeGameplayFlight'))
                     vmArgs '-Dminecome.gameplayFlight=true'
                 if (project.hasProperty('minecomeGameplayWorldBlocks')) vmArg '-Dminecome.gameplayWorldBlocks=true'
+                if (project.hasProperty('minecomeGameplayRawLayers')) vmArg '-Dminecome.gameplayRawLayers=true'
             if (project.hasProperty('minecomeGameplayHands'))
                     vmArgs '-Dminecome.gameplayHands=true'
                 if (project.hasProperty('minecomeGameplayGroundFile'))

@@ -8,7 +8,8 @@ function Invoke-MineComeToolsRequest {
         [ValidateRange(1,65535)][int]$Port = 1403,
         [ValidateRange(1,30000)][int]$TimeoutMilliseconds = 3000,
         [ValidateRange(1,1048576)][int]$MaximumResponseBytes = 1048576,
-        [scriptblock]$AfterDispatch
+        [scriptblock]$AfterDispatch,
+        $GameplayConnection
     )
     if ($PathAndQuery -notmatch '^/api(?:/|\?)' -or $PathAndQuery -match '[\r\n]') {
         throw 'Only a relative official-tools /api request is allowed'
@@ -17,12 +18,18 @@ function Invoke-MineComeToolsRequest {
     if ($uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1' -or $uri.Port -ne $Port -or $uri.UserInfo -or $uri.Fragment) {
         throw 'Request must target the fixed 127.0.0.1 HTTP endpoint'
     }
-    $handler = [Net.Http.HttpClientHandler]::new()
-    $handler.UseProxy = $false
-    $handler.AllowAutoRedirect = $false
-    $handler.UseCookies = $false
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+    $reusable = $false
+    if ($null -ne $GameplayConnection) {
+        if ($GameplayConnection -isnot [MineCome.Probes.GameplayToolsConnection]) { throw 'Expected a gameplay tools connection' }
+        $client = $GameplayConnection.Begin($Port)
+    } else {
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.UseProxy = $false
+        $handler.AllowAutoRedirect = $false
+        $handler.UseCookies = $false
+        $client = [Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+    }
     $cancellation = [Threading.CancellationTokenSource]::new($TimeoutMilliseconds)
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
     $response = $null
@@ -51,6 +58,7 @@ function Invoke-MineComeToolsRequest {
             if ($output.Length + $received -gt $MaximumResponseBytes) { throw 'Official tools response exceeded the bounded diagnostic size' }
             $output.Write($buffer, 0, $received)
         }
+        $reusable = $response.Version -eq [Version]'1.1' -and !$response.Headers.ConnectionClose
         [pscustomobject]@{ StatusCode = $status; Body = [Text.Encoding]::UTF8.GetString($output.ToArray()) }
     }
     catch {
@@ -62,7 +70,8 @@ function Invoke-MineComeToolsRequest {
         if ($response) { $response.Dispose() }
         $request.Dispose()
         $output.Dispose()
-        $client.Dispose()
+        if ($null -ne $GameplayConnection) { $GameplayConnection.End($reusable) }
+        else { $client.Dispose() }
         $cancellation.Dispose()
     }
 }

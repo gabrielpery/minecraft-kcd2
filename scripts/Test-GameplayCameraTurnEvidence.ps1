@@ -53,15 +53,15 @@ if($movement.ViewTiming.PSObject.Properties['DirectReplies']){
         if($vt.PreparedReplies -lt 0 -or $vt.PreparedReplies -gt $vt.DirectReplies){throw 'Invalid prepared camera count.'}
         $replyCounts.prepared=$vt.PreparedReplies
     }
-}
-$axes=$null
-if($capture.PSObject.Properties['orientation_timing']){
-    $axes=$capture.orientation_timing
-    if($axes.draws -le 0 -or $axes.presentation_axes -le 0 -or $axes.presentation_axes -gt $axes.draws -or
-       $axes.draw_p50_ms -lt 0 -or $axes.draw_p95_ms -lt $axes.draw_p50_ms -or
-       $axes.original_p50_ms -lt $axes.draw_p50_ms -or $axes.original_p95_ms -lt $axes.draw_p95_ms -or
-       $axes.original_p95_ms -lt $axes.original_p50_ms -or $axes.original_p95_ms -gt 250){
-        throw 'Missing presentation axes or incoherent same-frame camera ages.'
+    if($vt.PSObject.Properties['CameraHttpRequests']){
+        if($vt.CameraConnections -lt 0 -or $vt.CameraHttpRequests -lt $vt.CameraConnections -or
+           $vt.CameraHttpRequests -gt $movement.RequestCount){throw 'Invalid camera transport counters.'}
+        $replyCounts.http_requests=$vt.CameraHttpRequests
+        $replyCounts.connections=$vt.CameraConnections
+        if($vt.PSObject.Properties['DuplicatePoses']){
+            if($vt.DuplicatePoses -lt 0){throw 'Invalid duplicate pose count.'}
+            $replyCounts.duplicate_poses=$vt.DuplicatePoses
+        }
     }
 }
 # HudReadback.close deletes the fences for up to three in-flight slots on
@@ -69,7 +69,10 @@ if($capture.PSObject.Properties['orientation_timing']){
 $outstanding=$capture.enqueued-$capture.completed
 $early=$null
 if($capture.PSObject.Properties['idle_polls']){
-    if($capture.idle_polls -lt 0 -or $capture.idle_polls -gt $capture.enqueued -or
+    # Frame-event builds may test a busy readback a second time, still
+    # inside the same vanilla wait. A completed slot cannot be polled again.
+    $pollLimit=if($stream.PSObject.Properties['frame_signals']){2}else{1}
+    if($capture.idle_polls -lt 0 -or $capture.idle_polls -gt $pollLimit*($capture.enqueued-$capture.post_flush_completions) -or
        $capture.idle_completions -lt 0 -or $capture.idle_completions -gt $capture.idle_polls -or
        $capture.post_flush_completions -lt 0 -or
        ($capture.idle_completions+$capture.post_flush_completions) -gt $capture.completed){
@@ -179,6 +182,20 @@ foreach($line in [IO.File]::ReadAllLines($log)){
         $depth=$row
     }else{$final=$row}
 }
+if($depth -and $depth.reprojected -eq 0 -and $depth.PSObject.Properties['native_layout_missing'] -and
+   $depth.native_layout_missing -gt 0){
+    throw "No world projections in $($depth.considered) frames. Missing native layout on $($depth.native_layout_missing) draws. Check ReShade startup order."
+}
+$axes=$null
+if($capture.PSObject.Properties['orientation_timing']){
+    $axes=$capture.orientation_timing
+    if($axes.draws -le 0 -or $axes.presentation_axes -le 0 -or $axes.presentation_axes -gt $axes.draws -or
+       $axes.draw_p50_ms -lt 0 -or $axes.draw_p95_ms -lt $axes.draw_p50_ms -or
+       $axes.original_p50_ms -lt $axes.draw_p50_ms -or $axes.original_p95_ms -lt $axes.draw_p95_ms -or
+       $axes.original_p95_ms -lt $axes.original_p50_ms -or $axes.original_p95_ms -gt 250){
+        throw 'Missing presentation axes or incoherent same-frame camera ages.'
+    }
+}
 if(!$final -or !$depth -or $frames -le 0 -or $seconds -le 0 -or $depth.reprojected -le 0 -or
    $final.submitted -lt $previous.submitted -or $final.uploaded -lt $previous.uploaded -or
    $final.uploaded -gt $stream.published_frames){throw 'Incomplete live compositor evidence.'}
@@ -192,6 +209,24 @@ if($final.PSObject.Properties['upload_age_p50_ms']){
     $delivery=[ordered]@{
         capture_to_upload_p50_ms=$final.upload_age_p50_ms
         capture_to_upload_p95_ms=$final.upload_age_p95_ms
+    }
+    if($stream.PSObject.Properties['frame_signals'] -and $final.PSObject.Properties['frame_wakes']){
+        if($stream.frame_signals -lt 0 -or $stream.frame_signals -gt $stream.published_frames -or
+           $final.frame_wakes -lt 0 -or $final.frame_wakes -gt $stream.frame_signals -or
+           $final.frames_on_wake -lt 0 -or $final.frames_on_wake -gt $final.frame_wakes -or
+           $stream.capture_to_publish_p50_ms -lt 0 -or $stream.capture_to_publish_p95_ms -gt 251 -or
+           $stream.capture_to_publish_p50_ms -gt $stream.capture_to_publish_p95_ms){throw 'Invalid frame signal counters.'}
+        $delivery.signals=$stream.frame_signals
+        $delivery.wakes=$final.frame_wakes
+        $delivery.frames_on_wake=$final.frames_on_wake
+        $delivery.capture_to_publish_p50_ms=$stream.capture_to_publish_p50_ms
+        $delivery.capture_to_publish_p95_ms=$stream.capture_to_publish_p95_ms
+        if($stream.PSObject.Properties['raw_layer_frames']){
+            if($stream.raw_layer_frames -lt 0 -or $stream.raw_layer_frames -gt $stream.published_frames){
+                throw 'Invalid raw layer count.'
+            }
+            $delivery.raw_frames=$stream.raw_layer_frames
+        }
     }
 }
 if($final.PSObject.Properties['payload_bytes']){

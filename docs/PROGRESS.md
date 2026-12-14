@@ -1,5 +1,125 @@
 # MineCome progress — 2026-12-14
 
+## Camera delivery and steep walls
+
+**Built and installed.** Play now keeps one HTTP connection to the checked
+local tools process. A second connection for the same command is rejected
+before .NET can silently repeat a state change. Only a byte-identical copy
+of the last validated, sent movement pose skips parsing. The original
+camera timestamps, fallback and 250 ms freshness limit remain in effect.
+
+The producer wakes the compositor after releasing the frame lock. It
+checks pending GPU reads earlier during the existing 60 FPS wait and
+wakes the orientation reader when a frame is due. For opted-in 1280×720
+surround images it sends the three original planes. The native snapshot
+reverses the rows and clamps RGB to alpha in the copy. This saves a
+separate Java conversion and preserves exact float depth. The polling
+fallback and earlier encodings still work.
+
+**Live comparisons.** Same 60-block courtyard, fresh tools process and
+disposable save per run. Camera and upload times are median / p95 in ms.
+Camera is the last 64 requests to published aim. Upload measures Minecraft
+capture to native upload. Neither measures physical mouse to display time.
+
+| Change | KCD2 FPS | Pan FPS | Guest images/s | Camera | Upload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Starting build | 101.31 | 107.48 | 59.40 | 15 / 22 | 18 / 24 |
+| Connection reuse plus experimental draw change | 98.98 | 105.79 | 59.44 | 12 / 20 | 19 / 26 |
+| Frame signal and earlier polls, draw change removed | 98.48 | 105.51 | 59.31 | 13 / 20 | 18 / 25 |
+| Wake backoff, cheaper process check and repeat pose handling | 99.93 | 105.86 | 59.44 | 12 / 20 | 16 / 22 |
+| Fused native copy | 101.60 | 108.73 | 59.45 | 11 / 20 | 15 / 22 |
+| Steep walls and corrected startup order | 101.30 | 108.01 | 59.41 | 12 / 18 | 15 / 22 |
+| With inline bindings and command list reuse | 102.83 | 109.13 | 59.44 | 11 / 21 | 15 / 21 |
+
+The corrected startup run used one connection for 1,991 camera requests.
+HTTP took 8.98 / 15.61 ms and draw orientation age was 7 / 14 ms.
+There were 3,236 direct raw frames, 3 mailbox replacements, no expired
+publications and no dropped native uploads. The turn window covered
+2,628 of 2,628 frames. Two startup frames lacked native camera samples.
+The 36 strides totalled 22.59 m, with 34 fast moving windows and a peak
+estimated turn rate of 223 degrees/s. The worst of 24 replay views
+measured 0.319 px silhouette centre error. Minimum overlap was 99.61%.
+All 560,812 strictly masked wall pixels were hidden.
+
+**Remaining cost.** With Play inactive in that same process the recorded
+camera path reached 125.81 FPS, a gap of about 1.31 ms per frame.
+This compares KCD2 engine frames with active compositor submissions.
+It includes the extra guest and camera work. Three other inactive
+runs ranged from 126.77 to 130.55 FPS. Windows 3D engine counters
+during movement averaged 85.94% for KCD2 and 2.43% for Minecraft.
+KCD2 averaged 92.93% during the inactive pan. These samples do not
+attribute the difference to any single subsystem.
+
+**Binding cost.** Command list lookups now reuse the exact last entry
+under its existing lock. Reset and destruction invalidate it. Low root
+parameters use inline storage with the original map for other indices.
+The Release `minecome_host_depth_tests.exe --root-timing` benchmark
+compares 262,144 updates and lookups per sample. Median time fell from
+21.59 to 4.48 ns with frequent resets and from 4.44 to 3.99 ns with
+long-lived bindings. These are synthetic timings. In Play, sampled draw
+lock hold time fell from about 131 to 121 microseconds per frame, while
+the estimated aggregate wait across threads rose from 228 to 254
+microseconds. These overlapping samples cannot be added to frame time.
+The small FPS difference is within observed run-to-run variation.
+
+**Installed run.** One connection handled 1,996 camera requests. HTTP
+took 9.47 / 17.31 ms. The direction used at draw was 7 / 14 ms old.
+Minecraft published 3,333 frames, including 3,238 raw frames. Two
+pending images were replaced by newer ones. No stale publications or
+missing pipeline layouts were recorded. Two startup frames lacked a
+camera sample. All 2,662 turn frames drew with no fallback.
+
+This run walked 23.29 m cumulatively over 36 strides. It included
+31 distinct moving windows at or above 150 degrees/s, peaking at
+237.6 degrees/s. Across four recorded Minecraft images, three camera
+angles each and two eye positions, worst silhouette centre error was
+0.223 pixels. Minimum silhouette overlap was 99.58%, checker interior
+accuracy 99.98% and checker edge accuracy 96.82%. All 12 applicable
+reduced draws matched full draws. All 555,772 near-mask samples were
+hidden. The deeper mask also had zero leaks, changes outside the mask
+or disagreements with ray-box geometry on this set.
+
+The same inactive pan reached 127.38 FPS, again a difference of about
+1.31 ms/frame. The paired comparisons therefore show no detectable
+reduction in total frame overhead from the last lookup change. The
+faster binding operations and lower median camera age justify keeping
+the tested build. The 95th percentile camera response is still variable.
+
+**Startup.** One additional run failed. All 4,933 frames lacked native
+camera evidence, with 16,800,239 missing layout lookups. The startup
+worker was completing the identity checks after device creation. The
+ReShade layout event is emitted only at creation. Play now completes
+the same executable, proxy and shader compiler checks in AddonInit
+before registering callbacks. The next two launches completed them
+233 ms before the first command queue. This closes the ordering race.
+The failed log cannot distinguish all possible causes of missing handles.
+The evidence checker now identifies that log explicitly.
+
+**Geometry.** Only a consistent inverse-depth gradient over three
+diagonal samples in one panel permits a corner correction up to 4%
+and 9 cm. Otherwise the 1% and 3 cm limits still apply. Replaying the
+same steep view from the fused-copy run improved silhouette centre error
+from 0.651 to 0.081 pixels with a simulated 10 cm step. Another view
+went from 0.425 to 0.511 pixels. A separate 8 cm depth step left the
+expected two-pixel gap. No colours are blended.
+
+The GPU replay also inserts moving synthetic stems and leaves. At 35 cm
+every covered wall pixel must vanish. At 1.5 m the wall sometimes passes
+in front. The two previous capture sets showed zero leaked or changed
+pixels against the GPU depth winner. In one view two threshold pixels
+differed from the independent ray-box calculation. These are synthetic
+occluders. Physical display blur and real foliage remain unmeasured.
+ReShade still warns about possible uninitialised variables in
+McWarpPixel and McRotation (X4000). Both GPU test paths passed.
+
+**Standalone.** Release build and six native test groups, Java assembly
+and 3,403 Java checks, 78 host checks and six worker checks passed. Tests
+exercise all 65,536 alpha/channel pairs, live local shared memory with
+encoding transitions, socket reuse, redirects and dropped responses.
+A warm alternating probe with 120 requests per mode measured 7.08 / 11.23 ms
+with fresh connections and 5.27 / 10.15 ms with reuse. The earlier wall
+and three-pillar GPU replays passed.
+
 ## Walking past textured walls
 
 **Built and installed.** The Play renderer now trims unchanged columns

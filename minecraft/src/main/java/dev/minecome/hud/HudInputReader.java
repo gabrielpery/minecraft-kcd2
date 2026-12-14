@@ -28,7 +28,10 @@ public final class HudInputReader implements AutoCloseable {
     private volatile long prearmOldAckPolls,prearmOldHeartbeatPolls;
     private volatile long closedAckWaitMs;
     private volatile String closedAckFailure="not_closed";
-    private Thread worker;
+    private volatile Thread worker;
+    void requestOrientationPoll(){
+        if(orientation!=null)java.util.concurrent.locks.LockSupport.unpark(worker);
+    }
     private final boolean movement,gameplay,blocks,chat;
     public HudInputReader(HudInputProtocol.Identity identity){this(identity,false);}
     public HudInputReader(HudInputProtocol.Identity identity,boolean movement){this(identity,movement,false);}
@@ -123,7 +126,11 @@ public final class HudInputReader implements AutoCloseable {
                 }
                 // Only the armed v6 host can supply a fresh orientation. Never
                 // poll on the render thread or spin while waiting for a view.
-                Thread.sleep(snapshot.orientation()==null?5:1);
+                if(snapshot.orientation()==null)Thread.sleep(5);
+                else{
+                    java.util.concurrent.locks.LockSupport.parkNanos(this,1_000_000L);
+                    if(Thread.interrupted())throw new InterruptedException("Input reader interrupted");
+                }
             }
         }catch(Exception e){reason.compareAndSet(null,e.toString());}
         finally {

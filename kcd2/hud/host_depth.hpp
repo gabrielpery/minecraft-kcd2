@@ -780,8 +780,32 @@ public:
 template<class State> class command_records {
     struct alignas(64) shard {
         std::mutex mutex;
-        std::unordered_map<api::command_list *,State> entries;
         std::unique_ptr<draw_metadata_cache> metadata=std::make_unique<draw_metadata_cache>();
+        // All operations require the shard mutex. Rehash keeps references
+        // valid. Reset and destruction retire a cached entry before erasure.
+        State *find(api::command_list *cmd){
+            if(last_ && last_cmd_==cmd)return last_;
+            const auto it=entries_.find(cmd);
+            if(it==entries_.end())return nullptr;
+            last_cmd_=cmd;
+            return last_=&it->second;
+        }
+        State &get(api::command_list *cmd){
+            if(last_ && last_cmd_==cmd)return *last_;
+            auto &state=entries_[cmd];
+            last_cmd_=cmd;last_=&state;
+            return state;
+        }
+        void erase(api::command_list *cmd){
+            if(last_cmd_==cmd){last_=nullptr;last_cmd_=nullptr;}
+            entries_.erase(cmd);
+        }
+        void clear(){last_=nullptr;last_cmd_=nullptr;entries_.clear();}
+        template<class F> void each(F &visit){for(auto &[cmd,state]:entries_)visit(cmd,state);}
+    private:
+        std::unordered_map<api::command_list *,State> entries_;
+        api::command_list *last_cmd_{};
+        State *last_{};
     };
     std::array<shard,64> shards_{};
 public:
@@ -792,12 +816,40 @@ public:
     template<class F> void each(F visit){
         for(auto &bucket:shards_){
             std::scoped_lock lock(bucket.mutex);
-            for(auto &[cmd,state]:bucket.entries)visit(cmd,state);
+            bucket.each(visit);
         }
     }
     void clear(){
-        for(auto &bucket:shards_){std::scoped_lock lock(bucket.mutex);bucket.entries.clear();}
+        for(auto &bucket:shards_){std::scoped_lock lock(bucket.mutex);bucket.clear();}
     }
+};
+
+// Root signatures repeatedly rebind the same low parameter numbers. Keep
+// these values inside the command list. Preserve unrestricted indices and
+// mutable lazy heap resolution for the less common higher parameters.
+template<class Value> class root_tables {
+    std::array<Value,16> local_{};
+    std::uint32_t valid_=0;
+    std::unordered_map<std::uint32_t,Value> overflow_;
+public:
+    const Value *find(std::uint32_t i)const{
+        if(i<local_.size())return valid_&(1u<<i)?&local_[i]:nullptr;
+        const auto it=overflow_.find(i);
+        return it==overflow_.end()?nullptr:&it->second;
+    }
+    Value *find(std::uint32_t i){return const_cast<Value *>(std::as_const(*this).find(i));}
+    bool contains(std::uint32_t i)const{return find(i)!=nullptr;}
+    Value &operator[](std::uint32_t i){
+        if(i>=local_.size())return overflow_[i];
+        const auto bit=1u<<i;
+        if(!(valid_&bit)){local_[i]={};valid_|=bit;}
+        return local_[i];
+    }
+    void erase(std::uint32_t i){
+        if(i<local_.size())valid_&=~(1u<<i);
+        else overflow_.erase(i);
+    }
+    void clear(){valid_=0;if(!overflow_.empty())overflow_.clear();}
 };
 
 // A scene pass often submits thousands of meshes under one root camera CBV.
@@ -826,13 +878,13 @@ struct direct_draw {
            v.min_depth!=viewport.min_depth || v.max_depth!=viewport.max_depth)return false;
         const auto root=s.tables.find(static_cast<std::uint32_t>(binding>>32));
         if(table.heap.handle){
-            if(!descriptors || descriptors!=version || root==s.tables.end())return false;
-            const auto &slot=root->second;
+            if(!descriptors || descriptors!=version || !root)return false;
+            const auto &slot=*root;
             const auto offset=static_cast<std::uint32_t>(binding);
             return !slot.pending.handle && slot.heap==table.heap && offset<=UINT32_MAX-slot.offset &&
                    slot.offset+offset==table.offset;
         }
-        if(root!=s.tables.end())return false;
+        if(root)return false;
         const auto entry=s.buffers.find(binding);
         return entry!=s.buffers.end() && entry->second.buffer==range.buffer &&
                entry->second.offset==range.offset && entry->second.size==range.size;
@@ -868,7 +920,7 @@ class tracker {
                 pending={};
             }
         };
-        std::unordered_map<std::uint32_t,table_binding> tables;
+        root_tables<table_binding> tables;
         api::viewport viewport{};
         api::rect scissor{};
         api::resource source_depth{};
@@ -909,9 +961,9 @@ class tracker {
     bool may_write_scene_depth(api::command_list *cmd){
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
-        auto it=bucket.entries.find(cmd);
-        if(it==bucket.entries.end()||!it->second.source_depth.handle)return false;
-        const auto &s=it->second;
+        const auto *entry=bucket.find(cmd);
+        if(!entry||!entry->source_depth.handle)return false;
+        const auto &s=*entry;
         const auto extent=target_extent_.load(std::memory_order_acquire);
         expected_view target{};
         target.width=static_cast<std::uint32_t>(extent>>32);
@@ -972,10 +1024,10 @@ class tracker {
         return lock;
     }
     std::optional<api::buffer_range> bound_constant(api::device *device,const device_state &data,command_state &state,std::uint32_t parameter,std::uint32_t binding)const{
-        if(const auto table=state.tables.find(parameter);table!=state.tables.end()){
-            table->second.resolve(device);
-            if(binding>UINT32_MAX-table->second.offset)return {};
-            return data.descriptors.find(table->second.heap,table->second.offset+binding);
+        if(auto *table=state.tables.find(parameter)){
+            table->resolve(device);
+            if(binding>UINT32_MAX-table->offset)return {};
+            return data.descriptors.find(table->heap,table->offset+binding);
         }
         const auto found=state.buffers.find((static_cast<std::uint64_t>(parameter)<<32)|binding);
         return found==state.buffers.end()?std::optional<api::buffer_range>{}:found->second;
@@ -1000,10 +1052,10 @@ class tracker {
         for(const auto &root:layout->second){
             if(root.register_space!=0 || root.register_index!=0 || !root.count)continue;
             if(source_view)return reject(2);
-            if(const auto table=state.tables.find(root.parameter);table!=state.tables.end()){
-                table->second.resolve(device);
-                if(root.binding>UINT32_MAX-table->second.offset)return reject(2);
-                heap=table->second.heap;offset=table->second.offset+root.binding;source_view=data.descriptors.find_view(heap,offset);
+            if(auto *table=state.tables.find(root.parameter)){
+                table->resolve(device);
+                if(root.binding>UINT32_MAX-table->offset)return reject(2);
+                heap=table->heap;offset=table->offset+root.binding;source_view=data.descriptors.find_view(heap,offset);
             }else{const auto entry=state.resource_views.find((std::uint64_t(root.parameter)<<32)|root.binding);if(entry!=state.resource_views.end())source_view=entry->second;}
         }
         if(!source_view)return reject(2);
@@ -1064,7 +1116,7 @@ class tracker {
             ++matching_roots;
             root_key=(std::uint64_t(root.parameter)<<32)|binding;
             const auto candidate=bound_constant(device,data,state,root.parameter,static_cast<std::uint32_t>(binding));if(!candidate)continue;
-            if(const auto table=state.tables.find(root.parameter);table!=state.tables.end())selected.observe(*candidate,table->second.heap,table->second.offset+static_cast<std::uint32_t>(binding));
+            if(const auto *table=state.tables.find(root.parameter))selected.observe(*candidate,table->heap,table->offset+static_cast<std::uint32_t>(binding));
             else selected.observe(*candidate);
         }
         if(selected.ambiguous){++diagnostics_.native_binding_ambiguous;reject();return;}
@@ -1282,32 +1334,32 @@ public:
         if (!destroying && !armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
-        bucket.entries.erase(cmd);
+        bucket.erase(cmd);
     }
     void bind_pipeline(api::command_list *cmd, api::pipeline_stage stages, api::pipeline pipeline) {
         if (!armed_.load() || (stages & api::pipeline_stage::all_graphics)==api::pipeline_stage{}) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
-        if(armed_.load())bucket.entries[cmd].pipeline=pipeline.handle;
+        if(armed_.load())bucket.get(cmd).pipeline=pipeline.handle;
     }
     void bind_viewports(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::viewport *views) {
         if (!armed_.load() || first!=0 || count==0 || !views) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
-        if(armed_.load())bucket.entries[cmd].viewport= count==1 ? views[0] : api::viewport{};
+        if(armed_.load())bucket.get(cmd).viewport= count==1 ? views[0] : api::viewport{};
     }
     void bind_scissors(api::command_list *cmd,std::uint32_t first,std::uint32_t count,const api::rect *rects){
         if(!armed_.load()||first!=0||!count||!rects)return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
-        if(armed_.load())bucket.entries[cmd].scissor=count==1?rects[0]:api::rect{};
+        if(armed_.load())bucket.get(cmd).scissor=count==1?rects[0]:api::rect{};
     }
     void bind_depth(api::command_list *cmd,api::resource_view dsv) {
         if (!armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
         if(!armed_.load())return;
-        auto &state=bucket.entries[cmd];
+        auto &state=bucket.get(cmd);
         const auto resource=dsv.handle ? cmd->get_device()->get_resource_from_view(dsv) : api::resource{};
         if(state.source_depth==resource)return;
         state.source_depth=resource;state.depth_width=state.depth_height=0;
@@ -1326,7 +1378,7 @@ public:
             !viewport_matches({0,0,float(desc.texture.width),float(desc.texture.height),0,1},expected_))return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock list_lock(bucket.mutex);
-        auto &state=bucket.entries[cmd];
+        auto &state=bucket.get(cmd);
         record_native_work(state);
         // A native copy can replace depth without any reflected draw. We do
         // not borrow its source camera until that path has separate proof.
@@ -1338,7 +1390,7 @@ public:
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
         if(!armed_.load())return;
-        auto &state=bucket.entries[cmd];
+        auto &state=bucket.get(cmd);
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }
         state.tables.erase(parameter);
         // Only reflected root ranges are consumed later, under the tracker
@@ -1358,7 +1410,7 @@ public:
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock lock(bucket.mutex);
         if(!armed_.load())return;
-        auto &state=bucket.entries[cmd];
+        auto &state=bucket.get(cmd);
         if (state.root_layout!=layout.handle) { state.buffers.clear();state.resource_views.clear();state.tables.clear(); state.root_layout=layout.handle; }
         if(count>64 || first>UINT32_MAX-count || (count&&!tables)){state.buffers.clear();state.tables.clear();return;}
         for(std::uint32_t i=0;i<count;++i){
@@ -1415,7 +1467,7 @@ public:
         auto lock=recording_lock(presented_sampling_.load(std::memory_order_relaxed),profile_category::draw); if (!lock.owns_lock() || !armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock list_lock(bucket.mutex);
-        auto &state=bucket.entries[cmd];
+        auto &state=bucket.get(cmd);
         auto *device=cmd->get_device();
         auto &data=devices_[device];
         collect_presented(device,state,data,direct_copy_shape,*bucket.metadata);
@@ -1475,9 +1527,9 @@ public:
         auto lock=recording_lock(true,profile_category::submit); if (!lock.owns_lock() || !armed_.load()) return;
         auto &bucket=commands_.for_list(cmd);
         std::scoped_lock list_lock(bucket.mutex);
-        const auto entry=bucket.entries.find(cmd);
-        if (entry==bucket.entries.end()) return;
-        auto &state=entry->second;
+        auto *entry=bucket.find(cmd);
+        if (!entry) return;
+        auto &state=*entry;
         state.last_direct={};
         const bool current_native_submission=state.submission_guard.submit(native_epoch_);
         if(presented_sampling_ && !current_native_submission)native_epoch_incomplete_=true;

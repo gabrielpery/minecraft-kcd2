@@ -22,6 +22,7 @@ public final class HudStreamProducer implements AutoCloseable {
         }
         public String mappingName(){return "Local\\MineComeHud_"+run;}
         public String mutexName(){return "Local\\MineComeHudLock_"+run;}
+        public String frameReadyName(){return "Local\\MineComeHudFrameReady_"+run;}
     }
     /** Ownership of bottomUp transfers to the mailbox; no caller may mutate it afterward. */
     public record Frame(int width,int height,byte[] bottomUp,long capturedUtcMs,int selectedSlot,int screen,String metadata,byte[] layersBottomUp) {
@@ -45,6 +46,7 @@ public final class HudStreamProducer implements AutoCloseable {
     private final boolean genuine;
     private final boolean gameplay=dev.minecome.gameplay.GameplayMode.enabled();
     private final int frameFormat=gameplay&&Boolean.getBoolean("minecome.gameplayWorldBlocks")?2:1;
+    private final boolean rawLayers=gameplay&&frameFormat==2&&Boolean.getBoolean("minecome.gameplayRawLayers");
     private final int mappingBytes=gameplay?GAMEPLAY_MAPPING_BYTES:MAPPING_BYTES;
     private final int inputMode;
     private final boolean inputDelayFixture,inputPointerFixture,liveMouse,stoneBridge,stoneFixture,stoneLive,aimedStone;
@@ -233,6 +235,18 @@ public final class HudStreamProducer implements AutoCloseable {
         }
         return b.array();
     }
+    // Select the PBO bytes and change their marker together, using the validated
+    // wire header. A null result leaves the ordinary top-down conversion intact.
+    static byte[] rawPayload(byte[] header,boolean enabled,byte[] layersBottomUp){
+        if(!enabled)return null;
+        var b=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+        if(b.getInt(8)!=3||b.getInt(112)!=2||b.getInt(116)!=1||b.getInt(96)!=1280||b.getInt(100)!=720||
+                b.getInt(184)!=1||b.getInt(188)!=0x3156434d)return null;
+        if(layersBottomUp==null||layersBottomUp.length!=1280*720*12||layersBottomUp.length!=b.getInt(108))
+            throw new IllegalArgumentException("Raw gameplay layer length mismatch");
+        b.putInt(188,0x3256434d); // MCV2: bottom-up premultiplied HUD, world, then float depth.
+        return layersBottomUp;
+    }
     private static void putVector(ByteBuffer b,JsonObject value){for(String axis:List.of("x","y","z"))b.putFloat(finiteFloat(value,axis));}
     private static float finiteFloat(JsonObject value,String key){float number=value.get(key).getAsFloat();if(!Float.isFinite(number))throw new IllegalArgumentException("Nonfinite world camera "+key);return number;}
     private JsonObject identityReceipt(int pid,long start) {
@@ -268,7 +282,9 @@ public final class HudStreamProducer implements AutoCloseable {
         if(inputMode!=0){r.addProperty("ui_input_protocol",gameplay?(Boolean.getBoolean("minecome.gameplayChat")?6:Boolean.getBoolean("minecome.gameplayBlocks")?5:Boolean.getBoolean("minecome.gameplayMovement")?4:3):physicalMovement?2:1);r.addProperty("ui_input_live_mouse",liveMouse);r.addProperty("ui_input_fixture",inputMode==2);r.addProperty("ui_input_delay_fixture",inputDelayFixture);r.addProperty("ui_input_pointer_fixture",inputPointerFixture);r.addProperty("ui_input_stone_bridge",stoneBridge);r.addProperty("ui_input_stone_fixture",stoneFixture);r.addProperty("ui_input_stone_live",stoneLive);r.addProperty("ui_input_aimed_stone_bridge",aimedStone);r.addProperty("ui_input_background_trial",backgroundTrial);r.addProperty("ui_input_offscreen_presentation",offscreenPresentation);r.addProperty("ui_input_offscreen_trial",offscreenTrial);}return r;
     }
     private void run() {
-        Kernel32 api=null;WinNT.HANDLE mapping=null,mutex=null;Pointer view=null;
+        Kernel32 api=null;WinNT.HANDLE mapping=null,mutex=null,frameReady=null;Pointer view=null;
+        long frameSignals=0,rawLayerFrames=0;
+        int[] publishAges=new int[252];
         Path target=null;int pid=0,width=0,height=0,selected=0,screen=0;long start=0,sequence=0,lastCaptured=0,skippedBusy=0,staleDrops=0;
         JsonObject lastCamera=null;
         boolean closed=false,unmapped=false,mappingClosed=false,mutexClosed=false;
@@ -295,6 +311,12 @@ public final class HudStreamProducer implements AutoCloseable {
             if(mapping==null || mappingError==WinError.ERROR_ALREADY_EXISTS)throw new IOException("CreateFileMapping failed/existing: "+mappingError);
             mutex=api.CreateMutex(null,false,identity.mutexName());int mutexError=api.GetLastError();
             if(mutex==null || mutexError==WinError.ERROR_ALREADY_EXISTS)throw new IOException("CreateMutex failed/existing: "+mutexError);
+            // Only a wake hint. A legacy consumer still polls the same mutex
+            // and the unchanged sequence, identity and timestamp fields.
+            if(gameplay&&frameFormat==2){
+                frameReady=api.CreateEvent(null,false,false,identity.frameReadyName());
+                if(frameReady!=null&&api.GetLastError()==WinError.ERROR_ALREADY_EXISTS)throw new IOException("Existing HUD frame event");
+            }
             view=api.MapViewOfFile(mapping,WinNT.FILE_MAP_ALL_ACCESS,0,0,mappingBytes);
             if(view==null)throw nativeFailure(api,"MapViewOfFile");
             if(!lock(api,mutex))throw new IOException("Fresh mutex unexpectedly busy");
@@ -330,31 +352,36 @@ public final class HudStreamProducer implements AutoCloseable {
                     if(width!=0 && (frame.width()!=width || frame.height()!=height))throw new IOException("Stream dimensions changed");
                     if((frame.layersBottomUp()!=null)!=(frameFormat==2))throw new IOException("Immutable stream format changed");
                     JsonObject meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+                    byte[] head=header(identity,pid,start,sequence+1,frame.capturedUtcMs(),frame.width(),frame.height(),frame.selectedSlot(),frame.screen(),1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
                     publicationStage("pixel_conversion");long convertAt=System.nanoTime();
-                    byte[] payload;
-                    if(frameFormat==2){
+                    byte[] payload=rawPayload(head,rawLayers,frame.layersBottomUp());
+                    boolean raw=payload!=null;
+                    if(!raw&&frameFormat==2){
                         if(layeredPayload==null||layeredPayload.length!=frame.layersBottomUp().length)
                             layeredPayload=new byte[frame.layersBottomUp().length];
                         HudLayerPixels.straightTopLeft(frame.layersBottomUp(),frame.width(),frame.height(),layeredPayload);
                         payload=layeredPayload;
-                    }else payload=HudPixels.straightTopLeft(frame.bottomUp(),frame.width(),frame.height());
+                    }else if(!raw)payload=HudPixels.straightTopLeft(frame.bottomUp(),frame.width(),frame.height());
                     maxConversionNanos=Math.max(maxConversionNanos,System.nanoTime()-convertAt);
                     publicationStage("mapping_mutex");
                     if(!lock(api,mutex)){skippedBusy++;continue;}
                     try {
                         publicationStage("mapping_write");long writeAt=System.nanoTime();
-                        width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
-                        byte[] head=header(identity,pid,start,++sequence,lastCaptured,width,height,selected,screen,1,gameplay?3:1,frameFormat,meta.getAsJsonObject("world_camera"));
                         view.write(HEADER_BYTES,payload,0,payload.length);view.write(0,head,0,head.length);
+                        sequence++;
+                        if(raw)rawLayerFrames++;
+                        width=frame.width();height=frame.height();selected=frame.selectedSlot();screen=frame.screen();lastCaptured=frame.capturedUtcMs();
                         lastCamera=meta.has("world_camera")?meta.getAsJsonObject("world_camera").deepCopy():null;
                         maxMapWriteNanos=Math.max(maxMapWriteNanos,System.nanoTime()-writeAt);
                     } finally {unlock(api,mutex);}
+                    if(frameReady!=null&&api.SetEvent(frameReady))frameSignals++;
                     long publishedAt=System.nanoTime();
                     if(published.get()==0)firstPublishedAt=publishedAt;
                     else maxPublicationGapNanos=Math.max(maxPublicationGapNanos,publishedAt-lastPublishedAt);
                     lastPublishedAt=publishedAt;
                     published.incrementAndGet();
                     lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
+                    publishAges[(int)Math.min(251,Math.max(0,lastPublishedUtcMs-frame.capturedUtcMs()))]++;
                     String stage=meta.get("state").getAsString();
                     if(recordSampleState(states,stage,walkingAimedFixture)) {
                         String name="sample-"+stage+".png";
@@ -406,6 +433,7 @@ public final class HudStreamProducer implements AutoCloseable {
                 if(closed)Thread.sleep(150);
             }catch(Exception e){failure.compareAndSet(null,e.toString());}
             if(api!=null) {
+                if(frameReady!=null&&!api.CloseHandle(frameReady))failure.compareAndSet(null,"Frame event cleanup failed");
                 if(view!=null)unmapped=api.UnmapViewOfFile(view);else unmapped=true;
                 if(mutex!=null)mutexClosed=api.CloseHandle(mutex);else mutexClosed=true;
                 if(mapping!=null)mappingClosed=api.CloseHandle(mapping);else mappingClosed=true;
@@ -423,6 +451,19 @@ public final class HudStreamProducer implements AutoCloseable {
             }catch(Exception e){failure.compareAndSet(null,e.toString());result="failed";}
             if(target!=null)try {
                 var receipt=identityReceipt(pid,start);receipt.addProperty("result",failure.get()==null?result:"failed");receipt.addProperty("published_frames",published.get());
+                if(gameplay&&frameFormat==2){
+                    receipt.addProperty("frame_signals",frameSignals);
+                    receipt.addProperty("raw_layer_frames",rawLayerFrames);
+                    for(int pct:new int[]{50,95}){
+                        long count=0;
+                        for(int age=0;age<publishAges.length;age++){
+                            count+=publishAges[age];
+                            if(count*100L>=published.get()*pct){
+                                receipt.addProperty("capture_to_publish_p"+pct+"_ms",age);break;
+                            }
+                        }
+                    }
+                }
                 receipt.addProperty("mailbox_replaced",replaced.get());receipt.addProperty("mutex_busy_skipped",skippedBusy);receipt.addProperty("stale_frames_dropped",staleDrops);
                 receipt.addProperty("closed_published",closed);receipt.addProperty("mapping_unmapped",unmapped);receipt.addProperty("mapping_handle_closed",mappingClosed);receipt.addProperty("mutex_handle_closed",mutexClosed);
                 var seen=new JsonArray();states.forEach(seen::add);receipt.add("states_seen",seen);receipt.add("samples",samples);

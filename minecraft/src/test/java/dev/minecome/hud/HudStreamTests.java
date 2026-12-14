@@ -12,7 +12,14 @@ public final class HudStreamTests {
     private static int checks;
     private static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
     private static void rejects(Runnable action,String reason){try{action.run();throw new AssertionError(reason);}catch(IllegalArgumentException expected){checks++;}}
-    private static void waitFor(java.util.function.BooleanSupplier done,String reason)throws Exception {long limit=System.nanoTime()+3_000_000_000L;while(!done.getAsBoolean() && System.nanoTime()<limit)Thread.sleep(5);check(done.getAsBoolean(),reason);}
+    private static void waitFor(java.util.function.BooleanSupplier done,String reason)throws Exception {
+        long limit=System.nanoTime()+3_000_000_000L;
+        // The publisher periodically wakes from awaiting_frame to check its
+        // mailbox. A second read after observing success can catch that wake.
+        boolean observed;
+        while(!(observed=done.getAsBoolean())&&System.nanoTime()<limit)Thread.sleep(5);
+        check(observed,reason);
+    }
     private static HudStreamProducer producer(Path root,Path parent,String child,HudStreamProducer.Identity id){return new HudStreamProducer(root,parent.resolve(child),id,"MineCome-HudStream-"+UUID.randomUUID(),false);}
     private static HudStreamProducer.Frame frame(long time){return new HudStreamProducer.Frame(2,1,new byte[]{64,0,0,(byte)128,0,0,0,0},time,1,0,"{\"state\":\"fixture\"}");}
     public static void main(String[] args)throws Exception {
@@ -28,6 +35,7 @@ public final class HudStreamTests {
         layeredFrames(id);
         splitWorldReadback();
         exhaustiveLayerConversion();
+        check(id.frameReadyName().equals("Local\\MineComeHudFrameReady_"+id.run()),"session frame wake name");
         byte[] bytes=HudStreamProducer.header(id,456,0x1122334455667788L,9,1_700_000_000_000L,2,1,3,1,1);
         var b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         check(bytes.length==256,"header size");check(new String(bytes,0,8,java.nio.charset.StandardCharsets.US_ASCII).equals("MCHUDS01"),"magic");
@@ -155,6 +163,22 @@ public final class HudStreamTests {
         for(int value:new int[]{3,10,20,300,1024})tiles.add(value);
         var packed=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,adaptive)).order(ByteOrder.LITTLE_ENDIAN);
         check(packed.getInt(192)==0x3150434d&&packed.getShort(196)==3&&packed.getShort(204)==1024&&packed.getShort(206)==0,"Adaptive crop tuple");
+        var eligible=adaptive.deepCopy();eligible.addProperty("orientation_echo",true);
+        byte[] live=HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,eligible);
+        byte[] original=live.clone(),planes=new byte[1280*720*12];
+        check(HudStreamProducer.rawPayload(live,false,planes)==null&&Arrays.equals(live,original),"Raw transport off preserves MCV1");
+        rejects(()->HudStreamProducer.rawPayload(live,true,new byte[24]),"Truncated PBO");
+        check(Arrays.equals(live,original),"Bad PBO length never marks a header");
+        check(HudStreamProducer.rawPayload(live,true,planes)==planes,"Raw transport uses the original PBO array");
+        ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).putInt(188,0x3256434d);
+        check(Arrays.equals(live,original),"MCV2 changes only the version marker, preserving adaptive crops and timestamps");
+        for(byte[] legacy:new byte[][]{head.array(),feedback.array(),full.array(),packed.array(),
+                HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,2,3,2,eligible),
+                HudStreamProducer.header(id,456,88,0,0,0,0,0,0,0,3,2,null),
+                HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,1,null)}){
+            byte[] copy=legacy.clone();
+            check(HudStreamProducer.rawPayload(legacy,true,planes)==null&&Arrays.equals(copy,legacy),"Only live surround frames with echo can change format");
+        }
         tiles.set(3,new com.google.gson.JsonPrimitive(10));
         rejects(()->HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,adaptive),"Empty panel");
         var overlay=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,1,1235,1280,720,0,0,1,3,2,null)).order(ByteOrder.LITTLE_ENDIAN);
@@ -221,9 +245,12 @@ public final class HudStreamTests {
             for(int component=0;component<3;component++){
                 int expected=alpha==0?0:Math.min(255,((input[source+component]&255)*255+alpha/2)/alpha);
                 if((output[destination+component]&255)!=expected)throw new AssertionError("Layer byte differs at alpha="+alpha+" colour="+colour);
+                int premultiplied=(expected*alpha+127)/255;
+                if(premultiplied!=Math.min(input[source+component]&255,alpha))throw new AssertionError("MCV2 clamp differs from MCV1 round trip");
             }
         }
         check(true,"All 65536 colour/alpha pairs in both planes retain exact straight-alpha bytes and flipped rows");
+        check(true,"Every MCV2 colour/alpha pair clamps to the original premultiplied MCV1 result");
         for(int y=0;y<height;y++)for(int x=0;x<row;x++)
             if(output[2*plane+y*row+x]!=input[2*plane+(height-1-y)*row+x])throw new AssertionError("Raw depth bits changed");
         check(true,"Opaque fast path never changes raw depth bits");
@@ -305,9 +332,51 @@ public final class HudStreamTests {
                 if(view!=null)api.UnmapViewOfFile(view);
                 if(map!=null)api.CloseHandle(map);
             }
+            rawLayerPublication(root,parent);
         }finally{
             if(gameplay==null)System.clearProperty("minecome.gameplay");else System.setProperty("minecome.gameplay",gameplay);
             if(world==null)System.clearProperty("minecome.gameplayWorldBlocks");else System.setProperty("minecome.gameplayWorldBlocks",world);
+        }
+    }
+    private static void rawLayerPublication(Path root,Path parent)throws Exception {
+        var id=new HudStreamProducer.Identity(UUID.randomUUID().toString().replace("-",""),123,123456789,System.currentTimeMillis()+15_000);
+        var folder=parent.resolve("layered-raw");
+        var pool=new HudLayerPixels.ReadbackPool();
+        var api=Kernel32.INSTANCE;
+        WinNT.HANDLE map=null;Pointer view=null;
+        String flag=System.setProperty("minecome.gameplayRawLayers","true");
+        try(var producer=new HudStreamProducer(root,folder,id,dev.minecome.gameplay.GameplayWorld.SAVE_NAME,true,0,pool)){
+            producer.start();waitFor(producer::isReady,"Raw worker ready");
+            map=api.OpenFileMapping(WinNT.FILE_MAP_READ,false,id.mappingName());check(map!=null,"Raw mapping opens");
+            view=api.MapViewOfFile(map,WinNT.FILE_MAP_READ,0,0,HudStreamProducer.GAMEPLAY_MAPPING_BYTES);
+            check(view!=null&&view.getInt(116)==0&&view.getInt(188)==0,"Waiting frame has no raw marker");
+            var camera=JsonParser.parseString("{\"utc_ms\":1234,\"origin\":{\"x\":0,\"y\":0,\"z\":1},\"forward\":{\"x\":0,\"y\":1,\"z\":0},\"up\":{\"x\":0,\"y\":0,\"z\":1},\"vertical_fov\":1.2,\"near\":0.05,\"far\":512,\"orientation_echo\":true}").getAsJsonObject();
+            var meta=new JsonObject();meta.addProperty("state","hotbar");meta.add("world_camera",camera);
+            int plane=1280*720*4;
+            for(int i=0;i<3;i++){
+                boolean raw=i!=1;
+                camera.addProperty("surround",raw);
+                byte[] layers=pool.acquire(1280,720);
+                Arrays.fill(layers,(byte)0);
+                ByteBuffer data=ByteBuffer.wrap(layers).order(ByteOrder.LITTLE_ENDIAN);
+                data.putInt(0,0x800030e0+i).putInt(plane-4,0x00112233).putInt(plane,0xffcc2211);
+                data.putInt(plane*2,0x7fc01234+i).putInt(plane*3-4,0x3f800000);
+                byte[] expected=raw?layers.clone():HudLayerPixels.straightTopLeft(layers,1280,720);
+                producer.offer(new HudStreamProducer.Frame(1280,720,null,System.currentTimeMillis(),0,0,meta.toString(),layers));
+                long sequence=i+1;
+                waitFor(()->producer.publishedFrames()==sequence&&"awaiting_frame".equals(producer.diagnostics().get("stage").getAsString()),"Raw publication completed");
+                check(view.getLong(80)==sequence&&view.getInt(188)==(raw?0x3256434d:0x3156434d),"Marker follows the current camera on every frame");
+                check(view.getByteBuffer(256,expected.length).equals(ByteBuffer.wrap(expected)),"Mapped colours and depth match this frame's declared encoding");
+            }
+            producer.finish("fixture",null);
+            check(producer.awaitFinished(3000)&&producer.failure()==null,"Raw producer finished");
+            check(view.getInt(116)==2&&view.getInt(188)==0x3156434d,"Closed header restores MCV1");
+            var result=JsonParser.parseString(Files.readString(folder.resolve("stream-result.json"))).getAsJsonObject();
+            check(result.get("raw_layer_frames").getAsLong()==2&&result.get("published_frames").getAsLong()==3,"Count only successful raw publications");
+        }finally{
+            if(flag==null)System.clearProperty("minecome.gameplayRawLayers");else System.setProperty("minecome.gameplayRawLayers",flag);
+            if(view!=null)api.UnmapViewOfFile(view);
+            if(map!=null)api.CloseHandle(map);
         }
     }
     private static void mouseModeReceipts(Path root,Path parent)throws Exception {

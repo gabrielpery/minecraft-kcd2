@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][string]$InstanceDirectory,
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
- [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,
+ [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','shapes','shapes-resume','depth','connected','connected-resume','shape-walking','player')][string]$FixturePhase='',
  [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck)
 $ErrorActionPreference='Stop'
@@ -21,6 +21,10 @@ $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','runClient','--conso
  "-PminecomeHudStreamRun=$Run","-PminecomeHudStreamTargetPid=$TargetPid",
  "-PminecomeHudStreamTargetStart=$TargetStart","-PminecomeHudStreamExpiresUtcMs=$Expires")
 if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
+if($RawLayers){
+    if(!$Connected -or !$WorldBlocks){throw 'Raw layer delivery requires connected WorldBlocks.'}
+    $arguments+='-PminecomeGameplayRawLayers'
+}
 if($FixturePhase){$arguments+="-PminecomeGameplayFixture=$FixturePhase"}
 if($CourtyardCheck){
  if(!$Connected -or !$WorldBlocks -or !$Explore -or $FixturePhase -or $ThirdPersonWalkingCheck -or $CombatCheck){throw 'Courtyard requires an isolated, connected Play test.'}

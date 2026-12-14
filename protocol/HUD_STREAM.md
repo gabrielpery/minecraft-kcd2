@@ -85,13 +85,14 @@ Format at offset 112 is immutable from the first valid waiting or frame header.
 Format 1 retains one straight RGBA8 plane and zero bytes 128..255. Format 2 is
 accepted only in schema 3. Width/height describe the logical viewport, row pitch
 is still width×4, and payload bytes must equal width×height×12. Three contiguous
-top-left planes, each width×height×4 bytes, are published atomically:
+planes, each width×height×4 bytes, are published atomically. The default
+layout has a top-left origin and the following plane order.
 
 1. Hands, HUD and screen overlay, straight RGBA8.
 2. Minecraft world models/outlines, straight RGBA8.
 3. World OpenGL depth, IEEE754 little-endian float32 in [0,1].
 
-The first two planes are premultiplied independently by the native worker.
+In this default layout the native worker premultiplies each colour plane.
 Depth bytes remain unchanged; NaN, infinity and values outside [0,1] terminate
 the channel. Depth is never treated as color or alpha, including in the
 standalone receiver's nontransparent-frame checks. Uploading the three planes
@@ -109,7 +110,7 @@ Format 2 framed headers carry the camera that rendered those same planes:
 | 176 | float32 | Guest projection near plane (currently 0.05) |
 | 180 | float32 | Guest projection far plane (currently 512) |
 | 184 | u32 | 0 for a single view, 1 for surround |
-| 188 | 4 bytes | Zero or ASCII `MCV1` to request render orientation from the v6 host |
+| 188 | 4 bytes | Zero, `MCV1` for render orientation, or `MCV2` for orientation and raw bottom-up layers |
 | 192 | 4 bytes | Zero or ASCII `MCP1` for adaptive surround tiles |
 | 196..245 | 5 × 10 bytes | Ordered panel records with `MCP1`, otherwise zero |
 | 246..255 | bytes | Zero |
@@ -126,6 +127,23 @@ and may occur only at the end. With five empty records all 720 rows
 belong to the main camera. With any occupied record the last 160 rows
 are the tile strip. Tiles carry world colour and corresponding depth.
 Overlay dimensions, payload length, camera origin and lens remain unchanged.
+
+For connected Play, a timestamped 1280×720 surround frame may use `MCV2`.
+It keeps the same plane order, but each plane contains OpenGL rows from
+bottom to top. Both colour planes have premultiplied RGBA8 values. During
+the private snapshot the consumer reverses each plane's row order and
+clamps each RGB channel to alpha, including hidden RGB at zero alpha.
+The resulting bytes equal the straight-alpha round trip for all 65,536
+channel/alpha pairs. Depth bits are copied intact and validated before
+use. Never infer this layout from a previous frame. Old consumers reject
+the marker. The v6 input header still uses `MCV1` for its reply.
+
+For layered gameplay the producer can create an auto-reset event named
+`Local\MineComeHudFrameReady_<run>` before publishing its ready receipt.
+Signal it only after releasing the frame mutex. The consumer opens it
+for synchronization only. It can skip a polling delay, never replace a
+mutex, authorize a frame or extend any lease. A redundant wake costs
+one ordinary wait. Missing events use the existing polling path.
 
 Vectors and lens values must be finite. Forward/up must be unit length within
 0.01 squared-length tolerance, and their dot product must be within 0.05 of

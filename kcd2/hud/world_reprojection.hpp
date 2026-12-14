@@ -15,7 +15,8 @@ struct transform {
     bool rotation_only=false;
 };
 
-// McWarpPixel expands a source texel into a constant-depth quad. For a
+// McWarpPixel's corrected corner depth stays between its two samples
+// and hence at or beyond the source near plane. For a
 // translated eye the entire strip can be omitted only if EVERY occupied
 // camera cone misses the target at every depth. Test the full padded
 // rectangles, including the outermost texel corners. Re-evaluate against

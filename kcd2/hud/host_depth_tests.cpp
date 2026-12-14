@@ -155,10 +155,43 @@ static void descriptor_churn_checks(){
         check(!slots.find(heap,offset(i))&&!slots.find_view(heap,offset(i)),"heap release left a recycled slot alive");
 }
 
+static void root_timing(){
+    struct slot {api::descriptor_table pending{};api::descriptor_heap heap{};std::uint32_t offset{};};
+    root_tables<slot> local;
+    std::unordered_map<std::uint32_t,slot> prior;
+    for(unsigned reset:{16u,256u,65536u}){
+        auto run=[reset](auto &storage){
+            std::uint64_t sum=0;
+            storage.clear();
+            const auto start=std::chrono::steady_clock::now();
+            for(unsigned i=0;i<262144;++i){
+                if(i%reset==0)storage.clear();
+                const auto key=(i*7)%12;
+                storage[key]=slot{{i+31}, {}, 0};
+                const auto read=(i*5)%12;
+                auto found=storage.find(read);
+                if constexpr(std::is_pointer_v<decltype(found)>){
+                    if(found)sum+=found->pending.handle;
+                }else if(found!=storage.end())sum+=found->second.pending.handle;
+            }
+            return std::pair{sum,std::chrono::duration<double,std::nano>(std::chrono::steady_clock::now()-start).count()/262144};
+        };
+        std::array<double,7> a{},b{};
+        for(unsigned j=0;j<8;++j){
+            const auto reference=run(prior),candidate=run(local);
+            check(reference.first&&reference.first==candidate.first,"root timing requires matching lookups");
+            if(j){a[j-1]=reference.second;b[j-1]=candidate.second;}
+        }
+        std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+        std::cout<<"ROOT_TIMING reset="<<reset<<" map_ns="<<a[3]<<" inline_ns="<<b[3]<<"\n";
+    }
+}
+
 int wmain(int argc,wchar_t **argv) {
     try {
         upload_checks();
         descriptor_churn_checks();
+        if(argc==2 && std::wstring(argv[1])==L"--root-timing"){root_timing();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--upload-timing"){upload_timing();return 0;}
         if(argc==2 && std::wstring(argv[1])==L"--descriptor-timing"){descriptor_timing();return 0;}
         {
@@ -167,9 +200,20 @@ int wmain(int argc,wchar_t **argv) {
                 api::resource source_depth{55};
                 std::unordered_map<std::uint64_t,api::buffer_range> buffers;
                 struct slot {api::descriptor_table pending{};api::descriptor_heap heap{};std::uint32_t offset{};};
-                std::unordered_map<std::uint32_t,slot> tables;
+                root_tables<slot> tables;
                 api::viewport viewport{0,0,2560,1440,0,1};
             } list;
+            for(auto i:{0u,1u,15u,16u,31u,63u,64u,UINT32_MAX}){
+                list.tables[i].heap={17};
+                check(list.tables.find(i)->heap.handle==17,"bound lookup across inline and overflow slots");
+                list.tables.erase(i);
+                check(!list.tables.contains(i)&&!list.tables[i].heap.handle,"erased root rebinds empty");
+                list.tables[i].pending={23};
+            }
+            list.tables.clear();
+            for(auto i:{0u,1u,15u,16u,31u,63u,64u,UINT32_MAX})
+                check(!list.tables.contains(i)&&!list.tables[i].pending.handle,"signature change drops all pending descriptors");
+            list.tables.clear();
             constexpr auto key=(std::uint64_t(3)<<32)|4;
             list.buffers[key]={api::resource{111},512,2048};
             direct_draw prior{7,12,43,key,list.source_depth,list.buffers[key],list.viewport};
@@ -221,14 +265,29 @@ int wmain(int argc,wchar_t **argv) {
                     auto *cmd=reinterpret_cast<api::command_list *>(std::uintptr_t(0x1000+16*(i%4)));
                     auto &bucket=lists.for_list(cmd);
                     std::scoped_lock guard(bucket.mutex);
-                    ++bucket.entries[cmd];
+                    ++bucket.get(cmd);
                 }
             });
             for(auto &worker:workers)worker.join();
             unsigned count=0;
             lists.each([&](auto *,unsigned n){check(n==4000,"command list retained all concurrent bind updates");++count;});
             check(count==4,"unrelated command list state remains separate");
+            auto *cmd=reinterpret_cast<api::command_list *>(std::uintptr_t(0x1000));
+            auto &shard=lists.for_list(cmd);
+            {
+                std::scoped_lock guard(shard.mutex);
+                auto *other=reinterpret_cast<api::command_list *>(std::uintptr_t(0x1000+0x400000));
+                check(&lists.for_list(other)==&shard,"exercise collision in one list shard");
+                shard.get(other)=5;
+                check(*shard.find(cmd)==4000&&shard.get(other)==5,"colliding command keys retain exact ownership");
+                shard.erase(other);
+                check(!shard.find(other)&&shard.get(other)==0,"list reset never resurrects previous binding");
+            }
             lists.clear();
+            {
+                std::scoped_lock guard(shard.mutex);
+                check(!shard.find(cmd),"device teardown clears last command lookup");
+            }
             lists.each([](auto *,unsigned){throw std::runtime_error("list retained after device reset");});
         }
         {

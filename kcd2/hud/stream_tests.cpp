@@ -1,4 +1,6 @@
 #include "stream_channel.hpp"
+#include "stream_bottom_up.hpp"
+#include "hud_contract.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -157,18 +159,40 @@ void layered_contract_tests() {
         put64(packed,128,99990);put32(packed,184,1);
         st::Validator valid;valid.start(id,100000,5000);st::Header decoded{};
         check(valid.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.surround,"validated surround camera frame");
-        check(!decoded.orientation_echo,"legacy reader receives no orientation extension");
+        check(!decoded.orientation_echo&&!decoded.bottom_up,"legacy reader receives no orientation or raw extension");
         put32(packed,188,0x3156434d);
         st::Validator echo;echo.start(id,100000,5000);
-        check(echo.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.orientation_echo,"explicit orientation receiver");
+        check(echo.accept(packed,100000,5000,decoded)==st::Result::frame&&decoded.orientation_echo&&!decoded.bottom_up,"MCV1 orientation receiver stays top down");
         auto adaptive=packed;put32(adaptive,192,0x3150434d);
         auto accepts=[&](const auto &data){
             st::Validator reader;reader.start(id,100000,5000);
             return reader.accept(data,100000,5000,decoded)==st::Result::frame;
         };
+        auto raw=packed;put32(raw,188,0x3256434d);
+        check(accepts(raw)&&decoded.orientation_echo&&decoded.bottom_up&&decoded.surround,"MCV2 opts in to raw surround and orientation");
+        auto flatEcho=packed;put32(flatEcho,184,0);
+        check(accepts(flatEcho)&&decoded.orientation_echo&&!decoded.bottom_up&&!decoded.surround,"MCV1 still accepts a single primary camera");
+        for(const auto [at,value]:{std::pair{184u,0u},{184u,2u},{188u,0x3356434du},{192u,1u},{128u,0u},
+                                   {128u,98999u},{128u,100051u},{152u,0u},{172u,0u},{136u,0x7fc00000u},
+                                   {96u,1279u},{100u,719u},{104u,5124u},{108u,1280u*720u*8u},{112u,1u},{252u,1u}}){
+            auto bad=raw;put32(bad,at,value);
+            check(!accepts(bad),"MCV2 rejects malformed extension, camera or dimensions");
+        }
+        for(auto state:{0u,1u}){
+            auto bad=header(id,state,state==0?2:1);put32(bad,188,st::bottom_up_marker);
+            st::Validator reader;reader.start(id,100000,5000);
+            check(reader.accept(bad,100000,5000,decoded)==st::Result::invalid,"MCV2 refused on waiting or flat stream");
+        }
+        auto legacy=identity();auto lab=header(legacy);
+        put32(lab,188,st::bottom_up_marker);
+        st::Validator bounded;bounded.start(legacy,100000,5000);
+        check(bounded.accept(lab,100000,5000,decoded)==st::Result::invalid,"MCV2 refused on schema 1");
         check(accepts(adaptive)&&decoded.panels==32768,"empty panel list uses full main view");
         put32(adaptive,196,3|(256<<16));put32(adaptive,200,128|(768<<16));put32(adaptive,204,1024);
         check(accepts(adaptive)&&decoded.panels==32771&&decoded.crops[0][0]==.25f&&decoded.crops[0][3]==.875f,"off axis panel bounds");
+        raw=adaptive;put32(raw,188,st::bottom_up_marker);
+        check(accepts(raw)&&decoded.bottom_up&&decoded.panels==32771&&decoded.crops[0][3]==.875f,"MCV2 retains adaptive crops");
+        put32(raw,246,1);check(!accepts(raw),"MCV2 retains reserved field checks");
         for(const auto [at,value]:{std::pair{184u,0u},{196u,6u},{200u,128u},{204u,1025u},{246u,1u}}){
             auto bad=adaptive;put32(bad,at,value);check(!accepts(bad),"invalid adaptive panel rejected");
         }
@@ -398,6 +422,74 @@ void rectangle_upload_tests(std::uint32_t width){
         publish(trial%19?1:2,trial%17==5);
     }
 }
+void bottom_up_tests(){
+    constexpr unsigned width=1280,height=720,pitch=width*4,plane=pitch*height,bytes=3*plane;
+    // Independent reference for HudLayerPixels.straightTopLeft, followed by
+    // the original native conversion. In each RGBA plane every channel sees
+    // every possible alpha/value pair, including overbright and hidden RGB.
+    std::vector<std::uint8_t> storage(bytes+1),straight(bytes);
+    auto raw=std::span(storage).subspan(1);
+    for(unsigned i=0;i<width*height;++i){
+        const auto from=i*4,to=(height-1-i/width)*pitch+(i%width)*4;
+        for(unsigned p:{0u,plane}){
+            const auto a=(i>>8)&255,r=(i+(p?31:0))&255;
+            const unsigned channels[]={r,255-r,(r*73+a)&255};
+            for(unsigned c=0;c<3;++c){
+                const unsigned value=channels[c];
+                raw[p+from+c]=static_cast<std::uint8_t>(value);
+                straight[p+to+c]=static_cast<std::uint8_t>(a?std::min(255u,(value*255+a/2)/a):0);
+            }
+            raw[p+from+3]=straight[p+to+3]=static_cast<std::uint8_t>(a);
+        }
+        constexpr unsigned endpoints[]={0,0x80000000u,1u,0x3f7fffffu,0x3f800000u};
+        const auto depth=i<5?endpoints[i]:(i*2654435761u)%0x3f800001u;
+        put32(raw,2*plane+from,depth);put32(straight,2*plane+to,depth);
+    }
+    auto expected=straight;
+    for(unsigned p:{0u,plane})check(minecome::hud::premultiply_rgba(std::span(expected).subspan(p,plane),width,height),"legacy reference conversion");
+    {
+        std::vector<std::uint8_t> output(bytes+3,0x77);
+        auto decoded=std::span(output).subspan(3);
+        check(!st::decode_bottom_up(raw.first(bytes-1),decoded)&&!st::decode_bottom_up(raw,decoded.first(bytes-1))&&
+              !st::decode_bottom_up(raw,raw)&&!st::decode_bottom_up(raw,std::span(storage).first(bytes)),"incorrect or overlapping raw buffers rejected");
+        check(st::decode_bottom_up(raw,decoded)&&output[2]==0x77&&std::equal(decoded.begin(),decoded.end(),expected.begin()),
+              "unaligned MCV2 snapshot matches all original colour and depth bytes");
+    }
+    Fixture fixture(1700,0,3);st::Channel channel;
+    check(channel.open(fixture.id),"MCV2 channel opens");
+    std::shared_ptr<const st::Frame> frame;
+    auto publish=[&](st::Channel &receiver,unsigned sequence,unsigned marker,std::span<const std::uint8_t> payload,unsigned state=1){
+        auto h=header(fixture.id,state,2);const auto now=st::utc_ms();
+        put64(h,80,sequence);put64(h,88,now);put64(h,128,now);
+        put32(h,96,width);put32(h,100,height);put32(h,104,pitch);put32(h,108,bytes);put32(h,184,1);put32(h,188,marker);
+        check(WaitForSingleObject(fixture.mutex.value,5)==WAIT_OBJECT_0,"MCV2 fixture locked");
+        std::memcpy(fixture.data,h.data(),h.size());
+        std::memcpy(fixture.data+h.size(),payload.data(),payload.size());
+        check(ReleaseMutex(fixture.mutex.value)!=FALSE,"MCV2 fixture unlocked");
+        return receiver.poll(frame);
+    };
+    check(publish(channel,1,0x3156434d,straight)==st::Poll::frame&&!frame->header.bottom_up&&frame->premultiplied==expected,"MCV1 full reference image");
+    auto prior=frame;
+    check(publish(channel,2,st::bottom_up_marker,raw)==st::Poll::frame&&frame->header.bottom_up&&frame->header.orientation_echo&&
+          frame->premultiplied==expected&&frame->bounds.top==prior->bounds.top&&frame->bounds.bottom==prior->bounds.bottom&&
+          frame->changes.applies(1)&&frame->changes.count==0,"MCV2 and MCV1 have identical pixels, bounds and changes");
+    check(publish(channel,3,0,straight)==st::Poll::frame&&!frame->header.bottom_up&&frame->premultiplied==expected,"raw mode never leaks into unmarked publication");
+    putf(raw,bytes-4,.5f);
+    check(publish(channel,4,st::bottom_up_marker,raw)==st::Poll::frame&&frame->changes.applies(3)&&frame->changes.count==1&&
+          frame->changes.bands[0].top==2*height&&frame->changes.bands[0].right==width,"MCV2 depth-only change uses top-down GPU coordinates");
+    check(publish(channel,4,st::bottom_up_marker,raw,2)==st::Poll::closed&&!frame&&!channel.fresh(),"MCV2 terminal camera header closes the channel");
+
+    // The row copy must not clamp invalid depth to a valid value.
+    put32(raw,bytes-4,0x7fc00123u);
+    check(st::decode_bottom_up(raw,expected)&&std::memcmp(raw.data()+bytes-4,expected.data()+2*plane+pitch-4,4)==0,"NaN payload copied bit-exactly");
+    for(auto bits:{0x7fc00123u,0x7f800000u,0x80000001u,0x3f800001u}){
+        put32(raw,bytes-4,bits);
+        st::Channel invalid;
+        check(invalid.open(fixture.id),"invalid depth receiver opens");
+        check(publish(invalid,5,st::bottom_up_marker,raw)==st::Poll::failed&&!frame&&invalid.reason()=="depth_sample_invalid",
+              "MCV2 malformed depth still rejected after snapshot");
+    }
+}
 void depth_lane_tests() {
     constexpr unsigned count=9,pitch=count*4;
     const std::array<std::uint32_t,count> valid{0u,0x80000000u,1u,0x3f800000u,0x3f7fffffu,1u,0u,0x80000000u,1u};
@@ -419,6 +511,7 @@ void depth_lane_tests() {
 }
 void layered_channel_tests() {
     depth_lane_tests();
+    bottom_up_tests();
     sparse_upload_tests();
     for(auto width:{139u,1280u,1920u})rectangle_upload_tests(width);
     Fixture layered(101,0,3);layered.write(1,1,2);st::Channel channel;

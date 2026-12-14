@@ -2,51 +2,46 @@
 
 ## Walking and fast camera turns
 
-Run `Play-MineCome.cmd`. Play discovers the installed
-`runtime/hud-play-courtyard-20261214-c` profile. Keep the pinned binaries,
-shader and the existing 250 ms and four-metre camera guards.
+Run `Play-MineCome.cmd`. The installed Play bundle is
+`runtime/hud-play-loop-20261214-g`. The test games exited normally.
+Keep the exact proxy, compiler, executable, add-on and shader checks,
+original timestamps, full resolution and 60 FPS guest target.
 
-See [walking past textured walls](PROGRESS.md#walking-past-textured-walls)
-and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check). The automated
-test now combines ordinary Minecraft walking and fast KCD2 turns with
-60 textured blocks. The first run used the previous renderer. The
-second added reduced transfers and shorter draws. The last also
-corrected depth at shared corners. The earlier two runs can be replayed
-with the final shader to isolate the rendering change.
+See [camera delivery and steep walls](PROGRESS.md#camera-delivery-and-steep-walls)
+and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
+The 60-block walking test now covers fast turns, small gaps between
+surfaces, moving foreground masks and exact GPU depth winners.
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261214-133058-44046d3d25594138a667c99c356370ce'
+$run = 'runtime/evidence/gameplay-kcd-20261214-142939-3b75c36883f54cb88d883625dc2eac39'
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
 ```
 
-Previous renderer evidence is `runtime/evidence/gameplay-kcd-20261214-130935-48e8e8ddfdd147cabbaf20e096448992`.
-Shorter draw evidence is `runtime/evidence/gameplay-kcd-20261214-131951-122b15fef8bb4138b4c48b47f9b4ea07`.
-Make a new destination for each live run from the grounded disposable
-`runtime/gameplay/walk-20261214-tiles-a` with `Prepare-NativeDepthFixture.ps1 -Courtyard`.
-Start a fresh KCD2 tools process and use `-Replay Courtyard` with the new copy.
-Never point the walking routine at the player's save.
+Use `Prepare-NativeDepthFixture.ps1 -Courtyard` on the disposable
+`runtime/gameplay/walk-20261214-tiles-a` with a new destination. Use
+`Test-KcdGameplayCameraTurn.ps1 -Replay Courtyard` with that copy and a
+new tools process. After the guest saves, `Measure-KcdCourtyardBaseline.ps1`
+takes the same evidence directory and game PID. Keep KCD2 in front.
+Never use the player's save for an automated walk.
 
-The final run delivered 101.31 KCD2 FPS, 107.48 during the pan, 59.40
-Minecraft images/s and 15 / 22 ms median / p95 request to aim. No turn
-frames skipped. The largest remaining measured interval is waiting for
-the KCD2 response, about 12 ms median. Preserve original timestamps,
-the log fallback, resolution, world depth and the 60 FPS guest target.
+Starting build `runtime/evidence/gameplay-kcd-20261214-133058-44046d3d25594138a667c99c356370ce`.
+Steep wall replay `runtime/evidence/gameplay-kcd-20261214-140418-18a9cdeda75a49ecba208d0515fe52a7`.
+Missing layout regression `runtime/evidence/gameplay-kcd-20261214-141529-46520b247bee4a1f8ffe4eeb04607e2b`.
+The latter must fail verification with the missing-layout diagnostic.
 
-Next, compare native foreground occlusion on diagonal walks past the
-same textured walls. The clear-background replay already checks
-alignment and texture detail. Physical mouse latency and perceived
-motion blur remain unmeasured. Use a fresh foreground game for each
-test. The driver now waits for the matching native input lease before
-starting. Avoid overlapping launches of standalone Minecraft tests.
+The installed run reached 102.83 KCD2 FPS overall and 109.13 in the pan,
+with 59.44 guest images/s and 11 / 21 ms median / p95 camera delivery.
+All 2,662 turn frames were drawn. Real display blur and physical mouse
+latency remain unmeasured. Keep the shader correction limits and the
+layout verification in AddonInit. ReShade reports the existing X4000
+warnings even on successful runs.
 
-For small scene regressions use `-Replay Wall` with
-`runtime/gameplay/pan-20261213-a` or `-Replay Pillars` with
-`runtime/gameplay/pan-20261214-pillars-verify`. The earlier wall and
-pillar evidence directories are respectively
-`runtime/evidence/gameplay-kcd-20261214-123415-1f2acd640dd1443baecff7ddb8bd2b43`
-and `runtime/evidence/gameplay-kcd-20261214-123805-7bda674468044f7ebecd7195d924570c`.
-The recording profile paces frames differently and cannot benchmark Play.
+For further performance work, isolate camera dispatch from the engine's
+frame cadence and measure the upper tail over the entire walk. Retain
+the current reply checks and original timestamps. A single FPS sample
+is insufficient to attribute a small difference to one renderer change.
+Use the same captures for any shader comparison before a fresh run.
 
 ## Previous checkpoint — Elytra flight and rockets
 

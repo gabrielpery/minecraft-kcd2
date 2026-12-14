@@ -686,6 +686,9 @@ public final class GameplaySession {
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
         if(frameTransparent){requestStop(client,"render_failure","Nested gameplay HUD frame");return;}
+        // Read on the input worker while this thread prepares the draw.
+        // The late draw-time read still enforces freshness and ownership.
+        if(input!=null&&orientationFeedback())input.requestOrientationPoll();
         // The reader may publish between 20 Hz client ticks. Admit immediately
         // before the custom world layer, then pin this exact view through capture.
         // Preserve its source UTC; rendering must never renew camera freshness.

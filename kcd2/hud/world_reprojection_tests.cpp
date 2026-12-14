@@ -5,6 +5,7 @@
 #include "effect_preprocessor.hpp"
 #include "world_reprojection.hpp"
 #include "world_bounds.hpp"
+#include "stream_bottom_up.hpp"
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -423,6 +424,12 @@ frozen_atlas load_atlas(effect &e,const std::filesystem::path &file){
  check(input.good() && !std::memcmp(header.data(),"MCHUDS03",8) && word(8)==3 && word(12)==256 &&
        word(96)==1280 && word(100)==720 && word(104)==5120 && word(108)==length &&
        word(112)==2 && word(116)==1 && word(184)==1,"exact captured surround layout");
+ if(word(188)==0x3256434d){
+  auto bottom_up=std::vector<std::uint8_t>(length);
+  std::memcpy(bottom_up.data(),e.atlas.data(),length);
+  check(minecome::hud::stream::decode_bottom_up(bottom_up,
+      std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(e.atlas.data()),length)),"decode raw camera atlas");
+ }else check(word(188)==0||word(188)==0x3156434d,"unknown capture orientation marker");
  vec3 origin{},forward{},up{};
  float lens{},near_plane{},far_plane{};
  field(136,origin);field(148,forward);field(160,up);field(172,lens);field(176,near_plane);field(180,far_plane);
@@ -528,6 +535,75 @@ void replay_builds(effect &e,const std::filesystem::path &file,const std::array<
   check(min_overlap>.97&&worst_drift<2,"three captured pillars follow independent world silhouettes");
  }
 }
+// Only the courtyard atlas is from Minecraft. This synthetic host depth
+// pattern tests point-sampled occlusion, not actual KCD foliage coverage.
+struct foreground_score {
+ unsigned views=0,covered=0,gaps=0,clear=0,leaks=0,changed=0,nearer=0,differences=0;
+ float min_depth=512,max_depth_difference=0;
+};
+void courtyard_foreground(effect &e,const std::vector<pixel> &unobstructed,foreground_score &score,
+                          const std::vector<float> &reference,float distance){
+ // The test lens has near=.1, far=100. Alternate paired one-pixel
+ // stems and wider diagonal leaves with openings to sky and distant ground.
+ const auto depth=[](float metres){return 100.f/99.9f-(.1f/99.9f)*100/metres;};
+ const float behind=depth(64),nearby=depth(distance);
+ for(unsigned y=0;y<e.height;++y)for(unsigned x=0;x<e.width;++x){
+  const unsigned stem=(x+y/4+score.views*7)%37;
+  const bool leaf=stem>=3&&stem<12&&(y+stem*2)%29<3;
+  const bool occludes=stem==0||stem==2||leaf;
+  e.host_depth[y*e.width+x]=occludes?nearby:((x+y)%2?behind:1.f);
+ }
+ const auto area=e.bounds();
+ if(area.compact())e.compact_pass();
+ else if(area.row_batch())e.row_pass(area.row_batch());
+ const auto masked=e.render();e.row_mode=0;e.compact=false;
+ // Read the actual depth winner, independently of composited colour.
+ // At the edge of a wide lens a wall may pass in front of a 1.5 m
+ // stem. Require the entire original pixel there, never a blend.
+ const auto &key=e.backend->module().techniques[0].passes[0].render_target_names[0];
+ auto *nearest=e.textures.at(key).object.Get();
+ D3D11_TEXTURE2D_DESC desc{};nearest->GetDesc(&desc);
+ check(desc.Format==DXGI_FORMAT_R32_FLOAT,"single-channel inverse depth");
+ desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+ ComPtr<ID3D11Texture2D> staging;
+ hr(e.device->CreateTexture2D(&desc,nullptr,&staging),"nearest staging");
+ e.context->CopyResource(staging.Get(),nearest);
+ D3D11_MAPPED_SUBRESOURCE read{};
+ hr(e.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&read),"nearest read");
+ std::vector<float> winners(masked.size());
+ for(unsigned y=0;y<e.height;++y)
+  std::memcpy(winners.data()+y*e.width,static_cast<const char*>(read.pData)+y*read.RowPitch,e.width*sizeof(float));
+ e.context->Unmap(staging.Get(),0);
+ const float cutoff=(-.1f/99.9f)/(nearby-100.f/99.9f)*100+.03f;
+ unsigned covered=0,gaps=0,clear=0;
+ for(unsigned i=0;i<masked.size();++i){
+  const bool block=!same(unobstructed[i],background);
+  if(e.host_depth[i]==nearby){
+   if(block&&winners[i]>0&&1.f/winners[i]<=cutoff){
+    // The rendered surface determines the exact colour. Track disagreement
+    // with the analytic wall separately at intersections with the mask.
+    if(reference[i]>cutoff)++score.differences;
+    score.max_depth_difference=std::max(score.max_depth_difference,std::abs(reference[i]-1.f/winners[i]));
+    score.min_depth=std::min(score.min_depth,1.f/winners[i]);
+    ++score.nearer;
+    score.changed+=std::memcmp(&masked[i],&unobstructed[i],sizeof(pixel))!=0;
+    continue;
+   }
+   if(block&&reference[i]<=cutoff)++score.differences;
+   covered+=block;
+   score.leaks+=std::memcmp(&masked[i],&background,sizeof(pixel))!=0;
+  }else{
+   clear+=block;
+   // Count a gap only where block detail was present on both sides too.
+   if(block&&i%e.width>0&&i%e.width+1<e.width&&e.host_depth[i-1]==nearby&&e.host_depth[i+1]==nearby&&
+      !same(unobstructed[i-1],background)&&!same(unobstructed[i+1],background))++gaps;
+   score.changed+=std::memcmp(&masked[i],&unobstructed[i],sizeof(pixel))!=0;
+  }
+ }
+ std::fill(e.host_depth.begin(),e.host_depth.end(),1.f);
+ check(covered>1000&&clear>10000&&gaps>100,"synthetic foreground crosses courtyard and leaves one-pixel gaps");
+ ++score.views;score.covered+=covered;score.gaps+=gaps;score.clear+=clear;
+}
 // The game fixture contains two solid, perpendicular rows of blocks.
 // All ray tests are relative to the local host binding, independent of
 // the guest panel crop and the shader's reconstructed world depth.
@@ -543,6 +619,7 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
   unsigned expected=0,interior=0,edges=0;
  } results[2];
  unsigned row_checks[2]{};
+ foreground_score foreground{},close_foreground{};
  for(unsigned moving=0;moving<2;++moving){
   auto &out=results[moving];
   const vec3 delta=moving?vec3{-.086f,.047f,.02f}:vec3{};
@@ -565,6 +642,7 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
     if(e.bounds().compact())check_compact(e,image);
     check_rows(e,image,row_checks);
    }
+   std::vector<float> reference(moving?image.size():0,512);
    unsigned expected=0,visible=0,matched=0;
    double ex=0,ey=0,ax=0,ay=0;
    // Histograms include holes separately as misses. Use known interior
@@ -590,6 +668,7 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
      }
      if(entry<exit&&entry<nearest){nearest=entry;axis=face;}
     }
+    if(moving)reference[i]=nearest;
     if(axis<0)continue;
     ++expected;ex+=i%e.width;ey+=i/e.width;matched+=drawn;
     if(axis==2)continue;
@@ -608,6 +687,10 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
     }
    }
    check(expected>10000&&visible>10000,"visible courtyard silhouette");
+   if(moving){
+    courtyard_foreground(e,image,close_foreground,reference,.35f);
+    courtyard_foreground(e,image,foreground,reference,1.5f);
+   }
    out.expected+=expected;
    out.iou=std::min(out.iou,double(matched)/(expected+visible-matched));
    out.drift=std::max(out.drift,std::hypot(ex/expected-ax/visible,ey/expected-ay/visible));
@@ -631,7 +714,15 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
  }
  std::cout<<"COURTYARD_REPLAY views=6 secondary_pixels="<<scene.pixels
           <<" occupied_rows="<<e.bounds().row_bounds().count()/1280<<" row_batch="<<e.bounds().row_batch()
-          <<" identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1];
+          <<" identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1]
+          <<" strict_foreground_views="<<close_foreground.views<<" strict_covered="<<close_foreground.covered
+          <<" strict_leaks="<<close_foreground.leaks<<" strict_changed="<<close_foreground.changed
+          <<" synthetic_foreground_views="<<foreground.views<<" covered_block_pixels="<<foreground.covered
+          <<" nearer_block_pixels="<<foreground.nearer<<" nearest_crossing_m="<<(foreground.nearer?foreground.min_depth:0)
+          <<" crossing_depth_difference_m="<<foreground.max_depth_difference
+          <<" analytic_disagreements="<<foreground.differences
+          <<" clear_block_pixels="<<foreground.clear<<" one_pixel_gaps="<<foreground.gaps
+          <<" occlusion_leaks="<<foreground.leaks<<" outside_changed="<<foreground.changed;
  for(unsigned i=0;i<2;++i){
   const auto &s=results[i];const char *key=i?" translated_":" ";
   std::cout<<key<<"expected="<<s.expected<<key<<"min_iou="<<s.iou<<key<<"max_centroid_error_px="<<s.drift
@@ -639,6 +730,9 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
            <<key<<"edge_accuracy="<<s.edge<<key<<"contrast="<<s.contrast<<key<<"midtone_fraction="<<s.blur;
  }
  std::cout<<"\n";
+ check(foreground.views==3&&foreground.leaks==0&&foreground.changed==0,"synthetic foreground hides only covered courtyard pixels");
+ check(close_foreground.views==3&&close_foreground.nearer==0&&close_foreground.leaks==0&&
+       close_foreground.changed==0&&close_foreground.differences==0,"near mask always wins and preserves every gap");
  for(unsigned i=0;i<2;++i){
   const auto &s=results[i];
   check(s.iou>.99&&s.drift<1.0,"courtyard silhouette remains fixed");
@@ -695,6 +789,19 @@ void walking_plane(effect &e){
  }
  std::cout<<"WALKING_PLANE samples="<<samples<<" holes="<<holes<<" blended="<<blended<<" wrong_stripe="<<mismatch<<"\n";
  check(!holes&&!blended&&!mismatch,"translated tilted single-pixel stripes stay opaque, sharp and anchored");
+ // This 8 cm step fits the grazing-angle limit, but the opposite texel
+ // belongs to a flat surface. The eye translation reveals a two-pixel gap.
+ e.clear();
+ e.patch(480,280,160,160,2.f,red8);
+ e.patch(640,280,160,160,2.08f,blue8);
+ e.f("McWarpTargetOrigin",{.25f,0,0});
+ const auto step=e.render();
+ check_compact(e,step);
+ for(unsigned y=290;y<430;++y){
+  const auto *row=step.data()+y*e.width;
+  check(same(row[594],red)&&same(row[595],background)&&same(row[596],background)&&same(row[597],blue),
+        "a depth discontinuity must not be connected as a steep plane");
+ }
 }
 void bounds_cases(effect &e){
  e.clear();check(e.bounds().count()==0,"empty world with opaque HUD and clear depth");

@@ -105,7 +105,9 @@ try{
  if($Explore){$arguments+='-Explore'}
  if($Chat){$arguments+='-Chat'}
  if($Flight){$arguments+='-Flight'}
- if($Hands){$arguments+='-Hands'};if($WorldBlocks){$arguments+='-WorldBlocks'};if($Combat){$arguments+='-Combat'}
+ if($Hands){$arguments+='-Hands'}
+ if($WorldBlocks){$arguments+='-WorldBlocks';$arguments+='-RawLayers'}
+ if($Combat){$arguments+='-Combat'}
  if($CombatCheck){$arguments+='-CombatCheck'};if($ProjectileCheck){$arguments+='-ProjectileCheck'};if($CrossbowCheck){$arguments+='-CrossbowCheck'}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
  if($RespawnCheck){$arguments+='-RespawnCheck'}

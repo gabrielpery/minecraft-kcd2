@@ -113,8 +113,10 @@ function Get-MineComeProbeContext {
     $context
 }
 function Assert-MineComeProbeContext($Context) {
-    $process=Get-Process -Id $Context.GamePid -ErrorAction Stop
-    if($process.Path -ne $Context.GamePath -or $process.StartTime.ToUniversalTime() -ne $Context.GameStartedUtc) { throw 'Captured tools process identity changed.' }
+    $process=[Diagnostics.Process]::GetProcessById($Context.GamePid)
+    try{
+        if($process.MainModule.FileName -ne $Context.GamePath -or $process.StartTime.ToUniversalTime() -ne $Context.GameStartedUtc) { throw 'Captured tools process identity changed.' }
+    }finally{$process.Dispose()}
     if(-not [MineCome.Probes.TcpOwner]::OwnsLoopback(1403,$Context.GamePid)) { throw 'The captured tools process does not own the numeric loopback endpoint; no request sent.' }
 }
 function Invoke-MineComeProbeConsole($Context,[string]$Command) {

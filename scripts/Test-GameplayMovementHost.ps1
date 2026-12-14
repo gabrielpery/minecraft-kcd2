@@ -82,6 +82,16 @@ try{
     };$passed++
     Write-Pose $valid
     Require ($null -eq (Read-GameplayMovementPose $poseFile $identity $bounds 1 0 $now)) 'Duplicate pose was renewed.'
+    $memo=@{Skipped=0L}
+    $p=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now -LastValidated $memo
+    Require ($p.seq -eq 1 -and $memo.Skipped -eq 0) 'First validated pose missing.'
+    Require ((Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now -LastValidated $memo).seq -eq 1) 'Unsent pose skipped.'
+    Require ($null -eq (Read-GameplayMovementPose $poseFile $identity $bounds 1 0 $now -LastValidated $memo) -and $memo.Skipped -eq 1) 'Exact sent pose should be skipped.'
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 1 0 ($now-51) -LastValidated $memo}
+    $changed=Copy-Pose;$changed.run='d'*32;Write-Pose $changed
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 1 0 $now -LastValidated $memo}
+    Write-Pose $valid
+    $passed+=5
     Require ($null -eq (Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 ($now+251))) 'Stale pose was renewed.';$passed++
     foreach($change in @(@{run='d'*32},@{target_pid=999},@{seq=0},@{utc_ms=$now+51},@{source_ms=86400001},@{schema='1'},@{target_start_filetime=123})){
         $v=Copy-Pose;foreach($key in $change.Keys){$v[$key]=$change[$key]};Write-Pose $v

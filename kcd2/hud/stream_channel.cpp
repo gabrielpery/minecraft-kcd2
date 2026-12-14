@@ -1,4 +1,5 @@
 #include "stream_channel.hpp"
+#include "stream_bottom_up.hpp"
 #include "hud_contract.hpp"
 #include <bcrypt.h>
 #include <algorithm>
@@ -237,7 +238,8 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     if (wait != WAIT_OBJECT_0) return fail("mutex_failed");
     // Copy and validate the small private header before trusting its payload
     // length. The mutex makes all three planes one coherent publication.
-    // Pixel validation/conversion happens after releasing ownership.
+    // MCV2 folds row reversal and alpha clamping into this private copy.
+    // Depth validation, bounds and change detection stay outside the mutex.
     std::array<std::uint8_t,header_bytes> snapshot;
     std::memcpy(snapshot.data(),mapped_,header_bytes);
     Header header;
@@ -247,7 +249,11 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
         if (accepted == Result::frame) {
             payload_bytes_=header.bytes;
             scratch_.resize(payload_bytes_); // first frame establishes immutable dimensions
-            std::memcpy(scratch_.data(),mapped_+header_bytes,payload_bytes_);
+            if(header.bottom_up){
+                if(!decode_bottom_up({mapped_+header_bytes,payload_bytes_},scratch_)){
+                    validator_.invalidate("bottom_up_payload");accepted=Result::invalid;
+                }
+            }else std::memcpy(scratch_.data(),mapped_+header_bytes,payload_bytes_);
         }
     } catch (...) { ReleaseMutex(mutex_.value); throw; }
     if (!ReleaseMutex(mutex_.value)) return fail("mutex_release_failed");
@@ -267,9 +273,9 @@ Poll Channel::poll(std::shared_ptr<const Frame> &next) {
     frame->header = header; frame->observation = validator_.observed();
     frame->premultiplied.swap(scratch_);
     auto payload=std::span(frame->premultiplied);const auto plane=std::size_t(header.pitch)*header.height;
-    if (!minecome::hud::premultiply_rgba(payload.first(plane),header.width,header.height)) return fail("premultiply_failed");
+    if (!header.bottom_up && !minecome::hud::premultiply_rgba(payload.first(plane),header.width,header.height)) return fail("premultiply_failed");
     if (header.format == 2) {
-        if (!minecome::hud::premultiply_rgba(payload.subspan(plane,plane),header.width,header.height)) return fail("premultiply_failed");
+        if (!header.bottom_up && !minecome::hud::premultiply_rgba(payload.subspan(plane,plane),header.width,header.height)) return fail("premultiply_failed");
         // Do not reinterpret depth as RGBA/alpha. Reject malformed depth rather
         // than letting NaN/Inf or out-of-range samples affect native visibility.
         if(!valid_depth(payload.subspan(plane*2)))return fail("depth_sample_invalid");

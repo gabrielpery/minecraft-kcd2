@@ -6,6 +6,9 @@
 . (Join-Path $PSScriptRoot 'GameplayBlocksHost.ps1')
 . (Join-Path $PSScriptRoot 'GameplayTerrainHost.ps1')
 . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
+if(-not ('MineCome.Probes.GameplayToolsConnection' -as [type])){
+    Add-Type -Path (Join-Path $PSScriptRoot 'GameplayToolsConnection.cs')
+}
 
 function Get-GameplayMovementBounds($Patch){
     $data=Get-Content -LiteralPath $Patch.Path -Raw|ConvertFrom-Json -Depth 16
@@ -101,7 +104,7 @@ function Get-GameplayPoseKeys([string[]]$Names){
     [Array]::Sort($Names,[StringComparer]::Ordinal)
     return $Names -join ','
 }
-function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false){
+function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null){
     if(-not [IO.File]::Exists($Path)){return $null}
     $file=$null
     try{
@@ -111,6 +114,15 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
         $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes)
         if($file.ReadByte() -ne -1){throw 'Gameplay pose changed size.'}
         $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        # The camera usually polls faster than the 20 Hz pose producer.
+        # Only skip an exact repeat of the last validated AND sent pose.
+        # The worker owns this memo for one immutable identity/bounds pair.
+        # Never reuse a position or renew its lease from this path.
+        if($LastValidated -and $LastSequence -gt 0 -and $LastValidated['Sequence'] -eq $LastSequence -and
+           $LastValidated['Utc'] -le $Now+50 -and [string]::Equals($LastValidated['Json'],$json,[StringComparison]::Ordinal)){
+            $LastValidated['Skipped']++
+            return $null
+        }
         $document=[Text.Json.JsonDocument]::Parse($json)
         try{
             if($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object){throw 'Gameplay pose must be an object.'}
@@ -166,6 +178,11 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($p.position.x -lt $Bounds.MinX -or $p.position.x -gt $Bounds.MaxX -or $p.position.y -lt $Bounds.MinY -or $p.position.y -gt $Bounds.MaxY -or $p.position.z -lt $Bounds.MinZ -or $p.position.z -gt $Bounds.MaxZ){throw 'Gameplay pose leaves captured coverage.'}
     if($p.seq -lt $LastSequence -or ($p.seq -gt $LastSequence -and $p.source_ms -le $LastSource)){throw 'Gameplay pose sequence/source clock regressed.'}
     if($p.seq -eq $LastSequence -or $Now-$p.utc_ms -gt 250){return $null}
+    if($LastValidated){
+        $LastValidated['Sequence']=$p.seq
+        $LastValidated['Utc']=$p.utc_ms
+        $LastValidated['Json']=$json
+    }
     return $p
 }
 function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBlocks=$false){
@@ -318,6 +335,8 @@ function Get-GameplayMovementWorker {
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
         }else{$null}
         $pendingViewTiming=$null;$pendingViewRequest=$null;$viewHttpCompletedUtc=0L;$viewHttpElapsedMs=0.0
+        $cameraConnection=[MineCome.Probes.GameplayToolsConnection]::new()
+        $lastValidated=@{Skipped=0L}
         # Layered captures can consume a new camera between 20 Hz game ticks.
         # Keep a single outstanding sample, with a bounded 50 Hz request rate.
         $viewInterval=if($WorldBlocks){20}else{40}
@@ -442,7 +461,7 @@ function Get-GameplayMovementWorker {
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch $AfterViewDispatch
                 }elseif($ViewCall -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $request.Command.Contains($ViewCall)){
                     if($staged.Signal){$staged.Signal.Arm()}
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -GameplayConnection $cameraConnection -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150
                 }
@@ -613,7 +632,7 @@ function Get-GameplayMovementWorker {
                     if($Token.IsCancellationRequested){break}
                     if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 }
-                $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight
+                $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight $lastValidated
                 # On first use, pose validation can span a whole client tick.
                 # Compare subsequent files with the clock at their own read,
                 # preserving every producer timestamp and the skew limit.
@@ -778,6 +797,10 @@ function Get-GameplayMovementWorker {
         }catch{$failure=$_.Exception.Message}
         finally{
             $stage='stopping'
+            $cameraConnection.Dispose()
+            $viewTiming.CameraHttpRequests=$cameraConnection.Requests
+            $viewTiming.CameraConnections=$cameraConnection.Connections
+            $viewTiming.DuplicatePoses=$lastValidated.Skipped
             if($started){
                 $blocksStarted=$BlocksState -and $BlocksState.BeginSent
                 $terrainStarted=$TerrainState -and $TerrainState.BeginSent

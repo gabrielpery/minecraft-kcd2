@@ -8,6 +8,7 @@
 
 namespace minecome::hud::stream {
 inline constexpr std::size_t header_bytes = 256;
+inline constexpr std::uint32_t bottom_up_marker = 0x3256434d; // MCV2 at byte 188
 inline constexpr std::size_t pixel_capacity = 1920u * 1080u * 4u;
 inline constexpr std::size_t mapping_bytes = header_bytes + pixel_capacity;
 inline constexpr std::size_t gameplay_pixel_capacity = pixel_capacity * 3u;
@@ -39,6 +40,7 @@ struct Header {
     float vertical_fov = 0, near_plane = 0, far_plane = 0;
     bool surround = false;
     bool orientation_echo = false;
+    bool bottom_up = false; // Wire layout only; Frame pixels are always top down.
     // Low five octal digits select the side faces. Bit 15 marks an
     // adaptive frame even if the primary view occupies the whole image.
     std::uint32_t panels = 0;

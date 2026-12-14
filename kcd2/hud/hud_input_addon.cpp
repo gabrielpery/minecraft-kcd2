@@ -349,6 +349,7 @@ struct Service {
     std::atomic<api::effect_runtime *> input_owner{nullptr};
     std::atomic<std::uint64_t> uploaded{0}, dropped{0}, submitted{0}, busy_renewals_deferred{0};
     std::atomic<std::uint64_t> payload_bytes{0},copied_bytes{0},metadata_only{0};
+    std::uint64_t frame_wakes=0,frames_on_wake=0; // Worker thread only.
     std::array<std::atomic<std::uint32_t>,252> upload_age{};
     unsigned upload_percentile(unsigned percentile)const{
         const auto total=uploaded.load();
@@ -489,6 +490,7 @@ struct Service {
                  << "\",\"uploaded\":" << uploaded.load() << ",\"dropped\":" << dropped.load()
                  << ",\"payload_bytes\":" << payload_bytes.load() << ",\"copied_bytes\":" << copied_bytes.load()
                  << ",\"metadata_only\":" << metadata_only.load()
+                 << ",\"frame_wakes\":" << frame_wakes << ",\"frames_on_wake\":" << frames_on_wake
                  << ",\"upload_age_p50_ms\":" << upload_percentile(50) << ",\"upload_age_p95_ms\":" << upload_percentile(95)
                  << ",\"submitted\":" << submitted.load()
                  << ",\"busy_renewals_deferred\":" << busy_renewals_deferred.load()
@@ -549,38 +551,46 @@ struct Service {
         rearm_policy.fail(owner);receipt("rearm","cleanup_timeout",owner.arm.identity.run);return false;
     }
 #endif
+    bool verify_startup() {
+        std::string digest;
+        if (!st::read_file(st::module_path(),512u*1024u*1024u,stop.value,nullptr,&digest) || digest != exe_sha) {
+            receipt("compatibility","exe_rejected"); return false;
+        }
+        const auto start=st::process_start();
+        if (!start || config.empty()) { receipt("compatibility","process_identity_failed"); return false; }
+        compatible.store(true,std::memory_order_release); receipt("compatibility","exact_tools_exe");
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        // Generic Depth metadata is source-specific. Read it only with this
+        // exact deployed v6.8.0.7 selective-r5 binary, not a version guess.
+        const bool proxy_read=renderer_module && st::read_file(st::module_path(renderer_module),16u*1024u*1024u,stop.value,nullptr,&digest);
+        const bool depth_compatible=proxy_read && digest=="f0552e7cc1ea8f1490e2953d562639843e13c478502ab40eb2c315beb1ecfeab";
+        // The older same-ABI proxy revoked ownership after a BUSY request.
+        // Enable bounded renewal deferral only for the rebuilt exact proxy;
+        // this identity is independent of optional DXIL reflection support.
+        busy_request_preserves_lease.store(depth_compatible,std::memory_order_release);
+        if(depth_compatible){
+            const auto existing=GetModuleHandleW(L"dxcompiler.dll");
+            const auto compiler_path=existing?std::filesystem::path(st::module_path(existing)):
+                std::filesystem::path(st::module_path()).parent_path().parent_path()/L"Win64Shared"/L"dxcompiler.dll";
+            if(st::read_file(compiler_path.wstring(),64u*1024u*1024u,stop.value,nullptr,&digest) &&
+                digest=="570a1a7357893615417edf5ab356625b5b6b721a131bc7331bf17289d4928ed7"){
+                shader_compiler_module=LoadLibraryExW(compiler_path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if(shader_compiler_module)depth::instance().set_dxc_factory(reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(shader_compiler_module,"DxcCreateInstance")));
+            }
+            receipt("host_depth",shader_compiler_module?"exact_dxil_compiler":"dxil_compiler_unavailable");
+        }
+        depth::instance().set_compatible(depth_compatible);
+        receipt("host_depth",depth_compatible?"exact_proxy":"proxy_unavailable");
+#endif
+        return true;
+    }
     void run() noexcept {
         try {
-            std::string digest;
-            if (!st::read_file(st::module_path(),512u*1024u*1024u,stop.value,nullptr,&digest) || digest != exe_sha) {
-                receipt("compatibility","exe_rejected"); return;
-            }
-            const auto pid=GetCurrentProcessId(); const auto start=st::process_start();
-            if (!start || config.empty()) { receipt("compatibility","process_identity_failed"); return; }
-            compatible.store(true,std::memory_order_release); receipt("compatibility","exact_tools_exe");
-#ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            // Generic Depth metadata is source-specific. Read it only with this
-            // exact deployed v6.8.0.7 selective-r5 binary, not a version guess.
-            const bool proxy_read=renderer_module && st::read_file(st::module_path(renderer_module),16u*1024u*1024u,stop.value,nullptr,&digest);
-            const bool depth_compatible=proxy_read && digest=="f0552e7cc1ea8f1490e2953d562639843e13c478502ab40eb2c315beb1ecfeab";
-            // The older same-ABI proxy revoked ownership after a BUSY request.
-            // Enable bounded renewal deferral only for the rebuilt exact proxy;
-            // this identity is independent of optional DXIL reflection support.
-            busy_request_preserves_lease.store(proxy_read && digest=="f0552e7cc1ea8f1490e2953d562639843e13c478502ab40eb2c315beb1ecfeab",std::memory_order_release);
-            if(depth_compatible){
-                const auto existing=GetModuleHandleW(L"dxcompiler.dll");
-                const auto compiler_path=existing?std::filesystem::path(st::module_path(existing)):
-                    std::filesystem::path(st::module_path()).parent_path().parent_path()/L"Win64Shared"/L"dxcompiler.dll";
-                if(st::read_file(compiler_path.wstring(),64u*1024u*1024u,stop.value,nullptr,&digest) &&
-                    digest=="570a1a7357893615417edf5ab356625b5b6b721a131bc7331bf17289d4928ed7"){
-                    shader_compiler_module=LoadLibraryExW(compiler_path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-                    if(shader_compiler_module)depth::instance().set_dxc_factory(reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(shader_compiler_module,"DxcCreateInstance")));
-                }
-                receipt("host_depth",shader_compiler_module?"exact_dxil_compiler":"dxil_compiler_unavailable");
-            }
-            depth::instance().set_compatible(depth_compatible);
-            receipt("host_depth",depth_compatible?"exact_proxy":"proxy_unavailable");
+#ifndef MINECOME_HUD_GAMEPLAY_CHAT
+            if(!verify_startup())return;
 #endif
+            const auto pid=GetCurrentProcessId(); const auto start=st::process_start();
+            if(!start)return;
 #ifdef MINECOME_HUD_REPEAT_SESSION
             for(unsigned attempt=0;attempt<rearm::maximum_sessions&&!stopping();++attempt) {
             bool repeat_ready=false;
@@ -624,6 +634,15 @@ struct Service {
             accepted->deadline=accepted->begun+(identity.expires_utc_ms-utc);
             st::Channel channel;
             if (!channel.open(identity)) { end(channel.reason(),identity.run); return; }
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+            // The Java producer creates a per-run auto-reset event before
+            // signalling readiness. A wake never authorizes a frame. The
+            // normal poll below still validates identity, age and sequence.
+            const std::wstring frame_name=L"Local\\MineComeHudFrameReady_"+std::wstring(identity.run.begin(),identity.run.end());
+            st::Handle frame_ready(OpenEventW(SYNCHRONIZE,FALSE,frame_name.c_str()));
+            bool frame_woke=false,skip_frame_wait=false;
+            frame_wakes=frames_on_wake=0;
+#endif
 #ifdef MINECOME_HUD_REPEAT_SESSION
             producer.reset(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,identity.producer_pid));
             if(!producer||st::process_start(producer.value)!=identity.producer_start){end("producer_identity",identity.run);return;}
@@ -707,6 +726,17 @@ struct Service {
                 }
                 std::shared_ptr<const st::Frame> next;
                 const auto result=channel.poll(next);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                if(frame_woke){
+                    ++frame_wakes;
+                    if(next)++frames_on_wake;
+                    // The orientation wake or fallback poll may have won
+                    // the race and already consumed this exact frame. Back
+                    // off for one normal wait, never the rest of the run.
+                    else skip_frame_wait=true;
+                    frame_woke=false;
+                }
+#endif
                 if (result == st::Poll::closed || result == st::Poll::failed) {
                     // Withdraw rendered ownership immediately. Keep only the
                     // closed input mapping briefly so the real client tick can
@@ -869,8 +899,12 @@ struct Service {
                 }
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
                 if(view_ready && input_created && inputs.status().state==1){
-                    const HANDLE events[]={stop.value,view_ready.value};
-                    if(WaitForMultipleObjects(2,events,FALSE,5)!=WAIT_FAILED)continue;
+                    const HANDLE events[]={stop.value,view_ready.value,frame_ready.value};
+                    const auto wake=WaitForMultipleObjects(frame_ready&&!skip_frame_wait?3:2,events,FALSE,5);
+                    skip_frame_wait=false;
+                    frame_woke=wake==WAIT_OBJECT_0+2;
+                    if(wake!=WAIT_FAILED)continue;
+                    frame_ready.reset();
                 }
 #endif
                 WaitForSingleObject(stop.value,5);
@@ -2088,6 +2122,13 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
         service->renderer_module=reshade_module;
 #endif
         if (!service->stop || service->config.empty()) throw std::runtime_error("service_init");
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        // ReShade selective-r5 addon_manager.cpp:295-297 runs AddonInit outside
+        // DllMain. d3d12_device.cpp:37-39,3317-3329 loads add-ons before device
+        // init and only announces a root layout at creation. Finish the pinned
+        // checks here so layout events cannot race the background DXC load.
+        if(!service->verify_startup())throw std::runtime_error("tools_identity");
+#endif
         service->worker=std::thread([] { service->run(); });
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         depth::register_callbacks();

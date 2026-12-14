@@ -760,7 +760,7 @@ cover block models, including their terrain depth test. Moving entities and
 the outline use the main view. The separate 1280×720 foreground is unchanged.
 Surfaces revealed by a change of position may still need a new frame.
 
-Play writes ASCII `MCV1` at image header offset 188 to request orientation
+Play writes ASCII `MCV1` or `MCV2` at image header offset 188 to request orientation
 feedback. An active v6 input host can then return `MCV1` at 104, the original
 presentation UTC in milliseconds at 108 and signed 16-bit normalized forward
 and up triples at 116 and 122 in KCD coordinates. These fields are little-endian.
@@ -768,7 +768,8 @@ All zeroes mean no feedback. Only a verified presentation can supply these
 axes, and only a newer sample at most 100ms old can affect the next world draw.
 The presentation wakes the host worker to copy the latest sample under the
 existing channel lock. Java polls at 1 ms while receiving orientation feedback
-and at 5 ms otherwise. No input acknowledgement or expiry time is renewed
+and at 5 ms otherwise. A new draw can also wake that reader while the
+render thread prepares the scene. No acknowledgement or expiry time is renewed
 by rendering the same image.
 The render callback never waits for the worker. Position, lens, perspective,
 hover, clicks and movement still use the original game-thread checks.
@@ -785,6 +786,13 @@ does not count toward the next interval. An unsupported path,
 missing binding or failed write uses the game log instead. After a logged
 reply the worker ignores any XML left over for that run.
 
+After a direct reply the movement worker keeps one loopback connection
+for camera requests. Each command still checks the exact process, start
+time and listener. A lost response cannot trigger a transparent reconnect
+and resend the command. Cleanup uses independent requests. Repeated
+pose files only skip parsing if they exactly match the last validated
+and dispatched pose in the same worker. Neither path extends a lease.
+
 On the log path the bridge can publish an accepted walking direction while
 the next standalone request is in flight. Both paths check freshness again
 before the file rename. Each request needs its own acknowledgement. The
@@ -798,16 +806,19 @@ full-size colour and depth copy. The timestamp comes from the world draw.
 
 Play first checks the readback fence after flushing the hidden window.
 If the image is still pending and the vanilla limiter has at least 6 ms
-left, Play takes one 2 ms portion of that wait and polls again. The outer
+left, Play takes 1 ms of that wait and polls again. If the GPU is still
+busy it can retry once when at least 5 ms remain. The outer
 Minecraft 1.21.1 loop recomputes the remaining wait against its original
 deadline. No busy wait or synchronous readback is added. This does not
 change the frame cap or the recording fixtures' cadence.
 
-The encoder reads pairs of fully transparent or fully opaque pixels at the
-start of each colour row. At the first mixed pair it converts the rest of
-that row one pixel at a time. Transparent pixels overwrite the previous
-buffer with zeroes, and the separate depth plane keeps every raw float bit.
-The wire format and resolution are unchanged.
+Connected WorldBlocks enables [raw layers](../protocol/HUD_STREAM.md)
+only on matching 1280×720 surround frames. This removes the Java
+alpha conversion and the second full-size scratch image on that path.
+The native worker reverses rows and clamps colour during its existing
+copy. Other frames use the original encoder. The optional frame-ready
+event wakes the native worker after publication. The 5 ms polling
+fallback and all timestamp and channel checks remain in force.
 
 After the foliage verifier, run
 `Test-KcdWorldReprojectionEvidence.ps1 -EvidenceDirectory <saved-evidence-directory>`.
@@ -921,8 +932,23 @@ at three look directions for each of four Minecraft captures. It tests
 both the original eye and an additional 10 cm translation. Each reduced
 draw that fits must exactly match full geometry. The ray-box reference
 scores silhouette overlap, centre error and checker detail. It excludes
-the brick row from black/white classification. The background is clear,
-so live foliage occlusion and physical display blur are separate checks.
+the brick row from black/white classification. Each translated view is
+also drawn against synthetic stems and leaves with one-pixel openings.
+At 35 cm every covered wall pixel must vanish. At 1.5 m some walls
+cross the mask. Every pixel must match the result predicted by the
+rendered depth with the shader's 3 cm host-depth bias. The replay
+separately reports disagreements with independent ray-box geometry
+at those crossings and the largest depth difference for visible walls.
+Pixels in the openings must match the clear background pass exactly.
+This does not measure live foliage coverage or physical display blur.
+
+Once the guest has saved and exited, the same tools process can supply
+a comparison with Play inactive. Run
+`./scripts/Measure-KcdCourtyardBaseline.ps1 -EvidenceDirectory <saved-directory> -ExpectedGamePid <pid>`.
+It follows the recorded eye path for the same 21-second pan and reports
+three five-second intervals of KCD2 engine frames. The installed add-on
+remains loaded. The live comparison uses compositor submissions, so the
+difference estimates cost and does not isolate a specific thread.
 
 For developer CPU profiling, launch the test game with `MINECOME_DEPTH_PROFILE=1`
 in that process's environment. Its run-filtered ReShade log then contains
