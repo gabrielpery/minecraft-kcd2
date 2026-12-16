@@ -10,6 +10,10 @@ $hit=[ordered]@{seq=1;token=1;damage_mc=2.;damage_fraction=.1;weapon='minecraft:
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;hurt_ack=0;hit=$hit}
 function Write-Snapshot($v){[IO.File]::WriteAllText($file,($v|ConvertTo-Json -Depth 8 -Compress))}
 try{
+ Assert-GameplayCombatKeys ([pscustomobject]@{b=1;a=2}) @('a','b')
+ foreach($fields in @(@{a=1},@{a=1;b=2;c=3},@{A=1;b=2},@{'a,b'=1})){
+     Refuses {Assert-GameplayCombatKeys ([pscustomobject]$fields) @('a','b')}
+ }
  Write-Snapshot $valid;$s=Read-GameplayCombatSnapshot $file $id $now;Require ($s.hit.damage_fraction -eq .1) 'Damage fraction changed.'
  Require ($null -eq (Read-GameplayCombatSnapshot $file $id ($now+501))) 'Stale guest renewed.'
  foreach($field in @('schema','target_pid','seq','utc_ms','hurt_ack')){$old=$valid[$field];$valid[$field]=[string]$old;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$valid[$field]=$old}

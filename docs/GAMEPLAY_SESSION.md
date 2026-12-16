@@ -920,12 +920,14 @@ or expired sample cannot be replaced with cached aim. Run
 the direct camera channel and the log fallback without either game.
 
 After one confirmed direct sample, the worker can prepare a pair of
-camera messages in memory while waiting for HTTP. A file notification
-is only a hint. The worker still requires a successful response, drains
-the log for rejections, checks the session and sequence and uses the
-original dispatch timestamp. If the notification is missing or the file
-is incomplete, the normal read path stays active. The count of prepared
-replies is a subset of direct replies.
+camera messages while waiting for HTTP. Both temporary files are written
+and flushed with exclusive handles. A file notification is only a hint.
+The worker still requires a successful response, drains the log for
+rejections, checks the session and sequence and uses the original dispatch
+timestamp. It checks freshness again before each atomic rename, first
+aim and then movement. A failed preparation discards both temporary
+files. A missed notification or incomplete XML uses the normal read path.
+The count of prepared replies is a subset of direct replies.
 
 Replay the saved run with
 `./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory <saved-directory>`.

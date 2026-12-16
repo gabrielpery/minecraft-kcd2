@@ -1,4 +1,80 @@
-# MineCome progress — 2026-12-14
+# MineCome progress — 2026-12-16
+
+## Lighting reuse and early camera writes
+
+**Implemented and compiled.** Play shares Minecraft's block lighting
+cache across panels of a single world draw. It clears the cache before
+items and entities, including on a failed block draw. The lens,
+texture resolution, block positions and depth passes remain unchanged.
+The movement worker writes its two private files while the
+direct request is in flight. Publication still requires the original
+timestamps and acceptance checks. Combat schema checks now compare
+exact field names without sorting.
+
+**Controlled comparisons.** The 60-block courtyard ran eight 15-second
+standing intervals at a 60 FPS Minecraft limit. The order was default,
+cache, cache with 40 ms polling, 40 ms polling, then the reverse.
+Minecraft averaged 0.415 CPU cores with the lighting cache and 0.492
+without it. The equivalent KCD2 rates were 103.26 and 103.18 FPS. Those
+small FPS differences are within the variation between passes.
+The 40 ms request interval saved 0.071 cores in the bridge and gained
+0.63 KCD2 FPS on average. Play retains 20 ms for more frequent aim
+and movement updates. The diagnostic camera driver shares the bridge
+process and each process measurement includes all its threads.
+
+In a second run, waiting directly on an OpenGL fence during Minecraft's
+existing limiter slots lowered median transfer time from 5 to 4 ms,
+but p95 direction age rose from 18 ms to 26–27 ms. KCD2 also fell from
+103.37 to 102.50 FPS across the paired pans. Removed the fence waits and
+both sets of experiment switches.
+
+A trial that delayed terrain setup until the first model in each side
+panel measured 100.33 KCD2 FPS walking at 58.96 Minecraft FPS, with
+115.29 FPS after exit. The earlier walk measured 101.36 FPS and 115.90
+after exit. The difference is small and the comparison cannot isolate
+this change, so the extra rendering branch was removed.
+
+**Live release check.** Both standing pans and the walk kept the
+Minecraft limit at 60 FPS. The engine and Minecraft counters covered
+the middle 15 seconds of each 20-second route.
+
+| Route | KCD2 FPS | Minecraft rendered / published FPS | Direction age at publication, median / p95 |
+| --- | ---: | ---: | ---: |
+| Standing 1 | 104.74 | 59.20 / 59.20 | 12 / 18 ms |
+| Standing 2 | 105.41 | 59.18 / 59.18 | 12 / 17 ms |
+| Walking | 103.72 | 59.14 / 59.14 | 12 / 17 ms |
+
+After exit KCD2 ran at 115.40 FPS. The walk added 0.976 ms per frame.
+Reaching 114 FPS under those conditions would require recovering another
+0.87 ms. The 14 December walk measured 101.36 FPS at 59.11 Minecraft FPS
+and 12 / 19 ms. Its preceding phases included unlimited rendering. The
+different warmup and session variation limit comparisons. Direction age
+runs from KCD2's axis sample to Minecraft publication and excludes physical
+input and display. In the separate movement path, 813 requests during the
+walk took 11 / 18 ms to publish aim and 12 / 19 ms to publish movement,
+down from 12 / 20 and 13 / 21 ms, respectively.
+
+**Verification.** KCD2 reprojected all 3,044 frames in the measured turns
+without a rejected basis or skipped world frame. The walk covered 23.19 m
+in Minecraft and 23.36 m in KCD2, peaking at 232.8°/s. All 5,593 paired
+depth transfers used the GPU. Four saved frames replayed with at most
+0.171 px centre error, over 99.99% checker accuracy and no occlusion
+leaks. These checks cover saved images and frame counters. There was no
+manual assessment of motion. The earlier attempt lost foreground focus
+and stopped safely before the baseline. It is excluded.
+
+The 19-transition upload replay and all 52 native tests passed. The Java
+HUD, movement and wire tests passed, as did the PowerShell movement,
+combat, workload and rate checks. The launcher passed preflight. All 27
+Play files and 21 source save files matched their pre-test hashes.
+
+Local evidence under `runtime/evidence`
+
+- Lighting and interval comparison, `gameplay-kcd-20261216-163449-f3fcb3d259e444689086cc565c5f81d1`
+- Fence wait comparison, `gameplay-kcd-20261216-164127-e12278e249cb41e39ed93afa76cab477`
+- Deferred terrain setup, `gameplay-kcd-20261216-164631-c1e97472409644ef9817831143a562f6`
+- Interrupted when KCD2 lost focus, excluded, `gameplay-kcd-20261216-165210-b5eeb122fdf94919ac5c09d16ccb2adf`
+- Release at 60 FPS, `gameplay-kcd-20261216-232657-7866b0f2a8a94f8ea04af96b553c3aed`
 
 ## Release check for the camera and side panels
 

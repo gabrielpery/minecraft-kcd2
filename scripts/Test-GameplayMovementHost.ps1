@@ -517,16 +517,33 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     if($delayHttp){$Shared['FixtureBeforeSend']=[IO.File]::Exists($ViewFile)}
     if($AfterDispatch){
         $mockHttp=[Threading.Tasks.TaskCompletionSource[bool]]::new()
-        if($Context.FixtureFault -notin @('direct','direct_failed_http') -or $r.seq -eq 3){$mockHttp.SetResult($true)}
+        if($Context.FixtureFault -notin @('direct','direct_failed_http') -or $r.seq -gt 3){$mockHttp.SetResult($true)}
+        $partial=$Context.FixtureFault -eq 'direct' -and $r.seq -eq 3
+        if($partial){
+            # Fail the second private write after staging aim. Only this
+            # mock dispatch sees the override. The regular read must retry.
+            function Get-CameraViewBytes($view){
+                if(!$staged.Aim.Length){throw 'Expected an in-flight aim.'}
+                $Shared['FixturePartial']=$true
+                $staged.View.Dispose()
+                return ,([byte[]]@(1))
+            }
+        }
         $null=& $AfterDispatch $mockHttp.Task
+        if($partial -and ($staged.Prepared -or $staged.Aim -or $staged.View -or
+            [IO.File]::Exists($aimTemp) -or [IO.File]::Exists($temp))){throw 'Partial camera pair survived a failed write.'}
         if($Context.FixtureFault -in @('direct','direct_failed_http') -and $r.seq -eq 2){
-            if(!$staged.Prepared -or $staged.Prepared.Sequence -ne 2 -or !$staged.Prepared.AimBytes -or !$staged.Prepared.ViewBytes){throw 'Missing in-flight camera preparation.'}
+            if(!$staged.Prepared -or $staged.Prepared.Sequence -ne 2 -or !$staged.Aim.Length -or !$staged.View.Length){throw 'Missing in-flight camera preparation.'}
+            foreach($private in $staged.Aim,$staged.View){
+                try{[void][IO.File]::ReadAllBytes($private.Name);throw 'Private camera bytes were readable during HTTP.'}
+                catch [IO.IOException]{if(($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32){throw}}
+            }
         }
         if($mockHttp.Task.IsCompleted -and $staged.Prepared){throw 'A completed request should take the normal read path.'}
         $null=$mockHttp.TrySetResult($true)
     }
     if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_failed_http','direct_fallback') -and $r.event -eq 'view' -and $r.seq -eq 2){
-        if(!$staged.Aim -or !$staged.View -or $staged.Aim.Length -or $staged.View.Length -or
+        if(!$staged.Aim -or !$staged.View -or (!$staged.Prepared -and ($staged.Aim.Length -or $staged.View.Length)) -or
            (Read-GameplayAimSnapshot $aimFile).seq -ne 1 -or (Read-GameplayAimSnapshot $ViewFile).seq -ne 1){
             throw 'Camera staging exposed an unacknowledged sample.'
         }
@@ -675,6 +692,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 Require ($s.ViewTiming.DirectReplies -ge 3 -and $s.ViewTiming.LogReplies -eq 0) 'Direct view was not consumed exactly once.'
                 Require ($s.ViewTiming.PreparedReplies -ge 1 -and $s.ViewTiming.PreparedReplies -le $s.ViewTiming.DirectReplies-2) 'Expected both prepared and ordinary direct camera reads.'
                 Require ($shared.ContainsKey('FixtureEarlyPair')) 'The direct camera never exercised early paired publication.'
+                Require ($shared.ContainsKey('FixturePartial') -and (Read-GameplayAimSnapshot $viewFile).seq -ge 3 -and
+                    (Read-GameplayAimSnapshot $aimFile).seq -ge 3) 'Failed staging prevented a validated camera retry.'
                 Require ($shared.ContainsKey('FixtureColdRead') -and $combatState.GuestSequence -eq 1 -and
                     $combatState.GuestUtcMs -eq $shared['FixtureColdRead']) 'Cold pose handling lost a newer valid snapshot.'
                 Require (@($commands|Where-Object {$_.Contains('GameplayMovementPose(') -and $_.Contains('GameplayMovementSample(')}).Count -ge 2) 'Direct samples were not batched with available poses.'

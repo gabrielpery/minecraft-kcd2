@@ -10,6 +10,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
+import net.minecraft.client.render.block.BlockModelRenderer;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.VertexConsumer;
@@ -93,37 +94,48 @@ public final class GameplayWorldRenderer {
         modelView.pushMatrix();
         try {
             modelView.identity();RenderSystem.applyModelViewMatrix();
-            if(surround){
-                // All six views share one position, lighting update, world
-                // snapshot and readback. These five tiles contain blocks only.
-                for(int column=0;column<tiles.size();column++){
-                    var tile=tiles.get(column);var face=tile.face();
-                    var planes=tile.planes();
-                    // A near-plane crossing conservatively packs a full face.
-                    // Leave empty children clear without renumbering the strip.
-                    boolean occupied=false;
-                    for(var pos:blocks.keySet()){
-                        if(GameplayBlockViews.visible(planes,pos,view.origin())){occupied=true;break;}
+            // Yarn 1.21.1+build.3 SectionBuilder.build (46,419) shares the
+            // thread-local AO and light samples across adjacent block draws.
+            // These panels use one world snapshot. Never cache across frames.
+            boolean cacheLighting=blocks.size()>1;
+            int rendered,terrainOccluders;
+            MatrixStack matrices;
+            if(cacheLighting)BlockModelRenderer.enableBrightnessCache();
+            try {
+                if(surround){
+                    // All six views share one position, lighting update, world
+                    // snapshot and readback. These five tiles contain blocks only.
+                    for(int column=0;column<tiles.size();column++){
+                        var tile=tiles.get(column);var face=tile.face();
+                        var planes=tile.planes();
+                        // A near-plane crossing conservatively packs a full face.
+                        // Leave empty children clear without renumbering the strip.
+                        boolean occupied=false;
+                        for(var pos:blocks.keySet()){
+                            if(GameplayBlockViews.visible(planes,pos,view.origin())){occupied=true;break;}
+                        }
+                        if(!occupied)continue;
+                        RenderSystem.viewport(column*256,0,256,160);
+                        RenderSystem.setProjectionMatrix(new Matrix4f().setFrustum(tile.x(tile.left()),tile.x(tile.right()),
+                                tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
+                        var side=rotation(face.forward(),face.up());
+                        GameplayTerrainDepth.render(side,view.origin(),surface,planes);
+                        panels.draws+=drawBlocks(client,view.origin(),side,blocks,planes,submitted,panels);
+                        vertices.draw();
                     }
-                    if(!occupied)continue;
-                    RenderSystem.viewport(column*256,0,256,160);
-                    RenderSystem.setProjectionMatrix(new Matrix4f().setFrustum(tile.x(tile.left()),tile.x(tile.right()),
-                            tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
-                    var side=rotation(face.forward(),face.up());
-                    GameplayTerrainDepth.render(side,view.origin(),surface,planes);
-                    panels.draws+=drawBlocks(client,view.origin(),side,blocks,planes,submitted,panels);
-                    vertices.draw();
+                    RenderSystem.viewport(0,160,1280,560);
                 }
-                RenderSystem.viewport(0,160,1280,560);
+                // The normal lens keeps all 720 rows when no side panels are needed.
+                // HUD and hands are later rendered at the original 1280 by 720.
+                RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
+                    (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
+                matrices=rotation(view.forward(),view.up());
+                var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
+                terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
+                rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted,null);
+            } finally {
+                if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
-            // The normal lens keeps all 720 rows when no side panels are needed.
-            // HUD and hands are later rendered at the original 1280 by 720.
-            RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)view.verticalFovRadians(),
-                (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
-            var matrices=rotation(view.forward(),view.up());
-            var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
-            int terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
-            int rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted,null);
             if(submitted!=null)rendered=submitted.size();
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);

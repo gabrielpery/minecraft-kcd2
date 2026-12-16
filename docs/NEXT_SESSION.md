@@ -1,6 +1,38 @@
-# Resume checkpoint — 14 December 2026
+# Resume checkpoint — 16 December 2026
 
 ## Walking and fast camera turns
+
+Use `Play-MineCome.cmd` with the existing
+`runtime/hud-play-input-ready-20261214-b` bundle. This change uses the
+Java and PowerShell sources. No native reinstall is needed.
+Keep 60 as the Play default. See [the latest comparison](PROGRESS.md#lighting-reuse-and-early-camera-writes)
+and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
+
+```powershell
+$run = 'runtime/evidence/gameplay-kcd-20261216-232657-7866b0f2a8a94f8ea04af96b553c3aed'
+& ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
+& ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth -RequireInputWake
+& ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
+Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
+```
+
+Use the 14 December procedure below with `-MinecraftFpsSweep 60,60,60`
+for the release sequence. Keep the Play save out of all replay tests.
+
+The latest walk measured 103.72 KCD2 FPS with 59.14 Minecraft FPS.
+KCD2 reached 115.40 after exit. Direction age was 12 / 17 ms at
+publication. Movement requests took 12 / 19 ms to reach the movement
+file. The cache reduced guest CPU work on the paired pans. Slower
+camera requests and blocking GPU waits were tested and removed.
+One earlier run lost focus. Use the completed run above for comparisons.
+
+The next experiment should isolate background work with unchanged
+visual coverage. Measure integrated server and render thread CPU time
+during the same intervals before changing simulation distance. The guest
+currently reports 12 chunks for both view and simulation. Reducing the
+radius could affect distant builds and ticking, so both were left alone.
+
+## Previous run on 14 December
 
 Run `Play-MineCome.cmd`. The installed bundle is
 `runtime/hud-play-input-ready-20261214-b`. Keep the logged-in user's Play world out

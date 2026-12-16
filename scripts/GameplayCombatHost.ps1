@@ -10,7 +10,10 @@
 function Test-GameplayCombatNumber($Value){$Value -is [ValueType] -and $Value -isnot [bool] -and [double]::IsFinite([double]$Value)}
 function Test-GameplayCombatInteger($Value,[long]$Min,[long]$Max){(Test-GameplayCombatNumber $Value) -and $Value -eq [Math]::Floor([double]$Value) -and $Value -ge $Min -and $Value -le $Max}
 function Assert-GameplayCombatKeys($Value,[string[]]$Keys){
-    if($null -eq $Value -or (($Value.PSObject.Properties.Name|Sort-Object)-join ',') -cne (($Keys|Sort-Object)-join ',')){throw 'Gameplay combat fields differ.'}
+    # Exact field names, independent of order. Avoid sorting twice per
+    # packet and don't let one comma-bearing key stand in for two fields.
+    $expected=[Collections.Generic.HashSet[string]]::new($Keys,[StringComparer]::Ordinal)
+    if($null -eq $Value -or !$expected.SetEquals([string[]]@($Value.PSObject.Properties.Name))){throw 'Gameplay combat fields differ.'}
 }
 function Assert-GameplayCombatJson($Element){
     if($Element.ValueKind -eq [Text.Json.JsonValueKind]::Object){

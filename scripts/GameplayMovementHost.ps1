@@ -450,7 +450,7 @@ function Get-GameplayMovementWorker {
         $cancelWait=$Token.WaitHandle
         $temp=$ViewFile+'.'+$run+'.tmp'
         $aimFile=Join-Path (Split-Path -Parent $ViewFile) 'gameplay-aim.json';$aimTemp=$aimFile+'.'+$run+'.tmp'
-        # Only one camera request may own staging files. Open empty, private
+        # Only one camera request may own staging files. Open exclusive, private
         # siblings while the game thread is servicing a proven direct channel.
         # No data or timestamp is published before the response passes checks.
         $staged=@{Aim=$null;View=$null;Signal=$null;Prepared=$null}
@@ -470,7 +470,7 @@ function Get-GameplayMovementWorker {
             $staged.Aim=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
             $staged.View=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
             # SaveXML often finishes several milliseconds before HTTP. Use
-            # that time for parsing and encoding only. Missed notifications,
+            # that time for parsing, encoding and private writes. Missed notifications,
             # partial writes and stale sequences take the normal read path.
             if($staged.Signal -and $staged.Signal.Arrived($ResponseTask) -and !$Token.IsCancellationRequested){
                 try{
@@ -480,11 +480,15 @@ function Get-GameplayMovementWorker {
                         $draft=@{Sequence=$viewSequence;RequestedUtcMs=$wire.RequestedUtc;Receipt=$early
                             ParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                             ParseMs=$stopwatch.Elapsed.TotalMilliseconds-$earlyAt}
-                        $draft.AimBytes=Get-CameraAimBytes $early $draft
-                        $draft.ViewBytes=Get-CameraViewBytes $draft
+                        # Both handles remain exclusive. A failed response,
+                        # rejection or expired sample must never rename either.
+                        $staged.Aim.Write((Get-CameraAimBytes $early $draft))
+                        $staged.View.Write((Get-CameraViewBytes $draft))
+                        $staged.Aim.Flush($false)
+                        $staged.View.Flush($false)
                         $staged.Prepared=$draft
                     }
-                }catch{$staged.Prepared=$null}
+                }catch{Clear-CameraStaging} # Discard any partially written pair.
             }
         }
         $respawnFile=Join-Path (Split-Path -Parent $PoseFile) 'respawn-ack.json';$respawnTemp=$respawnFile+'.'+$run+'.tmp';$respawnState=New-GameplayRespawnHostState
@@ -506,11 +510,10 @@ function Get-GameplayMovementWorker {
         }
         function Publish-Aim($Receipt,$Request){
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){return 0L}
-            if($Request.Timing['Prepared']){$bytes=$staged.Prepared.AimBytes}
-            else{$bytes=Get-CameraAimBytes $Receipt $Request}
             $f=$staged.Aim
             if(!$f){$f=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
-            try{$f.Write($bytes)}finally{$f.Dispose();$staged.Aim=$null}
+            try{if(!$Request.Timing['Prepared']){$f.Write((Get-CameraAimBytes $Receipt $Request))}}
+            finally{$f.Dispose();$staged.Aim=$null}
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$Request.RequestedUtcMs -gt 250){[IO.File]::Delete($aimTemp);return 0L}
             Publish-GameplayMovementView $aimTemp $aimFile
             return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -522,11 +525,10 @@ function Get-GameplayMovementWorker {
         function Publish-AcceptedView($AcceptedView){
             # A slow process gate or file write cannot renew the original camera.
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){return}
-            if($AcceptedView.Timing['Prepared']){$bytes=$staged.Prepared.ViewBytes}
-            else{$bytes=Get-CameraViewBytes $AcceptedView}
             $f=$staged.View
             if(!$f){$f=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
-            try{$f.Write($bytes);$f.Flush($false)}finally{$f.Dispose();$staged.View=$null}
+            try{if(!$AcceptedView.Timing['Prepared']){$f.Write((Get-CameraViewBytes $AcceptedView));$f.Flush($false)}}
+            finally{$f.Dispose();$staged.View=$null}
             if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$AcceptedView.RequestedUtcMs -gt 250){[IO.File]::Delete($temp);return}
             Publish-GameplayMovementView $temp $ViewFile
             $AcceptedView.ViewPublicationUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -688,6 +690,7 @@ function Get-GameplayMovementWorker {
                 $query.AckUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                 if($query.Timing['Direct']){$viewTiming.DirectReplies++}else{$viewTiming.LogReplies++}
                 if($query.Timing['Prepared']){$viewTiming.PreparedReplies++}
+                elseif($staged.Prepared){Clear-CameraStaging} # The log or a different reply won.
                 if($WorldBlocks){$query.AimPublicationUtcMs=Publish-Aim $r $query}
                 # Pair walking with aim before the next pose pass. A direct
                 # publication is attempted only once, even on expiry.
