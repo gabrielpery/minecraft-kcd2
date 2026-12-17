@@ -1,6 +1,7 @@
 # Sustained HUD/inventory, with an explicit Minecraft walking profile.
 [CmdletBinding()]
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
+ [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -115,7 +116,7 @@ try{
  if($RespawnCheck){$arguments+='-RespawnCheck'}
  if($TntCheck){$arguments+='-TntCheck'}
  if($TntCombatCheck){$arguments+='-TntCombatCheck'}
- if($FurnaceCheck){$arguments+='-FurnaceCheck'}
+ if($FurnaceCheck){$arguments+=@('-FurnaceCheck','-FurnaceKind',$FurnaceKind)}
  if($StorageCheck){$arguments+='-StorageCheck'}
  if($ElytraCheck){$arguments+='-ElytraCheck'}
  if($CraftingCheck){$arguments+='-CraftingCheck'}
@@ -327,9 +328,8 @@ try{
   $f=$session.fixture
   if($f.kind -cne 'minecome_gameplay_furnace_fixture_v1' -or $f.mode -cne 'furnace-native' -or $f.result -cne 'passed' -or $f.failure -or
    -not $f.actual_minecraft -or $f.standalone_scripted -or $f.native_input_verified -or $f.position_writes_used){throw 'Native furnace fixture identity/scope differs.'}
-  foreach($flag in @('furnace_placement_verified','furnace_open_verified','smelting_verified','fuel_consumption_verified','inventory_suppression_verified','output_collection_verified','render_pixels_verified')){
-   if($f.$flag -ne $true){throw "Native furnace capability missing: $flag"}
-  }
+  . (Join-Path $PSScriptRoot 'GameplayFurnaceChecks.ps1')
+  Assert-GameplayFurnaceRecipe -Fixture $f -FurnaceKind $FurnaceKind
  }
  if($CraftingCheck){
   $f=$session.fixture

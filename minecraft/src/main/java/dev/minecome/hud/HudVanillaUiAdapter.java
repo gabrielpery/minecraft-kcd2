@@ -34,7 +34,8 @@ final class HudVanillaUiAdapter {
         for(int button=0;button<2;button++)if(pointer.awaitingRelease(button))next.pointer.press(button);
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
-    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen || screen instanceof FurnaceScreen ||
+    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
+        screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container && container.getScreenHandler().getRows()==3;}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
@@ -106,10 +107,10 @@ final class HudVanillaUiAdapter {
         // inventory state, but never admit a detached/stale crafting screen.
         if(current instanceof CraftingScreen crafting && (crafting.getScreenHandler()!=client.player.currentScreenHandler || crafting.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Crafting screen handler ownership changed");
-        // FurnaceScreen inherits ordinary HandledScreen slot/close behavior;
+        // The three vanilla AbstractFurnaceScreen subclasses inherit HandledScreen slot/close behavior.
         // recipes, fuel and stored contents remain on its actual server handler.
         // Inspected runtime/evidence/furnace-source-20261108/FurnaceScreen.txt.
-        if(current instanceof FurnaceScreen furnace && (furnace.getScreenHandler()!=client.player.currentScreenHandler || furnace.getScreenHandler().syncId<=0))
+        if(current instanceof AbstractFurnaceScreen<?> furnace && (furnace.getScreenHandler()!=client.player.currentScreenHandler || furnace.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Furnace screen handler ownership changed");
         // BarrelBlockEntity.createScreenHandler uses the vanilla 9x3 handler.
         // Source: runtime/evidence/barrel-source-20261117/. Slot packets, cursor

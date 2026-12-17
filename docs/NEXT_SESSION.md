@@ -1,38 +1,37 @@
 # Resume checkpoint — 17 December 2026
 
-## Walking and fast camera turns
+## Play and next gameplay step
 
-Use `Play-MineCome.cmd` with the existing
-`runtime/hud-play-input-ready-20261214-b` bundle. No reinstall needed.
-Keep the 60 FPS limit and the original simulation and view distances.
-See [the server comparison](PROGRESS.md#background-server-work-and-camera-updates)
-and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
+Run `Play-MineCome.cmd` with the existing `runtime/hud-play-input-ready-20261214-b`
+bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
+distances at 12 chunks. Keep the Play save out of replay tests.
+
+Furnaces, blast furnaces and smokers are now playable. See
+[controls and recipes](GAMEPLAY_SESSION.md#furnace-smelting) and
+[automated results](PROGRESS.md#blast-furnaces-and-smokers).
+The next suggested survival feature is enchanting. Start with the real
+enchanting table, inventory clicks, lapis and XP consumption and persistent
+enchanted tools. Check block-entity rendering and bookshelf power before
+claiming full support. Reuse isolated saves and scripted controls.
+
+## Performance checkpoint
+
+The PowerShell bridge pass is complete. Pause tuning unless a new regression
+or a reproducible bottleneck justifies another comparison. The final walk
+ran at 102.11 KCD2 FPS and 59.17 published Minecraft FPS with 12 / 18 ms
+median / p95 direction age. All 2,983 measured turn frames reprojected.
+See [the final comparison](PROGRESS.md#powershell-bridge-and-stopping-point-for-tuning).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261217-112407-8a93b2d7b8eb4b6895182b57f267b566'
+$run = 'runtime/evidence/gameplay-kcd-20261217-233319-94e699c8cdf84d879b8ddedd0b3bf69e'
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth -RequireInputWake
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
-Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
 ```
 
-Use the 14 December procedure below with `-MinecraftFpsSweep 60,60,60`
-for the release sequence. Keep the Play save out of all replay tests.
-
-The 60-block run reprojected all 2,514 measured turn frames.
-The walk reached 102.11 KCD2 FPS and 58.98 Minecraft FPS at 19.99 TPS,
-with 114.96 KCD2 FPS after exit. Median / p95 direction age was
-12 / 18 ms at publication. There was no consistent gain in camera
-latency or KCD2 FPS. Unchanged blocks now cost two evidence writes
-per session. Do not use the age of that file to check WorldBlocks
-liveness. Legacy relay heartbeats continue.
-
-JVM profiling led to smaller combat reads and byte comparisons for
-repeated terrain tiles. The server used about 0.07 of Minecraft's
-0.61 CPU cores during the latest walk. Next, separate the PowerShell
-bridge's camera, combat and terrain costs from the test driver on the
-same route. Preserve cover, tick behaviour and the current camera
-cadence. Skip the simulation range, reader timeout and bulk copy trials.
+For a future comparison, use the 14 December procedure below with
+`-MinecraftFpsSweep 60,60,60`. WorldBlocks evidence updates on change and
+shutdown. Its timestamp alone cannot establish whether Play is running.
 
 ## Previous run on 14 December
 

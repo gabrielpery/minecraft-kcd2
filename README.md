@@ -163,13 +163,11 @@ use scripted guest controls; physical mouse crafting was not newly verified.
 Storage barrels are supported below; other containers and enchanting remain separate work.
 See [crafting controls and automation](docs/GAMEPLAY_SESSION.md#crafting).
 
-Ordinary furnaces now use Minecraft's real smelting screen, fuel and recipes.
-Place one, right-click to load ingredients and fuel, and collect its output.
-Closing the screen leaves its contents in the furnace for the next visit or
-saved session. Its world model tracks facing and burning state. Automated
-Minecraft checks pass fuel consumption, smelting and unfinished-input save/reopen.
-A connected KCD2 check also passes both smelts, screen close/reopen and collection
-with native composition using scripted guest clicks.
+Furnaces, blast furnaces and smokers use Minecraft's own screens, recipes and
+fuel rules. Use a blast furnace for raw iron or a smoker for raw beef. Each
+takes five seconds at 20 TPS. Right-click the placed block, put the ingredient
+above the fuel and take the result from the right. Contents and unfinished
+work survive a normal save and reopen. The block follows its facing and lit state.
 See [furnace controls and automation](docs/GAMEPLAY_SESSION.md#furnace-smelting).
 
 Storage barrels provide Minecraft's real 27-slot inventory in KCD2. Place one,
@@ -237,10 +235,10 @@ See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 an initial palette of solid blocks, including planks, oriented logs, wool,
-concrete, masonry, crafting tables, furnaces, dry slabs/stairs, fences and walls. Minecraft
-renders their actual state models into a transparent layer aligned to KCD2's
-camera; it also owns placement, collision,
-mining and saved block states. Hovered blocks use Minecraft's black shape outline,
+concrete, masonry, crafting tables, furnaces, blast furnaces, smokers, barrels,
+dry slabs/stairs, fences and walls. Minecraft renders their actual state models
+into a transparent layer aligned to KCD2's camera. It also owns placement,
+collision, mining and saved block states. Hovered blocks use Minecraft's black shape outline,
 with the same targeting checks as mining. An automated two-launch Minecraft check places
 dirt, planks, bricks and a sideways log, verifies fourteen model/outline/UI images, reopens
 the same save and breaks all four. Automated live KCD2 checks also place dirt and

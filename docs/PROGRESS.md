@@ -1,5 +1,57 @@
 # MineCome progress — 2026-12-17
 
+## Blast furnaces and smokers
+
+Play now supports both workstations with their own vanilla screen, block
+entity, recipes, fuel and saved contents. Ownership follows changes to the
+lit flag only when the block type and facing agree. The renderer uses the
+existing Minecraft model path. The installed KCD2 bundle is unchanged.
+
+The Java block, HUD input and wire checks passed (459, 366 and 4,085 checks).
+Six standalone Minecraft launches exercised the three recipes in
+[Furnace smelting](GAMEPLAY_SESSION.md#furnace-smelting). Each pair placed a
+workstation, collected a result, saved a second input while burning and
+finished it after reopening the same world. The two new recipes took 100
+ticks each and cobblestone took 200. The verifier rejected 18 deliberately
+mismatched workstation or UI reports. The older ordinary furnace recording
+also passed revalidation.
+
+Two fresh connected KCD2 sessions passed placement, loading fuel, cooking,
+screen close and reopen, collection of both products and clean shutdown.
+KCD2 composited and reprojected 472 frames during the smoker screen and 475
+during the blast furnace screen. Both saved the correct lit block. These
+checks used scripted Minecraft aim and clicks with a live KCD2 camera and
+renderer. Physical mouse input was not retested. Launcher preflight passed
+and all 27 Play save files matched their previous hashes.
+
+Local recordings for `Test-KcdFurnace.ps1 -VerifyEvidenceDirectory` under
+`runtime/evidence` are listed below.
+
+| FurnaceKind | Recording |
+| --- | --- |
+| `smoker` | `gameplay-kcd-20261217-234005-bc0d089e9ee34261ab414081f8102084` |
+| `blast_furnace` | `gameplay-kcd-20261217-234249-82b9e677b0e64ae79b801ac7e09535e9` |
+
+## PowerShell bridge and stopping point for tuning
+
+Play opens a single bounded snapshot for each pose, validates numeric JSON
+tokens and reads camera replies with a bounded XML reader. Nested diagnostic
+snapshots now follow the supervisor's 100 ms interval. Movement and camera
+decisions still run every pass. Idle combat work and repeat scans of completed
+terrain tiles were reduced. Nine focused PowerShell suites passed.
+
+The final 60-block courtyard replay kept the 60 FPS Minecraft cap and both
+distances at 12 chunks. Walking stayed at 102.11 KCD2 FPS. Published Minecraft
+frames rose from 58.98 to 59.17 FPS within run-to-run variation. Direction age
+at publication stayed at 12 ms median and 18 ms p95. This measures the age of
+the sampled direction, excluding display latency. Inactive KCD2 reached
+115.13 FPS. The gap remains. Further tuning needs a measured bottleneck.
+
+The walk covered 22.49 m in Minecraft with turns up to 235.3°/s. All 2,983
+measured turn frames reprojected the world. Four saved-frame checks found
+no depth mismatches or leaks, with block centre error under 0.19 pixels.
+Local evidence is in `runtime/evidence/gameplay-kcd-20261217-233319-94e699c8cdf84d879b8ddedd0b3bf69e`.
+
 ## Background server work and camera updates
 
 Play now shares the immutable ownership map across unchanged ticks

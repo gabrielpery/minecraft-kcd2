@@ -17,6 +17,7 @@ public final class GameplayBlocksPalette {
     private static final Set<String> STAIR_SUFFIXES;
     private static final Set<String> FENCE_SUFFIXES;
     private static final Set<String> WALL_SUFFIXES;
+    private static final Set<String> FURNACE_IDS=Set.of("minecraft:furnace","minecraft:blast_furnace","minecraft:smoker");
     private static final Set<String> FURNACE_STATES;
     private static final Set<String> BARREL_STATES;
     static {
@@ -81,8 +82,8 @@ public final class GameplayBlocksPalette {
         // its block entity changes LIT while retaining orientation and inventory.
         // Source: runtime/evidence/furnace-source-20261108/.
         var furnaces=new HashSet<String>();
-        for(var facing:List.of("north","south","east","west"))for(var lit:List.of(false,true))
-            furnaces.add("minecraft:furnace[facing="+facing+",lit="+lit+"]");
+        for(var id:FURNACE_IDS)for(var facing:List.of("north","south","east","west"))for(var lit:List.of(false,true))
+            furnaces.add(id+"[facing="+facing+",lit="+lit+"]");
         FURNACE_STATES=Set.copyOf(furnaces);
         // Pinned BarrelBlock uses all six FACING directions and OPEN. Its
         // viewer manager changes only OPEN; rendering is the ordinary MODEL
@@ -94,7 +95,7 @@ public final class GameplayBlocksPalette {
         BARREL_STATES=Set.copyOf(barrels);
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(id.equals("minecraft:furnace")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
+    public static boolean supportsBlock(String id){return id!=null&&(FURNACE_IDS.contains(id)||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
     public static boolean supportsState(String state){
         if(state==null)return false;if(PLAIN.contains(state)||furnaceState(state)||barrelState(state)||tntState(state))return true;
         for(var value:List.of("x","y","z")){
@@ -121,5 +122,5 @@ public final class GameplayBlocksPalette {
     }
     public static boolean containerState(String state){return furnaceState(state)||barrelState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(WALLS);all.add("minecraft:furnace");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }

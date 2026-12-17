@@ -8,6 +8,8 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.FurnaceBlockEntity;
+import net.minecraft.block.entity.BlastFurnaceBlockEntity;
+import net.minecraft.block.entity.SmokerBlockEntity;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
@@ -20,6 +22,9 @@ import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
+import net.minecraft.screen.BlastFurnaceScreenHandler;
+import net.minecraft.screen.SmokerScreenHandler;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -355,7 +360,22 @@ public final class GameplayBlocks {
         catch(IllegalArgumentException rejected){return false;}
     }
     private static boolean ignitionItem(PlayerEntity player){var stack=player.getMainHandStack();return stack.isOf(Items.FLINT_AND_STEEL)||stack.isOf(Items.FIRE_CHARGE);}
-    private static boolean workstation(BlockState state){return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BARREL);}
+    private static boolean furnace(BlockState state){
+        return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
+    }
+    private static boolean workstation(BlockState state){return state.isOf(Blocks.CRAFTING_TABLE)||furnace(state)||state.isOf(Blocks.BARREL);}
+    // Yarn 1.21.1+build.3. Each AbstractFurnaceBlock has a distinct block
+    // entity and screen handler. Only the burning flag may change across use.
+    private static boolean furnaceEntity(BlockState state,BlockEntity entity){
+        return state.isOf(Blocks.FURNACE)&&entity instanceof FurnaceBlockEntity ||
+               state.isOf(Blocks.BLAST_FURNACE)&&entity instanceof BlastFurnaceBlockEntity ||
+               state.isOf(Blocks.SMOKER)&&entity instanceof SmokerBlockEntity;
+    }
+    private static boolean furnaceHandler(BlockState state,ScreenHandler handler){
+        return state.isOf(Blocks.FURNACE)&&handler instanceof FurnaceScreenHandler ||
+               state.isOf(Blocks.BLAST_FURNACE)&&handler instanceof BlastFurnaceScreenHandler ||
+               state.isOf(Blocks.SMOKER)&&handler instanceof SmokerScreenHandler;
+    }
     private static boolean expectedStateMatches(Plan plan,String actual){
         return plan.expectedState().equals(actual)||(plan.action()==WORKSTATION_USE&&GameplayBlocksPalette.sameContainer(plan.expectedState(),actual));
     }
@@ -386,7 +406,8 @@ public final class GameplayBlocks {
         if(!GameplayBlocksLedger.allowed(surface,cell(target))||!world.isChunkLoaded(target)||!player.canInteractWithBlockAt(target,0))throw new IllegalArgumentException("outside_build_coverage_or_reach");
         if(action==1){if(!world.getBlockState(target).isAir()&&(!cells.contains(cell(target))||!supported(world.getBlockState(target))))throw new IllegalArgumentException("occupied_target");}
         else if(!cells.contains(cell(target))||!supported(world.getBlockState(target)))throw new IllegalArgumentException("unowned_target");
-        if(world.getBlockState(target).isOf(Blocks.FURNACE)&&!(world.getBlockEntity(target) instanceof FurnaceBlockEntity))throw new IllegalArgumentException("missing_vanilla_furnace");
+        var state=world.getBlockState(target);
+        if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(world.getBlockState(target).isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
     }
     /** Called only on END_SERVER_TICK, including the short orderly-shutdown drain. */
@@ -426,7 +447,7 @@ public final class GameplayBlocks {
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
                         if(plan.action()==WORKSTATION_USE){
                             boolean opened=plan.expectedState().equals("minecraft:crafting_table")?player.currentScreenHandler instanceof CraftingScreenHandler:
-                                GameplayBlocksPalette.furnaceState(plan.expectedState())?player.currentScreenHandler instanceof FurnaceScreenHandler:
+                                GameplayBlocksPalette.furnaceState(plan.expectedState())?furnaceHandler(world.getBlockState(plan.selection().target()),player.currentScreenHandler):
                                 player.currentScreenHandler instanceof GenericContainerScreenHandler container&&container.getRows()==3&&
                                     container.getInventory()==world.getBlockEntity(plan.selection().target());
                             if(opened)confirmed=plan.id();
@@ -468,7 +489,7 @@ public final class GameplayBlocks {
     }
     private void retainContainer(World world,GameplayBlocksLedger.Cell cell){
         var entity=world.getBlockEntity(pos(cell));var state=world.getBlockState(pos(cell));
-        if(!(state.isOf(Blocks.FURNACE)&&entity instanceof FurnaceBlockEntity||state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity))throw new IllegalStateException("Owned container block entity missing");
+        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity))throw new IllegalStateException("Owned container block entity missing");
         var previous=serverContainers.putIfAbsent(cell,entity);
         if(previous!=null&&previous!=entity)throw new IllegalStateException("Owned container block entity replaced");
     }

@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][string]$InstanceDirectory,
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
+ [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','shapes','shapes-resume','depth','connected','connected-resume','shape-walking','player')][string]$FixturePhase='',
@@ -31,6 +32,9 @@ if($RawLayers){
     $arguments+='-PminecomeGameplayRawLayers'
 }
 if($FixturePhase){$arguments+="-PminecomeGameplayFixture=$FixturePhase"}
+if($FurnaceCheck -or $FixturePhase -in 'furnace','furnace-resume'){
+    $arguments+="-PminecomeFurnaceKind=$($FurnaceKind.ToLowerInvariant())"
+}
 if($CourtyardCheck){
  if(!$Connected -or !$WorldBlocks -or !$Explore -or $FixturePhase -or $ThirdPersonWalkingCheck -or $CombatCheck){throw 'Courtyard requires an isolated, connected Play test.'}
  . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')

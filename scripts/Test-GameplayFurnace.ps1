@@ -1,11 +1,14 @@
 # Actual vanilla furnace fuel/recipes through UI clicks and saved block-entity contents.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,
+ [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Furnace check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
+. (Join-Path $PSScriptRoot 'GameplayFurnaceChecks.ps1')
+$FurnaceKind=$FurnaceKind.ToLowerInvariant()
 $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/evidence/gameplay-furnace-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
 [void][IO.Directory]::CreateDirectory($directory)
 $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
@@ -14,7 +17,7 @@ $terrain|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Enc
 $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant();$proofs=[Collections.Generic.List[object]]::new();$passed=$false;$failure=$null
 try{
  foreach($phase in @('furnace','furnace-resume')){
-  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;WorldBlocks=$true;GroundPatchFile=$patch}
+  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;FurnaceKind=$FurnaceKind;WorldBlocks=$true;GroundPatchFile=$patch}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}})
   if($result.Count -ne 1){throw "Missing $phase result."}
@@ -29,7 +32,6 @@ try{
    $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
    $b.failure -or $b.pending -or $b.owned_count -ne 1 -or -not $b.cleanup_complete -or -not $b.controls_released){throw 'Furnace terrain/block cleanup differs.'}
   if($phase -ceq 'furnace'){
-   foreach($flag in @('furnace_placement_verified','furnace_open_verified','smelting_verified','fuel_consumption_verified','input_persistence_verified','inventory_suppression_verified','output_collection_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing furnace capability: $flag"}}
    if(-not $s.new_world -or $b.places -ne 1 -or $b.furnace_opens -lt 1 -or $s.fixture.pointer.mouse_click_calls -lt 4){throw 'Production placement/furnace/UI path was not exercised.'}
    $names=@('smelting','result','closed')
   }else{
@@ -37,6 +39,7 @@ try{
    $names=@('resumed')
   }
   if(($f.images.stage -join '|') -cne ($names -join '|')){throw 'Furnace UI capture stages incomplete.'}
+  Assert-GameplayFurnaceRecipe -Fixture $f -FurnaceKind $FurnaceKind
   foreach($capture in $f.images){
    $image=Join-Path $result[0].EvidenceDirectory $capture.file
    if($capture.file -cne ('furnace-'+$capture.stage+'.png') -or (Get-FileHash -LiteralPath $image).Hash.ToLowerInvariant() -cne $capture.sha256 -or
@@ -46,5 +49,5 @@ try{
  }
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
-finally{[ordered]@{schema=1;kind='minecome_gameplay_furnace_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;launches=$proofs.ToArray()}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
+finally{[ordered]@{schema=1;kind='minecome_gameplay_furnace_verification_v1';furnace_kind=$FurnaceKind;run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;launches=$proofs.ToArray()}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
 Write-Output "GAMEPLAY_FURNACE_PASS evidence=$directory"

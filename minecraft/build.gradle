@@ -45,6 +45,8 @@ loom {
                     vmArgs '-Dminecome.gameplayTntCombatCheck=true'
                 if (project.hasProperty('minecomeGameplayFurnaceCheck'))
                     vmArgs '-Dminecome.gameplayFurnaceCheck=true'
+                if (project.hasProperty('minecomeFurnaceKind'))
+                    vmArgs "-Dminecome.furnaceKind=${project.property('minecomeFurnaceKind')}"
                 if (project.hasProperty('minecomeGameplayElytraCheck'))
                     vmArgs '-Dminecome.gameplayElytraCheck=true'
                 if (project.hasProperty('minecomeGameplayStorageCheck'))

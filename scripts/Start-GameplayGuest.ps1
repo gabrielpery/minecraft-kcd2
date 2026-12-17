@@ -1,6 +1,7 @@
 # Persistent guest foundation. Actual Minecraft window; no KCD launch or input capture.
 [CmdletBinding()]
 param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$InstanceDirectory,
+ [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [string]$EvidenceDirectory,[string]$ReceiverPath,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','shapes','shapes-resume','depth','connected','connected-resume','shape-walking','player')][string]$FixturePhase='',
  [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$PreflightOnly)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -50,6 +51,7 @@ try{
  $childArgs=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Run-GameplayClient.ps1'),'-EvidenceDirectory',$EvidenceDirectory,
  '-InstanceDirectory',$InstanceDirectory,'-Run',$run,'-TargetPid',[string]$PID,'-TargetStart',$targetStart,'-Expires',[string]$expires,'-JavaHome',$JavaHome)
  if($FixturePhase){$childArgs+=@('-FixturePhase',$FixturePhase)}
+ if($FixturePhase -in 'furnace','furnace-resume'){$childArgs+=@('-FurnaceKind',$FurnaceKind)}
  if($Movement){$childArgs+=@('-Movement','-GroundPatchFile',$GroundPatchFile)}
  if($Blocks){$childArgs+='-Blocks'}
  if($Explore){$childArgs+='-Explore'}

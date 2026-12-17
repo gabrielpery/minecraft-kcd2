@@ -1387,26 +1387,32 @@ guest inputs in a fresh supported tools world. It also accepts
 
 ## Furnace smelting
 
-WorldBlocks also supports ordinary Minecraft furnaces. Select a furnace and
-right-click captured ground to place it. Right-click the placed furnace to open
-its actual screen, put ingredients in the top slot and fuel in the lower slot,
-then take the smelted output. Minecraft owns the recipes, fuel duration, cooking
-progress, inventory and experience. The world model follows the furnace's facing
-and lit state.
+Select a furnace, blast furnace or smoker and right-click captured ground to
+place it. Right-click the block to open its Minecraft screen. Put ingredients
+in the top slot and fuel in the lower slot, then take the output on the right.
+Minecraft owns the recipes, fuel duration, cooking progress, inventory and
+experience. The world model follows the block's facing and lit state.
+
+| Workstation | Example input | Result | Time at 20 TPS |
+| --- | --- | --- | --- |
+| Furnace | Cobblestone | Stone | 10 seconds |
+| Blast furnace | Raw iron | Iron ingot | 5 seconds |
+| Smoker | Raw beef | Steak | 5 seconds |
 
 **E** or **Escape** closes the screen. Ingredients, fuel and output stay in the
-furnace, including across save/reopen; closing it does not return its contents
-to the player. Movement and camera input are suppressed while its screen is
-open. Sneak with an item held to place against a furnace instead of opening it.
+workstation when you close its screen or save and reopen the world.
+Movement and camera input pause while its screen is open. Sneak with an
+item held to place against a furnace instead of opening it.
 Normal ownership, reach, captured-terrain and obstruction limits still apply.
-Smokers, blast furnaces and automation are separate work. Storage barrels are
-supported below.
+Automated item transport remains separate work.
 
 `Test-GameplayFurnace.ps1` uses real inventory clicks, waits for vanilla smelting,
 and reopens the same saved furnace to finish another item. `Test-KcdFurnace.ps1`
 exercises the connected path with scripted guest inputs and records native
-composition while the furnace screen is open. Its -VerifyEvidenceDirectory
-option checks an existing run without launching either game again.
+composition while the furnace screen is open. Both scripts accept
+`-FurnaceKind furnace` (default), `-FurnaceKind blast_furnace` or
+`-FurnaceKind smoker`. Pass the same kind to `Test-KcdFurnace.ps1` with
+`-VerifyEvidenceDirectory` to recheck a saved run without launching a game.
 
 ## Storage barrels
 
