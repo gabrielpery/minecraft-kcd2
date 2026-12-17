@@ -76,6 +76,7 @@ public final class GameplayBlocksTests {
         var worker=new GameplayBlocksFiles(root,evidence,workerLedger);
         // Thousands of faster-than-consumer publications replace one latest slot.
         for(int i=3;i<=1002;i++)worker.publish(i,Set.of(high),"{\"revision\":"+i+"}");
+        check(worker.needsSnapshot(1002,false),"Legacy relay still receives a heartbeat for an unchanged build");
         worker.close();long deadline=System.nanoTime()+3_000_000_000L;
         while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(5);
         check(worker.finished()&&worker.failure()==null,"Writer drains and finishes cleanly");
@@ -87,6 +88,7 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksFiles(root,evidence,finalLedger),"Existing session output never adopted");
         Path outside=Files.createDirectories(root.resolve("outside-evidence"));
         reject(()->new GameplayBlocksFiles(root,outside,finalLedger),"Session output stays in evidence directory");
+        worldSnapshotTests(root);
         aimTests(root,save);
         terrainLedgerTests(root);
         worldBlockStateTests(root);
@@ -171,6 +173,24 @@ public final class GameplayBlocksTests {
         var recovered=producer.capture(Map.of(BlockPos.ORIGIN,VoxelShapes.fullCube()));
         check(recovered.complete()&&recovered.generation()>incomplete.generation(),"A complete fresh geometry set recovers with a new generation");
         var cleared=producer.capture(Map.of());check(cleared.complete()&&cleared.generation()==recovered.generation()+1&&cleared.boxes().isEmpty(),"Mining the final obstacle publishes a new complete empty generation");
+        var cells=new LinkedHashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();
+        var moving=new BlockPos.Mutable(2,64,0);
+        cells.put(moving,VoxelShapes.fullCube());cells.put(BlockPos.ORIGIN,VoxelShapes.fullCube());
+        var pair=producer.capture(cells);
+        cells.remove(moving);cells.put(moving,VoxelShapes.fullCube());
+        check(producer.capture(cells)==pair,"Reordered full cubes preserve the snapshot");
+        cells.remove(moving);moving.set(3,64,0);cells.put(moving,VoxelShapes.fullCube());
+        var moved=producer.capture(cells);
+        check(moved.generation()==pair.generation()+1&&!moved.boxes().equals(pair.boxes()),"A reused mutable block position cannot move the cached geometry");
+        cells.put(moving,VoxelShapes.cuboid(0,0,0,1,.5,1));
+        var mixed=producer.capture(cells);
+        check(mixed.generation()==moved.generation()+1&&!mixed.boxes().equals(moved.boxes()),"The same positions with one changed shape invalidate full cubes");
+        cells.put(moving,VoxelShapes.fullCube());
+        var restored=producer.capture(cells);
+        check(restored.generation()==mixed.generation()+1&&restored.boxes().equals(moved.boxes()),"Restoring full cubes repacks the current positions");
+        var unavailable=producer.unavailable();
+        var resumed=producer.capture(cells);
+        check(resumed.complete()&&resumed.generation()==unavailable.generation()+1&&resumed.boxes().equals(restored.boxes()),"Recovery cannot replay a pre-unavailable full-cube generation");
         reject(()->new GameplayCameraCollision.Snapshot(0,true,""),"Zero collision generation rejected");
         reject(()->new GameplayCameraCollision.Snapshot(1,true,"ffff"),"Partial packed box rejected");
         reject(()->new GameplayCameraCollision.Snapshot(1,false,cube.boxes()),"Incomplete collision cannot smuggle partial obstacles");
@@ -194,6 +214,29 @@ public final class GameplayBlocksTests {
         check(first.cameraOrigin().equals(eye)&&!GameplayBlocks.cameraOccludes(first,target,new BlockPos(1,0,0),cube),"Legacy first-person aims preserve the existing eye-ray obstruction behavior");
         check(ray.range()==4.5&&target.distanceTo(camera)>ray.range()&&target.distanceTo(eye)<ray.range(),"Camera offset does not shorten or extend authoritative eye reach");
         reject(()->new GameplayBlocks.Aim(1,1,eye,new Vec3d(1,0,0),4.5001,true,-1,false,camera),"Displaced cameras cannot extend eye reach beyond4.5m");
+    }
+    private static void worldSnapshotTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("snapshot-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var directory=Files.createDirectories(root.resolve("runtime/evidence/snapshots"));
+        var worker=new GameplayBlocksFiles(root,directory,ledger);
+        var output=directory.resolve("gameplay-blocks.json");
+        try{
+            check(worker.needsSnapshot(0,false),"An empty build still publishes its initial snapshot");
+            worker.publish(0,Set.of(),"{\"seq\":1}");
+            check(!worker.needsSnapshot(0,false),"No duplicate WorldBlocks snapshots");
+            long limit=System.nanoTime()+3_000_000_000L;
+            while(worker.writes()==0&&System.nanoTime()<limit)Thread.sleep(2);
+            check(worker.writes()==1&&Files.readString(output).equals("{\"seq\":1}"),"Initial snapshot delivered before close");
+            check(worker.needsSnapshot(1,false),"A new revision wakes the block writer");
+            worker.publish(1,Set.of(),"{\"seq\":2}");
+            check(!worker.needsSnapshot(1,false)&&worker.needsSnapshot(1,true),"Final snapshot bypasses duplicate suppression");
+            worker.publish(1,Set.of(),"{\"seq\":3}");
+        }finally{worker.close();}
+        long limit=System.nanoTime()+3_000_000_000L;
+        while(!worker.finished()&&System.nanoTime()<limit)Thread.sleep(2);
+        check(worker.finished()&&worker.failure()==null&&worker.persistedRevision()==1&&
+                Files.readString(output).equals("{\"seq\":3}"),"Shutdown drains the final revision and receipt");
     }
     private static void worldBlockStateTests(Path root)throws Exception{
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",

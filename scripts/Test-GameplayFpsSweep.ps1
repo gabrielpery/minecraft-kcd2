@@ -54,7 +54,19 @@ try {
         throw 'Used a run as its own reference.'
     }catch{if($_.Exception.Message -notlike '*distinct trials*'){throw}}
 
+    if($null -ne $ok.server_cpu_ms_per_tick){throw 'Missing CPU data was reported as a measurement.'}
+    $rate.threads=@{server_ticks=300;server_cpu_ns=900000000;render_cpu_ns=4080000000;simulation_chunks=12;view_chunks=12}
+    Write-Fixture 'courtyard-rate-1.json' $rate
+    $measured=Measure-Fixture
+    if($measured.server_tps -ne 20 -or $measured.server_cpu_ms_per_tick -ne 3 -or $measured.render_cpu_ms_per_frame -ne 2){
+        throw 'Thread CPU conversion differs.'
+    }
     $cases=@(
+        @($rate.threads,'server_ticks',0,'Invalid thread counters'),
+        @($rate.threads,'server_cpu_ns',-1,'Invalid thread counters'),
+        @($rate.threads,'render_cpu_ns',16000000000,'Invalid thread counters'),
+        @($rate.threads,'simulation_chunks',4,'Invalid thread counters'),
+        @($rate.threads,'view_chunks','12','Invalid thread counters'),
         @($rate,'fps_limit',120,'identity or limit'),
         @($pan,'run',('0'*32),'identity or limit'),
         @($rate,'draw_p50_ms',1010,'Invalid draw ages'),

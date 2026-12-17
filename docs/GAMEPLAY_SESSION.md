@@ -1082,6 +1082,19 @@ counts `published_fps`, checked against shared-header sequence numbers.
 window. KCD2 can reuse a frame, skip an intervening publication or
 present a new view of the same pixels.
 
+On JVMs with thread CPU counters enabled, the courtyard report also
+shows the integrated server's simulation and view distances, ticks per
+second, CPU milliseconds per tick and render thread CPU milliseconds
+per frame. Each interval uses the difference between two readings on
+the same threads. These figures exclude work delegated to other
+threads and time spent waiting. Older recordings still work. CPU
+deltas require matching simulation and view distances.
+
+In WorldBlocks mode, `gameplay-blocks.json` records the initial state,
+changes of ownership revision and the final state. Use the server
+observations in `gameplay-session.json` to check continued updates on
+an unchanged build. The legacy file relay still receives a heartbeat.
+
 To compare saved sweeps, add `-CompareWith <earlier-directory>` to
 `Measure-GameplayFpsSweep.ps1`. Both runs must use the same world and
 ordered limits, include an ordinary inactive baseline and pass continuous

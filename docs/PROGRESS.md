@@ -1,4 +1,73 @@
-# MineCome progress — 2026-12-16
+# MineCome progress — 2026-12-17
+
+## Background server work and camera updates
+
+Play now shares the immutable ownership map across unchanged ticks
+and writes block evidence on startup, revision changes and shutdown.
+The file worker sleeps until signalled. The separate legacy relay
+keeps its periodic writes. The server still checks loaded chunks,
+block changes and container identity every tick. It caches names for
+up to 256 immutable block states and reuses camera geometry only after
+checking every position and current full-cube shape. Footing checks
+skip distant columns before querying the world.
+
+**Controlled trials.** Each run had six standing pans and a walk with
+60 owned blocks. Minecraft retained the 60 FPS limit and 12 chunks of
+view distance. At simulation distances of 12, 9 and 5 chunks, the
+paired standing pans averaged 107.53, 107.28 and 107.20 KCD2 FPS. The
+smaller ranges saved little CPU time and could suspend distant entities.
+Play keeps the full range. A second trial varied the input reader's
+fallback wait between 3, 6 and 10 ms. Median direction age stayed at
+11–12 ms. Play keeps the 3 ms fallback and the native wake event.
+
+With the server changes, block evidence writes dropped from 3,588 to
+2 on the unchanged build. Server movement observations were 3,528 and
+3,529. At matching settings in phases 1, 6 and 7, server thread CPU
+time per tick changed from 3.658, 2.708 and 3.646 ms to 2.865, 2.822
+and 3.438 ms. The mean dropped 8.9% with variation between phases.
+Walking changed from 104.91 to 103.35 KCD2 FPS and 59.22 to 59.20
+published Minecraft FPS. These trials show less background work.
+They do not establish a KCD2 frame rate gain.
+
+**Final Play settings.** After putting the footprint check ahead of
+world reads, a fresh launch on 17 December ran two standing pans and
+a walk. Both distances were 12 chunks and each phase observed 300
+server ticks during its middle 15 seconds.
+
+| Route | KCD2 FPS | Minecraft rendered / published FPS | Server CPU ms/tick | Direction age at publication, median / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Standing 1 | 103.01 | 59.07 / 59.07 | 3.594 | 12 / 18 ms |
+| Standing 2 | 102.49 | 59.08 / 59.08 | 4.219 | 12 / 19 ms |
+| Walking | 100.03 | 58.86 / 58.86 | 4.010 | 13 / 19 ms |
+
+KCD2 measured 116.03 FPS after exit. Running both added 1.379 ms per
+frame. The comparable 16 December walk below added 0.976 ms. Neither
+the 114 FPS target nor a reduction in camera age was demonstrated.
+The camera measurement excludes physical input and display. In the
+separate movement path, 807 requests reached the aim file in 11 / 19 ms
+and movement file in 12 / 20 ms. The server thread used about 0.08 of
+a CPU core during the walk, out of 0.66 for the Minecraft process.
+
+**Verification.** The live walk covered 22.60 m in Minecraft and 22.70 m
+in KCD2 with turns up to 220.2°/s. All 2,943 measured frames reprojected
+without a skipped world layer or rejected basis. All 5,568 paired reads
+used GPU depth. Four saved frames showed at most 0.171 px centre error,
+over 99.98% checker accuracy, three analytic depth disagreements and
+zero occlusion leaks or changes outside the target. The 19-transition
+upload replay passed. No manual assessment of motion was made.
+
+Actual Minecraft placement, mining, connected block and furnace
+reopen tests passed. A connected-block test interrupted overnight
+was rerun from a new fixture. The Java HUD, wire, movement, block and
+terrain checks passed alongside the PowerShell sweep, block host,
+worker and Play preflight tests. The 27 Play files and all 21 source
+save files retained their original hashes.
+
+Local evidence under `runtime/evidence`
+
+- Simulation comparison, `gameplay-kcd-20261216-233405-40e642f5bab045c0b83df980bb9b1240`
+- Block changes and input waits, `gameplay-kcd-20261216-234135-c4010876495a4b86a020469886a68773`
+- Full settings, `gameplay-kcd-20261217-111054-ec27e54ce65246bc8ccab73c73d202ad`
 
 ## Lighting reuse and early camera writes
 

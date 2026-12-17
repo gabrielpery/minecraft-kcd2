@@ -3,6 +3,8 @@ package dev.minecome.hud;
 import com.google.gson.JsonObject;
 import net.minecraft.client.MinecraftClient;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -16,6 +18,39 @@ final class GameplayRateProbe {
     private int phase,limit;
     private long changed,begin,beginUtc,swaps;
     private volatile Window current;
+    private final ThreadMXBean threads=ManagementFactory.getThreadMXBean();
+    private volatile ServerTick serverTick;
+    private CpuSample before;
+
+    // Server state belongs to its tick thread. Take CPU counters only at
+    // phase boundaries and leave VM-wide accounting settings untouched.
+    record ServerTick(long id,int tick,int simulation,int view){}
+    record CpuSample(ServerTick server,long clientId,long serverNs,long clientNs){
+        JsonObject delta(CpuSample start){
+            if(start==null||server.id!=start.server.id||clientId!=start.clientId||
+                    server.simulation!=start.server.simulation||server.view!=start.server.view||
+                    server.tick<=start.server.tick||start.serverNs<0||start.clientNs<0||
+                    serverNs<start.serverNs||clientNs<start.clientNs)return null;
+            var result=new JsonObject();
+            result.addProperty("server_ticks",server.tick-start.server.tick);
+            result.addProperty("simulation_chunks",server.simulation);
+            result.addProperty("view_chunks",server.view);
+            result.addProperty("server_cpu_ns",serverNs-start.serverNs);
+            result.addProperty("render_cpu_ns",clientNs-start.clientNs);
+            return result;
+        }
+    }
+    void onServerTick(net.minecraft.server.MinecraftServer server){
+        var players=server.getPlayerManager();
+        serverTick=new ServerTick(Thread.currentThread().threadId(),server.getTicks(),
+                players.getSimulationDistance(),players.getViewDistance());
+    }
+    private CpuSample cpu(){
+        var stamp=serverTick;
+        if(stamp==null||!threads.isThreadCpuTimeSupported()||!threads.isThreadCpuTimeEnabled())return null;
+        return new CpuSample(stamp,Thread.currentThread().threadId(),
+                threads.getThreadCpuTime(stamp.id),threads.getCurrentThreadCpuTime());
+    }
 
     GameplayRateProbe(Path directory,String run){
         this.directory=directory;this.run=run;
@@ -53,10 +88,16 @@ final class GameplayRateProbe {
         if(current==null){
             if(now-changed<3_000_000_000L)return;
             begin=now;beginUtc=System.currentTimeMillis();swaps=hiddenSwaps;
+            before=cpu();
             current=new Window();
         }else if(now-changed>=18_000_000_000L){
             var finished=current;current=null;
+            var after=cpu();
             var result=finished.summary();
+            if(after!=null){
+                var work=after.delta(before);
+                if(work!=null)result.add("threads",work);
+            }
             result.addProperty("run",run);result.addProperty("phase",phase);result.addProperty("fps_limit",limit);
             result.addProperty("start_utc_ms",beginUtc);result.addProperty("end_utc_ms",System.currentTimeMillis());
             result.addProperty("elapsed_ms",(now-begin)/1e6);result.addProperty("renders",hiddenSwaps-swaps);

@@ -28,6 +28,16 @@ public final class GameplayWireTests {
         check(summary.get("orientation_publish_p50_ms").getAsInt()==51);
         rateWindow.published(2000,1900,1800);
         check(summary.equals(rateWindow.summary()));
+        var tick=new GameplayRateProbe.ServerTick(7,10,12,12);
+        var startCpu=new GameplayRateProbe.CpuSample(tick,2,100,90);
+        var later=new GameplayRateProbe.ServerTick(7,310,12,12);
+        var endCpu=new GameplayRateProbe.CpuSample(later,2,150,160);
+        var cpu=endCpu.delta(startCpu);
+        check(cpu.get("server_ticks").getAsInt()==300&&cpu.get("server_cpu_ns").getAsLong()==50&&cpu.get("render_cpu_ns").getAsLong()==70);
+        check(endCpu.delta(null)==null&&startCpu.delta(endCpu)==null);
+        check(endCpu.delta(new GameplayRateProbe.CpuSample(tick,2,-1,80))==null);
+        check(endCpu.delta(new GameplayRateProbe.CpuSample(tick,3,20,80))==null);
+        check(endCpu.delta(new GameplayRateProbe.CpuSample(new GameplayRateProbe.ServerTick(7,10,5,12),2,20,80))==null);
         String run="0123456789abcdef0123456789abcdef";
         var stream=new HudStreamProducer.Identity(run,12,56,100_000);
         byte[] legacy=HudStreamProducer.header(stream,11,34,1,1000,320,240,0,0,1);

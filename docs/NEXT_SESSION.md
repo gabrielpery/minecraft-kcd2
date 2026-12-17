@@ -1,15 +1,15 @@
-# Resume checkpoint — 16 December 2026
+# Resume checkpoint — 17 December 2026
 
 ## Walking and fast camera turns
 
 Use `Play-MineCome.cmd` with the existing
-`runtime/hud-play-input-ready-20261214-b` bundle. This change uses the
-Java and PowerShell sources. No native reinstall is needed.
-Keep 60 as the Play default. See [the latest comparison](PROGRESS.md#lighting-reuse-and-early-camera-writes)
+`runtime/hud-play-input-ready-20261214-b` bundle. No reinstall needed.
+Keep the 60 FPS limit and the original simulation and view distances.
+See [the server comparison](PROGRESS.md#background-server-work-and-camera-updates)
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261216-232657-7866b0f2a8a94f8ea04af96b553c3aed'
+$run = 'runtime/evidence/gameplay-kcd-20261217-111054-ec27e54ce65246bc8ccab73c73d202ad'
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth -RequireInputWake
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
@@ -19,18 +19,18 @@ Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
 Use the 14 December procedure below with `-MinecraftFpsSweep 60,60,60`
 for the release sequence. Keep the Play save out of all replay tests.
 
-The latest walk measured 103.72 KCD2 FPS with 59.14 Minecraft FPS.
-KCD2 reached 115.40 after exit. Direction age was 12 / 17 ms at
-publication. Movement requests took 12 / 19 ms to reach the movement
-file. The cache reduced guest CPU work on the paired pans. Slower
-camera requests and blocking GPU waits were tested and removed.
-One earlier run lost focus. Use the completed run above for comparisons.
+The 60-block build stayed visible for all 2,943 measured turn frames.
+The walk reached 100.03 KCD2 FPS and 58.86 Minecraft FPS at 20 TPS,
+with 116.03 KCD2 FPS after exit. Median / p95 direction age was
+13 / 19 ms at publication. There was no consistent gain in camera
+latency or KCD2 FPS. Unchanged blocks now cost two evidence writes
+per session. Do not use the age of that file to check WorldBlocks
+liveness. Legacy relay heartbeats continue.
 
-The next experiment should isolate background work with unchanged
-visual coverage. Measure integrated server and render thread CPU time
-during the same intervals before changing simulation distance. The guest
-currently reports 12 chunks for both view and simulation. Reducing the
-radius could affect distant builds and ticking, so both were left alone.
+The server used about 0.08 of Minecraft's 0.66 CPU cores on this walk.
+Profile the remaining JVM threads and bridge before changing tick
+behaviour. Preserve the 60 FPS cap, camera coverage and depth tests.
+Avoid repeating the simulation range or reader timeout trials.
 
 ## Previous run on 14 December
 

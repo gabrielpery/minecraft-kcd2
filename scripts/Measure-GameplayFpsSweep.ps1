@@ -103,6 +103,20 @@ $report=foreach($i in 1..$count){
         }
     }
     $published=$rate.published*1000/$ms
+    # Older receipts and JVMs without per-thread CPU counters omit this
+    # group. CPU time is distinct from the elapsed time of a server tick.
+    $thread=$null
+    if($rate.PSObject.Properties['threads']){
+        $thread=$rate.threads
+        foreach($field in 'server_ticks','server_cpu_ns','render_cpu_ns','simulation_chunks','view_chunks'){
+            if(!$thread -or !$thread.PSObject.Properties[$field] -or $thread.$field -isnot [long] -or $thread.$field -lt 0){
+                throw "Invalid thread counters in phase $i."
+            }
+        }
+        if($thread.server_ticks -eq 0 -or $thread.simulation_chunks -notin (5..32) -or
+           $thread.view_chunks -notin (2..32) -or $thread.server_cpu_ns -gt ($ms+50)*1e6 -or
+           $thread.render_cpu_ns -gt ($ms+50)*1e6){throw "Invalid thread counters in phase $i."}
+    }
     $headerRate=[math]::Round(($p.last.seq-$p.first.seq)*1000/$headers,2)
     if($headerRate -ne $p.guest_fps -or [math]::Abs($published-$headerRate) -gt [math]::Max(2,.05*$headerRate) -or
        $rate.orientation_samples -gt $rate.published -or $rate.published -gt $rate.renders+4 -or
@@ -131,6 +145,11 @@ $report=foreach($i in 1..$count){
         publish_p50_ms=$rate.publish_p50_ms;publish_p95_ms=$rate.publish_p95_ms
         orientation_publish_p50_ms=$rate.orientation_publish_p50_ms;orientation_publish_p95_ms=$rate.orientation_publish_p95_ms
         orientation_samples=$rate.orientation_samples
+        simulation_chunks=if($thread){$thread.simulation_chunks}
+        view_chunks=if($thread){$thread.view_chunks}
+        server_tps=if($thread){[math]::Round($thread.server_ticks*1000/$ms,2)}
+        server_cpu_ms_per_tick=if($thread){[math]::Round($thread.server_cpu_ns/1e6/$thread.server_ticks,3)}
+        render_cpu_ms_per_frame=if($thread){[math]::Round($thread.render_cpu_ns/1e6/$rate.renders,3)}
     }
 }
 if(!$CompareWith){$report;return}
@@ -167,8 +186,16 @@ $cost=Get-SweepCost $dir $current
 $priorCost=Get-SweepCost $other $reference
 for($i=0;$i -lt $count;$i++){
     $a=$reference[$i];$b=$current[$i]
+    $sameRange=$null -ne $a.simulation_chunks -and $b.simulation_chunks -eq $a.simulation_chunks -and
+        $b.view_chunks -eq $a.view_chunks
     [pscustomobject]@{
         run=$run;reference_run=$previous.run
+        simulation_chunks=$b.simulation_chunks;reference_simulation_chunks=$a.simulation_chunks
+        view_chunks=$b.view_chunks;reference_view_chunks=$a.view_chunks
+        server_tps=$b.server_tps;server_cpu_ms_per_tick=$b.server_cpu_ms_per_tick
+        server_cpu_delta_ms_per_tick=if($sameRange){[math]::Round($b.server_cpu_ms_per_tick-$a.server_cpu_ms_per_tick,3)}
+        render_cpu_ms_per_frame=$b.render_cpu_ms_per_frame
+        render_cpu_delta_ms_per_frame=if($sameRange){[math]::Round($b.render_cpu_ms_per_frame-$a.render_cpu_ms_per_frame,3)}
         phase=$b.phase;fps_limit=$b.fps_limit;walking=$b.walking
         kcd_fps=$b.kcd_fps;kcd_delta=[math]::Round($b.kcd_fps-$a.kcd_fps,2)
         render_fps=$b.render_fps;render_delta=[math]::Round($b.render_fps-$a.render_fps,2)

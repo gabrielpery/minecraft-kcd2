@@ -58,6 +58,20 @@ public final class GameplayBlocks {
     private final GameplayWorld save;private volatile GroundSurface surface;private final HudInputProtocol.Identity identity;
     private final GameplayBlocksLedger ledger;private final GameplayBlocksFiles files;
     private final Map<GameplayBlocksLedger.Cell,String> serverCells=new TreeMap<>();
+    // Server thread only. Block states are immutable. Cache just their
+    // canonical text and palette membership, never a position or shape.
+    private record StateInfo(String name,boolean supported,boolean container){}
+    private final java.util.IdentityHashMap<BlockState,StateInfo> stateNames=new java.util.IdentityHashMap<>();
+    private StateInfo serverInfo(BlockState state){
+        var info=stateNames.get(state);
+        if(info!=null)return info;
+        String name=stateName(state);
+        info=new StateInfo(name,worldBlocks?GameplayBlocksPalette.supportsState(name):state.isOf(Blocks.STONE),
+                GameplayBlocksPalette.containerState(name));
+        if(stateNames.size()>=256)stateNames.clear();
+        stateNames.put(state,info);
+        return info;
+    }
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverContainers=new HashMap<>();
     private final AtomicReference<Map<GameplayBlocksLedger.Cell,String>> owned=new AtomicReference<>();
     // Client thread only. Each server revision replaces the immutable owner
@@ -162,7 +176,8 @@ public final class GameplayBlocks {
         for(var entry:serverCells.entrySet()){
             var position=pos(entry.getKey());if(!world.isChunkLoaded(position))return cameraCollision.unavailable();
             var state=world.getBlockState(position);
-            if(!entry.getValue().equals(stateName(state))||!supported(state))return cameraCollision.unavailable();
+            var info=serverInfo(state);
+            if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
             shapes.put(position,state.getCameraCollisionShape(world,position,context));
         }
         return cameraCollision.capture(shapes);
@@ -424,23 +439,31 @@ public final class GameplayBlocks {
             // Vanilla remains authoritative even if another allowed action (for
             // example a command) removes or changes an already-owned block.
             boolean reconciled=false;
-            for(var entry:new ArrayList<>(serverCells.entrySet())){
-                var c=entry.getKey();if(!world.isChunkLoaded(pos(c)))throw new IllegalStateException("Owned block chunk unloaded");
-                var value=state(world,pos(c));
-                if(value.equals("minecraft:air")){serverCells.remove(c);serverContainers.remove(c);reconciled=true;}
-                else if(!supported(world.getBlockState(pos(c))))throw new IllegalStateException("Owned block changed to unsupported block");
+            for(var entries=serverCells.entrySet().iterator();entries.hasNext();){
+                var entry=entries.next();
+                var c=entry.getKey();var position=pos(c);
+                if(!world.isChunkLoaded(position))throw new IllegalStateException("Owned block chunk unloaded");
+                var info=serverInfo(world.getBlockState(position));
+                var value=info.name;
+                if(value.equals("minecraft:air")){entries.remove();serverContainers.remove(c);reconciled=true;}
+                else if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
                 else{
-                    boolean container=GameplayBlocksPalette.containerState(value);
-                    if((container||GameplayBlocksPalette.containerState(entry.getValue()))&&!GameplayBlocksPalette.sameContainer(entry.getValue(),value))throw new IllegalStateException("Owned container identity changed");
-                    if(container)retainContainer(world,c);
-                    if(!value.equals(entry.getValue())){serverCells.put(c,value);reconciled=true;}
+                    boolean changed=!value.equals(entry.getValue());
+                    if(changed&&(info.container||GameplayBlocksPalette.containerState(entry.getValue()))&&!GameplayBlocksPalette.sameContainer(entry.getValue(),value))throw new IllegalStateException("Owned container identity changed");
+                    if(info.container)retainContainer(world,c);
+                    if(changed){entry.setValue(value);reconciled=true;}
                 }
             }
             if(reconciled){revision++;owned.set(Map.copyOf(serverCells));}
             tnt.observe(source);
-            long utc=System.currentTimeMillis(),now=System.nanoTime();var cells=Map.copyOf(serverCells);
-            observation.set(new Observation(now,utc,planId,admitted,reason,targetState,confirmed,cells));publish(utc,cells);
-            if(closing&&now-closeAt>=150_000_000L){serverClosed=true;files.close();}
+            // All server mutations above replace the immutable ownership map.
+            // Keep a fresh observation for input even on an unchanged build.
+            long utc=System.currentTimeMillis(),now=System.nanoTime();
+            var cells=owned.get();
+            observation.set(new Observation(now,utc,planId,admitted,reason,targetState,confirmed,cells));
+            boolean last=closing&&now-closeAt>=150_000_000L;
+            if(files.needsSnapshot(revision,last))publish(utc,cells);
+            if(last){serverClosed=true;files.close();}
         }catch(Exception error){failure.compareAndSet(null,error.toString());if(closing){serverClosed=true;files.close();}}
     }
     private void retainContainer(World world,GameplayBlocksLedger.Cell cell){
@@ -459,9 +482,19 @@ public final class GameplayBlocks {
         var c=cell(position);if(owned.get().containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&p.plan().expectedState().equals(state(world,position));
     }
     public double groundForFeet(BlockView world,double x,double y,double z,double half){
-        double result=surface.groundForFeet(x,z,half);var candidates=new HashSet<>(owned.get().keySet());var p=intent.get();if(p!=null&&p.plan().action()==1)candidates.add(cell(p.plan().selection().target()));
-        for(var c:candidates){var position=pos(c);var state=world.getBlockState(position);
-            if(x+half<=c.x()||x-half>=c.x()+1||z+half<=c.z()||z-half>=c.z()+1||!supported(state))continue;
+        double result=surface.groundForFeet(x,z,half);
+        var candidates=owned.get().keySet();
+        var p=intent.get();
+        if(p!=null&&p.plan().action()==1){
+            candidates=new HashSet<>(candidates);
+            candidates.add(cell(p.plan().selection().target()));
+        }
+        for(var c:candidates){
+            // The same footprint test applies to every state, including a
+            // pending placement. Only intersecting columns need world reads.
+            if(x+half<=c.x()||x-half>=c.x()+1||z+half<=c.z()||z-half>=c.z()+1)continue;
+            var position=pos(c);var state=world.getBlockState(position);
+            if(!supported(state))continue;
             // Same vanilla collision boxes used by the player, including the
             // captured ground union. Stairs can support different heights within
             // one cell; a slab's empty half is not a full-cube support surface.
