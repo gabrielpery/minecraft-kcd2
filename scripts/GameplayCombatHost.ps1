@@ -178,8 +178,13 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
     if(-not $State.Begin){return ''}
     $applied=''
     if(-not $SkipIncoming -and $State.Incoming.Enabled -and $State.Incoming.Begin){$null=Read-GameplayCombatGuest $State $Now;$applied=Get-GameplayIncomingAppliedCommand $State $Now}
+    # Before either stream's first request there are no ACK deadlines or
+    # trace grants to expire. Still check both paths on every idle poll.
+    if(!$State.Blasts.LastSequence -and !$State.Projectiles.LastSequence -and
+       ![IO.File]::Exists($State.Blasts.SnapshotFile) -and ![IO.File]::Exists($State.Projectiles.SnapshotFile)){return $applied}
     $blast=Get-GameplayBlastCommands $State.Blasts $Now
     $projectile=Get-GameplayProjectileCommands $State.Projectiles $Now
+    if(!$blast -and !$projectile){return $applied}
     return (@($applied,$blast,$projectile)|Where-Object {$_}) -join ';'
 }
 function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){

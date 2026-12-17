@@ -12,11 +12,11 @@ function New-Tile([int]$tx,[int]$tz,[double]$height=56){
  [pscustomobject]@{Tx=$tx;Tz=$tz;Json=$j;Sha256=(Get-GameplayTerrainHash $j);Data=($j|ConvertFrom-Json -Depth 8)}
 }
 $base=New-Tile 0 0;$id=[pscustomobject]@{Run='a'*32;WorldId='11111111-1111-4111-8111-111111111111';Pid=123;Start='133456789012345678';PatchRun='b'*32;PatchHash=$base.Sha256}
-function New-State{
+function New-State([int]$InitialTerrainRadius=0){
  $coverage=Read-GameplayTerrainCoverage (Join-Path $directory 'missing.json') $id $base
  [pscustomobject]@{Identity=$id;Context=@{GameHash='d'*64};Probe=@{SourceHash='e'*64};Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=0;Digest=$coverage.Digest;
  CacheFile=(Join-Path $directory 'coverage.json');AdmissionFile=(Join-Path $directory 'admission.json');AckFile=(Join-Path $directory 'ack.json');ExpiresUtcMs=$now+86400000;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
- LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L}
+ LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Pose([int]$seq,[double]$x,[double]$z){[pscustomobject]@{seq=$seq;utc_ms=$now+50*$seq;position=@{x=120+$x;y=2040-$z;z=56}}}
 function Write-Json([string]$file,$object){[IO.File]::WriteAllText($file,($object|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))}
@@ -40,6 +40,13 @@ try{
  Require (-not(Test-GameplayTerrainCoordinate 2048.65085 2048.6510009765625)) 'Off-grid near-float hit accepted.';$passed++
  Require (Test-GameplayTerrainCell $s -4 3) 'Base corner rejected.';Require (-not(Test-GameplayTerrainCell $s 4 0)) 'Unknown cell accepted.'
  Require (Test-GameplayTerrainPose $s (Pose 1 3.68 0)) 'Covered footprint rejected.';Require (-not(Test-GameplayTerrainPose $s (Pose 1 3.70 0))) 'Uncovered footprint accepted.';$passed++
+ foreach($invalid in $true,'1',[double]::NaN,[double]::PositiveInfinity){
+  $p=Pose 1 0 0;$p.position.z=$invalid;Require (-not(Test-GameplayTerrainPose $s $p)) 'Invalid vertical coordinate accepted.'
+ }
+ $corner=New-State;$corner.Known.Add('-1,0',(New-Tile -1 0));$corner.Known.Add('0,1',(New-Tile 0 1))
+ Require (-not(Test-GameplayTerrainPose $corner (Pose 1 -4 4))) 'Footprint crossed an unknown diagonal.'
+ $corner.Known.Add('-1,1',(New-Tile -1 1))
+ Require (Test-GameplayTerrainPose $corner (Pose 1 -4 4)) 'Covered four-tile corner rejected.';$passed++
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 1 0 0))) 'Initial idle capture.'
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 2 0 0))) 'Stationary capture.'
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 3 .70 0))) 'Capture too early.'
@@ -85,7 +92,7 @@ try{
  # Optional initial ring uses the SAME capture chunks, admission and durable
  # acknowledgement path while the player remains still. No fabricated tiles.
  foreach($file in @('ack.json','admission.json')){[IO.File]::Delete((Join-Path $directory $file))}
- $s=New-State;$s|Add-Member -NotePropertyName InitialTerrainRadius -NotePropertyValue 1
+ $s=New-State -InitialTerrainRadius 1
  [void](Get-GameplayTerrainCommands $s $now)
  Accept-GameplayTerrainReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='begin';result='ready';active=$true}) $now
  Require ((Get-GameplayTerrainHostState $s).InitialCaptureMissing.Count -eq 8) 'Initial ring hid unknown tiles.'
@@ -99,23 +106,23 @@ try{
   }
   Accept-GameplayTerrainReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='captured';result='sampled';active=$true;request=$p.Request;tx=$p.Tx;tz=$p.Tz;ray_count=81;mask=256;anchor=$base.Data.center}) ($at+100)
   [void](Get-GameplayTerrainCommands $s ($at+110) (Pose ($round+20) 0 0))
-  Require ($s.Known.Count -eq $round -and $s.Sequence -eq $round -and $null -ne $s.Pending) 'Initial capture skipped durable admission.'
+  Require (-not $s.InitialCoverageComplete -and $s.Known.Count -eq $round -and $s.Sequence -eq $round -and $null -ne $s.Pending) 'Initial capture skipped durable admission.'
   $next=@($s.Tiles.ToArray())+@($p.Tile)
   $ack=[ordered]@{schema=1;kind='minecome_gameplay_terrain_ack_v1';run=$id.Run;world_id=$id.WorldId;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;target_pid=$id.Pid;target_start_filetime=$id.Start;generation=$round;tx=$p.Tx;tz=$p.Tz;tile_sha256=$p.Tile.Sha256;status='admitted';coverage_digest=(Get-GameplayTerrainDigest $id.PatchHash $next)}
   Write-Json $s.AckFile $ack;Read-GameplayTerrainAck $s
  }
  $status=Get-GameplayTerrainHostState $s
  Require ($status.InitialCaptureComplete -and $status.TileCount -eq 9 -and $status.Generation -eq 8 -and $status.InitialCaptureMissing.Count -eq 0) 'Initial ring did not finish with nine acknowledged tiles.'
- Require ($null -eq (Find-GameplayTerrainInitialFrontier $s)) 'Completed ring requested duplicates.'
+ Require ($null -eq (Find-GameplayTerrainInitialFrontier $s) -and $s.InitialCoverageComplete) 'Completed ring requested duplicates.'
  Require (Test-GameplayTerrainPose $s (Pose 30 8 8)) 'Captured ring corner remains blocked.'
- $s.LastPose=Pose 31 8.70 0;$frontier=Find-GameplayTerrainFrontier $s (Pose 32 8.80 0)
+ $s.LastPose=Pose 31 8.70 0;[void](Get-GameplayTerrainCommands $s ($at+200) (Pose 32 8.80 0));$frontier=$s.Pending
  Require ($frontier.Tx -eq 2 -and $frontier.Tz -eq 0) 'Ordinary exploration did not continue after initial ring.'
  $cache=[ordered]@{schema=1;kind='minecome_gameplay_coverage_v1';world_id=$id.WorldId;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;generation=$s.Generation;digest=$s.Digest;tiles=@($s.Tiles|Select-Object -Skip 1|ForEach-Object {@{tx=$_.Tx;tz=$_.Tz;sha256=$_.Sha256;json=$_.Json}})}
  Write-Json $s.CacheFile $cache;$reopen=Read-GameplayTerrainCoverage $s.CacheFile $id $base
  Require ($reopen.Known.Count -eq 9 -and $reopen.Generation -eq 8 -and $reopen.Digest -ceq $s.Digest) 'Initial coverage cache did not reopen.';$passed++
- $s=New-State;$s|Add-Member -NotePropertyName InitialTerrainRadius -NotePropertyValue 1
+ $s=New-State -InitialTerrainRadius 1
  [void]$s.Refused.Add('1,0');$frontier=Find-GameplayTerrainInitialFrontier $s;$status=Get-GameplayTerrainHostState $s
- Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
+ Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $s.InitialCoverageComplete -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
  Write-Output "PASS $passed gameplay terrain host checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($directory);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+namespace MineCome.Probes {
+    public static class GameplayPoseFields {
+        static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+        // One handle owns the length and the contents, even across replacement.
+        public static string Snapshot(string path, int maximum) {
+            using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,
+                System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+            long length = file.Length;
+            if (length < 2 || length > maximum) throw new System.IO.InvalidDataException("Gameplay pose exceeds its byte bound.");
+            var bytes = new byte[length];
+            file.ReadExactly(bytes);
+            if (file.ReadByte() != -1) throw new System.IO.InvalidDataException("Gameplay pose changed size.");
+            return Utf8.GetString(bytes);
+        }
+        static void Number(JsonElement value) {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))
+                throw new FormatException("Expected finite gameplay pose number.");
+        }
+        // Check names on the original JSON before ConvertFrom-Json can fold
+        // duplicates. Never compare joined names that could contain commas.
+        static HashSet<string> Fields(JsonElement element) {
+            if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject())
+                if (!fields.Add(property.Name)) throw new FormatException("Gameplay pose contains duplicate fields.");
+            return fields;
+        }
+        static void Point(JsonElement point) {
+            var fields = Fields(point);
+            if (fields.Count != 3 || !fields.Contains("x") || !fields.Contains("y") || !fields.Contains("z"))
+                throw new FormatException("Gameplay position fields differ.");
+            foreach (var axis in point.EnumerateObject()) Number(axis.Value);
+        }
+        public static HashSet<string> Read(string json, bool worldBlocks) {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            var fields = Fields(root);
+            // Validate the numeric tokens here, before PowerShell comparisons
+            // can coerce a boolean or a quoted number.
+            Number(root.GetProperty("schema"));
+            Number(root.GetProperty("target_pid"));
+            Number(root.GetProperty("seq"));
+            Number(root.GetProperty("utc_ms"));
+            Number(root.GetProperty("source_ms"));
+            if (root.TryGetProperty("eyeHeight", out var height)) Number(height);
+            Point(root.GetProperty("position"));
+            if (worldBlocks) {
+                Number(root.GetProperty("perspective_request"));
+                var collision = root.GetProperty("camera_collision");
+                if (!Fields(collision).SetEquals(new[]{"boxes","complete","generation","origin"}))
+                    throw new FormatException("Gameplay camera collision fields differ.");
+                Number(collision.GetProperty("generation"));
+                Point(collision.GetProperty("origin"));
+            }
+            if (root.TryGetProperty("respawn_from", out var from)) Point(from);
+            return fields;
+        }
+    }
+    // A SaveXML reply can be mid-write. Parse the bounded document with
+    // the same no-DTD rules for both early staging and the regular read.
+    public static class GameplayCameraReply {
+        static readonly System.Xml.XmlReaderSettings Settings = new() {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null,
+            MaxCharactersInDocument = 16384
+        };
+        public static string Read(string path) {
+            try {
+                using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,
+                    System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+                long size = file.Length;
+                if (size == 0) return null;
+                if (size > 16384) throw new FormatException("Gameplay camera reply exceeded bound.");
+                using var reader = System.Xml.XmlReader.Create(file, Settings);
+                if (reader.MoveToContent() != System.Xml.XmlNodeType.Element || reader.Name != "Data" ||
+                    !reader.IsEmptyElement || reader.AttributeCount != 1)
+                    throw new FormatException("Unexpected gameplay camera reply layout.");
+                string payload = reader.GetAttribute("sample");
+                if (string.IsNullOrEmpty(payload) || payload.Length > 4096)
+                    throw new FormatException("Invalid gameplay camera reply payload.");
+                while (reader.Read()) {
+                    if (reader.NodeType != System.Xml.XmlNodeType.Whitespace)
+                        throw new FormatException("Unexpected gameplay camera reply trailer.");
+                }
+                return payload;
+            }
+            catch (System.IO.IOException) { return null; }
+            catch (System.Xml.XmlException) { return null; }
+        }
+    }
+}

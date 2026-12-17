@@ -133,6 +133,20 @@ try{
  $previousSequence=$incoming.Sequence
  Require ((Get-GameplayCombatUrgentCommands $incoming ($now+690)) -like '*Applied*4)' -and $incoming.Sequence -eq $previousSequence -and -not $incoming.PendingHit) 'Urgent applied ACK changed normal combat cadence.'
  Accept-GameplayIncomingReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='applied';ack=4;native_clock_ms=1690.}) ($now+700)
+ # Idle camera polling must notice each stream's first file immediately, and
+ # must enforce a pending ACK deadline even if the request file vanishes.
+ $urgent=New-GameplayCombatState $id $dir ($now+10000);$urgent.BeginSent=$true;$urgent.Begin=$incoming.Begin
+ Require ((Get-GameplayCombatUrgentCommands $urgent ($now+701)) -ceq '') 'Idle camera poll emitted a command.'
+ [IO.File]::WriteAllText($urgent.Projectiles.SnapshotFile,'{}')
+ Refuses {Get-GameplayCombatUrgentCommands $urgent ($now+702)}
+ [IO.File]::Delete($urgent.Projectiles.SnapshotFile)
+ $blast=[ordered]@{schema=1;kind='minecome_gameplay_blasts_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now+703;
+     request=@{operation='prepare';explosion='d'*32;owner='e'*32;prepare_seq=0;center=@{x=0.;y=100.;z=.5};power=4.;targets=@()}}
+ [IO.File]::WriteAllText($urgent.Blasts.SnapshotFile,($blast|ConvertTo-Json -Depth 8 -Compress))
+ Require ((Get-GameplayCombatUrgentCommands $urgent ($now+703)) -like '*GameplayBlastPrepare*') 'First blast missed during idle camera polling.'
+ [IO.File]::Delete($urgent.Blasts.SnapshotFile)
+ Require ((Get-GameplayCombatUrgentCommands $urgent ($now+2203)) -ceq '') 'Pending blast retried or expired early.'
+ Refuses {Get-GameplayCombatUrgentCommands $urgent ($now+2204)}
  $incoming.Stopping=$true
  Accept-GameplayIncomingReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='terminal';cvars_restored=$true;buff_restored=$true;health_restored=$true}) ($now+550)
  Require ((Get-GameplayIncomingHostState $incoming).CleanupComplete) 'Incoming native restoration not acknowledged.'

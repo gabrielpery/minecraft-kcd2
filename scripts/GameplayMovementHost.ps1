@@ -173,54 +173,12 @@ function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$Retr
     return [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -Depth 6
 }
 if(-not ('MineCome.Probes.GameplayPoseFields' -as [type])){
-    Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Text.Json;
-namespace MineCome.Probes {
-    public static class GameplayPoseFields {
-        // Check names on the original JSON before ConvertFrom-Json can fold
-        // duplicates. Never compare joined names that could contain commas.
-        static HashSet<string> Fields(JsonElement element) {
-            if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
-            var fields = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var property in element.EnumerateObject())
-                if (!fields.Add(property.Name)) throw new FormatException("Gameplay pose contains duplicate fields.");
-            return fields;
-        }
-        static void Point(JsonElement point) {
-            var fields = Fields(point);
-            if (fields.Count != 3 || !fields.Contains("x") || !fields.Contains("y") || !fields.Contains("z"))
-                throw new FormatException("Gameplay position fields differ.");
-        }
-        public static HashSet<string> Read(string json, bool worldBlocks) {
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            var fields = Fields(root);
-            Point(root.GetProperty("position"));
-            if (worldBlocks) {
-                var collision = root.GetProperty("camera_collision");
-                if (!Fields(collision).SetEquals(new[]{"boxes","complete","generation","origin"}))
-                    throw new FormatException("Gameplay camera collision fields differ.");
-                Point(collision.GetProperty("origin"));
-            }
-            if (root.TryGetProperty("respawn_from", out var from)) Point(from);
-            return fields;
-        }
-    }
-}
-'@
+    Add-Type -Path (Join-Path $PSScriptRoot 'GameplayBridgeFiles.cs')
 }
 function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null){
-    if(-not [IO.File]::Exists($Path)){return $null}
-    $file=$null
     try{
-        $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         $maximum=if($WorldBlocks){20480}else{4096}
-        if($file.Length -lt 2 -or $file.Length -gt $maximum){throw 'Gameplay pose exceeds its byte bound.'}
-        $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes)
-        if($file.ReadByte() -ne -1){throw 'Gameplay pose changed size.'}
-        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        $json=[MineCome.Probes.GameplayPoseFields]::Snapshot($Path,$maximum)
         # The camera usually polls faster than the 20 Hz pose producer.
         # Only skip an exact repeat of the last validated AND sent pose.
         # The worker owns this memo for one immutable identity/bounds pair.
@@ -233,7 +191,6 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
         $fields=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks)
         $p=ConvertFrom-Json -InputObject $json -Depth 6
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
-    finally{if($file){$file.Dispose()}}
     $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
     foreach($key in @('gliding','eyeHeight')){if($p.PSObject.Properties[$key]){$keys+=$key}}
     if($WorldBlocks){$keys+=@('perspective_request','camera_collision')}
@@ -249,26 +206,24 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($p -isnot [pscustomobject] -or !$fields.SetEquals([string[]]$keys) -or
         $p.schema -ne 1 -or $p.kind -cne 'minecome_gameplay_pose_v1' -or $p.run -cne $Identity.Run -or $p.world_id -cne $Identity.WorldId -or
         $p.target_pid -ne $Identity.Pid -or $p.target_start_filetime -cne $Identity.Start -or $p.patch_run -cne $Identity.PatchRun -or $p.patch_sha256 -cne $Identity.PatchHash){throw 'Gameplay pose identity differs.'}
-    foreach($key in @('schema','target_pid','seq','utc_ms','source_ms')){if(-not(Test-GameplayHostNumber $p.$key)){throw "Invalid gameplay pose number: $key"}}
     if($p.target_start_filetime -isnot [string]){throw 'Gameplay target start must be a string.'}
     if($p.PSObject.Properties['gliding']){if($p.gliding -isnot [bool]){throw 'Invalid gameplay gliding mode.'}}else{$p|Add-Member -NotePropertyName gliding -NotePropertyValue $false}
-    if($p.PSObject.Properties['eyeHeight']){if(-not(Test-GameplayHostNumber $p.eyeHeight) -or $p.eyeHeight -lt .35 -or $p.eyeHeight -gt 1.7){throw 'Invalid gameplay eye height.'}}else{$p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue 1.62}
+    if($p.PSObject.Properties['eyeHeight']){if($p.eyeHeight -lt .35 -or $p.eyeHeight -gt 1.7){throw 'Invalid gameplay eye height.'}}else{$p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue 1.62}
     if($p.gliding -and ((-not $Flight -and -not $WorldBlocks) -or [Math]::Abs($p.eyeHeight-.4) -gt .0001)){throw 'Gliding pose differs from the flight profile or vanilla eye height.'}
-    if($WorldBlocks -and (-not(Test-GameplayHostNumber $p.perspective_request) -or $p.perspective_request -notin @(0,1,2))){throw 'Invalid gameplay perspective request.'}
+    if($WorldBlocks -and $p.perspective_request -notin @(0,1,2)){throw 'Invalid gameplay perspective request.'}
     if($WorldBlocks){
         $c=$p.camera_collision
         if($c -isnot [pscustomobject] -or
-           -not(Test-GameplayHostNumber $c.generation) -or $c.generation -lt 1 -or $c.generation -gt 10000000 -or $c.generation -ne [Math]::Floor($c.generation) -or
+           $c.generation -lt 1 -or $c.generation -gt 10000000 -or $c.generation -ne [Math]::Floor($c.generation) -or
            $c.complete -isnot [bool] -or $c.boxes -isnot [string] -or
            (-not $c.complete -and $c.boxes.Length -ne 0) -or $c.origin -isnot [pscustomobject]){throw 'Invalid gameplay camera collision snapshot.'}
-        foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $c.origin.$axis) -or [Math]::Abs($c.origin.$axis) -ge 10000000 -or
+        foreach($axis in @('x','y','z')){if([Math]::Abs($c.origin.$axis) -ge 10000000 -or
             -not $Identity.PSObject.Properties['CameraOrigin'] -or -not(Test-GameplayHostNumber $Identity.CameraOrigin.$axis) -or
             $c.origin.$axis -ne $Identity.CameraOrigin.$axis){throw 'Invalid camera collision origin.'}}
         if(![MineCome.Probes.CameraGeometry]::ValidBoxes($c.boxes)){throw 'Invalid camera collision box.'}
     }
     if($p.seq -lt 1 -or $p.seq -gt 10000000 -or $p.seq -ne [Math]::Floor($p.seq) -or $p.utc_ms -le 0 -or $p.utc_ms -ne [Math]::Floor($p.utc_ms) -or $p.utc_ms -gt $Now+50 -or $p.source_ms -lt 0 -or $p.source_ms -gt 86400000){throw 'Gameplay pose clock/sequence differs.'}
     if($p.position -isnot [pscustomobject]){throw 'Gameplay position differs.'}
-    foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $p.position.$axis)){throw 'Gameplay position is not finite.'}}
     if($p.position.x -lt $Bounds.MinX -or $p.position.x -gt $Bounds.MaxX -or $p.position.y -lt $Bounds.MinY -or $p.position.y -gt $Bounds.MaxY -or $p.position.z -lt $Bounds.MinZ -or $p.position.z -gt $Bounds.MaxZ){throw 'Gameplay pose leaves captured coverage.'}
     if($p.seq -lt $LastSequence -or ($p.seq -gt $LastSequence -and $p.source_ms -le $LastSource)){throw 'Gameplay pose sequence/source clock regressed.'}
     if($p.seq -eq $LastSequence -or $Now-$p.utc_ms -gt 250){return $null}
@@ -282,18 +237,23 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
 function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBlocks=$false){
     # Positional optional arguments retain the existing lifecycle contract.
     # Missing legacy fields keep the standing eye/native camera behavior.
-    function PoseNumber($n){return ([double]$n).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
-    $args=[Collections.Generic.List[string]]::new()
-    $args.Add("'$Run'");$args.Add([string]$Pose.seq);$args.Add((PoseNumber $Pose.source_ms))
-    foreach($axis in @('x','y','z')){$args.Add((PoseNumber $Pose.position.$axis))}
-    $args.Add($(if($WorldBlocks){[string]$Pose.perspective_request}else{'nil'}))
-    $args.Add($(if($WorldBlocks){[string]$Pose.camera_collision.generation}else{'nil'}))
-    $life=$Pose.PSObject.Properties['lifecycle']
-    $args.Add($(if($life){"'$($Pose.lifecycle)'"}else{'nil'}));$args.Add($(if($life){[string]$Pose.respawn_epoch}else{'nil'}))
-    foreach($axis in @('x','y','z')){$args.Add($(if($life -and $Pose.lifecycle -ceq 'respawn'){PoseNumber $Pose.respawn_from.$axis}else{'nil'}))}
-    $args.Add($(if($Pose.PSObject.Properties['eyeHeight']){PoseNumber $Pose.eyeHeight}else{'nil'}))
-    $args.Add($(if($Pose.PSObject.Properties['gliding']){([string]$Pose.gliding).ToLowerInvariant()}else{'nil'}))
-    return 'MineCome.GameplayMovementPose('+($args -join ',')+')'
+    $culture=[Globalization.CultureInfo]::InvariantCulture
+    $view='nil,nil'
+    if($WorldBlocks){$view="$($Pose.perspective_request),$($Pose.camera_collision.generation)"}
+    $life='nil,nil,nil,nil,nil'
+    if($Pose.PSObject.Properties['lifecycle']){
+        $from='nil,nil,nil'
+        if($Pose.lifecycle -ceq 'respawn'){
+            $p=$Pose.respawn_from
+            $from=[string]::Format($culture,'{0:R},{1:R},{2:R}',[double]$p.x,[double]$p.y,[double]$p.z)
+        }
+        $life="'$($Pose.lifecycle)',$($Pose.respawn_epoch),$from"
+    }
+    $eye=if($Pose.PSObject.Properties['eyeHeight']){([double]$Pose.eyeHeight).ToString('R',$culture)}else{'nil'}
+    $glide=if($Pose.PSObject.Properties['gliding']){([string]$Pose.gliding).ToLowerInvariant()}else{'nil'}
+    $p=$Pose.position
+    return [string]::Format($culture,"MineCome.GameplayMovementPose('$Run',$($Pose.seq),{0:R},{1:R},{2:R},{3:R},$view,$life,$eye,$glide)",
+        [object[]]@([double]$Pose.source_ms,[double]$p.x,[double]$p.y,[double]$p.z))
 }
 function New-GameplayRespawnHostState {
     return [pscustomobject]@{Epoch=0L;Phase='alive';From=$null;Target=$null;FirstSequence=0L;LastSequence=0L;StartedUtc=0L;Acked=$false}
@@ -386,26 +346,8 @@ function New-GameplayViewChannel([string]$ViewFile,[string]$Root,[string]$Run){
     return $dir
 }
 function Read-GameplayViewReply([string]$File,[string]$Run,[long]$Sequence){
-    # SaveXML can be completing on the camera timer. Never accept a partial
-    # write, expand external entities or let an old file renew a sample.
-    if(![IO.File]::Exists($File)){return}
-    $stream=$null;$reader=$null
-    try{
-        $stream=[IO.File]::Open($File,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
-        if($stream.Length -gt 16384){throw 'Gameplay camera reply exceeded bound.'}
-        if(!$stream.Length){return}
-        $settings=[Xml.XmlReaderSettings]::new()
-        $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit
-        $settings.XmlResolver=$null;$settings.MaxCharactersInDocument=16384
-        $reader=[Xml.XmlReader]::Create($stream,$settings)
-        if($reader.MoveToContent() -ne [Xml.XmlNodeType]::Element -or $reader.Name -cne 'Data' -or
-           !$reader.IsEmptyElement -or $reader.AttributeCount -ne 1){throw 'Unexpected gameplay camera reply layout.'}
-        $payload=$reader.GetAttribute('sample')
-        if(!$payload -or $payload.Length -gt 4096){throw 'Invalid gameplay camera reply payload.'}
-        while($reader.Read()){if($reader.NodeType -ne [Xml.XmlNodeType]::Whitespace){throw 'Unexpected gameplay camera reply trailer.'}}
-    }catch [IO.IOException]{return}
-    catch [Xml.XmlException]{return}
-    finally{if($reader){$reader.Dispose()};if($stream){$stream.Dispose()}}
+    $payload=[MineCome.Probes.GameplayCameraReply]::Read($File)
+    if(!$payload){return}
     $r=ConvertFrom-Json -InputObject $payload -Depth 6
     if($r.schema -ne 1 -or $r.run -cne $Run -or $r.event -cne 'view' -or
        !(Test-GameplayHostNumber $r.seq) -or $r.seq -lt 1 -or $r.seq -ne [math]::Floor($r.seq) -or $r.seq -gt $Sequence){
@@ -492,7 +434,27 @@ function Get-GameplayMovementWorker {
             }
         }
         $respawnFile=Join-Path (Split-Path -Parent $PoseFile) 'respawn-ack.json';$respawnTemp=$respawnFile+'.'+$run+'.tmp';$respawnState=New-GameplayRespawnHostState
-        function Publish([bool]$Stopped=$false){$Shared['Snapshot']=[pscustomobject]@{Stopped=$Stopped;Failure=$failure;Stage=$stage;PoseCount=$poses;ViewCount=$views;LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$wire.RequestCount;MaxRequestPathLength=$wire.MaxRequestPathLength;LastDispatch=$wire.LastDispatch;ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView;Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null});Blocks=$(if($BlocksState){Get-GameplayBlocksHostState $BlocksState}else{$null});Terrain=$(if($TerrainState){Get-GameplayTerrainHostState $TerrainState}else{$null});Combat=$(if($CombatState){Get-GameplayCombatHostState $CombatState}else{$null})}}
+        # The supervisor polls at 100 ms. Keep failure, pose, camera and
+        # lifecycle fields live. Avoid rebuilding nested diagnostic reports
+        # on each camera tick. No worker decisions read these reports.
+        $reports=@{At=-1000.0;Blocks=$null;Terrain=$null;Combat=$null}
+        function Publish([bool]$Stopped=$false){
+            $at=$stopwatch.Elapsed.TotalMilliseconds
+            if($Stopped -or $stage -ne 'running' -or $at-$reports.At -ge 100){
+                if($BlocksState){$reports.Blocks=Get-GameplayBlocksHostState $BlocksState}
+                if($TerrainState){$reports.Terrain=Get-GameplayTerrainHostState $TerrainState}
+                if($CombatState){$reports.Combat=Get-GameplayCombatHostState $CombatState}
+                $reports.At=$at
+            }
+            $Shared['Snapshot']=[pscustomobject]@{
+                Stopped=$Stopped;Failure=$failure;Stage=$stage;PoseCount=$poses;ViewCount=$views
+                LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$wire.RequestCount
+                MaxRequestPathLength=$wire.MaxRequestPathLength;LastDispatch=$wire.LastDispatch
+                ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView
+                Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null})
+                Blocks=$reports.Blocks;Terrain=$reports.Terrain;Combat=$reports.Combat
+            }
+        }
         function Numeric($v){([double]$v).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
         function New-ViewTiming {return [ordered]@{FirstLogBytesUtcMs=0L;ViewReceiptParsedUtcMs=0L;ReceiptReadCalls=0L;ReceiptReadBytes=0L;ReceiptReadMs=0.0;ReceiptParseCount=0L;ReceiptParseMs=0.0}}
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
@@ -599,7 +561,7 @@ function Get-GameplayMovementWorker {
                 $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes,0,$lf+1)
                 foreach($m in [regex]::Matches($text,'\[MineComeGameplay(Movement|Blocks|Terrain|Combat|Incoming|Hud)\] (\{[^\r\n]*\})\r?\n')){
                     if($m.Groups[2].Length -gt 4096){throw 'Gameplay native receipt exceeded bound.'}
-                    $r=$m.Groups[2].Value|ConvertFrom-Json -Depth 6
+                    $r=ConvertFrom-Json -InputObject $m.Groups[2].Value -Depth 6
                     if($pendingViewTiming){
                         $pendingViewTiming.ReceiptParseCount++
                         if($m.Groups[1].Value -ceq 'Movement' -and $r.run -ceq $run -and $r.event -ceq 'view' -and $r.seq -eq $viewSequence){$pendingViewTiming.ViewReceiptParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}

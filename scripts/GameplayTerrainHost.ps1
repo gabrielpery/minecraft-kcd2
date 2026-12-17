@@ -120,7 +120,7 @@ function New-GameplayTerrainHost {
     $probe=New-MineComeProbeRun $Context 'gameplay-terrain' (Join-Path $Context.ProjectRoot 'kcd2/gameplay/terrain_session.lua') 'GameplayTerrainBegin'
     [pscustomobject]@{Identity=$identity;Context=$Context;Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=$coverage.Generation;Digest=$coverage.Digest;
         CacheFile=$CacheFile;AdmissionFile=$AdmissionFile;AckFile=$AckFile;ExpiresUtcMs=$ExpiresUtcMs;Probe=$probe;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
-        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius}
+        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Get-GameplayTerrainInitialCoverage($State){
     $radius=if($State.PSObject.Properties['InitialTerrainRadius']){[int]$State.InitialTerrainRadius}else{0}
@@ -132,7 +132,13 @@ function Get-GameplayTerrainInitialCoverage($State){
 }
 function Find-GameplayTerrainInitialFrontier($State){
     $coverage=Get-GameplayTerrainInitialCoverage $State
-    if($coverage.Complete -or $coverage.Radius -eq 0){return $null}
+    if($coverage.Complete){
+        # Known only grows after durable acknowledgements. Once covered, the
+        # initial ring never needs another scan during this session.
+        if($State.PSObject.Properties['InitialCoverageComplete']){$State.InitialCoverageComplete=$true}
+        return $null
+    }
+    if($coverage.Radius -eq 0){return $null}
     # Request real cardinal captures first, then corners. No tile becomes
     # available here: the existing native receipts and durable guest ACK are
     # still the only path into Known. Failed terrain remains unknown.
@@ -182,14 +188,22 @@ function Test-GameplayTerrainCell($State,[int]$X,[int]$Z){
     return $State.Known.ContainsKey("$tx,$tz")
 }
 function Test-GameplayTerrainPose($State,$Pose){
-    foreach($a in @('x','y','z')){if(-not(Test-GameplayTerrainNumber $Pose.position.$a)){return $false}}
+    foreach($a in 'x','y','z'){
+        $v=$Pose.position.$a
+        if($v -isnot [ValueType] -or $v -is [bool] -or -not [double]::IsFinite([double]$v)){return $false}
+    }
     $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
     if([Math]::Abs($x) -gt 68 -or [Math]::Abs($z) -gt 68){return $false}
-    # Match GameplayTerrain.containsFeet: all touched integer columns, with an
-    # exclusive maximum edge. Checking only the centre accepts unknown terrain.
-    for($cx=[int][Math]::Floor($x-.31);$cx -lt [Math]::Ceiling($x+.31);$cx++){
-        for($cz=[int][Math]::Floor($z-.31);$cz -lt [Math]::Ceiling($z+.31);$cz++){
-            if(-not(Test-GameplayTerrainCell $State $cx $cz)){return $false}
+    # Match GameplayTerrain.containsFeet, including its exclusive maximum edge.
+    # Every column in a tile shares coverage. Check each touched tile once.
+    $minX=[int][Math]::Floor(([Math]::Floor($x-.31)+4)/8)
+    $maxX=[int][Math]::Floor(([Math]::Ceiling($x+.31)-1+4)/8)
+    $minZ=[int][Math]::Floor(([Math]::Floor($z-.31)+4)/8)
+    $maxZ=[int][Math]::Floor(([Math]::Ceiling($z+.31)-1+4)/8)
+    if($minX -lt -8 -or $maxX -gt 8 -or $minZ -lt -8 -or $maxZ -gt 8){return $false}
+    for($tx=$minX;$tx -le $maxX;$tx++){
+        for($tz=$minZ;$tz -le $maxZ;$tz++){
+            if(-not $State.Known.ContainsKey("$tx,$tz")){return $false}
         }
     }
     return $true
@@ -221,7 +235,9 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Terrain begin acknowledgement expired.'};return ''}
     if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State}
     $frontier=Find-GameplayTerrainFrontier $State $Pose
-    $initial=Find-GameplayTerrainInitialFrontier $State;if($initial){$frontier=$initial}
+    if(-not $State.Pending -and (-not $State.PSObject.Properties['InitialCoverageComplete'] -or -not $State.InitialCoverageComplete)){
+        $initial=Find-GameplayTerrainInitialFrontier $State;if($initial){$frontier=$initial}
+    }
     if($State.Pending){
         if($Now-$State.Pending.RequestedUtcMs -gt 5000){throw 'Terrain capture/admission acknowledgement expired.'}
     }elseif($frontier -and $State.Known.Count -lt 64 -and -not $State.CapacityReached){
