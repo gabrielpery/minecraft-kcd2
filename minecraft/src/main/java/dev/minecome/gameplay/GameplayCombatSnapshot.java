@@ -24,7 +24,9 @@ public final class GameplayCombatSnapshot {
             // complete publication is valid, but following a link is not.
             try(var channel=Files.newByteChannel(path,Set.of(StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS))){
                 long size=channel.size();if(size>MAX_BYTES)throw new IOException("Oversized combat snapshot file");
-                var bytes=ByteBuffer.allocate(MAX_BYTES+1);
+                // Most idle snapshots are a few hundred bytes. Size from the
+                // opened file, keeping one extra byte to detect growth.
+                var bytes=ByteBuffer.allocate((int)size+1);
                 while(bytes.hasRemaining()&&channel.read(bytes)!=-1){}
                 if(bytes.position()>MAX_BYTES||bytes.position()!=size||channel.size()!=size)
                     throw new IOException("Combat snapshot changed size while reading");

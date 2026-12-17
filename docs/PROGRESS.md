@@ -29,7 +29,7 @@ Walking changed from 104.91 to 103.35 KCD2 FPS and 59.22 to 59.20
 published Minecraft FPS. These trials show less background work.
 They do not establish a KCD2 frame rate gain.
 
-**Final Play settings.** After putting the footprint check ahead of
+**Initial Play check.** After putting the footprint check ahead of
 world reads, a fresh launch on 17 December ran two standing pans and
 a walk. Both distances were 12 chunks and each phase observed 300
 server ticks during its middle 15 seconds.
@@ -63,11 +63,67 @@ terrain checks passed alongside the PowerShell sweep, block host,
 worker and Play preflight tests. The 27 Play files and all 21 source
 save files retained their original hashes.
 
+**Background file reads.** A local Java Flight Recorder profile on
+the same copied build identified repeated large allocations on the
+combat and terrain threads. Combat now reads the opened file's actual
+length plus a guard byte. Terrain reuses a bounded buffer and compares
+all bytes before decoding. A different tile with the same timestamp
+and length still undergoes the full validation and acknowledgement
+sequence. Both readers retain their original poll intervals.
+
+A separate JDK 24 loop replayed the profile's 406-byte combat and
+14,444-byte terrain files on disk. After warmup, four batches of 1,000
+reads per case gave the following allocated bytes per read on the
+polling thread. The loop compared the previous combat reader with the
+new one, and the previous terrain read and decode with the new reader
+on an unchanged tile. It excludes the one-time scratch buffer.
+
+| Reader | Before | After |
+| --- | ---: | ---: |
+| Combat | 133,336 | 2,664 |
+| Terrain | 58,880 | 1,104 |
+
+At 50 combat and 100 terrain reads per second this would avoid
+12.3 MB/s of allocations. Actual polling rates depend on I/O and
+scheduling. A separate four-buffer test of the 11,059,200-byte
+publication copy found no consistent advantage for LWJGL memcpy over
+Java's bulk copy. Play keeps the original publication path.
+
+The combat checks exercised 500 actual atomic replacements, 32
+Windows sharing failures, oversized files and malformed UTF-8. Tile
+checks covered same-size replacement, a shorter file, malformed bytes,
+limits and durable admission. All 426 combat and 51 terrain admission
+checks passed along with wire, movement, block and terrain tests.
+
+**Unprofiled verification after both reader changes.** All three
+phases measured 12 / 18 ms median / p95 direction age at publication.
+The standing pans reached 104.66 and 104.15 KCD2 FPS at 59.00 and
+59.03 published Minecraft FPS. The walk measured 102.11 KCD2 FPS,
+58.98 Minecraft FPS and 19.99 server ticks/s. All 885 rendered frames
+in the walking interval reached publication. The server used 3.542 ms
+of CPU per tick. A new terrain tile was admitted and acknowledged.
+
+KCD2 reached 114.96 FPS after exit, for 1.095 ms extra per frame
+during the walk. Compared with the unprofiled run earlier today this
+is 2.08 more KCD2 FPS, 0.12 more Minecraft FPS and 1 ms less median
+direction age. Earlier runs vary by at least this much. Recovering
+another 1.02 ms per frame would be needed to reach 114 FPS.
+
+The 36 strides covered 22.56 m in Minecraft and 22.71 m in KCD2.
+Peak rotation reached 227.6°/s. All 2,514 measured frames reprojected
+without world skips or basis rejections. All 5,575 paired transfers
+used GPU depth. Four saved views showed no occlusion leaks, exterior
+changes or analytic depth disagreements, under 0.20 px centre error
+and over 99.98% checker accuracy. The 19-transition upload replay
+and launcher preflight passed. Both source saves retained their hashes.
+
 Local evidence under `runtime/evidence`
 
 - Simulation comparison, `gameplay-kcd-20261216-233405-40e642f5bab045c0b83df980bb9b1240`
 - Block changes and input waits, `gameplay-kcd-20261216-234135-c4010876495a4b86a020469886a68773`
-- Full settings, `gameplay-kcd-20261217-111054-ec27e54ce65246bc8ccab73c73d202ad`
+- Before reader changes, `gameplay-kcd-20261217-111054-ec27e54ce65246bc8ccab73c73d202ad`
+- Temporary JVM profiling, `gameplay-kcd-20261217-111806-28391919a3fe48ef939cfe1ea1a359cc`
+- After reader changes, `gameplay-kcd-20261217-112407-8a93b2d7b8eb4b6895182b57f267b566`
 
 ## Lighting reuse and early camera writes
 

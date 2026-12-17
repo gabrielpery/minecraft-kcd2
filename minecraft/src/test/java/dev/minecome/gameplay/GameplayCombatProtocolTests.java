@@ -157,6 +157,9 @@ public final class GameplayCombatProtocolTests {
             Path file=directory.resolve("host-combat.json");
             check(GameplayCombatSnapshot.read(file)==null,"Missing atomic publication is unavailable, not malformed");
             rejectFile(directory,"Directory is not a combat snapshot");
+            Files.write(file,new byte[0]);check("".equals(GameplayCombatSnapshot.read(file)),"Empty snapshot remains available to the strict parser");
+            Files.writeString(file,"x".repeat(131072),StandardCharsets.UTF_8);
+            check(GameplayCombatSnapshot.read(file).length()==131072,"Snapshot at byte bound retained");
             Files.write(file,new byte[131073]);rejectFile(file,"Oversized file rejected before allocation");
             Files.write(file,new byte[]{(byte)0xc3,(byte)0x28});rejectFile(file,"Malformed UTF8 rejected without replacement characters");
             Files.writeString(file,snapshot().toString(),StandardCharsets.UTF_8);

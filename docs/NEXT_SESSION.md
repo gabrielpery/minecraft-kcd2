@@ -9,7 +9,7 @@ See [the server comparison](PROGRESS.md#background-server-work-and-camera-update
 and [camera checks](GAMEPLAY_SESSION.md#camera-turn-check).
 
 ```powershell
-$run = 'runtime/evidence/gameplay-kcd-20261217-111054-ec27e54ce65246bc8ccab73c73d202ad'
+$run = 'runtime/evidence/gameplay-kcd-20261217-112407-8a93b2d7b8eb4b6895182b57f267b566'
 & ./scripts/Measure-GameplayFpsSweep.ps1 -EvidenceDirectory $run
 & ./scripts/Test-GameplayCameraTurnEvidence.ps1 -EvidenceDirectory $run -RequireContinuousTurns -RequireGpuDepth -RequireInputWake
 & ./scripts/Test-GameplayTurnWall.ps1 -EvidenceDirectory $run -Courtyard -DuringSweep
@@ -19,18 +19,20 @@ Get-Content "$run/inactive-pan.json" -Raw | ConvertFrom-Json
 Use the 14 December procedure below with `-MinecraftFpsSweep 60,60,60`
 for the release sequence. Keep the Play save out of all replay tests.
 
-The 60-block build stayed visible for all 2,943 measured turn frames.
-The walk reached 100.03 KCD2 FPS and 58.86 Minecraft FPS at 20 TPS,
-with 116.03 KCD2 FPS after exit. Median / p95 direction age was
-13 / 19 ms at publication. There was no consistent gain in camera
+The 60-block run reprojected all 2,514 measured turn frames.
+The walk reached 102.11 KCD2 FPS and 58.98 Minecraft FPS at 19.99 TPS,
+with 114.96 KCD2 FPS after exit. Median / p95 direction age was
+12 / 18 ms at publication. There was no consistent gain in camera
 latency or KCD2 FPS. Unchanged blocks now cost two evidence writes
 per session. Do not use the age of that file to check WorldBlocks
 liveness. Legacy relay heartbeats continue.
 
-The server used about 0.08 of Minecraft's 0.66 CPU cores on this walk.
-Profile the remaining JVM threads and bridge before changing tick
-behaviour. Preserve the 60 FPS cap, camera coverage and depth tests.
-Avoid repeating the simulation range or reader timeout trials.
+JVM profiling led to smaller combat reads and byte comparisons for
+repeated terrain tiles. The server used about 0.07 of Minecraft's
+0.61 CPU cores during the latest walk. Next, separate the PowerShell
+bridge's camera, combat and terrain costs from the test driver on the
+same route. Preserve cover, tick behaviour and the current camera
+cadence. Skip the simulation range, reader timeout and bulk copy trials.
 
 ## Previous run on 14 December
 

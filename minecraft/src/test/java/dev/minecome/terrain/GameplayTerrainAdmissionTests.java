@@ -38,6 +38,25 @@ public final class GameplayTerrainAdmissionTests {
         reject(()->GameplayTerrainAdmission.parse(valid.toString(),parsed.next(),id,world,now),"Accepted generation cannot be replayed");
 
         Path directory=Files.createDirectories(root.resolve("runtime/evidence/first"));Path file=directory.resolve("terrain-admission.json");
+        var reader=new GameplayTerrainAdmission.TileReader();
+        Path sample=directory.resolve("sample.json");
+        check(!reader.seen(),"No publication before the first complete read");
+        writeAtomic(sample,"abc");
+        var original=Files.getLastModifiedTime(sample);
+        check("abc".equals(reader.changed(sample))&&reader.seen(),"First file is new");
+        check(reader.changed(sample)==null,"Unchanged bytes do not produce another tile");
+        writeAtomic(sample,"abd");Files.setLastModifiedTime(sample,original);
+        check("abd".equals(reader.changed(sample)),"Same length and timestamp do not hide replacement");
+        writeAtomic(sample,"a");
+        check("a".equals(reader.changed(sample)),"Shorter publication ignores old buffer tail");
+        Files.write(sample,new byte[]{(byte)0xc3,0x28});
+        reject(()->reader.changed(sample),"Malformed UTF-8 rejected");
+        writeAtomic(sample,"a");
+        check(reader.changed(sample)==null,"Malformed data cannot update the comparison bytes");
+        writeAtomic(sample,"x".repeat(100_000));
+        check(reader.changed(sample).length()==100_000,"Exact admission byte bound accepted");
+        Files.write(sample,new byte[100_001]);
+        reject(()->reader.changed(sample),"Admission above byte bound rejected");
         var worker=new GameplayTerrainAdmission(directory,store,id,world);
         try{
             writeAtomic(file,admission(store.surface(),id,world,1,0,System.currentTimeMillis()).toString());

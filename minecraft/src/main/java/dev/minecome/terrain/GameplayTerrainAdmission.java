@@ -23,7 +23,30 @@ final class GameplayTerrainAdmission implements AutoCloseable {
     }
     Pending pending(){return pending;}String failure(){return failure;}long persistedGeneration(){return persistedGeneration;}boolean finished(){return finished;}
     synchronized void applied(Pending value){if(closing||value!=pending||!accepted.compareAndSet(null,value))throw new IllegalStateException("Terrain admission ownership changed");}
-    private void run(){String previous=null;long failedAt=0;try{
+    // A published tile can remain in place for the entire session. Compare
+    // the actual bytes, since a replacement may have the same size and time.
+    // This reader belongs to the admission worker only.
+    static final class TileReader {
+        private static final int LIMIT=100_000;
+        private final byte[] scratch=new byte[LIMIT+1];
+        private byte[] previous;
+        boolean seen(){return previous!=null;}
+        String changed(Path file)throws IOException{
+            var a=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            if(!a.isRegularFile()||a.isSymbolicLink()||a.size()>LIMIT)throw new IOException("Invalid terrain admission file");
+            int length;
+            try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){
+                length=in.readNBytes(scratch,0,scratch.length);
+            }
+            if(length>LIMIT)throw new IOException("Terrain admission oversized");
+            if(previous!=null&&previous.length==length&&java.util.Arrays.equals(previous,0,length,scratch,0,length))return null;
+            String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(scratch,0,length)).toString();
+            previous=java.util.Arrays.copyOf(scratch,length);
+            return text;
+        }
+    }
+    private void run(){var reader=new TileReader();long failedAt=0;try{
         while(true){
             Pending done;
             // Enqueue, close, and the final empty-queue observation share one lock:
@@ -32,17 +55,13 @@ final class GameplayTerrainAdmission implements AutoCloseable {
             if(done!=null){store.persist(done.expected(),done.next(),done.tileJson());writeAck(done);pending=null;persistedGeneration=done.next().generation();}
             if(closing)continue;
             if(pending==null){
-                byte[] bytes=null;
-                try{var a=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
-                    if(!a.isRegularFile()||a.isSymbolicLink()||a.size()>100_000)throw new IOException("Invalid terrain admission file");
-                    try(var in=Files.newInputStream(file)){bytes=in.readNBytes(100_001);}failedAt=0;
+                String text=null;
+                try{
+                    text=reader.changed(file);failedAt=0;
                 }catch(FileSystemException e){
-                    if(!(e instanceof NoSuchFileException&&previous==null)){long now=System.nanoTime();if(failedAt==0)failedAt=now;if(now-failedAt>=100_000_000L)throw e;}
+                    if(!(e instanceof NoSuchFileException&&!reader.seen())){long now=System.nanoTime();if(failedAt==0)failedAt=now;if(now-failedAt>=100_000_000L)throw e;}
                 }
-                if(bytes!=null){if(bytes.length>100_000)throw new IOException("Terrain admission oversized");
-                    String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-                    if(!text.equals(previous)){pending=parse(text,store.surface(),identity,world,System.currentTimeMillis());previous=text;}
-                }
+                if(text!=null)pending=parse(text,store.surface(),identity,world,System.currentTimeMillis());
             }
             Thread.sleep(10);
         }
