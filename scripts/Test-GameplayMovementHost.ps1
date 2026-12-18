@@ -445,7 +445,18 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $Shared['FixtureSleepsAtFlush']=$Shared['FixtureSleeps'].Count
     }
     $r=[ordered]@{schema=1;run=$Identity.Run;event='';result='';seq=0;active=$true;camera_basis_valid=$true;forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.}}
-    if($body.Contains('GameplayMovementBegin')){$r.event='begin';$r.result='ready'}
+    if($body.Contains('GameplayMovementBegin')){
+        $r.event='begin';$r.result='ready'
+        if($WorldBlocks){
+            $r.body_hidden=$true;$r.body_restore_dispatched=$false
+            switch($Context.FixtureFault){
+                'begin_visible' {$r.body_hidden=$false}
+                'begin_missing' {$r.Remove('body_hidden')}
+                'begin_type' {$r.body_hidden='true'}
+                'begin_released' {$r.body_restore_dispatched=$true}
+            }
+        }
+    }
     elseif($body.Contains('GameplayMovementEnd')){
         $r.event='terminal';$r.result='explicit_stop';$r.active=$false
         if($WorldBlocks){
@@ -599,6 +610,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # Run the production worker in all three requested perspectives. Deliberately
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
+        @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
+        @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='direct_failed_http'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
@@ -650,6 +663,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
         $commands=@($shared['FixtureCommands'].ToArray())
+        if($case.Fault -like 'begin_*'){
+            Require ($s.Failure -ceq 'Native gameplay body suppression was not acknowledged.' -and
+                $s.Terminal.body_restore_dispatched -and $s.PoseCount -eq 0 -and $s.ViewCount -eq 0 -and
+                !($commands -match 'GameplayMovement(Pose|Sample)\(')) 'Missing hide acknowledgement must stop before movement and restore the slot.'
+            $pipeline.Dispose();$pipeline=$null;$runspace.Dispose();$runspace=$null;$cancel.Dispose();$cancel=$null;$passed++
+            continue
+        }
         Require ($s.RequestCount -eq $commands.Count) 'Request count differs from the actual dispatches.'
         $longest=0
         foreach($cmd in $commands){$longest=[Math]::Max($longest,$prefix.Length+[Uri]::EscapeDataString($cmd).Length)}

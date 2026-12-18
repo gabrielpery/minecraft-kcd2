@@ -672,6 +672,11 @@ function Get-GameplayMovementWorker {
             $until=$stopwatch.Elapsed.TotalMilliseconds+1000
             do{foreach($r in @(Receipts)){if($r.event -ceq 'begin'){$begin=$r}elseif($r.event -in @('rejected','terminal')){throw "Native gameplay begin rejected: $($r.result)"}};if($begin){break};Start-Sleep -Milliseconds 5}while($stopwatch.Elapsed.TotalMilliseconds -lt $until)
             if(-not $begin -or $begin.result -cne 'ready' -or -not $begin.active){throw 'No native gameplay begin acknowledgement.'}
+            if($WorldBlocks -and (-not $begin.PSObject.Properties['body_hidden'] -or -not $begin.PSObject.Properties['body_restore_dispatched'] -or
+               $begin.body_hidden -isnot [bool] -or -not $begin.body_hidden -or
+               $begin.body_restore_dispatched -isnot [bool] -or $begin.body_restore_dispatched)){
+                throw 'Native gameplay body suppression was not acknowledged.'
+            }
             if($directFile){Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)')")}
             if($directFile){
                 try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}

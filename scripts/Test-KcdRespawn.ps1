@@ -69,22 +69,19 @@ if($deathImage.metadata.screen_kind -cne 'DeathScreen' -or $deathImage.metadata.
 $start=[long]$f.native_respawn_started_utc_ms;$end=[long]$f.native_respawn_completed_utc_ms
 if($end-$start -lt 11000 -or $ack.utc_ms -lt $end -or $ack.utc_ms -gt $end+15000){throw 'Native death dwell or relocation acknowledgment timing differs.'}
 $nativeLog=Join-Path $saved 'native-hud.log'
-$localDay=[DateTimeOffset]::FromUnixTimeMilliseconds($start).LocalDateTime.Date
-$depthSamples=@(foreach($line in [IO.File]::ReadLines($nativeLog)){
- if($line -match '^(\d{2}:\d{2}:\d{2}:\d{3}).*\[MineComeHudInput\] (\{.*\})$'){
-  $time=$Matches[1];$record=$Matches[2]|ConvertFrom-Json
-  if($record.PSObject.Properties['event'] -and $record.event -ceq 'host_depth' -and $record.run -ceq $s.run){
-   $clock=[DateTime]::ParseExact($time,'HH:mm:ss:fff',[Globalization.CultureInfo]::InvariantCulture).TimeOfDay
-   $utc=[TimeZoneInfo]::ConvertTimeToUtc([DateTime]::SpecifyKind($localDay.Add($clock),[DateTimeKind]::Unspecified),[TimeZoneInfo]::Local)
-   $ms=[DateTimeOffset]::new($utc).ToUnixTimeMilliseconds()
-   if($ms -ge $start -and $ms -le $end){[pscustomobject]@{utc_ms=$ms;composited=[long]$record.composited;reprojected=[long]$record.reprojected;considered=[long]$record.considered}}
+. (Join-Path $PSScriptRoot 'GameplayScreenComposition.ps1')
+$screen=Measure-GameplayScreenComposition -NativeLog $nativeLog -Run $s.run -Start $start -End $end
+$depthSamples=$screen.samples
+$composited=$screen.composited
+$reprojected=$screen.reprojected
+# Older recordings predate first-person slot suppression.
+if($PSCmdlet.ParameterSetName -ceq 'Live'){
+ foreach($active in @($hostProof.Begin,$hostProof.LastView)){
+  if($active.body_hidden -isnot [bool] -or !$active.body_hidden -or $active.body_restore_dispatched){
+   throw 'Native character slot not suppressed before and after respawn.'
   }
  }
-})
-if($depthSamples.Count -lt 2){throw 'Missing two native world-pass samples during the death-screen dwell.'}
-$composited=$depthSamples[-1].composited-$depthSamples[0].composited
-$reprojected=$depthSamples[-1].reprojected-$depthSamples[0].reprojected
-if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did not advance during the death-screen dwell.'}
+}
 [ordered]@{schema=1;kind='minecome_native_respawn_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;
  actual_minecraft=$true;scripted_guest_input=$true;scripted_aim=$true;physical_native_keys_verified=$false;direct_respawn_request_used=$false;
  fixture_position_writes_used=$false;production_respawn_relocation_acknowledged=$true;respawn_ack=$ack;respawn_ack_sha256=(Get-FileHash -LiteralPath $ackFile).Hash.ToLowerInvariant();

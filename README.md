@@ -160,8 +160,13 @@ a table and a wooden pickaxe, then verifies the table and resulting inventory
 after reopening the save. A coupled KCD2 check passes the same recipe chain with
 the actual crafting screen streamed through the native renderer. These checks
 use scripted guest controls; physical mouse crafting was not newly verified.
-Storage barrels are supported below; other containers and enchanting remain separate work.
 See [crafting controls and automation](docs/GAMEPLAY_SESSION.md#crafting).
+
+**Enchanting** works in Play. Place an enchanting table, right-click it and
+load an eligible item and lapis lazuli. Hover over an offer for its clue,
+then click to enchant. For level-30 offers, place 15 regular bookshelves
+around the table with a one-block air gap. Enchanted equipment survives a
+save and restart. See [enchanting controls and tests](docs/GAMEPLAY_SESSION.md#enchanting).
 
 Furnaces, blast furnaces and smokers use Minecraft's own screens, recipes and
 fuel rules. Use a blast furnace for raw iron or a smoker for raw beef. Each
@@ -216,8 +221,9 @@ scripted guest key events through the live bridge; physical KCD keyboard input
 was not repeated in that check. Block reach stays anchored to the player's eye,
 and an owned-block visibility check rejects hidden targets. The camera now clips
 against both native scenery and actual owned Minecraft camera shapes; an
-eight-block fixture passes native back/front clearance checks. Henry's body is
-hidden while Steve is shown.
+eight-block fixture passes native back/front clearance checks. Play asks KCD2
+to hide Henry's character model in first person and both third-person views.
+It restores the model when Play ends. The native player remains active.
 During turns, Play feeds KCD2's latest verified camera direction back to
 Minecraft and projects each world pixel into KCD2's current view. Minecraft
 now sends a frame on each available render, with a default 60 FPS cap. It spends
@@ -235,7 +241,7 @@ See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 an initial palette of solid blocks, including planks, oriented logs, wool,
-concrete, masonry, crafting tables, furnaces, blast furnaces, smokers, barrels,
+concrete, masonry, crafting tables, enchanting tables, bookshelves, furnaces, blast furnaces, smokers, barrels,
 dry slabs/stairs, fences and walls. Minecraft renders their actual state models
 into a transparent layer aligned to KCD2's camera. It also owns placement,
 collision, mining and saved block states. Hovered blocks use Minecraft's black shape outline,

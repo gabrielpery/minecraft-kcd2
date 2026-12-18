@@ -1,4 +1,49 @@
-# MineCome progress — 2026-12-17
+# MineCome progress — 2026-12-18
+
+## Enchanting and KCD2 player visibility
+
+Play now supports enchanting tables, the animated book, ordinary bookshelves
+and Minecraft's enchanting screen. The client renders the book on its table
+in the main and side views. The server owns the table, item, power, offers
+and costs. The bridge checks the selected block entity and screen handler.
+See [controls and tests](GAMEPLAY_SESSION.md#enchanting).
+
+**Standalone Minecraft.** The final two-launch run placed a table, eight
+ground-level shelves and seven upper shelves. Selecting the level-30 offer
+without lapis or at level 29 left the tool unchanged. Cancel returned both
+inputs. Reopening and clicking the offer spent three lapis and three levels.
+The same diamond pickaxe with Efficiency IV and Unbreaking III, level 27,
+the table and all 15 shelves survived a restart. Earlier two-shelf testing
+also passed. The saved world frame shows the book above the table.
+
+**Live KCD2.** A separate zero-shelf test placed a table, opened its screen
+and enchanted a pickaxe. The native renderer composited and reprojected 460
+frames during that screen. These checks used scripted Minecraft input and
+starting materials in isolated worlds. Physical clicks were not retested.
+
+**Henry's character.** Previously normal first person restored the slot
+while the bridge was active. Play now suppresses slot 0 at startup and
+keeps it suppressed on camera release, death and respawn. The live walk
+passed six strides in each third-person view and returned to first person
+with suppression still active. The first respawn test hit a refused steep
+tile at the default spawn. The check now reports a refused tile immediately.
+The retry started 8 m east and 8 m south on a previously sampled tile and
+captured all nine tiles anew. It passed death, drops, respawn, construction
+and walking afterward. The native death and respawn acknowledgements both
+recorded suppression. Both sessions restored slot 0 on exit. These are
+validated calls, without a draw-flag getter or a new visual check of Henry.
+
+Gradle checks, the PowerShell movement and respawn checks, the launcher
+tests and seven Lua suites passed. Simulations include failed slot writes,
+camera changes, loss of input, stale actors and cleanup timer failure.
+All 27 Play save files retained their hashes.
+
+| Local evidence under `runtime/evidence` | Directory |
+| --- | --- |
+| Full-power enchanting and reload | `gameplay-enchanting-20261218-135702-26cd9da1598b470aa5c1968b8e32e368` |
+| KCD2 enchanting | `gameplay-kcd-20261218-134632-450db14cb381438bb9ca301716f3b229` |
+| Walking and F5 | `gameplay-kcd-20261218-135159-04ff9e26c48247619195a4ca6b124bef` |
+| Respawn and body lifecycle | `gameplay-kcd-20261218-135917-6aa6b20581b74ae6a1a7e801f74a0cca` |
 
 ## Blast furnaces and smokers
 

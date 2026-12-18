@@ -632,14 +632,18 @@ to the eye-ray hit. A nearer visible block rejects a hidden target; slab and
 fence gaps remain usable. This visibility check does not extend reach and remains
 separate from the camera collision sweep.
 
-While a third-person view is active, the bridge suppresses Henry's slot-0 body
-with the documented render-only `DrawSlot` binding. This owned WorldBlocks path
-explicitly establishes a visible slot-0 baseline and restores it on first-person
-return or session cleanup. It does not preserve arbitrary hidden slot flags set
-by another mod: no slot draw-flag getter is available. The player entity and its
-physics are not hidden or disabled. Camera release is checked against the current
-native head view; body draw restoration is recorded separately from visual
-acceptance.
+WorldBlocks uses KCD2's render-only `DrawSlot` binding to hide Henry's
+character in slot 0 from the start of Play until cleanup. First-person hands
+and both third-person views share this rule. Returning to first person
+releases the camera while keeping the character hidden. The bridge repeats
+the hide request on view changes, death, respawn and once per second to
+handle engine refreshes. Native player physics and AI interactions stay active.
+
+Play assumes an initially visible slot 0 and restores it on exit. There is
+no getter for the slot draw flag. The bridge checks the bound player, slot
+and API calls, but cannot preserve a hidden flag from another mod or verify
+individual pixels from those calls. Separate equipment slots remain outside
+this change. An incomplete release blocks a new movement session.
 
 An automated live KCD2 back-view session passes visible Steve, native mouse yaw
 and pitch, one block placement, two mined blocks and clean camera/body
@@ -1369,9 +1373,7 @@ Ownership, reach and obstruction checks still apply. Movement, camera look and
 world mouse actions pause while the crafting screen owns input. The placed table
 and crafted inventory are saved in the existing persistent world.
 
-This enables the inventory/table crafting workflow; storage containers,
-enchanting and other block-entity systems remain separate features. Recipes and
-ingredient/result updates are not reimplemented or replaced with item grants.
+Minecraft handles the crafting recipes, ingredient consumption and results.
 
 Automated checks use isolated worlds and real GUI clicks:
 
@@ -1384,6 +1386,29 @@ unused ingredients return when the table closes, and reopens the same save.
 `Test-KcdCrafting.ps1` performs the corresponding connected check with scripted
 guest inputs in a fresh supported tools world. It also accepts
 `-VerifyEvidenceDirectory` to inspect saved receipts without rerunning a game.
+
+## Enchanting
+
+1. Place an enchanting table on captured ground. Right-click it to open
+   Minecraft's enchanting screen. The table uses its own animated book.
+2. In Survival, put an eligible item in the first slot and lapis lazuli in the
+   second. Hover over an offer to see its clue, level requirement and cost.
+3. Click an affordable offer, then take the enchanted item. **E** or **Escape**
+   closes the screen and returns unused ingredients according to Minecraft's
+   inventory rules. Movement and camera look pause while the screen is open.
+
+For full power, use 15 ordinary bookshelves with one block of air between
+them and the table, at table height or one block higher. A level-30 offer
+requires 30 levels and spends three levels and three lapis. Minecraft checks
+the shelf positions, obstruction, offer seed, item and available resources.
+
+`Test-GameplayEnchanting.ps1` builds a two-tier arrangement in an isolated
+world, tests the missing-lapis and level-29 cases, cancels and reopens the
+screen, takes a level-30 offer and verifies the item and costs after restart.
+`Test-KcdEnchanting.ps1 -BundleDirectory $bundle` uses a fresh instance and
+an already loaded supported KCD2 test world. It tests a table without shelves
+on the captured terrain. Both checks use scripted guest clicks and support
+`-VerifyEvidenceDirectory` for saved runs.
 
 ## Furnace smelting
 

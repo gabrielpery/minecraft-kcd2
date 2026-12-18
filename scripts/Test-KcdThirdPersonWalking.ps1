@@ -17,6 +17,15 @@ $session=Get-Content -LiteralPath (Join-Path $saved 'gameplay-session.json') -Ra
 $hostProof=Get-Content -LiteralPath (Join-Path $saved 'host-movement.json') -Raw|ConvertFrom-Json -Depth 30
 $native=Get-Content -LiteralPath (Join-Path $saved 'verification.json') -Raw|ConvertFrom-Json
 $f=$session.fixture
+foreach($active in @($hostProof.Begin,$hostProof.LastView)){
+ if($active.body_hidden -isnot [bool] -or !$active.body_hidden -or $active.body_restore_dispatched){
+  throw 'Character slot suppression did not span the walk and first-person return.'
+ }
+}
+if($hostProof.LastView.body_draw_calls -le $hostProof.Begin.body_draw_calls -or
+   $hostProof.Terminal.body_draw_calls -le $hostProof.LastView.body_draw_calls){
+ throw 'Missing body slot refresh or release during the walk.'
+}
 $axes=$session.capture.orientation_timing
 if($axes.draws -lt 1 -or $axes.presentation_axes -lt 1 -or $axes.presentation_axes -gt $axes.draws -or
    $axes.draw_p50_ms -gt $axes.original_p50_ms -or $axes.draw_p95_ms -gt $axes.original_p95_ms){
@@ -43,6 +52,8 @@ foreach($capture in $f.images){
  back_strides=$f.back_strides;front_strides=$f.front_strides;max_excursion=$f.max_excursion;camera_collision_generation=$hostProof.Terminal.camera_collision_generation;camera_collision_complete=$true;
  stationary_back_dwell_ms=$f.stationary_back_dwell_ms;stationary_back_started_utc_ms=$f.stationary_back_started_utc_ms;stationary_back_completed_utc_ms=$f.stationary_back_completed_utc_ms;
  orientation_age_at_draw_ms=$axes;
+ body_hidden_at_start=$hostProof.Begin.body_hidden;body_hidden_after_first_person_return=$hostProof.LastView.body_hidden;
+ body_draw_calls=$hostProof.Terminal.body_draw_calls;body_draw_flag_readback_verified=$false;
  captured_stages=$stages;normal_client_exit=$native.normal_client_exit;camera_restored=$hostProof.Terminal.camera_restored;body_restored=$hostProof.Terminal.body_restore_dispatched}|
  ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $saved 'native-walking-verification.json') -Encoding utf8NoBOM
 Write-Output "NATIVE_THIRD_PERSON_WALKING_PASS evidence=$saved"

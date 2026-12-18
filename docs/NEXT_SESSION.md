@@ -1,4 +1,4 @@
-# Resume checkpoint — 17 December 2026
+# Resume checkpoint — 18 December 2026
 
 ## Play and next gameplay step
 
@@ -6,13 +6,16 @@ Run `Play-MineCome.cmd` with the existing `runtime/hud-play-input-ready-20261214
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
-Furnaces, blast furnaces and smokers are now playable. See
-[controls and recipes](GAMEPLAY_SESSION.md#furnace-smelting) and
-[automated results](PROGRESS.md#blast-furnaces-and-smokers).
-The next suggested survival feature is enchanting. Start with the real
-enchanting table, inventory clicks, lapis and XP consumption and persistent
-enchanted tools. Check block-entity rendering and bookshelf power before
-claiming full support. Reuse isolated saves and scripted controls.
+Enchanting, bookshelves and the floating book work. Henry's character slot
+now stays suppressed across Play views. See the [latest evidence](PROGRESS.md#enchanting-and-kcd2-player-visibility).
+The native draw call has no flag getter. At the next visual opportunity,
+check looking down in first person and equipment after F5. The respawn
+test needs nine valid tiles. The last successful fresh tools run started
+near (128.179, 2032.651, 57.519). Leave rejected terrain unavailable.
+
+The next suggested survival feature is anvil repair and combining enchanted
+tools. Cover XP costs, incompatible items, cancellation and save/reload
+through Minecraft's handler and reuse the existing isolated test workflow.
 
 ## Performance checkpoint
 

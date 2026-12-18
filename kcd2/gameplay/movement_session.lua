@@ -7,7 +7,8 @@
 -- kcd2-mod-docs 9cb0675 cube.xml:14-38 and actor binding pages. Live independent
 -- look receipt: runtime/evidence/perspective-probe-20261108-114140-eaea0d0b798e4e388046162f9b311759.
 -- No physics, input, health, velocity or control-state writes.
--- Owned world-block sessions establish a VISIBLE native body-slot0 baseline.
+-- WorldBlocks owns an initially visible character slot 0. Hide only that
+-- renderer for the whole session. Restore it only when releasing ownership.
 -- BasicActor.lua:203 loads slot0; inspected CScriptBindEntity__DrawSlot and
 -- IsSlotValid/IsSlotCharacter/IsHidden bindings provide render-only suppression.
 -- There is no draw-flag getter: this does not preserve third-party hidden flags.
@@ -207,6 +208,11 @@ local function draw_body(p,enabled)
  return false
 end
 local function restore_body(p)return not p.body_restore_needed or draw_body(p,1)end
+local function suppress_body(p,t)
+ if not draw_body(p,0) then return false end
+ p.body_mode=p.requested_mode;p.body_refresh_at=t+1
+ return true
+end
 local arm,finish,cleanup
 local function terminal(p,reason)
  if state.active~=p or p.terminal then return false end
@@ -249,8 +255,12 @@ cleanup=function(p)
  -- retain ownership until a current head/camera readback confirms release.
  if not arm(p,'cleanup','MineCome_GameplayMovementCleanup',50) then
   while p.cleanup_attempts<3 do p.cleanup_attempts=p.cleanup_attempts+1;if p.camera_owned then p.reset_attempts=(p.reset_attempts or 0)+1;pcall(p.reset_camera) end;restore_body(p) end
-  s=snapshot();p.camera_restored=restored(s,p);p.camera_owned=not p.camera_restored
-  return terminal(p,p.camera_restored and not p.body_restore_needed and p.stop_reason or 'camera_or_body_restore_unverified:'..p.stop_reason)
+  -- A failed slot restore in native first person owns no camera. Do not
+  -- acquire one (or claim a reset) just because the retry timer failed.
+  if p.camera_owned then
+   s=snapshot();p.camera_restored=restored(s,p);p.camera_owned=not p.camera_restored
+  end
+  return terminal(p,not p.camera_owned and not p.body_restore_needed and p.stop_reason or 'camera_or_body_restore_unverified:'..p.stop_reason)
  end
  return true
 end
@@ -361,11 +371,20 @@ local function sample_view(p,s,request)
 end
 local function update_camera(p,t)
  if not p.allow_perspective then return true end
+ -- Camera ownership can end while Minecraft still owns rendering. Reassert
+ -- on view/lifecycle transitions and at most once a second otherwise in
+ -- case the actor renderer refreshed the slot. Never hide the entity.
+ if p.body_mode~=p.requested_mode or t>=p.body_refresh_at then
+  if not suppress_body(p,t) then return false,'body_hide_failed' end
+ end
  if (p.requested_mode==0 and not posed_eye(p)) or p.camera_releasing then
   local s=p.camera_releasing and snapshot()
-  if not restore_body(p) then return false,'body_restore_failed' end
   if not p.camera_owned then return true end
-  if p.camera_releasing and restored(s,p) then p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.camera_restored=true;return true end
+  if p.camera_releasing and restored(s,p) then
+   p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.camera_restored=true
+   if not suppress_body(p,t) then return false,'body_hide_failed' end
+   return true
+  end
   if not p.camera_releasing then p.camera_releasing=t;p.release_attempts=0;p.release_at=nil end
   if t-p.camera_releasing>.25 then return false,'camera_release_failed' end
   if p.release_at and t-p.release_at<.05 then return true end
@@ -382,7 +401,6 @@ local function update_camera(p,t)
  local forward=unit(s.head_direction);local up=forward and up_for(forward)
  local eye=camera_eye(s,p)
  if not forward or not up or not eye then return false,'head_camera_unavailable' end
- if not p.body_hidden and not draw_body(p,0) then return false,'body_hide_failed' end
  local offset=scale(forward,p.requested_mode==1 and -1 or 1)
  local owned_reach=p.requested_mode==0 and 0 or owned_camera_distance(p,eye,offset)
  local reach=p.requested_mode==0 and 0 or math.min(clipped_distance(s,eye,offset,up),owned_reach);p.camera_owned_distance=owned_reach
@@ -429,7 +447,7 @@ function MineCome.GameplayMovementBegin(run,duration_ms,minx,maxx,miny,maxy,minz
  if not inside(p,s.position,2) then return false,'host_outside_capture' end
  state.active=p
  if not arm(p,'hard','MineCome_GameplayMovementExpiry',duration_ms) or not arm(p,'tick','MineCome_GameplayMovementTick',1) then finish(p,'initial_timer_failed');return false,'initial_timer_failed' end
- if p.allow_perspective and not draw_body(p,1) then finish(p,'body_baseline_failed');return false,'body_baseline_failed' end
+ if p.allow_perspective and not suppress_body(p,t) then finish(p,'body_hide_failed');return false,'body_hide_failed' end
  if not emit(p,'begin','ready',s) then finish(p,'log_failed');return false,'log_failed' end
  return true,'ready'
 end
@@ -569,6 +587,7 @@ function MineCome_GameplayMovementTick(data)
   -- Publish only a completed segment and exact native readback, never a
   -- nearby interpolated position. Native numbers are already float32 here.
   if f==1 and p.lifecycle and not p.lifecycle.acked and distance(snapshot().position,p.lifecycle.target)==0 then
+   if not suppress_body(p,t) then return finish(p,'body_hide_failed') end
    if not emit(p,'lifecycle','applied',snapshot(),p.latest.seq) then return finish(p,'log_failed') end
    p.lifecycle.acked=true
   end
