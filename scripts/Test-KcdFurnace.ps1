@@ -42,25 +42,11 @@ $furnaceImage=@($f.images|Where-Object stage -CEQ 'smelting')[0]
 $start=[long]$f.native_furnace_started_utc_ms;$end=[long]$f.native_furnace_completed_utc_ms
 if($end-$start -lt 11000){throw 'Native furnace dwell was too short to verify compositor progress.'}
 $nativeLog=Join-Path $saved 'native-hud.log'
-$localStart=[DateTimeOffset]::FromUnixTimeMilliseconds($start).LocalDateTime
-$localEnd=[DateTimeOffset]::FromUnixTimeMilliseconds($end).LocalDateTime
-$depthSamples=@(foreach($line in [IO.File]::ReadLines($nativeLog)){
- if($line -match '^(\d{2}:\d{2}:\d{2}:\d{3}).*\[MineComeHudInput\] (\{.*\})$'){
-  $time=$Matches[1];$record=$Matches[2]|ConvertFrom-Json
-  if($record.PSObject.Properties['event'] -and $record.event -ceq 'host_depth' -and $record.run -ceq $s.run){
-   $clock=[DateTime]::ParseExact($time,'HH:mm:ss:fff',[Globalization.CultureInfo]::InvariantCulture).TimeOfDay
-   # ReShade records only time of day, including when a screen spans midnight.
-   $day=if($clock -lt $localStart.TimeOfDay){$localEnd.Date}else{$localStart.Date}
-   $utc=[TimeZoneInfo]::ConvertTimeToUtc([DateTime]::SpecifyKind($day.Add($clock),[DateTimeKind]::Unspecified),[TimeZoneInfo]::Local)
-   $ms=[DateTimeOffset]::new($utc).ToUnixTimeMilliseconds()
-   if($ms -ge $start -and $ms -le $end){[pscustomobject]@{utc_ms=$ms;composited=[long]$record.composited;reprojected=[long]$record.reprojected;considered=[long]$record.considered}}
-  }
- }
-})
-if($depthSamples.Count -lt 2){throw 'Missing two native world-pass samples during the furnace screen dwell.'}
-$composited=$depthSamples[-1].composited-$depthSamples[0].composited
-$reprojected=$depthSamples[-1].reprojected-$depthSamples[0].reprojected
-if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did not advance during the furnace screen dwell.'}
+. (Join-Path $PSScriptRoot 'GameplayScreenComposition.ps1')
+$screen=Measure-GameplayScreenComposition -NativeLog $nativeLog -Run $s.run -Start $start -End $end
+$depthSamples=$screen.samples
+$composited=$screen.composited
+$reprojected=$screen.reprojected
 [ordered]@{schema=1;kind='minecome_native_furnace_verification_v1';furnace_kind=$FurnaceKind;result='passed';run=$s.run;world_id=$s.world_id;
  actual_minecraft=$true;scripted_guest_input=$true;scripted_aim=$true;live_kcd_camera_acknowledged=$true;physical_native_keys_verified=$false;
  direct_world_inventory_entity_writes=$false;fixture_camera_writes_used=$false;furnace_hud_pixels=$furnaceImage.hud_pixels;

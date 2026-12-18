@@ -3,6 +3,7 @@ package dev.minecome.hud;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.registry.Registries;
 import dev.minecome.gameplay.GameplayBlocksPalette;
 import dev.minecome.terrain.GroundPatch;
@@ -21,6 +22,10 @@ final class GameplayBlockViews {
     // Integer edges shared by the projection, wire and shader. Adjacent
     // subfrusta use the exact same edge even if the split is asymmetric.
     static final int GRID=1024;
+    // Yarn 1.21.1+build.3 BookModel.getTexturedModelData gives each
+    // cover a 6 x 10 span and a one-unit hinge offset. After the 80°
+    // tilt and yaw a corner can extend beyond the 16-wide base.
+    private static final double BOOK_PAD=.08;
     // One rounded edge can change which half of a wall receives the last
     // tile. Break close ties spatially without snapping any projected edges.
     private static final double NEAR_TIE=.98;
@@ -81,21 +86,26 @@ final class GameplayBlockViews {
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
         if(blocks.isEmpty())return List.of();
-        return pack(view,blocks.keySet(),cell->plainCube(blocks.get(cell)));
+        var table=Blocks.ENCHANTING_TABLE.getDefaultState();
+        return pack(view,blocks.keySet(),cell->plainCube(blocks.get(cell)),
+                blocks.containsValue(table)?cell->blocks.get(cell)==table:cell->false);
     }
     static boolean plainCube(BlockState state){
         return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
     }
-    // Only the palette's plain full-cube models have a supported state
-    // equal to their bare id. Keep all shaped and unknown models padded.
+    // The enchanting table also has a bare id, but its book can rise
+    // above a full cell. Keep all shaped and unknown models padded.
     static boolean unitCube(String id){
-        return id!=null&&id.indexOf('[')<0&&GameplayBlocksPalette.supportsState(id);
+        return id!=null&&id.indexOf('[')<0&&!"minecraft:enchanting_table".equals(id)&&GameplayBlocksPalette.supportsState(id);
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells,Predicate<BlockPos> cubes){
+        return pack(view,cells,cubes,cell->false);
+    }
+    static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
         var result=new ArrayList<Tile>(5);
         var footprints=new ArrayList<Tile>();
         for(var face:sides(view)){
-            face.project(cells,view.origin(),footprints,cubes);
+            face.project(cells,view.origin(),footprints,cubes,books);
             var tile=new Tile(face,0,0,GRID,GRID).occupied(footprints);
             if(tile!=null)result.add(tile);
         }
@@ -127,19 +137,20 @@ final class GameplayBlockViews {
         Face(int column,Vec3d forward,Vec3d up,double tanX,double tanY){
             this(column,forward,forward.crossProduct(up),up,tanX,tanY);
         }
-        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints,Predicate<BlockPos> cubes){
+        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
             var planes=planes();
             for(var cell:cells){
-                if(!visible(planes,cell,eye))continue;
+                double pad=books.test(cell)?BOOK_PAD:.01;
+                if(!visible(planes,cell,eye,false,pad))continue;
                 // Leave full height for tall walls and fences. If the
                 // near plane crosses it we retain the full face. Otherwise
                 // projective extrema occur at one of its eight corners.
                 double upper=cubes.test(cell)?1.01:1.51;
                 double minX=Double.POSITIVE_INFINITY,minY=minX,maxX=-minX,maxY=-minY;
                 for(int corner=0;corner<8;corner++){
-                    double x=cell.getX()-eye.x+((corner&1)==0?-.01:1.01);
+                    double x=cell.getX()-eye.x+((corner&1)==0?-pad:1+pad);
                     double y=cell.getY()-eye.y+((corner&2)==0?-.01:upper);
-                    double z=cell.getZ()-eye.z+((corner&4)==0?-.01:1.01);
+                    double z=cell.getZ()-eye.z+((corner&4)==0?-pad:1+pad);
                     double d=x*forward.x+y*forward.y+z*forward.z;
                     if(d<=.05){
                         footprints.add(new Tile(this,0,0,GRID,GRID));
@@ -164,8 +175,14 @@ final class GameplayBlockViews {
         return visible(planes,cell,eye,false);
     }
     static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube){
+        return visible(planes,cell,eye,cube,.01);
+    }
+    static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,BlockState state){
+        return visible(planes,cell,eye,false,state!=null&&state.isOf(Blocks.ENCHANTING_TABLE)?BOOK_PAD:.01);
+    }
+    private static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube,double pad){
         double x=cell.getX()-eye.x,y=cell.getY()-eye.y,z=cell.getZ()-eye.z;
-        return visible(planes,x-.01,y-.01,z-.01,x+1.01,y+(cube?1.01:1.51),z+1.01);
+        return visible(planes,x-pad,y-.01,z-pad,x+1+pad,y+(cube?1.01:1.51),z+1+pad);
     }
     // Yarn 1.21.1+build.3 BakedQuadFactory.packVertexData allocates 32
     // words, then writes XYZ float bits at each vertex index times eight.

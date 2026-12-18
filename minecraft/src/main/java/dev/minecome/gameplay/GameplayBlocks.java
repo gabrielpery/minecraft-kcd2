@@ -11,6 +11,7 @@ import net.minecraft.block.entity.FurnaceBlockEntity;
 import net.minecraft.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.block.entity.SmokerBlockEntity;
 import net.minecraft.block.entity.BarrelBlockEntity;
+import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -21,6 +22,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.EnchantmentScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
 import net.minecraft.screen.BlastFurnaceScreenHandler;
 import net.minecraft.screen.SmokerScreenHandler;
@@ -65,19 +67,19 @@ public final class GameplayBlocks {
     private final Map<GameplayBlocksLedger.Cell,String> serverCells=new TreeMap<>();
     // Server thread only. Block states are immutable. Cache just their
     // canonical text and palette membership, never a position or shape.
-    private record StateInfo(String name,boolean supported,boolean container){}
+    private record StateInfo(String name,boolean supported,boolean requiresBlockEntity){}
     private final java.util.IdentityHashMap<BlockState,StateInfo> stateNames=new java.util.IdentityHashMap<>();
     private StateInfo serverInfo(BlockState state){
         var info=stateNames.get(state);
         if(info!=null)return info;
         String name=stateName(state);
         info=new StateInfo(name,worldBlocks?GameplayBlocksPalette.supportsState(name):state.isOf(Blocks.STONE),
-                GameplayBlocksPalette.containerState(name));
+                GameplayBlocksPalette.requiresBlockEntity(name));
         if(stateNames.size()>=256)stateNames.clear();
         stateNames.put(state,info);
         return info;
     }
-    private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverContainers=new HashMap<>();
+    private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
     private final AtomicReference<Map<GameplayBlocksLedger.Cell,String>> owned=new AtomicReference<>();
     // Client thread only. Each server revision replaces the immutable owner
     // map. A client prediction can change a state without changing that map.
@@ -95,7 +97,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,tntIgnitions;
     private String lastResult="starting";
 
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException {
@@ -216,7 +218,17 @@ public final class GameplayBlocks {
                 }
             }else{
                 if(observed!=null&&observed.confirmed()==pending.id()){
-                    if(expectedStateMatches(pending,state(client.world,pending.selection().target()))){if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}else if(pending.action()==WORKSTATION_USE){if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;else craftingOpens++;}else if(pending.action()==TNT_IGNITE)tntIgnitions++;else{breaks++;if(!pending.creative())survivalBreaks++;}finish(client,"confirmed",true);}
+                    if(expectedStateMatches(pending,state(client.world,pending.selection().target()))){
+                        if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
+                        else if(pending.action()==WORKSTATION_USE){
+                            if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
+                            else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
+                            else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
+                            else craftingOpens++;
+                        }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
+                        else{breaks++;if(!pending.creative())survivalBreaks++;}
+                        finish(client,"confirmed",true);
+                    }
                 }
                 if(pending!=null&&pending.action()==0&&!pending.creative()){
                     if(!actions||!left||!sameCurrentTarget(client,pending)){if(!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
@@ -363,7 +375,15 @@ public final class GameplayBlocks {
     private static boolean furnace(BlockState state){
         return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
     }
-    private static boolean workstation(BlockState state){return state.isOf(Blocks.CRAFTING_TABLE)||furnace(state)||state.isOf(Blocks.BARREL);}
+    private static boolean workstation(BlockState state){
+        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||furnace(state)||state.isOf(Blocks.BARREL);
+    }
+    // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
+    // requires a live table entity. The handler creates its own temporary slots.
+    private static boolean enchantingEntity(World world,BlockPos position,BlockEntity entity){
+        return entity instanceof EnchantingTableBlockEntity table&&!table.isRemoved()&&table.getWorld()==world&&
+                table.getPos().equals(position)&&table.getCachedState().isOf(Blocks.ENCHANTING_TABLE);
+    }
     // Yarn 1.21.1+build.3. Each AbstractFurnaceBlock has a distinct block
     // entity and screen handler. Only the burning flag may change across use.
     private static boolean furnaceEntity(BlockState state,BlockEntity entity){
@@ -375,6 +395,20 @@ public final class GameplayBlocks {
         return state.isOf(Blocks.FURNACE)&&handler instanceof FurnaceScreenHandler ||
                state.isOf(Blocks.BLAST_FURNACE)&&handler instanceof BlastFurnaceScreenHandler ||
                state.isOf(Blocks.SMOKER)&&handler instanceof SmokerScreenHandler;
+    }
+    private boolean openedWorkstation(World world,ServerPlayerEntity player,Plan plan){
+        var target=plan.selection().target();
+        var handler=player.currentScreenHandler;
+        if(plan.expectedState().equals("minecraft:crafting_table"))return handler instanceof CraftingScreenHandler;
+        if(plan.expectedState().equals("minecraft:enchanting_table")){
+            // EnchantmentScreenHandler.canUse checks its original context and reach.
+            var entity=serverBlockEntities.get(cell(target));
+            return handler instanceof EnchantmentScreenHandler enchanting&&enchanting.syncId>0&&
+                    enchantingEntity(world,target,entity)&&entity==world.getBlockEntity(target)&&enchanting.canUse(player);
+        }
+        if(GameplayBlocksPalette.furnaceState(plan.expectedState()))return furnaceHandler(world.getBlockState(target),handler);
+        return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
+                container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
     private static boolean expectedStateMatches(Plan plan,String actual){
         return plan.expectedState().equals(actual)||(plan.action()==WORKSTATION_USE&&GameplayBlocksPalette.sameContainer(plan.expectedState(),actual));
@@ -408,7 +442,8 @@ public final class GameplayBlocks {
         else if(!cells.contains(cell(target))||!supported(world.getBlockState(target)))throw new IllegalArgumentException("unowned_target");
         var state=world.getBlockState(target);
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
-        if(world.getBlockState(target).isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
+        if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
+        if(state.isOf(Blocks.ENCHANTING_TABLE)&&!enchantingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_enchanting_table");
     }
     /** Called only on END_SERVER_TICK, including the short orderly-shutdown drain. */
     public void observe(MinecraftServer source){
@@ -430,7 +465,7 @@ public final class GameplayBlocks {
                             if(!GameplayBlocksPalette.sameContainer(entry.getValue(),s))throw new IllegalStateException("Saved owned block state changed outside session");
                             serverCells.put(entry.getKey(),s);reconciled=true;
                         }
-                        if(GameplayBlocksPalette.containerState(s))retainContainer(world,entry.getKey());
+                        if(GameplayBlocksPalette.requiresBlockEntity(s))retainBlockEntity(world,entry.getKey());
                     }}
                 if(reconciled)revision++;owned.set(Map.copyOf(serverCells));serverInitialized=true;
             }
@@ -446,13 +481,9 @@ public final class GameplayBlocks {
                     }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}}
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
                         if(plan.action()==WORKSTATION_USE){
-                            boolean opened=plan.expectedState().equals("minecraft:crafting_table")?player.currentScreenHandler instanceof CraftingScreenHandler:
-                                GameplayBlocksPalette.furnaceState(plan.expectedState())?furnaceHandler(world.getBlockState(plan.selection().target()),player.currentScreenHandler):
-                                player.currentScreenHandler instanceof GenericContainerScreenHandler container&&container.getRows()==3&&
-                                    container.getInventory()==world.getBlockEntity(plan.selection().target());
-                            if(opened)confirmed=plan.id();
+                            if(openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
-                            if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverContainers.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();owned.set(Map.copyOf(serverCells));
+                            if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();owned.set(Map.copyOf(serverCells));
                         }
                     }
                 }
@@ -466,12 +497,12 @@ public final class GameplayBlocks {
                 if(!world.isChunkLoaded(position))throw new IllegalStateException("Owned block chunk unloaded");
                 var info=serverInfo(world.getBlockState(position));
                 var value=info.name;
-                if(value.equals("minecraft:air")){entries.remove();serverContainers.remove(c);reconciled=true;}
+                if(value.equals("minecraft:air")){entries.remove();serverBlockEntities.remove(c);reconciled=true;}
                 else if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
                 else{
                     boolean changed=!value.equals(entry.getValue());
-                    if(changed&&(info.container||GameplayBlocksPalette.containerState(entry.getValue()))&&!GameplayBlocksPalette.sameContainer(entry.getValue(),value))throw new IllegalStateException("Owned container identity changed");
-                    if(info.container)retainContainer(world,c);
+                    if(changed&&(info.requiresBlockEntity||GameplayBlocksPalette.requiresBlockEntity(entry.getValue()))&&!GameplayBlocksPalette.sameContainer(entry.getValue(),value))throw new IllegalStateException("Owned block entity type or orientation changed");
+                    if(info.requiresBlockEntity)retainBlockEntity(world,c);
                     if(changed){entry.setValue(value);reconciled=true;}
                 }
             }
@@ -487,11 +518,12 @@ public final class GameplayBlocks {
             if(last){serverClosed=true;files.close();}
         }catch(Exception error){failure.compareAndSet(null,error.toString());if(closing){serverClosed=true;files.close();}}
     }
-    private void retainContainer(World world,GameplayBlocksLedger.Cell cell){
-        var entity=world.getBlockEntity(pos(cell));var state=world.getBlockState(pos(cell));
-        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity))throw new IllegalStateException("Owned container block entity missing");
-        var previous=serverContainers.putIfAbsent(cell,entity);
-        if(previous!=null&&previous!=entity)throw new IllegalStateException("Owned container block entity replaced");
+    private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
+        var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
+        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
+                state.isOf(Blocks.ENCHANTING_TABLE)&&enchantingEntity(world,position,entity)))throw new IllegalStateException("Owned block entity missing");
+        var previous=serverBlockEntities.putIfAbsent(cell,entity);
+        if(previous!=null&&previous!=entity)throw new IllegalStateException("Owned block entity replaced");
     }
     private void publish(long utc,Map<GameplayBlocksLedger.Cell,String> cells){
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_blocks_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
@@ -532,6 +564,7 @@ public final class GameplayBlocks {
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
+        j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.add("food_use",foodUse.evidence(client));

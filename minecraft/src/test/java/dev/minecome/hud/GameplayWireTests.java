@@ -155,6 +155,13 @@ public final class GameplayWireTests {
         var behind=GameplayBlockViews.pack(view,java.util.List.of(new net.minecraft.util.math.BlockPos(0,0,5)));
         check(!behind.isEmpty()&&behind.size()<=5);
         for(var t:behind)check(t.face().column()==2&&t.right()-t.left()<160&&t.top()-t.bottom()<260);
+        // The book reaches above its cell and a tilted open cover can
+        // overhang the side. Both must survive rear-panel packing.
+        var table=GameplayBlockViews.pack(view,java.util.List.of(new BlockPos(0,0,5)),p->false,p->true);
+        check(table.getLast().right()>behind.getLast().right());
+        for(var corner:java.util.List.of(new Vec3d(-.035,.95,5.5),new Vec3d(.5,1.25,5.5))){
+            check(table.stream().anyMatch(t->java.util.Arrays.stream(t.planes()).allMatch(n->n.dotProduct(corner)>0)));
+        }
         var near=GameplayBlockViews.pack(view,java.util.List.of(net.minecraft.util.math.BlockPos.ORIGIN));
         check(near.size()==5);
         for(var t:near)check(t.left()==0&&t.bottom()==0&&t.right()==1024&&t.top()==1024);
@@ -245,7 +252,8 @@ public final class GameplayWireTests {
     }
     private static void stableWall(){
         check(GameplayBlockViews.unitCube("minecraft:magenta_concrete")&&GameplayBlockViews.unitCube("minecraft:stone"));
-        for(String id:new String[]{"minecraft:cobblestone_wall","minecraft:oak_fence","minecraft:oak_slab",
+        check(GameplayBlockViews.unitCube("minecraft:bookshelf"));
+        for(String id:new String[]{"minecraft:enchanting_table","minecraft:cobblestone_wall","minecraft:oak_fence","minecraft:oak_slab",
                 "minecraft:oak_slab[type=top,waterlogged=false]","minecraft:oak_stairs","minecome:unknown"})
             check(!GameplayBlockViews.unitCube(id));
 

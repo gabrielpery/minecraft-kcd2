@@ -92,6 +92,7 @@ public final class GameplayBlocksTests {
         aimTests(root,save);
         terrainLedgerTests(root);
         worldBlockStateTests(root);
+        enchantingOwnershipTests(root);
         cameraVisibilityTests();
         cameraCollisionTests();
         tntOwnershipTests();
@@ -382,6 +383,34 @@ public final class GameplayBlocksTests {
         barrelLedger.persist(12,Map.of(c,openBarrel));
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(c,openBarrel)),"Open barrel checkpoint remains readable for vanilla close-on-save reconciliation");
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot silently adopt barrel storage");
+    }
+    private static void enchantingOwnershipTests(Path root)throws Exception{
+        String table="minecraft:enchanting_table",shelf="minecraft:bookshelf";
+        for(var id:List.of(table,shelf)){
+            check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id)&&
+                    GameplayBlocksPalette.supportsState(id),"Enchanting setup accepts canonical item and state: "+id);
+            check(!GameplayBlocksPalette.containerState(id),"Enchanting slots do not create persistent storage: "+id);
+        }
+        check(GameplayBlocksPalette.requiresBlockEntity(table)&&!GameplayBlocksPalette.requiresBlockEntity(shelf),
+                "Only the enchanting table requires a retained block entity");
+        for(var other:List.of(shelf,"minecraft:crafting_table","minecraft:furnace[facing=north,lit=false]","minecraft:barrel[facing=up,open=true]"))
+            check(!GameplayBlocksPalette.sameContainer(table,other)&&!GameplayBlocksPalette.sameContainer(other,table),
+                    "Container state changes cannot replace an enchanting table with "+other);
+        for(var malformed:List.of(table+"[facing=north]",table+"[open=true]",shelf+"[]",shelf+"[lit=false]",
+                "minecraft:chiseled_bookshelf","minecraft:enchantment_table","other:enchanting_table"))
+            check(!GameplayBlocksPalette.supportsBlock(malformed)&&!GameplayBlocksPalette.supportsState(malformed),
+                    "Unsupported enchanting item or state rejected: "+malformed);
+        var save=GameplayWorld.prepare(root.resolve("enchanting-instance/saves"),root);
+        var tableCell=new GameplayBlocksLedger.Cell(0,64,0);
+        var layout=new HashMap<GameplayBlocksLedger.Cell,String>();layout.put(tableCell,table);
+        for(int x=-2;x<=2;x++)for(int z=-2;z<=2;z++)
+            if(Math.max(Math.abs(x),Math.abs(z))==2&&!(x==0&&z==2))layout.put(new GameplayBlocksLedger.Cell(x,64,z),shelf);
+        new GameplayBlocksLedger(save,SURFACE,true).persist(1,layout);
+        var reopened=new GameplayBlocksLedger(save,SURFACE,true);
+        check(layout.size()==16&&reopened.initialStates.equals(layout),"Table and fifteen surrounding bookshelves survive ledger reopen");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt an enchanting setup");
+        layout.remove(tableCell);reopened.persist(2,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Removing the table preserves every bookshelf");
     }
     private static void terrainLedgerTests(Path root)throws Exception{
         var seed=GameplayTerrain.initial(tile(0));var grown=seed.admit(1,0,tile(1));

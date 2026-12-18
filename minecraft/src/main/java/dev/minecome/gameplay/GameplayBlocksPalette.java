@@ -2,7 +2,7 @@ package dev.minecome.gameplay;
 
 import java.util.*;
 
-/** Bounded world-rendered palette: solid cubes, crafting tables, containers and dry shapes.
+/** Bounded world-rendered palette: solid cubes, workstations, containers and dry shapes.
  * State names are canonical and validated without initializing Minecraft registries,
  * so saved ownership validation also runs in the offline protocol tests.
  */
@@ -29,6 +29,11 @@ public final class GameplayBlocksPalette {
                 "chiseled_red_sandstone","smooth_red_sandstone","iron_block","gold_block","diamond_block",
                 "emerald_block","lapis_block","coal_block","netherite_block","quartz_block",
                 "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table"))plain.add("minecraft:"+name);
+        // Minecraft 1.21.1 blockstates/enchanting_table.json and bookshelf.json
+        // each have one property-free variant. Only the regular bookshelf occurs
+        // in data/minecraft/tags/block/enchantment_power_provider.json.
+        plain.add("minecraft:enchanting_table");
+        plain.add("minecraft:bookshelf");
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped"))plain.add("minecraft:"+wood+"_planks");
         for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
@@ -121,6 +126,8 @@ public final class GameplayBlocksPalette {
         return barrelState(before)&&barrelState(after)&&before.substring(0,before.indexOf(",open=")).equals(after.substring(0,after.indexOf(",open=")));
     }
     public static boolean containerState(String state){return furnaceState(state)||barrelState(state);}
+    /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
+    static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after);}
     public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }

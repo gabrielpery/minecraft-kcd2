@@ -7,9 +7,13 @@ import dev.minecome.gameplay.GameplayBlocksPalette;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.block.BlockRenderType;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
+import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
+import net.minecraft.client.render.OverlayTexture;
+import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.client.render.block.BlockModelRenderer;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.RenderLayers;
@@ -47,13 +51,18 @@ public final class GameplayWorldRenderer {
     public record Result(int blocks,BlockPos outlined,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
-                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int sideDraws,int sideCulled){
+                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int sideDraws,int sideCulled,int enchantingBooks){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0);
-    private static final class SidePass {
-        final IdentityHashMap<BlockState,Boolean> cubes=new IdentityHashMap<>();
-        int draws,culled;
+    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0);
+    private static final class BlockPass {
+        final IdentityHashMap<BlockState,Boolean> cubes;
+        final java.util.Set<BlockPos> submitted;
+        int draws,culled,books;
+        BlockPass(boolean surround){
+            cubes=surround?new IdentityHashMap<>():null;
+            submitted=surround?new java.util.HashSet<>():null;
+        }
     }
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
@@ -82,10 +91,9 @@ public final class GameplayWorldRenderer {
         var modelView=RenderSystem.getModelViewStack();
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         // A model spanning multiple panels still counts once in the receipt.
-        var submitted=surround?new java.util.HashSet<BlockPos>():null;
         // A reload may change the baked model without changing the BlockState.
         // Share the shape check only across panels of this one frame.
-        var panels=surround?new SidePass():null;
+        var pass=new BlockPass(surround);
         int[] viewport=null;
         if(surround){viewport=new int[4];GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewport);}
         // All model/layer calls remain on Minecraft's render thread. The ordinary
@@ -111,8 +119,8 @@ public final class GameplayWorldRenderer {
                         // A near-plane crossing conservatively packs a full face.
                         // Leave empty children clear without renumbering the strip.
                         boolean occupied=false;
-                        for(var pos:blocks.keySet()){
-                            if(GameplayBlockViews.visible(planes,pos,view.origin())){occupied=true;break;}
+                        for(var entry:blocks.entrySet()){
+                            if(GameplayBlockViews.visible(planes,entry.getKey(),view.origin(),entry.getValue())){occupied=true;break;}
                         }
                         if(!occupied)continue;
                         RenderSystem.viewport(column*256,0,256,160);
@@ -120,7 +128,7 @@ public final class GameplayWorldRenderer {
                                 tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                         var side=rotation(face.forward(),face.up());
                         GameplayTerrainDepth.render(side,view.origin(),surface,planes);
-                        panels.draws+=drawBlocks(client,view.origin(),side,blocks,planes,submitted,panels);
+                        pass.draws+=drawBlocks(client,view.origin(),side,blocks,planes,pass,true,tickDelta);
                         vertices.draw();
                     }
                     RenderSystem.viewport(0,160,1280,560);
@@ -132,11 +140,11 @@ public final class GameplayWorldRenderer {
                 matrices=rotation(view.forward(),view.up());
                 var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
                 terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
-                rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,submitted,null);
+                rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,pass,false,tickDelta);
             } finally {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
-            if(submitted!=null)rendered=submitted.size();
+            if(pass.submitted!=null)rendered=pass.submitted.size();
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -161,7 +169,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,
-                    surround?panels.draws:0,surround?panels.culled:0);
+                    pass.draws,pass.culled,pass.books);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
@@ -190,30 +198,49 @@ public final class GameplayWorldRenderer {
         return true;
     }
     private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
-                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes,java.util.Set<BlockPos> submitted,
-                                  SidePass panels){
+                                  Map<BlockPos,BlockState> blocks,Vec3d[] planes,BlockPass pass,boolean side,float tickDelta){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
         for(var entry:blocks.entrySet()){
             var pos=entry.getKey();var state=entry.getValue();
-            if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin))continue;
+            if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin,state))continue;
             if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
                 client.world.getBlockState(pos)!=state)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
-            if(panels!=null&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
-                    panels.cubes.computeIfAbsent(state,key->fitsCube(client,key,random))){
-                panels.culled++;
+            if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
+                    pass.cubes.computeIfAbsent(state,key->fitsCube(client,key,random))){
+                pass.culled++;
                 continue;
             }
             matrices.push();
-            matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
-            client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
-                vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
-            if(submitted!=null)submitted.add(pos);
-            matrices.pop();rendered++;
+            try {
+                matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
+                client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
+                    vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
+                boolean first=pass.submitted==null||pass.submitted.add(pos);
+                if(state.isOf(Blocks.ENCHANTING_TABLE)&&drawBook(client,pos,state,origin,matrices,tickDelta)&&first)
+                    pass.books++;
+                rendered++;
+            } finally {matrices.pop();}
         }
         return rendered;
+    }
+
+    // Yarn 1.21.1+build.3 EnchantingTableBlock.getRenderType supplies the
+    // MODEL base only. EnchantingTableBlockEntityRenderer.render (0..249)
+    // interpolates the client ticker and supplies the book layer. Follow
+    // BlockEntityRenderDispatcher.render (0..70, 0..45) with the KCD eye
+    // for distance checks, as the hidden client camera can be elsewhere.
+    private static boolean drawBook(MinecraftClient client,BlockPos pos,BlockState state,Vec3d origin,
+                                    MatrixStack matrices,float tickDelta){
+        if(!(client.world.getBlockEntity(pos) instanceof EnchantingTableBlockEntity table)||
+                table.isRemoved()||table.getWorld()!=client.world||table.getCachedState()!=state)return false;
+        var renderer=client.getBlockEntityRenderDispatcher().get(table);
+        if(renderer==null||!renderer.isInRenderDistance(table,origin))return false;
+        renderer.render(table,tickDelta,matrices,client.getBufferBuilders().getEntityVertexConsumers(),
+                WorldRenderer.getLightmapCoordinates(client.world,pos),OverlayTexture.DEFAULT_UV);
+        return true;
     }
 
     /** Pinned Yarn1.21.1+build.3 WorldRenderer.drawBlockOutline uses the private

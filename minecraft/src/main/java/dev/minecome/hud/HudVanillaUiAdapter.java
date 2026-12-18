@@ -35,7 +35,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof EnchantmentScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container && container.getScreenHandler().getRows()==3;}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
@@ -107,6 +107,11 @@ final class HudVanillaUiAdapter {
         // inventory state, but never admit a detached/stale crafting screen.
         if(current instanceof CraftingScreen crafting && (crafting.getScreenHandler()!=client.player.currentScreenHandler || crafting.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Crafting screen handler ownership changed");
+        // Yarn 1.21.1 EnchantmentScreen.mouseClicked sends the offer and live
+        // handler sync id via ClientPlayerInteractionManager.clickButton.
+        if(current instanceof EnchantmentScreen enchanting && (enchanting.getScreenHandler()!=client.player.currentScreenHandler ||
+                enchanting.getScreenHandler().syncId<=0))
+            throw new IllegalStateException("Enchanting screen handler ownership changed");
         // The three vanilla AbstractFurnaceScreen subclasses inherit HandledScreen slot/close behavior.
         // recipes, fuel and stored contents remain on its actual server handler.
         // Inspected runtime/evidence/furnace-source-20261108/FurnaceScreen.txt.

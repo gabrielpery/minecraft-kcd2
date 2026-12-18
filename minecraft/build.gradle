@@ -51,6 +51,8 @@ loom {
                     vmArgs '-Dminecome.gameplayElytraCheck=true'
                 if (project.hasProperty('minecomeGameplayStorageCheck'))
                     vmArgs '-Dminecome.gameplayStorageCheck=true'
+                if (project.hasProperty('minecomeGameplayEnchantingCheck'))
+                    vmArgs '-Dminecome.gameplayEnchantingCheck=true'
                 if (project.hasProperty('minecomeGameplayCraftingCheck'))
                     vmArgs '-Dminecome.gameplayCraftingCheck=true'
                 if (project.hasProperty('minecomeGameplayDropsCheck'))
