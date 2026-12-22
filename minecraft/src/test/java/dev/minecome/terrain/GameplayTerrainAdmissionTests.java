@@ -67,7 +67,11 @@ public final class GameplayTerrainAdmissionTests {
             check(ack.get("coverage_digest").getAsString().equals(pending.next().digest())&&ack.get("generation").getAsInt()==1&&ack.get("status").getAsString().equals("admitted"),"Ack identifies the durable applied generation");
             check(GameplayTerrainStore.open(save,base).surface().digest().equals(pending.next().digest()),"Acknowledge only reconstructible saved coverage");
             Thread.sleep(40);check(worker.failure()==null&&worker.pending()==null,"Repeated identical file does not become a new generation");
-            writeAtomic(file,Files.readString(file)+" ");await(()->worker.failure()!=null,"Changed old generation fails closed");check(worker.persistedGeneration()==1,"Replay does not mutate admitted coverage");
+            writeAtomic(file,Files.readString(file)+" ");
+            await(()->worker.failure()!=null,"Changed old generation fails closed");
+            check(worker.failure().contains("Terrain admission stale or generation differs"),
+                    "Expected a replay rejection, got "+worker.failure());
+            check(worker.persistedGeneration()==1,"Replay does not mutate admitted coverage");
         }finally{worker.close();await(worker::finished,"First reader closes");}
 
         Path finalDirectory=Files.createDirectories(root.resolve("runtime/evidence/drain"));var drain=new GameplayTerrainAdmission(finalDirectory,store,id,world);
@@ -94,5 +98,20 @@ public final class GameplayTerrainAdmissionTests {
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("target_pid",id.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(id.targetStart()));
         j.addProperty("generation",surface.generation()+1);j.addProperty("tx",tx);j.addProperty("tz",tz);j.addProperty("tile_sha256",tile.sha256());j.addProperty("tile_json",raw);j.addProperty("utc_ms",utc);return j;
     }
-    private static void writeAtomic(Path path,String value)throws IOException{Path tmp=path.resolveSibling(path.getFileName()+".test.tmp");Files.writeString(tmp,value,StandardCharsets.UTF_8);Files.move(tmp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}
+    private static void writeAtomic(Path path,String value)throws IOException,InterruptedException{
+        Path tmp=path.resolveSibling(path.getFileName()+".test.tmp");
+        Files.writeString(tmp,value,StandardCharsets.UTF_8);
+        // Like Publish-GameplayTerrainAdmission, retry only the rename while
+        // the Windows reader holds the old file. Keep the original bytes.
+        long start=System.nanoTime();
+        while(true){
+            try{
+                Files.move(tmp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+                return;
+            }catch(AccessDeniedException busy){
+                if(System.nanoTime()-start>=100_000_000L)throw busy;
+                Thread.sleep(5);
+            }
+        }
+    }
 }
