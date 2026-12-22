@@ -1017,6 +1017,7 @@ struct RuntimeState {
 #endif
     std::uint32_t previous_keys=0;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    ui::GameplayStartup startup;
     ui::ChatKeyboard chat_keyboard;
     ui::ReleasedTapGate chat_taps;
     std::uint32_t chat_world_held=0;
@@ -1214,7 +1215,12 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         service->prearm_observed.store(now,std::memory_order_relaxed);
         service->prearm_samples.fetch_add(1,std::memory_order_relaxed);
     }
-    const auto step=state.keyboard.update(failures==0,f8,gate_controls,now);
+    bool eligible=failures==0;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(!state.keyboard.consumed())
+        eligible=state.startup.ready(eligible&&!gate_controls&&!f8,mouse_status.generation,now);
+#endif
+    const auto step=state.keyboard.update(eligible,f8,gate_controls,now);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     const auto chat_pulses=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&failures==0&&
         !state.transition&&!state.observation_recovery.pending()&&!defer_mouse_query&&
@@ -1407,11 +1413,11 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
 #endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
-    if(state.transition&&peer->ack.sequence>=state.transition_sequence&&peer->ack.screen==state.transition_screen&&state.uploaded_screen==
+    if(state.transition&&peer->ack.sequence>=state.transition_sequence&&
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-        ui::chat_render_screen(peer->ack.screen))
+        ui::screen_transition_complete(state.transition_screen,peer->ack.screen,state.uploaded_screen))
 #else
-        peer->ack.screen)
+        peer->ack.screen==state.transition_screen&&state.uploaded_screen==peer->ack.screen)
 #endif
         state.transition=false;
 #if !defined(MINECOME_HUD_WORLD_CLICKS) && !defined(MINECOME_HUD_SELECTIVE_MOUSE)
@@ -1450,6 +1456,19 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    const auto release_ui=[&]{
+        return ui::release_ui_keys(state.chat_world_held,[&](std::uint32_t key){
+            return queue_input(state,{utc,ui::Kind::key_up,key,0,0,0});
+        });
+    };
+    // The anvil field enters this mode by mouse, with no chat opener to
+    // drain old edges. A key-up swallowed here would poison the next down.
+    if(peer->ack.screen==2){
+        ui::PointerBatch releases;state.pointer.close(utc,releases);
+        if(!release_ui()||!queue_pointer(state,releases)){
+            close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;
+        }
+    }
     const bool chat_ready=peer->ack.screen==2&&!state.transition&&state.uploaded_screen==1&&state.selective_lease.allows(mouse::Mode::full)&&!state.observation_recovery.pending();
     const auto chat_edges=state.chat_keyboard.update(chat_ready,chat_keys,now,chat_pulses);
     for(unsigned key=0;key<chat_keys.size();++key)if(chat_edges.up[key]){
@@ -1472,7 +1491,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
                 if(key==VK_RETURN||key==VK_ESCAPE){
                     ui::PointerBatch releases;state.pointer.close(utc,releases);
                     if(!queue_pointer(state,releases)){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
-                    state.transition=true;state.transition_screen=0;state.transition_sequence=state.forwarded_events;
+                    state.transition=true;state.transition_screen=ui::return_from_text;state.transition_sequence=state.forwarded_events;
                     break; // Do not type later same-frame keys into a closing chat.
                 }
             } else {
@@ -1488,7 +1507,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     // Acknowledged chat owns every printable key, including E and digits.
     // During either handoff keep a baseline but dispatch no world UI toggles.
-    const bool chat_owned=peer->ack.screen==2||(state.transition&&state.transition_screen==2);
+    const bool chat_owned=peer->ack.screen==2||(state.transition&&
+        (state.transition_screen==2||state.transition_screen==ui::return_from_text));
 #endif
     const auto changed=(held^state.previous_keys)
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
@@ -1516,11 +1536,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
             );
         if(toggle){
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            if(ui::chat_opener(keys[i])){
-                for(std::size_t held_key=0;held_key<ui_key_count;++held_key)if(state.chat_world_held&(1u<<held_key)){
-                    if(!queue_input(state,{utc,ui::Kind::key_up,keys[held_key],0,0,0})){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
-                }
-                state.chat_world_held=0;
+            if(ui::chat_opener(keys[i])&&!release_ui()){
+                close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;
             }
 #endif
 #ifdef MINECOME_HUD_WORLD_CLICKS
@@ -1544,7 +1561,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
         if(toggle){state.transition=true;state.transition_sequence=state.forwarded_events;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            state.transition_screen=ui::chat_opener(keys[i])?2u:(keys[i]==0x45&&peer->ack.screen==0?1u:0u);
+            state.transition_screen=ui::chat_opener(keys[i])?2u:peer->ack.screen==1?ui::inventory_toggle:keys[i]==0x45?1u:0u;
 #else
             state.transition_screen=keys[i]==0x45&&peer->ack.screen==0;
 #endif
@@ -1568,7 +1585,14 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
     if(peer->ack.screen==0){
         ui::PointerBatch releases;state.pointer.close(utc,releases);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        // A broken anvil or removed workstation can close its server handler
+        // during mouse-down. Balance those UI edges just as for E/Escape.
+        // GameplayWorldButtons still requires two neutral frames before use.
+        if(!queue_pointer(state,releases)){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
+#else
         if(releases.count){close_keyboard(runtime,ui::CloseCause::mouse_transition);release_mouse(runtime,state);return;}
+#endif
         // Closing inventory while dragging releases the guest first. Keep the
         // bounded native lease until the physical buttons are neutral so a
         // still-held click cannot become a KCD attack on screen close.

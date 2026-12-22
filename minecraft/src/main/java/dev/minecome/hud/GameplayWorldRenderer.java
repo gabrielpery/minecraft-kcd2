@@ -148,6 +148,7 @@ public final class GameplayWorldRenderer {
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
+            drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
             BlockPos outlined=null;
@@ -180,6 +181,32 @@ public final class GameplayWorldRenderer {
         }
     }
 
+    /** Yarn 1.21.1+build.3 FallingBlockEntityRenderer.render draws the model
+     * relative to the entity base and suppresses an already landed block.
+     * Match both network ID and UUID without a per-frame world scan. */
+    private static void drawFallingAnvils(MinecraftClient client,float delta,Vec3d origin,GroundSurface surface,
+                                          MatrixStack matrices,net.minecraft.client.render.VertexConsumerProvider vertices){
+        var owner=GameplaySession.anvils();
+        if(owner==null||surface==null||!Float.isFinite(delta))return;
+        boolean submitted=false;
+        for(var tracked:owner.visible()){
+            if(!(client.world.getEntityById(tracked.id()) instanceof net.minecraft.entity.FallingBlockEntity entity)||
+                    !entity.getUuid().equals(tracked.uuid())||entity.isInvisible()||entity.isRemoved()||
+                    !client.world.isChunkLoaded(entity.getBlockPos())||client.world.getBlockState(entity.getBlockPos())==entity.getBlockState()||
+                    !GameplayBlocksPalette.anvilState(GameplayBlocks.stateName(entity.getBlockState())))continue;
+            var p=new Vec3d(MathHelper.lerp(delta,entity.lastRenderX,entity.getX()),
+                MathHelper.lerp(delta,entity.lastRenderY,entity.getY()),MathHelper.lerp(delta,entity.lastRenderZ,entity.getZ()));
+            if(!View.finite(p)||p.squaredDistanceTo(origin)>64*64||!surface.containsFeet(p.x,p.z,0))continue;
+            var dispatcher=client.getEntityRenderDispatcher();
+            matrices.push();
+            try{
+                matrices.translate(p.x-origin.x,p.y-origin.y,p.z-origin.z);
+                dispatcher.getRenderer(entity).render(entity,0,delta,matrices,vertices,dispatcher.getLight(entity,delta));
+                submitted=true;
+            }finally{matrices.pop();}
+        }
+        if(submitted)owner.rendered();
+    }
     private static MatrixStack rotation(Vec3d f,Vec3d u){
         var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);
         var matrices=new MatrixStack();matrices.multiply(new Quaternionf().setFromNormalized(rotation));

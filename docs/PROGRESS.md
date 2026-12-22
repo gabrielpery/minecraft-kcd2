@@ -1,4 +1,71 @@
-# MineCome progress — 2026-12-18
+# MineCome progress — 2026-12-22
+
+## Anvils
+
+Play supports intact, chipped and damaged anvils in all four orientations.
+Right-click a placed anvil to repair equipment, rename it or combine tools
+and enchanted books. Minecraft owns the slots, XP cost, prior work,
+enchantment compatibility, wear and drops. Click the name to edit it.
+**Enter** returns to the slots and **Escape** undoes the edit.
+See [controls and tests](GAMEPLAY_SESSION.md#anvils).
+
+**Survival and persistence.** Six isolated Minecraft sessions verified a
+one-diamond repair that cost two levels with the rename and another five
+levels to apply a book. The same undamaged pickaxe named *Forge Edge 2*
+reloaded with Efficiency II, Unbreaking II, prior work 3 and player level 23.
+The server rejected an unrelated tool, a 40-level Survival repair, taking
+a result at level zero and the Silk Touch conflict with Fortune.
+Canceling returned both inputs.
+
+Removing a stone support started a real falling entity. The same UUID
+resumed mid-fall and landed once at Y 64 on a test surface at 63.875.
+Placement and landing use the nearest block height. On slopes the
+base can sit up to half a block above or below the terrain. Combining
+two damaged tools left 452 damage at a cost of six levels. Two books
+combined to Efficiency V and Unbreaking II at a cost of seven. In the wear
+world the damaged anvil broke on its ninth armor repair. The server returned
+one undamaged pair of boots and 46 diamonds. The UI consumed the delayed
+release and reopened the inventory with no held buttons.
+
+In another world, a name-only preview cost one level. A diamond repair
+with the same name preview cost three. After all 36 inventory slots were
+filled, canceling dropped the original unnamed boots with damage 200 and
+a stack of 64 diamonds. Both the server and client saw exactly those
+two item entities. All 200 levels remained. Only this last phase needed
+a restart after an interruption. The verifier rejected 15 altered copies
+of the session results.
+
+**Connected KCD2.** The first attempt after relaunch lost both input
+leases 16 ms after activation when the device configuration changed.
+Play now waits for 200 ms of continuous neutral, eligible frames on a stable
+mouse generation before claiming input. Loss of eligibility after activation
+still ends the session. A native test covers the failure sequence.
+The two subsequent connected runs completed. They do not establish a
+failure rate for every focus change.
+
+The live KCD2 development build showed the Minecraft anvil with the real
+repair cost and name. The ordinary scripted run composited and reprojected
+925 frames during the measured screen interval. The additional keyboard
+run composited and reprojected 2,301. Automated keystrokes sent to the KCD2
+window entered E and 2, erased each with Backspace and returned to the slots
+with Enter. The client checked the field after each key through the native
+input reader. The initial name, aiming and 14 mouse clicks were scripted
+in Minecraft. Neither run claims a human keyboard or physical mouse test.
+
+Both servers confirmed the named tool, enchantments and level 23.
+Both clients exited normally, with input released, no camera override to
+restore and the host body restoration dispatched. All 27 files in the Play
+save retained their original hashes. The new development bundle is
+`runtime/hud-play-anvil-20261222`. The Play launcher found it automatically.
+Gradle checks passed, including 978 block checks. All 52 native tests passed.
+
+Recheck the local results from the repo root.
+
+```powershell
+& ./scripts/Test-GameplayAnvil.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-anvil-20261222-050353-e6135c95824f4e5dade58bbc34d1b12f'
+& ./scripts/Test-KcdAnvil.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-kcd-20261222-045402-c9ea26039889442297f014c1f8d247c9'
+& ./scripts/Test-KcdAnvil.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-kcd-20261222-045931-cbb43f8db9c54507a0e77e4bdf532f21' -AnvilKeyboardCheck
+```
 
 ## Enchanting and KCD2 player visibility
 

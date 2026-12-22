@@ -44,6 +44,25 @@ final class GameplayBlocksLedger {
         int min=surface instanceof GameplayTerrain?-68:-4,max=surface instanceof GameplayTerrain?67:3;
         return c.x>=min&&c.x<=max&&c.z>=min&&c.z<=max&&c.y>=56&&c.y<=80&&surface.containsFeet(c.x+.5,c.z+.5,.5);
     }
+    /** Nearest grid bottom for a narrow workstation on the virtual surface.
+     * A tiny downhill step must not bury an entire anvil in the lower cell. */
+    static int anvilBaseY(double ground){
+        if(!Double.isFinite(ground)||ground<Integer.MIN_VALUE||ground>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("Invalid anvil terrain height");
+        return (int)Math.floor(ground+.5);
+    }
+    /** Reconcile a changed, occupied cell. AIR always releases ownership in the caller.
+     * Ordinary live block updates include neighbor shapes. Reopening a save admits
+     * only a container toggle or one vanilla wear step on the same anvil. */
+    static boolean canReconcileChange(String before,String after,boolean reopening){
+        if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
+        if(before.equals(after))return true;
+        if(GameplayBlocksPalette.anvilState(before)||GameplayBlocksPalette.anvilState(after))
+            return GameplayBlocksPalette.anvilWear(before,after);
+        if(reopening||GameplayBlocksPalette.requiresBlockEntity(before)||GameplayBlocksPalette.requiresBlockEntity(after))
+            return GameplayBlocksPalette.sameContainer(before,after);
+        return true;
+    }
     static JsonArray blocks(Set<Cell> cells){var a=new JsonArray();for(var c:new TreeSet<>(cells)){var j=new JsonObject();j.addProperty("x",c.x);j.addProperty("y",c.y);j.addProperty("z",c.z);j.addProperty("state","minecraft:stone");a.add(j);}return a;}
     static Map<Cell,String> stones(Set<Cell> cells){var states=new TreeMap<Cell,String>();for(var c:cells)states.put(c,"minecraft:stone");return Map.copyOf(states);}
     static JsonArray blocks(Map<Cell,String> cells){var a=new JsonArray();for(var entry:new TreeMap<>(cells).entrySet()){var c=entry.getKey();var j=new JsonObject();j.addProperty("x",c.x);j.addProperty("y",c.y);j.addProperty("z",c.z);j.addProperty("state",entry.getValue());a.add(j);}return a;}

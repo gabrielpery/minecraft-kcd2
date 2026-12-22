@@ -3,9 +3,40 @@
 #include <array>
 
 namespace minecome::hud::input {
+// KCD can rebuild its DirectInput devices just AFTER regaining foreground
+// (selective::Reason::configuration_changed). Do not spend the only Play
+// activation on the first eligible frame. Before taking ownership require
+// a short continuous neutral interval on one device generation. There is
+// deliberately no grace period or restart for an existing lease.
+class GameplayStartup {
+public:
+    bool ready(bool neutral,std::uint64_t generation,std::uint64_t now) noexcept {
+        if(!neutral||!generation){generation_=0;return false;}
+        if(generation_!=generation||now<last_||now-last_>100){
+            generation_=generation;since_=now;
+        }
+        last_=now;
+        return now-since_>=200;
+    }
+private:
+    std::uint64_t generation_=0,since_=0,last_=0;
+};
 // Chat uses a distinct ACK screen; the frozen HUD schema still renders any
 // actual Minecraft screen as 1. No invented third texture screen is accepted.
 constexpr std::uint32_t chat_render_screen(std::uint32_t screen) noexcept { return screen==2?1:screen; }
+// Internal transition only. ACK 2 owns text input both for chat and an
+// edited anvil name. Return to the world or the live inventory respectively,
+// only after the terminating key was consumed and the matching frame uploaded.
+inline constexpr std::uint32_t return_from_text=3;
+// An E/Esc sampled with a name click can reach Java after the click started
+// editing. The server can also close a menu before the toggle arrives. Trust
+// the actual screen only after this event's sequence and pixels both match.
+inline constexpr std::uint32_t inventory_toggle=4;
+constexpr bool screen_transition_complete(std::uint32_t expected,std::uint32_t ack,std::uint32_t uploaded) noexcept {
+    if(ack>2||uploaded!=chat_render_screen(ack))return false;
+    if(expected==inventory_toggle)return true;
+    return expected==return_from_text ? ack==0||ack==1 : expected==ack;
+}
 // Keep world UI controls before movement controls. Chat openers are identified
 // by their virtual keys, never by an index range that would swallow F5.
 inline constexpr std::size_t gameplay_ui_key_count=14;
@@ -16,6 +47,13 @@ constexpr bool chat_opener(std::uint32_t key) noexcept {return key==0x54||key==0
 constexpr bool perspective_key(std::uint32_t key) noexcept {return key==0x74;}
 constexpr bool world_one_shot(std::uint32_t key) noexcept {return chat_opener(key)||perspective_key(key);}
 constexpr bool perspective_allowed(std::uint32_t format,std::uint32_t screen) noexcept {return format==2&&screen==0;}
+template<class Sink> bool release_ui_keys(std::uint32_t &mask,Sink sink) {
+    for(std::size_t i=0;i<gameplay_ui_key_count;++i)if(mask&(1u<<i)){
+        if(!sink(gameplay_capture_keys[i]))return false;
+        mask&=~(1u<<i);
+    }
+    return true;
+}
 using ChatKeyState=std::array<std::uint8_t,256>;
 // ReShade v6.8.0 overwrites down 0x88 with released 0x08. A fresh release
 // between two continuously eligible up samples proves a missed short press.

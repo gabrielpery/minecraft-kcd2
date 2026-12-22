@@ -1,8 +1,8 @@
-# Resume checkpoint — 18 December 2026
+# Resume checkpoint — 22 December 2026
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the existing `runtime/hud-play-input-ready-20261214-b`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-anvil-20261222`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
@@ -13,9 +13,13 @@ check looking down in first person and equipment after F5. The respawn
 test needs nine valid tiles. The last successful fresh tools run started
 near (128.179, 2032.651, 57.519). Leave rejected terrain unavailable.
 
-The next suggested survival feature is anvil repair and combining enchanted
-tools. Cover XP costs, incompatible items, cancellation and save/reload
-through Minecraft's handler and reuse the existing isolated test workflow.
+Anvil repair, renaming, combining equipment and books, degradation and gravity
+are implemented. See [the anvil results](PROGRESS.md#anvils) and
+[controls](GAMEPLAY_SESSION.md#anvils). Keep using disposable test instances.
+
+The next suggested Survival feature is the grindstone. Reuse the workstation
+interaction and inventory path. Check removal of enchantments, retained curses,
+repair with a second tool, XP orbs, cancellation and save/reload.
 
 ## Performance checkpoint
 
@@ -38,8 +42,8 @@ shutdown. Its timestamp alone cannot establish whether Play is running.
 
 ## Previous run on 14 December
 
-Run `Play-MineCome.cmd`. The installed bundle is
-`runtime/hud-play-input-ready-20261214-b`. Keep the logged-in user's Play world out
+The 14 December tests used `runtime/hud-play-input-ready-20261214-b`.
+Keep the logged-in user's Play world out
 of all replay tests. The launcher preflight checks the exact tools
 executable, proxy, shader compiler, add-on and shader.
 

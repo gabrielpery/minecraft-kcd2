@@ -1410,6 +1410,60 @@ an already loaded supported KCD2 test world. It tests a table without shelves
 on the captured terrain. Both checks use scripted guest clicks and support
 `-VerifyEvidenceDirectory` for saved runs.
 
+## Anvils
+
+1. Select an anvil, chipped anvil or damaged anvil. Right-click captured
+   ground or a solid block to place it. Right-click the anvil to open it.
+2. Put the item you want to keep in the left slot. Put a repair material
+   (for example, a diamond for a diamond pickaxe), a second matching item
+   or a compatible enchanted book in the middle. Two enchanted books can
+   also be combined. Check the result and its level cost on the right.
+3. To rename an item, click its name after adding it to the left slot.
+   The current name is selected. Type a replacement and press **Enter** to
+   return to the slots, or **Escape** to undo the edit. The normal **E** and
+   number keys type text while the hint is visible. A rename can also be
+   the only operation, with the middle slot empty.
+4. Take the result to complete the work. In Survival the server spends
+   levels, consumes the required inputs and rolls for wear. Close with **E**
+   or **Escape** to return unused inputs. If your inventory is full, check
+   the ground for items dropped by Minecraft.
+
+Minecraft calculates the result, including prior work penalties and the
+extra durability for combining two tools. An incompatible pair such as
+Fortune and Silk Touch alone gives no result. A Survival cost of 40 levels
+or more is too expensive. Movement and camera look pause in the screen.
+If the last use breaks the anvil, Minecraft closes the screen. Release
+the mouse before starting another action.
+
+Captured terrain supports anvils even though it consists of collision
+shapes. The base snaps to the nearest Minecraft block height, so on
+slopes there can be a gap or overlap of up to half a block. Removing
+a supporting block starts a Minecraft falling entity.
+The bridge tracks that entity and admits its landing only on available
+cells within the captured build area. Vanilla handles wear, breakage,
+blocked landings and item drops. Save and reopen normally to keep the
+equipment, enchantments, levels and the anvil's condition and facing.
+
+Run `scripts/Test-GameplayAnvil.ps1` for six isolated Minecraft launches.
+They check Survival repair and renaming, cancellation, low levels, excessive
+cost, tools, books, conflicting enchantments, reloading a falling anvil
+and the final armor repair that breaks a damaged anvil. The last test
+fills the inventory before canceling and checks both dropped inputs on
+the server and client, including their counts and original damage. The wear check
+uses Minecraft's normal chance of breakage, with a limit of 96 uses.
+`scripts/Test-KcdAnvil.ps1 -BundleDirectory $bundle`
+uses a fresh Minecraft instance and a loaded, supported KCD2 tools world.
+It exercises repair, renaming and book application with scripted Minecraft
+input while the native compositor runs. Both scripts accept
+`-VerifyEvidenceDirectory` to check a saved run.
+
+For a separate check of the keyboard bridge, add `-AnvilKeyboardCheck` to
+`Test-KcdAnvil.ps1`. When **Key check** appears above the name, press **E**,
+**Backspace**, **2**, **Backspace**, **Enter**, waiting for each prompt.
+The check requires the KCD2 input reader to deliver those edits to the real
+text field. The other clicks and the starting name are scripted. The ordinary
+Play launcher never runs this sequence.
+
 ## Furnace smelting
 
 Select a furnace, blast furnace or smoker and right-click captured ground to

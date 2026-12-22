@@ -168,6 +168,13 @@ then click to enchant. For level-30 offers, place 15 regular bookshelves
 around the table with a one-block air gap. Enchanted equipment survives a
 save and restart. See [enchanting controls and tests](docs/GAMEPLAY_SESSION.md#enchanting).
 
+**Anvils** let you repair equipment and combine enchantments in Play. Right-click
+a placed anvil, put the item on the left and add a repair material, a matching
+item or an enchanted book beside it. To rename the item, click the name,
+type and press **Enter**. Take the result to pay the displayed cost.
+You can also combine two enchanted books. Normal, chipped and damaged anvils
+work. See [anvil controls and tests](docs/GAMEPLAY_SESSION.md#anvils).
+
 Furnaces, blast furnaces and smokers use Minecraft's own screens, recipes and
 fuel rules. Use a blast furnace for raw iron or a smoker for raw beef. Each
 takes five seconds at 20 TPS. Right-click the placed block, put the ingredient
@@ -241,7 +248,7 @@ See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 an initial palette of solid blocks, including planks, oriented logs, wool,
-concrete, masonry, crafting tables, enchanting tables, bookshelves, furnaces, blast furnaces, smokers, barrels,
+concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils, furnaces, blast furnaces, smokers, barrels,
 dry slabs/stairs, fences and walls. Minecraft renders their actual state models
 into a transparent layer aligned to KCD2's camera. It also owns placement,
 collision, mining and saved block states. Hovered blocks use Minecraft's black shape outline,

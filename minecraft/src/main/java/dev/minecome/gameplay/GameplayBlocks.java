@@ -22,6 +22,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.AnvilScreenHandler;
 import net.minecraft.screen.EnchantmentScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
 import net.minecraft.screen.BlastFurnaceScreenHandler;
@@ -91,13 +92,14 @@ public final class GameplayBlocks {
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
+    private final GameplayAnvilGravity anvils;
     private final AtomicReference<Intent> intent=new AtomicReference<>();private final AtomicReference<Observation> observation=new AtomicReference<>();
     private final AtomicReference<String> failure=new AtomicReference<>();
     private volatile MinecraftServer server;private Object clientWorld,clientPlayer,serverWorld,serverPlayer;
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,tntIgnitions;
     private String lastResult="starting";
 
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException {
@@ -107,6 +109,7 @@ public final class GameplayBlocks {
         this.save=save;this.surface=surface;this.identity=identity;this.worldBlocks=worldBlocks;ledger=new GameplayBlocksLedger(save,surface,worldBlocks);
         serverCells.putAll(ledger.initialStates);owned.set(Map.copyOf(serverCells));revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger);
         tnt=new GameplayTnt(this,save,surface);
+        anvils=worldBlocks?new GameplayAnvilGravity(this,save):null;
     }
     public void aim(Aim next){aim=next;}
     /** Called while gameplay is paused, after both collision owners attach the same additive coverage. */
@@ -121,6 +124,7 @@ public final class GameplayBlocks {
     public boolean ready(){return ready&&!closing&&failure.get()==null;}
     boolean worldBlocksEnabled(){return worldBlocks;}
     public GameplayTnt tnt(){return tnt;}
+    public GameplayAnvilGravity anvils(){return anvils;}
     UUID tntPlayerId(){return playerId;}
     boolean tntClientOwned(BlockPos position){return GameplayBlocksPalette.tntState(owned.get().get(cell(position)));}
     boolean tntOwnedCell(World source,BlockPos position){return tntOwnedCell(source,position,true);}
@@ -224,6 +228,7 @@ public final class GameplayBlocks {
                             if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                             else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                             else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
+                            else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
                             else craftingOpens++;
                         }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
                         else{breaks++;if(!pending.creative())survivalBreaks++;}
@@ -270,7 +275,8 @@ public final class GameplayBlocks {
             if(action==1&&workstationTarget(client))action=WORKSTATION_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
             var selected=select(client.world,client.player,current,action,owned.get().keySet());
-            if(action==1&&!owned.get().containsKey(cell(selected.target()))&&owned.get().size()>=GameplayBlocksLedger.MAX_BLOCKS){rejections++;lastResult="block_capacity";return;}
+            int reserved=anvils==null?0:anvils.visible().size();
+            if(action==1&&!owned.get().containsKey(cell(selected.target()))&&owned.get().size()+reserved>=GameplayBlocksLedger.MAX_BLOCKS){rejections++;lastResult="block_capacity";return;}
             var expected=action==1?placementState(client.player,selected):action==WORKSTATION_USE?state(client.world,selected.target()):"minecraft:air";
             int slot=client.player.getInventory().selectedSlot;var stack=client.player.getInventory().getStack(slot);
             pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,now);
@@ -336,6 +342,13 @@ public final class GameplayBlocks {
             var component=player.getMainHandStack().get(DataComponentTypes.BLOCK_STATE);
             if(candidate!=null&&component!=null)candidate=component.applyToState(candidate);
             if(candidate!=null&&supported(candidate)){
+                if(anvil(candidate)){
+                    // Match the virtual contact used by falling anvils. Real
+                    // block-face placement above returns before this branch.
+                    int y=GameplayBlocksLedger.anvilBaseY(surface.heightAt(point.x,point.z));
+                    target=target.withY(y);
+                    groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
+                }
                 var shape=candidate.getOutlineShape(world,target,ShapeContext.of(player));
                 // A fractional heightfield can cover an entire bottom slab in
                 // the floored cell. Keep vanilla half/facing and obstruction
@@ -375,8 +388,30 @@ public final class GameplayBlocks {
     private static boolean furnace(BlockState state){
         return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
     }
+    static boolean anvil(BlockState state){
+        return state.isOf(Blocks.ANVIL)||state.isOf(Blocks.CHIPPED_ANVIL)||state.isOf(Blocks.DAMAGED_ANVIL);
+    }
+    // Server only. A scheduled tick may run before the first observation on reload.
+    GroundSurface anvilSurface(){return surface;}
+    boolean anvilReady(World world){return world==serverWorld&&serverInitialized&&!closing&&failure.get()==null;}
+    boolean anvilOwned(BlockPos pos,BlockState state){
+        var expected=serverCells.get(cell(pos));
+        var request=intent.get();
+        if(expected==null&&request!=null&&request.dispatchedAt()>0&&request.plan().action()==1&&
+                request.plan().selection().target().equals(pos))expected=request.plan().expectedState();
+        return GameplayBlocksPalette.anvilState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
+    }
+    boolean anvilDestination(BlockPos pos){
+        var c=cell(pos);
+        return serverCells.size()<GameplayBlocksLedger.MAX_BLOCKS&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
+    }
+    void landedAnvil(BlockPos pos,BlockState state){
+        serverCells.put(cell(pos),stateName(state));
+        revision++;
+        owned.set(Map.copyOf(serverCells));
+    }
     private static boolean workstation(BlockState state){
-        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||furnace(state)||state.isOf(Blocks.BARREL);
+        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -400,6 +435,13 @@ public final class GameplayBlocks {
         var target=plan.selection().target();
         var handler=player.currentScreenHandler;
         if(plan.expectedState().equals("minecraft:crafting_table"))return handler instanceof CraftingScreenHandler;
+        if(GameplayBlocksPalette.anvilState(plan.expectedState())){
+            // Yarn 1.21.1+build.3 AnvilBlock.onUse/createScreenHandlerFactory
+            // creates temporary input slots. ForgingScreenHandler.canUse checks
+            // the context block and player reach. No inventory lives in the block.
+            return plan.expectedState().equals(serverCells.get(cell(target)))&&
+                    handler instanceof AnvilScreenHandler smith&&smith.syncId>0&&smith.canUse(player);
+        }
         if(plan.expectedState().equals("minecraft:enchanting_table")){
             // EnchantmentScreenHandler.canUse checks its original context and reach.
             var entity=serverBlockEntities.get(cell(target));
@@ -458,11 +500,10 @@ public final class GameplayBlocks {
                 boolean reconciled=false;for(var entry:new ArrayList<>(serverCells.entrySet())){var s=state(world,pos(entry.getKey()));
                     if(s.equals("minecraft:air")){serverCells.remove(entry.getKey());reconciled=true;}
                     else{
-                        // Vanilla may tick fuel or close viewers after the last
-                        // ownership snapshot. Only LIT/OPEN can differ on reopen;
-                        // never recreate a saved container or its inventory.
+                        // Vanilla may tick fuel, close viewers or wear an anvil
+                        // after the last ownership snapshot. Never recreate blocks.
                         if(!s.equals(entry.getValue())){
-                            if(!GameplayBlocksPalette.sameContainer(entry.getValue(),s))throw new IllegalStateException("Saved owned block state changed outside session");
+                            if(!GameplayBlocksLedger.canReconcileChange(entry.getValue(),s,true))throw new IllegalStateException("Saved owned block state changed outside session");
                             serverCells.put(entry.getKey(),s);reconciled=true;
                         }
                         if(GameplayBlocksPalette.requiresBlockEntity(s))retainBlockEntity(world,entry.getKey());
@@ -501,12 +542,13 @@ public final class GameplayBlocks {
                 else if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
                 else{
                     boolean changed=!value.equals(entry.getValue());
-                    if(changed&&(info.requiresBlockEntity||GameplayBlocksPalette.requiresBlockEntity(entry.getValue()))&&!GameplayBlocksPalette.sameContainer(entry.getValue(),value))throw new IllegalStateException("Owned block entity type or orientation changed");
+                    if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,false))throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
                     if(info.requiresBlockEntity)retainBlockEntity(world,c);
                     if(changed){entry.setValue(value);reconciled=true;}
                 }
             }
             if(reconciled){revision++;owned.set(Map.copyOf(serverCells));}
+            if(anvils!=null)anvils.observe();
             tnt.observe(source);
             // All server mutations above replace the immutable ownership map.
             // Keep a fresh observation for input even on an unchanged build.
@@ -565,6 +607,8 @@ public final class GameplayBlocks {
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
+        j.addProperty("anvil_opens",anvilOpens);
+        if(anvils!=null)anvils.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.add("food_use",foodUse.evidence(client));

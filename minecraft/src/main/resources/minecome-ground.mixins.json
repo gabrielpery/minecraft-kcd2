@@ -2,7 +2,7 @@
   "required": true,
   "package": "dev.minecome.terrain.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["GroundCollisionMixin", "GroundItemCollisionMixin", "GroundProjectileCollisionMixin", "GroundTntMixin", "GroundTntBlockMixin", "GroundExplosionMixin", "TntBlastInvoker"],
+  "mixins": ["GroundCollisionMixin", "GroundAnvilMixin", "GroundAnvilLandingMixin", "GroundFallingAnvilMixin", "GroundItemCollisionMixin", "GroundProjectileCollisionMixin", "GroundTntMixin", "GroundTntBlockMixin", "GroundExplosionMixin", "TntBlastInvoker"],
   "client": ["GroundCorrectionMixin", "GameplayGlideTravelMixin"],
   "injectors": { "defaultRequire": 1 }
 }

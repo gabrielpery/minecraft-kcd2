@@ -134,6 +134,26 @@ void released_taps(){
     check(!gate.update(true,down,released)['W'],"held release across disabled interval never becomes a pulse");
 }
 void ownership(){
+    ui::GameplayStartup startup;
+    ui::KeyboardGate session(true);
+    auto frame=[&](bool eligible,unsigned keys,bool f8,std::uint64_t generation,std::uint64_t now){
+        bool ready=session.consumed()?eligible:startup.ready(eligible&&!keys&&!f8,generation,now);
+        return session.update(ready,f8,keys,now);
+    };
+    using Step=ui::KeyboardGate::Step;
+    check(frame(false,0,false,17,900)==Step::idle,"background waits");
+    check(frame(true,0,false,18,1000)==Step::idle&&frame(false,0,false,20,1016)==Step::idle,
+          "observed 16ms device reset must not consume the session");
+    for(unsigned i=0;i<=3;++i)check(frame(true,0,false,20,1100+50*i)==Step::idle,"short interval");
+    check(frame(true,0,false,21,1300)==Step::idle,"changed generation resets neutral dwell");
+    for(unsigned i=1;i<=3;++i)check(frame(true,0,false,21,1300+50*i)==Step::idle,"new device settling");
+    check(frame(true,1,false,21,1500)==Step::idle&&frame(true,0,true,21,1550)==Step::idle,"controls reset startup");
+    for(unsigned i=0;i<=3;++i)check(frame(true,0,false,21,1600+50*i)==Step::idle,"neutral after controls");
+    check(frame(true,0,false,21,1900)==Step::idle,"a frame stall cannot satisfy startup");
+    check(frame(true,0,false,21,1899)==Step::idle,"clock regression resets startup");
+    check(frame(true,0,false,21,1999)==Step::idle&&frame(true,0,false,21,2099)==Step::starting,"stable focus starts automatically");
+    check(frame(false,0,false,22,2115)==Step::closed&&frame(true,0,false,22,2200)==Step::closed,
+          "ownership loss after activation still closes immediately and permanently");
     ui::MovementGate movement;ui::GameplayWorldButtons world;
     movement.update(true,0);movement.update(true,0);world.update(true,0,1000);world.update(true,0,1001);
     check(movement.update(true,1).down==1,"world movement begins");
@@ -145,6 +165,34 @@ void ownership(){
     minecome::selective::ModeGate mode;
     check(mode.update(true,false,2,1,false,0,true)==minecome::selective::Mode::full,"chat requires full mouse capture");
     check(mode.update(true,true,0,1,false,0,true)==minecome::selective::Mode::full,"closing chat retains full capture until pixels agree");
+    for(unsigned ack=0;ack<4;++ack)for(unsigned uploaded=0;uploaded<3;++uploaded){
+        check(ui::screen_transition_complete(ui::return_from_text,ack,uploaded)==(ack<2&&ack==uploaded),
+              "text entry ends only on confirmed world or inventory pixels");
+        check(ui::screen_transition_complete(2,ack,uploaded)==(ack==2&&uploaded==1),"chat opener still requires its exact ACK");
+        check(ui::screen_transition_complete(0,ack,uploaded)==(ack==0&&uploaded==0),"inventory exit still requires actual world pixels");
+        check(ui::screen_transition_complete(ui::inventory_toggle,ack,uploaded)==(ack<=2&&uploaded==(ack?1:0)),
+              "toggle overlapping field activation or server closure follows the acknowledged pixels");
+    }
+    std::uint32_t held=(1u<<0)|(1u<<9);
+    std::vector<unsigned> ups;
+    auto forward=[&](unsigned key){ups.push_back(key);return true;};
+    check(ui::release_ui_keys(held,forward)&&!held&&ups==std::vector<unsigned>{'1','E'},"name click releases held keys");
+    check(ui::release_ui_keys(held,forward)&&ups.size()==2,"no repeated releases during text entry");
+    held=3;
+    check(!ui::release_ui_keys(held,[](unsigned key){return key=='1';})&&held==2,"mailbox failure leaves unsent edge held");
+    ui::PointerForwarder pointer;
+    ui::PointerPoint p{.6f,.4f,true,true};
+    pointer.update(true,true,0,p,0,1010);pointer.update(true,true,0,p,0,1011);
+    auto take=pointer.update(true,true,1,p,0,1012);
+    check(take.count==1&&take.events[0].kind==ui::Kind::button_down,"take result starts in UI");
+    ui::PointerBatch autoClose;pointer.close(1013,autoClose);
+    check(autoClose.count==1&&autoClose.events[0].kind==ui::Kind::button_up&&pointer.held()==0,
+          "server close balances the held inventory click");
+    pointer.close(1014,autoClose);
+    check(autoClose.count==1,"no repeated release on a later world frame");
+    check(!world.update(true,1,1015).count&&!world.update(true,0,1016).count&&!world.update(true,0,1017).count,
+          "held anvil output cannot turn into a mining action");
+    check(world.update(true,1,1018).count==1,"fresh world press resumes after neutral");
 }
 void flight_movement(){
     for(std::uint32_t mask=1;mask<128;++mask){

@@ -93,6 +93,7 @@ public final class GameplayBlocksTests {
         terrainLedgerTests(root);
         worldBlockStateTests(root);
         enchantingOwnershipTests(root);
+        anvilOwnershipTests(root);
         cameraVisibilityTests();
         cameraCollisionTests();
         tntOwnershipTests();
@@ -411,6 +412,63 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt an enchanting setup");
         layout.remove(tableCell);reopened.persist(2,layout);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Removing the table preserves every bookshelf");
+    }
+    private static void anvilOwnershipTests(Path root)throws Exception{
+        for(double ground:new double[]{56,63.001,63.499,63.5,63.667,63.999999,64,64.001,64.5,79.99999}){
+            int y=GameplayBlocksLedger.anvilBaseY(ground);
+            check(Math.abs(y-ground)<=.5,"Anvil uses the nearest grid cell even just below a full block");
+        }
+        var ids=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
+        var layout=new HashMap<GameplayBlocksLedger.Cell,String>();
+        for(var id:ids){
+            check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id)&&
+                    !GameplayBlocksPalette.supportsState(id),"Anvil item requires an oriented world state");
+            for(var facing:List.of("north","east","south","west")){
+                String state=id+"[facing="+facing+"]";
+                check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.anvilState(state)&&
+                        !GameplayBlocksPalette.requiresBlockEntity(state)&&!GameplayBlocksPalette.containerState(state),
+                        "Anvil keeps no persistent inventory: "+state);
+                layout.put(new GameplayBlocksLedger.Cell(ids.indexOf(id),64,layout.size()%4),state);
+            }
+        }
+        for(var before:layout.values()){
+            String expected=before.startsWith("minecraft:anvil[")?before.replace(":anvil[",":chipped_anvil["):
+                    before.startsWith("minecraft:chipped_anvil[")?before.replace(":chipped_anvil[",":damaged_anvil["):"minecraft:air";
+            check(GameplayBlocksPalette.anvilWear(before,"minecraft:air")==expected.equals("minecraft:air"),
+                    "Only a damaged anvil finally breaks from use");
+            for(var after:layout.values()){
+                check(GameplayBlocksPalette.anvilWear(before,after)==after.equals(expected),"Wear advances one stage without rotating");
+                for(boolean reopening:List.of(false,true))
+                    check(GameplayBlocksLedger.canReconcileChange(before,after,reopening)==(after.equals(before)||after.equals(expected)),
+                            "No reversal, rotation or skipped wear on live observation or reopen");
+            }
+        }
+        String intact="minecraft:anvil[facing=north]",barrel="minecraft:barrel[facing=north,open=false]";
+        for(boolean reopening:List.of(false,true)){
+            for(var other:List.of(barrel,"minecraft:enchanting_table","minecraft:stone","minecraft:furnace[facing=north,lit=true]"))
+                check(!GameplayBlocksLedger.canReconcileChange(intact,other,reopening)&&!GameplayBlocksLedger.canReconcileChange(other,intact,reopening),
+                        "Anvil wear never replaces unrelated ownership");
+            check(GameplayBlocksLedger.canReconcileChange(barrel,barrel.replace("false","true"),reopening),"Viewer toggles still reconcile");
+        }
+        check(!GameplayBlocksPalette.anvilState(null)&&!GameplayBlocksPalette.anvilWear(null,intact)&&
+                !GameplayBlocksPalette.anvilWear(intact,null),"Missing state never counts as wear");
+        var save=GameplayWorld.prepare(root.resolve("anvil-instance/saves"),root);
+        new GameplayBlocksLedger(save,SURFACE,true).persist(1,layout);
+        var reopened=new GameplayBlocksLedger(save,SURFACE,true);
+        check(layout.size()==12&&reopened.initialStates.equals(layout),"Every anvil damage stage and facing survives a checkpoint");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt an anvil");
+        var cell=new GameplayBlocksLedger.Cell(0,64,0);
+        for(var malformed:List.of("minecraft:anvil[facing=up]","minecraft:damaged_anvil[facing=down]","minecraft:anvil[facing=NORTH]",
+                "minecraft:chipped_anvil[facing=west,lit=true]","minecraft:anvil[facing=west,facing=east]",
+                "minecraft:broken_anvil[facing=south]","other:anvil[facing=north]","minecraft:anvil[]")){
+            check(!GameplayBlocksPalette.anvilState(malformed)&&!GameplayBlocksPalette.supportsState(malformed),"Reject malformed anvil: "+malformed);
+            reject(()->reopened.persist(2,Map.of(cell,malformed)),"Checkpoint rejects malformed anvil");
+        }
+        layout.put(cell,"minecraft:chipped_anvil[facing=north]");reopened.persist(2,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Wear updates exactly one cell");
+        layout.put(cell,"minecraft:damaged_anvil[facing=north]");reopened.persist(3,layout);
+        layout.remove(cell);reopened.persist(4,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Broken anvil releases its cell and leaves neighbors untouched");
     }
     private static void terrainLedgerTests(Path root)throws Exception{
         var seed=GameplayTerrain.initial(tile(0));var grown=seed.admit(1,0,tile(1));
