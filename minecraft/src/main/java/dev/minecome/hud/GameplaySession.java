@@ -99,6 +99,8 @@ public final class GameplaySession {
     private GameplayStorageFixture storageFixture;
     private GameplayEnchantingFixture enchantingFixture;
     private GameplayAnvilFixture anvilFixture;
+    private GameplayGrindstoneFixture grindstoneFixture;
+    private final boolean nativeGrindstoneCheck=Boolean.getBoolean("minecome.gameplayGrindstoneCheck");
     private final boolean nativeFurnaceCheck=Boolean.getBoolean("minecome.gameplayFurnaceCheck");
     private final boolean nativeElytraCheck=Boolean.getBoolean("minecome.gameplayElytraCheck");
     private final boolean nativeStorageCheck=Boolean.getBoolean("minecome.gameplayStorageCheck");
@@ -109,6 +111,8 @@ public final class GameplaySession {
     private GameplayDropsFixture dropsFixture;
     private final boolean nativeDropsCheck=Boolean.getBoolean("minecome.gameplayDropsCheck");
     private int renderedDroppedItems; private long droppedItemRenderFrames;
+    private int renderedExperienceOrbs,renderedFallingAnvils;
+    private long experienceOrbFrames;
     private java.util.List<GameplayDroppedItemRenderer.Item> renderedDropDetails=java.util.List.of();
     private int renderedTnt;private long tntRenderFrames;
     private java.util.List<GameplayTntRenderer.Tnt> renderedTntDetails=java.util.List.of();
@@ -163,6 +167,10 @@ public final class GameplaySession {
                 nativeWalkingCheck||nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||
                 nativeElytraCheck||nativeRespawnCheck||nativeCombatCheck||nativeTntCheck||incomingCombatCheck))
             throw new IllegalArgumentException("Native enchanting check requires a dedicated connected WorldBlocks session");
+        if(nativeGrindstoneCheck&&(nativeAnvilCheck||standalone||!worldBlocksMode||!fixtureMode.isEmpty()||courtyardWalk!=null||
+                nativeWalkingCheck||nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
+                nativeElytraCheck||nativeRespawnCheck||nativeCombatCheck||nativeTntCheck||incomingCombatCheck))
+            throw new IllegalArgumentException("Native grindstone check requires a dedicated connected WorldBlocks session");
         if(nativeAnvilCheck&&(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||courtyardWalk!=null||
                 nativeWalkingCheck||nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
                 nativeElytraCheck||nativeRespawnCheck||nativeCombatCheck||nativeTntCheck||incomingCombatCheck))
@@ -190,6 +198,7 @@ public final class GameplaySession {
                     Long.parseUnsignedLong(required("minecome.hudStreamTargetStart")),Long.parseLong(required("minecome.hudStreamExpiresUtcMs")));
             var session=new GameplaySession(Path.of(required("minecome.root")),Path.of(required("minecome.hudStreamDirectory")),identity);
             active=session;
+            if(session.worldBlocksMode)GameplayExperienceOrbs.register();
             ClientTickEvents.START_CLIENT_TICK.register(session::beforeTick);
             ClientTickEvents.END_CLIENT_TICK.register(session::tick);
             if(session.rateProbe!=null)ServerTickEvents.END_SERVER_TICK.register(session.rateProbe::onServerTick);
@@ -209,7 +218,7 @@ public final class GameplaySession {
     }
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
-        try{if(!reconcileRespawn(client))return;if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
+        try{if(!reconcileRespawn(client))return;if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
         catch(Exception e){requestStop(client,"movement_failure",e.toString());}
     }
     private boolean reconcileRespawn(MinecraftClient client){
@@ -222,6 +231,10 @@ public final class GameplaySession {
     }
     private boolean owns(MinecraftClient client){return ready&&!stopping&&client.world==world&&client.player==player&&client.getServer()==server&&client.isIntegratedServerRunning();}
     public static boolean preserveBlockBreaking(){var s=active;var client=MinecraftClient.getInstance();return s!=null&&s.blocks!=null&&s.owns(client)&&s.blocks.needsVanillaBreakPreserved(client);}
+    public static boolean grindstoneFloor(net.minecraft.item.ItemPlacementContext context){
+        var s=active;var blocks=s==null?null:s.blocks;
+        return blocks!=null&&blocks.grindstoneFloor(context);
+    }
     public static dev.minecome.gameplay.GameplayAnvilGravity anvils(){
         var s=active;
         return s==null||s.blocks==null?null:s.blocks.anvils();
@@ -232,10 +245,10 @@ public final class GameplaySession {
         if(s.anvilFixture!=null&&s.anvilFixture.editingAnvil())return s.anvilFixture.hint();
         return s.ui!=null&&s.ui.editingAnvil()?HudAnvilInput.HINT:null;
     }
-    static HudVanillaUiAdapter nativeAnvilUi(MinecraftClient client){
+    static HudVanillaUiAdapter nativeWorkstationUi(MinecraftClient client){
         var s=active;
-        if(s==null||!s.nativeAnvilCheck||s.ui==null||!client.isOnThread()||!s.owns(client))
-            throw new IllegalStateException("No active native anvil fixture UI");
+        if(s==null||!(s.nativeAnvilCheck||s.nativeGrindstoneCheck)||s.ui==null||!client.isOnThread()||!s.owns(client))
+            throw new IllegalStateException("No active native workstation fixture UI");
         return s.ui;
     }
     public static boolean interceptVanillaItemStop(){
@@ -356,6 +369,7 @@ public final class GameplaySession {
                         if(nativeStorageCheck||fixtureMode.startsWith("storage"))storageFixture=new GameplayStorageFixture(nativeStorageCheck?"storage-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"storage_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeEnchantingCheck||fixtureMode.startsWith("enchanting"))enchantingFixture=new GameplayEnchantingFixture(nativeEnchantingCheck?"enchanting-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"enchanting_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeAnvilCheck||fixtureMode.startsWith("anvil"))anvilFixture=new GameplayAnvilFixture(nativeAnvilCheck?"anvil-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"anvil_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
+                        if(nativeGrindstoneCheck||fixtureMode.startsWith("grindstone"))grindstoneFixture=new GameplayGrindstoneFixture(nativeGrindstoneCheck?"grindstone-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"grindstone_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeCraftingCheck||fixtureMode.startsWith("crafting"))craftingFixture=new GameplayCraftingFixture(nativeCraftingCheck?"crafting-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"crafting_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeDropsCheck||fixtureMode.startsWith("drops"))dropsFixture=new GameplayDropsFixture(nativeDropsCheck?"drops-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"drops_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("food"))foodFixture=new GameplayFoodFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"food_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
@@ -395,7 +409,7 @@ public final class GameplaySession {
                 save.verifyOwnership();world=client.world;player=client.player;server=client.getServer();
                 if(!standalone){ui=new HudVanillaUiAdapter(client,true,chatMode);hideOwnedWindow(client);}
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -450,6 +464,7 @@ public final class GameplaySession {
             if(storageFixture!=null&&!stopping){if(nativeStorageCheck)storageFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else storageFixture.tick(client);}
             if(enchantingFixture!=null&&!stopping){if(nativeEnchantingCheck)enchantingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else enchantingFixture.tick(client);}
             if(anvilFixture!=null&&!stopping){if(nativeAnvilCheck)anvilFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else anvilFixture.tick(client);}
+            if(grindstoneFixture!=null&&!stopping){if(nativeGrindstoneCheck)grindstoneFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else grindstoneFixture.tick(client);}
             if(craftingFixture!=null&&!stopping){if(nativeCraftingCheck)craftingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else craftingFixture.tick(client);}
             if(dropsFixture!=null&&!stopping){if(nativeDropsCheck)dropsFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else dropsFixture.tick(client);}
             if(foodFixture!=null&&!stopping)foodFixture.tick(client);
@@ -487,6 +502,7 @@ public final class GameplaySession {
         if(storageFixture!=null)captureObservers.add(storageFixture::captured);
         if(enchantingFixture!=null)captureObservers.add(enchantingFixture::captured);
         if(anvilFixture!=null)captureObservers.add(anvilFixture::captured);
+        if(grindstoneFixture!=null)captureObservers.add(grindstoneFixture::captured);
         if(craftingFixture!=null)captureObservers.add(craftingFixture::captured);
         if(dropsFixture!=null)captureObservers.add(dropsFixture::captured);
         if(nativeWalkingFixture!=null)captureObservers.add(nativeWalkingFixture::captured);
@@ -669,6 +685,7 @@ public final class GameplaySession {
         else if(s.storageFixture!=null&&s.standalone){view=s.storageFixture.view();ray=s.storageFixture.renderAim();}
         else if(s.enchantingFixture!=null&&s.standalone){view=s.enchantingFixture.view();ray=s.enchantingFixture.renderAim();}
         else if(s.anvilFixture!=null&&s.standalone){view=s.anvilFixture.view();ray=s.anvilFixture.renderAim();}
+        else if(s.grindstoneFixture!=null&&s.standalone){view=s.grindstoneFixture.view();ray=null;}
         else if(s.craftingFixture!=null&&s.standalone){view=s.craftingFixture.view();ray=s.craftingFixture.renderAim();}
         else if(s.dropsFixture!=null&&s.standalone){view=s.dropsFixture.view();ray=s.dropsFixture.renderAim();}
         else if(s.playerFixture!=null){view=s.playerFixture.view();ray=s.playerFixture.renderAim();}
@@ -718,7 +735,27 @@ public final class GameplaySession {
         return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
-    public static void worldRenderCompleted(GameplayWorldRenderer.Result result){var s=active;if(worldBlocksEnabled()&&s.frameTransparent){s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();s.playerFrameRendered=result.playerRendered();if(s.playerFrameRendered)s.playerRenderFrames++;s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();if(result.droppedItems()>0)s.droppedItemRenderFrames++;s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();if(result.tnt()>0)s.tntRenderFrames++;s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();if(result.projectiles()>0)s.projectileRenderFrames++;s.renderedWorldBlocks=result.blocks();s.renderedEnchantingBooks=result.enchantingBooks();s.outlinedBlock=result.outlined();s.renderedTerrainOccluders=result.terrainOccluders();if(result.blocks()>0)s.worldBlockFrames++;if(s.outlinedBlock!=null)s.worldOutlineFrames++;if(result.terrainOccluders()>0)s.terrainDepthFrames++;}}
+    public static void worldRenderCompleted(GameplayWorldRenderer.Result result){
+        var s=active;
+        if(!worldBlocksEnabled()||!s.frameTransparent)return;
+        s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
+        s.playerFrameRendered=result.playerRendered();
+        s.renderedExperienceOrbs=result.experienceOrbs();
+        s.renderedFallingAnvils=result.fallingAnvils();
+        s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();
+        s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();
+        s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();
+        s.renderedWorldBlocks=result.blocks();s.renderedEnchantingBooks=result.enchantingBooks();
+        s.outlinedBlock=result.outlined();s.renderedTerrainOccluders=result.terrainOccluders();
+        if(s.playerFrameRendered)s.playerRenderFrames++;
+        if(s.renderedExperienceOrbs>0)s.experienceOrbFrames++;
+        if(s.renderedDroppedItems>0)s.droppedItemRenderFrames++;
+        if(s.renderedTnt>0)s.tntRenderFrames++;
+        if(s.renderedProjectiles>0)s.projectileRenderFrames++;
+        if(s.renderedWorldBlocks>0)s.worldBlockFrames++;
+        if(s.outlinedBlock!=null)s.worldOutlineFrames++;
+        if(s.renderedTerrainOccluders>0)s.terrainDepthFrames++;
+    }
     public static void preserveWorldLayers(WorldFrame frame){
         var s=active;if(!worldBlocksEnabled()||!s.frameTransparent)return;
         // Snapshot the exact view submitted above, never a newer camera-reader tick.
@@ -748,7 +785,7 @@ public final class GameplaySession {
         return result;
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
-    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedProjectiles==0&&!playerFrameRendered;}
+    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedExperienceOrbs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedProjectiles==0&&!playerFrameRendered;}
     public static void handRenderCompleted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){s.handFrameRendered=true;s.handRenderPasses++;}}
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
@@ -772,7 +809,7 @@ public final class GameplaySession {
         }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
-        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
+        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         frameWorldCamera=null;worldLayers.beginFrame();
         worldLayers.clearCurrentColour();
     }
@@ -785,7 +822,7 @@ public final class GameplaySession {
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
         finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
-    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
+    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
@@ -819,6 +856,8 @@ public final class GameplaySession {
         if(!standalone||handsMode)meta.addProperty("hand_pixels",handsMode&&handFrameRendered);
         if(handsMode)meta.addProperty("hand_pass_rendered",handFrameRendered);if(worldBlocksMode){
             if(!readback.hasStagedWorld()&&worldLayers.framebuffer()==null)return;
+            meta.addProperty("experience_orb_render_count",renderedExperienceOrbs);
+            meta.addProperty("falling_anvil_render_count",renderedFallingAnvils);
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
             var drops=new com.google.gson.JsonArray();for(var item:renderedDropDetails.subList(0,Math.min(32,renderedDropDetails.size()))){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("item",item.item());d.addProperty("count",item.count());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());drops.add(d);}meta.add("dropped_items",drops);meta.addProperty("dropped_items_truncated",renderedDropDetails.size()>32);
             meta.addProperty("tnt_render_count",renderedTnt);
@@ -846,6 +885,7 @@ public final class GameplaySession {
         if(storageFixture!=null){var stage=storageFixture.captureStage();if(stage!=null)meta.addProperty("storage_fixture_stage",stage);}
         if(enchantingFixture!=null){var stage=enchantingFixture.captureStage();if(stage!=null)meta.addProperty("enchanting_fixture_stage",stage);}
         if(anvilFixture!=null){var stage=anvilFixture.captureStage();if(stage!=null)meta.addProperty("anvil_fixture_stage",stage);}
+        if(grindstoneFixture!=null){var stage=grindstoneFixture.captureStage(renderedExperienceOrbs);if(stage!=null)meta.addProperty("grindstone_fixture_stage",stage);}
         if(craftingFixture!=null){var stage=craftingFixture.captureStage();if(stage!=null)meta.addProperty("crafting_fixture_stage",stage);}
         if(dropsFixture!=null){var stage=dropsFixture.captureStage();if(stage!=null)meta.addProperty("drops_fixture_stage",stage);}
         if(handsFixture!=null){var stage=handsFixture.captureStage();if(stage!=null)meta.addProperty("hands_fixture_stage",stage);}
@@ -872,6 +912,7 @@ public final class GameplaySession {
         e.addProperty("flight_enabled",flightMode);
         e.addProperty("side_block_draws",sideDraws);e.addProperty("side_block_culled",sideCulled);
         e.addProperty("world_blocks_enabled",worldBlocksMode);e.addProperty("world_block_render_frames",worldBlockFrames);e.addProperty("world_outline_render_frames",worldOutlineFrames);e.addProperty("hands_enabled",handsMode);e.addProperty("hand_render_starts",handRenderStarts);e.addProperty("hand_render_passes",handRenderPasses);e.addProperty("hand_captured_frames",handCapturedFrames);
+        e.addProperty("experience_orb_render_frames",experienceOrbFrames);
         e.addProperty("dropped_item_render_frames",droppedItemRenderFrames);
         e.addProperty("tnt_render_frames",tntRenderFrames);
         e.addProperty("projectile_render_frames",projectileRenderFrames);
@@ -923,7 +964,7 @@ public final class GameplaySession {
             Files.writeString(temporary,notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
             Files.move(temporary,directory.getParent().resolve("gameplay-stopping.json"),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         }catch(Exception e){if(failure==null)failure="Stop notice: "+e;}
-        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
+        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(movementFixture!=null)movementFixture.close();if(movement!=null){if(failure==null)movement.close(client);else movement.abort(client,failure);}}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(ui!=null)ui.releaseAndClose(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         gate.releaseAll();

@@ -1,5 +1,52 @@
 # MineCome progress — 2026-12-22
 
+## Grindstones and experience orbs
+
+Play uses Minecraft's own grindstone screen, repair rules, curse handling
+and XP rewards. The player can mount a grindstone on captured ground or on
+a Minecraft block. See [controls](GAMEPLAY_SESSION.md#grindstones).
+
+**Minecraft.** The first placement on bare ground picked a wall mount.
+The virtual terrain has collision but its block cells are air, so Minecraft
+prioritized the player's view direction. For a grindstone on an owned
+virtual floor, the bridge now gives the floor priority. The corrected run
+placed a floor mount at Y 64. A separate Creative test built a pillar,
+opened a wall mount, removed it, jumped to build higher, removed the
+middle support and opened a ceiling mount under the remaining top block.
+All 12 mounting states passed the block ownership and reload checks.
+
+The Survival test rejected a mismatched axe and returned both inputs
+on close. Two pickaxes with 1,200 and 1,100 damage combined to one with
+661 damage. The result kept *Forge Edge 2* and Curse of Vanishing,
+removed Efficiency and Unbreaking and reduced the prior work penalty
+from seven to one. The repair released 26 XP and converting an enchanted
+book to a regular book released 31. A command-free restart preserved the
+inventory and 57 XP with no new orbs.
+
+The isolated world layer gained 3,921 visible pixels as the orbs emerged
+above the wheel. The camera was stationary and the HUD was a separate
+layer. When no orbs are loaded the renderer skips the spatial query.
+An orb or falling anvil on its own now counts as world content in the
+frame metadata. The verifier rejected the original mounting defect and
+26 modified test results.
+
+**Connected KCD2.** The development window showed Repair & Disenchant
+with both tools in the slots. The native compositor drew and reprojected
+453 frames between the two samples during the preview. Minecraft submitted
+orbs in 85 frames and the server awarded 27 XP for the repair and 31 for
+the book. The award varies by design. The camera was live. Aiming and
+16 Minecraft clicks were scripted. The mouse path still needs human
+coverage for this screen. Both games closed normally. All 27 Play save
+files matched their original hashes.
+
+The local evidence can be checked without either game running.
+
+```powershell
+& ./scripts/Test-GameplayGrindstone.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-grindstone-20261222-220849-1437ca876ec3432194127a830812106d'
+& ./scripts/Test-GameplayGrindstone.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-kcd-20261222-220114-02a88754e6e344388a7866b8404b933c'
+& ./scripts/Test-GameplayAnvil.ps1 -VerifyEvidenceDirectory 'runtime/evidence/gameplay-anvil-20261222-220454-7f70f10868ca40bebd0854cef49ff7ec'
+```
+
 ## Anvils
 
 Play supports intact, chipped and damaged anvils in all four orientations.

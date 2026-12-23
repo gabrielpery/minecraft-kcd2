@@ -3,7 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -34,10 +34,10 @@ if($FurnaceCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPerso
 if($ElytraCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $StorageCheck -or $TntCheck -or $RespawnCheck -or $CombatCheck -or $IncomingCombatCheck)){throw "ElytraCheck requires WorldBlocks and owns its duration; omit other checks/SmokeSeconds."}
 if($StorageCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $TntCheck -or $RespawnCheck -or $CombatCheck -or $IncomingCombatCheck)){throw "StorageCheck requires WorldBlocks and owns its bounded duration; omit other checks/SmokeSeconds."}
 if($AnvilKeyboardCheck -and -not $AnvilCheck){throw 'AnvilKeyboardCheck requires AnvilCheck.'}
-if(($AnvilCheck -or $EnchantingCheck) -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or ($EnchantingCheck -and $AnvilCheck) -or
+if(($AnvilCheck -or $EnchantingCheck -or $GrindstoneCheck) -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or (([int][bool]$EnchantingCheck + [int][bool]$AnvilCheck + [int][bool]$GrindstoneCheck) -gt 1) -or
     $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $StorageCheck -or
     $ElytraCheck -or $TntCheck -or $RespawnCheck -or $CombatCheck -or $IncomingCombatCheck -or $CourtyardCheck)){
- throw 'AnvilCheck or EnchantingCheck requires a dedicated connected WorldBlocks session.'
+ throw 'GrindstoneCheck, AnvilCheck and EnchantingCheck each require their own connected WorldBlocks session.'
 }
 if($CraftingCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck -or $DropsCheck)){throw "CraftingCheck requires WorldBlocks and owns its bounded duration; omit other checks/SmokeSeconds."}
 if($DropsCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck)){throw "DropsCheck requires WorldBlocks and owns its bounded duration; omit other checks/SmokeSeconds."}
@@ -126,6 +126,7 @@ try{
  if($StorageCheck){$arguments+='-StorageCheck'}
  if($EnchantingCheck){$arguments+='-EnchantingCheck'}
  if($AnvilCheck){$arguments+='-AnvilCheck'}
+ if($GrindstoneCheck){$arguments+='-GrindstoneCheck'}
  if($AnvilKeyboardCheck){$arguments+='-AnvilKeyboardCheck'}
  if($ElytraCheck){$arguments+='-ElytraCheck'}
  if($CraftingCheck){$arguments+='-CraftingCheck'}
@@ -208,6 +209,7 @@ try{
  if($ElytraCheck){Write-Output 'AUTOMATED_ELYTRA_CHECK: actual guest glide and inventory hold; no physical input is claimed.'}
  if($StorageCheck){Write-Output 'AUTOMATED_STORAGE_CHECK: keep KCD2 focused; actual guest UI clicks store and retrieve barrel contents, then save. Physical input is not claimed.'}
  if($EnchantingCheck){Write-Output 'AUTOMATED_ENCHANTING_CHECK: scripted Minecraft clicks place the table, load lapis and a tool, select an offer and save. Keep KCD2 focused.'}
+ if($GrindstoneCheck){Write-Output 'AUTOMATED_GRINDSTONE_CHECK Scripted Minecraft clicks repair tools, disenchant a book and collect XP. Keep KCD2 focused.'}
  if($AnvilKeyboardCheck){Write-Output 'ANVIL_KEY_CHECK Follow the five Press prompts above the anvil. Wait for each change.'}
  elseif($AnvilCheck){Write-Output 'AUTOMATED_ANVIL_CHECK: scripted Minecraft clicks repair a tool and apply an enchanted book. Keep KCD2 focused.'}
  if($CraftingCheck){Write-Output 'AUTOMATED_CRAFTING_CHECK: keep KCD2 focused; real guest UI clicks craft ingredients/table/tool, verify unused-input return, then save. Physical input is not claimed.'}
@@ -341,6 +343,10 @@ try{
    if($f.$flag -ne $true){throw "Native storage capability missing: $flag"}
   }
  }
+ if($GrindstoneCheck){
+  . (Join-Path $PSScriptRoot 'GameplayGrindstoneChecks.ps1')
+  Assert-GameplayGrindstone -Session $session -Phase 'grindstone-native' -Directory $directory
+ }
  if($AnvilCheck){
   . (Join-Path $PSScriptRoot 'GameplayAnvilChecks.ps1')
   Assert-GameplayAnvil -Session $session -Phase 'anvil-native' -Directory $directory
@@ -401,7 +407,7 @@ finally{
  }
  [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
-  minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
+  minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
 if(-not $passed){throw $failure}

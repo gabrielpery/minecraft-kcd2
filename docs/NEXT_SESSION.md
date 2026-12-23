@@ -17,9 +17,16 @@ Anvil repair, renaming, combining equipment and books, degradation and gravity
 are implemented. See [the anvil results](PROGRESS.md#anvils) and
 [controls](GAMEPLAY_SESSION.md#anvils). Keep using disposable test instances.
 
-The next suggested Survival feature is the grindstone. Reuse the workstation
-interaction and inventory path. Check removal of enchantments, retained curses,
-repair with a second tool, XP orbs, cancellation and save/reload.
+Grindstones now work on the same bundle, including XP pickup, repair,
+disenchanting and floor, wall and ceiling placement. See the
+[grindstone results](PROGRESS.md#grindstones-and-experience-orbs).
+Run `scripts/Test-GameplayGrindstone.ps1` for the three isolated checks.
+For the connected test use `-BundleDirectory $bundle` with a fresh tools
+world. Clicks and aiming are scripted. No separate manual retest is pending.
+
+The next suggested workstation is the smithing table. Check template,
+equipment and material order, preservation of names and enchantments,
+armor trim rendering, canceled previews and command-free reload.
 
 ## Performance checkpoint
 

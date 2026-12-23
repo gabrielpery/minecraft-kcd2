@@ -51,10 +51,10 @@ public final class GameplayWorldRenderer {
     public record Result(int blocks,BlockPos outlined,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
-                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int sideDraws,int sideCulled,int enchantingBooks){
+                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0);
+    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0);
     private static final class BlockPass {
         final IdentityHashMap<BlockState,Boolean> cubes;
         final java.util.Set<BlockPos> submitted;
@@ -145,10 +145,11 @@ public final class GameplayWorldRenderer {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
             if(pass.submitted!=null)rendered=pass.submitted.size();
+            int experienceOrbs=GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
             var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
-            drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
+            int fallingAnvils=drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
             BlockPos outlined=null;
@@ -170,7 +171,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,
-                    pass.draws,pass.culled,pass.books);
+                    pass.draws,pass.culled,pass.books,experienceOrbs,fallingAnvils);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
@@ -184,11 +185,11 @@ public final class GameplayWorldRenderer {
     /** Yarn 1.21.1+build.3 FallingBlockEntityRenderer.render draws the model
      * relative to the entity base and suppresses an already landed block.
      * Match both network ID and UUID without a per-frame world scan. */
-    private static void drawFallingAnvils(MinecraftClient client,float delta,Vec3d origin,GroundSurface surface,
+    private static int drawFallingAnvils(MinecraftClient client,float delta,Vec3d origin,GroundSurface surface,
                                           MatrixStack matrices,net.minecraft.client.render.VertexConsumerProvider vertices){
         var owner=GameplaySession.anvils();
-        if(owner==null||surface==null||!Float.isFinite(delta))return;
-        boolean submitted=false;
+        if(owner==null||surface==null||!Float.isFinite(delta))return 0;
+        int submitted=0;
         for(var tracked:owner.visible()){
             if(!(client.world.getEntityById(tracked.id()) instanceof net.minecraft.entity.FallingBlockEntity entity)||
                     !entity.getUuid().equals(tracked.uuid())||entity.isInvisible()||entity.isRemoved()||
@@ -202,10 +203,11 @@ public final class GameplayWorldRenderer {
             try{
                 matrices.translate(p.x-origin.x,p.y-origin.y,p.z-origin.z);
                 dispatcher.getRenderer(entity).render(entity,0,delta,matrices,vertices,dispatcher.getLight(entity,delta));
-                submitted=true;
+                submitted++;
             }finally{matrices.pop();}
         }
-        if(submitted)owner.rendered();
+        if(submitted>0)owner.rendered();
+        return submitted;
     }
     private static MatrixStack rotation(Vec3d f,Vec3d u){
         var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);

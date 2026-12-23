@@ -94,6 +94,7 @@ public final class GameplayBlocksTests {
         worldBlockStateTests(root);
         enchantingOwnershipTests(root);
         anvilOwnershipTests(root);
+        grindstoneOwnershipTests(root);
         cameraVisibilityTests();
         cameraCollisionTests();
         tntOwnershipTests();
@@ -413,9 +414,39 @@ public final class GameplayBlocksTests {
         layout.remove(tableCell);reopened.persist(2,layout);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Removing the table preserves every bookshelf");
     }
+    private static void grindstoneOwnershipTests(Path root)throws Exception{
+        String id="minecraft:grindstone";
+        check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id),"Grindstone is placeable");
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        for(String face:List.of("floor","wall","ceiling"))for(String facing:List.of("north","south","east","west")){
+            String state=id+"[face="+face+",facing="+facing+"]";
+            check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.grindstoneState(state)&&
+                    !GameplayBlocksPalette.requiresBlockEntity(state)&&!GameplayBlocksPalette.containerState(state),
+                    "Grindstone materializes no saved inventory: "+state);
+            layout.put(new GameplayBlocksLedger.Cell(layout.size()/4,64,layout.size()%4),state);
+        }
+        for(var before:layout.values())for(boolean reopen:List.of(false,true)){
+            for(var after:layout.values())check(GameplayBlocksLedger.canReconcileChange(before,after,reopen)==before.equals(after),
+                    "Using a grindstone cannot change its mounting face or orientation");
+            check(!GameplayBlocksLedger.canReconcileChange(before,"minecraft:stone",reopen)&&
+                  !GameplayBlocksLedger.canReconcileChange("minecraft:stone",before,reopen),"No silent grindstone replacement");
+        }
+        var save=GameplayWorld.prepare(root.resolve("grindstone-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        ledger.persist(1,layout);
+        check(layout.size()==12&&new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),
+                "All grindstone placements survive a checkpoint");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt a grindstone");
+        for(var suffix:List.of("","[face=wall]","[face=floor,facing=up]","[facing=north,face=ceiling]",
+                "[face=side,facing=west]","[face=floor,facing=east,powered=false]","[face=wall,facing=SOUTH]")){
+            String malformed=id+suffix;
+            check(!GameplayBlocksPalette.grindstoneState(malformed)&&!GameplayBlocksPalette.supportsState(malformed),"Reject malformed grindstone");
+            reject(()->ledger.persist(2,Map.of(layout.firstKey(),malformed)),"Cannot persist malformed grindstone");
+        }
+    }
     private static void anvilOwnershipTests(Path root)throws Exception{
         for(double ground:new double[]{56,63.001,63.499,63.5,63.667,63.999999,64,64.001,64.5,79.99999}){
-            int y=GameplayBlocksLedger.anvilBaseY(ground);
+            int y=GameplayBlocksLedger.workstationBaseY(ground);
             check(Math.abs(y-ground)<=.5,"Anvil uses the nearest grid cell even just below a full block");
         }
         var ids=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");

@@ -49,7 +49,7 @@ public final class GameplayAnvilGravity {
         // Match direct placement. Previously saved, lower cells remain valid.
         double x=pos.getX()+.5,z=pos.getZ()+.5;
         var surface=blocks.anvilSurface();
-        return surface.containsFeet(x,z,.5)&&pos.getY()<=GameplayBlocksLedger.anvilBaseY(surface.heightAt(x,z));
+        return surface.containsFeet(x,z,.5)&&pos.getY()<=GameplayBlocksLedger.workstationBaseY(surface.heightAt(x,z));
     }
     public boolean holdBlock(ServerWorld world,BlockPos pos,BlockState state){
         if(!GameplayBlocks.anvil(state)||!owns(world)||world.getBlockState(pos)!=state||
@@ -90,7 +90,7 @@ public final class GameplayAnvilGravity {
         if(!surface.containsFeet(x,z,.5))return original;
         double ground=surface.heightAt(x,z);
         if(Math.abs(entity.getY()-ground)>1e-5)return original;
-        return original.withY(GameplayBlocksLedger.anvilBaseY(ground));
+        return original.withY(GameplayBlocksLedger.workstationBaseY(ground));
     }
     /** Yarn FallingBlockEntity.tick calls canFallThrough just before it tries
      * placement. Returning true uses vanilla's normal blocked-landing branch

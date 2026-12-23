@@ -1464,6 +1464,34 @@ The check requires the KCD2 input reader to deliver those edits to the real
 text field. The other clicks and the starting name are scripted. The ordinary
 Play launcher never runs this sequence.
 
+## Grindstones
+
+1. Right-click captured ground with a grindstone to set it upright.
+   Click a Minecraft block's side to wall-mount it, or its underside
+   to hang it from the ceiling. You can get one with
+   `/give @s minecraft:grindstone` in a world that allows commands.
+2. Right-click the grindstone to open **Repair & Disenchant**. Put one
+   enchanted item or book in either input. To repair equipment, put
+   two items of the same type and material in the two inputs.
+3. Check the output before taking it. The grindstone strips ordinary
+   enchantments and keeps curses. Use an [anvil](#anvils) to combine
+   compatible enchantments. Closing with **E** or **Escape** before
+   taking the output returns the ingredients without awarding XP.
+4. Take the result and collect any XP orbs. The Minecraft server decides
+   how much XP to release for removed enchantments. The renderer shows
+   up to 128 tracked orbs within 32 blocks on captured terrain. This
+   drawing limit has no effect on merging, pickup or XP rewards.
+
+Terrain provides a floor. Direct wall and ceiling placement requires
+a Minecraft block face. Like anvils, floor-mounted grindstones snap to
+the nearest grid height and can overlap or float slightly on slopes.
+
+Run `scripts/Test-GameplayGrindstone.ps1` for isolated Survival, reload
+and Creative mounting checks. Add `-BundleDirectory $bundle` to run
+the connected check in an already loaded development world with its own
+temporary Minecraft save. Aiming and clicks are scripted in the guest.
+Use `-VerifyEvidenceDirectory` to check either set of saved results.
+
 ## Furnace smelting
 
 Select a furnace, blast furnace or smoker and right-click captured ground to

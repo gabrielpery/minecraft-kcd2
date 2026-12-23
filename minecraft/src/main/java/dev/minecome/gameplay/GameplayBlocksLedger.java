@@ -46,9 +46,9 @@ final class GameplayBlocksLedger {
     }
     /** Nearest grid bottom for a narrow workstation on the virtual surface.
      * A tiny downhill step must not bury an entire anvil in the lower cell. */
-    static int anvilBaseY(double ground){
+    static int workstationBaseY(double ground){
         if(!Double.isFinite(ground)||ground<Integer.MIN_VALUE||ground>Integer.MAX_VALUE)
-            throw new IllegalArgumentException("Invalid anvil terrain height");
+            throw new IllegalArgumentException("Invalid workstation terrain height");
         return (int)Math.floor(ground+.5);
     }
     /** Reconcile a changed, occupied cell. AIR always releases ownership in the caller.
@@ -57,6 +57,7 @@ final class GameplayBlocksLedger {
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        if(GameplayBlocksPalette.grindstoneState(before)||GameplayBlocksPalette.grindstoneState(after))return false;
         if(GameplayBlocksPalette.anvilState(before)||GameplayBlocksPalette.anvilState(after))
             return GameplayBlocksPalette.anvilWear(before,after);
         if(reopening||GameplayBlocksPalette.requiresBlockEntity(before)||GameplayBlocksPalette.requiresBlockEntity(after))

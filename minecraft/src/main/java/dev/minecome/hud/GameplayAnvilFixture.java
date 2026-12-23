@@ -17,7 +17,6 @@ import net.minecraft.util.math.*;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -174,7 +173,7 @@ public final class GameplayAnvilFixture {
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||c.getServer()==null||!c.isIntegratedServerRunning()||!c.options.getPerspective().isFirstPerson())throw new IllegalStateException("Owned first-person integrated client required");
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();
-        ui=nativeMode?GameplaySession.nativeAnvilUi(c):new HudVanillaUiAdapter(c,true,true);
+        ui=nativeMode?GameplaySession.nativeWorkstationUi(c):new HudVanillaUiAdapter(c,true,true);
         double x=1.5,z=.5;
         if(nativeMode){var f=nativeSample.view().forward();var flat=new Vec3d(f.x,0,f.z);if(flat.lengthSquared()<.1)throw new IllegalStateException("Native view too vertical");forward=flat.normalize();var target=c.player.getPos().add(forward.multiply(2.5));x=Math.floor(target.x)+.5;z=Math.floor(target.z)+.5;}
         if(base==null){
@@ -823,21 +822,9 @@ public final class GameplayAnvilFixture {
         if(!screen.equals("none")&&(!m.get("state").getAsString().equals("inventory")||m.get("screen").getAsInt()!=1))throw new IllegalStateException("Anvil did not use inventory input mode");
     }
     private void writeSample(Sample sample)throws Exception{
-        var f=sample.frame();byte[] layers=f.layersBottomUp();HudLayerPixels.require(layers,f.width(),f.height());int plane=HudPixels.byteSize(f.width(),f.height());long pixels=0,worldPixels=0;
-        for(int i=3;i<plane;i+=4){
-            if((layers[i]&255)>8)pixels++;
-            if((layers[plane+i]&255)>8)worldPixels++;
-        }
-        byte[] rgba=HudPixels.straightTopLeft(Arrays.copyOfRange(layers,0,plane),f.width(),f.height()),png=HudPixels.png(rgba,f.width(),f.height());String file="anvil-"+sample.stage()+".png";Files.write(directory.resolve(file),png,StandardOpenOption.CREATE_NEW);
-        var p=new JsonObject();p.addProperty("stage",sample.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("width",f.width());p.addProperty("height",f.height());p.addProperty("hud_pixels",pixels);p.addProperty("world_pixels",worldPixels);
-        if(sample.stage().equals("closed")||sample.stage().equals("resumed")){
-            var world=HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,2*plane),f.width(),f.height());
-            var worldPng=HudPixels.png(world,f.width(),f.height());
-            String worldFile="anvil-"+sample.stage()+"-world.png";
-            Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);
-            p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));
-        }
-        p.add("metadata",JsonParser.parseString(f.metadata()));images.put(sample.stage(),p);
+        String stage=sample.stage();
+        images.put(stage,GameplayWorkstationFiles.writeImage(directory,"anvil",stage,sample.frame(),
+                stage.equals("closed")||stage.equals("resumed")));
     }
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private JsonObject position(){var j=new JsonObject();j.addProperty("x",base.getX());j.addProperty("y",base.getY());j.addProperty("z",base.getZ());return j;}
@@ -896,8 +883,8 @@ public final class GameplayAnvilFixture {
     private void writeLoop(){long sequence=0;try{while(!closing){
         var sample=samples.poll();if(sample!=null)writeSample(sample);
         if(nativeMode){Thread.sleep(25);continue;}
-        var p=new JsonObject();p.addProperty("schema",1);p.addProperty("source_kind","standalone_hud_physical_view_fixture");p.addProperty("run",identity.run());p.addProperty("patch_run",movement.surface().run());p.addProperty("patch_sha256",movement.surface().sha256());p.addProperty("target_pid",identity.targetPid());p.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));p.addProperty("seq",++sequence);p.addProperty("utc_ms",System.currentTimeMillis());var f=forward;p.add("forward",vector(new Vec3d(f.x,-f.z,0)));p.add("up",vector(new Vec3d(0,0,1)));
-        Path temp=directory.resolve("host-view-fixture.tmp");Files.writeString(temp,p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);if(HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json")))viewWrites++;Thread.sleep(25);
+        if(GameplayWorkstationFiles.publishView(directory,identity,movement,++sequence,forward))viewWrites++;
+        Thread.sleep(25);
     }}catch(Exception e){failure.compareAndSet(null,e.toString());}}
     public void close(){if(closing)return;closing=true;var c=MinecraftClient.getInstance();if(c.isOnThread()&&c.player==player){setWalking(c,false);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}}
 }

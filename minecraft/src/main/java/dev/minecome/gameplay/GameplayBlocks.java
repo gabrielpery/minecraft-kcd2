@@ -23,6 +23,7 @@ import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.AnvilScreenHandler;
+import net.minecraft.screen.GrindstoneScreenHandler;
 import net.minecraft.screen.EnchantmentScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
 import net.minecraft.screen.BlastFurnaceScreenHandler;
@@ -99,7 +100,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,tntIgnitions;
     private String lastResult="starting";
 
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException {
@@ -229,6 +230,7 @@ public final class GameplayBlocks {
                             else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                             else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
                             else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
+                            else if(GameplayBlocksPalette.grindstoneState(pending.expectedState()))grindstoneOpens++;
                             else craftingOpens++;
                         }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
                         else{breaks++;if(!pending.creative())survivalBreaks++;}
@@ -342,10 +344,12 @@ public final class GameplayBlocks {
             var component=player.getMainHandStack().get(DataComponentTypes.BLOCK_STATE);
             if(candidate!=null&&component!=null)candidate=component.applyToState(candidate);
             if(candidate!=null&&supported(candidate)){
-                if(anvil(candidate)){
+                if(anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
-                    int y=GameplayBlocksLedger.anvilBaseY(surface.heightAt(point.x,point.z));
+                    double height=candidate.isOf(Blocks.GRINDSTONE)?
+                            surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
+                    int y=GameplayBlocksLedger.workstationBaseY(height);
                     target=target.withY(y);
                     groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
                 }
@@ -410,8 +414,21 @@ public final class GameplayBlocks {
         revision++;
         owned.set(Map.copyOf(serverCells));
     }
+    /** Captured cells contain AIR. Emulate the clicked top only for this
+     * player's grindstone on the active collision grid. Real block faces
+     * already receive vanilla placement priority and bypass this path. */
+    public boolean grindstoneFloor(ItemPlacementContext context){
+        var world=context.getWorld();var player=context.getPlayer();var pos=context.getBlockPos();
+        var grid=surface;boolean host=world instanceof net.minecraft.server.world.ServerWorld;
+        if(!worldBlocks||closing||failure.get()!=null||player==null||context.getHand()!=Hand.MAIN_HAND||
+                (host?server==null||!server.isOnThread()||world!=serverWorld||player!=serverPlayer:
+                        !MinecraftClient.getInstance().isOnThread()||world!=clientWorld||player!=clientPlayer))return false;
+        return dev.minecome.terrain.GroundCollision.matches(world,grid,host)&&
+                GameplayBlocksLedger.allowed(grid,cell(pos))&&world.isChunkLoaded(pos)&&world.getBlockState(pos).isAir()&&
+                pos.getY()==GameplayBlocksLedger.workstationBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
+    }
     private static boolean workstation(BlockState state){
-        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||furnace(state)||state.isOf(Blocks.BARREL);
+        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -435,6 +452,12 @@ public final class GameplayBlocks {
         var target=plan.selection().target();
         var handler=player.currentScreenHandler;
         if(plan.expectedState().equals("minecraft:crafting_table"))return handler instanceof CraftingScreenHandler;
+        if(GameplayBlocksPalette.grindstoneState(plan.expectedState())){
+            // Yarn GrindstoneBlock.createScreenHandlerFactory and GrindstoneScreenHandler.canUse.
+            // The handler owns the inputs. No persistent inventory lives in the block.
+            return plan.expectedState().equals(serverCells.get(cell(target)))&&
+                    handler instanceof GrindstoneScreenHandler grind&&grind.syncId>0&&grind.canUse(player);
+        }
         if(GameplayBlocksPalette.anvilState(plan.expectedState())){
             // Yarn 1.21.1+build.3 AnvilBlock.onUse/createScreenHandlerFactory
             // creates temporary input slots. ForgingScreenHandler.canUse checks
@@ -608,6 +631,7 @@ public final class GameplayBlocks {
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
+        j.addProperty("grindstone_opens",grindstoneOpens);
         if(anvils!=null)anvils.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);

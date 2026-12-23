@@ -53,6 +53,8 @@ loom {
                     vmArgs '-Dminecome.gameplayStorageCheck=true'
                 if (project.hasProperty('minecomeGameplayEnchantingCheck'))
                     vmArgs '-Dminecome.gameplayEnchantingCheck=true'
+                if (project.hasProperty('minecomeGameplayGrindstoneCheck'))
+                    vmArgs '-Dminecome.gameplayGrindstoneCheck=true'
                 if (project.hasProperty('minecomeGameplayAnvilCheck'))
                     vmArgs '-Dminecome.gameplayAnvilCheck=true'
                 if (project.hasProperty('minecomeGameplayAnvilKeyboardCheck'))
