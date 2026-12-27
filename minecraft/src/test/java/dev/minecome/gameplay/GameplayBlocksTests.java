@@ -136,6 +136,7 @@ public final class GameplayBlocksTests {
         cameraVisibilityTests();
         cameraCollisionTests();
         renderStateTests();
+        renderChunkTests();
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
@@ -162,7 +163,8 @@ public final class GameplayBlocksTests {
         var owner=Map.of(a,"stone",b,"wood",c,"stone");
         Set<BlockPos> seen=Collections.newSetFromMap(new IdentityHashMap<>());
         int[] reads={0},names={0};
-        var cache=new GameplayRenderStates<Map<BlockPos,Sample>,Sample>(
+        var cache=new GameplayRenderStates<Map<BlockPos,Sample>,Map<BlockPos,Sample>,Sample>(
+            (source,x,z)->source,
             (source,pos)->{reads[0]++;seen.add(pos);return source.get(pos);},
             state->{names[0]++;return state.name();});
         var first=cache.snapshot(owner,world);
@@ -182,6 +184,45 @@ public final class GameplayBlocksTests {
         check(partial.size()==1&&partial.get(near)==replacement,"Unloading and a new prediction immediately hide previously drawn states");
         check(cache.snapshot(Map.of(c,"wood"),world).equals(Map.of(pending,wood)),"Ledger revision overrides unchanged observations and removes revoked cells");
         check(cache.snapshot(Map.of(),world).isEmpty(),"Empty ownership clears the render snapshot");
+    }
+    private static void renderChunkTests(){
+        record Chunk(int x,int z){}
+        var confirmed=new HashMap<GameplayBlocksLedger.Cell,String>();
+        var loaded=new HashMap<Chunk,Map<BlockPos,String>>();
+        for(int x=-24;x< -8;x++)for(int z=-8;z<8;z++){
+            var pos=new BlockPos(x,64,z);
+            confirmed.put(new GameplayBlocksLedger.Cell(pos),"stone");
+            loaded.computeIfAbsent(new Chunk(x>>4,z>>4),k->new HashMap<>()).put(pos,"stone");
+        }
+        int[] probes={0},reads={0};
+        var states=new GameplayRenderStates<Map<Chunk,Map<BlockPos,String>>,Map<BlockPos,String>,String>(
+            (world,x,z)->{probes[0]++;return world.get(new Chunk(x,z));},
+            (chunk,pos)->{reads[0]++;return chunk.get(pos);},s->s);
+        var full=states.snapshot(confirmed,loaded);
+        check(full.size()==256&&probes[0]==4&&reads[0]==256,"Probe once per loaded chunk at negative boundaries");
+        var key=new Chunk(-2,-1);
+        var hidden=loaded.remove(key);
+        var partial=states.snapshot(confirmed,loaded);
+        check(partial.size()==192&&full.size()==256&&Collections.disjoint(partial.keySet(),hidden.keySet()),"Unload one of four groups immediately");
+        for(int frame=0;frame<32;frame++)check(states.snapshot(confirmed,loaded)==partial,"Distant chunk remains absent");
+        check(probes[0]==34*4&&reads[0]==256+33*192,"No per-cell lookup while absent");
+        var near=new BlockPos(-17,64,-1);
+        hidden.put(near,"wood");
+        loaded.put(key,hidden);
+        var missing=states.snapshot(confirmed,loaded);
+        check(missing.size()==255&&!missing.containsKey(near),"Reload identical shared states and hide one prediction");
+        var replacement=new HashMap<>(hidden);
+        replacement.put(near,"stone");
+        loaded.put(key,replacement);
+        check(states.snapshot(confirmed,loaded).equals(full),"Chunk identity can change without an intervening miss");
+        loaded.clear();
+        var empty=states.snapshot(confirmed,loaded);
+        check(empty.isEmpty()&&states.snapshot(confirmed,loaded)==empty,"All chunks absent, no stale geometry");
+        check(states.chunkProbes()==probes[0]&&states.stateReads()==reads[0]&&states.ownedSamples()==38L*256,
+            "Count actual chunk probes and state reads independently");
+        loaded.put(key,replacement);
+        check(states.snapshot(Map.of(new GameplayBlocksLedger.Cell(near),"stone"),loaded).equals(Map.of(near,"stone")),
+            "Ownership revisions while away discard all old groups");
     }
     private static void nearestSurfaceTests(){
         var eye=new Vec3d(0,65.62,0);var direction=new Vec3d(1,-1,0).normalize();
@@ -211,7 +252,7 @@ public final class GameplayBlocksTests {
         var cell=new GameplayBlocksLedger.Cell(1,64,0);
         var position=new BlockPos(1,64,0);
         var confirmed=Map.of(cell,dark);
-        var view=new GameplayRenderStates<String,String>((state,pos)->state,state->state);
+        var view=new GameplayRenderStates<String,String,String>((state,x,z)->state,(state,pos)->state,state->state);
         check(view.snapshot(confirmed,lit).isEmpty(),"A client prediction cannot render a lit lamp after server power loss");
         check(view.snapshot(confirmed,dark).equals(Map.of(position,dark)),"The confirmed dark lamp appears after the client catches up");
         layout.put(new GameplayBlocksLedger.Cell(0,64,0),power);

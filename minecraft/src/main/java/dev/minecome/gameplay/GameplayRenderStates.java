@@ -5,10 +5,18 @@ import java.util.*;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
-/** Client-thread snapshot. Observe even hidden cells on every frame so a
- * returning chunk or corrected prediction can appear without a ledger edit.
- * The lookup returns null for an absent chunk. No world or chunk is retained. */
-final class GameplayRenderStates<W,S> {
+/** Client-thread snapshot. Query each owned chunk once per frame and recheck
+ * every loaded cell, including predictions that have not matched yet. Neither
+ * the world nor a chunk can be retained between frames. */
+final class GameplayRenderStates<W,C,S> {
+    @FunctionalInterface interface Chunks<W,C> { C loaded(W world,int x,int z); }
+    private record Key(int x,int z){}
+    private static final class Group<S> {
+        final Key key;
+        final ArrayList<Slot<S>> slots=new ArrayList<>();
+        boolean loaded;
+        Group(Key key){this.key=key;}
+    }
     private static final class Slot<S> {
         final BlockPos pos;
         final String expected;
@@ -17,18 +25,23 @@ final class GameplayRenderStates<W,S> {
             pos=cell.pos();this.expected=expected;
         }
     }
-    private final BiFunction<W,BlockPos,S> lookup;
+    private final Chunks<W,C> chunks;
+    private final BiFunction<C,BlockPos,S> lookup;
     private final Function<S,String> canonical;
     private final IdentityHashMap<S,String> names=new IdentityHashMap<>();
-    private final ArrayList<Slot<S>> slots=new ArrayList<>();
+    private final ArrayList<Group<S>> groups=new ArrayList<>();
+    private long probes,reads,owned;
     private final HashMap<BlockPos,S> matches=new HashMap<>();
     private Map<GameplayBlocksLedger.Cell,String> revision;
     private Map<BlockPos,S> visible=Map.of();
     private boolean dirty;
 
-    GameplayRenderStates(BiFunction<W,BlockPos,S> lookup,Function<S,String> canonical){
-        this.lookup=lookup;this.canonical=canonical;
+    GameplayRenderStates(Chunks<W,C> chunks,BiFunction<C,BlockPos,S> lookup,Function<S,String> canonical){
+        this.chunks=chunks;this.lookup=lookup;this.canonical=canonical;
     }
+    long chunkProbes(){return probes;}
+    long stateReads(){return reads;}
+    long ownedSamples(){return owned;}
     String name(S state){
         if(names.size()>=2*GameplayBlocksLedger.MAX_BLOCKS)names.clear();
         return names.computeIfAbsent(state,canonical);
@@ -37,18 +50,35 @@ final class GameplayRenderStates<W,S> {
         // Each server revision publishes a new immutable map. Client states
         // may change independently, including while a prediction is pending.
         if(confirmed!=revision){
-            slots.clear();matches.clear();dirty=true;
-            for(var entry:confirmed.entrySet())slots.add(new Slot<>(entry.getKey(),entry.getValue()));
+            groups.clear();matches.clear();dirty=true;
+            var index=new HashMap<Key,Group<S>>();
+            for(var entry:confirmed.entrySet()){
+                var cell=entry.getKey();
+                var key=new Key(cell.x()>>4,cell.z()>>4);
+                index.computeIfAbsent(key,Group::new).slots.add(new Slot<>(cell,entry.getValue()));
+            }
+            groups.addAll(index.values());
             revision=confirmed;
         }
-        for(int i=0;i<slots.size();i++){
-            var slot=slots.get(i);
-            var state=lookup.apply(world,slot.pos);
-            if(state==slot.observed)continue;
-            if(state!=null&&slot.expected.equals(name(state))){
-                matches.put(slot.pos,state);dirty=true;
-            }else if(matches.remove(slot.pos)!=null)dirty=true;
-            slot.observed=state;
+        owned+=confirmed.size();
+        probes+=groups.size();
+        for(int i=0;i<groups.size();i++){
+            var group=groups.get(i);
+            var chunk=chunks.loaded(world,group.key.x(),group.key.z());
+            // Clear exactly once on unload, including observed identities. A
+            // returning chunk may use the same interned states as the old one.
+            if(chunk==null&&!group.loaded)continue;
+            group.loaded=chunk!=null;
+            if(group.loaded)reads+=group.slots.size();
+            for(int j=0;j<group.slots.size();j++){
+                var slot=group.slots.get(j);
+                var state=chunk==null?null:lookup.apply(chunk,slot.pos);
+                if(state==slot.observed)continue;
+                if(state!=null&&slot.expected.equals(name(state))){
+                    matches.put(slot.pos,state);dirty=true;
+                }else if(matches.remove(slot.pos)!=null)dirty=true;
+                slot.observed=state;
+            }
         }
         if(dirty){visible=Map.copyOf(matches);dirty=false;}
         return visible;

@@ -62,6 +62,13 @@ foreach($phase in 'world-blocks-full','world-blocks-full-resume'){
        $stream.world_id -cne $s.world_id -or $stream.blocks.revision -ne $b.revision -or
        $stream.blocks.block_limit -ne $b.block_limit -or $stream.blocks.owned_count -ne $b.owned_count -or
        $stream.blocks.PSObject.Properties['blocks']){throw "Incomplete or unbounded stream summary for $phase."}
+    # This layout spans four chunks throughout the 255/256-cell phases.
+    # Each frame still validates every loaded cell before submitting models.
+    if($b.render_state_reads -lt (256L*$f.turn_frames) -or $b.render_state_reads -gt $b.render_owned_samples -or
+       $b.render_chunk_probes -lt (4L*$f.turn_frames) -or 4L*$b.render_owned_samples -lt 255L*$b.render_chunk_probes -or
+       4L*$b.render_owned_samples -gt 256L*$b.render_chunk_probes){
+        throw "Unexpected render chunk or cell work in $phase."
+    }
     $received=Read-MineComeGameplayJson (Join-Path $d 'receiver.json')
     if($s.capture.render_paced_fps_limit -ne 60 -or $s.capture.pending_slots -or
        $s.capture.direct_world_reads -lt 30 -or $publication.raw_layer_frames -lt 30 -or
@@ -77,7 +84,7 @@ foreach($phase in 'world-blocks-full','world-blocks-full-resume'){
     Assert-GameplayTripBlocks $ledger.blocks $expected
     Assert-GameplayTripBlocks $snapshot.blocks $expected
     Assert-GameplayTripBlocks $b.blocks $expected
-    "BUILD_CAPACITY_PHASE phase=$phase blocks=$($b.owned_count) revision=$revision turn_frames=$($f.turn_frames) raw=$($publication.raw_layer_frames) mapped=$($publication.mapped_frames) p95_ms=$($publication.capture_to_publish_p95_ms) side_draws=$($s.side_block_draws)"
+    "BUILD_CAPACITY_PHASE phase=$phase blocks=$($b.owned_count) revision=$revision turn_frames=$($f.turn_frames) raw=$($publication.raw_layer_frames) mapped=$($publication.mapped_frames) p95_ms=$($publication.capture_to_publish_p95_ms) side_draws=$($s.side_block_draws) chunk_probes=$($b.render_chunk_probes) owned_samples=$($b.render_owned_samples)"
 }
 $original=Join-Path $v.instance 'saves/MineCome-Gameplay'
 foreach($record in $layout.source_files){

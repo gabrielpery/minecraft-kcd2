@@ -238,8 +238,11 @@ public final class GameplayWorldRenderer {
             var entry=pass.entry(i);
             var pos=entry.getKey();var state=entry.getValue();
             if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin,state))continue;
-            if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!GameplayChunks.loaded(client.world,pos)||
-                client.world.getBlockState(pos)!=state)continue;
+            // HudRenderHooks.beforeWorld takes a freshly validated snapshot
+            // and draws all panels synchronously on this client thread. The
+            // snapshot already checked both the loaded chunk and the exact
+            // state. No tick, packet processing or deferred drawing in between.
+            if(state==null||state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
             if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)&&

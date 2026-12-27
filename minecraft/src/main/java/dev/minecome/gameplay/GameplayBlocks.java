@@ -45,6 +45,7 @@ import net.minecraft.util.math.*;
 import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.*;
 import net.minecraft.world.chunk.ChunkStatus;
+import net.minecraft.world.chunk.WorldChunk;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
@@ -101,11 +102,9 @@ public final class GameplayBlocks {
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
     // checks the loaded ring and exact coordinates. false returns null on
     // a miss (bytecode 43-54), without substituting the empty chunk.
-    private final GameplayRenderStates<ClientChunkManager,BlockState> rendered=new GameplayRenderStates<>(
-        (chunks,p)->{
-            var chunk=chunks.getChunk(p.getX()>>4,p.getZ()>>4,ChunkStatus.FULL,false);
-            return chunk==null?null:chunk.getBlockState(p);
-        },GameplayBlocks::stateName);
+    private final GameplayRenderStates<ClientChunkManager,WorldChunk,BlockState> rendered=new GameplayRenderStates<>(
+        (chunks,x,z)->chunks.getChunk(x,z,ChunkStatus.FULL,false),
+        WorldChunk::getBlockState,GameplayBlocks::stateName);
     private final boolean worldBlocks;
     private final GameplayCameraCollision cameraCollision=new GameplayCameraCollision();
     private final HashMap<BlockPos,VoxelShape> cameraShapes=new HashMap<>();
@@ -901,6 +900,9 @@ public final class GameplayBlocks {
     public void close(MinecraftClient client){if(closing)return;suspend(client);tnt.close();closing=true;closeAt=System.nanoTime();if(server==null||!serverInitialized){serverClosed=true;files.close();}}
     public boolean cleanupComplete(){return closing&&serverClosed&&files.finished()&&files.failure()==null&&tnt.cleanupComplete();}
     public JsonObject evidence(MinecraftClient client){var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_blocks_controller_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
+        j.addProperty("render_owned_samples",rendered.ownedSamples());
+        j.addProperty("render_chunk_probes",rendered.chunkProbes());
+        j.addProperty("render_state_reads",rendered.stateReads());
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",owned.get().size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(owned.get()));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);

@@ -296,6 +296,26 @@ of profiles met both conditions in one fixed view. Sharpness of individual
 edges and alignment of the overall silhouette therefore have separate scores.
 These are frozen-frame tests, without a running KCD2 renderer.
 
+**Chunk lookups.** The client now groups confirmed cells by chunk and
+checks the current chunk ring once per occupied chunk per snapshot. It
+retains no chunk references, revisits all loaded states and discards
+unloaded geometry immediately. All panels use that same render-thread
+snapshot. Tests also cover predicting one state, dropping a group and
+returning with a different chunk object or the same interned block states.
+
+An extra diagnostic reader initially coincided with one busy publication.
+With recording disabled, all 480 turning frames arrived. The recorder now
+prepares its buffer ahead of time and checks the direction after releasing
+the lock. It discards any sample that changed before the full copy.
+The next recorded run passed 478/478 turning frames and all 96 views.
+The two guest launches made 2,468 direct chunk lookups for 157,900 loaded
+block checks, down from one lookup per check. This measures the snapshot
+code only. Capture-to-publication p95 was 7 and 6 ms. Extreme rotations
+still rely on lower-resolution side panels. Worst silhouette error was
+0.779 pixels. The recent-turn single-step score stayed above 99.1%.
+Evidence `build-capacity-202d23ea238f4e8ca75cfee26fae4cad` (unrecorded)
+and `build-capacity-fcc7d79325194a0a8e3f84dd17afe310` (recorded).
+
 ## Camera file delivery
 
 **Automated.** A Windows camera replacement hit its 100 ms deadline in the
