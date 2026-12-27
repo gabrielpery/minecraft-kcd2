@@ -3,7 +3,6 @@ package dev.minecome.hud;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
@@ -26,10 +25,10 @@ public final class HudMovementViewReader implements AutoCloseable {
     private volatile String stage="not_started",lastIoError="";
     private volatile long stageAtNs=System.nanoTime(),lastPollNs,maxPollGapNs,readAttempts,ioFaults,lastReadUtcMs,lastReadNs,lastReadDurationNs,maxReadDurationNs;
     public HudMovementViewReader(Path file,Path evidenceRoot,HudInputProtocol.Identity identity,String patchRun,String patchHash)throws IOException{
-        this(file,evidenceRoot,identity,patchRun,patchHash,false,HudMovementViewReader::readFile);
+        this(file,evidenceRoot,identity,patchRun,patchHash,false,new HudCameraFile()::read);
     }
     public HudMovementViewReader(Path file,Path evidenceRoot,HudInputProtocol.Identity identity,String patchRun,String patchHash,boolean fixture)throws IOException{
-        this(file,evidenceRoot,identity,patchRun,patchHash,fixture,HudMovementViewReader::readFile);
+        this(file,evidenceRoot,identity,patchRun,patchHash,fixture,new HudCameraFile()::read);
     }
     HudMovementViewReader(Path file,Path evidenceRoot,HudInputProtocol.Identity identity,String patchRun,String patchHash,FileReader fileReader)throws IOException{
         this(file,evidenceRoot,identity,patchRun,patchHash,false,fileReader);
@@ -149,11 +148,6 @@ public final class HudMovementViewReader implements AutoCloseable {
         }catch(InterruptedException e){if(!closing){Thread.currentThread().interrupt();failure="Camera reader interrupted";}}
         catch(Exception e){failure=e.toString();}
         finally{watching=false;sample=null;stage("stopped");}
-    }
-    private static byte[] readFile(Path file)throws IOException{
-        var attributes=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
-        if(attributes.isSymbolicLink() || !attributes.isRegularFile())throw new IOException("Invalid camera file");
-        try(var in=Files.newInputStream(file)){return in.readNBytes(HudMovementView.MAX_BYTES+1);}
     }
     @Override public void close(){closing=true;sample=null;if(worker!=null)worker.interrupt();}
 }

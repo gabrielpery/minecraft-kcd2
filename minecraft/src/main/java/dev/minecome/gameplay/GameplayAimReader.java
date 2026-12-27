@@ -7,7 +7,7 @@ import dev.minecome.hud.GameplayWorldRenderer;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.util.math.Vec3d;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
+import dev.minecome.hud.HudCameraFile;
 import java.nio.file.*;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -37,31 +37,32 @@ public final class GameplayAimReader implements AutoCloseable {
     public String failure(){return failure;}
     /** One publication supplies both projection and target; never mix adjacent native samples. */
     public RenderSample worldSample(){var sample=renderSample;return !closing&&failure==null&&sample!=null&&sample.fresh()?sample:null;}
-    private void readLoop(){long sequence=0,utc=0,failedAt=0;String previous=null;try(var changes=file.getFileSystem().newWatchService()){
-        changeWatch=changes;
-        file.getParent().register(changes,StandardWatchEventKinds.ENTRY_CREATE,StandardWatchEventKinds.ENTRY_MODIFY);
-        while(!closing){
-            String text=null;
-            try{
-                var attrs=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
-                if(!attrs.isRegularFile()||attrs.isSymbolicLink()||attrs.size()>4096)throw new IOException("Aim snapshot invalid/oversized");
-                try(var stream=Files.newInputStream(file)){var bytes=stream.readNBytes(4097);if(bytes.length>4096)throw new IOException("Aim snapshot oversized");text=new String(bytes,StandardCharsets.UTF_8);}
-                failedAt=0;
-            }catch(FileSystemException e){
-                // Atomic replacement can briefly deny read sharing on Windows.
-                // Keep the original sample deadline; only filesystem errors retry.
-                if(!(e instanceof NoSuchFileException&&previous==null)){
-                    long now=System.nanoTime();if(failedAt==0)failedAt=now;
-                    if(now-failedAt>=100_000_000L)throw new IOException("Aim filesystem retry deadline",e);
+    private void readLoop(){
+        long sequence=0,utc=0,failedAt=0;
+        byte[] previous=null;
+        var source=new HudCameraFile();
+        try(var changes=file.getFileSystem().newWatchService()){
+            changeWatch=changes;
+            file.getParent().register(changes,StandardWatchEventKinds.ENTRY_CREATE,StandardWatchEventKinds.ENTRY_MODIFY);
+            while(!closing){
+                byte[] bytes=null;
+                try{
+                    bytes=source.read(file);
+                    failedAt=0;
+                }catch(FileSystemException e){
+                    // Atomic replacement can briefly deny read sharing on Windows.
+                    // Keep the original sample deadline; only filesystem errors retry.
+                    if(!(e instanceof NoSuchFileException&&previous==null)){
+                        long now=System.nanoTime();if(failedAt==0)failedAt=now;
+                        if(now-failedAt>=100_000_000L)throw new IOException("Aim filesystem retry deadline",e);
+                    }
                 }
-            }
-            if(text!=null){
-                if(!text.equals(previous)){
-                    var value=parse(text,identity,worldId,surface,System.currentTimeMillis());
+                if(bytes!=null&&bytes!=previous){
+                    var value=parse(HudCameraFile.text(bytes),identity,worldId,surface,System.currentTimeMillis());
                     int schema=value.get("schema").getAsInt();
                     if(worldBlocks&&schema<2)throw new IOException("World block camera requires aim v2 or v3");
                     long seq=value.get("seq").getAsLong(),time=value.get("utc_ms").getAsLong();
-                    if(seq<=sequence||time<utc)throw new IOException("Aim snapshot sequence regressed");sequence=seq;utc=time;previous=text;
+                    if(seq<=sequence||time<utc)throw new IOException("Aim snapshot sequence regressed");sequence=seq;utc=time;previous=bytes;
                     var p=vector(value.getAsJsonObject("origin"));var d=vector(value.getAsJsonObject("direction"));
                     var cameraOrigin=schema==3?position(vector(value.getAsJsonObject("camera_origin"))):position(p);
                     var aim=new GameplayBlocks.Aim(time,System.nanoTime(),position(p),direction(d),value.get("range").getAsDouble(),value.get("known").getAsBoolean(),value.get("distance").getAsDouble(),value.get("terrain_hit").getAsBoolean(),cameraOrigin);
@@ -71,22 +72,23 @@ public final class GameplayAimReader implements AutoCloseable {
                         renderSample=new RenderSample(aim,new GameplayWorldRenderer.View(cameraOrigin,cameraDirection,up,number(value,"vertical_fov")),schema==3?value.get("perspective").getAsInt():0,schema);
                     }else latest=aim;
                 }
+                // Atomic host replacement normally wakes this worker immediately.
+                // Notifications only schedule a read: the original bounded parser,
+                // identity checks and UTC remain authoritative. Keep the previous
+                // 10 ms poll as a fallback for coalesced/lost filesystem events.
+                long until=System.nanoTime()+10_000_000L;
+                while(!closing){
+                    long remaining=until-System.nanoTime();if(remaining<=0)break;
+                    var key=changes.poll(remaining,TimeUnit.NANOSECONDS);if(key==null)break;
+                    boolean changed=false;
+                    for(var event:key.pollEvents())if(event.kind()==StandardWatchEventKinds.OVERFLOW||file.getFileName().equals(event.context()))changed=true;
+                    if(!key.reset())throw new IOException("Aim directory notification ownership ended");
+                    if(changed)break;
+                }
             }
-            // Atomic host replacement normally wakes this worker immediately.
-            // Notifications only schedule a read: the original bounded parser,
-            // identity checks and UTC remain authoritative. Keep the previous
-            // 10 ms poll as a fallback for coalesced/lost filesystem events.
-            long until=System.nanoTime()+10_000_000L;
-            while(!closing){
-                long remaining=until-System.nanoTime();if(remaining<=0)break;
-                var key=changes.poll(remaining,TimeUnit.NANOSECONDS);if(key==null)break;
-                boolean changed=false;
-                for(var event:key.pollEvents())if(event.kind()==StandardWatchEventKinds.OVERFLOW||file.getFileName().equals(event.context()))changed=true;
-                if(!key.reset())throw new IOException("Aim directory notification ownership ended");
-                if(changed)break;
-            }
-        }
-    }catch(Exception e){if(!closing)failure=e.toString();}finally{changeWatch=null;}}
+        }catch(Exception e){if(!closing)failure=e.toString();}
+        finally{changeWatch=null;}
+    }
     public static JsonObject parse(String text,HudInputProtocol.Identity id,String world,GroundSurface surface,long now)throws IOException{
         if(text.length()>4096)throw new IOException("Aim snapshot oversized");
         try(var r=new JsonReader(new StringReader(text))){

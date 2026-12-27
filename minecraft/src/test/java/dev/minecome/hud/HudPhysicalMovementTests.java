@@ -551,5 +551,8 @@ public final class HudPhysicalMovementTests {
                     "Corridor reference ray reaches its actual top/east face after crossing and returning; vanilla OUTLINE still decides in game");
         }
     }
-    public static void main(String[] args)throws Exception{modes();wire();holds();extendedHolds();views();reader();readerRaces();fixturePublication();fixtureAimingGeometry();checks+=HudMovementTimingTests.run();checks+=dev.minecome.terrain.HudMovementBoundaryTests.run();System.out.println("HudPhysicalMovementTests: "+checks+" checks passed");}
+    public static void main(String[] args)throws Exception{
+        if(Arrays.equals(args,new String[]{"camera-stress"})){HudCameraFileTests.stress();return;}
+        checks+=HudCameraFileTests.run();
+        modes();wire();holds();extendedHolds();views();reader();readerRaces();fixturePublication();fixtureAimingGeometry();checks+=HudMovementTimingTests.run();checks+=dev.minecome.terrain.HudMovementBoundaryTests.run();System.out.println("HudPhysicalMovementTests: "+checks+" checks passed");}
 }

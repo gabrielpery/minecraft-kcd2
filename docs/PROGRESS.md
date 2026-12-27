@@ -249,6 +249,25 @@ The following standalone benchmarks measure individual components.
   allocation fell from 26,560 to 1,059 bytes. Every call still compares
   the live shape boxes. Run `gameplayBlocksTest --args=benchmark`.
 
+## Camera file delivery
+
+**Automated.** A Windows camera replacement hit its 100 ms deadline in the
+full suite and again on sample 289 in a two-reader stress run. The fixture
+and PowerShell writers now vary the retry delay from 1 to 4 ms. They retain
+the original bytes, capture time and deadline. Repeated reads reuse the last
+immutable payload. A second size check bounds the actual handle's contents
+even if a rename occurred since inspecting the path. Both readers refuse
+symbolic links on open and reject malformed UTF-8.
+
+Run `hudPhysicalMovementTest --args=camera-stress` in the pinned Gradle
+environment. Two runs with the final Java retry completed 3,200 atomic
+replacements. The slowest took 32.25 ms. Both readers skipped intermediate
+updates as expected, saw no torn or regressed bytes and finished at the
+last sequence. Repeated 512-byte file reads allocated about 944 bytes per
+call compared with 1,240 before. Read times varied in both directions.
+The PowerShell lock and host tests passed 151 checks. This reproducer
+does not rule out longer Windows sharing failures on another run.
+
 ## Larger builds and frame cost
 
 **Play.** WorldBlocks saves track up to 256 confirmed positions. The older

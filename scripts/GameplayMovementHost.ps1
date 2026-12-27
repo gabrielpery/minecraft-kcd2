@@ -152,6 +152,7 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[V
     # snapshot. Retry only sharing/access conflicts, using the original bytes
     # and capture UTC. This worker never renews a stale camera observation.
     $watch=[Diagnostics.Stopwatch]::StartNew()
+    $conflicts=0
     while($true){
         try{
             # Both paths are siblings in this run's owned directory. Rename
@@ -164,7 +165,11 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[V
             if(-not (Test-GameplayPublicationRetry $_.Exception) -or $watch.ElapsedMilliseconds -ge $RetryMilliseconds){
                 throw [IO.IOException]::new("Gameplay snapshot publication failed for '$Destination' (Win32 $code, $($watch.ElapsedMilliseconds) ms): $($cause.Message)",$cause)
             }
-            Start-Sleep -Milliseconds ([int][Math]::Max(0,[Math]::Min(5,$RetryMilliseconds-$watch.ElapsedMilliseconds)))
+            # Don't repeatedly land on the reader's 5 ms sampling period.
+            # Vary the delay from 1 to 4 ms without extending the lease.
+            $delay=1+($conflicts % 4)
+            $conflicts++
+            [Threading.Thread]::Sleep([int][Math]::Max(0,[Math]::Min($delay,$RetryMilliseconds-$watch.ElapsedMilliseconds)))
         }
     }
 }
