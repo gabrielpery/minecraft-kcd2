@@ -45,12 +45,14 @@ final class GameplayBlockViews {
         }
         // Intersect each padded footprint with this child BEFORE taking the
         // union. A large empty gap between two builds need not spend texels.
-        Tile occupied(List<Tile> footprints){
+        Tile occupied(Footprints footprints){
             int l=right,b=top,r=left,t=bottom;
-            for(var p:footprints){
-                if(p.face()!=face || p.right<=left || p.left>=right || p.top<=bottom || p.bottom>=top)continue;
-                l=Math.min(l,p.left);b=Math.min(b,p.bottom);
-                r=Math.max(r,p.right);t=Math.max(t,p.top);
+            int[] bounds=footprints.bounds;
+            int end=footprints.ends[face.column];
+            for(int i=footprints.starts[face.column];i<end;i+=4){
+                if(bounds[i+2]<=left || bounds[i]>=right || bounds[i+3]<=bottom || bounds[i+1]>=top)continue;
+                l=Math.min(l,bounds[i]);b=Math.min(b,bounds[i+1]);
+                r=Math.max(r,bounds[i+2]);t=Math.max(t,bounds[i+3]);
             }
             if(l>=r||b>=t)return null;
             return new Tile(face,Math.max(left,l),Math.max(bottom,b),Math.min(right,r),Math.min(top,t));
@@ -84,11 +86,57 @@ final class GameplayBlockViews {
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells){
         return pack(view,cells,p->false);
     }
-    static List<Tile> pack(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
-        if(blocks.isEmpty())return List.of();
-        var table=Blocks.ENCHANTING_TABLE.getDefaultState();
-        return pack(view,blocks.keySet(),cell->plainCube(blocks.get(cell)),
-                blocks.containsValue(table)?cell->blocks.get(cell)==table:cell->false);
+    private record Cell(BlockPos pos,double upper,double pad){}
+    // The scratch rectangles never leave the render thread. A child panel
+    // only visits the footprints on its own face, including after splits.
+    private static final class Footprints {
+        int[] bounds=new int[4*64];
+        final int[] starts=new int[5],ends=new int[5];
+        int size;
+        void add(int left,int bottom,int right,int top){
+            if(size==bounds.length)bounds=java.util.Arrays.copyOf(bounds,size*2);
+            bounds[size++]=left;bounds[size++]=bottom;bounds[size++]=right;bounds[size++]=top;
+        }
+    }
+    static final class Planner {
+        private final Footprints footprints=new Footprints();
+        private final ArrayList<Tile> panels=new ArrayList<>(5);
+        private Map<BlockPos,BlockState> revision;
+        private Cell[] cells=new Cell[0];
+        private GameplayWorldRenderer.View previous;
+        private List<Tile> layout=List.of();
+
+        // GameplayRenderStates publishes a new immutable map when any visible
+        // state changes. A light update still redraws the world every frame.
+        List<Tile> plan(GameplayWorldRenderer.View view,Map<BlockPos,BlockState> blocks){
+            if(revision!=blocks){
+                var next=new Cell[blocks.size()];
+                int i=0;
+                for(var entry:blocks.entrySet()){
+                    BlockState state=entry.getValue();
+                    next[i++]=new Cell(entry.getKey(),plainCube(state)?1.01:1.51,
+                            state.isOf(Blocks.ENCHANTING_TABLE)?BOOK_PAD:.01);
+                }
+                reset(next);
+                revision=blocks;
+            }
+            return project(view);
+        }
+
+        void prepare(Iterable<BlockPos> source,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
+            var next=new ArrayList<Cell>();
+            for(var p:source)next.add(new Cell(p.toImmutable(),cubes.test(p)?1.01:1.51,books.test(p)?BOOK_PAD:.01));
+            reset(next.toArray(Cell[]::new));
+        }
+        private void reset(Cell[] next){
+            cells=next;previous=null;revision=null;layout=List.of();
+        }
+        List<Tile> project(GameplayWorldRenderer.View view){
+            if(cells.length==0||view.equals(previous))return layout;
+            layout=packPanels(view,cells,footprints,panels);
+            previous=view;
+            return layout;
+        }
     }
     static boolean plainCube(BlockState state){
         return state!=null&&state.getEntries().isEmpty()&&unitCube(Registries.BLOCK.getId(state.getBlock()).toString());
@@ -102,10 +150,17 @@ final class GameplayBlockViews {
         return pack(view,cells,cubes,cell->false);
     }
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
-        var result=new ArrayList<Tile>(5);
-        var footprints=new ArrayList<Tile>();
+        var planner=new Planner();
+        planner.prepare(cells,cubes,books);
+        return planner.project(view);
+    }
+    private static List<Tile> packPanels(GameplayWorldRenderer.View view,Cell[] cells,Footprints footprints,ArrayList<Tile> result){
+        result.clear();
+        footprints.size=0;
         for(var face:sides(view)){
-            face.project(cells,view.origin(),footprints,cubes,books);
+            footprints.starts[face.column]=footprints.size;
+            face.project(cells,view.origin(),footprints);
+            footprints.ends[face.column]=footprints.size;
             var tile=new Tile(face,0,0,GRID,GRID).occupied(footprints);
             if(tile!=null)result.add(tile);
         }
@@ -137,15 +192,16 @@ final class GameplayBlockViews {
         Face(int column,Vec3d forward,Vec3d up,double tanX,double tanY){
             this(column,forward,forward.crossProduct(up),up,tanX,tanY);
         }
-        void project(Iterable<BlockPos> cells,Vec3d eye,List<Tile> footprints,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
+        void project(Cell[] cells,Vec3d eye,Footprints footprints){
             var planes=planes();
-            for(var cell:cells){
-                double pad=books.test(cell)?BOOK_PAD:.01;
+            for(var geometry:cells){
+                var cell=geometry.pos;
+                double pad=geometry.pad;
                 if(!visible(planes,cell,eye,false,pad))continue;
                 // Leave full height for tall walls and fences. If the
                 // near plane crosses it we retain the full face. Otherwise
                 // projective extrema occur at one of its eight corners.
-                double upper=cubes.test(cell)?1.01:1.51;
+                double upper=geometry.upper;
                 double minX=Double.POSITIVE_INFINITY,minY=minX,maxX=-minX,maxY=-minY;
                 for(int corner=0;corner<8;corner++){
                     double x=cell.getX()-eye.x+((corner&1)==0?-pad:1+pad);
@@ -153,7 +209,7 @@ final class GameplayBlockViews {
                     double z=cell.getZ()-eye.z+((corner&4)==0?-pad:1+pad);
                     double d=x*forward.x+y*forward.y+z*forward.z;
                     if(d<=.05){
-                        footprints.add(new Tile(this,0,0,GRID,GRID));
+                        footprints.add(0,0,GRID,GRID);
                         return;
                     }
                     double a=(x*right.x+y*right.y+z*right.z)/(d*tanX);
@@ -162,7 +218,7 @@ final class GameplayBlockViews {
                     minY=Math.min(minY,b);maxY=Math.max(maxY,b);
                 }
                 if(minX>1||maxX< -1||minY>1||maxY< -1)continue;
-                footprints.add(new Tile(this,low(minX),low(minY),high(maxX),high(maxY)));
+                footprints.add(low(minX),low(minY),high(maxX),high(maxY));
             }
         }
         private static int low(double edge){return Math.max(0,(int)Math.floor((edge+1)*(GRID/2))-2);}

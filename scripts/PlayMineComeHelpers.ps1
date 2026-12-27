@@ -2,6 +2,30 @@
 # Launcher plan selection is read-only. Only Play moves a verified expired arm.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'PlayMineComeArmRecovery.ps1')
+# Observed local pressure levels, not requirements. A tools load can use
+# about 11 GiB of commit before starting the guest. Never gate Play on
+# telemetry, change the page file, or close any other application.
+function Get-MineComePlayMemory([bool]$GameOpen,$Reading){
+ try{
+  if(!$PSBoundParameters.ContainsKey('Reading')){
+   $Reading=Get-CimInstance -ClassName Win32_OperatingSystem -Property FreePhysicalMemory,FreeVirtualMemory -OperationTimeoutSec 2 -ErrorAction Stop
+  }
+  if($null -eq $Reading -or $null -eq $Reading.FreePhysicalMemory -or $null -eq $Reading.FreeVirtualMemory){return}
+  # Values from Win32_OperatingSystem are in KiB.
+  $ram=[long]$Reading.FreePhysicalMemory * 1KB
+  $commit=[long]$Reading.FreeVirtualMemory * 1KB
+  if($ram -lt 0 -or $commit -lt 0){return}
+  $low=if($GameOpen){$ram -lt 2GB -or $commit -lt 4GB}
+       else{$ram -lt 8GB -or $commit -lt 15GB}
+  [pscustomobject]@{ram_free_mib=[math]::Floor($ram/1MB);commit_free_mib=[math]::Floor($commit/1MB);low=$low}
+ }catch{return}
+}
+function Write-MineComePlayMemoryWarning($Reading){
+ if($Reading -and $Reading.low){
+  Write-Warning ("Windows has {0:N1} GiB of RAM available and {1:N1} GiB of commit headroom. Running both games may stutter or run out of memory. Closing other large apps can help." -f ($Reading.ram_free_mib/1024),($Reading.commit_free_mib/1024))
+ }
+}
+
 function Get-MineComePlayPlan([string]$BundleDirectory,[string]$InstanceDirectory,[string]$Level='trosecko'){
  $profile=Get-MineComeGameplayProfile -Chat;$bin=Get-MineComeGameplayToolsBin $profile
  $expiredArm=Get-MineComeExpiredPlayArm $InstanceDirectory $Level

@@ -19,6 +19,9 @@ import java.util.*;
 public final class GameplayCameraCollision {
     public static final int MAX_BOXES=512,HEX_CHARS_PER_BOX=24;
     private static final int GRID=16,ORIGIN_STEP=1024;
+    // The transport and Lua decoder remain bounded at 16 packets of 32
+    // boxes. Larger builds may have adjacent shapes before exact merging.
+    private static final int MAX_LOCAL_BOXES=GameplayBlocksLedger.MAX_BLOCKS*8;
     private static final double GRID_EPSILON=1e-7;
     private static final char[] HEX="0123456789abcdef".toCharArray();
     public record Snapshot(long generation,boolean complete,String boxes,int offsetX,int offsetZ) {
@@ -43,6 +46,15 @@ public final class GameplayCameraCollision {
             value=Integer.compare(z0,b.z0);if(value!=0)return value;value=Integer.compare(x1,b.x1);if(value!=0)return value;
             value=Integer.compare(y1,b.y1);return value!=0?value:Integer.compare(z1,b.z1);
         }
+        int low(int axis){return axis==0?x0:axis==1?y0:z0;}
+        int high(int axis){return axis==0?x1:axis==1?y1:z1;}
+        int compareSection(QuantizedBox other,int axis){
+            for(int i=0;i<3;i++)if(i!=axis){
+                int d=Integer.compare(low(i),other.low(i));if(d!=0)return d;
+                d=Integer.compare(high(i),other.high(i));if(d!=0)return d;
+            }
+            return 0;
+        }
         void append(StringBuilder out,int dx,int dz){
             for(int n:new int[]{x0-dx,y0,z0-dz,x1-dx,y1,z1-dz}){
                 if(n<Short.MIN_VALUE||n>Short.MAX_VALUE)throw new IllegalArgumentException("Camera box exceeds local grid");
@@ -50,6 +62,34 @@ public final class GameplayCameraCollision {
             }
         }
     }
+    // Merge only boxes that share an entire face. Their union is exactly
+    // one allowed <=2m box, including after KCD expands it for clearance.
+    // Partial faces, fence gaps and different stair heights stay separate.
+    private static TreeSet<QuantizedBox> compact(TreeSet<QuantizedBox> source){
+        var list=new ArrayList<>(source);
+        for(int axis=0;axis<3;axis++){
+            int along=axis;
+            list.sort((a,b)->{
+                int section=a.compareSection(b,along);
+                return section!=0?section:a.compareTo(b);
+            });
+            int n=0;
+            for(int i=0;i<list.size();i++){
+                var b=list.get(i);
+                if(n>0){
+                    var a=list.get(n-1);
+                    if(a.high(axis)==b.low(axis)&&b.high(axis)-a.low(axis)<=2*GRID&&a.compareSection(b,axis)==0){
+                        list.set(n-1,new QuantizedBox(a.x0,a.y0,a.z0,b.x1,b.y1,b.z1));
+                        continue;
+                    }
+                }
+                list.set(n++,b);
+            }
+            list.subList(n,list.size()).clear();
+        }
+        return new TreeSet<>(list);
+    }
+
     private Snapshot latest;
     // A block can change shape with the player or its neighbours without
     // changing its name. Compare the *current* local boxes before reusing a
@@ -114,7 +154,8 @@ public final class GameplayCameraCollision {
                 if(entry.getKey()==null||entry.getValue()==null)return unavailable();
                 var local=entry.getValue().getBoundingBoxes();
                 retained+=local.size();
-                if(retained<=MAX_BOXES)elements[count++]=new Element(entry.getKey().toImmutable(),
+                if(retained>MAX_LOCAL_BOXES)return unavailable();
+                elements[count++]=new Element(entry.getKey().toImmutable(),
                         entry.getValue()==VoxelShapes.fullCube()?null:List.copyOf(local));
                 for(var box:local){
                     var q=quantize(box.offset(entry.getKey()));
@@ -124,14 +165,15 @@ public final class GameplayCameraCollision {
                         maxX=Math.max(maxX,q.x1);maxZ=Math.max(maxZ,q.z1);
                     }
                     boxes.add(q);
-                    if(boxes.size()>MAX_BOXES)return unavailable();
                 }
             }
+            if(shapes.size()>GameplayBlocksLedger.LEGACY_BLOCKS)boxes=compact(boxes);
+            if(boxes.size()>MAX_BOXES)return unavailable();
             int ox=origin(minX,maxX),oz=origin(minZ,maxZ);
             var encoded=new StringBuilder(boxes.size()*HEX_CHARS_PER_BOX);
             for(var box:boxes)box.append(encoded,ox*GRID,oz*GRID);
             var snapshot=publish(true,encoded.toString(),ox,oz);
-            previous=retained<=MAX_BOXES?elements:null;
+            previous=elements;
             latestExplore=explore;
             return snapshot;
         }catch(IllegalArgumentException invalid){return unavailable();}

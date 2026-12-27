@@ -117,6 +117,33 @@ public final class GameplayMovementTests {
         var level=gate.filter(new GameplayBoundary.Motion(0,82,0,0,0,0,false),new GameplayBoundary.Controls(1,0,true,false),true,-90,.05,false);
         check(level!=null&&level.forward()==1&&!level.jump(),"at ceiling a blocked climb still permits forward flight");
         check(gate.filter(edge,outward,true,-90,.1,false)==null,"partial admission keeps the speed limit");
+        var hint=new GameplayTravelHint();
+        var reason=GameplayTravelHint.refusal(outward,null,false,.13,false,false);
+        check(reason==GameplayTravelHint.Reason.GROUND,"outward refusal identifies an unknown edge");
+        for(int i=0;i<8;i++)hint.update(reason);
+        check(hint.text()==null&&hint.shown()==0,"a brief tile wait does not flash a warning");
+        for(int i=0;i<60;i++)hint.update(reason);
+        check(hint.text()!=null&&hint.shown()==1,"one warning throughout a held key");
+        hint.update(GameplayTravelHint.refusal(outward,outward,false,.13,false,false));
+        check(hint.text()==null,"same-key release of a terrain hold removes the hint");
+        check(GameplayTravelHint.refusal(new GameplayBoundary.Controls(1,-1,false,true),slide,false,.13,false,true)==
+                GameplayTravelHint.Reason.FULL,"a partial strafe can explain a full map");
+        check(GameplayTravelHint.refusal(new GameplayBoundary.Controls(1,0,true,false),level,true,.05,true,false)==
+                GameplayTravelHint.Reason.HEIGHT,"a blocked climb preserves level flight");
+        check(GameplayTravelHint.refusal(outward,null,true,.1,false,false)==GameplayTravelHint.Reason.SPEED,
+                "nonstandard flight reports speed instead of an unknown edge");
+        check(GameplayTravelHint.refusal(new GameplayBoundary.Controls(0,0,false,false),null,true,.05,false,false)==null,
+                "no hint on a drift hold without input");
+        check(GameplayTravelHint.glide("unknown_terrain",false)==reason&&
+                GameplayTravelHint.glide("ceiling",false)==GameplayTravelHint.Reason.HEIGHT&&
+                GameplayTravelHint.glide("speed_cap",false)==GameplayTravelHint.Reason.SPEED&&
+                GameplayTravelHint.glide("held",false)==null,"glide refusals follow actual step checks");
+        for(int i=0;i<8;i++)hint.update(reason);
+        hint.update(GameplayTravelHint.Reason.HEIGHT);
+        check(hint.text()==null,"a change of reason restarts the delay");
+        hint.reset();hint.update(reason);
+        check(hint.text()==null&&hint.shown()==1,"focus or screen change releases the old hold");
+
         check(!gate.allows(new GameplayBoundary.Motion(3.5,64,0,.1,0,0,true),1,0,false,-90,.13),"unknown terrain frontier stops acceleration");
         check(gate.allowsFlight(new GameplayBoundary.Motion(0,67,0,0,0,0,false),1,0,1,-90,.05,true),"default sprint flight and climb admitted at centre");
         check(!gate.allowsFlight(new GameplayBoundary.Motion(3.2,67,0,.3,0,0,false),1,0,0,-90,.05,true),"sprint flight braking envelope cannot leave terrain");

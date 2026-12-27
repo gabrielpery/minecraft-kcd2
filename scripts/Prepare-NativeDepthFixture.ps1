@@ -1,7 +1,7 @@
 # Creates a disposable visual-test save. It never edits the source save or starts either game.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$SourceInstance,
- [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars,[switch]$Courtyard)
+ [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars,[switch]$Courtyard,[switch]$Capacity)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -41,10 +41,11 @@ if(Test-Path -LiteralPath (Join-Path $source 'native-depth-fixture.json')){throw
 $binding=Read-FixtureJson (Join-Path $save 'minecome-terrain/binding.json')
 $patchPath=Join-Path $save 'minecome-terrain/ground-patch.json'
 $patch=Read-FixtureJson $patchPath;$patchHash=(Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$requiredSource=if($Capacity){'standalone_fixture'}else{'live_kcd_ground_patch'}
 if($binding.schema -ne 1 -or $binding.kind -cne 'minecome_gameplay_terrain_v1' -or $binding.world_id -cne $sourceMarker.world_id -or
- $binding.patch_run -cne $patch.run -or $binding.patch_sha256 -cne $patchHash -or $patch.provenance.kind -cne 'live_kcd_ground_patch' -or
+ $binding.patch_run -cne $patch.run -or $binding.patch_sha256 -cne $patchHash -or $patch.provenance.kind -cne $requiredSource -or
  $patch.schema -ne 1 -or $patch.grid_size -ne 9 -or $patch.spacing -ne 1 -or $patch.walking_area -cne 'wide' -or
- $patch.valid_count -ne 81 -or $patch.point_count -ne 81){throw 'Source requires its unchanged complete live 9x9 terrain capture.'}
+ $patch.valid_count -ne 81 -or $patch.point_count -ne 81){throw "Source requires an unchanged 9x9 terrain capture of kind $requiredSource."}
 $ledgerPath=Join-Path $save 'minecome-blocks.json';$ledger=Read-FixtureJson $ledgerPath 16384
 if($ledger.schema -ne 1 -or $ledger.kind -cne 'minecome_gameplay_block_ledger_v1' -or $ledger.world_id -cne $sourceMarker.world_id -or
  $ledger.patch_run -cne $patch.run -or $ledger.patch_sha256 -cne $patchHash -or @($ledger.blocks).Count -ne 0 -or $ledger.revision -lt 0){throw 'Source must have an empty, matching owned-block ledger.'}
@@ -52,7 +53,25 @@ $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw
 if($clients.Count){throw 'Close the MineCome Minecraft client normally before copying its save.'}
 $lockPath=Join-Path $save 'session.lock'
 if(Test-Path -LiteralPath $lockPath){$lock=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$lock.Dispose()}
-if($Courtyard){
+if($Capacity){
+ if($Courtyard -or $Pillars -or $CellsJson){throw 'Capacity is a separate standalone layout.'}
+ $witness=Read-FixtureJson (Join-Path $save 'minecome-world-blocks-fixture.json') 16384
+ if($witness.world_id -cne $sourceMarker.world_id -or !$binding.PSObject.Properties['resume'] -or
+    [Math]::Abs($binding.resume.x) -gt .1 -or [Math]::Abs($binding.resume.z) -gt .1){
+    throw 'Use the empty test save from Test-GameplayWorldBlocks.'
+ }
+ # Nine wall courses of 28 cells, plus three bricks. Leave the last
+ # position for an actual item interaction, including the reopen.
+ $cells=@(
+  foreach($y in 64..72){foreach($x in -4..3){foreach($z in -4..3){
+   if($x -notin -4,3 -and $z -notin -4,3){continue}
+   $state=if(($x+$z+$y)%2 -eq 0){'minecraft:white_concrete'}else{'minecraft:black_concrete'}
+   [pscustomobject]@{x=$x;y=$y;z=$z;state=$state}
+  }}}
+  foreach($x in -1..1){[pscustomobject]@{x=$x;y=73;z=-4;state='minecraft:bricks'}}
+ )
+ if($cells.Count -ne 255){throw 'Capacity layout is incomplete.'}
+}elseif($Courtyard){
  if($Pillars -or $CellsJson){throw 'Choose one fixture layout.'}
  . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
  if(!$binding.PSObject.Properties['resume'] -or [Math]::Abs($binding.resume.x) -gt .6 -or [Math]::Abs($binding.resume.z) -gt .6 -or
@@ -66,7 +85,7 @@ if($Courtyard){
 }elseif($CellsJson){$cells=@($CellsJson | ConvertFrom-Json -Depth 8)}else{
  $cells=@(foreach($x in -1,0,1){foreach($y in 65,66){[pscustomobject]@{x=$x;y=$y;z=-4;state='minecraft:magenta_concrete'}}})
 }
-if(!$Courtyard -and ($cells.Count -lt 1 -or $cells.Count -gt 16)){throw 'Choose 1 to 16 controlled visual fixture cells.'}
+if(!$Courtyard -and !$Capacity -and ($cells.Count -lt 1 -or $cells.Count -gt 16)){throw 'Choose 1 to 16 controlled visual fixture cells.'}
 $seen=[Collections.Generic.HashSet[string]]::new();$normalized=@(foreach($cell in $cells){
  if((@($cell.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'state,x,y,z'){throw 'Each cell needs only x,y,z,state.'}
  foreach($axis in 'x','y','z'){if($cell.$axis -is [string] -or [double]$cell.$axis -ne [math]::Truncate([double]$cell.$axis)){throw 'Cell coordinates must be integers.'}}
@@ -106,7 +125,7 @@ $ledger.blocks=$normalized;$ledger.revision=[long]$ledger.revision+1
 [IO.File]::WriteAllText($copyLedger,($ledger|ConvertTo-Json -Depth 12 -Compress),[Text.UTF8Encoding]::new($false))
 $receipt=[ordered]@{schema=1;kind='minecome_native_depth_fixture_preparation_v1';run=$run;result='prepared_not_run';
  source_instance=$source;destination_instance=$destination;world_id=$sourceMarker.world_id;source_unchanged=$true;
- fixture_only=$true;native_input_verified=$false;vanilla_placement_verified=$false;native_occlusion_verified=$false;
+ fixture_only=$true;capacity_fixture=[bool]$Capacity;native_input_verified=$false;vanilla_placement_verified=$false;native_occlusion_verified=$false;
  seeded_via='vanilla datapack load function on next Minecraft server startup';minecraft_version='1.21.1';data_pack_format=48;
  patch_run=$patch.run;patch_sha256=$patchHash;cells=$normalized;pack_name=$packName;commands=$commands;source_files=$manifest}
 Write-NewFixtureText (Join-Path $destination 'native-depth-fixture.json') ($receipt | ConvertTo-Json -Depth 16)

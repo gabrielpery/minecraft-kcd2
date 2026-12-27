@@ -33,12 +33,15 @@ public final class GameplayWorldBlocksFixture {
     private final AtomicReference<String> failure=new AtomicReference<>();private final AtomicReference<JsonObject> pendingResult=new AtomicReference<>(),pendingWitness=new AtomicReference<>();
     private final ArrayBlockingQueue<Sample> samples=new ArrayBlockingQueue<>(2);private final Map<String,JsonObject> images=new ConcurrentHashMap<>();private final Set<String> queued=new HashSet<>();
     private final List<String> commands=new ArrayList<>();private final List<BlockPos> cells=new ArrayList<>();private final List<String> desired=new ArrayList<>();
+    private final boolean capacity,capacityResume;
+    private int turnFrames,fullFrames;
     private byte[] outlineBaseline;private boolean[] outlineMask;private int outlineWidth,outlineHeight;
     private MinecraftServer server;private Object world,player;private UUID playerId;private HudVanillaUiAdapter ui;
     private long begun,stageAt,actionAt,sequence;private int stage,index,ticks;private Vec3d target;private boolean terrainTarget,finished,resumeVerified;private volatile boolean closing,written;private volatile long viewWrites;private JsonObject result;
 
     public GameplayWorldBlocksFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!Set.of("world-blocks","world-blocks-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone world-block fixture required");
+        if(!Set.of("world-blocks","world-blocks-resume","world-blocks-full","world-blocks-full-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone world-block fixture required");
+        capacity=mode.startsWith("world-blocks-full");capacityResume=mode.equals("world-blocks-full-resume");
         this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;this.directory=directory.toRealPath();witness=save.directory().resolve(WITNESS);save.verifyOwnership();
         if(Files.exists(this.directory.resolve("host-view.json"))||Files.exists(this.directory.resolve("gameplay-world-blocks-fixture.json")))throw new IOException("World-block fixture output exists");
         if(mode.equals("world-blocks")){if(!save.newlyCreated()||Files.exists(witness,LinkOption.NOFOLLOW_LINKS))throw new IOException("First world-block fixture needs a new save");expected=null;}
@@ -46,16 +49,16 @@ public final class GameplayWorldBlocksFixture {
         var worker=new Thread(this::writeLoop,"MineComeWorldBlocksFixture");worker.setDaemon(true);worker.start();
     }
     public void beforeTick(MinecraftClient c){if(closing||finished||begun==0||result!=null)return;try{requireOwner(c);movement.authority(c,System.nanoTime(),true);refreshAim(c);}catch(Exception e){complete(c,false,e.toString());}}
-    public GameplayWorldRenderer.View view(){var c=MinecraftClient.getInstance();if(begun==0||closing||finished||c.player!=player)return null;var eye=c.player.getEyePos();if(!outlineStage())return new GameplayWorldRenderer.View(eye,FORWARD,UP,Math.toRadians(70));var f=Vec3d.ofCenter(cells.get(3)).subtract(eye).normalize();var right=f.crossProduct(new Vec3d(0,1,0)).normalize();return new GameplayWorldRenderer.View(eye,f,right.crossProduct(f).normalize(),Math.toRadians(70));}
+    public GameplayWorldRenderer.View view(){var c=MinecraftClient.getInstance();if(begun==0||closing||finished||c.player!=player)return null;var eye=c.player.getEyePos();if(rotatingBuild())return turnView(eye);if(!outlineStage())return new GameplayWorldRenderer.View(eye,FORWARD,UP,Math.toRadians(70));var f=Vec3d.ofCenter(cells.get(3)).subtract(eye).normalize();var right=f.crossProduct(new Vec3d(0,1,0)).normalize();return new GameplayWorldRenderer.View(eye,f,right.crossProduct(f).normalize(),Math.toRadians(70));}
     /** Render tests use their actual camera ray; action aiming remains independent. */
-    public GameplayBlocks.Aim renderAim(){var v=view();if(v==null||!outlineStage())return null;long utc=System.currentTimeMillis(),now=System.nanoTime();return new GameplayBlocks.Aim(stage==6?utc-1000:utc,stage==6?now-1_000_000_000L:now,v.origin(),v.forward(),stage==9?.1:4.5,true,stage==8?.1:-1,false);}
+    public GameplayBlocks.Aim renderAim(){if(!outlineStage())return null;var v=view();if(v==null)return null;long utc=System.currentTimeMillis(),now=System.nanoTime();return new GameplayBlocks.Aim(stage==6?utc-1000:utc,stage==6?now-1_000_000_000L:now,v.origin(),v.forward(),stage==9?.1:4.5,true,stage==8?.1:-1,false);}
     private boolean outlineStage(){return expected==null&&(stage>=6||stage==4||stage==5);}
     public void tick(MinecraftClient c){if(closing||finished)return;try{
         if(result!=null){movement.suspend(c);blocks.suspend(c);if(written||failure.get()!=null){if(failure.get()!=null){result.addProperty("result","failed");result.addProperty("failure",failure.get());}finished=true;completed.accept(result.deepCopy());}return;}
         if(failure.get()!=null)throw new IllegalStateException(failure.get());if(!movement.ready()||!blocks.ready())return;if(begun==0)begin(c);requireOwner(c);long now=System.nanoTime();
         if(now-begun>50_000_000_000L||now-stageAt>8_000_000_000L)throw new IllegalStateException("World-block fixture deadline: stage="+stage+", index="+index+", controller="+blocks.evidence(c));
         observe();var s=observed.get();if(s==null||now-s.at()>500_000_000L)return;ticks++;refreshAim(c);
-        if(expected==null)create(c,s,now);else resume(c,s,now);
+        if(capacity)atCapacity(c,s,now);else if(expected==null)create(c,s,now);else resume(c,s,now);
     }catch(Exception e){complete(c,false,e.toString());}}
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||!c.isIntegratedServerRunning()||c.getServer()==null)throw new IllegalStateException("Owned integrated client required");
@@ -82,6 +85,80 @@ public final class GameplayWorldBlocksFixture {
         case 3->{if(images.containsKey("cleared")){validateImages();complete(c,true,null);}}
         default->throw new IllegalStateException("Unknown resume stage");
     }}
+    // The independent 255-cell fixture uses a vanilla load function only
+    // for the walls. These edits go through the same chat, item and movement
+    // controller as the four-block pixel test.
+    boolean capacityCheck(){return capacity;}
+    boolean rotatingBuild(){return capacity&&stage==3&&begun!=0&&result==null&&!closing;}
+    void renderedBuild(int count){
+        if(!rotatingBuild())return;
+        turnFrames++;
+        if(count==GameplayBlocks.WORLD_BLOCK_LIMIT)fullFrames++;
+    }
+    private GameplayWorldRenderer.View turnView(Vec3d eye){
+        double t=(System.nanoTime()-stageAt)*1e-9;
+        double yaw=t*Math.PI,tilt=.34*Math.sin(t*4)+.38;
+        double x=Math.cos(yaw),z=Math.sin(yaw),s=Math.sin(tilt),c=Math.cos(tilt);
+        return new GameplayWorldRenderer.View(eye,new Vec3d(c*x,s,c*z),new Vec3d(-s*x,c,-s*z),Math.toRadians(70));
+    }
+    private void atCapacity(MinecraftClient c,State s,long now){
+        final int limit=GameplayBlocks.WORLD_BLOCK_LIMIT;
+        switch(stage){
+            case 0->{
+                if(ticks<10)return;
+                int count=capacityResume?limit:limit-1;
+                if(!matches(c,s,capacityResume?1:0)||blocks.ownedCount()!=count)
+                    throw new IllegalStateException("Unexpected prepared world "+s.blocks());
+                if(blocks.ownedBlockStates(c).size()!=count)return;
+                if(capacityResume){
+                    resumeVerified=true;next(3,now);
+                }else{
+                    prepare(c);next(1,now);
+                }
+            }
+            case 1,6->{
+                String item=stage==1?"minecraft:dirt":"minecraft:redstone_block";
+                if(s.selected()!=0||!s.item().equals(item)||c.player.getInventory().selectedSlot!=0||
+                        !Registries.ITEM.getId(c.player.getMainHandStack().getItem()).toString().equals(item))return;
+                index=0;placeTarget();click(c,1);actionAt=now;next(stage==1?2:7,now);
+            }
+            case 2,7->{
+                if(s.at()<=actionAt||now-actionAt<250_000_000L||blocks.evidence(c).get("pending").getAsBoolean())return;
+                if(!matches(c,s,1)||blocks.ownedBlockStates(c).size()!=limit)
+                    throw new IllegalStateException("Last placement did not reach client and server "+s.blocks());
+                if(stage==7)complete(c,true,null);else next(3,now);
+            }
+            case 3->{
+                if(now-stageAt<4_000_000_000L)return;
+                if(turnFrames<30||turnFrames!=fullFrames)
+                    throw new IllegalStateException("Incomplete 360 degree build coverage "+fullFrames+"/"+turnFrames);
+                if(capacityResume){
+                    var p=cells.getFirst();
+                    terrainTarget=false;target=new Vec3d(p.getX(),p.getY()+.5,p.getZ()+.5);
+                    click(c,0);next(5,now);
+                }else{
+                    index=1;placeTarget();click(c,1);next(4,now);
+                }
+                actionAt=now;
+            }
+            case 4->{
+                if(s.at()<=actionAt||now-actionAt<250_000_000L)return;
+                var proof=blocks.evidence(c);
+                if(!"block_capacity".equals(proof.get("last_result").getAsString())||proof.get("pending").getAsBoolean()||
+                        !matches(c,s,1)||blocks.ownedBlockStates(c).size()!=limit)
+                    throw new IllegalStateException("Over-capacity click did not preserve all confirmed cells");
+                complete(c,true,null);
+            }
+            case 5->{
+                if(s.at()<=actionAt||now-actionAt<250_000_000L||blocks.evidence(c).get("pending").getAsBoolean())return;
+                if(!matches(c,s,0)||blocks.ownedBlockStates(c).size()!=limit-1)throw new IllegalStateException("Failed to free final slot");
+                desired.set(0,"minecraft:redstone_block");
+                command(c,"item replace entity @s hotbar.0 with minecraft:redstone_block");
+                key(c,'1');next(6,now);
+            }
+            default->throw new IllegalStateException("Unknown capacity stage");
+        }
+    }
     private void prepare(MinecraftClient c){command(c,"item replace entity @s hotbar.0 with minecraft:"+ITEMS.get(index));key(c,'1');}
     private void placeTarget(){var base=cells.get(0);terrainTarget=index==0;target=switch(index){case 0->new Vec3d(2.5,movement.surface().heightAt(2.5,.5),.5);case 1->new Vec3d(base.getX()+.5,base.getY()+1,base.getZ()+.5);case 2->new Vec3d(base.getX(),base.getY()+.5,base.getZ()+.5);case 3->new Vec3d(base.getX(),base.getY()+1.5,base.getZ()+.5);default->throw new IllegalStateException();};}
     private void click(MinecraftClient c,int button){refreshAim(c);blocks.event(c,event(7,button));blocks.event(c,event(8,button));}
@@ -92,7 +169,7 @@ public final class GameplayWorldBlocksFixture {
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),kind,code,0,0,0);}
     private void command(MinecraftClient c,String command){movement.suspend(c);key(c,0xbf);if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("Command field failed");command.codePoints().forEach(cp->ui.apply(c,event(9,cp)));if(!ui.chatText(c).equals("/"+command))throw new IllegalStateException("Command text differs");ui.apply(c,event(10,13));ui.apply(c,event(11,13));if(c.currentScreen!=null)throw new IllegalStateException("Command did not submit");commands.add("/"+command);}
     private String outlineName(){return switch(stage){case 6->"outline_stale";case 7->"outline_hover";case 8->"outline_blocked";case 9->"outline_miss";case 10->"outline_restored";default->null;};}
-    public String captureStage(){if(closing||finished||result!=null||begun==0||ticks<12)return null;String name=expected==null?(stage==0?"empty":stage==3?ITEMS.get(index):stage==4?"inventory":stage==5?"restored":outlineName()):(stage==0?"resumed":stage==3?"cleared":null);return name==null||queued.contains(name)||images.containsKey(name)?null:name;}
+    public String captureStage(){if(capacity||closing||finished||result!=null||begun==0||ticks<12)return null;String name=expected==null?(stage==0?"empty":stage==3?ITEMS.get(index):stage==4?"inventory":stage==5?"restored":outlineName()):(stage==0?"resumed":stage==3?"cleared":null);return name==null||queued.contains(name)||images.containsKey(name)?null:name;}
     public void captured(HudReadback.Completed frame){if(closing||finished||result!=null)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("world_blocks_fixture_stage"))return;String name=meta.get("world_blocks_fixture_stage").getAsString();if(!names().contains(name)||!queued.add(name))return;if(!samples.offer(new Sample(name,frame,view(),cells.get(3))))failure.compareAndSet(null,"World-block image queue full");}
     private List<String> names(){return expected==null?List.of("empty","dirt","oak_planks","bricks","oak_log","outline_stale","outline_hover","outline_blocked","outline_miss","outline_restored","inventory","restored"):List.of("resumed","cleared");}
     private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Fixture server owner changed");var states=new ArrayList<String>();for(var cell:cells)states.add(state(server.getOverworld().getBlockState(cell)));observed.set(new State(System.nanoTime(),p.getPos(),p.getInventory().selectedSlot,Registries.ITEM.getId(p.getMainHandStack().getItem()).toString(),List.copyOf(states)));}catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
@@ -115,7 +192,7 @@ public final class GameplayWorldBlocksFixture {
     }}
     private static int count(String name){return name.startsWith("outline_")||Set.of("resumed","inventory","restored").contains(name)?4:name.equals("cleared")||name.equals("empty")?0:ITEMS.indexOf(name)+1;}
     private static boolean outlineVisible(String name){return Set.of("outline_hover","outline_restored","restored").contains(name);}
-    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_world_blocks_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("render_pixels_verified",passed);j.addProperty("resume_verified",resumeVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);j.add("blocks",blocks.evidence(c));j.add("movement",movement.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.blocks().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
+    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_world_blocks_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("render_pixels_verified",passed&&!capacity);if(capacity){j.addProperty("seeded",255);j.addProperty("turn_frames",turnFrames);j.addProperty("full_frames",fullFrames);}j.addProperty("resume_verified",resumeVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);j.add("blocks",blocks.evidence(c));j.add("movement",movement.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.blocks().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
     private static <T extends Comparable<T>> String value(BlockState state,Property<T> property){
         return property.name(state.get(property));
     }

@@ -36,6 +36,11 @@ combined Combat/Explore profile. Keep KCD2 in front with its menus closed. The
 Minecraft HUD appears automatically; **F8 saves and stops**, with no activation
 countdown or short demo timer.
 
+If Windows reports low memory, Play warns before launch or before connecting
+the second game. It checks available RAM and remaining commit headroom, which
+includes Windows' paging allowance. The warning is advisory. Play doesn't close
+other applications or change Windows memory settings.
+
 The Play save is separate from diagnostics:
 `runtime/gameplay/play/instance/saves/MineCome-Gameplay`. Run the same launcher to
 resume it. The launcher normally restarts its completed KCD2 session because the
@@ -305,7 +310,10 @@ the durable terrain cache must accept a tile before movement can enter it.
 The previous small radius protected players from walking or flying past the
 available collision data. Play now requests new ground ahead of travel.
 At a loading edge, held movement resumes when the route becomes safe.
-You can turn or back away without releasing every key. Unsampled gaps,
+After nine consecutive blocked ticks (about 0.4 seconds), a hint above the
+hotbar distinguishes a terrain edge, exhausted tile budget, height ceiling
+or excess speed. Release the key, move freely or open a screen to clear the
+hint. You can turn or back away without releasing every key. Unsampled gaps,
 mismatched seams and refused slopes remain closed. A tile arriving nearby
 does not interrupt use of an item on existing coverage.
 
@@ -314,7 +322,7 @@ up to 1,024 tiles (8,192 m) from the anchor on either axis. The storage budget
 covers about 2.1 km² in total, distributed along the routes you take. It does
 not imply an 8 km radius of fully captured terrain. Blocks on admitted terrain
 can occupy Minecraft Y−56 through Y314. Owned construction still has a
-separate 64-block limit. Native buildings and other scenery are not complete
+separate 256-block limit. Native buildings and other scenery are not complete
 collision meshes. There is no terrain eviction yet.
 
 The owned save stores its coverage index in
@@ -552,7 +560,21 @@ grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.
 Fluids, waterlogged blocks, glass, leaves, other containers and many blocks
 requiring transparency or additional behavior integration remain excluded.
-The 64-block capacity is separate from the extent of terrain coverage.
+Play tracks **256 placed blocks per save** across all captured terrain.
+When the build is full, mine one of its blocks before placing another.
+Leaving the area unloads the blocks and keeps their places reserved.
+The older stone-only diagnostic keeps its 64-block limit.
+
+For an automated stress test, start with a completed `Test-GameplayWorldBlocks.ps1`
+evidence folder. Run `scripts/Test-GameplayBuildCapacity.ps1 -SourceEvidenceDirectory <folder>`.
+It seeds 255 positions in a disposable copy. A real Minecraft client places the
+last block, tries to exceed the limit, turns twice, closes, reopens, turns again,
+mines the last block and replaces it with a redstone block. The test compares
+the ledger, live snapshot and session record. The stream report holds counts and
+a reference to `gameplay-session.json` so larger lists don't overflow the report.
+The test uses Play's paced readback and MCV2 layer delivery during rotation.
+Its native receiver has no input or orientation feedback. This runs
+independently of KCD2.
 Single-patch tests keep Y56–80. Explore permits Y−56 through Y314.
 Minecraft handles player collision against owned blocks. This does not add
 native KCD collision for NPCs.
@@ -720,9 +742,12 @@ The 2.5m orbit clips against both physical KCD scenery and owned Minecraft
 blocks. On the server thread, the bridge extracts vanilla camera collision
 shapes from confirmed blocks, including partial shapes and fence gaps. Native
 code sweeps against their boxes with 0.12m clearance and a further 0.03m surface
-margin. Geometry is bounded to the existing 64 owned blocks and 512 voxel boxes;
-coordinates must be exactly representable in sixteenths, and each box axis must
-span at most 2m. Packed snapshots are installed atomically in bounded chunks.
+margin. The camera considers blocks within 16 m on each horizontal axis and
+32 m vertically in Explore. For more than 64 nearby blocks, adjacent boxes
+can merge only when their shared faces coincide exactly. This preserves gaps.
+The bridge can examine up to 2,048 boxes and transmit up to 512. Endpoints
+must be exactly representable in sixteenths, and each box axis must span at
+most 2 m. The receiver installs complete snapshots in bounded chunks.
 Every pose names its required geometry generation. Missing, incomplete or
 superseded geometry collapses the orbit to the eye until the complete matching
 set is installed; it never drops excess boxes to continue through a wall.
@@ -1005,6 +1030,19 @@ camera in a finally block and waits for Play to save. The sweep is centred on a
 southwest view. For a visible target, put the fixture wall about four metres
 southwest of the saved eye at eye height.
 
+For a walk without a desktop input lease, prepare a fresh 60-block copy
+using `Prepare-NativeDepthFixture.ps1 -Courtyard` and a closed, empty owned
+test world. Use a new destination named
+`runtime/gameplay/turn-courtyard-scripted-<32 lowercase hex digits>`.
+Pass that instance to the camera check with `-Replay Courtyard`,
+`-ScriptedBundleDirectory <pinned Play bundle>` and `-RequireGpuDepth`.
+This mode runs a 36-second session. It samples the KCD2 camera and player
+during the turning walk, then replays four Minecraft frame buffers through
+the shader. It never subscribes to desktop input. It cannot establish
+physical input latency, actual foreground composition or screen FPS.
+Recheck saved evidence with `Test-GameplayTurnWall.ps1` using
+`-Courtyard -DuringSweep -ScriptedWorld -RequireGpuDepth`.
+
 Add `-Replay Wall` for a three-wide, two-high magenta wall or `-Replay Pillars`
 for three separated two-high columns. Build `minecome_world_reprojection_tests`
 first. To prepare the column layout, run `Prepare-NativeDepthFixture.ps1`
@@ -1085,7 +1123,7 @@ For the combined first-person walking and turn test, use a grounded
 MineCome test save with an empty block ledger and a resume point within
 0.6 m of the captured centre on each horizontal axis. Use
 `Prepare-NativeDepthFixture.ps1 -Courtyard` with the source and a new
-destination. The preset uses 60 of 64 available positions to build an
+destination. The preset uses 60 positions to build an
 L-shaped checkerboard, including a brick row. The free-form fixture
 limit remains 16. Always give the camera test the disposable **copy**.
 

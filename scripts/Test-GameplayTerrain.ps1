@@ -50,7 +50,8 @@ try{
   if($phase -ceq 'terrain'){
    foreach($flag in @('admission_written','admission_verified','crossing_verified','ground_placement_verified','top_placement_verified','inventory_suppression_verified')){if($fixture.$flag -ne $true){throw "Missing terrain capability: $flag"}}
    if(-not $session.new_world -or -not $movement.first_attachment -or $movement.terrain_admissions -ne 1 -or
-    $movement.boundary_pauses -lt 2 -or $movement.boundary_resumes -lt 1 -or
+    $movement.boundary_pauses -lt 9 -or $movement.boundary_resumes -lt 1 -or
+    $movement.travel_hints -ne 1 -or $session.travel_hint_frames -lt 1 -or
     $movement.client_walk -le 4.5 -or $movement.server_walk -le 4.5 -or $fixture.inventory_ticks -lt 5 -or
     $blocks.places -ne 2 -or $blocks.breaks -ne 1 -or $blocks.ground_places -ne 1 -or $blocks.owned_count -ne 1 -or
     (Get-TerrainFixtureDistance $fixture.base $blocks.blocks[0]) -ne 0){throw 'First session did not cross, build and retain a block on newly admitted terrain.'}

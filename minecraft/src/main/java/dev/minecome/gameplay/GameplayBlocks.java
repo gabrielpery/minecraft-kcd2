@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.*;
 
 /** Persistent bounded building through vanilla interaction packets, with server-confirmed block states. */
 public final class GameplayBlocks {
+    public static final int WORLD_BLOCK_LIMIT=GameplayBlocksLedger.MAX_BLOCKS;
     // A crosshair miss is the common case on a long route. Keep it out of
     // the exception path without changing any click or rejection feedback.
     private static final int HOVER=-1;
@@ -107,6 +108,8 @@ public final class GameplayBlocks {
         },GameplayBlocks::stateName);
     private final boolean worldBlocks;
     private final GameplayCameraCollision cameraCollision=new GameplayCameraCollision();
+    private final HashMap<BlockPos,VoxelShape> cameraShapes=new HashMap<>();
+    private long cameraRevision=-1;
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
@@ -133,7 +136,7 @@ public final class GameplayBlocks {
     }
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory,boolean worldBlocks)throws IOException {
         this.save=save;this.surface=surface;this.identity=identity;this.worldBlocks=worldBlocks;ledger=new GameplayBlocksLedger(save,surface,worldBlocks);
-        serverCells.putAll(ledger.initialStates);owned.set(Map.copyOf(serverCells));revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger);
+        serverCells.putAll(ledger.initialStates);owned.set(Map.copyOf(serverCells));revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger,identity);
         tnt=new GameplayTnt(this,save,surface);
         anvils=worldBlocks?new GameplayAnvilGravity(this,save):null;
     }
@@ -188,7 +191,14 @@ public final class GameplayBlocks {
         foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
     }
-    public Set<BlockPos> ownedBlocks(){var result=new HashSet<BlockPos>();for(var c:owned.get().keySet())result.add(pos(c));return Set.copyOf(result);}
+    public int ownedCount(){return owned.get().size();}
+    public Set<BlockPos> ownedBlocks(){
+        var snapshot=owned.get();
+        if(snapshot.isEmpty())return Set.of();
+        var result=new ArrayList<BlockPos>(snapshot.size());
+        for(var c:snapshot.keySet())result.add(pos(c));
+        return Set.copyOf(result);
+    }
     /** Render-thread snapshot: never invent state from a palette or expose predicted unconfirmed blocks. */
     public Map<BlockPos,BlockState> ownedBlockStates(MinecraftClient client){
         if(!ready()||client.world!=clientWorld||client.player!=clientPlayer||!client.isOnThread())return Map.of();
@@ -200,20 +210,27 @@ public final class GameplayBlocks {
         if(source==null||!source.isOnThread())throw new IllegalStateException("Camera collision requires server thread");
         if(!worldBlocks||closing||serverClosed||!serverInitialized||source!=server||source.getOverworld()!=serverWorld||
                 player==null||player!=serverPlayer||player.getWorld()!=serverWorld)return cameraCollision.unavailable();
-        var shapes=new HashMap<BlockPos,VoxelShape>();var world=source.getOverworld();var context=ShapeContext.of(player);
+        // Reuse the map's nodes on static builds. Every near shape is still
+        // queried on this tick, even if its block state did not change.
+        if(cameraRevision!=revision){cameraShapes.clear();cameraRevision=revision;}
+        var world=source.getOverworld();var context=ShapeContext.of(player);
+        double x=player.getX(),y=player.getY(),z=player.getZ();
+        if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z))return cameraCollision.unavailable();
         for(var entry:serverCells.entrySet()){
             var position=pos(entry.getKey());
-            // The native camera boom is four metres long. Keep a generous
-            // margin for one tick of flight and for the offset collision rays.
-            if(surface instanceof GameplayTerrain && (Math.abs(position.getX()+.5-player.getX())>16||
-                    Math.abs(position.getZ()+.5-player.getZ())>16))continue;
+            if(!nearCamera(position,x,y,z)){cameraShapes.remove(position);continue;}
             if(!world.isChunkLoaded(position)||unloadedCells.contains(entry.getKey()))return cameraCollision.unavailable();
             var state=world.getBlockState(position);
             var info=serverInfo(state);
             if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
-            shapes.put(position,state.getCameraCollisionShape(world,position,context));
+            cameraShapes.put(position,state.getCameraCollisionShape(world,position,context));
         }
-        return surface instanceof GameplayTerrain?cameraCollision.capture(shapes,player.getX(),player.getZ()):cameraCollision.capture(shapes);
+        return surface instanceof GameplayTerrain?cameraCollision.capture(cameraShapes,x,z):cameraCollision.capture(cameraShapes);
+    }
+    // Keep the full 16 m horizontal margin and a wider height band for a
+    // falling player. The 2.5 m KCD camera remains well inside both.
+    static boolean nearCamera(BlockPos p,double x,double y,double z){
+        return Math.abs(p.getX()+.5-x)<=16&&Math.abs(p.getZ()+.5-z)<=16&&Math.abs(p.getY()+.5-y)<=32;
     }
     /** Read-only render selection, with the same reach, shape and obstruction checks as mining. */
     public BlockHitResult hoveredBlock(MinecraftClient client,Aim ray){
@@ -313,9 +330,10 @@ public final class GameplayBlocks {
         try{
             if(action==1&&blockUseTarget(client))action=BLOCK_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
-            var selected=select(client.world,client.player,current,action,owned.get().keySet());
+            var snapshot=owned.get();
+            var selected=select(client.world,client.player,current,action,snapshot.keySet());
             int reserved=anvils==null?0:anvils.visible().size();
-            if(action==1&&!owned.get().containsKey(cell(selected.target()))&&owned.get().size()+reserved>=GameplayBlocksLedger.MAX_BLOCKS){
+            if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,false)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
             var expected=action==1?placementState(client.player,selected):action==BLOCK_USE?state(client.world,selected.target()):"minecraft:air";
@@ -346,7 +364,7 @@ public final class GameplayBlocks {
         if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
             // A saved falling anvil can enter simulation between the render
             // thread's queue check and this authoritative observation.
-            if(!hasBuildingRoom(serverCells.size(),anvils==null?0:anvils.activeCount(),false))return false;
+            if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),false))return false;
             reservedPlacement=plan.id();
         }
         return true;
@@ -606,13 +624,13 @@ public final class GameplayBlocks {
                 request.plan().selection().target().equals(pos))expected=request.plan().expectedState();
         return GameplayBlocksPalette.anvilState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
     }
-    static boolean hasBuildingRoom(int owned,int falling,boolean reserved){
-        return owned+falling+(reserved?1:0)<GameplayBlocksLedger.MAX_BLOCKS;
+    static boolean hasBuildingRoom(int capacity,int owned,int falling,boolean reserved){
+        return owned+(long)falling+(reserved?1:0)<capacity;
     }
     boolean canResumeAnvil(int falling){
         var request=intent.get();
         boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
-        return hasBuildingRoom(serverCells.size(),falling,reserved);
+        return hasBuildingRoom(ledger.capacity,serverCells.size(),falling,reserved);
     }
     boolean anvilDestination(BlockPos pos){
         var c=cell(pos);
@@ -719,7 +737,15 @@ public final class GameplayBlocks {
     private void requireCameraVisibility(World world,PlayerEntity player,Aim ray,Vec3d target,Set<GameplayBlocksLedger.Cell> cells){
         if(!worldBlocks||ray.cameraOrigin().squaredDistanceTo(ray.origin())<1e-12)return;
         var context=ShapeContext.of(player);
-        for(var cell:cells){var position=pos(cell);
+        // Cull only cells whose padded extents miss the entire segment.
+        // The exact outline raycast below still decides all near hits.
+        var from=ray.cameraOrigin();
+        double minX=Math.min(from.x,target.x)-2,maxX=Math.max(from.x,target.x)+1;
+        double minY=Math.min(from.y,target.y)-2,maxY=Math.max(from.y,target.y)+1;
+        double minZ=Math.min(from.z,target.z)-2,maxZ=Math.max(from.z,target.z)+1;
+        for(var cell:cells){
+            if(cell.x()<minX||cell.x()>maxX||cell.y()<minY||cell.y()>maxY||cell.z()<minZ||cell.z()>maxZ)continue;
+            var position=pos(cell);
             if(!GameplayChunks.loaded(world,position))continue;
             var shape=world.getBlockState(position).getOutlineShape(world,position,context);
             if(cameraOccludes(ray,target,position,shape))throw new IllegalArgumentException("camera_obstruction");
@@ -839,9 +865,7 @@ public final class GameplayBlocks {
         if(previous!=null&&previous!=entity)throw new IllegalStateException("Owned block entity replaced");
     }
     private void publish(long utc,Map<GameplayBlocksLedger.Cell,String> cells){
-        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_blocks_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
-        j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());
-        j.addProperty("seq",++serverSequence);j.addProperty("utc_ms",utc);j.addProperty("revision",revision);j.add("blocks",GameplayBlocksLedger.blocks(cells));files.publish(revision,cells,j.toString());
+        files.publish(revision,cells,++serverSequence,utc);
     }
     public boolean terrainCellAllowed(BlockView world,BlockPos position,boolean serverSide){
         if(world.getBlockState(position).isAir())return true;if(!supported(world.getBlockState(position)))return false;
@@ -849,31 +873,35 @@ public final class GameplayBlocks {
     }
     public double groundForFeet(BlockView world,double x,double y,double z,double half){
         double result=surface.groundForFeet(x,z,half);
-        var candidates=owned.get().keySet();
+        var current=owned.get();
+        for(var c:current.keySet()){
+            if(x+half<=c.x()||x-half>=c.x()+1||z+half<=c.z()||z-half>=c.z()+1)continue;
+            result=supportAt(world,c.pos(),x,y,z,half,result);
+        }
+        // A predicted placement contributes at most one other position.
+        // Never clone the entire build just to consider that position.
         var p=intent.get();
         if(p!=null&&p.plan().action()==1){
-            candidates=new HashSet<>(candidates);
-            candidates.add(cell(p.plan().selection().target()));
+            var target=p.plan().selection().target();
+            if(x+half>target.getX()&&x-half<target.getX()+1&&z+half>target.getZ()&&z-half<target.getZ()+1&&
+                    !current.containsKey(cell(target)))result=supportAt(world,target,x,y,z,half,result);
         }
-        for(var c:candidates){
-            // The same footprint test applies to every state, including a
-            // pending placement. Only intersecting columns need world reads.
-            if(x+half<=c.x()||x-half>=c.x()+1||z+half<=c.z()||z-half>=c.z()+1)continue;
-            var position=pos(c);var state=world.getBlockState(position);
-            if(!supported(state))continue;
-            // Same vanilla collision boxes used by the player, including the
-            // captured ground union. Stairs can support different heights within
-            // one cell; a slab's empty half is not a full-cube support surface.
-            for(var box:state.getCollisionShape(world,position).getBoundingBoxes())
-                if(c.y()+box.maxY<=y+.2&&x+half>c.x()+box.minX&&x-half<c.x()+box.maxX&&z+half>c.z()+box.minZ&&z-half<c.z()+box.maxZ)
-                    result=Math.max(result,c.y()+box.maxY);
-        }
+        return result;
+    }
+    private double supportAt(BlockView world,BlockPos position,double x,double y,double z,double half,double result){
+        var state=world.getBlockState(position);
+        if(!supported(state))return result;
+        // Use vanilla collision boxes. Stair heights vary across the cell.
+        for(var box:state.getCollisionShape(world,position).getBoundingBoxes())
+            if(position.getY()+box.maxY<=y+.2&&x+half>position.getX()+box.minX&&x-half<position.getX()+box.maxX&&
+                    z+half>position.getZ()+box.minZ&&z-half<position.getZ()+box.maxZ)
+                result=Math.max(result,position.getY()+box.maxY);
         return result;
     }
     public void close(MinecraftClient client){if(closing)return;suspend(client);tnt.close();closing=true;closeAt=System.nanoTime();if(server==null||!serverInitialized){serverClosed=true;files.close();}}
     public boolean cleanupComplete(){return closing&&serverClosed&&files.finished()&&files.failure()==null&&tnt.cleanupComplete();}
     public JsonObject evidence(MinecraftClient client){var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_blocks_controller_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
-        j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",owned.get().size());j.add("blocks",GameplayBlocksLedger.blocks(owned.get()));
+        j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",owned.get().size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(owned.get()));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
@@ -971,6 +999,6 @@ public final class GameplayBlocks {
     }
     @SuppressWarnings({"rawtypes","unchecked"})
     private static String propertyName(net.minecraft.state.property.Property property,Comparable value){return property.name(value);}
-    private static GameplayBlocksLedger.Cell cell(BlockPos p){return new GameplayBlocksLedger.Cell(p.getX(),p.getY(),p.getZ());}
-    private static BlockPos pos(GameplayBlocksLedger.Cell c){return new BlockPos(c.x(),c.y(),c.z());}
+    private static GameplayBlocksLedger.Cell cell(BlockPos p){return new GameplayBlocksLedger.Cell(p);}
+    private static BlockPos pos(GameplayBlocksLedger.Cell c){return c.pos();}
 }

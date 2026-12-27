@@ -87,7 +87,7 @@ final class GameplayCircuitCheck {
         switch(stage){
             case 0 -> {
                 if(!aim.terrainHit()||aim.direction().z>-.65||aim.direction().y>-.3)return false;
-                if(!blocks.ownedBlocks().isEmpty())throw new IOException("Circuit requires a fresh world");
+                if(blocks.ownedCount()!=0)throw new IOException("Circuit requires a fresh world");
                 supply(c,ui,movement,"redstone_lamp");
             }
             case 1 -> {if(holding(c,Items.REDSTONE_LAMP)&&aim.terrainHit())click(c,blocks,1);}

@@ -65,6 +65,10 @@ Assert-TripRefused {Assert-GameplayTripBlocks @($one) @($two)} 'Trip block posit
 Assert-TripRefused {Assert-GameplayTripBlocks @($one,$two) @($two,$two)} 'Duplicate or invalid trip block.'
 Assert-TripRefused {Assert-GameplayTripBlocks @($one,$one) @($one,$two)} 'Trip block position or state differs.'
 Assert-TripRefused {Assert-GameplayTripBlocks @($one,$two) @($two)} 'Saved trip block count differs.'
+$fullBuild=@(0..255 | ForEach-Object {[pscustomobject]@{x=$_;y=64;z=0;state='minecraft:redstone_block'}})
+Assert-GameplayTripBlocks $fullBuild $fullBuild[255..0]
+$overBuild=$fullBuild+@($one)
+Assert-TripRefused {Assert-GameplayTripBlocks $overBuild $overBuild} 'Saved trip block count differs.'
 $instance=Join-Path $root "runtime/gameplay/saved-trip-$id"
 $receipt=Join-Path $root "runtime/evidence/gameplay-kcd-20260101-000000-$id"
 $proof=[pscustomobject]@{Source=$source;Run=('f'*32)}

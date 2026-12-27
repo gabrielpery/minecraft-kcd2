@@ -50,6 +50,9 @@ final class GameplayBoundary {
         if(!Double.isFinite(m.y())||!Double.isFinite(m.vy())||
                 m.y()<surface.groundForFeet(m.x(),m.z(),.3)-.2||m.y()>ceiling(surface))return false;
         // Hovering and descending at a valid ceiling checkpoint need no ascent reserve.
+        return ascentFits(m,vertical,flySpeed);
+    }
+    boolean ascentFits(Motion m,int vertical,double flySpeed){
         double ascent=m.vy()+Math.max(0,vertical)*flySpeed*3;
         return ascent<=0||m.y()+ascent/(1-.600001)+.02<=ceiling(surface);
     }

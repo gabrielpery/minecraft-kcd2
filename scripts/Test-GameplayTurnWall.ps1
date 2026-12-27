@@ -2,26 +2,33 @@
 # Replay captured Play frames through the compiled world shader.
 # The comparison uses a clear background, independent of KCD scenery depth.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$Pillars,[switch]$DuringSweep,[switch]$Courtyard)
+param([Parameter(Mandatory)][string]$EvidenceDirectory,[switch]$Pillars,[switch]$DuringSweep,[switch]$Courtyard,[switch]$ScriptedWorld,[switch]$RequireGpuDepth)
 if($Pillars -and $Courtyard){throw 'Choose one build layout.'}
 if($DuringSweep -and !$Pillars -and !$Courtyard){throw 'Mid-turn comparison requires a pillar or courtyard fixture.'}
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 $dir=Resolve-MineComeGameplayPath $EvidenceDirectory -InRuntime
-$turn=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $dir
+if($ScriptedWorld){
+    if(!$Courtyard -or !$DuringSweep){throw 'Scripted replay requires all four courtyard captures.'}
+    . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+    $turn=Read-ScriptedCourtyardStream $dir -RequireGpuDepth:$RequireGpuDepth
+}else{
+    $turn=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $dir -RequireGpuDepth:$RequireGpuDepth
+    if($turn.surround_frames -le 0){throw 'No live surround frames.'}
+}
 $proof=Read-MineComeGameplayJson (Join-Path $dir 'verification.json')
 $stream=Read-MineComeGameplayJson (Join-Path $dir 'capture/stream-result.json')
 $blocks=Read-MineComeGameplayJson (Join-Path $dir 'gameplay-blocks.json')
 $instance=Resolve-MineComeGameplayPath $proof.instance -InRuntime
 $fixture=Read-MineComeGameplayJson (Join-Path $instance 'native-depth-fixture.json')
 $binding=Read-MineComeGameplayJson (Join-Path $instance 'saves/MineCome-Gameplay/minecome-terrain/binding.json')
-if(!$turn.sweep_run_tagged -or $turn.surround_frames -le 0 -or $blocks.run -cne $turn.run -or
+if(!$turn.sweep_run_tagged -or $blocks.run -cne $turn.run -or
    $stream.target_start_filetime -ne $proof.target_start_filetime -or $blocks.target_pid -ne $proof.target_pid -or
    $blocks.target_start_filetime -ne $proof.target_start_filetime -or $blocks.kind -cne 'minecome_gameplay_blocks_v1' -or
    $fixture.kind -cne 'minecome_native_depth_fixture_preparation_v1' -or !$fixture.fixture_only -or
    $instance -ne $fixture.destination_instance -or $instance -eq $fixture.source_instance -or
-   $binding.kind -cne 'minecome_gameplay_terrain_v1'){throw 'Missing matching Play turn and separate wall fixture.'}
+   $binding.kind -cne 'minecome_gameplay_terrain_v1'){throw 'Missing matching camera turn and separate wall fixture.'}
 foreach($receipt in $binding,$blocks){
     if($receipt.world_id -cne $fixture.world_id -or $receipt.patch_run -cne $fixture.patch_run -or
        $receipt.patch_sha256 -cne $fixture.patch_sha256){throw 'Wall world or terrain patch differs.'}
@@ -124,4 +131,7 @@ foreach($name in $frames){
 }
 if($DuringSweep -and [Math]::Abs($directions[0]-$directions[1]) -lt .45){
     throw 'Guest camera did not reach both sides of the sweep.'
+}
+if($ScriptedWorld){
+    "SCRIPTED_COURTYARD_PASS run=$($turn.run) world_frames=$($turn.rendered) guest_fps=$($turn.guest_fps) tools_pan_fps=$($turn.pan_fps) camera_ms=$($turn.camera_ms) camera_p95_ms=$($turn.camera_p95_ms) native_composition=false"
 }

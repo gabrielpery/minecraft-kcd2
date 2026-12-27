@@ -21,8 +21,10 @@ opens automatically; **F8 saves and stops**. KCD2's native health/stamina bars a
 equipped weapon/consumable icons hide during MineCome and restore afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine).
 This launcher requires the existing development setup.
 
-Play now streams terrain as you travel. The mouse wheel selects hotbar slots
-in the world and scrolls inventory when a screen is open. Minecraft sound
+Play streams terrain as you travel. If movement stalls, a short message above
+the hotbar explains the limit. Keep holding a movement key to resume as new
+ground loads. The mouse wheel selects hotbar slots in the world and scrolls
+the inventory when a screen is open. Minecraft sound
 effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
 silence the guest for one session. The launcher leaves KCD2 audio alone.
 
@@ -297,9 +299,11 @@ overlapping Minecraft blocks, farther geometry stays behind them, and removal
 restores the blocks. Hands and HUD remain visible. This uses reflected KCD2 DXIL
 projection data and matching depth resources; foliage and NPC scenes still need
 broader coverage.
-Building remains bounded to 64 blocks inside captured coverage;
-fluids, waterlogged/transparent blocks, other containers and other dynamic blocks are not
-included. Native KCD2 walking/flight with this new world layer has not been re-verified.
+Play can keep **256 placed blocks** across the captured terrain in a save.
+The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers supported shapes
+and redstone. Fluids, transparent and waterlogged blocks, and many containers
+still need integration. The 256-block turning and reload test runs in Minecraft.
+Smaller builds have also been exercised during movement in KCD2.
 
 The new [repeat-session development profile](kcd2/MOVEMENT-LAB.md#repeat-sessions-in-one-kcd-process)
 is implemented and compiled, with automated cleanup/rearm checks passing.

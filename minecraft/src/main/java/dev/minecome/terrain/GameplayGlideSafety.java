@@ -66,6 +66,10 @@ public final class GameplayGlideSafety {
         var own=owner;
         return own!=null&&own.player==entity&&entity.getWorld()==own.world?own:null;
     }
+    static String lastRefusal(ClientPlayerEntity player){
+        var own=owned(player);
+        return own==null||own.held?"none":own.lastReason;
+    }
     /** HEAD cancellation keeps vanilla from regenerating drift during a UI/lease hold. */
     public static boolean holdTravel(LivingEntity entity){
         var own=owned(entity);if(own==null)return false;

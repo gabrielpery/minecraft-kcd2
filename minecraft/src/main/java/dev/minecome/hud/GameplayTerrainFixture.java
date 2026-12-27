@@ -80,7 +80,9 @@ public final class GameplayTerrainFixture {
         case 2 -> {
             movement.authority(c,now,true);
             if(s.position().x<.7||s.position().x>=4)throw new IllegalStateException("Tile arrival did not start inside original coverage");
-            if(movement.evidence(c).get("boundary_pauses").getAsLong()<2)return;
+            // Hold one input through a delayed edge. A brief wait must not
+            // flash text. Once visible, the hint must clear on admission.
+            if(movement.travelHint()==null)return;
             admissionRequested.set(true);next(now);
         }
         case 3 -> {
@@ -90,7 +92,8 @@ public final class GameplayTerrainFixture {
             admissionVerified=true;next(now);
         }
         case 4 -> {movement.authority(c,now,true);setKey(c,s.position().x<5.3?'W':0);if(s.position().x>=5.3){setKey(c,0);crossingVerified=true;next(now);}}
-        case 5 -> {if(elapsed<.5)return;if(s.position().x<=4.3)throw new IllegalStateException("Actual server did not remain beyond original coverage");double x=Math.floor(s.position().x)+2.5;base=BlockPos.ofFloored(x,movement.surface().heightAt(x,.5),.5);if(base.getX()<4||base.getX()>10||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("New terrain build position invalid");next(now);}
+        case 5 -> {if(movement.travelHint()!=null)throw new IllegalStateException("Terrain hint survived a crossing");
+            if(elapsed<.5)return;if(s.position().x<=4.3)throw new IllegalStateException("Actual server did not remain beyond original coverage");double x=Math.floor(s.position().x)+2.5;base=BlockPos.ofFloored(x,movement.surface().heightAt(x,.5),.5);if(base.getX()<4||base.getX()>10||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("New terrain build position invalid");next(now);}
         case 6 -> {if(runAction(c,s,now)){if(action==0)groundVerified=true;if(action==1)topVerified=true;if(action==2)breakVerified=true;action++;sent=false;actionAt=0;if(action==3)next(now);}}
         case 7 -> {setKey(c,0);movement.suspend(c);blocks.suspend(c);toggle(c);next(now);}
         case 8 -> {if(!HudVanillaUiAdapter.inventory(c.currentScreen))throw new IllegalStateException("Terrain inventory did not open");if(elapsed<.3)return;if(inventoryStart==null)inventoryStart=s.position();movement.authority(c,now,true);setKey(c,elapsed<1?'W':0);inventoryTicks++;if(elapsed>=1.3){if(inventoryTicks<5||inventoryStart.distanceTo(s.position())>.025||!matches(c,s,1,0))throw new IllegalStateException("Terrain inventory failed to suppress world movement");inventoryVerified=true;setKey(c,0);toggle(c);beforeLate=s.position();next(now);}}

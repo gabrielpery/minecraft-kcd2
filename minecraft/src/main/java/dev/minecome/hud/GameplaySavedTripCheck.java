@@ -35,7 +35,7 @@ final class GameplaySavedTripCheck {
     GameplaySavedTripCheck(Path root,Path directory,String run)throws IOException{
         this.run=run;
         var file=directory.resolve("saved-trip.json");
-        if(!run.matches("[0-9a-f]{32}")||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.size(file)>32768)
+        if(!run.matches("[0-9a-f]{32}")||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.size(file)>131072)
             throw new IOException("Invalid saved trip request");
         var j=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
         source=j.get("source_run").getAsString();
@@ -50,7 +50,7 @@ final class GameplaySavedTripCheck {
         if(j.get("schema").getAsInt()!=1||!"minecome_saved_trip_request_v1".equals(j.get("kind").getAsString())
                 ||!run.equals(j.get("run").getAsString())||!source.matches("[0-9a-f]{32}")||source.equals(run)
                 ||!digest.matches("[0-9a-f]{64}")||!patch.matches("[0-9a-f]{64}")||!Double.isFinite(expected.lengthSquared())
-                ||pages<1||pages>GameplayTerrain.MAX_TILES||count<0||count>(backup?64:1)||p.get("flying").getAsBoolean()
+                ||pages<1||pages>GameplayTerrain.MAX_TILES||count<0||count>(backup?GameplayBlocks.WORLD_BLOCK_LIMIT:1)||p.get("flying").getAsBoolean()
                 ||p.get("falling").getAsBoolean())throw new IOException("Invalid saved trip identity or checkpoint");
         saves=root.resolve("runtime/gameplay/saved-trip-"+run+"/saves");
     }
@@ -77,7 +77,7 @@ final class GameplaySavedTripCheck {
                 ||c.player.isFallFlying()!=glide||c.player.getAbilities().flying||c.player.isSpectator()
                 ||(!backup&&c.player.isCreative()==glide))
             throw new IOException("Saved trip owner or posture changed");
-        if(blocks.ownedBlocks().size()!=count)throw new IOException("Reopened block ledger differs");
+        if(blocks.ownedCount()!=count)throw new IOException("Reopened block ledger differs");
         var pos=c.player.getPos();
         var eye=sample.view().origin();
         if(stage==0){

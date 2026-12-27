@@ -2,6 +2,18 @@
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 function Require([bool]$Result,[string]$Message){if(-not $Result){throw $Message}}
+$sample=@{FreePhysicalMemory=8GB/1KB;FreeVirtualMemory=15GB/1KB}
+Require (!(Get-MineComePlayMemory $false $sample).low) 'Enough headroom warned at startup.'
+$sample.FreeVirtualMemory--
+Require (Get-MineComePlayMemory $false $sample).low 'Missed low commit at startup.'
+Require (!(Get-MineComePlayMemory $true $sample).low) 'Already open game counted twice.'
+$sample.FreePhysicalMemory=1GB/1KB
+Require (Get-MineComePlayMemory $true $sample).low 'Missed low physical memory.'
+$sample.FreePhysicalMemory=4GB/1KB;$sample.FreeVirtualMemory=635MB/1KB
+$low=Get-MineComePlayMemory $true $sample
+Require ($low.low -and $low.commit_free_mib -eq 635 -and $low.ram_free_mib -eq 4096) 'Missed low launch headroom.'
+Require ($null -eq (Get-MineComePlayMemory $true $null)) 'Missing memory data must remain optional.'
+Require ($null -eq (Get-MineComePlayMemory $false @{})) 'Incomplete data must not change launch.'
 $run='a'*32
 $pose=[ordered]@{schema=1;player=@{x=120.;y=2040.;z=56.};camera=@{x=120.;y=2040.;z=57.6};forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.};fov_raw=1.26;calibrated=$false}
 function Log-Pose($Value){return "[12:00:00] [MineComePlayPose] $run begin`n[12:00:00] [MineComePose] $($Value|ConvertTo-Json -Depth 5 -Compress)`n[12:00:00] [MineComePlayPose] $run end true`n"}

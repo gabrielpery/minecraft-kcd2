@@ -14,6 +14,7 @@ public final class GameplayWireTests {
     private static void check(boolean ok){checks++;if(!ok)throw new AssertionError("Gameplay wire check "+checks);}
     private static void rejects(Runnable call){boolean rejected=false;try{call.run();}catch(IllegalArgumentException e){rejected=true;}check(rejected);}
     public static void main(String[] args){
+        if(java.util.Arrays.equals(args,new String[]{"benchmark"})){GameplayViewBenchmark.run();return;}
         check(GameplayCaptureCadence.option(0)==260&&GameplayCaptureCadence.option(60)==60&&GameplayCaptureCadence.option(90)==90);
         rejects(()->GameplayCaptureCadence.option(-1));
         rejects(()->GameplayCaptureCadence.option(260));
@@ -221,6 +222,8 @@ public final class GameplayWireTests {
         }
         croppedTiles(view);
         stableWall();
+        rotatingCourtyard();
+        boundedWorldReceipt();
         cubeSubmissionBounds();
     }
     private static void cubeSubmissionBounds(){
@@ -281,6 +284,60 @@ public final class GameplayWireTests {
             }
         }
         check(oldCount==padded&&newCount==tight);
+    }
+    private static void boundedWorldReceipt(){
+        var proof=new com.google.gson.JsonObject();
+        proof.addProperty("world_id","test");proof.addProperty("run","b".repeat(32));
+        proof.addProperty("world_blocks_enabled",false);
+        check(GameplaySession.streamEvidence(proof)==proof);
+        proof.addProperty("world_blocks_enabled",true);
+        var blocks=new com.google.gson.JsonObject();
+        blocks.addProperty("owned_count",256);blocks.addProperty("block_limit",256);blocks.addProperty("revision",777);
+        blocks.addProperty("blocks","x".repeat(66000));
+        proof.add("blocks",blocks);proof.add("fixture",blocks.deepCopy());
+        var summary=GameplaySession.streamEvidence(proof);
+        check(summary.get("summary_only").getAsBoolean()&&summary.getAsJsonObject("blocks").get("owned_count").getAsInt()==256);
+        check(summary.get("world_id").equals(proof.get("world_id"))&&summary.get("run").equals(proof.get("run")));
+        check(summary.toString().length()<512&&proof.toString().length()>132000);
+    }
+
+    private static void rotatingCourtyard(){
+        var planner=new GameplayBlockViews.Planner();
+        var wall=GameplayViewBenchmark.courtyard();
+        planner.prepare(wall,p->true,p->false);
+        var first=GameplayViewBenchmark.view(0);
+        var cached=planner.project(first);
+        check(!cached.isEmpty()&&cached==planner.project(GameplayViewBenchmark.view(0)));
+        var initial=GameplayViewBenchmark.fingerprint(0,cached);
+        for(int i=1;i<1200;i+=7){
+            var next=GameplayViewBenchmark.view(i);
+            check(planner.project(next).equals(GameplayBlockViews.pack(next,wall,p->true)));
+        }
+        check(initial==GameplayViewBenchmark.fingerprint(0,cached));
+        // Even a tiny displacement must use a new lens and crop. Each
+        // argument independently invalidates the previous projection.
+        for(var view:new GameplayWorldRenderer.View[]{
+                new GameplayWorldRenderer.View(first.origin().add(0,0,.001),first.forward(),first.up(),1.26),
+                new GameplayWorldRenderer.View(first.origin(),first.forward(),first.up(),1.260001),
+                new GameplayWorldRenderer.View(first.origin(),first.forward(),first.up().rotateX(.001f),1.26),
+                new GameplayWorldRenderer.View(first.origin(),first.forward().rotateY(.001f),first.up(),1.26)}){
+            var base=planner.project(first);
+            var different=planner.project(view);
+            check(base!=different&&different.equals(GameplayBlockViews.pack(view,wall,p->true)));
+            check(planner.project(first).equals(cached));
+        }
+        // Model state changes at the same coordinates can alter padding.
+        var v=new GameplayWorldRenderer.View(Vec3d.ZERO,new Vec3d(0,0,-1),new Vec3d(0,1,0),1.26);
+        var pos=java.util.List.of(new BlockPos(0,0,10));
+        planner.prepare(pos,p->true,p->false);
+        var cube=planner.project(v);
+        planner.prepare(pos,p->false,p->true);
+        var book=planner.project(v);
+        check(!book.equals(cube)&&book.equals(GameplayBlockViews.pack(v,pos,p->false,p->true)));
+        planner.prepare(java.util.List.of(),p->true,p->false);
+        check(planner.project(v).isEmpty());
+        planner.prepare(pos,p->true,p->false);
+        check(planner.project(v).equals(cube));
     }
     private static void stableWall(){
         check(GameplayBlockViews.unitCube("minecraft:magenta_concrete")&&GameplayBlockViews.unitCube("minecraft:stone"));

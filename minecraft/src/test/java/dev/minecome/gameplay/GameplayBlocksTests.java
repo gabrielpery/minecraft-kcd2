@@ -13,6 +13,10 @@ import java.util.*;
 /** Persistent ownership and bounded worker tests; actual vanilla actions run in GameplayBlocksFixture. */
 public final class GameplayBlocksTests {
     private static int checks;
+    private static final HudInputProtocol.Identity BLOCKS_ID=new HudInputProtocol.Identity("b".repeat(32),12,345,34,678,Long.MAX_VALUE);
+    private static JsonObject readSnapshot(Path file)throws IOException{
+        return JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+    }
     private interface Action{void run()throws Exception;}
     private static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
     private static void reject(Action action,String message)throws Exception{
@@ -95,21 +99,25 @@ public final class GameplayBlocksTests {
 
         Path evidence=Files.createDirectories(root.resolve("runtime/evidence/block-writer"));
         var workerLedger=new GameplayBlocksLedger(save,SURFACE);
-        var worker=new GameplayBlocksFiles(root,evidence,workerLedger);
+        var worker=new GameplayBlocksFiles(root,evidence,workerLedger,BLOCKS_ID);
         // Thousands of faster-than-consumer publications replace one latest slot.
-        for(int i=3;i<=1002;i++)worker.publish(i,Set.of(high),"{\"revision\":"+i+"}");
+        for(int i=3;i<=1002;i++)worker.publish(i,Map.of(high,"minecraft:stone"),i,1000+i);
         check(worker.needsSnapshot(1002,false),"Legacy relay still receives a heartbeat for an unchanged build");
         worker.close();long deadline=System.nanoTime()+3_000_000_000L;
         while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(5);
         check(worker.finished()&&worker.failure()==null,"Writer drains and finishes cleanly");
         check(worker.persistedRevision()==1002,"Last confirmed revision reaches persistent ownership");
-        check(Files.readString(evidence.resolve("gameplay-blocks.json")).equals("{\"revision\":1002}"),"Last server frame survives overwrite pressure");
+        var sent=readSnapshot(evidence.resolve("gameplay-blocks.json"));
+        check(sent.get("revision").getAsInt()==1002&&sent.get("seq").getAsInt()==1002&&sent.get("utc_ms").getAsLong()==2002&&
+                sent.get("run").getAsString().equals(BLOCKS_ID.run())&&sent.get("target_pid").getAsInt()==BLOCKS_ID.targetPid()&&
+                sent.get("target_start_filetime").getAsString().equals("678")&&sent.getAsJsonArray("blocks").equals(GameplayBlocksLedger.blocks(Set.of(high))),
+                "Last server frame survives overwrite pressure with its own time, sequence and identity");
         var finalLedger=new GameplayBlocksLedger(save,SURFACE);
         check(finalLedger.initialRevision==1002&&finalLedger.initial.equals(Set.of(high)),"Final file and saved ledger agree");
         check(worker.writes()<1000,"Latest-value worker coalesces excess publication");
-        reject(()->new GameplayBlocksFiles(root,evidence,finalLedger),"Existing session output never adopted");
+        reject(()->new GameplayBlocksFiles(root,evidence,finalLedger,BLOCKS_ID),"Existing session output never adopted");
         Path outside=Files.createDirectories(root.resolve("outside-evidence"));
-        reject(()->new GameplayBlocksFiles(root,outside,finalLedger),"Session output stays in evidence directory");
+        reject(()->new GameplayBlocksFiles(root,outside,finalLedger,BLOCKS_ID),"Session output stays in evidence directory");
         worldSnapshotTests(root);
         aimTests(root,save);
         terrainLedgerTests(root);
@@ -301,12 +309,12 @@ public final class GameplayBlocksTests {
             check(!GameplayBlocksPalette.placementMatches(cross,other)&&!GameplayBlocksPalette.placementMatches(other,dot),"No substitute placement");
         }
         var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
-        for(int i=0;i<64;i++)layout.put(new GameplayBlocksLedger.Cell(i%8-4,65,i/8-4),cross.replace("power=0","power=15"));
+        for(int i=0;i<GameplayBlocks.WORLD_BLOCK_LIMIT;i++)layout.put(new GameplayBlocksLedger.Cell(i%8-4,65+i/64,(i/8)%8-4),cross.replace("power=0","power=15"));
         ledger.persist(1,layout);
         check(Files.size(ledger.path)<=GameplayBlocksLedger.MAX_BYTES&&new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Maximum wire serialization fits existing ledger");
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy ownership excludes wire");
-        layout.put(new GameplayBlocksLedger.Cell(0,66,0),dot);
-        reject(()->ledger.persist(2,layout),"Wire counts toward the same 64 cell limit");
+        layout.put(new GameplayBlocksLedger.Cell(0,69,0),dot);
+        reject(()->ledger.persist(2,layout),"Wire counts toward the same 256 cell limit");
         var valid=Files.readString(ledger.path);
         for(String bad:List.of(id,"minecraft:redstone",cross.replace("power=0","power=16"),cross.replace("power=0","power=-1"),
                 cross.replace("power=0","power=01"),cross.replace("power=0","power=0.0"),cross.replace("east=side","east=down"),
@@ -369,6 +377,29 @@ public final class GameplayBlocksTests {
         var full=new ArrayList<>(blast);GameplayTntOwnership.filterAffected(full,true,0,owned::contains,tnt::contains);
         check(full.equals(List.of("owned_wool")),"Full priming capacity still permits ordinary owned block destruction");
     }
+    private static void markCameraVoxels(BitSet bits,int x0,int y0,int z0,int x1,int y1,int z1){
+        if(x0<0||x1>256||z0<0||z1>256||y0<0||y1>16||x0>=x1||y0>=y1||z0>=z1)
+            throw new AssertionError("Unexpected dense camera extent");
+        for(int y=y0;y<y1;y++)for(int z=z0;z<z1;z++){
+            int row=y*65536+z*256;
+            bits.set(row+x0,row+x1);
+        }
+    }
+    private static void verifyCameraCoverage(GameplayCameraCollision.Snapshot packed,
+                                             Map<BlockPos,net.minecraft.util.shape.VoxelShape> source){
+        check(packed.complete()&&packed.offsetX()==0&&packed.offsetZ()==0,"Test camera grid uses the local origin");
+        var reference=new BitSet();var transmitted=new BitSet();
+        source.forEach((pos,shape)->shape.forEachBox((a,b,c,d,e,f)->markCameraVoxels(reference,
+                pos.getX()*16+(int)(a*16),(int)(b*16),pos.getZ()*16+(int)(c*16),
+                pos.getX()*16+(int)(d*16),(int)(e*16),pos.getZ()*16+(int)(f*16))));
+        int[] q=new int[6];String wire=packed.boxes();
+        for(int start=0;start<wire.length();start+=24){
+            for(int i=0;i<6;i++)q[i]=(short)Integer.parseInt(wire,start+4*i,start+4*i+4,16);
+            check(q[3]-q[0]<=32&&q[4]-q[1]<=32&&q[5]-q[2]<=32,"Protocol width remains at most two metres");
+            markCameraVoxels(transmitted,q[0],q[1]-1024,q[2],q[3],q[4]-1024,q[5]);
+        }
+        check(reference.equals(transmitted),"Exact agreement at all 1,048,576 positions including gaps");
+    }
     private static void cameraCollisionTests()throws Exception{
         var producer=new GameplayCameraCollision();
         var empty=producer.capture(Map.of());
@@ -399,7 +430,32 @@ public final class GameplayBlocksTests {
         check(!producer.capture(Map.of(new BlockPos(-2049,0,0),VoxelShapes.fullCube())).complete(),"Signed-sixteenth lower overflow fails closed");
         check(!producer.capture(Map.of(BlockPos.ORIGIN,VoxelShapes.cuboid(0,0,0,2.0625,1,1))).complete(),"Overlarge camera box fails closed consistently with native bounds");
         check(producer.capture(Map.of(new BlockPos(-2048,0,0),VoxelShapes.fullCube())).complete(),"Exact signed-sixteenth minimum is representable");
-        var tooMany=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();for(int i=0;i<65;i++)tooMany.put(new BlockPos(i,0,0),VoxelShapes.fullCube());
+        var tooMany=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();
+        for(int i=0;i<256;i++)tooMany.put(new BlockPos(i%16,64,i/16),VoxelShapes.fullCube());
+        var dense=producer.capture(tooMany,7.5,7.5);
+        check(dense.complete()&&dense.boxes().length()==64*24,"256 full cubes become sixty-four 2x1x2 boxes");
+        verifyCameraCoverage(dense,tooMany);
+        check(producer.capture(tooMany,7.5,7.5)==dense,"Merged geometry retains the same generation");
+        var railShape=VoxelShapes.empty();
+        for(int i=0;i<4;i++)railShape=VoxelShapes.union(railShape,VoxelShapes.cuboid(i*.25,0,0,i*.25+.0625,.75,1));
+        for(var p:tooMany.keySet())tooMany.put(p,railShape);
+        var rails=producer.capture(tooMany,7.5,7.5);
+        check(rails.complete()&&rails.boxes().length()==512*24,"1,024 contiguous rails fit the existing transport");
+        verifyCameraCoverage(rails,tooMany);
+        var broken=VoxelShapes.union(railShape,VoxelShapes.cuboid(.125,0,0,.1875,.75,1));
+        tooMany.put(new BlockPos(7,64,7),broken);
+        check(!producer.capture(tooMany,7.5,7.5).complete(),"No partial camera set after merging leaves 513 boxes");
+        for(var p:tooMany.keySet())tooMany.put(p,p.getX()%3==0?stair:p.getZ()%2==0?post:VoxelShapes.fullCube());
+        var denseMix=producer.capture(tooMany,7.5,7.5);
+        verifyCameraCoverage(denseMix,tooMany);
+        check(GameplayBlocks.nearCamera(new BlockPos(-16,32,16),.5,64.5,.5)&&
+                !GameplayBlocks.nearCamera(new BlockPos(-17,64,16),.5,64.5,.5)&&
+                !GameplayBlocks.nearCamera(new BlockPos(0,97,0),.5,64.5,.5),"Camera neighbourhood retains boundary cells");
+        var cursor=new BlockPos.Mutable(2,64,3);
+        var fixed=new GameplayBlocksLedger.Cell(cursor);
+        cursor.set(1,69,3);
+        check(fixed.equals(new GameplayBlocksLedger.Cell(2,64,3))&&fixed.pos()==fixed.pos().toImmutable(),"Ledger pins immutable positions");
+        tooMany.put(new BlockPos(0,65,0),VoxelShapes.fullCube());
         check(!producer.capture(tooMany).complete(),"Unbounded owned set cannot be partially serialized");
         // Use 64 legal cells and share the eight-part shape. Building a single
         // 513-part shape recursively simplifies every previous union.
@@ -512,24 +568,24 @@ public final class GameplayBlocksTests {
         var save=GameplayWorld.prepare(root.resolve("snapshot-instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE,true);
         var directory=Files.createDirectories(root.resolve("runtime/evidence/snapshots"));
-        var worker=new GameplayBlocksFiles(root,directory,ledger);
+        var worker=new GameplayBlocksFiles(root,directory,ledger,BLOCKS_ID);
         var output=directory.resolve("gameplay-blocks.json");
         try{
             check(worker.needsSnapshot(0,false),"An empty build still publishes its initial snapshot");
-            worker.publish(0,Set.of(),"{\"seq\":1}");
+            worker.publish(0,Map.of(),1,1001);
             check(!worker.needsSnapshot(0,false),"No duplicate WorldBlocks snapshots");
             long limit=System.nanoTime()+3_000_000_000L;
             while(worker.writes()==0&&System.nanoTime()<limit)Thread.sleep(2);
-            check(worker.writes()==1&&Files.readString(output).equals("{\"seq\":1}"),"Initial snapshot delivered before close");
+            check(worker.writes()==1&&readSnapshot(output).get("seq").getAsLong()==1,"Initial snapshot delivered before close");
             check(worker.needsSnapshot(1,false),"A new revision wakes the block writer");
-            worker.publish(1,Set.of(),"{\"seq\":2}");
+            worker.publish(1,Map.of(),2,1002);
             check(!worker.needsSnapshot(1,false)&&worker.needsSnapshot(1,true),"Final snapshot bypasses duplicate suppression");
-            worker.publish(1,Set.of(),"{\"seq\":3}");
+            worker.publish(1,Map.of(),3,1003);
         }finally{worker.close();}
         long limit=System.nanoTime()+3_000_000_000L;
         while(!worker.finished()&&System.nanoTime()<limit)Thread.sleep(2);
         check(worker.finished()&&worker.failure()==null&&worker.persistedRevision()==1&&
-                Files.readString(output).equals("{\"seq\":3}"),"Shutdown drains the final revision and receipt");
+                readSnapshot(output).get("seq").getAsLong()==3,"Shutdown drains the final revision and receipt");
     }
     private static void worldBlockStateTests(Path root)throws Exception{
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",
@@ -607,7 +663,7 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksLedger(save,SURFACE,true),"Malformed saved block properties rejected before world attachment");
         write(reopened.path,good);
         var workerLedger=new GameplayBlocksLedger(save,SURFACE,true);var evidence=Files.createDirectories(root.resolve("runtime/evidence/world-block-writer"));
-        var worker=new GameplayBlocksFiles(root,evidence,workerLedger);worker.publish(4,Map.of(b,"minecraft:oak_log[axis=y]"),"{\"revision\":4}");worker.close();
+        var worker=new GameplayBlocksFiles(root,evidence,workerLedger,BLOCKS_ID);worker.publish(4,Map.of(b,"minecraft:oak_log[axis=y]"),1,1001);worker.close();
         long deadline=System.nanoTime()+3_000_000_000L;while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(5);
         check(worker.finished()&&worker.failure()==null&&worker.persistedRevision()==4,"Mixed-state worker drains without game-thread IO");
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,"minecraft:oak_log[axis=y]")),"Worker persists removal and orientation atomically");
@@ -735,11 +791,13 @@ public final class GameplayBlocksTests {
         }
     }
     private static void anvilOwnershipTests(Path root)throws Exception{
-        check(GameplayBlocks.hasBuildingRoom(63,0,false),"A free final slot admits an anvil");
-        check(!GameplayBlocks.hasBuildingRoom(63,0,true),"A pending placement reserves the final slot on the server");
-        check(!GameplayBlocks.hasBuildingRoom(63,1,false),"A resumed anvil also reserves a slot for placement");
-        check(GameplayBlocks.hasBuildingRoom(61,1,true)&&!GameplayBlocks.hasBuildingRoom(62,1,true),
-                "Only a spare slot can resume a second saved anvil");
+        for(int limit:new int[]{64,256}){
+            check(GameplayBlocks.hasBuildingRoom(limit,limit-1,0,false),"A free final slot admits an anvil");
+            check(!GameplayBlocks.hasBuildingRoom(limit,limit-1,0,true),"A pending placement reserves the final slot");
+            check(!GameplayBlocks.hasBuildingRoom(limit,limit-1,1,false),"A resumed anvil reserves a slot");
+            check(GameplayBlocks.hasBuildingRoom(limit,limit-3,1,true)&&!GameplayBlocks.hasBuildingRoom(limit,limit-2,1,true),
+                    "Only a spare slot can resume a second saved anvil");
+        }
         for(double ground:new double[]{56,63.001,63.499,63.5,63.667,63.999999,64,64.001,64.5,79.99999}){
             int y=GameplayBlocksLedger.surfaceBaseY(ground);
             check(Math.abs(y-ground)<=.5,"Anvil uses the nearest grid cell even just below a full block");
@@ -875,12 +933,12 @@ public final class GameplayBlocksTests {
             check(!sample.fresh(sample.capturedUtcMs(),sample.observedAtNanos()+300_000_001L),"Old local observation expires independently");
             check(!sample.fresh(sample.capturedUtcMs()-51,sample.observedAtNanos()),"Future source sample not accepted");
             Thread.sleep(320);check(reader.current()==null&&reader.failure()==null,"Repeated unchanged file cannot refresh source freshness");
-            var stale=aimJson(id,save,fresh.get("utc_ms").getAsLong());stale.addProperty("seq",2);GameplayBlocksFiles.atomic(file,stale.toString());
+            var stale=aimJson(id,save,fresh.get("utc_ms").getAsLong());stale.addProperty("seq",2);GameplayBlocksFiles.atomic(file,stale.toString(),4096);
             Thread.sleep(30);check(reader.current()==null&&reader.failure()==null,"A new sequence cannot revive an old source observation");
-            var next=aimJson(id,save,System.currentTimeMillis());next.addProperty("seq",3);GameplayBlocksFiles.atomic(file,next.toString());
+            var next=aimJson(id,save,System.currentTimeMillis());next.addProperty("seq",3);GameplayBlocksFiles.atomic(file,next.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while(reader.current()==null&&reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
             check(reader.current()!=null&&reader.failure()==null,"Fresh replacement restores availability");
-            var repeated=aimJson(id,save,System.currentTimeMillis());repeated.addProperty("seq",3);repeated.addProperty("range",4);GameplayBlocksFiles.atomic(file,repeated.toString());
+            var repeated=aimJson(id,save,System.currentTimeMillis());repeated.addProperty("seq",3);repeated.addProperty("range",4);GameplayBlocksFiles.atomic(file,repeated.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while(reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
             check(reader.failure()!=null&&reader.current()==null,"Mutated same-sequence snapshot fails closed without reusing its previous sample");
         }
@@ -958,11 +1016,11 @@ public final class GameplayBlocksTests {
             check(sample.view().origin().squaredDistanceTo(new net.minecraft.util.math.Vec3d(0,65.62,.5))<1e-15,"Render camera imports distinct displaced origin");
             check(sample.aim().cameraOrigin().equals(sample.view().origin()),"Controller visibility and renderer retain the same admitted displaced camera");
             check(sample.aim().direction().squaredDistanceTo(new net.minecraft.util.math.Vec3d(.8,0,-.6))<1e-15&&sample.view().forward().squaredDistanceTo(new net.minecraft.util.math.Vec3d(1,0,0))<1e-15,"Eye ray and render ray retain their distinct mapped directions");
-            var front=perspectiveAim(view,2);front.addProperty("seq",2);front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString());
+            var front=perspectiveAim(view,2);front.addProperty("seq",2);front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while((sample=reader.worldSample())!=null&&sample.perspective()!=2&&reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
             check(sample!=null&&sample.perspective()==2&&sample.view().origin().x==5&&sample.aim().origin().x==2.5&&sample.view().forward().x==-1,"Mode/camera/interaction publish atomically during front transition");
             Thread.sleep(320);check(reader.worldSample()==null&&reader.current()==null&&reader.failure()==null,"Perspective camera obeys unchanged dual freshness deadlines");
-            front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString());
+            front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while(reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
             check(reader.failure()!=null&&reader.current()==null&&reader.worldSample()==null,"Same-sequence perspective replay invalidates all published view/aim state");
         }

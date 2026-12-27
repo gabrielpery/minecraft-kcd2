@@ -68,6 +68,7 @@ public final class GameplaySession {
     private final java.util.List<java.util.function.Consumer<HudReadback.Completed>> captureObservers=new java.util.ArrayList<>();
     private HudLayerPixels.ReadbackPool readbackPool;
     private HudInputReader input;
+    private long travelHintFrames;
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
     private volatile GameplayMovement movement;
@@ -97,6 +98,7 @@ public final class GameplaySession {
     private GameplayRedstoneFixture redstoneFixture;
     private GameplayConnectedBlocksFixture connectedFixture; private GameplayShapeWalkingFixture shapeWalkingFixture;
     private GameplayNativeWalkingFixture nativeWalkingFixture;
+    private final GameplayBlockViews.Planner blockViews=new GameplayBlockViews.Planner();
     private GameplayCourtyardWalk courtyardWalk;
     private GameplayRateProbe rateProbe;
     private final int targetFps=Integer.parseInt(System.getProperty("minecome.gameplayFps",Integer.toString(GameplayCaptureCadence.RENDER_FPS)));
@@ -166,21 +168,21 @@ public final class GameplaySession {
         this.root=root.toRealPath();this.directory=directory.normalize();this.identity=identity;
         Path parent=directory.getParent().toRealPath();
         boolean reopen=Boolean.getBoolean("minecome.gameplaySavedTrip");
+        boolean courtyard=Boolean.getBoolean("minecome.gameplayCourtyardCheck");
         if(scriptedWorld){
-            int checks=(nativeElytraCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0);
+            int checks=(nativeElytraCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0)+(courtyard?1:0);
             if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
                     !fixtureMode.isEmpty()||checks!=1||nativeWalkingCheck||combatMode||
                     nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
-                    nativeAnvilCheck||nativeGrindstoneCheck||nativeRespawnCheck||nativeTntCheck||
-                    Boolean.getBoolean("minecome.gameplayCourtyardCheck"))
-                throw new IllegalArgumentException("Scripted world requires a dedicated connected flight test");
+                    nativeAnvilCheck||nativeGrindstoneCheck||nativeRespawnCheck||nativeTntCheck)
+                throw new IllegalArgumentException("Scripted world requires one isolated connected check");
             if(travelMetres>0)travelCheck=new GameplayTravelCheck(parent,identity.run(),travelMetres);
             if(reopen)savedTrip=new GameplaySavedTripCheck(this.root,parent,identity.run());
         }else if(travelMetres!=0||reopen)throw new IllegalArgumentException("Travel check requires isolated scripted input");
-        if(Boolean.getBoolean("minecome.gameplayCourtyardCheck")){
+        if(courtyard){
             if(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||nativeWalkingCheck)throw new IllegalArgumentException("Connected courtyard test required");
             courtyardWalk=new GameplayCourtyardWalk(parent,identity.run());
-            rateProbe=new GameplayRateProbe(parent,identity.run());
+            if(!scriptedWorld)rateProbe=new GameplayRateProbe(parent,identity.run());
         }
         if(!parent.startsWith(this.root.resolve("runtime/evidence")))throw new IOException("Gameplay session output must be inside runtime/evidence");
         Path requested=Path.of(System.getProperty("minecome.gameplayStopFile",parent.resolve("session.stop").toString())).toAbsolutePath().normalize();
@@ -238,6 +240,11 @@ public final class GameplaySession {
                 if(!session.stopping&&session.movement!=null&&session.bindLocalServer(client))
                     session.movement.onPlayJoin(client);
             });
+            // Fabric rendering v1 5.2.1+f44c2eea19, InGameHudMixin:30-32
+            // dispatches after the vanilla HUD and before the guest capture.
+            if(session.movementMode&&Boolean.getBoolean("minecome.gameplayExplore"))
+                net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(
+                        (context,ticks)->session.drawTravelHint(context));
             ClientTickEvents.START_CLIENT_TICK.register(session::beforeTick);
             ClientTickEvents.END_CLIENT_TICK.register(session::tick);
             if(session.rateProbe!=null)ServerTickEvents.END_SERVER_TICK.register(session.rateProbe::onServerTick);
@@ -265,6 +272,18 @@ public final class GameplaySession {
             return false;
         server=local;
         return true;
+    }
+    private void drawTravelHint(net.minecraft.client.gui.DrawContext context){
+        var controller=movement;
+        String text=controller==null?null:controller.travelHint();
+        if(text==null)return;
+        var client=MinecraftClient.getInstance();
+        if(!owns(client)||client.options.hudHidden||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return;
+        int x=context.getScaledWindowWidth()/2,y=Math.max(5,context.getScaledWindowHeight()-94);
+        int half=(client.textRenderer.getWidth(text)+1)/2+5;
+        context.fill(x-half,y-3,x+half,y+client.textRenderer.fontHeight+2,0xB0101010);
+        context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,0xFFFFE6A8);
+        travelHintFrames++;
     }
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
@@ -487,7 +506,7 @@ public final class GameplaySession {
                 if(client.world==null||client.player==null||!client.isIntegratedServerRunning()||(client.currentScreen!=null&&!HudVanillaUiAdapter.death(client.currentScreen))||client.getOverlay()!=null)return;
                 if(!bindLocalServer(client))throw new IllegalStateException("Gameplay server or save path differs");
                 save.verifyOwnership();world=client.world;player=client.player;
-                if(scriptedWorld&&save.newlyCreated()!=(savedTrip==null))throw new IOException("Scripted world creation state differs");
+                if(scriptedWorld&&save.newlyCreated()!=(savedTrip==null&&courtyardWalk==null))throw new IOException("Scripted world creation state differs");
                 if(!standalone){ui=new HudVanillaUiAdapter(client,true,chatMode);hideOwnedWindow(client);}
                 ready=true;readyAt=System.nanoTime();
                 if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
@@ -541,8 +560,8 @@ public final class GameplaySession {
             if(combatFixture!=null&&!stopping)combatFixture.tick(client);
             if(nativeWalkingFixture!=null&&!stopping)nativeWalkingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(courtyardWalk!=null&&!stopping){
-                boolean armed=input!=null&&input.connected()&&input.hostState()==1;
-                rateProbe.tick(client,armed,desktopSwapsSkipped);
+                boolean armed=scriptedWorld?scriptReady():input!=null&&input.connected()&&input.hostState()==1;
+                if(rateProbe!=null)rateProbe.tick(client,armed,desktopSwapsSkipped);
                 courtyardWalk.tick(client,movement,armed);
             }
             if(nativeCombatFixture!=null&&!stopping)nativeCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
@@ -597,13 +616,17 @@ public final class GameplaySession {
         if(nativeWalkingFixture!=null)captureObservers.add(nativeWalkingFixture::captured);
         if(playerFixture!=null)captureObservers.add(playerFixture::captured);
         if(handsFixture!=null)captureObservers.add(handsFixture::captured);
-        if(worldBlocksFixture!=null)captureObservers.add(worldBlocksFixture::captured);
+        // The full-build rotation is a throughput check. It needs the same
+        // readback and delivery as Play. Pixel fixtures keep their observers,
+        // which require heap-owned copies and diagnostic sampling.
+        boolean capacityCheck=standalone&&worldBlocksFixture!=null&&worldBlocksFixture.capacityCheck();
+        if(worldBlocksFixture!=null&&!capacityCheck)captureObservers.add(worldBlocksFixture::captured);
         if(shapesFixture!=null)captureObservers.add(shapesFixture::captured);
         if(depthFixture!=null)captureObservers.add(depthFixture::captured);
         if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
         if(redstoneFixture!=null)captureObservers.add(redstoneFixture::captured);
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
-        captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
+        captureCadence=new GameplayCaptureCadence(readbackPool!=null&&(!standalone||capacityCheck)&&!nativeElytraCheck);
         rawLayers=captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers");
         if(rawLayers)readback.enablePersistent();
         output=new HudStreamProducer(root,directory,identity,save.saveName(),true,standalone?0:1,readbackPool);
@@ -854,21 +877,24 @@ public final class GameplaySession {
             if(s.rateProbe!=null&&s.nativeView.directionUtc()>0)s.rateProbe.draw(utc,s.nativeView.directionUtc());
         }
         var fb=client.getFramebuffer();
-        // Only ordinary coupled play owns this layout. Image fixtures depend
-        // on the original single-view pixel coordinates and lens.
+        // Single-view image tests keep their original pixel coordinates.
+        // Only the explicit capacity turn uses a timed standalone viewpoint.
+        boolean turn=s.standalone&&s.worldBlocksFixture!=null&&s.worldBlocksFixture.rotatingBuild();
+        long cameraUtc=s.standalone?(turn?System.currentTimeMillis():0):ray.capturedUtcMs();
         // An empty owned set is also a complete survey of the side views.
         // MCP1 with zero tiles preserves all 720 primary rows (McUsesStrip)
         // and allows Play to keep sending the raw planes before the first build.
-        boolean surround=!s.standalone && s.readbackPool!=null &&
+        boolean surround=(turn||!s.standalone&&s.readbackPool!=null) &&
                 (!states.isEmpty()||s.rawLayers&&s.orientationFeedback()) &&
-                fb.textureWidth==1280 && fb.textureHeight==720 && ray.capturedUtcMs()>0;
-        var tiles=surround?GameplayBlockViews.pack(view,states):null;
-        return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),s.standalone?0:ray.capturedUtcMs(),tiles);
+                fb.textureWidth==1280 && fb.textureHeight==720 && cameraUtc>0;
+        var tiles=surround?s.blockViews.plan(view,states):null;
+        return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),cameraUtc,tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
     public static void worldRenderCompleted(GameplayWorldRenderer.Result result){
         var s=active;
         if(!worldBlocksEnabled()||!s.frameTransparent)return;
+        if(s.worldBlocksFixture!=null)s.worldBlocksFixture.renderedBuild(result.blocks());
         s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
         s.playerFrameRendered=result.playerRendered();
         s.renderedExperienceOrbs=result.experienceOrbs();
@@ -892,7 +918,11 @@ public final class GameplaySession {
         // Snapshot the exact view submitted above, never a newer camera-reader tick.
         if(frame!=null)s.blocks.worldFrame(frame.blocks());
         s.frameWorldCamera=frame==null?null:worldCamera(frame);
-        if(frame!=null&&frame.cameraUtcMs()>0&&s.orientationFeedback())
+        // A rotating test frame has an actual sampled guest camera. Request
+        // the same MCV2 encoding from the local stream producer. The isolated
+        // receiver has no input channel and never returns a host orientation.
+        if(frame!=null&&frame.cameraUtcMs()>0&&(s.orientationFeedback()||
+                s.standalone&&s.rawLayers&&s.worldBlocksFixture!=null&&s.worldBlocksFixture.rotatingBuild()))
             s.frameWorldCamera.addProperty("orientation_echo",true);
         var client=MinecraftClient.getInstance();
         var target=client.getFramebuffer();
@@ -1039,6 +1069,28 @@ public final class GameplaySession {
         if(readback.capture(client.getFramebuffer(),worldBlocksMode?worldLayers.framebuffer():null,++captureId,HudFrameMetadata.take(meta))){captureCadence.captured(now,cameraUtc);if(handFrameRendered)handCapturedFrames++;}
     }
 
+    // The full session report, including every block state, is saved beside
+    // capture/. Keep the bounded stream receipt independent of build size.
+    // Older non-WorldBlocks persistence readers still use the full fixture.
+    static JsonObject streamEvidence(JsonObject proof){
+        if(!proof.has("world_blocks_enabled")||!proof.get("world_blocks_enabled").getAsBoolean())return proof;
+        var summary=new JsonObject();
+        for(String key:new String[]{"schema","kind","run","world_id","save","new_world","standalone",
+                "scripted_world","world_blocks_enabled","active_ms","stop_reason","normal_shutdown_requested",
+                "input_connected","input_armed_seen","controls_released","kcd_movement_connected"})
+            if(proof.has(key))summary.add(key,proof.get(key));
+        if(proof.has("blocks")&&proof.get("blocks").isJsonObject()){
+            var blocks=proof.getAsJsonObject("blocks");
+            var counts=new JsonObject();
+            for(String key:new String[]{"revision","owned_count","block_limit"})
+                if(blocks.has(key))counts.add(key,blocks.get(key));
+            summary.add("blocks",counts);
+        }
+        summary.addProperty("summary_only",true);
+        summary.addProperty("session_file","gameplay-session.json");
+        return summary;
+    }
+
     private JsonObject evidence(MinecraftClient client){
         var e=new JsonObject();e.addProperty("schema",1);e.addProperty("kind","minecome_gameplay_session_v1");e.addProperty("run",identity.run());
         e.addProperty("standalone",standalone);e.addProperty("persistent_world",true);e.addProperty("save",GameplayWorld.SAVE_NAME);
@@ -1055,6 +1107,7 @@ public final class GameplaySession {
         e.addProperty("kcd_terrain_imported",attached&&!standalone);e.addProperty("kcd_movement_connected",attached&&!standalone&&inputArmedSeen);e.addProperty("host_command_typing_verified",false);
         if(motion!=null)e.add("movement",motion);
         if(respawn!=null)e.add("respawn",respawn.evidence());
+        e.addProperty("travel_hint_frames",travelHintFrames);
         if(blocks!=null)e.add("blocks",blocks.evidence(client));
         e.addProperty("blocks_enabled",blocksMode);
         e.addProperty("chat_enabled",chatMode);
@@ -1147,7 +1200,7 @@ public final class GameplaySession {
             try{Files.writeString(directory.getParent().resolve("gameplay-session.json"),proof.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);sessionReportWritten=true;}
             catch(IOException e){if(failure==null)failure="Session receipt: "+e;proof.addProperty("failure",failure);LOG.error("GAMEPLAY_RECEIPT_FAILED",e);}
             writerFinished=true;writerAt=System.nanoTime();
-            try{if(output!=null)output.finish(failure==null?"stopped":"failed",proof);}
+            try{if(output!=null)output.finish(failure==null?"stopped":"failed",streamEvidence(proof));}
             catch(RuntimeException e){if(failure==null)failure="Producer finalization: "+e;LOG.error("GAMEPLAY_FINALIZATION_FAILED",e);}
         }
         if(output!=null&&!output.isFinished()&&System.nanoTime()-writerAt<3_000_000_000L)return;
@@ -1185,7 +1238,7 @@ public final class GameplaySession {
                 }
                 disconnectForSave(client);
                 writerFinished=true;writerAt=System.nanoTime();
-                try{if(output!=null)output.finish(failure==null?"stopped":"failed",evidence(client));}
+                try{if(output!=null)output.finish(failure==null?"stopped":"failed",streamEvidence(evidence(client)));}
                 catch(RuntimeException e){if(failure==null)failure="Producer finalization: "+e;LOG.error("GAMEPLAY_FINALIZATION_FAILED",e);}
             }
             if(output!=null){

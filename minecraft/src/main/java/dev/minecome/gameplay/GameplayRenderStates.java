@@ -14,7 +14,7 @@ final class GameplayRenderStates<W,S> {
         final String expected;
         S observed;
         Slot(GameplayBlocksLedger.Cell cell,String expected){
-            pos=new BlockPos(cell.x(),cell.y(),cell.z());this.expected=expected;
+            pos=cell.pos();this.expected=expected;
         }
     }
     private final BiFunction<W,BlockPos,S> lookup;

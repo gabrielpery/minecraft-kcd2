@@ -29,8 +29,17 @@ The host plans ahead along the route. The client, server and saved hashes
 must agree before the edge opens. The index grows incrementally and queries
 nearby columns for collision and drawing. Reload verifies segmented coverage
 and old flat indexes. The limit of 32,768 pages (about 2.1 km² of sampled
-ground) and the 64 player-block budget are independent. Gaps, steep seams,
+ground) and the 256 player-block budget are independent. Gaps, steep seams,
 rivers and native structures can still limit a route.
+
+**Travel feedback.** A sustained blocked step can now explain the terrain,
+height, speed or tile limit directly above the hotbar. It does not change
+input, movement authority or chat. A real Minecraft fixture with a delayed
+page kept W held through 19 blocked ticks. The hint appeared once across
+12 frames, travel resumed, and placing and removing a block beyond the old
+edge passed. The reopened world had no stale hint. This was a standalone
+guest test with a delayed terrain fixture. It did not exercise physical input or composition.
+Evidence `gameplay-terrain-20261227-203844-4719ca107ef544a5bd9de6e02cccc48d`.
 
 **Separate Minecraft runs.** The redstone test covers all thirteen button
 materials, lamps, redstone blocks, levers, wire, support loss, detachment,
@@ -239,6 +248,66 @@ The following standalone benchmarks measure individual components.
   camera geometry time fell from 14.74 to 2.87 µs per capture. Median
   allocation fell from 26,560 to 1,059 bytes. Every call still compares
   the live shape boxes. Run `gameplayBlocksTest --args=benchmark`.
+
+## Larger builds and frame cost
+
+**Play.** WorldBlocks saves track up to 256 confirmed positions. The older
+stone relay retains its 64-position limit. An unloaded chunk stays in the
+ledger. A falling anvil or an admitted placement reserves room. Changing a
+supported block in place can still succeed when the build is full. Block
+snapshots now hand an immutable map to the file writer. The writer converts
+it to JSON once for the save and live snapshot. The bounded stream report
+contains the world, revision and count, with a pointer to the full session
+report. Earlier WorldBlocks saves need no conversion.
+
+**Camera.** The server reuses immutable positions and checks nearby collision
+shapes every tick. In large builds it merges adjacent boxes only along
+matching faces and preserves the 2 m maximum extent. Comparing 1,048,576
+sixteenth-block cells per layout found identical coverage for a solid floor,
+a rail grid and mixed steps and posts. The floor took 64 boxes instead of
+256 and the rails took 512 instead of 1,024. An extra isolated rail exceeded
+the 512-box limit and correctly withheld the entire geometry update.
+The orbit returns to first person when geometry is incomplete.
+
+**Measured layout work.** The guest reuses the per-session list of candidate
+blocks and scratch space for the surrounding camera views. All 4,800 layouts
+in four rotating fixtures matched the earlier results exactly. Three
+12,000-call trials on the same 60-block courtyard measured 5,091 to 2,233
+bytes per call and a median of 5.7 to 4.9 µs using the middle trial of each
+series. Run `gameplayWireTest --args=benchmark` for the current component.
+This benchmark excludes drawing, file I/O and both game frame rates.
+
+**Resource warning.** Play warns if the initial sample shows under 8 GiB
+available RAM or 15 GiB commit headroom. With the host open it uses 2 GiB and
+4 GiB respectively. Failure to read Windows counters leaves launch available.
+These values are warnings only. The launcher does not change system settings.
+
+**Actual Minecraft.** `Test-GameplayBuildCapacity.ps1` seeded 255 blocks in
+a disposable world. Minecraft placed dirt in the last slot, turned twice at
+180°/s, refused another placement, saved, reloaded, turned twice more, mined
+the dirt and placed a redstone block. The final ledger, live snapshot and
+session report agreed. The native receiver accepted layered pixels and
+observed shutdown. Both launches submitted all 256 models on every turn
+frame. This counts submitted geometry, not all pixels being visible at once.
+
+| Phase | Full turns in frames | Mapped raw frames | Published FPS over session | Capture to publish p95 |
+| --- | ---: | ---: | ---: | ---: |
+| First launch | 241/241 | 241 | 58.56 | 22 ms |
+| Reopen | 238/238 | 238 | 58.37 | 22 ms |
+
+Evidence `build-capacity-209ff684b8664b8880c1eda601b7713a`. An earlier
+diagnostic capture sampled at most 20 times a second. The capacity test now
+uses Play's render cadence, shared GPU buffers and MCV2 for the turn. Its
+receiver has no physical input and sends no native orientation feedback.
+The test does not measure KCD2 composition or physical key latency.
+
+The same ledger and terrain changes passed separate Minecraft redstone,
+terrain, shape, anvil and Elytra save/reopen tests. The scripted KCD2
+courtyard route now has a no-input verifier. Its in-memory regression checks
+reject a different save, another process, input activation, missing GPU work
+and stale views. A replay of the previous 60-block KCD2 frames remains a
+separate shader test. The latest fresh KCD2 launch left only about 635 MiB
+of commit headroom, so it was closed before starting the second game.
 
 ## Grindstones and experience orbs
 

@@ -45,6 +45,8 @@ public final class GameplayMovement {
     private long setupAt,stableAt,sequence,events,heldTicks,boundaryPauses;private double clientWalk,serverWalk;
     private long boundaryFiltered,boundaryResumes,terrainHeldTicks;
     private boolean frontierBlocked;
+    private final GameplayTravelHint travelHint=new GameplayTravelHint();
+    public String travelHint(){return authority?travelHint.text():null;}
     private final GameplayInputTiming inputTiming=new GameplayInputTiming(),serverStartTiming=new GameplayInputTiming();
     private long inputAt,startAt;
     private record StartRequest(long captureUtc,long at,GameplayBoundary.Motion from){}
@@ -153,7 +155,7 @@ public final class GameplayMovement {
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
     public boolean terrainTransition(){return admission!=null;}
     public void authority(MinecraftClient client,long now,boolean fresh){
-        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){release(client);stopFlightDrift(client);}
+        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){travelHint.reset();release(client);stopFlightDrift(client);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
@@ -162,7 +164,7 @@ public final class GameplayMovement {
             if(inputAt==0&&event.code()>='A'&&event.code()<='Z')inputAt=event.capturedUtcMs();
         }
     }
-    public void suspend(MinecraftClient client){authority=false;frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);keys.suspend();release(client);stopFlightDrift(client);}
+    public void suspend(MinecraftClient client){authority=false;travelHint.reset();frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);keys.suspend();release(client);stopFlightDrift(client);}
     public void beforeTick(MinecraftClient client,long now){
         if(closing)return;check();if(clientWorld==null)return;requireClient(client);
         if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){paused=respawnStep!=null?"respawn_pending":"dead";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
@@ -177,9 +179,18 @@ public final class GameplayMovement {
         boolean flying=flight&&creativeFlight(client.player),jump=keys.down(0x20,now),sneak=flight&&keys.down(0x10,now),sprint=flight&&keys.down(0x11,now);
         boolean gliding=flight&&client.player.isFallFlying();
         var requested=new GameplayBoundary.Controls(forward,side,jump,sneak);
-        var controls=gliding||!flying&&keys.neutral(now)?requested:boundary.filter(motion,requested,flying,
-            view.view().yaw(),flying?client.player.getAbilities().getFlySpeed():client.player.getMovementSpeed()*1.3+.00001,
-            sprint||client.player.isSprinting());
+        var controls=requested;
+        if(!gliding&&(flying||!keys.neutral(now))){
+            double speed=flying?client.player.getAbilities().getFlySpeed():client.player.getMovementSpeed()*1.3+.00001;
+            controls=boundary.filter(motion,requested,flying,view.view().yaw(),speed,sprint||client.player.isSprinting());
+            if(controls!=requested&&surface instanceof GameplayTerrain terrain){
+                travelHint.update(GameplayTravelHint.refusal(requested,controls,flying,speed,
+                        flying&&!boundary.ascentFits(motion,requested.vertical(),speed),terrain.tileCount()>=GameplayTerrain.MAX_TILES));
+            }else travelHint.reset();
+        }else if(gliding&&surface instanceof GameplayTerrain terrain){
+            travelHint.update(GameplayTravelHint.glide(GameplayGlideSafety.lastRefusal(client.player),
+                    terrain.tileCount()>=GameplayTerrain.MAX_TILES));
+        }else travelHint.reset();
         if(controls==null){
             // A frontier only inhibits this simulation step. The live input
             // lease still owns the keys, including releases or a new heading.
@@ -553,6 +564,7 @@ public final class GameplayMovement {
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_publications",earlyStarts);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
+        j.addProperty("travel_hints",travelHint.shown());
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);
         j.addProperty("respawn_epoch",lifecycleEpoch);j.addProperty("death_pending",deathPending());j.addProperty("respawn_pending",respawnPending());j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("death_acknowledged",deathAcknowledged.get());j.addProperty("respawn_acknowledged",respawnAcknowledged.get());
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());

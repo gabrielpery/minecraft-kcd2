@@ -3,7 +3,7 @@
 # instance. Keep all game IO on the ordinary launcher and Minecraft paths.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 function Assert-GameplayTripBlocks($Actual,$Expected){
-    if($Actual -isnot [array] -or $Expected -isnot [array] -or $Actual.Count -ne $Expected.Count -or $Expected.Count -gt 64){
+    if($Actual -isnot [array] -or $Expected -isnot [array] -or $Actual.Count -ne $Expected.Count -or $Expected.Count -gt 256){
         throw 'Saved trip block count differs.'
     }
     $cells=@{}
@@ -147,7 +147,7 @@ function Get-GameplayTripProof([string]$SourceEvidence,[string]$BackupDirectory)
        $coverage.world_id -cne $s.world_id -or $ledger.world_id -cne $s.world_id -or
        $binding.patch_sha256 -cne $s.movement.patch_sha256 -or $coverage.digest -cne $s.movement.terrain_digest -or
        $coverage.generation -ne $s.movement.terrain_generation -or $ledger.revision -ne $s.blocks.revision -or
-       $ledger.blocks.Count -ne $s.blocks.owned_count -or $ledger.blocks.Count -gt 64 -or
+       $ledger.blocks.Count -ne $s.blocks.owned_count -or $ledger.blocks.Count -gt 256 -or
        (!$backup -and ($ledger.blocks.Count -gt 1 -or
          ($ledger.blocks.Count -and $ledger.blocks[0].state -cne 'minecraft:redstone_lamp[lit=false]'))) -or
        $binding.resume.x -ne $pos.x -or $binding.resume.y -ne $pos.y -or $binding.resume.z -ne $pos.z){

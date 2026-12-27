@@ -3,6 +3,7 @@ package dev.minecome.gameplay;
 import com.google.gson.*;
 import dev.minecome.terrain.GroundSurface;
 import dev.minecome.terrain.GameplayTerrain;
+import net.minecraft.util.math.BlockPos;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -10,9 +11,21 @@ import java.util.*;
 
 /** Saved ownership only; vanilla owns the block states themselves. */
 final class GameplayBlocksLedger {
-    static final int MAX_BLOCKS=64,MAX_BYTES=16384;
-    record Cell(int x,int y,int z) implements Comparable<Cell> {
-        public int compareTo(Cell c){int n=Integer.compare(x,c.x);if(n==0)n=Integer.compare(y,c.y);return n==0?Integer.compare(z,c.z):n;}
+    static final int LEGACY_BLOCKS=64,LEGACY_BYTES=16384;
+    static final int MAX_BLOCKS=256,MAX_BYTES=65536;
+    final int capacity,maxBytes;
+    // Keep the immutable position for world reads. A mutable cursor must
+    // never change a map key after a placement or cross the server handoff.
+    record Cell(BlockPos pos) implements Comparable<Cell> {
+        Cell { pos=pos.toImmutable(); }
+        Cell(int x,int y,int z){this(new BlockPos(x,y,z));}
+        int x(){return pos.getX();}
+        int y(){return pos.getY();}
+        int z(){return pos.getZ();}
+        public int compareTo(Cell c){
+            int n=Integer.compare(x(),c.x());if(n==0)n=Integer.compare(y(),c.y());
+            return n==0?Integer.compare(z(),c.z()):n;
+        }
     }
     final GameplayWorld save;volatile GroundSurface surface;final Path path;
     final Set<Cell> initial;final Map<Cell,String> initialStates;final long initialRevision;final boolean worldBlocks;
@@ -21,16 +34,18 @@ final class GameplayBlocksLedger {
         this(save,surface,false);
     }
     GameplayBlocksLedger(GameplayWorld save,GroundSurface surface,boolean worldBlocks)throws IOException {
+        capacity=worldBlocks?MAX_BLOCKS:LEGACY_BLOCKS;
+        maxBytes=worldBlocks?MAX_BYTES:LEGACY_BYTES;
         this.save=save;this.surface=surface;this.worldBlocks=worldBlocks;save.verifyOwnership();path=save.directory().resolve("minecome-blocks.json");
-        if(!Files.exists(path,LinkOption.NOFOLLOW_LINKS))Files.writeString(path,json(0,Set.of()).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
-        if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>MAX_BYTES)throw new IOException("Invalid persistent block ledger");
+        if(!Files.exists(path,LinkOption.NOFOLLOW_LINKS))Files.writeString(path,json(0,new JsonArray()).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
+        if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>maxBytes)throw new IOException("Invalid persistent block ledger");
         previous=Files.readString(path,StandardCharsets.UTF_8);
         try{
             var j=JsonParser.parseString(previous).getAsJsonObject();
             if(!j.keySet().equals(Set.of("schema","kind","world_id","patch_run","patch_sha256","revision","blocks"))||integer(j,"schema")!=1||!string(j,"kind").equals("minecome_gameplay_block_ledger_v1")||!string(j,"world_id").equals(save.id().toString())||
                 !string(j,"patch_run").equals(surface.run())||!string(j,"patch_sha256").equals(surface.sha256()))throw new IOException("Persistent block ledger identity differs");
             initialRevision=number(j,"revision").longValueExact();if(initialRevision<0)throw new IOException("Negative block revision");
-            var cells=new TreeMap<Cell,String>();var blocks=j.getAsJsonArray("blocks");if(blocks.size()>MAX_BLOCKS)throw new IOException("Block ledger exceeds64 blocks");
+            var cells=new TreeMap<Cell,String>();var blocks=j.getAsJsonArray("blocks");if(blocks.size()>capacity)throw new IOException("Block ledger exceeds "+capacity+" blocks");
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
                 if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowed(surface,c)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
@@ -43,8 +58,8 @@ final class GameplayBlocksLedger {
     static boolean allowed(GroundSurface surface,Cell c){
         boolean explore=surface instanceof GameplayTerrain;
         int extent=explore?GameplayTerrain.EXTENT:4;
-        return c.x>=-extent&&c.x<extent&&c.z>=-extent&&c.z<extent&&
-            c.y>=(explore?-56:56)&&c.y<=(explore?314:80)&&surface.containsFeet(c.x+.5,c.z+.5,.5);
+        return c.x()>=-extent&&c.x()<extent&&c.z()>=-extent&&c.z()<extent&&
+            c.y()>=(explore?-56:56)&&c.y()<=(explore?314:80)&&surface.containsFeet(c.x()+.5,c.z()+.5,.5);
     }
     /** Nearest grid bottom for exposed full blocks and supported workstations.
      * Always round relative to the sampled column, including below Y zero. */
@@ -80,19 +95,36 @@ final class GameplayBlocksLedger {
             return GameplayBlocksPalette.sameContainer(before,after);
         return true;
     }
-    static JsonArray blocks(Set<Cell> cells){var a=new JsonArray();for(var c:new TreeSet<>(cells)){var j=new JsonObject();j.addProperty("x",c.x);j.addProperty("y",c.y);j.addProperty("z",c.z);j.addProperty("state","minecraft:stone");a.add(j);}return a;}
-    static Map<Cell,String> stones(Set<Cell> cells){var states=new TreeMap<Cell,String>();for(var c:cells)states.put(c,"minecraft:stone");return Map.copyOf(states);}
-    static JsonArray blocks(Map<Cell,String> cells){var a=new JsonArray();for(var entry:new TreeMap<>(cells).entrySet()){var c=entry.getKey();var j=new JsonObject();j.addProperty("x",c.x);j.addProperty("y",c.y);j.addProperty("z",c.z);j.addProperty("state",entry.getValue());a.add(j);}return a;}
+    static JsonArray blocks(Set<Cell> cells){return blocks(stones(cells));}
+    static Map<Cell,String> stones(Set<Cell> cells){
+        var states=new HashMap<Cell,String>();
+        for(var c:cells)states.put(c,"minecraft:stone");
+        return Map.copyOf(states);
+    }
+    static JsonArray blocks(Map<Cell,String> cells){
+        var array=new JsonArray(cells.size());
+        for(var entry:new TreeMap<>(cells).entrySet()){
+            var c=entry.getKey();var j=new JsonObject();
+            j.addProperty("x",c.x());j.addProperty("y",c.y());j.addProperty("z",c.z());
+            j.addProperty("state",entry.getValue());array.add(j);
+        }
+        return array;
+    }
     private boolean supports(String state){return worldBlocks?GameplayBlocksPalette.supportsState(state):"minecraft:stone".equals(state);}
-    JsonObject json(long revision,Set<Cell> cells){var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_block_ledger_v1");j.addProperty("world_id",save.id().toString());
-        j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("revision",revision);j.add("blocks",blocks(cells));return j;}
-    JsonObject json(long revision,Map<Cell,String> cells){var j=json(revision,cells.keySet());j.add("blocks",blocks(cells));return j;}
+    private JsonObject json(long revision,JsonArray blocks){
+        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_block_ledger_v1");
+        j.addProperty("world_id",save.id().toString());j.addProperty("patch_run",surface.run());
+        j.addProperty("patch_sha256",surface.sha256());j.addProperty("revision",revision);j.add("blocks",blocks);return j;
+    }
     void persist(long revision,Set<Cell> cells)throws IOException,InterruptedException {
         persist(revision,stones(cells));
     }
-    void persist(long revision,Map<Cell,String> cells)throws IOException,InterruptedException {
-        if(revision<=persistedRevision||cells.size()>MAX_BLOCKS||cells.entrySet().stream().anyMatch(e->!allowed(surface,e.getKey())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
-        save.verifyOwnership();if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>MAX_BYTES||!Files.readString(path,StandardCharsets.UTF_8).equals(previous))throw new IOException("Block ledger changed outside session");
-        String next=json(revision,cells).toString();GameplayBlocksFiles.atomic(path,next);previous=next;persistedRevision=revision;
+    JsonArray persist(long revision,Map<Cell,String> cells)throws IOException,InterruptedException {
+        if(revision<=persistedRevision||cells.size()>capacity||cells.entrySet().stream().anyMatch(e->!allowed(surface,e.getKey())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
+        save.verifyOwnership();if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>maxBytes||!Files.readString(path,StandardCharsets.UTF_8).equals(previous))throw new IOException("Block ledger changed outside session");
+        JsonArray entries=blocks(cells);
+        String next=json(revision,entries).toString();
+        GameplayBlocksFiles.atomic(path,next,maxBytes);previous=next;persistedRevision=revision;
+        return entries;
     }
 }

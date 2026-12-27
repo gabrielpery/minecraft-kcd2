@@ -55,9 +55,10 @@ function Wait-PlayGameClosed($Game){
 }
 Assert-PlayNoClient
 $game=Get-PlayGame
+$memory=Get-MineComePlayMemory ($null -ne $game)
 $gameplaySounds=$SmokeSeconds -eq 0 -and -not $CourtyardCheck -and -not $MuteMinecraft
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;memory=$memory;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -65,6 +66,7 @@ $playMutex=[Threading.Mutex]::new($false,('Local\MineComePlay_'+$rootHash));$pla
 try{
  try{$playLocked=$playMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$playLocked=$true}
  if(-not $playLocked){throw 'MineCome Play is already preparing or running a session. Use its existing window.'}
+ Write-MineComePlayMemoryWarning $memory
  if($plan.ExpiredArm){
   Assert-PlayNoClient
   $archived=Move-MineComeExpiredPlayArm $InstanceDirectory $Level $plan.ExpiredArm.Hash
@@ -154,6 +156,7 @@ while($true){
  if($ready){break}
  if(Get-PlayGame){throw 'KCD2 did not produce a fresh ready-player pose within four minutes. Finish any launcher/loading prompt and run Play-MineCome again.'}
 }
+if(!$memory -or !$memory.low){Write-MineComePlayMemoryWarning (Get-MineComePlayMemory $true)}
 Write-Host 'World ready. Loading Minecraft; keep KCD2 in front with menus and console closed.'
 Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place'
 Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'

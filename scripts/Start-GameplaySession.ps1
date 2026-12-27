@@ -51,16 +51,23 @@ $context=Get-MineComeProbeContext
 if($context.GamePath -ine $installation.ToolsExe){throw 'Installed HUD and running game differ.'}
 if($ResumeBackupDirectory -and !$ResumeScriptedFrom){throw 'A backup requires its source evidence.'}
 if($ScriptedWorld){
- $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom
- if(!$Explore -or !$WorldBlocks -or $Combat -or $SmokeSeconds -or $HideNativeVitals -or
+ $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom+[int][bool]$CourtyardCheck
+ if(!$Explore -or !$WorldBlocks -or $Combat -or (!$CourtyardCheck -and $SmokeSeconds) -or $HideNativeVitals -or
     $scriptedCount -ne 1 -or ($TravelMetres -gt 0 -and $TravelMetres -lt 72) -or
-    ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $_ -ne 'ElytraCheck' -and $PSBoundParameters[$_]})){
-    throw 'Select exactly one isolated travel, Elytra or saved trip check without desktop input.'
+    ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $_ -notin 'ElytraCheck','CourtyardCheck' -and $PSBoundParameters[$_]})){
+    throw 'Select exactly one isolated travel, courtyard, Elytra or saved trip check without desktop input.'
  }
  if($ResumeScriptedFrom){
     if($InstanceDirectory -or $GroundPatchFile){throw 'Saved trip copies choose their own disposable instance and original terrain.'}
     . (Join-Path $PSScriptRoot 'GameplaySavedTrip.ps1')
     $trip=Get-GameplayTripProof $ResumeScriptedFrom $ResumeBackupDirectory
+ }elseif($CourtyardCheck){
+    if(!$InstanceDirectory -or $GroundPatchFile -or $SmokeSeconds -ne 36){throw 'Use the scripted camera sweep on a prepared copy.'}
+    . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+    $copy=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+    $layout=Read-MineComeGameplayJson (Join-Path $copy 'native-depth-fixture.json')
+    Assert-ScriptedCourtyard $root $copy $layout
+    if(Test-Path -LiteralPath (Join-Path $copy 'logs')){throw 'Prepare an unused scripted sweep copy.'}
  }elseif(!$InstanceDirectory -or (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
     throw 'The scripted world requires a new disposable instance in runtime.'
  }
@@ -155,7 +162,7 @@ try{
  if($ResumeScriptedFrom){$arguments+='-SavedTripCheck'}
  if($ThirdPersonWalkingCheck){$arguments+='-ThirdPersonWalkingCheck'}
  if($CourtyardCheck){
-  if(!$Combat -or !$Explore -or $SmokeSeconds -lt 54 -or $SmokeSeconds -gt 214 -or ($SmokeSeconds-54)%20 -ne 0){
+  if(!$ScriptedWorld -and (!$Combat -or !$Explore -or $SmokeSeconds -lt 54 -or $SmokeSeconds -gt 214 -or ($SmokeSeconds-54)%20 -ne 0)){
    throw 'Courtyard walking requires the 54 second test plus at most eight 20 second rate comparisons.'
   }
   $arguments+='-CourtyardCheck'
@@ -329,8 +336,13 @@ try{
   -not $session.producer_finished -or $session.producer_failure -or -not $session.controls_released -or -not $session.normal_shutdown_requested -or
   $session.scripted_world -ne [bool]$ScriptedWorld){throw (Get-GameplayClientError $directory $run 'Gameplay publication/save/shutdown proof failed.')}
  if($ScriptedWorld){
-  if($session.new_world -isnot [bool] -or $session.new_world -ne (!$ResumeScriptedFrom) -or $session.input_connected -or $session.input_armed_seen -or $session.input_events_applied -ne 0 -or
+  if($session.new_world -isnot [bool] -or $session.new_world -ne (!$ResumeScriptedFrom -and !$CourtyardCheck) -or $session.input_connected -or $session.input_armed_seen -or $session.input_events_applied -ne 0 -or
      -not $session.owned_window_hidden -or $armWritten){throw 'Scripted session acquired input or left its isolated world.'}
+  if($CourtyardCheck){
+   $walk=Read-MineComeGameplayJson (Join-Path $directory 'courtyard-walk.json')
+   if($session.world_id -cne $layout.world_id -or $walk.run -cne $run -or $walk.distance -lt 4 -or
+      $walk.strides -lt 20 -or $session.world_block_render_frames -le 0){throw 'Scripted courtyard walk incomplete.'}
+  }
   if($ResumeScriptedFrom -and ($session.fixture.kind -cne 'minecome_saved_trip_check_v1' -or $session.fixture.result -cne 'passed' -or
      $session.fixture.run -cne $run -or $session.fixture.source_run -cne $trip.Run -or $session.world_id -cne $trip.WorldId -or
      $session.fixture.restored_digest -cne $trip.Digest -or $session.fixture.restored_tiles -ne $trip.Tiles -or
@@ -446,7 +458,7 @@ finally{
  }
  [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
-  scripted_world=[bool]$ScriptedWorld;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
+  scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
 if(-not $passed){throw $failure}

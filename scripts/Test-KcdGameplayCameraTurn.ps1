@@ -1,12 +1,13 @@
 #Requires -Version 7.3
 # Run only on a disposable Prepare-NativeDepthFixture copy in a fresh tools
-# game. Use the normal Play launcher, including its readiness and save checks.
+# game. Normally uses Play with foreground input. The explicit scripted
+# courtyard uses the live camera and guest mapping without arming input.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstanceDirectory,
       [Parameter(Mandatory)][int]$ExpectedGamePid,
       [ValidateSet('Wall','Pillars','Courtyard')][string]$Replay,
       [switch]$MeasureBaseline,[switch]$MeasureWorkload,[switch]$MeasureComposition,[switch]$RequireGpuDepth,[switch]$RequireInputWake,
-      [switch]$WaitForNativeHud,
+      [switch]$WaitForNativeHud,[string]$ScriptedBundleDirectory,
       [ValidateCount(1,9)][ValidateSet(0,60,70,80,90,100,120)][int[]]$MinecraftFpsSweep)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -25,6 +26,9 @@ $walk=$Replay -eq 'Courtyard'
 if($MeasureBaseline -and !$walk){throw 'The paired baseline requires a courtyard walk.'}
 if($MeasureWorkload -and !$MeasureBaseline){throw 'Process counters require the paired baseline.'}
 if($MeasureComposition -and !$MeasureWorkload){throw 'Composition comparison requires the paired workload counters.'}
+$scripted=[bool]$ScriptedBundleDirectory
+if($scripted -and (!$walk -or $MeasureBaseline -or $WaitForNativeHud -or $RequireInputWake -or
+    $MinecraftFpsSweep -is [array])){throw 'Only a dedicated courtyard sweep can run without native input.'}
 $duration=54
 $initialFps=60
 if($MinecraftFpsSweep -is [array]){
@@ -37,6 +41,7 @@ if($MinecraftFpsSweep -is [array]){
 if($walk){
     . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
     Assert-GameplayCourtyard $fixture.cells
+    if($scripted){Assert-ScriptedCourtyard $script:mcGameplayRoot $instance $fixture}
 }
 # The fresh tools world can already answer pose queries while its HUD
 # is still hidden by loading. Observe the same three UIAction clips as
@@ -57,7 +62,7 @@ if($WaitForNativeHud){
     }
 }
 $sweep={
-    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false,[int[]]$Rates)
+    param($Scripts,$Directory,$Run,$World,$Target,$Started,$CapturePan,$Walking,$Workload,$Compare=$false,$BeforeArm=$false,[int[]]$Rates,$ScriptedSweep=$false)
     $ErrorActionPreference='Stop'
     Set-StrictMode -Version Latest
     . (Join-Path $Scripts 'GameplayMovementHost.ps1')
@@ -88,7 +93,10 @@ $sweep={
         $receipt=Join-Path $Directory 'arm.ini'
         if($ready.run -cne $Run -or $ready.schema -ne 3 -or $ready.frame_format -ne 2 -or $ready.target_pid -ne $Target -or
            $ready.target_start_filetime -ne $targetTime -or $ready.producer_start_filetime -ne $source){throw 'Camera fixture identity differs.'}
-        if($BeforeArm){
+        if($ScriptedSweep){
+            if([IO.File]::Exists($receipt)){throw 'Unexpected input lease during the scripted sweep.'}
+            Assert-MineComeGameplayNoArms (Split-Path -Parent $ctx.GamePath)
+        }elseif($BeforeArm){
             if(!$HeaderOnly -or [IO.File]::Exists($receipt)){throw 'Expected the pre-activation interval.'}
             Assert-MineComeGameplayNoArms (Split-Path -Parent $ctx.GamePath)
         }elseif([IO.File]::ReadAllText($receipt) -cne $arm){throw 'Camera fixture activation differs.'}
@@ -123,7 +131,7 @@ $sweep={
         try{$file.Write($bytes,0,$bytes.Length)}finally{$file.Dispose()}
     }
     Start-Sleep -Seconds 5
-    if($Walking -and !$BeforeArm){
+    if($Walking -and !$BeforeArm -and !$ScriptedSweep){
         # A guest can publish frames while KCD2 is in the background.
         # Wait for the compositor's own input lease on this exact run.
         # Do not start scripted camera or movement on guest readiness alone.
@@ -294,7 +302,17 @@ $job=$null
 $saved=$null
 $sessionFailure=$null
 try{
-    & (Join-Path $PSScriptRoot 'Play-MineCome.ps1') -InstanceDirectory $instance -SmokeSeconds $duration -CourtyardCheck:$walk -MinecraftFps $initialFps | ForEach-Object {
+    $entry='Play-MineCome.ps1'
+    $options=@{InstanceDirectory=$instance;SmokeSeconds=$duration;CourtyardCheck=$walk;MinecraftFps=$initialFps}
+    if($scripted){
+        $entry='Start-GameplaySession.ps1'
+        $options.SmokeSeconds=36
+        $options.BundleDirectory=$ScriptedBundleDirectory
+        $options.ScriptedWorld=$true
+        $options.Explore=$true
+        $options.WorldBlocks=$true
+    }
+    & (Join-Path $PSScriptRoot $entry) @options | ForEach-Object {
         if($MeasureComposition -and $_ -is [string] -and $_ -cmatch '^COURTYARD_ATTACHED run=([0-9a-f]{32}) directory=(.+)$'){
             $attachedRun=$Matches[1]
             $attachedDirectory=Resolve-MineComeGameplayPath $Matches[2] -InRuntime
@@ -307,7 +325,7 @@ try{
             $dir=Resolve-MineComeGameplayPath (Split-Path -Parent $Matches[2]) -InRuntime
             if(!$dir.EndsWith("-$run")){throw 'Different session directory.'}
             if($MeasureComposition -and ($dir -cne $attachedDirectory -or $run -cne $attachedRun)){throw 'Guest comparison run changed.'}
-            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload),([bool]$MeasureComposition),$false,$MinecraftFpsSweep
+            $job=Start-ThreadJob -ScriptBlock $sweep -ArgumentList $PSScriptRoot,$dir,$run,$fixture.world_id,$ExpectedGamePid,$context.GameStartedUtc,($Replay -eq 'Pillars' -or $walk),$walk,([bool]$MeasureWorkload),([bool]$MeasureComposition),$false,$MinecraftFpsSweep,$scripted
         }
         if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
         Write-Host $_
@@ -324,6 +342,10 @@ try{
 }
 if($sessionFailure){throw $sessionFailure}
 if(!$job -or !$saved -or $saved -ne $dir){throw 'No confirmed camera sweep save.'}
+if($scripted){
+    & (Join-Path $PSScriptRoot 'Test-GameplayTurnWall.ps1') -EvidenceDirectory $saved -Courtyard -DuringSweep -ScriptedWorld -RequireGpuDepth:$RequireGpuDepth
+    return
+}
 $report=& (Join-Path $PSScriptRoot 'Test-GameplayCameraTurnEvidence.ps1') -EvidenceDirectory $saved -RequireContinuousTurns -RequireGpuDepth:$RequireGpuDepth -RequireInputWake:$RequireInputWake
 if($MeasureComposition){
     . (Join-Path $PSScriptRoot 'GameplayCourtyardWorkload.ps1')
