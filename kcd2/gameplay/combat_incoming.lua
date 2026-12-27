@@ -224,6 +224,7 @@ function MineCome.GameplayCombatIncomingSample(run,seq,nearby_actors)
  if p.run~=run then return false end
  local t,why=valid(p);if not t then stop(p,why);return false end
  local sample=p.combat.samples[seq];if not sample then return false end
+ for id in pairs(p.identities)do if not p.combat.actors[id]then p.identities[id]=nil end end
  local names,rows={},{}
  -- Count every enumerated nearby actor, including ones omitted by the packet's
  -- eight-actor limit. A truncated actor list cannot prove unique names.
@@ -235,7 +236,7 @@ function MineCome.GameplayCombatIncomingSample(run,seq,nearby_actors)
   local ok,e=pcall(p.entity,a.id);local good,named
   if name then good,named=pcall(p.named,name)end
   if name and name~=p.player_name and names[name]==1 and ok and e==a.entity and good and named==a.entity and a.entity.soul==a.soul and read(a.soul,'GetId')==a.soul_id then
-   local first=math.max(p.started,p.combat.actors[id].first_seen or sample.time)*1000
+   local first=math.max(p.started,p.combat.actors[id].first_seen)*1000
    local old=p.identities[id]
    if old and (old.name~=name or old.first_seen_ms~=first)then stop(p,'actor_identity_changed');return false end
    p.identities[id]=old or{name=name,first_seen_ms=first}

@@ -69,12 +69,16 @@ public final class GameplayAnvilGravity {
         lastFall=entity.getUuid();
         started++;
     }
+    int activeCount(){return falling.size();}
     /** Pause only our own saved anvils during terrain attach, handoff or exit. */
     public boolean pause(FallingBlockEntity entity){
         if(!GameplayBlocks.anvil(entity.getBlockState())||!owns(entity.getWorld()))return false;
         var id=entity.getUuid();
         if(falling.get(id)!=entity){
             if(!entity.getCommandTags().contains(prefix+id))return false;
+            // A saved entity can stream back into a different build. Hold it
+            // until there is space in the ledger for its eventual landing.
+            if(!ready(entity.getWorld())||!blocks.canResumeAnvil(falling.size()))return true;
             falling.put(id,entity);
             lastFall=id;
             resumed++;

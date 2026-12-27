@@ -60,13 +60,16 @@ local function spawn(p,key,c)
  return loaded
 end
 function MineCome.GameplayBlocksBegin(run,duration_ms,x,y,z,minx,maxx,minz,maxz)
+ -- Only the full Explore bounds select the expanded height range. The
+ -- host checks every occupied tile against acknowledged terrain coverage.
+ local explore=minx==-8196 and maxx==8195 and minz==-8196 and maxz==8195
  if not token(run) or not integer(duration_ms,1000,86400000) or not finite(x) or not finite(y) or not finite(z) or math.abs(x)>10000000 or math.abs(y)>10000000 or math.abs(z)>10000000 or
-  not integer(minx,-68,67) or not integer(maxx,-68,67) or not integer(minz,-68,67) or not integer(maxz,-68,67) or maxx<minx or maxz<minz then return false,'invalid_identity_or_bounds' end
+  (not explore and (not integer(minx,-68,67) or not integer(maxx,-68,67) or not integer(minz,-68,67) or not integer(maxz,-68,67) or maxx<minx or maxz<minz)) then return false,'invalid_identity_or_bounds' end
  if state.active then return false,'session_owned' end
  if not System or type(System.SpawnEntity)~='function' or type(System.RemoveEntity)~='function' or type(System.GetEntity)~='function' or type(System.GetEntityByName)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' then return false,'api_unavailable' end
  if not player or not player.id then return false,'player_unavailable' end
  local t=clock();if not t then return false,'clock_unavailable' end
- local p={run=run,x=x,y=y,z=z,minx=minx,maxx=maxx,minz=minz,maxz=maxz,created=t,deadline=t+duration_ms/1000,received=t,last_clock=t,revision=-1,owned={},desired={},serial=0,spawned=0,removed=0,player=player,player_id=player.id}
+ local p={run=run,x=x,y=y,z=z,minx=minx,maxx=maxx,minz=minz,maxz=maxz,explore=explore,miny=explore and -56 or 56,maxy=explore and 314 or 80,created=t,deadline=t+duration_ms/1000,received=t,last_clock=t,revision=-1,owned={},desired={},serial=0,spawned=0,removed=0,player=player,player_id=player.id}
  state.active=p;if not schedule(p,100)then state.active=nil;return false,'timer_unavailable'end
  emit(p,'begin','ready');return true
 end
@@ -75,15 +78,28 @@ function MineCome.GameplayBlocksHeartbeat(run)
  local t=clock();if not t or t<p.last_clock or t>=p.deadline or t-p.received>LEASE then stop(p,'lease_expired');return false,'lease_expired'end
  p.received=t;p.last_clock=t;return true
 end
+-- At most 64 triples of the form -8196_314_-8196, separated by '_'.
+-- Keep the console request bounded without evaluating coordinate text.
+local function coordinates(s)
+ if #s>16*CAPACITY-1 then return nil end
+ local values={}
+ if s=='' then return values end
+ for field in (s..'_'):gmatch('([^_]*)_') do
+  if #values>=CAPACITY*3 or #field>5 or (field~='0' and not field:match('^%-?[1-9]%d*$')) then return nil end
+  values[#values+1]=tonumber(field)
+ end
+ return values
+end
 function MineCome.GameplayBlocksApply(run,revision,flat)
  local p=state.active;if not p or p.run~=run or p.stopping then return false,'session_missing'end
+ if p.explore and type(flat)=='string' then flat=coordinates(flat) end
  if not integer(revision,0,10000000) or revision<=p.revision or p.pending or type(flat)~='table' or #flat>CAPACITY*3 or #flat%3~=0 then return false,'revision_or_capacity'end
  local desired={};local n=0
  for k in pairs(flat)do if not integer(k,1,#flat)then return false,'sparse_coordinates'end;n=n+1 end
  if n~=#flat then return false,'sparse_coordinates'end
  for i=1,#flat,3 do
   local x,y,z=flat[i],flat[i+1],flat[i+2]
-  if not integer(x,p.minx,p.maxx) or not integer(z,p.minz,p.maxz) or not integer(y,56,80)then return false,'outside_capture'end
+  if not integer(x,p.minx,p.maxx) or not integer(z,p.minz,p.maxz) or not integer(y,p.miny,p.maxy)then return false,'outside_capture'end
   local key=x..':'..y..':'..z;if desired[key]then return false,'duplicate_cell'end;desired[key]={x=x,y=y,z=z}
  end
  local ok,why=MineCome.GameplayBlocksHeartbeat(run);if not ok then return false,why end

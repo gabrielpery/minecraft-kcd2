@@ -14,7 +14,7 @@ public final class GameplayTerrainBinding {
         public Position(double x,double y,double z,float yaw,float pitch,boolean flying,boolean falling,float fallDistance){this(x,y,z,yaw,pitch,flying,falling,fallDistance,false);}
         public Position(double x,double y,double z,float yaw,float pitch){this(x,y,z,yaw,pitch,false,false,0);}
         public Position(double x,double y,double z,float yaw,float pitch,boolean flying){this(x,y,z,yaw,pitch,flying,false,0);}
-        public Position {if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)||!Float.isFinite(yaw)||!Float.isFinite(pitch)||!Float.isFinite(fallDistance)||fallDistance<0||fallDistance>128||flying&&falling||gliding&&(flying||falling)||!falling&&fallDistance!=0)throw new IllegalArgumentException("Invalid resume position or airborne state");}
+        public Position {if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)||!Float.isFinite(yaw)||!Float.isFinite(pitch)||!Float.isFinite(fallDistance)||fallDistance<0||fallDistance>384||flying&&falling||gliding&&(flying||falling)||!falling&&fallDistance!=0)throw new IllegalArgumentException("Invalid resume position or airborne state");}
     }
     private final GameplayWorld save;
     private final Path directory,marker;
@@ -111,8 +111,11 @@ public final class GameplayTerrainBinding {
     }
     private static void validate(GroundSurface s,Position p,boolean blocks,boolean flight)throws IOException{
         if((p.flying()||p.falling()||p.gliding())&&!flight)throw new IOException("Aerial checkpoint requires the Flight profile");
+        // Only Explore spans the full mapped overworld height.
+        if(!(s instanceof GameplayTerrain)&&p.fallDistance()>128)throw new IOException("Falling checkpoint exceeds local flight bounds");
         double ground=s.groundForFeet(p.x(),p.z(),.3);
-        if(!s.containsFeet(p.x(),p.z(),.31)||p.y()<ground-.2||((p.flying()||p.falling()||p.gliding())?p.y()>GameplayBoundary.FLIGHT_MAX_Y:blocks?p.y()>81.2:Math.abs(p.y()-ground)>.2))throw new IOException("Resume position is outside sampled ground/block/flight coverage");
+        double supportCeiling=s instanceof GameplayTerrain?GameplayBoundary.ceiling(s):81.2;
+        if(!s.containsFeet(p.x(),p.z(),.31)||p.y()<ground-.2||((p.flying()||p.falling()||p.gliding())?p.y()>GameplayBoundary.ceiling(s):blocks?p.y()>supportCeiling:Math.abs(p.y()-ground)>.2))throw new IOException("Resume position is outside sampled ground/block/flight coverage");
     }
     private static JsonObject json(GameplayWorld save,GroundPatch patch,Position position){
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_terrain_v1");j.addProperty("world_id",save.id().toString());

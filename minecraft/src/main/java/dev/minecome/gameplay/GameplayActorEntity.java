@@ -48,7 +48,7 @@ public final class GameplayActorEntity extends LivingEntity {
     @Override protected void initDataTracker(DataTracker.Builder builder){super.initDataTracker(builder);builder.add(TOKEN,0);builder.add(WIDTH,.6f);builder.add(HEIGHT,1.8f);}
     public int token(){return dataTracker.get(TOKEN);}
     public void bind(int token,float width,float height,DamageSink sink){
-        if(token<1||token>256||!Float.isFinite(width)||!Float.isFinite(height)||width<=0||width>4||height<=0||height>8)throw new IllegalArgumentException("Invalid host actor shape");
+        if(token<1||token>GameplayCombatProtocol.MAX_ACTOR_TOKEN||!Float.isFinite(width)||!Float.isFinite(height)||width<=0||width>4||height<=0||height>8)throw new IllegalArgumentException("Invalid host actor shape");
         if(token()!=0&&token()!=token)throw new IllegalStateException("Actor identity changed");
         dataTracker.set(TOKEN,token);dataTracker.set(WIDTH,width);dataTracker.set(HEIGHT,height);calculateDimensions();this.sink=sink;
     }

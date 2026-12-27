@@ -49,6 +49,22 @@ public final class HudPointerStateTests {
         rejected(()->pointer.release(1));pointer.press(1);check(pointer.release(1),"a fresh session can use the same button");
         rejected(()->pointer.press(-1));rejected(()->pointer.press(2));rejected(()->pointer.release(2));
 
+        var scroll=new GameplayHotbarScroll();
+        for(int n=-16;n<=16;n++){
+            if(n==0)continue;
+            check(scroll.consume(n,true,false,1)==n,"burst keeps notches");
+            check(scroll.consume(n,true,true,1)==Integer.signum(n),"discrete scroll reduces a batch to one");
+            check(scroll.consume(n,false,false,1)==0,"closed world rejects wheel");
+            var event=new HudInputProtocol.Event(1,1000,6,1,0,0,n);
+            HudInputProtocol.validateEvent(event,1000,true,true,true,true);
+            rejected(()->HudInputProtocol.validateEvent(event,1000,true,true,true,false));
+        }
+        check(scroll.consume(1,true,false,.5)==0&&scroll.consume(1,true,false,.5)==1,"fractional detents combine");
+        check(scroll.consume(-1,true,false,.5)==0&&scroll.consume(1,true,false,.5)==0&&scroll.consume(1,true,false,.5)==1,"reversal drops residue");
+        check(scroll.consume(-1,true,false,.5)==0&&scroll.consume(-1,false,false,.5)==0&&scroll.consume(-1,true,false,.5)==0,"ineligible world discards residue");
+        check(scroll.consume(1,true,false,3)==1,"one physical detent advances one vanilla slot");
+        for(int n:new int[]{0,-17,17})rejected(()->HudInputProtocol.validateEvent(new HudInputProtocol.Event(1,1000,6,1,0,0,n),1000,true,true,true,true));
+        rejected(()->HudInputProtocol.validateEvent(new HudInputProtocol.Event(1,1000,6,1,.5f,0,1),1000,true,true,true,true));
         check(HudPointerState.wheel(3,false,2)==6,"continuous wheel applies sensitivity to all notches");
         check(HudPointerState.wheel(-3,false,0.5)==-1.5,"negative continuous wheel preserves direction");
         check(HudPointerState.wheel(3,true,2)==2,"discrete wheel normalizes before sensitivity");

@@ -3,11 +3,11 @@
 -- signature/ent_terrain evidence is the same as probes/ground_extension.lua:
 -- kcd2-mod-docs9cb0675 script_bind_2025_01_14 and installed PressurizedObject.lua
 --308-310. Script timers use the existing gameplay movement/blocks binding.
--- Fixed world anchor, nine rays per timer callback, no player/world writes.
+-- Fixed world anchor, three nine-ray rows per frame, no player/world writes.
 MineCome = MineCome or {}
 MineCome._gameplay_terrain = MineCome._gameplay_terrain or {}
 local state=MineCome._gameplay_terrain
-local LEASE,BUDGET,CAPACITY=2,9,64
+local LEASE,ROWS,CAPACITY,OFFSET=2,3,32768,1024
 local function finite(v)return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 local function integer(v,a,b)return finite(v) and v==math.floor(v) and v>=a and v<=b end
 local function token(v)return type(v)=='string' and #v==32 and v:match('^[0-9a-f]+$')~=nil end
@@ -51,7 +51,7 @@ local function valid(p)
  p.last_clock=t;return true,nil,t
 end
 function MineCome.GameplayTerrainBegin(run,duration_ms,x,y,z)
- if not token(run) or not integer(duration_ms,1000,86400000) or not vector({x=x,y=y,z=z}) or math.abs(x)>9999928 or math.abs(y)>9999928 or math.abs(z)>9999990 then return false,'invalid_identity_or_anchor'end
+ if not token(run) or not integer(duration_ms,1000,86400000) or not vector({x=x,y=y,z=z}) or math.abs(x)>9991803 or math.abs(y)>9991803 or math.abs(z)>9999746 then return false,'invalid_identity_or_anchor'end
  if state.active then return false,'session_owned'end
  if not System or type(System.LogAlways)~='function' or type(System.GetCurrTime)~='function' or not Physics or type(Physics.RayWorldIntersection)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' then return false,'api_unavailable'end
  if not player or player.id==nil then return false,'player_unavailable'end
@@ -67,25 +67,44 @@ function MineCome.GameplayTerrainHeartbeat(run)
 end
 function MineCome.GameplayTerrainCapture(run,request,tx,tz)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
- if not integer(request,1,10000) or request<=p.sequence or not integer(tx,-8,8) or not integer(tz,-8,8) or p.seen[tx..':'..tz] or p.job then return false,'request_or_capacity'end
+ if not integer(request,1,1000000) or request<=p.sequence or not integer(tx,-OFFSET,OFFSET) or not integer(tz,-OFFSET,OFFSET) or p.seen[tx..':'..tz] or p.job then return false,'request_or_capacity'end
  local ok,why=MineCome.GameplayTerrainHeartbeat(run);if not ok then return false,why end
  p.sequence=request;p.seen[tx..':'..tz]=true
  local job={id=request,tx=tx,tz=tz,points={},rays=0,started=p.last_clock}
  if p.tiles>=CAPACITY then emit(p,'refused','capacity_reached',job);return true end
- p.job=job;return true
+ -- Don't wait up to 100 ms for the idle heartbeat before starting a tile.
+ -- The callback identity check also retires a late tick of the old timer.
+ if p.timer~=nil then
+  local cancelled,v=pcall(Script.KillTimer,p.timer)
+  if not cancelled or v==false then stop(p,'timer_cleanup_failed');return false,'timer_cleanup_failed'end
+  p.timer=nil;p.timer_data=nil
+ end
+ p.job=job
+ if not schedule(p,1)then stop(p,'timer_unavailable');return false,'timer_unavailable'end
+ return true
+end
+local function matches_axis(hit,expected)
+ local delta=math.abs(hit-expected)
+ if delta<=.0001 then return true end
+ -- The hit vector is a float32. At 2048 metres one half-ULP already
+ -- exceeds .0001. Only the closest representable hit may exceed it.
+ local magnitude=math.abs(expected);local unit=.000244140625
+ if magnitude<2048 then return false end
+ while magnitude>=4096 do magnitude=magnitude*.5;unit=unit*2 end
+ return delta<=unit*.5 and hit/unit==math.floor(hit/unit)
 end
 local function ray(p,job,index)
  local row=math.floor((index-1)/9);local col=(index-1)%9
- local x,y=p.x+(8*job.tx+col-4),p.y+(-8*job.tz+row-4);local origin={x=x,y=y,z=p.z+8};local hits={}
- local ok,count=pcall(Physics.RayWorldIntersection,origin,{x=0,y=0,z=-16},1,p.mask,p.player_id,nil,hits);job.rays=job.rays+1
+ local x,y=p.x+(8*job.tx+col-4),p.y+(-8*job.tz+row-4);local origin={x=x,y=y,z=p.z+225};local hits={}
+ local ok,count=pcall(Physics.RayWorldIntersection,origin,{x=0,y=0,z=-346},1,p.mask,p.player_id,nil,hits);job.rays=job.rays+1
  if not ok or count~=1 or type(hits[1])~='table' or hits[2]~=nil then return nil,'terrain_miss'end
- local h=hits[1];if not vector(h.pos) or not vector(h.normal) or not finite(h.dist) or h.dist<0 or h.dist>16 then return nil,'terrain_hit_invalid'end
+ local h=hits[1];if not vector(h.pos) or not vector(h.normal) or not finite(h.dist) or h.dist<0 or h.dist>346 then return nil,'terrain_hit_invalid'end
  local n=h.normal;local norm=n.x*n.x+n.y*n.y+n.z*n.z
- if math.abs(norm-1)>.05 or n.z<.5 or math.abs(h.pos.x-x)>.0001 or math.abs(h.pos.y-y)>.0001 or math.abs(h.pos.z-p.z)>8 or math.abs(origin.z-h.pos.z-h.dist)>.05 then return nil,'terrain_hit_invalid'end
+ if math.abs(norm-1)>.05 or n.z<.1 or not matches_axis(h.pos.x,x) or not matches_axis(h.pos.y,y) or h.pos.z-p.z< -120 or h.pos.z-p.z>224 or math.abs(origin.z-h.pos.z-h.dist)>.05 then return nil,'terrain_hit_invalid'end
  -- Preserve the requested lattice, as ground_patch.lua does. The engine hit
  -- vector rounds XY to float precision; only height and normal are sampled.
  local q={x=x,y=y,z=h.pos.z,nx=n.x,ny=n.y,nz=n.z}
- if col>0 and math.abs(q.z-job.points[index-1].z)>.5 or row>0 and math.abs(q.z-job.points[index-9].z)>.5 then return nil,'terrain_step_invalid'end
+ if col>0 and math.abs(q.z-job.points[index-1].z)>8 or row>0 and math.abs(q.z-job.points[index-9].z)>8 then return nil,'terrain_step_invalid'end
  return q
 end
 function MineCome_GameplayTerrainTick(data)
@@ -96,23 +115,23 @@ function MineCome_GameplayTerrainTick(data)
  if job then
   if t-job.started>1.5 then emit(p,'refused','capture_expired',job);p.job=nil
   else
-   local first=#job.points+1
-   for _=1,BUDGET do
-    local index=#job.points+1;local q,reason=ray(p,job,index)
-    if player~=p.player or player.id~=p.player_id then stop(p,'player_changed');return end
-    if not q then emit(p,'refused',reason,job);p.job=nil;break end
-    job.points[index]=q
-    if index==81 then break end
-   end
-   if p.job==job then
+   for _=1,ROWS do
+    local first=#job.points+1
+    for index=first,first+8 do
+     local q,reason=ray(p,job,index)
+     if player~=p.player or player.id~=p.player_id then stop(p,'player_changed');return end
+     if not q then emit(p,'refused',reason,job);p.job=nil;break end
+     job.points[index]=q
+    end
+    if p.job~=job then break end
     local alive,expired,finished=valid(p);if not alive then stop(p,expired);return end
-    if finished-job.started>1.5 then emit(p,'refused','capture_expired',job);p.job=nil
+    if finished-job.started>1.5 then emit(p,'refused','capture_expired',job);p.job=nil;break
     elseif not emit(p,'samples','sampling',job,first)then stop(p,'log_failed');return
-    elseif #job.points==81 then p.tiles=p.tiles+1;emit(p,'captured','sampled',job);p.job=nil end
+    elseif #job.points==81 then p.tiles=p.tiles+1;emit(p,'captured','sampled',job);p.job=nil;break end
    end
   end
  end
- if not schedule(p,p.job and 10 or 100)then stop(p,'timer_unavailable')end
+ if not schedule(p,p.job and 1 or 100)then stop(p,'timer_unavailable')end
 end
 function MineCome.GameplayTerrainEnd(run)
  local p=state.active

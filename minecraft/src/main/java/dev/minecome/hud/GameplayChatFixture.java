@@ -54,7 +54,7 @@ public final class GameplayChatFixture {
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,true);begun=stageAt=System.nanoTime();
     }
     private void create(MinecraftClient c,State s,long now){double elapsed=(now-stageAt)/1e9;switch(stage){
-        case 0 -> {if(!matches(c,s,"creative",0))return;historyBefore=c.inGameHud.getChatHud().getMessageHistory().size();open(c,false);type(c,"MineCome caf\u00e9 \ud83d\ude00");requireText(c,"MineCome caf\u00e9 \ud83d\ude00");edit(c,8);requireText(c,"MineCome caf\u00e9 ");edit(c,0x24);edit(c,0x2e);edit(c,0x23);edit(c,8);requireText(c,"ineCome caf\u00e9");edit(c,0x1b);if(c.currentScreen!=null||c.inGameHud.getChatHud().getMessageHistory().size()!=historyBefore)throw new IllegalStateException("Cancelled Unicode editor text was submitted");editVerified=true;next(now);}
+        case 0 -> {if(!matches(c,s,"creative",0))return;verifyWheel(c);historyBefore=c.inGameHud.getChatHud().getMessageHistory().size();open(c,false);type(c,"MineCome caf\u00e9 \ud83d\ude00");requireText(c,"MineCome caf\u00e9 \ud83d\ude00");edit(c,8);requireText(c,"MineCome caf\u00e9 ");edit(c,0x24);edit(c,0x2e);edit(c,0x23);edit(c,8);requireText(c,"ineCome caf\u00e9");edit(c,0x1b);if(c.currentScreen!=null||c.inGameHud.getChatHud().getMessageHistory().size()!=historyBefore)throw new IllegalStateException("Cancelled Unicode editor text was submitted");editVerified=true;next(now);}
         case 1 -> {open(c,false);type(c,"/gamemode survivaX");edit(c,8);type(c,"l");submit(c,"/gamemode survival");next(now);}
         case 2 -> {if(s.at()<=stageAt||!matches(c,s,"survival",0))return;survivalVerified=true;command(c,"give @s minecraft:stone 7");next(now);}
         case 3 -> {if(s.at()<=stageAt||!matches(c,s,"survival",7))return;giveVerified=true;command(c,"minecome_nonexistent_command");next(now);}
@@ -75,6 +75,23 @@ public final class GameplayChatFixture {
     }}
     private void next(long now){stage++;stageAt=now;}
     private void open(MinecraftClient c,boolean slash){setKey(c,0);movement.suspend(c);key(c,slash?0xbf:'T');if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("Real ChatScreen did not open");requireText(c,slash?"/":"");}
+    private void wheel(MinecraftClient c,int notches,int expectedSlot){
+        var event=new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),6,1,0,0,notches);
+        HudInputProtocol.validateEvent(event,System.currentTimeMillis(),true,true,true,true);
+        ui.apply(c,event);
+        if(c.player.getInventory().selectedSlot!=expectedSlot)throw new IllegalStateException("Hotbar wheel failed for "+notches+" at slot "+expectedSlot);
+    }
+    private void verifyWheel(MinecraftClient c){
+        key(c,'1');wheel(c,1,8);wheel(c,-1,0);wheel(c,-3,3);
+        key(c,'E');
+        if(!HudVanillaUiAdapter.inventory(c.currentScreen))throw new IllegalStateException("Hotbar inventory check failed to open");
+        wheel(c,1,3); // World command arrived after the screen changed.
+        ui.apply(c,new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),6,0,.5f,.5f,-1));
+        if(c.player.getInventory().selectedSlot!=3)throw new IllegalStateException("Inventory scroll leaked into hotbar");
+        key(c,'E');wheel(c,3,0);
+        open(c,false);wheel(c,1,0);edit(c,0x1b);
+        wheel(c,-1,1);key(c,'1');
+    }
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
     private void edit(MinecraftClient c,int code){ui.apply(c,event(10,code));ui.apply(c,event(11,code));editEvents++;}
     private void type(MinecraftClient c,String text){text.codePoints().forEach(cp->{ui.apply(c,event(9,cp));textEvents++;});}
@@ -89,7 +106,7 @@ public final class GameplayChatFixture {
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
     private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{setKey(c,0);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
-        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_chat_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("text_events",textEvents);j.addProperty("edit_events",editEvents);j.addProperty("chat_ticks",chatTicks);j.addProperty("scripted_view_writes",viewWrites);
+        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_chat_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("text_events",textEvents);j.addProperty("edit_events",editEvents);j.addProperty("chat_ticks",chatTicks);if(ui!=null)j.add("hotbar_scroll",ui.hotbarDiagnostics());j.addProperty("scripted_view_writes",viewWrites);
         j.addProperty("editing_verified",editVerified);j.addProperty("cancel_verified",cancelVerified);j.addProperty("invalid_command_recovered",invalidVerified);j.addProperty("chat_suppression_verified",chatSuppressed);j.addProperty("walking_after_chat_verified",walkingVerified);j.addProperty("survival_verified",survivalVerified);j.addProperty("creative_verified",creativeVerified);j.addProperty("give_verified",giveVerified);j.addProperty("resume_verified",resumeVerified);var list=new JsonArray();commands.forEach(list::add);j.add("submitted_commands",list);j.add("movement",movement.evidence(c));if(initial!=null)j.add("initial_position",json(initial));if(ui!=null)j.add("ui",ui.pointerDiagnostics());var s=observed.get();if(s!=null){j.addProperty("game_mode",s.mode());j.addProperty("stone_count",s.stones());j.add("server_position",json(s.position()));}
         if(passed&&expected==null){var w=new JsonObject();w.addProperty("schema",1);w.addProperty("kind","minecome_gameplay_chat_witness_v1");w.addProperty("world_id",save.id().toString());w.addProperty("player_id",playerId.toString());w.addProperty("game_mode",s.mode());w.addProperty("stone_count",s.stones());w.add("position",json(s.position()));pendingWitness.set(w);}result=j;pendingResult.set(j.deepCopy());
     }

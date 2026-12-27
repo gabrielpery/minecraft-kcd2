@@ -311,6 +311,11 @@ public final class HudPhysicalMovementTests {
         reject(()->parse(view(0,NOW)),"zero sequence");reject(()->parse(view(1,NOW+51)),"future source time");
         bad=view(1,NOW);bad.add("forward",vector(0,0,0));var zero=bad;reject(()->parse(zero),"zero camera direction");
         bad=view(1,NOW);bad.add("up",vector(0,-1,0));var parallel=bad;reject(()->parse(parallel),"parallel forward up");
+        for(int sign:new int[]{-1,1}){
+            double a=Math.toRadians(sign*89.95);
+            var steep=view(1,NOW);steep.add("forward",vector(Math.cos(a),0,Math.sin(a)));steep.add("up",vector(-Math.sin(a),0,Math.cos(a)));
+            var extended=parse(steep);check(Math.abs(extended.pitch()+sign*89.95)<.001&&Math.abs(extended.yaw()+90)<.001,"steep Play look preserves walking heading");
+        }
         bad=view(1,NOW);bad.add("forward",vector(0,0,1));bad.add("up",vector(1,0,0));var vertical=bad;reject(()->parse(vertical),"moving camera remains bounded away from vertical");
         bad=view(1,NOW);bad.add("up",vector(0,0,2));var unscaled=bad;reject(()->parse(unscaled),"moving camera still rejects nonunit up");
         bad=view(1,NOW);bad.getAsJsonObject("up").addProperty("extra",0);var extraAxis=bad;reject(()->parse(extraAxis),"moving camera vector keys remain exact");

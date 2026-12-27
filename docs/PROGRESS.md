@@ -1,4 +1,54 @@
-# MineCome progress — 2026-12-22
+# MineCome progress — 2026-12-27
+
+## Play controls, terrain and redstone
+
+[Play controls](GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
+and [terrain](GAMEPLAY_SESSION.md#grow-captured-terrain-during-a-session)
+describe the current limits. Use the pinned Play bundle, an isolated Minecraft
+instance and the supported development build for connected tests.
+
+**Controls and sound.** The Play path retains short movement and jump edges,
+handles release and rearming per key, and routes wheel steps to the hotbar
+or the active Minecraft screen. A steep look can reach both poles. Collision
+and targeting use the confirmed camera view. Play enables the local Minecraft
+effects engine, including steps on sampled ground and inventory cues. Music
+stays off. `-MuteMinecraft` suppresses effects for that launch. Diagnostic
+profiles stay silent unless sounds are explicitly requested.
+
+**Movement.** The first small step can publish as soon as the integrated server
+accepts it. Packet coordinates never supply a pose. A stationary tick can
+contribute up to one tick of unused travel time to a batched move. A falling
+player gets a larger downward velocity allowance, with the original horizontal
+limit. Near a rapid landing the KCD2 head animation can lag several metres.
+The bridge checks the real first-person camera against the current feet and
+the delayed head against at most 250 ms of recent native descent samples.
+Unmounted, alive, linked-entity, camera and source-lease checks still apply.
+
+**Exploration.** Each accepted page supplies an 8 m square of collision.
+The host plans ahead along the route. The client, server and saved hashes
+must agree before the edge opens. The index grows incrementally and queries
+nearby columns for collision and drawing. Reload verifies segmented coverage
+and old flat indexes. The limit of 32,768 pages (about 2.1 km² of sampled
+ground) and the 64 player-block budget are independent. Gaps, steep seams,
+rivers and native structures can still limit a route.
+
+**Separate Minecraft runs.** The redstone test covers all thirteen button
+materials, lamps, redstone blocks, levers, wire, support loss, detachment,
+power propagation, rendering and a command-free reopen. Before and after
+the server admission change, the same 17 fresh and 9 reopened operations
+completed without a rejection. Queue-to-dispatch medians fell from 50/49 ms
+to 15/14 ms. Queue-to-confirmation medians fell from 100/100 ms to 65/64 ms.
+The first confirmed guest world layer followed at 66/65 ms median. These
+intervals exclude physical input, KCD2 composition and display scanout.
+Local evidence under `runtime/evidence`:
+
+- `gameplay-redstone-20261227-180340-44f400f877784765956f6b05838a4341`
+- `gameplay-redstone-20261227-181037-87481c01c7fb4e0ba87cd58aed6c5eb7`
+
+**Two-game checks.** The scripted tests run real Minecraft controls and
+physics with the official KCD2 test world. They have no desktop input or
+capture arm. They cannot establish physical mouse feel, speaker output,
+the final image on either monitor or KCD2 foreground FPS.
 
 ## Grindstones and experience orbs
 

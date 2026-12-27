@@ -18,6 +18,8 @@ final class HudVanillaUiAdapter {
     private OwnedChatScreen ownedChat;
     private final HudAnvilInput anvilName=new HudAnvilInput();
     private boolean closedInventory;
+    private final GameplayHotbarScroll hotbar=new GameplayHotbarScroll();
+    JsonObject hotbarDiagnostics(){return hotbar.evidence();}
     private final HudPointerState pointer=new HudPointerState();
     private Screen pointerScreen;
     private long screenGeneration,cleanupReleases,lateReleasesConsumed,mouseDragCalls,wheelCalls,mouseClickCalls,mouseReleaseCalls;
@@ -59,6 +61,17 @@ final class HudVanillaUiAdapter {
     void apply(MinecraftClient client,HudInputProtocol.Event event){
         synchronizeScreen(client);Screen screen=client.currentScreen;
         if(screen!=null && !pointerScreen(screen) && !transition(screen) && screen!=ownedChat)throw new IllegalStateException("Unowned screen during HUD input");
+        if(event.kind()==6&&event.code()==1){
+            if(!commandsAllowed||!mouseAllowed)throw new IllegalStateException("Gameplay hotbar input is disabled");
+            boolean worldReady=screen==null&&client.getOverlay()==null&&!client.isPaused()&&client.player.isAlive()
+                &&client.player.currentScreenHandler==client.player.playerScreenHandler;
+            int steps=hotbar.consume(event.value(),worldReady,client.options.getDiscreteMouseScroll().getValue(),
+                client.options.getMouseWheelSensitivity().getValue());
+            var inventory=client.player.getInventory();
+            for(int i=0;i<Math.abs(steps);i++)inventory.scrollInHotbar(steps);
+            if(steps!=0)hotbar.selected(inventory.selectedSlot);
+            return;
+        }
         // Keep vanilla's enabled Respawn button authoritative. World keys, chat,
         // E and Escape must not close or bypass death/terrain loading screens.
         if(event.kind()==5 && pointer.awaitingRelease(event.code())){pointer.release(event.code());lateReleasesConsumed++;return;}
@@ -125,6 +138,7 @@ final class HudVanillaUiAdapter {
     }
     void synchronizeScreen(MinecraftClient client){
         requireOwned(client);Screen current=client.currentScreen;
+        if(current!=null)hotbar.reset();
         // Pinned Yarn1.21.1 CraftingScreen wraps the server-opened handler.
         // Keep cursor routing and native movement suppression on the existing
         // inventory state, but never admit a detached/stale crafting screen.

@@ -31,12 +31,12 @@ public final class GameplayProjectileProtocol {
             long seq=integer(j,"seq",1,10_000_000),utc=integer(j,"utc_ms",1,Long.MAX_VALUE),requestUtc=integer(j,"request_utc_ms",1,Long.MAX_VALUE);
             var r=j.getAsJsonObject("reply");keys(r,REPLY);String operation=string(r,"operation"),projectile=string(r,"projectile"),result=string(r,"result"),reason=string(r,"reason");
             if(!Set.of("trace","impact").contains(operation)||!projectile.matches("[0-9a-f]{32}")||reason.length()>128)throw new IOException("Projectile reply operation/identity differs");
-            int segment=(int)integer(r,"segment",1,4096),token=(int)integer(r,"actor_token",0,256);Point contact=point(r.getAsJsonObject("contact")),normal=point(r.getAsJsonObject("normal"));
+            int segment=(int)integer(r,"segment",1,4096),token=(int)integer(r,"actor_token",0,MAX_ACTOR_TOKEN);Point contact=point(r.getAsJsonObject("contact")),normal=point(r.getAsJsonObject("normal"));
             double normalSquared=normal.x()*normal.x()+normal.y()*normal.y()+normal.z()*normal.z();if(normalSquared>1.01)throw new IOException("Projectile normal bounds");
             Actor actor=null;
             if(!r.get("actor").isJsonNull()){
                 var a=r.getAsJsonObject("actor");keys(a,Set.of("token","x","y","z","width","height","health","max_health","alive"));
-                int actorToken=(int)integer(a,"token",1,256);double maximum=number(a,"max_health",.001,1_000_000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
+                int actorToken=(int)integer(a,"token",1,MAX_ACTOR_TOKEN);double maximum=number(a,"max_health",.001,1_000_000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
                 if(actorToken!=token||alive&&health<=0)throw new IOException("Projectile actor identity/health differs");
                 actor=new Actor(actorToken,number(a,"x",-100000,100000),number(a,"y",-100000,100000),number(a,"z",-10000,10000),
                     (float)number(a,"width",.05,4),(float)number(a,"height",.05,8),health,maximum,alive);

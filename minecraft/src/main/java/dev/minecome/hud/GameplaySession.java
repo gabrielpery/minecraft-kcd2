@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import dev.minecome.terrain.GameplayMovement;
 import dev.minecome.terrain.GameplayMovementKeys;
+import dev.minecome.terrain.GameplayInputTiming;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinBase;
 import net.minecraft.client.MinecraftClient;
@@ -39,7 +40,12 @@ public final class GameplaySession {
     private final HudStreamProducer.Identity identity;
     private final boolean standalone=Boolean.getBoolean("minecome.gameplayStandalone");
     private final String fixtureMode=System.getProperty("minecome.gameplayFixture","");
+    private final GameplayAudio audio=new GameplayAudio(!standalone&&fixtureMode.isEmpty()&&Boolean.getBoolean("minecome.gameplaySounds"));
+    static GameplayAudio audio(){var s=active;return s==null?null:s.audio;}
     private final boolean nativeWalkingCheck=Boolean.getBoolean("minecome.gameplayThirdPersonWalkingCheck");
+    private final boolean scriptedWorld=Boolean.getBoolean("minecome.gameplayScriptedWorld");
+    private final int travelMetres=Integer.getInteger("minecome.gameplayTravelMetres",0);
+    private GameplayTravelCheck travelCheck;
     private final boolean chatMode=Boolean.getBoolean("minecome.gameplayChat");
     private final boolean flightMode=Boolean.getBoolean("minecome.gameplayFlight");
     private final boolean handsMode=Boolean.getBoolean("minecome.gameplayHands"); private final boolean worldBlocksMode=Boolean.getBoolean("minecome.gameplayWorldBlocks");
@@ -62,7 +68,12 @@ public final class GameplaySession {
     private HudInputReader input;
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
-    private GameplayMovement movement;
+    private volatile GameplayMovement movement;
+    public static void acceptedPlayerMotion(net.minecraft.server.network.ServerPlayerEntity player){
+        var session=active;
+        var owner=session==null?null:session.movement;
+        if(owner!=null)owner.acceptedMotion(player);
+    }
     private GameplayMovementFixture movementFixture;
     private volatile GameplayBlocks blocks;
     private GameplayAimReader aimReader;
@@ -76,6 +87,7 @@ public final class GameplaySession {
     private GameplayHandsFixture handsFixture; private GameplayWorldBlocksFixture worldBlocksFixture; private int renderedWorldBlocks,renderedEnchantingBooks; private long worldBlockFrames,worldOutlineFrames;
     private GameplayShapesFixture shapesFixture; private GameplayDepthFixture depthFixture;
     private GameplayPlayerFixture playerFixture; private boolean playerFrameRendered; private long playerRenderFrames; private net.minecraft.client.option.Perspective oldPerspective;
+    private GameplayRedstoneFixture redstoneFixture;
     private GameplayConnectedBlocksFixture connectedFixture; private GameplayShapeWalkingFixture shapeWalkingFixture;
     private GameplayNativeWalkingFixture nativeWalkingFixture;
     private GameplayCourtyardWalk courtyardWalk;
@@ -125,6 +137,7 @@ public final class GameplaySession {
     private Object world,player,server;
     private boolean opening,ready,stopping,writerFinished,shutdownRequested,frameTransparent,sessionReportWritten;
     private long readyAt,stopAt,writerAt,inputEvents;
+    private final GameplayInputTiming inputTiming=new GameplayInputTiming();
     private long uiWarmupAt; private int uiWarmupFrames; private boolean uiWarmupComplete;
     private int captureId,lastReadbackId;
     private long sideDraws,sideCulled;
@@ -145,6 +158,15 @@ public final class GameplaySession {
         if(!root.isAbsolute()||!directory.isAbsolute())throw new IllegalArgumentException("Absolute gameplay paths required");
         this.root=root.toRealPath();this.directory=directory.normalize();this.identity=identity;
         Path parent=directory.getParent().toRealPath();
+        if(scriptedWorld){
+            if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
+                    !fixtureMode.isEmpty()||nativeElytraCheck==(travelMetres>0)||nativeWalkingCheck||combatMode||
+                    nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
+                    nativeAnvilCheck||nativeGrindstoneCheck||nativeRespawnCheck||nativeTntCheck||
+                    Boolean.getBoolean("minecome.gameplayCourtyardCheck"))
+                throw new IllegalArgumentException("Scripted world requires a dedicated connected flight test");
+            if(travelMetres>0)travelCheck=new GameplayTravelCheck(parent,identity.run(),travelMetres);
+        }else if(travelMetres!=0)throw new IllegalArgumentException("Travel check requires isolated scripted input");
         if(Boolean.getBoolean("minecome.gameplayCourtyardCheck")){
             if(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||nativeWalkingCheck)throw new IllegalArgumentException("Connected courtyard test required");
             courtyardWalk=new GameplayCourtyardWalk(parent,identity.run());
@@ -218,7 +240,19 @@ public final class GameplaySession {
     }
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
-        try{if(!reconcileRespawn(client))return;if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
+        try{
+            if(input!=null&&stopForClosedInput(client))return;
+            if(!reconcileRespawn(client))return;
+            // END_CLIENT_TICK is too late to affect this movement sample. Drain
+            // the same ordered queue before vanilla polls keys, including any
+            // UI transition that must cancel an earlier world press.
+            if(pendingInput(client)){
+                admitNativeView(client,false);
+                updateCombat(client);
+                inputTick(client);
+                if(stopping)return;
+            }
+            if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(redstoneFixture!=null)redstoneFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
         catch(Exception e){requestStop(client,"movement_failure",e.toString());}
     }
     private boolean reconcileRespawn(MinecraftClient client){
@@ -231,6 +265,10 @@ public final class GameplaySession {
     }
     private boolean owns(MinecraftClient client){return ready&&!stopping&&client.world==world&&client.player==player&&client.getServer()==server&&client.isIntegratedServerRunning();}
     public static boolean preserveBlockBreaking(){var s=active;var client=MinecraftClient.getInstance();return s!=null&&s.blocks!=null&&s.owns(client)&&s.blocks.needsVanillaBreakPreserved(client);}
+    public static boolean buttonFloor(net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
+        var s=active;var blocks=s==null?null:s.blocks;
+        return blocks!=null&&blocks.buttonFloor(world,pos);
+    }
     public static boolean grindstoneFloor(net.minecraft.item.ItemPlacementContext context){
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.grindstoneFloor(context);
@@ -256,13 +294,23 @@ public final class GameplaySession {
         if(s==null||s.blocks==null)return false;
         return s.blocks.interceptVanillaItemStop(client,s.owns(client)&&s.blockAuthorityFresh());
     }
+    /** Called on the client game loop for an integrated-server approval.
+     * Let queued releases or UI changes take precedence over early dispatch. */
+    public static boolean immediateBlockInput(MinecraftClient client,GameplayBlocks owner){
+        var s=active;
+        return s!=null&&s.blocks==owner&&s.owns(client)&&!s.pendingInput(client)&&s.blockAuthorityFresh();
+    }
     private boolean blockAuthorityFresh(){
-        if(stopping||movement==null||movement.terrainTransition()||respawn!=null&&respawn.waiting())return false;
+        if(stopping||movement==null||respawn!=null&&respawn.waiting())return false;
         if(standalone)return true;
+        if(scriptedWorld)return scriptReady()&&nativeView.current()!=null&&nativeView.current().fresh();
         if(input==null||output==null||!input.connected()||input.hostState()!=1)return false;
+        // These are published by independent workers. Sample each once
+        // before taking the clocks so a new heartbeat cannot look future-dated.
+        long beat=input.heartbeat(),observed=input.observedAt(),sent=output.lastPublishedAt();
         long now=System.nanoTime(),utc=System.currentTimeMillis();
-        return utc>=input.heartbeat()&&utc-input.heartbeat()<=250&&now>=input.observedAt()&&now-input.observedAt()<=250_000_000L
-                &&now>=output.lastPublishedAt()&&now-output.lastPublishedAt()<=250_000_000L;
+        return utc>=beat&&utc-beat<=250&&now>=observed&&now-observed<=250_000_000L
+                &&now>=sent&&now-sent<=250_000_000L;
     }
     public static boolean suppressWorld(){var s=active;return s!=null&&(!s.standalone||s.handsMode)&&s.owns(MinecraftClient.getInstance());}
     public static boolean handsEnabled(){var s=active;return s!=null&&s.handsMode&&s.owns(MinecraftClient.getInstance());}
@@ -388,6 +436,7 @@ public final class GameplaySession {
                         });
                         if(fixtureMode.equals("player"))playerFixture=new GameplayPlayerFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"player_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("connected"))connectedFixture=new GameplayConnectedBlocksFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"connected_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
+                        if(fixtureMode.startsWith("redstone"))redstoneFixture=new GameplayRedstoneFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"redstone_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.equals("shape-walking"))shapeWalkingFixture=new GameplayShapeWalkingFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"shape_walking_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.equals("depth"))depthFixture=new GameplayDepthFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"depth_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("shapes"))shapesFixture=new GameplayShapesFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"shapes_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
@@ -407,9 +456,10 @@ public final class GameplaySession {
                 if(client.world==null||client.player==null||!client.isIntegratedServerRunning()||(client.currentScreen!=null&&!HudVanillaUiAdapter.death(client.currentScreen))||client.getOverlay()!=null)return;
                 if(!client.getServer().getSaveProperties().getLevelName().equals(save.saveName()))throw new IllegalStateException("Gameplay world name differs");
                 save.verifyOwnership();world=client.world;player=client.player;server=client.getServer();
+                if(scriptedWorld&&!save.newlyCreated())throw new IOException("Scripted travel requires a fresh world");
                 if(!standalone){ui=new HudVanillaUiAdapter(client,true,chatMode);hideOwnedWindow(client);}
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -449,6 +499,10 @@ public final class GameplaySession {
             admitNativeView(client,false);
             updateCombat(client);
             if(!standalone)inputTick(client);
+            if(travelCheck!=null&&!stopping){
+                var result=travelCheck.tick(client,ui,movement,blocks,nativeView.current(),scriptReady());
+                if(result!=null){fixtureResult=result;requestStop(client,"exploration_check_complete",null);}
+            }
             if(combatFixture!=null&&!stopping)combatFixture.tick(client);
             if(nativeWalkingFixture!=null&&!stopping)nativeWalkingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(courtyardWalk!=null&&!stopping){
@@ -471,9 +525,9 @@ public final class GameplaySession {
             if(blocksFixture!=null&&!stopping)blocksFixture.tick(client);
             if(terrainFixture!=null&&!stopping)terrainFixture.tick(client);
             if(chatFixture!=null&&!stopping)chatFixture.tick(client);
-            if(elytraFixture!=null&&!stopping){if(nativeElytraCheck)elytraFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else elytraFixture.tick(client);}
+            if(elytraFixture!=null&&!stopping){if(nativeElytraCheck)elytraFixture.tick(client,scriptedWorld?scriptReady():input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else elytraFixture.tick(client);}
             if(flightFixture!=null&&!stopping)flightFixture.tick(client);
-            if(playerFixture!=null&&!stopping)playerFixture.tick(client);if(handsFixture!=null&&!stopping)handsFixture.tick(client);if(worldBlocksFixture!=null&&!stopping)worldBlocksFixture.tick(client);if(shapesFixture!=null&&!stopping)shapesFixture.tick(client);if(depthFixture!=null&&!stopping)depthFixture.tick(client);if(connectedFixture!=null&&!stopping)connectedFixture.tick(client);if(shapeWalkingFixture!=null&&!stopping)shapeWalkingFixture.tick(client);
+            if(playerFixture!=null&&!stopping)playerFixture.tick(client);if(handsFixture!=null&&!stopping)handsFixture.tick(client);if(worldBlocksFixture!=null&&!stopping)worldBlocksFixture.tick(client);if(shapesFixture!=null&&!stopping)shapesFixture.tick(client);if(depthFixture!=null&&!stopping)depthFixture.tick(client);if(connectedFixture!=null&&!stopping)connectedFixture.tick(client);if(redstoneFixture!=null&&!stopping)redstoneFixture.tick(client);if(shapeWalkingFixture!=null&&!stopping)shapeWalkingFixture.tick(client);
             if(blocks!=null&&!stopping)blocks.tick(client,blockAuthorityFresh());
             if(movementFixture!=null&&!stopping)movementFixture.tick(client);
             if(fixture!=null&&output.isReady()&&output.publishedFrames()>0&&!stopping)fixture.tick(client);
@@ -512,6 +566,7 @@ public final class GameplaySession {
         if(shapesFixture!=null)captureObservers.add(shapesFixture::captured);
         if(depthFixture!=null)captureObservers.add(depthFixture::captured);
         if(connectedFixture!=null)captureObservers.add(connectedFixture::captured);
+        if(redstoneFixture!=null)captureObservers.add(redstoneFixture::captured);
         if(worldBlocksMode&&captureObservers.isEmpty())readbackPool=new HudLayerPixels.ReadbackPool();
         captureCadence=new GameplayCaptureCadence(readbackPool!=null&&!standalone&&!nativeElytraCheck);
         rawLayers=captureCadence.renderPaced()&&Boolean.getBoolean("minecome.gameplayRawLayers");
@@ -524,7 +579,30 @@ public final class GameplaySession {
         LOG.info("GAMEPLAY_READY run={} world={} newWorld={} standalone={}",identity.run(),save.id(),save.newlyCreated(),standalone);
     }
 
+    private boolean pendingInput(MinecraftClient client){
+        return input!=null&&input.hasEvents()&&input.connected()&&input.hostState()==1&&
+            output!=null&&output.failure()==null&&owns(client)&&System.currentTimeMillis()<identity.expiresUtcMs()&&
+            (respawn==null||!respawn.waiting());
+    }
+
+    private boolean scriptReady(){
+        if(!scriptedWorld||stopping||!windowHideVerified||movement==null||!movement.ready()||
+                output==null||output.failure()!=null||output.publishedFrames()==0)return false;
+        long published=output.lastPublishedAt(),age=System.nanoTime()-published;
+        return age>=0&&age<=250_000_000L&&System.currentTimeMillis()<identity.expiresUtcMs();
+    }
     private void inputTick(MinecraftClient client){
+        if(scriptedWorld){
+            // No native reader, Windows hooks, events or acknowledgements. The
+            // movement controller still checks its own live view and server lease.
+            if(input!=null||!hiddenClientUnfocused(client))throw new IllegalStateException("Scripted client must stay hidden");
+            ui.synchronizeScreen(client);
+            var sample=nativeView.current();
+            boolean live=scriptReady()&&sample!=null&&sample.fresh()&&sample.schema()==3;
+            movement.authority(client,System.nanoTime(),live);
+            if(live)audio.tick(client,movement.surface());else audio.suspend(client);
+            return;
+        }
         if(input==null&&output.publishedFrames()>0){
             input=new HudInputReader(new HudInputProtocol.Identity(identity.run(),output.producerPid(),output.producerStart(),identity.targetPid(),identity.targetStart(),identity.expiresUtcMs()),movementMode,true,blocksMode,chatMode);
             input.start();
@@ -539,9 +617,16 @@ public final class GameplaySession {
             if(!hiddenClientUnfocused(client))throw new IllegalStateException("Gameplay guest window is not hidden and unfocused");
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
             if(now-output.lastPublishedAt()>250_000_000L)throw new IllegalStateException("Gameplay HUD publication stale");
+            audio.tick(client,movement==null?null:movement.surface());
             for(int i=0;i<64;i++){
                 var event=input.poll();if(event==null)break;gate.apply(event,System.currentTimeMillis());
-                if(respawn!=null&&respawn.waiting()){if(event.kind()>=3&&event.kind()<=6)ui.apply(client,event);}
+                if(respawn!=null&&respawn.waiting()){
+                    // The old player's releases still retire physical keys.
+                    // Respawn must not carry a held direction into a new life.
+                    if(event.kind()==2&&movement!=null&&GameplayMovementKeys.movement(event.code()))
+                        movement.event(client,event,System.nanoTime());
+                    else if(event.kind()>=3&&event.kind()<=6)ui.apply(client,event);
+                }
                 else if(chatMode&&event.kind()>=9){
                     if(combat!=null)combat.suspend(client);
                     if(blocks!=null)blocks.suspend(client);
@@ -553,10 +638,20 @@ public final class GameplaySession {
                 else if(movement!=null&&event.kind()<=2&&GameplayMovementKeys.movement(event.code())){
                     if(flightMode||HudMovementKeys.movement(event.code()))movement.event(client,event,System.nanoTime());
                 }
-                else{if(event.kind()<=2&&(event.code()==0x45||event.code()==0x1b||chatMode&&(event.code()==0x54||event.code()==0xbf))){if(combat!=null)combat.suspend(client);if(blocks!=null)blocks.suspend(client);if(movement!=null)movement.suspend(client);}ui.apply(client,event);}
+                else{
+                    // A key-up can arrive after the screen has already closed
+                    // and a fresh walk has started. Only down opens/closes UI.
+                    if(event.kind()==1&&(event.code()==0x45||event.code()==0x1b||chatMode&&GameplayChatInput.opens(event.code()))){
+                        if(combat!=null)combat.suspend(client);
+                        if(blocks!=null)blocks.suspend(client);
+                        if(movement!=null)movement.suspend(client);
+                    }
+                    ui.apply(client,event);
+                }
+                inputTiming.add(event.capturedUtcMs(),System.currentTimeMillis());
                 inputEvents++;
             }
-        }
+        }else audio.suspend(client);
         input.acknowledge(new HudInputReader.Acknowledgement(gate.sequence(),System.currentTimeMillis(),1,
                 ui.inputMode(client.currentScreen),client.player.getInventory().selectedSlot));
     }
@@ -691,6 +786,7 @@ public final class GameplaySession {
         else if(s.playerFixture!=null){view=s.playerFixture.view();ray=s.playerFixture.renderAim();}
         else if(s.depthFixture!=null){view=s.depthFixture.view();ray=s.depthFixture.renderAim();}
         else if(s.connectedFixture!=null){view=s.connectedFixture.view();ray=s.connectedFixture.renderAim();}
+        else if(s.redstoneFixture!=null){view=s.redstoneFixture.view();ray=s.redstoneFixture.renderAim();}
         else if(s.shapeWalkingFixture!=null){view=s.shapeWalkingFixture.view();ray=s.shapeWalkingFixture.renderAim();}
         else if(s.shapesFixture!=null){view=s.shapesFixture.view();ray=s.shapesFixture.renderAim();}
         else if(s.worldBlocksFixture!=null){view=s.worldBlocksFixture.view();ray=s.worldBlocksFixture.renderAim();}
@@ -759,6 +855,7 @@ public final class GameplaySession {
     public static void preserveWorldLayers(WorldFrame frame){
         var s=active;if(!worldBlocksEnabled()||!s.frameTransparent)return;
         // Snapshot the exact view submitted above, never a newer camera-reader tick.
+        if(frame!=null)s.blocks.worldFrame(frame.blocks());
         s.frameWorldCamera=frame==null?null:worldCamera(frame);
         if(frame!=null&&frame.cameraUtcMs()>0&&s.orientationFeedback())
             s.frameWorldCamera.addProperty("orientation_echo",true);
@@ -805,7 +902,20 @@ public final class GameplaySession {
                 pollReadbacks();
                 if(lastReadbackId==captureId)preDrawCompletions++;
             }
+            if(owns(client)){
+                if(movement!=null)movement.frameTerrain(client);
+                if(worldBlocksMode&&blocks!=null)blocks.frameConfirmation(client);
+            }
             admitNativeView(client,true);
+            if(travelCheck!=null)travelCheck.frame(client,movement,nativeView.current(),scriptReady());
+            // The client thread renders more frequently than Minecraft ticks.
+            // UI and hotbar feedback need not wait for the next simulation
+            // tick. Movement stays latched for the next vanilla input sample.
+            if(pendingInput(client)){
+                updateCombat(client);
+                inputTick(client);
+                if(stopping)return;
+            }
         }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
@@ -873,6 +983,7 @@ public final class GameplaySession {
         }if(worldBlocksFixture!=null){var stage=worldBlocksFixture.captureStage();if(stage!=null)meta.addProperty("world_blocks_fixture_stage",stage);}
         if(shapesFixture!=null){var stage=shapesFixture.captureStage();if(stage!=null)meta.addProperty("world_blocks_fixture_stage",stage);}
         if(connectedFixture!=null){var stage=connectedFixture.captureStage();if(stage!=null)meta.addProperty("world_blocks_fixture_stage",stage);}
+        if(redstoneFixture!=null){var stage=redstoneFixture.captureStage();if(stage!=null)meta.addProperty("world_blocks_fixture_stage",stage);}
         if(depthFixture!=null){var stage=depthFixture.captureStage();if(stage!=null)meta.addProperty("world_blocks_fixture_stage",stage);}
         if(playerFixture!=null){var stage=playerFixture.captureStage();if(stage!=null){meta.addProperty("player_fixture_stage",stage);meta.add("player_fixture_motion",playerFixture.captureState());}}
         if(nativeWalkingFixture!=null){var stage=nativeWalkingFixture.captureStage();if(stage!=null){meta.addProperty("native_walking_stage",stage);meta.add("native_walking_motion",nativeWalkingFixture.captureState(client));}}
@@ -897,8 +1008,11 @@ public final class GameplaySession {
         var e=new JsonObject();e.addProperty("schema",1);e.addProperty("kind","minecome_gameplay_session_v1");e.addProperty("run",identity.run());
         e.addProperty("standalone",standalone);e.addProperty("persistent_world",true);e.addProperty("save",GameplayWorld.SAVE_NAME);
         if(save!=null){e.addProperty("world_id",save.id().toString());e.addProperty("new_world",save.newlyCreated());}
+        e.add("capture_to_client_dispatch",inputTiming.json());
+        e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
         e.addProperty("input_connected",inputConnectedSeen);e.addProperty("input_armed_seen",inputArmedSeen);
+        e.addProperty("scripted_world",scriptedWorld);
         e.addProperty("active_ms",readyAt==0?0:(System.nanoTime()-readyAt)/1_000_000);e.addProperty("bootstrap_ground","vanilla_superflat");
         JsonObject motion=movement==null?null:movement.evidence(client);
         boolean attached=motion!=null&&motion.get("ready").getAsBoolean();
@@ -920,7 +1034,7 @@ public final class GameplaySession {
         e.addProperty("native_perspective_requested",desiredPerspective);if(nativePerspectiveObserved)e.addProperty("native_perspective_last_acknowledged",lastAcknowledgedPerspective);
         e.addProperty("inventory_prepared_before_input",uiWarmupComplete);e.addProperty("inventory_preparation_frames",uiWarmupFrames);
         if(worldBlocksMode)e.addProperty("terrain_depth_render_frames",terrainDepthFrames);
-        if(ui!=null&&chatMode)e.add("chat_input",ui.chatDiagnostics());
+        if(ui!=null&&chatMode){e.add("chat_input",ui.chatDiagnostics());e.add("hotbar_scroll",ui.hotbarDiagnostics());}
         e.addProperty("normal_shutdown_requested",stopping);e.addProperty("controls_released",gate.heldKeyCount()==0&&gate.heldButtonCount()==0);
         e.addProperty("producer_finished",output!=null&&output.isFinished());e.addProperty("producer_failure",output==null?null:output.failure());
         if(!standalone){
@@ -953,6 +1067,7 @@ public final class GameplaySession {
     }
     private void requestStop(MinecraftClient client,String reason,String problem){
         if(stopping)return;stopReason=reason;failure=problem;
+        audio.suspend(client);
         if(nativeWalkingFixture!=null)nativeWalkingFixture.close();
         if(incomingCombatFixture!=null)incomingCombatFixture.close();
         // End the host pose lease before draining asynchronous collision/input
@@ -964,7 +1079,7 @@ public final class GameplaySession {
             Files.writeString(temporary,notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
             Files.move(temporary,directory.getParent().resolve("gameplay-stopping.json"),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         }catch(Exception e){if(failure==null)failure="Stop notice: "+e;}
-        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
+        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(redstoneFixture!=null)redstoneFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(movementFixture!=null)movementFixture.close();if(movement!=null){if(failure==null)movement.close(client);else movement.abort(client,failure);}}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(ui!=null)ui.releaseAndClose(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         gate.releaseAll();

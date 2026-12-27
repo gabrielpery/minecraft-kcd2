@@ -48,6 +48,7 @@ public final class HudInputReader implements AutoCloseable {
         this.identity=identity;this.movement=movement;this.gameplay=gameplay;this.blocks=blocks;this.chat=chat;
     }
     public synchronized void start(){if(worker!=null)throw new IllegalStateException("Input reader cannot restart");worker=new Thread(this::read,"MineComeHudInputReader");worker.start();}
+    public boolean hasEvents(){return !queue.isEmpty();}
     public HudInputProtocol.Event poll(){return queue.poll();}
     public HudInputProtocol.Orientation orientation(){
         var sample=orientation;

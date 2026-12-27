@@ -40,6 +40,7 @@ public final class GameplayFlightFixture {
     private HudVanillaUiAdapter ui;
     private long begun,stageAt,sequence,textEvents,flightTicks,inventoryTicks,chatTicks;
     private int stage,stageTicks;
+    private boolean toggled,originalSprint,originalSneak;
     private boolean finished,takeoffVerified,ascentVerified,descentVerified,horizontalVerified,sprintVerified,
         inventoryVerified,chatVerified,landingVerified,modeChangeVerified,resumeVerified,secondTakeoffVerified,fallingSaveVerified,fallDamageVerified,fallDistanceVerified,loginGraceVerified;
     private Vec3d initial,baseline;
@@ -94,6 +95,13 @@ public final class GameplayFlightFixture {
             throw new IllegalStateException("Flight fixture requires integrated client");
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();
         ui=new HudVanillaUiAdapter(c,true,true);begun=stageAt=System.nanoTime();
+        if(mode.equals("flight")){
+            originalSprint=c.options.getSprintToggled().getValue();
+            originalSneak=c.options.getSneakToggled().getValue();
+            toggled=true;
+            c.options.getSprintToggled().setValue(true);
+            c.options.getSneakToggled().setValue(true);
+        }
     }
     private void create(MinecraftClient c,State s,long now){switch(stage){
         case 0 -> {command(c,"gamemode survival");next(now);}
@@ -212,10 +220,19 @@ public final class GameplayFlightFixture {
     private static double horizontal(Vec3d a,Vec3d b){return Math.hypot(a.x-b.x,a.z-b.z);}
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
+    private void restoreOptions(MinecraftClient c){
+        if(!toggled)return;
+        c.options.getSprintToggled().setValue(originalSprint);
+        c.options.getSneakToggled().setValue(originalSneak);
+        toggled=false;
+    }
     private void complete(MinecraftClient c,boolean passed,String error){
         if(result!=null||finished)return;
         try{keys(c);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
-        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_flight_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);
+        boolean toggleRelease=toggled&&!c.options.sprintKey.isPressed()&&!c.options.sneakKey.isPressed();
+        if(toggled&&passed&&!toggleRelease){passed=false;error="Sticky flight controls not released";}
+        restoreOptions(c);
+        var j=new JsonObject();j.addProperty("toggle_release",toggleRelease);j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_flight_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);
         j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("ability_writes_used",false);j.addProperty("position_writes_used",false);
         j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("stage_ticks",stageTicks);j.addProperty("text_events",textEvents);j.addProperty("flight_ticks",flightTicks);j.addProperty("inventory_ticks",inventoryTicks);j.addProperty("chat_ticks",chatTicks);j.addProperty("scripted_view_writes",viewWrites);j.addProperty("max_altitude",maxAltitude);j.addProperty("normal_peak_speed",normalPeakSpeed);j.addProperty("sprint_peak_speed",sprintPeakSpeed);
         j.addProperty("takeoff_verified",takeoffVerified);j.addProperty("ascent_verified",ascentVerified);j.addProperty("descent_verified",descentVerified);j.addProperty("horizontal_verified",horizontalVerified);j.addProperty("sprint_verified",sprintVerified);j.addProperty("inventory_suppression_verified",inventoryVerified);j.addProperty("chat_suppression_verified",chatVerified);j.addProperty("landing_verified",landingVerified);j.addProperty("mode_change_verified",modeChangeVerified);j.addProperty("second_takeoff_verified",secondTakeoffVerified);j.addProperty("resume_verified",resumeVerified);
@@ -230,5 +247,5 @@ public final class GameplayFlightFixture {
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("source_kind","standalone_hud_physical_view_fixture");j.addProperty("run",identity.run());j.addProperty("patch_run",movement.surface().run());j.addProperty("patch_sha256",movement.surface().sha256());j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("seq",++seq);j.addProperty("utc_ms",System.currentTimeMillis());j.add("forward",json(new Vec3d(1,0,0)));j.add("up",json(new Vec3d(0,0,1)));
         Path temp=directory.resolve("host-view-fixture.tmp");Files.writeString(temp,j.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);if(HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json")))viewWrites++;Thread.sleep(25);
     }}catch(Exception e){failure.compareAndSet(null,e.toString());}}
-    public void close(){if(closing)return;closing=true;var c=MinecraftClient.getInstance();if(c.isOnThread()&&c.player==player){keys(c);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}}
+    public void close(){if(closing)return;closing=true;var c=MinecraftClient.getInstance();if(c.isOnThread()&&c.player==player){keys(c);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}if(c.isOnThread())restoreOptions(c);}
 }

@@ -1,10 +1,19 @@
-# Resume checkpoint — 22 December 2026
+# Resume checkpoint — 27 December 2026
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-anvil-20261222`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-wheel-20261227`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
+
+The current launcher requests terrain as the player travels, enables effects
+unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world
+palette now covers redstone blocks, lamps, buttons, levers and dust. Read the
+[Play checkpoint](PROGRESS.md#play-controls-terrain-and-redstone) before
+repeating any diagnostics. Use `Test-KcdExploration.ps1` and
+`Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended
+two-game checks. These drive the official game APIs and the guest controls.
+They cannot measure the user's physical keyboard, speaker output or scanout.
 
 Enchanting, bookshelves and the floating book work. Henry's character slot
 now stays suppressed across Play views. See the [latest evidence](PROGRESS.md#enchanting-and-kcd2-player-visibility).
@@ -30,9 +39,9 @@ armor trim rendering, canceled previews and command-free reload.
 
 ## Performance checkpoint
 
-The PowerShell bridge pass is complete. Pause tuning unless a new regression
-or a reproducible bottleneck justifies another comparison. The final walk
-ran at 102.11 KCD2 FPS and 59.17 published Minecraft FPS with 12 / 18 ms
+The figures here refer to the earlier foreground walk. For the newer
+isolated control and terrain measurements see the Play checkpoint above.
+That foreground walk ran at 102.11 KCD2 FPS and 59.17 published Minecraft FPS with 12 / 18 ms
 median / p95 direction age. All 2,983 measured turn frames reprojected.
 See [the final comparison](PROGRESS.md#powershell-bridge-and-stopping-point-for-tuning).
 

@@ -35,14 +35,14 @@ public final class GameplayBlastProtocol {
             var actors=new ArrayList<VisibleActor>();var tokens=new HashSet<Integer>();
             for(var value:array(r,"actors",8)){
                 var a=value.getAsJsonObject();keys(a,Set.of("token","x","y","z","width","height","health","max_health","alive","exposure"));
-                int token=(int)integer(a,"token",1,256);if(!tokens.add(token))throw new IOException("Duplicate blast actor");
+                int token=(int)integer(a,"token",1,MAX_ACTOR_TOKEN);if(!tokens.add(token))throw new IOException("Duplicate blast actor");
                 double max=number(a,"max_health",.001,1_000_000),health=number(a,"health",.001,max);if(!bool(a,"alive"))throw new IOException("Dead blast actor grant");
                 var actor=new Actor(token,number(a,"x",-100000,100000),number(a,"y",-100000,100000),number(a,"z",-10000,10000),(float)number(a,"width",.05,4),(float)number(a,"height",.05,8),health,max,true);
                 String mask=string(a,"exposure");if(mask.isEmpty()||mask.length()>128||!mask.matches("[01]+"))throw new IOException("Blast exposure bits invalid");actors.add(new VisibleActor(actor,mask));
             }
             var outcomes=new ArrayList<Outcome>();tokens.clear();
             for(var value:array(r,"outcomes",8)){
-                var o=value.getAsJsonObject();keys(o,Set.of("actor_token","result","reason","before","after"));int token=(int)integer(o,"actor_token",1,256);if(!tokens.add(token))throw new IOException("Duplicate blast outcome");
+                var o=value.getAsJsonObject();keys(o,Set.of("actor_token","result","reason","before","after"));int token=(int)integer(o,"actor_token",1,MAX_ACTOR_TOKEN);if(!tokens.add(token))throw new IOException("Duplicate blast outcome");
                 String status=string(o,"result"),why=string(o,"reason");if(!Set.of("damaged","no_damage","rejected").contains(status)||why.length()>128)throw new IOException("Blast outcome result differs");
                 Double before=o.get("before").isJsonNull()?null:number(o,"before",0,1_000_000),after=o.get("after").isJsonNull()?null:number(o,"after",0,1_000_000);
                 if(!status.equals("rejected")&&(before==null||after==null||after>before+.01))throw new IOException("Blast outcome health differs");outcomes.add(new Outcome(token,status,why,before,after));

@@ -15,6 +15,9 @@ import java.util.*;
 public final class GroundPatch implements GroundSurface {
     public static final int GRID_SIZE=5,WIDE_GRID_SIZE=9,MAX_BYTES=65_536;
     public static final double ANCHOR_Y=64,THICKNESS=0.5;
+    // Absolute terrain range -56..288 fits the saved overworld and leaves
+    // room for the floor, the player and construction above the highest hit.
+    static final double EXPLORE_MIN=-120,EXPLORE_MAX=224,EXPLORE_STEP=8;
     public record Point(int index,double x,double y,double z,double nx,double ny,double nz) {}
     public record Slab(double minX,double minY,double minZ,double maxX,double maxY,double maxZ) {}
     public record Cell(int x,int y,int z,double minY,double maxY) {}
@@ -23,28 +26,60 @@ public final class GroundPatch implements GroundSurface {
     private final int gridSize;
     private final List<Point> points;
     private final List<Slab> slabs;
-    private final List<Cell> cells;
-    private GroundPatch(String run,String sourceKind,String sha256,double cx,double cy,double cz,int gridSize,List<Point> points) {
+    private volatile List<Cell> cells;
+    private GroundPatch(String run,String sourceKind,String sha256,double cx,double cy,double cz,int gridSize,List<Point> points,double thickness) {
         this.run=run;this.sourceKind=sourceKind;this.sha256=sha256;
         this.gridSize=gridSize;int half=(gridSize-1)/2;
         centerX=cx;centerY=cy;centerZ=cz;this.points=List.copyOf(points);
-        var slabs=new ArrayList<Slab>();var cells=new ArrayList<Cell>();
+        var slabs=new ArrayList<Slab>((gridSize-1)*(gridSize-1));
         for(int row=0;row<gridSize-1;row++)for(int col=0;col<gridSize-1;col++) {
             double height=(points.get(row*gridSize+col).z()+points.get(row*gridSize+col+1).z()+
                     points.get((row+1)*gridSize+col).z()+points.get((row+1)*gridSize+col+1).z())/4;
             double top=ANCHOR_Y+height-cz;int x=col-half,z=half-1-row;
-            slabs.add(new Slab(x,top-THICKNESS,z,x+1,top,z+1));
-            for(int y=(int)Math.floor(top-THICKNESS);y<(int)Math.ceil(top);y++)
-                cells.add(new Cell(x,y,z,Math.max(0,top-THICKNESS-y),Math.min(1,top-y)));
+            // The deepest legal surface is -56. A cliff elsewhere on the
+            // page can thicken every slab to eight blocks. Keep the bottom
+            // out of the four vanilla flat-world layers (-64 through -61).
+            slabs.add(new Slab(x,Math.max(-60,top-thickness),z,x+1,top,z+1));
         }
-        this.slabs=List.copyOf(slabs);this.cells=List.copyOf(cells);
+        this.slabs=List.copyOf(slabs);
+    }
+    private GroundPatch(GroundPatch source,List<Slab> relative){
+        run=source.run;sourceKind=source.sourceKind;sha256=source.sha256;gridSize=source.gridSize;
+        centerX=source.centerX;centerY=source.centerY;centerZ=source.centerZ;
+        points=source.points;slabs=relative;
+    }
+    /** Keep one set of slabs per admitted page. A tile's diagnostic API
+     * still exposes local coordinates while collision reads global slabs
+     * directly. The view must never retain the original patch. */
+    static GroundPatch relativeView(GroundPatch source,int dx,int dz,List<Slab> global){
+        List<Slab> relative=new AbstractList<>(){
+            @Override public int size(){return global.size();}
+            @Override public Slab get(int index){
+                var s=global.get(index);
+                return new Slab(s.minX()-dx,s.minY(),s.minZ()-dz,s.maxX()-dx,s.maxY(),s.maxZ()-dz);
+            }
+        };
+        return new GroundPatch(source,relative);
+    }
+    static List<Cell> cellsFor(List<Slab> slabs){
+        var cells=new ArrayList<Cell>(slabs.size()*2);
+        for(var s:slabs){
+            int x=(int)s.minX(),z=(int)s.minZ();
+            for(int y=(int)Math.floor(s.minY());y<(int)Math.ceil(s.maxY());y++)
+                cells.add(new Cell(x,y,z,Math.max(0,s.minY()-y),Math.min(1,s.maxY()-y)));
+        }
+        return List.copyOf(cells);
     }
     public String run(){return run;}
     public String sourceKind(){return sourceKind;}
     public String sha256(){return sha256;}
     public List<Point> points(){return points;}
     public List<Slab> slabs(){return slabs;}
-    public List<Cell> cells(){return cells;}
+    public List<Cell> cells(){
+        var result=cells;
+        if(result==null)cells=result=cellsFor(slabs);
+        return result;
+    }
     public double centerX(){return centerX;}
     public double centerY(){return centerY;}
     public double centerZ(){return centerZ;}
@@ -80,6 +115,12 @@ public final class GroundPatch implements GroundSurface {
         return parse(data,false);
     }
     public static GroundPatch parse(byte[] data,boolean wide) throws IOException {
+        return parse(data,wide,false);
+    }
+    static GroundPatch explorationTile(byte[] data)throws IOException{
+        return parse(data,true,true);
+    }
+    private static GroundPatch parse(byte[] data,boolean wide,boolean exploration) throws IOException {
         if(data.length==0 || data.length>MAX_BYTES)throw new IOException("Invalid ground patch byte count");
         String json;
         try{json=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -109,26 +150,35 @@ public final class GroundPatch implements GroundSurface {
                 if(index<1 || index>count || points[index-1]!=null)throw new IllegalArgumentException("Invalid/duplicate point index");
                 double x=coordinate(p,"x"),y=coordinate(p,"y"),z=coordinate(p,"z");
                 int row=(index-1)/grid,col=(index-1)%grid;
-                if(!sampleCoordinate(x,cx+col-half) || !sampleCoordinate(y,cy+row-half) || Math.abs(z-cz)>8)
+                if(!sampleCoordinate(x,cx+col-half) || !sampleCoordinate(y,cy+row-half) ||
+                    (exploration ? z-cz<EXPLORE_MIN||z-cz>EXPLORE_MAX : Math.abs(z-cz)>8))
                     throw new IllegalArgumentException("Point outside exact sampled grid/height bounds");
                 double nx=number(p,"nx"),ny=number(p,"ny"),nz=number(p,"nz");
                 double length=nx*nx+ny*ny+nz*nz;
-                if(Math.abs(length-1)>0.05 || nz<0.5)throw new IllegalArgumentException("Non-unit or steep/downward terrain normal");
+                if(Math.abs(length-1)>0.05 || nz<(exploration?.1:.5))throw new IllegalArgumentException("Non-unit or steep/downward terrain normal");
                 if(p.has("valid") && !bool(p,"valid") || p.has("result") && !string(p,"result").equals("hit"))
                     throw new IllegalArgumentException("Invalid terrain sample");
                 points[index-1]=new Point(index,x,y,z,nx,ny,nz);
             }
-            // Large discontinuities are outside this deliberately small vanilla-walking probe.
+            // An edge over half a block is real, non-walkable geometry. Keep
+            // it solid for jumps and flight instead of rejecting the tile.
+            double maxStep=0;
             for(int row=0;row<grid;row++)for(int col=0;col<grid;col++) {
                 double z=points[row*grid+col].z();
-                if(col<grid-1 && Math.abs(z-points[row*grid+col+1].z())>0.5 || row<grid-1 && Math.abs(z-points[(row+1)*grid+col].z())>0.5)
-                    throw new IllegalArgumentException("Adjacent height step exceeds bounded probe limit0.5m");
+                if(col<grid-1)maxStep=Math.max(maxStep,Math.abs(z-points[row*grid+col+1].z()));
+                if(row<grid-1)maxStep=Math.max(maxStep,Math.abs(z-points[(row+1)*grid+col].z()));
             }
+            if(maxStep>(exploration?EXPLORE_STEP:THICKNESS))
+                throw new IllegalArgumentException("Adjacent height step exceeds surface limit");
             String kind="unspecified_file";
             if(root.has("provenance"))kind=string(object(root.get("provenance"),"provenance"),"kind");
             if(!kind.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("Invalid provenance kind");
             String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-            return new GroundPatch(run,kind,hash,cx,cy,cz,grid,Arrays.asList(points));
+            // Retain the original half-block and two-block collision pages.
+            // For a measured cliff, cover the adjacent column all the way down,
+            // without multiplying every historical page by the worst-case depth.
+            double thickness=maxStep>2?Math.ceil(maxStep):maxStep>THICKNESS?2:THICKNESS;
+            return new GroundPatch(run,kind,hash,cx,cy,cz,grid,Arrays.asList(points),thickness);
         }catch(IllegalArgumentException|IllegalStateException|NoSuchAlgorithmException e){throw new IOException("Invalid ground patch: "+e.getMessage(),e);}
     }
     private static JsonElement readJson(JsonReader reader,int depth,int[] count) throws IOException {

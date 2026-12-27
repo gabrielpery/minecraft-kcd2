@@ -23,7 +23,7 @@ function Read-GameplayProjectileRequest([string]$Path,$Identity,[long]$Now){
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50))){throw 'Projectile request clock/sequence invalid.'}
     $r=$v.request;Assert-GameplayCombatKeys $r @('operation','projectile','segment','from','to','actor_token','damage_mc','damage_fraction')
     if($r.operation -cnotin @('trace','impact') -or $r.projectile -isnot [string] -or $r.projectile -cnotmatch '^[0-9a-f]{32}$' -or
-        -not(Test-GameplayCombatInteger $r.segment 1 4096) -or -not(Test-GameplayCombatInteger $r.actor_token 0 256) -or
+        -not(Test-GameplayCombatInteger $r.segment 1 4096) -or -not(Test-GameplayCombatToken $r.actor_token 0) -or
         -not(Test-GameplayCombatNumber $r.damage_mc) -or $r.damage_mc -lt 0 -or $r.damage_mc -gt 1000 -or
         -not(Test-GameplayCombatNumber $r.damage_fraction) -or $r.damage_fraction -lt 0 -or $r.damage_fraction -gt 50 -or
         [Math]::Abs($r.damage_mc/20-$r.damage_fraction) -gt .00001){throw 'Projectile request payload invalid.'}
@@ -82,7 +82,7 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
         $Receipt.active -isnot [bool] -or -not $Receipt.active -or $Receipt.event -cne ('projectile_'+$request.operation) -or
         -not(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or $Receipt.seq -ne $pending.seq -or $Receipt.projectile -cne $request.projectile -or
         -not(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or $Receipt.segment -ne $request.segment -or $Receipt.reason -isnot [string] -or $Receipt.reason.Length -gt 80 -or
-        $Receipt.reason -cnotmatch '^[a-z_]*$' -or -not(Test-GameplayCombatInteger $Receipt.actor_token 0 256)){throw 'Projectile acknowledgement identity differs.'}
+        $Receipt.reason -cnotmatch '^[a-z_]*$' -or -not(Test-GameplayCombatToken $Receipt.actor_token 0)){throw 'Projectile acknowledgement identity differs.'}
     Assert-GameplayProjectilePoint $Receipt.contact;Assert-GameplayProjectilePoint $Receipt.normal
     foreach($axis in @('x','y','z')){if([Math]::Abs($Receipt.normal.$axis) -gt 1.00001){throw 'Projectile normal invalid.'}}
     $allowed=if($request.operation -ceq 'trace'){@('clear','scenery','actor','rejected')}else{@('damaged','no_damage','rejected')}
@@ -99,7 +99,7 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     $hasActor=$Receipt.result -ceq 'actor' -or $Receipt.result -cin @('damaged','no_damage') -or ($Receipt.result -ceq 'rejected' -and $Receipt.reason -ceq 'damage_unconfirmed')
     if($hasActor){
         $a=$Receipt.actor;Assert-GameplayCombatKeys $a @('token','x','y','z','width','height','health','max_health','alive')
-        if(-not(Test-GameplayCombatInteger $a.token 1 256) -or $a.token -ne $Receipt.actor_token -or $a.alive -isnot [bool] -or ($Receipt.result -ceq 'actor' -and -not $a.alive)){throw 'Projectile actor identity invalid.'}
+        if(-not(Test-GameplayCombatToken $a.token) -or $a.token -ne $Receipt.actor_token -or $a.alive -isnot [bool] -or ($Receipt.result -ceq 'actor' -and -not $a.alive)){throw 'Projectile actor identity invalid.'}
         foreach($field in @('x','y','z','width','height','health','max_health')){if(-not(Test-GameplayCombatNumber $a.$field)){throw 'Projectile actor numeric field invalid.'}}
         if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 8 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Projectile actor bounds invalid.'}
     }elseif($null -ne $Receipt.actor){throw 'Unexpected projectile actor snapshot.'}

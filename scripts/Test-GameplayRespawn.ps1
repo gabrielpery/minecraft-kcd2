@@ -29,7 +29,7 @@ try{
    $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
    $b.failure -or $b.pending -or $b.owned_count -ne 1 -or -not $b.cleanup_complete -or -not $b.controls_released){throw 'Respawn terrain/block cleanup differs.'}
   if($phase -ceq 'respawn'){
-   foreach($flag in @('death_verified','death_drops_verified','respawn_button_verified','respawn_verified','construction_preserved_verified','walking_after_respawn_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing respawn capability: $flag"}}
+   foreach($flag in @('terrain_during_death','terrain_prefetch_verified','death_verified','death_drops_verified','respawn_button_verified','respawn_verified','construction_preserved_verified','walking_after_respawn_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing respawn capability: $flag"}}
    if(-not $s.new_world -or $b.places -ne 1 -or $s.respawn.client_rebound_epoch -ne 1 -or $s.respawn.respawn_ack_epoch -ne 1 -or $s.fixture.pointer.mouse_click_calls -lt 1){throw 'Production placement/respawn/UI path was not exercised.'}
    $names=@('dead','respawned')
   }else{

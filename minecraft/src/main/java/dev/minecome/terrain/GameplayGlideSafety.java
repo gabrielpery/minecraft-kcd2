@@ -19,7 +19,7 @@ public final class GameplayGlideSafety {
         final ClientWorld world;
         GroundSurface surface;
         boolean held=true;
-        long travelTicks,heldTicks,stepChecks,acceptedSteps,boundaryHolds;
+        long travelTicks,heldTicks,stepChecks,acceptedSteps,boundaryHolds,clippedSteps;
         String lastReason="held";
         Ownership(ClientPlayerEntity player,GroundSurface surface){this.player=player;world=(ClientWorld)player.getWorld();this.surface=surface;}
     }
@@ -74,6 +74,36 @@ public final class GameplayGlideSafety {
     private static boolean refuse(Ownership own,String reason){
         own.boundaryHolds++;own.lastReason=reason;own.player.setVelocity(Vec3d.ZERO);return true;
     }
+    /** Last line of defence after vanilla acceleration, boosts and knockback.
+     * Checking input alone misses drift after key-up and the instant Creative
+     * flight changes to ordinary falling. Let vanilla resolve all solid hits. */
+    public static Vec3d limitStep(ClientPlayerEntity player,Vec3d step){
+        var own=owned(player);
+        if(own==null||!(own.surface instanceof GameplayTerrain terrain))return step;
+        var safe=clip(terrain,player.getPos(),step);
+        if(safe!=step){
+            own.clippedSteps++;
+            var v=player.getVelocity();
+            player.setVelocity(step.x==safe.x?v.x:0,step.y==safe.y?v.y:0,step.z==safe.z?v.z:0);
+        }
+        return safe;
+    }
+    static Vec3d clip(GameplayTerrain terrain,Vec3d pos,Vec3d step){
+        if(!finite(step)||!finite(pos))return Vec3d.ZERO;
+        double dy=Math.min(step.y,Math.max(0,GameplayBoundary.ceiling(terrain)-pos.y));
+        if((step.x==0&&step.z==0)||covered(terrain,pos,step.x,step.z))
+            return dy==step.y?step:new Vec3d(step.x,dy,step.z);
+        // Each remaining axis must be safe together with the other one, even
+        // at an inside corner. Never add speed or drop gravity on a refused step.
+        double dx=step.x,dz=step.z;
+        if(!covered(terrain,pos,dx,0))dx=0;
+        if(!covered(terrain,pos,dx,dz))dz=0;
+        return new Vec3d(dx,dy,dz);
+    }
+    private static boolean covered(GameplayTerrain terrain,Vec3d p,double x,double z){
+        return terrain.containsRectangle(p.x+Math.min(0,x)-RADIUS,p.z+Math.min(0,z)-RADIUS,
+            p.x+Math.max(0,x)+RADIUS,p.z+Math.max(0,z)+RADIUS);
+    }
     /** Full one-tick sweep, including interior holes; descending contact is resolved by vanilla collision. */
     static String refusal(GroundSurface surface,Vec3d position,Vec3d step){
         if(surface==null||!finite(position)||!finite(step))return "invalid_motion";
@@ -83,7 +113,7 @@ public final class GameplayGlideSafety {
         boolean covered=surface instanceof GameplayTerrain terrain?terrain.containsRectangle(minX,minZ,maxX,maxZ):
                 surface.containsFeet(minX,minZ,0)&&surface.containsFeet(maxX,maxZ,0);
         if(!covered)return "unknown_terrain";
-        if(position.y>GameplayBoundary.FLIGHT_MAX_Y||position.y+step.y>GameplayBoundary.FLIGHT_MAX_Y)return "ceiling";
+        if(position.y>GameplayBoundary.ceiling(surface)||position.y+step.y>GameplayBoundary.ceiling(surface))return "ceiling";
         double floor=surface.groundForFeet(position.x,position.z,.3);
         if(!Double.isFinite(floor)||position.y<floor-.2)return "below_terrain";
         return null;
@@ -91,7 +121,7 @@ public final class GameplayGlideSafety {
     private static boolean finite(Vec3d vector){return vector!=null&&Double.isFinite(vector.x)&&Double.isFinite(vector.y)&&Double.isFinite(vector.z);}
     public static JsonObject evidence(){
         var j=new JsonObject();var own=owner;j.addProperty("installed",own!=null);
-        if(own!=null){j.addProperty("held",own.held);j.addProperty("travel_ticks",own.travelTicks);j.addProperty("held_ticks",own.heldTicks);
+        if(own!=null){j.addProperty("clipped_steps",own.clippedSteps);j.addProperty("held",own.held);j.addProperty("travel_ticks",own.travelTicks);j.addProperty("held_ticks",own.heldTicks);
             j.addProperty("step_checks",own.stepChecks);j.addProperty("accepted_steps",own.acceptedSteps);j.addProperty("boundary_holds",own.boundaryHolds);j.addProperty("last_reason",own.lastReason);}
         return j;
     }

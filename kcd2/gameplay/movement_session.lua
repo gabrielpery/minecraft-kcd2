@@ -26,6 +26,25 @@ local function scale(a,n)return{x=a.x*n,y=a.y*n,z=a.z*n}end
 local function plus(a,b)return{x=a.x+b.x,y=a.y+b.y,z=a.z+b.z}end
 local function unit(v)if not vector(v) then return nil end local n=math.sqrt(dot(v,v));if n<.000001 then return nil end return scale(v,1/n)end
 local function up_for(f)return unit({x=-f.x*f.z,y=-f.y*f.z,z=1-f.z*f.z})end
+-- On the supported tools build, measured GetHeadDir stops at -68/+80
+-- degrees, even with PlayerSetViewAngles requesting +/-89.8. SetViewCamera
+-- accepts a steeper basis. Preserve native sensitivity near the horizon
+-- and smoothly extend just the outer range. Keep a tiny horizontal vector
+-- for yaw while looking at the ground directly beneath the player.
+local LOOK_START,LOOK_END=math.rad(30),math.rad(89.95)
+local LOOK_DOWN,LOOK_UP=math.rad(68),math.rad(80)
+local function play_direction(p,raw)
+ local f=unit(raw)
+ if not f or not p.flight or not p.allow_perspective or math.abs(f.z)<=.5 then return f,false end
+ local h=math.sqrt(f.x*f.x+f.y*f.y)
+ if h<.000001 then return nil,false end
+ local limit=f.z<0 and LOOK_DOWN or LOOK_UP
+ local pitch=math.min(limit,math.atan2(math.abs(f.z),h))
+ local t=math.max(0,(pitch-LOOK_START)/(limit-LOOK_START))
+ pitch=pitch+(LOOK_END-limit)*t*t*(2-t)
+ local r=math.cos(pitch)/h
+ return {x=f.x*r,y=f.y*r,z=(f.z<0 and -1 or 1)*math.sin(pitch)},true
+end
 local function horizontal_basis(direction)
  if not vector(direction) then return nil end
  local forward=unit({x=direction.x,y=direction.y,z=0});if not forward then return nil end
@@ -40,7 +59,7 @@ local function posed_eye(p)return p and p.eye_height and math.abs(p.eye_height-1
 local function same_eye(a,b)return math.abs((a or 1.62)-(b or 1.62))<=.0001 end
 local function camera_eye(s,p)
  if p and p.allow_perspective and posed_eye(p) then return plus(s.position,{x=0,y=0,z=p.eye_height}) end
- if not p or not p.allow_perspective or not (p.camera_owned or p.requested_mode~=0) then return copy(s.head_position) end
+ if not p or not p.allow_perspective or not (p.camera_owned or p.requested_mode~=0 or p.extended_look) then return copy(s.head_position) end
  local forward,right=horizontal_basis(s.head_direction);local offset=p.head_offset
  if not forward or not vector(offset) or not vector(s.position) then return nil end
  local eye=plus(s.position,plus(scale(right,offset.x),plus(scale(forward,offset.y),{x=0,y=0,z=offset.z})))
@@ -98,6 +117,40 @@ local function settle_resume_head(s,p)
   s.head_position=copy(s.camera)
  end
 end
+-- Live fall 44cfb5abb77b48b79ab419231a4cd967: the native camera tracked
+-- feet accurately while the head was between two earlier camera samples.
+-- A frozen or detached head cannot acquire a new lease from later writes.
+local function remember_drop(p,s,t)
+ local path=p.drop_path or {}
+ while #path>0 and (t-path[1].at>.25 or #path>=36) do table.remove(path,1) end
+ path[#path+1]={at=t,eye=copy(s.camera)}
+ p.drop_path=path
+end
+local function settle_drop(s,p)
+ local path=p and p.drop_path
+ if not path then return end
+ local t=clock()
+ if not t or t<path[#path].at or t-path[#path].at>.25 or p.camera_owned or
+  p.requested_mode~=0 or posed_eye(p) or p.lifecycle then p.drop_path=nil;return end
+ if distance(s.head_position,s.position)<=3 or not vector(s.head_position) then return end
+ -- The actual first-person camera must still have the calibrated eye
+ -- offset from the native feet. Never trust the guest position as a view.
+ local f,r=horizontal_basis(s.head_direction);local o=p.head_offset
+ if not f or not o or distance(s.camera,plus(s.position,plus(scale(r,o.x),plus(scale(f,o.y),{x=0,y=0,z=o.z}))))>.35 then return end
+ local b=s.camera;local h=s.head_position
+ for i=#path,1,-1 do
+  if t-path[i].at>.25 then break end
+  local a=path[i].eye
+  if a.z>b.z then
+   local q=math.max(0,math.min(1,(h.z-b.z)/(a.z-b.z)))
+   if distance(h,{x=b.x+(a.x-b.x)*q,y=b.y+(a.y-b.y)*q,z=b.z+(a.z-b.z)*q})<=.35 then
+    s.head_position=copy(s.camera);p.descent_corrections=(p.descent_corrections or 0)+1
+    return
+   end
+  end
+  b=a
+ end
+end
 local function safe(s,p)
  if not s.entity or s.entity~=player or s.id==nil or field(s.entity,'id')~=s.id or not vector(s.position) or not vector(s.velocity) then return 'player_unavailable' end
  if type(s.id)~='userdata' and not(finite(s.id) and s.id>0 and s.id==math.floor(s.id)) then return 'identity_unavailable' end
@@ -105,6 +158,7 @@ local function safe(s,p)
  if not s.link_ok or (s.link~=nil and s.link~=0) then return 'linked_player' end
  if not normal(s,p) then return 'camera_unavailable' end
  settle_resume_head(s,p)
+ settle_drop(s,p)
  if p and p.allow_perspective and (distance(camera_eye(s,p),s.position)>3 or not unit(s.head_direction) or not up_for(unit(s.head_direction))) then return 'head_camera_unavailable' end
  if p and (s.entity~=p.entity or s.id~=p.id or (s.link==nil)~=p.link_nil) then return 'player_changed' end
  if p and distance(s.position,p.last_owned)>0.35 then return 'unexpected_player_navigation' end
@@ -161,6 +215,14 @@ local function emit(p,event,result,s,seq)
   ..',"camera_basis_valid":'..tostring(s~=nil and normal(s,p))..',"camera_override_changed":'..tostring(p.camera_attempted==true)..',"camera_restored":'..tostring(p.camera_restored==true)..',"camera_reset_attempts":'..number(p.reset_attempts or 0)..',"timers_cancelled":'..tostring(p.timers_cancelled==true)..',"position_restored":false,"control_state_changed":false}'
  if p.allow_perspective then t=t:sub(1,-2)..',"body_visible_baseline_owned":true,"body_hidden":'..tostring(p.body_hidden==true)..',"body_restore_dispatched":'..tostring(p.body_restore_dispatched==true)..',"body_draw_calls":'..number(p.body_draw_calls or 0)..'}' end
  if p.allow_perspective then local g=p.camera_geometry;t=t:sub(1,-2)..',"camera_collision_generation":'..number(g and g.generation or 0)..',"camera_collision_required":'..number(p.latest and p.latest.camera_generation or 0)..',"camera_collision_complete":'..tostring(g~=nil and g.complete==true)..',"camera_collision_boxes":'..number(g and #g.boxes or 0)..',"camera_collision_distance":'..number(p.camera_owned_distance or 0)..'}' end
+ if event=='terminal' and p.allow_perspective then
+  local r=p.resume_head
+  if result=='head_camera_unavailable' then
+   local path=p.drop_path or {};local newest=path[#path];local oldest=path[1];local latest=p.latest or {}
+   t=t:sub(1,-2)..',"descent_samples":'..number(#path)..',"descent_start":'..vec(oldest and oldest.eye)..',"descent_end":'..vec(newest and newest.eye)..',"descent_at":'..number(newest and newest.at)..',"falling":'..tostring(latest.falling==true)..',"landing":'..tostring(p.segment and p.segment.descend==true or false)..',"last_write":'..vec(p.last_owned)..',"head_offset":'..vec(p.head_offset)..'}'
+  end
+  t=t:sub(1,-2)..',"head_position":'..vec(s.head_position)..',"head_direction":'..vec(s.head_direction)..',"prior_head":'..vec(r and r.before)..',"descent_corrections":'..number(p.descent_corrections or 0)..',"batched_steps":'..number(p.batched_steps or 0)..'}'
+ end
  if event=='lifecycle' and p.lifecycle then local life=p.lifecycle;t=t:sub(1,-2)..',"lifecycle":'..quote(life.phase)..',"respawn_epoch":'..number(life.epoch)..',"from":'..vec(life.from)..',"target":'..vec(life.target)..'}' end
  if event=='terminal' and result=='native_input_or_velocity' and p.rejected_motion then local d=p.rejected_motion;local r=d.reaction
   t=t:sub(1,-2)..',"rejected_motion":{"sampled_engine_seconds":'..number(d.at)..',"velocity":'..vec(d.velocity)..',"position":'..vec(d.position)..',"last_owned":'..vec(d.last_owned)..',"guest_target":'..vec(d.target)..',"source_age_ms":'..number(d.source_age_ms)..',"reaction_reason":'..quote(r.reason)..',"injury_age_ms":'..number(r.injury_age_ms)..',"guest_hurt_ack":'..number(r.guest_hurt_ack)..',"guest_hurt_age_ms":'..number(r.guest_hurt_age_ms)..',"native_health":'..number(r.native_health)..',"native_maximum":'..number(r.native_maximum)..'}}'
@@ -293,6 +355,12 @@ local function owned_camera_distance(p,origin,direction)
  if not required or not geometry or geometry.generation~=required or not geometry.complete then return 0 end
  local nearest=2.5
  for _,b in ipairs(geometry.boxes) do
+  -- Geometry arrives before its pose. Bind locality only once that same
+  -- generation is requested, including after a distant respawn.
+  if geometry.explore then
+   local t=p.latest.target
+   if b[1]<t.x-32.01 or b[4]>t.x+32.01 or b[2]<t.y-32.01 or b[5]>t.y+32.01 then return 0 end
+  end
   local entry,leave=0,nearest
   for axis,key in ipairs({'x','y','z'}) do
    local minimum,maximum=b[axis]-.12,b[axis+3]+.12
@@ -310,6 +378,13 @@ local function owned_camera_distance(p,origin,direction)
  end
  return nearest
 end
+-- Explore bounds are symmetric about the captured anchor in X/Y. The host
+-- verifies the canonical origin exactly. Allow float conversion at the native
+-- boundary, preserving the integer grid for decoded endpoints.
+local function camera_offset(delta)
+ local snapped=math.floor(delta/1024+.5)*1024
+ if math.abs(snapped)<=8192 and math.abs(delta-snapped)<.01 then return snapped end
+end
 -- Chunks never become visible individually. Poses bind a complete generation;
 -- a missing/incomplete/new generation collapses to the eye until committed.
 function MineCome.GameplayCameraGeometry(run,generation,index,total,ox,oy,oz,complete,packed)
@@ -320,12 +395,20 @@ function MineCome.GameplayCameraGeometry(run,generation,index,total,ox,oy,oz,com
   or not finite(index) or not finite(total) or index~=math.floor(index) or total~=math.floor(total) or total<1 or total>16 or index<1 or index>total
   or not vector({x=ox,y=oy,z=oz}) or type(complete)~='boolean' or type(packed)~='string' or #packed>768 or #packed%24~=0 or packed:find('[^0-9a-f]')
   or (not complete and (total~=1 or #packed~=0)) or (#packed==0 and (index~=1 or total~=1)) then return false,'camera_geometry_invalid' end
+ local bounds=p.bounds
+ local explore=bounds[2]-bounds[1]>4096 or bounds[4]-bounds[3]>4096
+ local dx,dz
+ if explore then
+  dx=camera_offset(ox-(bounds[1]+bounds[2])*.5)
+  dz=camera_offset((bounds[3]+bounds[4])*.5-oy)
+  if not dx or not dz or math.abs(oz-(bounds[5]+57))>=.01 or (#packed==0 and (dx~=0 or dz~=0)) then return false,'camera_geometry_origin' end
+ end
  local committed=p.camera_geometry
  if committed and generation<=committed.generation then return false,'camera_geometry_replayed' end
  local stage=p.camera_geometry_pending
  if index==1 then
   if stage and generation<=stage.generation then return false,'camera_geometry_replayed' end
-  stage={generation=generation,total=total,origin={x=ox,y=oy,z=oz},complete=complete,boxes={},next=1};p.camera_geometry_pending=stage
+  stage={generation=generation,total=total,origin={x=ox,y=oy,z=oz},complete=complete,boxes={},next=1,explore=explore};p.camera_geometry_pending=stage
  end
  if not stage or stage.generation~=generation or stage.next~=index or stage.total~=total or stage.complete~=complete
   or distance(stage.origin,{x=ox,y=oy,z=oz})~=0 then return false,'camera_geometry_sequence' end
@@ -333,6 +416,8 @@ function MineCome.GameplayCameraGeometry(run,generation,index,total,ox,oy,oz,com
  for offset=1,#packed,24 do
   local q={};for i=1,6 do local n=tonumber(packed:sub(offset+(i-1)*4,offset+i*4-1),16);if n>=32768 then n=n-65536 end;q[i]=n/16 end
   for i=1,3 do if q[i]>=q[i+3] or q[i+3]-q[i]>2 then return false,'camera_geometry_box_invalid' end end
+  if explore and (q[1]+dx< -8196 or q[4]+dx>8196 or q[3]+dz< -8196 or q[6]+dz>8196 or
+      q[2]< -56 or q[5]>316) then return false,'camera_geometry_box_invalid' end
   boxes[#boxes+1]={ox+q[1],oy-q[6],oz+q[2],ox+q[4],oy-q[3],oz+q[5]}
  end
  if #stage.boxes+#boxes>512 then return false,'camera_geometry_capacity' end
@@ -357,7 +442,8 @@ local function admit_view(p,s)
  -- never combine its camera with the newest (different) head/eye/mode.
  local history=p.camera_requests or {}
  for i=#history,1,-1 do local candidate=history[i]
-  if same_eye(candidate.eye_height,p.eye_height) and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=.03 and distance(actual,candidate.direction)<=.01 then r=candidate;break end
+  if same_eye(candidate.eye_height,p.eye_height) and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=.03 and distance(actual,candidate.direction)<=.01
+   and (math.abs(actual.z)<.99 or distance(s.up,candidate.up)<=.02) then r=candidate;break end
  end
  if not r then return nil end
  s.camera_forward=unit(s.forward);s.camera_up=copy(s.up);s.eye=copy(r.eye);s.aim_direction=copy(s.camera_forward);s.perspective=r.mode
@@ -369,7 +455,7 @@ local function sample_view(p,s,request)
  if request.with_aim then admitted.aim=aim_sample(admitted) end
  return emit(p,'view','sampled',admitted,request.seq)
 end
-local function update_camera(p,t)
+local function update_camera(p,t,head)
  if not p.allow_perspective then return true end
  -- Camera ownership can end while Minecraft still owns rendering. Reassert
  -- on view/lifecycle transitions and at most once a second otherwise in
@@ -377,11 +463,16 @@ local function update_camera(p,t)
  if p.body_mode~=p.requested_mode or t>=p.body_refresh_at then
   if not suppress_body(p,t) then return false,'body_hide_failed' end
  end
- if (p.requested_mode==0 and not posed_eye(p)) or p.camera_releasing then
+ local _,extend=play_direction(p,head)
+ -- A small release band prevents repeated camera handoffs at the threshold.
+ p.extended_look=extend or (p.extended_look and math.abs(head.z)>math.sin(math.rad(27)))
+ if (p.requested_mode==0 and not posed_eye(p) and not p.extended_look) or p.camera_releasing then
   local s=p.camera_releasing and snapshot()
   if not p.camera_owned then return true end
   if p.camera_releasing and restored(s,p) then
-   p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.camera_restored=true
+   -- The final submitted override may never be sampled after the eye changes.
+   -- Its deadline ends with verified release, not on the next crouch or glide.
+   p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.unacked_since=nil;p.camera_restored=true
    if not suppress_body(p,t) then return false,'body_hide_failed' end
    return true
   end
@@ -398,7 +489,7 @@ local function update_camera(p,t)
  -- person never consumes this extra readback. Position writes retain their
  -- own independent verification in the tick.
  local s=snapshot()
- local forward=unit(s.head_direction);local up=forward and up_for(forward)
+ local forward=play_direction(p,s.head_direction);local up=forward and up_for(forward)
  local eye=camera_eye(s,p)
  if not forward or not up or not eye then return false,'head_camera_unavailable' end
  local offset=scale(forward,p.requested_mode==1 and -1 or 1)
@@ -425,7 +516,16 @@ function MineCome.GameplayMovementBegin(run,duration_ms,minx,maxx,miny,maxy,minz
  if MineCome._movement_probe and (MineCome._movement_probe.active or MineCome._movement_probe.follower) then return false,'diagnostic_busy' end
  if MineCome._perspective_probe and MineCome._perspective_probe.active then return false,'diagnostic_busy' end
  local bounds={minx,maxx,miny,maxy,minz,maxz};for i=1,6 do if not finite(bounds[i]) or math.abs(bounds[i])>=LIMIT then return false,'invalid_bounds' end end
- for i=1,5,2 do if bounds[i]>=bounds[i+1] or bounds[i+1]-bounds[i]>4096 then return false,'invalid_bounds' end end
+ -- KCD2 Lua numbers are float32. The real 2040.651 anchor gives a
+ -- one-ULP (0.001953125 m) span error when its east/west limits are added.
+ -- Only the global envelope needs this tolerance. Each pose still requires
+ -- validated coverage on the host before dispatch.
+ for i=1,5,2 do
+  local span=bounds[i+1]-bounds[i]
+  if span<=0 or span>4096 and (i==5 or math.abs(span-16391.38)>.002) then return false,'invalid_bounds' end
+ end
+ if (maxx-minx>4096 or maxy-miny>4096) and (math.abs(maxx-minx-16391.38)>.002 or
+    math.abs(maxy-miny-16391.38)>.002 or math.abs(maxz-minz-374)>.0001) then return false,'invalid_bounds' end
  local s,t=snapshot(),clock();local reason=safe(s)
  if reason then return false,reason end
  if not t or type(field(s.entity,'SetWorldPos'))~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' then return false,'api_unavailable' end
@@ -479,13 +579,47 @@ function MineCome.GameplayMovementCheck(run,ok,why)
  if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end
  System.LogAlways('[MineComeGameplayMovement] {"schema":1,"run":"'..run..'","event":"rejected","result":"'..why..'"}')
 end
-function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding)
+-- Vanilla advances in 50 ms ticks. A server observation can repeat the
+-- previous position while the next one contains two accepted moves. Keep at
+-- most one unused tick from the immediately preceding interval. Consume it
+-- once. Do not pool the fixed tolerance, bank idle time, carry credit over
+-- lifecycle changes or change a diagnostic profile's speed checks.
+local function motion_window(p,target,source_ms,lifecycle,gliding,falling)
+ local last=p.latest
+ local elapsed=source_ms-last.source_ms
+ local glide=gliding==true or last.gliding
+ local fall=not lifecycle and not p.lifecycle and (falling==true or last.falling) and target.z<last.target.z
+ local speed=glide and 80 or p.max_speed
+ local d=distance(target,last.target)
+ local spent=d*1000/speed
+ local buffered=p.flight and p.allow_perspective and not p.lifecycle and not lifecycle
+ local extra=buffered and elapsed<90 and (gliding==true)==last.gliding and (last.spare or 0) or 0
+ local budget=(elapsed+extra)*.001
+ local ok=d<=.5+speed*budget
+ if fall and not glide then
+  -- A vanilla fall approaches 3.92 m/tick vertically. It never authorizes
+  -- a faster lateral move, an ascent, or movement beyond admitted terrain.
+  local dx=target.x-last.target.x;local dy=target.y-last.target.y
+  local lateral=math.sqrt(dx*dx+dy*dy)
+  ok=d<=.5+80*budget and lateral<=.5+p.max_speed*budget
+  spent=math.max(lateral*1000/p.max_speed,d*1000/80)
+ end
+ local spare=0
+ -- A duplicate, one normal step and a double step may land across
+ -- three observations. Carry only unspent time through the middle
+ -- one, never more than a single 20 Hz tick. A moving sample always
+ -- consumes at least one tick, even when vertical/lateral travel is tiny.
+ if buffered then spare=math.min(50,math.max(0,elapsed+extra-(d==0 and 0 or math.max(50,spent)))) end
+ return ok,spare,d>.5+speed*elapsed*.001 and not fall
+end
+function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
  local life=p.lifecycle;local from={x=from_x,y=from_y,z=from_z};local relocate=false;local new_death=false
  if p.stopping then return false,'stopping' end
  if eye_height~=nil and (not finite(eye_height) or eye_height<.35 or eye_height>1.7) then reason='eye_height_invalid'
  elseif gliding~=nil and type(gliding)~='boolean' then reason='gliding_mode_invalid'
+ elseif falling~=nil and (type(falling)~='boolean' or falling and (gliding or not p.flight or not p.allow_perspective or lifecycle~=nil)) then reason='falling_mode_invalid'
  elseif gliding==true and (not p.flight or not finite(eye_height) or math.abs(eye_height-.4)>.0001) then reason='gliding_profile_invalid' end
  if reason then finish(p,reason);return false,reason end
  -- An explicit dead epoch must be applied/acknowledged before its single
@@ -510,9 +644,14 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  elseif not finite(source_ms) or source_ms<0 or source_ms>86400000 or (p.latest and source_ms<=p.latest.source_ms) then reason='source_time_invalid'
  elseif not inside(p,target,0) then reason='target_outside_capture'
  elseif not t or t<p.last_clock or t>=p.deadline or (p.latest and t-p.latest.received>LEASE) then reason='source_lease_expired'
- -- The first grounded publication can include the final gliding step before
- -- vanilla cleared its flag. Only that adjacent transition retains80m/s.
- elseif not relocate and p.latest and distance(target,p.latest.target)>0.5+((gliding==true or p.latest.gliding) and 80 or p.max_speed)*(source_ms-p.latest.source_ms)/1000 then reason='source_velocity_invalid' end
+ end
+ local spare=0
+ if not reason and not relocate and p.latest then
+  local ok,remaining,used=motion_window(p,target,source_ms,lifecycle,gliding,falling)
+  if not ok then reason='source_velocity_invalid'
+  elseif used then p.batched_steps=(p.batched_steps or 0)+1 end
+  spare=remaining
+ end
  if reason then finish(p,reason);return false,reason end
  local continuing=lifecycle~=nil and life~=nil and life.phase==lifecycle and life.epoch==epoch
  local first=p.sequence==0 or relocate or (continuing and p.latest and p.latest.first)
@@ -524,17 +663,34 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  -- one recent tick of elapsed time so a packet arriving just before a tick
  -- doesn't freeze that frame. Never advance past the confirmed endpoint.
  local ordinary=p.allow_perspective and not first and not lifecycle and not life and
-  not gliding and not p.latest.gliding and requested_mode==p.requested_mode
+  (gliding==true)==p.latest.gliding and requested_mode==p.requested_mode
  local hold=ordinary and not p.latest.first and distance(p.latest.target,target)==0
+ -- Landing belongs to the interpolation, not to the most recent packet.
+ -- The host can receive more than one grounded pose while finishing the
+ -- same descent. A new lateral move never renews the landing segment.
+ local descend=ordinary and (falling==true or p.latest.falling) and target.z<p.last_owned.z
  if not continuing and not hold then
   local duration=SMOOTH;local started=t
   if ordinary then
-   duration=math.min(SMOOTH,math.max(.065,(source_ms-p.latest.source_ms)*.001+.015))
-   started=math.max(p.last_clock,t-.016)
+   local delta=(source_ms-p.latest.source_ms)*.001
+   -- A confirmed endpoint must last through late packets as well as
+   -- on-time ones. Restore the larger cushion for an uneven input stream.
+   if math.abs((t-p.latest.received)-delta)>.006 and not p.latest.first then
+    p.jitter_until=t+.18
+   end
+   local cushion=p.jitter_until and t<p.jitter_until and .015 or .004
+   duration=math.min(SMOOTH,math.max(.05,delta)+cushion)
+   if (p.latest.first or p.latest.stationary) and distance(p.last_owned,p.latest.target)<.0001 and distance(p.latest.target,target)<=.32 then
+    -- An accepted first stride can arrive on the same clock as the last
+    -- timer. Apply a small fraction on this frame, within the confirmed path.
+    started=t-.012
+   else
+    started=math.max(p.last_clock,t-(cushion>.01 and .016 or 1/60))
+   end
   end
-  p.segment={from=copy(p.last_owned),started=started,duration=duration}
+  p.segment={from=copy(p.last_owned),started=started,duration=duration,descend=descend}
  end
- p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true};p.sequence=seq;p.eye_height=eye_height
+ p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  return true,'queued'
 end
@@ -543,7 +699,7 @@ end
 function MineCome.GameplayMovementCombatView(run)
  local p=state.active;if not token(run) or not p or p.run~=run or p.stopping or not p.allow_perspective then return nil end
  local s=snapshot();if safe(s,p) then return nil end
- local direction=unit(s.head_direction);if not direction then return nil end
+ local direction=play_direction(p,s.head_direction);if not direction then return nil end
  return {origin=copy(camera_eye(s,p)),direction=copy(direction),entity=s.entity,id=s.id}
 end
 function MineCome.GameplayMovementSample(run,seq,with_aim)
@@ -577,9 +733,14 @@ function MineCome_GameplayMovementTick(data)
   if distance(s.position,target)>(exact_lifecycle and 0 or 0.0001) then
    local ok,v=pcall(p.entity.SetWorldPos,p.entity,copy(target));local observed=snapshot()
    if not ok or v==false or observed.entity~=p.entity or observed.id~=p.id or distance(observed.position,target)>0.05 then return finish(p,'position_write_failed') end
-   if p.writes==0 and p.latest.first and p.allow_perspective and not p.camera_owned and p.requested_mode==0
-    and not posed_eye(p) and distance(s.head_position,observed.position)>3 then
-    p.resume_head={at=t,before=copy(s.head_position),offset=plus(s.camera,scale(s.position,-1))}
+   if p.allow_perspective and not p.camera_owned and p.requested_mode==0 and not posed_eye(p) then
+    if p.writes==0 and p.latest.first and distance(s.head_position,observed.position)>3 then
+     p.resume_head={at=t,before=copy(s.head_position),offset=plus(s.camera,scale(s.position,-1))}
+    elseif p.flight and p.segment.descend and observed.position.z<s.position.z then
+     remember_drop(p,s,t)
+    elseif p.lifecycle or observed.position.z>s.position.z+.0001 then
+     p.drop_path=nil
+    end
    end
    p.writes=p.writes+1;p.last_owned=copy(observed.position)
   end
@@ -592,7 +753,7 @@ function MineCome_GameplayMovementTick(data)
    p.lifecycle.acked=true
   end
  end
- local ok,why=update_camera(p,t);if not ok then return finish(p,why) end
+ local ok,why=update_camera(p,t,s.head_direction);if not ok then return finish(p,why) end
  if not arm(p,'tick','MineCome_GameplayMovementTick',1) then return finish(p,'tick_timer_failed') end
  return true
 end

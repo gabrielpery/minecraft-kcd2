@@ -59,7 +59,7 @@ position. Normal camera checks resume as soon as the head catches up.
 | --- | --- |
 | WASD, mouse, Space | Move, look, jump |
 | Left / right mouse | Mine or attack / place or use |
-| 1–9, wheel | Select hotbar slot |
+| 1–9, wheel | Select a hotbar slot in the world. An open inventory keeps its own scroll controls. |
 | E | Open or close inventory |
 | T or / | Chat and Minecraft commands |
 | F5 | Change perspective |
@@ -71,6 +71,15 @@ New saves start in Creative with commands enabled. Use `/gamemode survival` or
 crafting, food, storage barrels, bows, crossbow arrows and the current NPC combat adapter. Existing coverage,
 collision, palette and ranged-enemy limitations still apply; this remains a
 configured-machine prototype, not a standalone redistributable release.
+
+Play enables Minecraft effects through the local client's sound engine.
+Inventory opens and closes have quiet cues. Sampled KCD terrain has no
+material identifiers, so its footsteps use Minecraft's gravel sound group.
+Vanilla blocks retain their own sounds. Music and records stay off in the
+guest. `.\Play-MineCome.cmd -MuteMinecraft` silences Minecraft for a single
+launch without changing system volume, KCD2 or saved audio options. Automated
+checks count submissions to the local mixer. Speaker output and subjective
+volume are separate checks.
 
 Play hides KCD2's **Stats**, **QAMWeapon** and **QAMFood** movie clips during
 the session: native health/stamina, horse/opponent bars and the two equipped
@@ -293,27 +302,53 @@ coverage frontier, the host requests neighbouring 8×8 metre terrain tiles on a
 fixed grid around the original capture. Admission preserves the base coordinate
 origin and requires matching shared edges. Both Minecraft collision threads and
 the durable terrain cache must accept a tile before movement can enter it.
-Unknown, steep or refused terrain remains a movement boundary; release movement
-controls before trying an allowed direction after a boundary pause.
+The previous small radius protected players from walking or flying past the
+available collision data. Play now requests new ground ahead of travel.
+At a loading edge, held movement resumes when the route becomes safe.
+You can turn or back away without releasing every key. Unsampled gaps,
+mismatched seams and refused slopes remain closed. A tile arriving nearby
+does not interrupt use of an item on existing coverage.
 
-Coverage grows additively to at most **64 tiles including the base**, with tile
-offsets limited to ±8 on either axis. Gaps and unadmitted corners remain closed.
-The 64-stone capacity and mapped Minecraft Y56–80 limits remain, but owned blocks
-may now occupy any admitted terrain cell. This is sampled terrain collision;
-native buildings and other objects are not imported as full collision meshes.
-There is no tile eviction or unlimited world streaming.
+Up to **32,768 tiles including the base** can be stored, with tile centres
+up to 1,024 tiles (8,192 m) from the anchor on either axis. The storage budget
+covers about 2.1 km² in total, distributed along the routes you take. It does
+not imply an 8 km radius of fully captured terrain. Blocks on admitted terrain
+can occupy Minecraft Y−56 through Y314. Owned construction still has a
+separate 64-block limit. Native buildings and other scenery are not complete
+collision meshes. There is no terrain eviction yet.
 
-The owned save stores coverage in
-`MineCome-Gameplay/minecome-terrain/coverage.json`, including the admitted tile
-bytes, hashes and coverage identity. The base binding, saved player position and
+The owned save stores its coverage index in
+`MineCome-Gameplay/minecome-terrain/coverage.json`. Additional segments are
+checked against tile hashes, coverage identity and shared edges at reopen.
+The original small save format is still readable. The base binding, saved player position and
 block ledger retain the same coordinates. **Reopen an expanded world with
 `-Explore` again.** Single-patch mode cannot restore the expanded coverage and
 refuses saved positions or owned blocks beyond its original patch. The
 one-session-per-KCD-process restriction still applies;
 restart KCD2 before reconnecting and restore the installation with `-Blocks`.
 
-The automatic check uses a separate owned instance and launches actual Minecraft
-twice:
+For an automatic **two-game** check, first load a fresh development world
+at the normal test start. Leave the player alone. The command creates a
+disposable Minecraft world and drives KCD2's official camera and movement
+interfaces. It moves the test character. No desktop input is captured or
+injected and no F8 press is needed.
+
+```powershell
+& ./scripts/Test-KcdExploration.ps1 -BundleDirectory $bundle -Metres 544 -RouteDegrees -8 -Effects -Circuit
+```
+
+The route checks vertical aim, wheel selection, walking and inventory,
+terrain admission on the outward and return flights, a high drop and a
+grounded checkpoint. The optional circuit uses native aim to place a lamp
+and power source, remove the source, mount a button, press it, wait for
+release and break the button. It checks the lamp again after the return.
+The route depends on the actual grade and visibility at the start. It
+doesn't bypass obstruction, seam or slope checks. To inspect the recorded
+result again, use `-VerifyEvidenceDirectory` with the printed evidence
+directory instead of the live options.
+
+The **Minecraft-only** check uses a separate owned instance and launches
+actual Minecraft twice.
 
 ```powershell
 & './scripts/Test-GameplayTerrain.ps1'
@@ -333,13 +368,15 @@ Minecraft. A separate live KCD2 capture check passes all 81 samples, shared-edge
 validation, admission-file publication and native timer cleanup in 693ms:
 `runtime/evidence/gameplay-terrain-capture-20261105-191937-77679be45b4d4619be9b208946fca580/verification.json`.
 It uses a scripted frontier request without moving the native player or connecting
-Minecraft. Coupled frontier-crossing and physical-control acceptance remain pending.
+Minecraft. For subsequent connected tests see [Play verification](PROGRESS.md#play-controls-terrain-and-redstone).
+The scripted routes bypass the physical keyboard and mouse.
 
 ## Type Minecraft commands from KCD2
 
 `-Chat` includes walking and blocks and selects input protocol 6. It uses a
-separate native add-on with the existing pinned ReShade v5 proxy. The older
-UI/movement/block profiles retain their input contracts. With KCD2 closed:
+separate native add-on with the pinned revision 6 ReShade proxy (6.8.0.8).
+The older UI, movement and block profiles retain their revision 5 input contracts.
+Prepare or install a new bundle only with KCD2 closed.
 
 ```powershell
 $bundle = Join-Path (Get-Location) ('runtime/hud-gameplay-chat-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -397,6 +434,27 @@ This proves that command path; it is not a human typing-speed or flight check.
 
 ## Minecraft world blocks
 
+### Redstone and supported surfaces
+
+The Play palette includes redstone blocks, redstone lamps, all thirteen vanilla
+button types, levers and redstone dust. Use a solid Minecraft block for a wall
+or ceiling mount. Buttons and levers can also sit on sampled ground. Right-click
+a switch to use it. Buttons release on Minecraft's normal schedule. Breaking
+the supporting block can detach attached components.
+
+Place redstone dust on a solid, owned Minecraft support. Sampled KCD2 ground
+has a height and collision but no vanilla block face for wire connectivity.
+Right-click an isolated dot or cross with an empty hand to change its shape.
+Other components such as repeaters and pistons are outside the current
+palette. TNT keeps its separate ignition rules.
+
+`./scripts/Test-GameplayRedstone.ps1` uses an isolated actual Minecraft
+world and reopens it. It verifies the installed state space, lamp and
+switch changes, dust power, support removal, rendering and persistence.
+It does not require KCD2 or physical input.
+
+### Other supported blocks
+
 `-WorldBlocks` includes `-Hands`, `-Flight`, `-Chat`, `-Blocks` and `-Movement`,
 and combines with `-Explore`. It uses the same native Chat/Flight bundle. The
 guest renders owned blocks with Minecraft's actual baked block-state models and
@@ -452,11 +510,12 @@ model. Fence gates, leads and NPC interaction are not included.
 On captured ground, a short shape that would be buried is placed in the next
 grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.
-Fluids, waterlogged blocks, glass, leaves, other containers, redstone and other
-blocks requiring transparency or additional behavior integration remain excluded.
-The existing 64-block capacity, Minecraft Y56..80 bounds and captured-terrain
-coverage remain. The new rendering layer does not create native KCD physics for
-NPCs; Minecraft supplies the player's owned-block collision.
+Fluids, waterlogged blocks, glass, leaves, other containers and many blocks
+requiring transparency or additional behavior integration remain excluded.
+The 64-block capacity is separate from the extent of terrain coverage.
+Single-patch tests keep Y56–80. Explore permits Y−56 through Y314.
+Minecraft handles player collision against owned blocks. This does not add
+native KCD collision for NPCs.
 
 `./scripts/Test-GameplayShapes.ps1` runs an isolated Minecraft save twice. Real
 chat items and controller clicks verify bottom/top slabs, same-cell merging,
@@ -1274,9 +1333,10 @@ not force damage during that protection period.
 Flight uses Minecraft's abilities, input and collision, with the host following
 the authoritative position. Coverage remains the captured ground heightfield
 and owned Minecraft stone; native buildings, branches and other unsampled
-obstacles are not complete collision. Feet stay below 18 metres above the original
-capture origin. Unknown terrain stops movement; this is not unrestricted travel
-outside captured collision. Modified Creative flight speeds above Minecraft's default are unsupported; Elytra uses its separate bounded glide path below.
+obstacles are not complete collision. Play and Explore allow feet up to
+Minecraft Y316. The standalone single-patch profile retains its 18 m limit.
+Flight stops at unknown terrain. Use Minecraft's default flight speed.
+Elytra uses the glide path below.
 
 After stopping and closing KCD2:
 

@@ -2,14 +2,14 @@
 [CmdletBinding(DefaultParameterSetName='Live')]
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
- [string]$JavaHome='C:/Program Files/Java/jdk-24')
+ [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native Elytra check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -InitialTerrainRadius 1 | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -33,6 +33,8 @@ if(-not $f.actual_minecraft -or $f.standalone_scripted -or -not $f.live_kcd_conn
 foreach($command in @('/item replace entity @s armor.chest with minecraft:elytra','/gamemode survival')){
  if($command -cnotin @($f.submitted_commands)){throw "Missing vanilla chat command: $command"}
 }
+if([Math]::Abs($f.points.native_crouched.eye_height-1.27) -gt .001 -or
+   [Math]::Abs($f.points.native_standing.eye_height-1.62) -gt .001){throw 'Elytra must follow the crouch and camera release regression.'}
 foreach($point in @('glide_started','held_inventory','native_resumed')){
  $p=$f.points.$point
  if(-not $p.gliding -or $p.flying -or $p.grounded -or [Math]::Abs([double]$p.eye_height-.4) -gt .0001){throw "Missing actual prone glide pose: $point"}
@@ -58,6 +60,14 @@ if($view.run -cne $s.run -or $view.event -cne 'view' -or $view.result -cne 'samp
  [Math]::Abs($view.camera.z-$view.eye.z) -gt .03 -or [Math]::Abs($view.camera.x-$view.eye.x) -gt .03 -or [Math]::Abs($view.camera.y-$view.eye.y) -gt .03){throw 'Native readback did not acknowledge the Minecraft glide eye.'}
 $start=[long]$f.native_elytra_started_utc_ms;$end=[long]$f.native_elytra_completed_utc_ms
 if($start -le 0 -or $end-$start -lt 11000 -or $end-$start -gt 120000){throw 'Native Elytra dwell is missing or outside its bounded duration.'}
+if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
+ if(!$s.scripted_world -or !$s.new_world -or $s.input_connected -or $s.input_armed_seen -or
+    $s.input_events_applied -ne 0 -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
+     throw 'Expected a new scripted world without native input.'
+ }
+ Write-Output "KCD_ELYTRA_SCRIPTED_PASS evidence=$saved input=false composition_unverified=true"
+ return
+}
 $nativeLog=Join-Path $saved 'native-hud.log'
 $days=@([DateTimeOffset]::FromUnixTimeMilliseconds($start).LocalDateTime.Date,[DateTimeOffset]::FromUnixTimeMilliseconds($end).LocalDateTime.Date)|Select-Object -Unique
 $depthSamples=@(foreach($line in [IO.File]::ReadLines($nativeLog)){

@@ -74,9 +74,21 @@ public final class GameplayTerrainFixture {
     }
     private void create(MinecraftClient c,State s,long now){double elapsed=(now-stageAt)/1e9;var terrain=(GameplayTerrain)movement.surface();switch(stage){
         case 0 -> {if(s.stones()!=64||!c.player.getMainHandStack().isOf(Items.STONE))return;if(terrain.tileCount()!=1||terrain.generation()!=0||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("New terrain fixture already expanded");next(now);}
-        case 1 -> {movement.authority(c,now,true);setKey(c,s.position().x<.8?'W':0);if(s.position().x>=.8){setKey(c,0);next(now);}}
-        case 2 -> {if(elapsed<.4)return;if(s.position().x<.7||s.position().x>=4)throw new IllegalStateException("Tile arrival did not start inside original coverage");admissionRequested.set(true);next(now);}
-        case 3 -> {if(!admissionWritten||!confirmedTerrain(c,terrain,ack.get()))return;admissionVerified=true;next(now);}
+        case 1 -> {movement.authority(c,now,true);setKey(c,'W');if(s.position().x>=.8)next(now);}
+        // Keep a single physical hold from the first step, through a real
+        // braking refusal, across the asynchronous handoff and into the tile.
+        case 2 -> {
+            movement.authority(c,now,true);
+            if(s.position().x<.7||s.position().x>=4)throw new IllegalStateException("Tile arrival did not start inside original coverage");
+            if(movement.evidence(c).get("boundary_pauses").getAsLong()<2)return;
+            admissionRequested.set(true);next(now);
+        }
+        case 3 -> {
+            movement.authority(c,now,true);
+            if(!admissionWritten||!confirmedTerrain(c,terrain,ack.get()))return;
+            if(movement.evidence(c).get("movement_events").getAsLong()!=1)throw new IllegalStateException("W was re-pressed during terrain admission");
+            admissionVerified=true;next(now);
+        }
         case 4 -> {movement.authority(c,now,true);setKey(c,s.position().x<5.3?'W':0);if(s.position().x>=5.3){setKey(c,0);crossingVerified=true;next(now);}}
         case 5 -> {if(elapsed<.5)return;if(s.position().x<=4.3)throw new IllegalStateException("Actual server did not remain beyond original coverage");double x=Math.floor(s.position().x)+2.5;base=BlockPos.ofFloored(x,movement.surface().heightAt(x,.5),.5);if(base.getX()<4||base.getX()>10||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("New terrain build position invalid");next(now);}
         case 6 -> {if(runAction(c,s,now)){if(action==0)groundVerified=true;if(action==1)topVerified=true;if(action==2)breakVerified=true;action++;sent=false;actionAt=0;if(action==3)next(now);}}

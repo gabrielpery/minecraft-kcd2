@@ -44,7 +44,7 @@ final class GameplayTerrainDepth {
     static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,Vec3d[] planes){
         RenderSystem.assertOnRenderThread();
         if(surface==null)return 0;
-        var slabs=surface.slabs();
+        var slabs=surface.slabsNear(origin.x,origin.z,64);
         int first=0;
         if(planes!=null)while(first<slabs.size()&&!GameplayBlockViews.visible(planes,slabs.get(first),origin))first++;
         // Upward and narrow panels frequently have no terrain. Test this

@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.*;
 public final class GameplayMovement {
     private record Observation(Object world,Object player,long seq,long at,long utc,GameplayBoundary.Motion motion,float yaw,float pitch,boolean grounded,boolean flying,boolean falling,float fallDistance,boolean alive,boolean gliding,float eyeHeight){}
     private record RespawnStep(long epoch,GameplayBoundary.Motion from,GameplayBoundary.Motion target,long at){}
-    private final GameplayWorld save;private volatile GroundSurface surface,serverSurface;
+    private final GameplayWorld save;private volatile GroundSurface surface,serverSurface,committedSurface;
     private final GameplayTerrainBinding binding;private final GameplayTerrainBinding.Position resume;
     private final HudInputProtocol.Identity identity;private final HudMovementViewReader views;
     private final GameplayMotionFiles files;private final GameplayMovementKeys keys;
@@ -30,7 +30,9 @@ public final class GameplayMovement {
     private final GameplayTerrainAdmission growth;
     private GameplayTerrainAdmission.Pending admission;
     private volatile GameplayTerrainAdmission.Pending serverAdmission;
+    private GameplayTerrainAdmission.Pending afterReplacement; // integrated server only
     private boolean admissionSubmitted;private long admissionAt,admissions;
+    private final GameplayInputTiming handoffTiming=new GameplayInputTiming();
     private final AtomicReference<Observation> observation=new AtomicReference<>(),lastGrounded=new AtomicReference<>();
     private final AtomicReference<String> failure=new AtomicReference<>();
     private final AtomicLong clientQueries=new AtomicLong(),serverQueries=new AtomicLong();
@@ -40,6 +42,15 @@ public final class GameplayMovement {
     private Object clientWorld,clientPlayer;private volatile UUID playerId;
     private volatile boolean closing,ready;private boolean clientInstalled,clientReleased,teleportRequested,authority,controlsOwned;
     private long setupAt,stableAt,sequence,events,heldTicks,boundaryPauses;private double clientWalk,serverWalk;
+    private long boundaryFiltered,boundaryResumes,terrainHeldTicks;
+    private boolean frontierBlocked;
+    private final GameplayInputTiming inputTiming=new GameplayInputTiming(),serverStartTiming=new GameplayInputTiming();
+    private long inputAt,startAt;
+    private record StartRequest(long captureUtc,long at,GameplayBoundary.Motion from){}
+    private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
+    private volatile long earlyStarts,acceptedUtc;
+    private long lastPublishedMs=-1;
+    private GameplayBoundary.Motion startFrom;
     private long sourcePauses,heldSourcePauses;private JsonObject lastSourcePause,lastHeldSourcePause;
     private long clientFlightTicks,serverFlightTicks;private double maxClientAltitude,maxServerAltitude;
     private volatile boolean resumeFallRestored,resumeFallLanded;
@@ -54,12 +65,15 @@ public final class GameplayMovement {
     private JsonObject finalGlideSafety;
     public void blockController(GameplayBlocks controller){if(clientWorld!=null||serverInstalled.get())throw new IllegalStateException("Block controller must precede world load");blocks=controller;}
     public GameplayMovement(Path root,GameplayWorld save,Path groundFile,boolean fixture,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException{
-        this.save=save;this.fixture=fixture;this.identity=identity;keys=new GameplayMovementKeys(flight);binding=GameplayTerrainBinding.open(save,groundFile,fixture,Boolean.getBoolean("minecome.gameplayBlocks"),Boolean.getBoolean("minecome.gameplayExplore"),flight);surface=binding.currentSurface();serverSurface=surface;resume=binding.resume();
-        boundary=new GameplayBoundary(surface);views=new HudMovementViewReader(evidenceDirectory.resolve("host-view.json"),root.resolve("runtime/evidence"),identity,surface.run(),surface.sha256(),fixture);
+        this.save=save;this.fixture=fixture;this.identity=identity;keys=new GameplayMovementKeys(flight);binding=GameplayTerrainBinding.open(save,groundFile,fixture,Boolean.getBoolean("minecome.gameplayBlocks"),Boolean.getBoolean("minecome.gameplayExplore"),flight);surface=binding.currentSurface();serverSurface=committedSurface=surface;resume=binding.resume();
+        boundary=new GameplayBoundary(surface,flight);views=new HudMovementViewReader(evidenceDirectory.resolve("host-view.json"),root.resolve("runtime/evidence"),identity,surface.run(),surface.sha256(),fixture);
         files=new GameplayMotionFiles(root,evidenceDirectory,binding);views.startGameplay();files.start();
         growth=binding.coverage()==null?null:new GameplayTerrainAdmission(evidenceDirectory,binding.coverage(),identity,save.id().toString());
     }
     public GroundSurface surface(){return surface;}
+    /** Additive collision may already have the next page. Spawn and support
+     * decisions still require terrain confirmed on disk and on both owners. */
+    public GroundSurface committedSurface(){return committedSurface;}
     public boolean ready(){return ready&&!closing;}
     public long respawnEpoch(){return lifecycleEpoch;}
     public boolean deathPending(){return deathAnchor!=null&&respawnStep==null;}
@@ -85,14 +99,19 @@ public final class GameplayMovement {
                 oldPlayer.isAlive()||!newPlayer.isAlive()||oldPlayer.getServer()!=server||newPlayer.getServer()!=server||
                 oldPlayer.getWorld()!=serverWorld||newPlayer.getWorld()!=serverWorld||!oldPlayer.getUuid().equals(playerId)||!newPlayer.getUuid().equals(playerId)||
                 oldPlayer.networkHandler!=newPlayer.networkHandler||deathAnchor==null||deathAnchor.player()!=oldPlayer||epoch!=lifecycleEpoch||epoch<=0||
-                respawnStep!=null||serverRespawns!=clientRespawns||serverAdmission!=null||admission!=null||
+                respawnStep!=null||serverRespawns!=clientRespawns||
+                !GroundCollision.supports((BlockView)serverWorld,committedSurface,true)||
                 !GroundCollision.matches((BlockView)serverWorld,serverSurface,true))throw new IllegalStateException("Gameplay server respawn ownership changed");
-        var target=motion(newPlayer);
-        double floor=blocks==null?serverSurface.groundForFeet(target.x(),target.z(),.3):blocks.groundForFeet((BlockView)serverWorld,target.x(),target.y(),target.z(),.3);
-        if(!serverSurface.containsFeet(target.x(),target.z(),.31)||!Double.isFinite(floor)||target.y()<floor-.00001||target.y()>floor+.2||
+        var target=motion(newPlayer);var durable=committedSurface;
+        double floor=blocks==null?durable.groundForFeet(target.x(),target.z(),.3):blocks.groundForFeet((BlockView)serverWorld,target.x(),target.y(),target.z(),.3);
+        if(!durable.containsFeet(target.x(),target.z(),.31)||!Double.isFinite(floor)||target.y()<floor-.00001||target.y()>floor+.2||
                 !newPlayer.getServerWorld().isSpaceEmpty(newPlayer,newPlayer.getBoundingBox()))throw new IllegalStateException("Respawn destination is outside clear captured ground");
         respawnStep=new RespawnStep(epoch,deathAnchor.motion(),target,System.nanoTime());
         observation.set(null);lastGrounded.set(null);lastAlive=null;serverPlayer=newPlayer;serverRespawns++;
+        if(afterReplacement!=null){
+            var pending=afterReplacement;afterReplacement=null;
+            installServerTerrain(pending);
+        }
     }
     /** Called before ordinary client ticks, paired with the explicit server replacement. */
     public void clientRespawn(MinecraftClient client,ClientPlayerEntity oldPlayer,long epoch){
@@ -102,7 +121,7 @@ public final class GameplayMovement {
                 oldPlayer.getWorld()!=clientWorld||client.player.getWorld()!=clientWorld||!oldPlayer.getUuid().equals(playerId)||!client.player.getUuid().equals(playerId)||
                 step==null||epoch!=step.epoch()||serverRespawns!=clientRespawns+1||!GroundCollision.matches(client.world,surface,false))
             throw new IllegalStateException("Gameplay client respawn ownership changed");
-        suspend(client);if(flight)GameplayGlideSafety.clear(oldPlayer);clientPlayer=client.player;if(flight)GameplayGlideSafety.install(client.player,surface);clientRespawns=serverRespawns;paused="respawn_pending";
+        suspend(client);if(flight)GameplayGlideSafety.clear(oldPlayer);clientPlayer=client.player;if(flight)GameplayGlideSafety.install(client.player,committedSurface);clientRespawns=serverRespawns;paused="respawn_pending";
     }
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
     public boolean terrainTransition(){return admission!=null;}
@@ -111,13 +130,15 @@ public final class GameplayMovement {
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
-        if(keys.event(event.kind(),event.code(),now,authority&&ready()))events++;
+        if(keys.event(event.kind(),event.code(),now,authority&&ready())){
+            events++;
+            if(inputAt==0&&event.code()>='A'&&event.code()<='Z')inputAt=event.capturedUtcMs();
+        }
     }
-    public void suspend(MinecraftClient client){authority=false;keys.suspend();release(client);stopFlightDrift(client);}
+    public void suspend(MinecraftClient client){authority=false;frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);keys.suspend();release(client);stopFlightDrift(client);}
     public void beforeTick(MinecraftClient client,long now){
         if(closing)return;check();if(clientWorld==null)return;requireClient(client);
         if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){paused=respawnStep!=null?"respawn_pending":"dead";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
-        if(admission!=null){paused="terrain_admission";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
         if(!ready()||!authority||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused()){suspend(client);return;}
         var view=views.current(System.currentTimeMillis(),now);var reading=readObservation();var observed=fresh(reading);
         if(view==null||observed==null){recordSourcePause(now,view==null,observed==null,reading);paused="source_stale";suspend(client);return;}
@@ -128,15 +149,37 @@ public final class GameplayMovement {
         int forward=(keys.down('W',now)?1:0)-(keys.down('S',now)?1:0),side=(keys.down('A',now)?1:0)-(keys.down('D',now)?1:0);
         boolean flying=flight&&creativeFlight(client.player),jump=keys.down(0x20,now),sneak=flight&&keys.down(0x10,now),sprint=flight&&keys.down(0x11,now);
         boolean gliding=flight&&client.player.isFallFlying();
-        boolean allowed=gliding|| (flying?boundary.allowsFlight(motion,forward,side,(jump?1:0)-(sneak?1:0),view.view().yaw(),client.player.getAbilities().getFlySpeed(),sprint||client.player.isSprinting()):boundary.allows(motion,forward,side,jump,view.view().yaw(),client.player.getMovementSpeed()*1.3+.00001));
-        if((flying||!keys.neutral(now))&&!allowed){
-            boundaryPauses++;paused="terrain_frontier";suspend(client);return;
+        var requested=new GameplayBoundary.Controls(forward,side,jump,sneak);
+        var controls=gliding||!flying&&keys.neutral(now)?requested:boundary.filter(motion,requested,flying,
+            view.view().yaw(),flying?client.player.getAbilities().getFlySpeed():client.player.getMovementSpeed()*1.3+.00001,
+            sprint||client.player.isSprinting());
+        if(controls==null){
+            // A frontier only inhibits this simulation step. The live input
+            // lease still owns the keys, including releases or a new heading.
+            boundaryPauses++;paused="terrain_frontier";frontierBlocked=true;inputAt=0;
+            release(client);stopFlightDrift(client);return;
         }
+        if(inputAt!=0&&controls==requested&&(controls.forward()!=0||controls.side()!=0)){
+            inputTiming.add(inputAt,System.currentTimeMillis());
+            // A start from rest can also be timed through the first changed
+            // integrated-server position. Ignore a turn during existing travel.
+            if(!gliding&&Math.hypot(motion.vx(),motion.vz())<.001&&distance(motion,observed.motion())<.001&&startAt==0){
+                startAt=inputAt;startFrom=motion;
+                if(!fixture&&flight&&observed.grounded()&&motion.ground()&&!jump&&!flying&&admission==null)
+                    requestedStart.set(new StartRequest(inputAt,now,motion));
+            }
+        }
+        inputAt=0;
+        if(controls!=requested)boundaryFiltered++;
+        if(frontierBlocked&&!keys.neutral(now))boundaryResumes++;
+        frontierBlocked=false;
+        if(admission!=null&&!keys.neutral(now))terrainHeldTicks++;
         if(flight)GameplayGlideSafety.setHeld(client.player,false);
         paused="none";controlsOwned=true;
-        client.options.forwardKey.setPressed(keys.down('W',now));client.options.backKey.setPressed(keys.down('S',now));
-        client.options.leftKey.setPressed(keys.down('A',now));client.options.rightKey.setPressed(keys.down('D',now));client.options.jumpKey.setPressed(jump);
-        if(flight){client.options.sneakKey.setPressed(sneak);client.options.sprintKey.setPressed(sprint);}
+        client.options.forwardKey.setPressed(controls.forward()>0);client.options.backKey.setPressed(controls.forward()<0);
+        client.options.leftKey.setPressed(controls.side()>0);client.options.rightKey.setPressed(controls.side()<0);
+        client.options.jumpKey.setPressed(controls.jump());
+        if(flight)applyModifiers(client,controls.sneak(),sprint);
         if(!keys.neutral(now))heldTicks++;
     }
     public void afterTick(MinecraftClient client,long now){
@@ -184,10 +227,51 @@ public final class GameplayMovement {
             if(now-setupAt>12_000_000_000L)throw new IllegalStateException("Gameplay attachment did not settle");return;
         }
         if(!GroundCollision.matches(client.world,surface,false)||!allAir(client.world))throw new IllegalStateException("Gameplay terrain ownership changed");
-        if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){suspend(client);return;}
+        if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){
+            suspend(client);
+            if(growth!=null)admitTerrain(client,now);
+            return;
+        }
+        if(startAt!=0&&o!=null&&o.utc()>=startAt){
+            if(o.utc()-startAt>500){requestedStart.set(null);startAt=0;}
+            else if(Math.hypot(o.motion().x()-startFrom.x(),o.motion().z()-startFrom.z())>.005){
+                long first=acceptedUtc;
+                serverStartTiming.add(startAt,first>=startAt&&first<o.utc()?first:o.utc());
+                requestedStart.set(null);startAt=0;
+            }
+        }
         if(growth!=null)admitTerrain(client,now);
         if(flight&&creativeFlight(client.player)){clientFlightTicks++;maxClientAltitude=Math.max(maxClientAltitude,current.y()-anchor.y());}
         if(o!=null){clientWalk=Math.max(clientWalk,Math.hypot(current.x()-anchor.x(),current.z()-anchor.z()));serverWalk=Math.max(serverWalk,Math.hypot(o.motion().x()-anchor.x(),o.motion().z()-anchor.z()));}
+    }
+    /** A start can arrive just after END_SERVER_TICK. Forward only its first
+     * accepted small displacement immediately. Lifecycle, all subsequent
+     * travel, and checkpoints remain owned by the ordinary tick observer. */
+    public void acceptedMotion(ServerPlayerEntity p){
+        var request=requestedStart.get();
+        if(request==null||!ready()||p==null||p!=serverPlayer||server==null||!server.isOnThread()||
+           deathAnchor!=null||respawnStep!=null||serverAdmission!=null||failure.get()!=null)return;
+        try{
+            var previous=observation.get();
+            long now=System.nanoTime(),utc=System.currentTimeMillis();
+            if(previous==null||previous.player()!=p||!previous.alive()||!previous.grounded()||
+               p.getWorld()!=serverWorld||!p.isAlive()||p.hasVehicle()||p.isSpectator()||p.isFallFlying()||p.getAbilities().flying||
+               server.getPlayerManager().getPlayer(playerId)!=p||!GroundCollision.matches(server.getOverworld(),serverSurface,true)||
+               utc<request.captureUtc()||utc-request.captureUtc()>200||now<request.at()||now-request.at()>150_000_000L)return;
+            var m=motion(p);
+            if(!startDisplacement(request.from(),previous.motion(),m)||
+               !serverSurface.containsFeet(m.x(),m.z(),.31)||(now-born)/1_000_000<=lastPublishedMs||
+               !requestedStart.compareAndSet(request,null)||closing)return;
+            var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),p.isOnGround(),
+                false,falling(p),p.fallDistance,true,false,(float)(p.getEyeY()-p.getY()));
+            publish(o);
+            acceptedUtc=utc;earlyStarts++;
+        }catch(Exception e){failure.compareAndSet(null,"Gameplay accepted pose: "+e);}
+    }
+    static boolean startDisplacement(GameplayBoundary.Motion from,GameplayBoundary.Motion previous,GameplayBoundary.Motion current){
+        if(!from.ground()||!previous.ground()||!(distance(from,previous)<=.001)||!(Math.abs(current.y()-from.y())<=.25))return false;
+        double x=current.x()-from.x(),z=current.z()-from.z(),d2=x*x+z*z;
+        return d2>.005*.005&&d2<=.32*.32;
     }
     /** May run before the client joins, preventing a saved player falling before collision appears. */
     public void observe(MinecraftServer source){
@@ -224,9 +308,14 @@ public final class GameplayMovement {
         }catch(Exception e){failure.compareAndSet(null,"Gameplay server observation: "+e);}
     }
     private void publish(Observation o){
+        long sourceMs=(o.at()-born)/1_000_000;
+        // A confirmation and the regular observer may share a millisecond.
+        // The native lease never accepts a repeated or invented clock.
+        if(sourceMs<=lastPublishedMs)return;
+        lastPublishedMs=sourceMs;
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_pose_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
         j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());
-        j.addProperty("seq",o.seq());j.addProperty("utc_ms",o.utc());j.addProperty("source_ms",(o.at()-born)/1_000_000);
+        j.addProperty("seq",o.seq());j.addProperty("utc_ms",o.utc());j.addProperty("source_ms",sourceMs);
         Observation camera=o;GameplayBoundary.Motion published=o.motion();var transition=respawnStep;var dead=deathAnchor;
         if(transition!=null&&deathAcknowledged.get()==transition.epoch()){
             j.addProperty("lifecycle","respawn");j.addProperty("respawn_epoch",transition.epoch());j.add("respawn_from",nativePosition(transition.from()));published=transition.target();
@@ -236,7 +325,13 @@ public final class GameplayMovement {
             if(blocks==null)throw new IllegalStateException("WorldBlocks camera collision owner missing");
             j.add("camera_collision",blocks.cameraCollision(server,(ServerPlayerEntity)serverPlayer).json(serverSurface));
         }
-        if(flight){j.addProperty("gliding",camera.gliding());j.addProperty("eyeHeight",camera.eyeHeight());}
+        if(flight){
+            j.addProperty("gliding",camera.gliding());j.addProperty("eyeHeight",camera.eyeHeight());
+            // Grant a descending-only vertical envelope for ordinary gravity.
+            // Leave every other packet, including death/respawn, unchanged.
+            if(camera.falling()&&dead==null&&transition==null&&Boolean.getBoolean("minecome.gameplayWorldBlocks"))
+                j.addProperty("falling",true);
+        }
         j.add("position",nativePosition(published));files.pose(j);
     }
     private Vec3d nativeVector(GameplayBoundary.Motion motion){return new Vec3d(surface.centerX()+motion.x(),surface.centerY()-motion.z(),surface.centerZ()+motion.y()-GroundPatch.ANCHOR_Y);}
@@ -266,37 +361,100 @@ public final class GameplayMovement {
     /** A UI/lease handoff cancels flight inertia, never position or vanilla abilities. */
     private void stopFlightDrift(MinecraftClient c){if(flight&&c.player==clientPlayer&&clientInstalled)GameplayGlideSafety.setHeld(c.player,true);if(flight&&c.player!=null&&c.player==clientPlayer&&creativeFlight(c.player))c.player.setVelocity(Vec3d.ZERO);}
     private boolean grounded(GameplayBoundary.Motion m,BlockView world){var s=world==serverWorld?serverSurface:surface;return m.ground()&&s.containsFeet(m.x(),m.z(),.3)&&Math.abs(m.y()-(blocks==null?s.groundForFeet(m.x(),m.z(),.3):blocks.groundForFeet(world,m.x(),m.y(),m.z(),.3)))<.15;}
-    private static double distance(GameplayBoundary.Motion a,GameplayBoundary.Motion b){return Math.sqrt(Math.pow(a.x()-b.x(),2)+Math.pow(a.y()-b.y(),2)+Math.pow(a.z()-b.z(),2));}
+    private static double distance(GameplayBoundary.Motion a,GameplayBoundary.Motion b){
+        double x=a.x()-b.x(),y=a.y()-b.y(),z=a.z()-b.z();
+        return Math.sqrt(x*x+y*y+z*z);
+    }
     private boolean allAir(BlockView w){return allAir(w,w==serverWorld?serverSurface:surface);}
-    private boolean allAir(BlockView w,GroundSurface s){for(var c:s.cells()){var p=new BlockPos(c.x(),c.y(),c.z());if(blocks!=null?!blocks.terrainCellAllowed(w,p,w==serverWorld):!w.getBlockState(p).isAir())return false;}return true;}
-    /** Each world installs only on its owning thread; controls wait for both and durable storage. */
+    private boolean allAir(BlockView w,GroundSurface s){
+        // Only check cells within the next travel sweep. Looking up every old
+        // block in a ServerWorld can synchronously load a distant chunk.
+        Entity player=(Entity)(w==serverWorld?serverPlayer:clientPlayer);
+        double x=player!=null?player.getX():resume==null?0:resume.x();
+        double z=player!=null?player.getZ():resume==null?0:resume.z();
+        return clearCells(w,s.cellsNear(x,z,(int)GameplayGlideSafety.MAX_STEP+1));
+    }
+    private boolean clearCells(BlockView w,java.util.List<GroundPatch.Cell> cells){
+        var p=new BlockPos.Mutable();
+        for(var c:cells){
+            p.set(c.x(),c.y(),c.z());
+            if(blocks!=null?!blocks.terrainCellAllowed(w,p,w==serverWorld):!w.getBlockState(p).isAir())return false;
+        }
+        return true;
+    }
+    /** Both callbacks run on the owning game thread. During flight, a
+     * complete handoff need not wait another 50 ms for the next physics tick. */
+    public void frameTerrain(MinecraftClient client){
+        if(growth==null||!ready()||admission==null&&growth.pending()==null||
+                client.player==null||client.player!=clientPlayer||client.world!=clientWorld)return;
+        requireClient(client);check();
+        admitTerrain(client,System.nanoTime());
+    }
+    /** Terrain only grows. Keep travelling on the preceding, durable coverage
+     * until the next generation has been installed and persisted by both owners. */
     private void admitTerrain(MinecraftClient client,long now){
         if(admission==null){
             var candidate=growth.pending();if(candidate==null)return;
             if(candidate.expected()!=surface||!(surface instanceof GameplayTerrain))throw new IllegalStateException("Terrain predecessor changed");
-            if(blocks!=null&&blocks.evidence(client).get("pending").getAsBoolean())return;
-            suspend(client);if(blocks!=null)blocks.suspend(client);admission=candidate;admissionAt=now;admissionSubmitted=false;
-            server.execute(()->{try{
-                if(closing)return;var p=server.getPlayerManager().getPlayer(playerId);requireServer(server,p);
-                if(serverSurface!=candidate.expected()||!allAir(server.getOverworld(),candidate.next()))throw new IllegalStateException("New server terrain occupied or predecessor changed");
-                for(var cell:candidate.next().cells())if(!server.getOverworld().isChunkLoaded(new BlockPos(cell.x(),cell.y(),cell.z())))throw new IllegalStateException("Terrain chunk not loaded");
-                if(!GroundCollision.replace(server.getOverworld(),candidate.expected(),candidate.next(),true))throw new IllegalStateException("Server terrain handoff failed");
-                serverSurface=candidate.next();serverAdmission=candidate;
-            }catch(Exception e){failure.compareAndSet(null,"Terrain server handoff: "+e);}});
+            // A tile adds only previously unreachable cells. Pending actions
+            // target the last committed surface and keep their original plan.
+            admission=candidate;admissionAt=now;admissionSubmitted=false;
+            server.execute(()->{
+                try{installServerTerrain(candidate);}
+                catch(Exception e){failure.compareAndSet(null,"Terrain server handoff: "+e);}
+            });
         }
         if(now-admissionAt>5_000_000_000L)throw new IllegalStateException("Terrain handoff deadline");
         if(!admissionSubmitted&&serverAdmission==admission){
-            if(!allAir(client.world,admission.next())||!GroundCollision.replace(client.world,admission.expected(),admission.next(),false))throw new IllegalStateException("Client terrain handoff failed");
-            surface=admission.next();boundary=new GameplayBoundary(surface);if(flight)GameplayGlideSafety.updateSurface(client.player,surface);if(blocks!=null)blocks.terrain(surface);
+            if(!clearCells(client.world,admission.next().addedCells())||!GroundCollision.replace(client.world,admission.expected(),admission.next(),false))throw new IllegalStateException("Client terrain handoff failed");
+            surface=admission.next();
             growth.applied(admission);admissionSubmitted=true;
         }
         if(admissionSubmitted&&growth.persistedGeneration()==admission.next().generation()){
-            admissions++;admission=null;serverAdmission=null;admissionSubmitted=false;paused="none";
+            // Publish newly buildable cells only when both owners and the
+            // save agree. Held use, mining and combat keep working elsewhere.
+            if(blocks!=null)blocks.terrain(surface);
+            boundary=new GameplayBoundary(surface,flight);if(flight)GameplayGlideSafety.updateSurface(client.player,surface);
+            committedSurface=surface;
+            handoffTiming.elapsed(admissionAt,now);
+            admissions++;admission=null;serverAdmission=null;admissionSubmitted=false;
         }
     }
-    private void release(MinecraftClient c){if(!controlsOwned)return;c.options.forwardKey.setPressed(false);c.options.backKey.setPressed(false);c.options.leftKey.setPressed(false);c.options.rightKey.setPressed(false);c.options.jumpKey.setPressed(false);if(flight){c.options.sneakKey.setPressed(false);c.options.sprintKey.setPressed(false);}controlsOwned=false;}
+    private void installServerTerrain(GameplayTerrainAdmission.Pending candidate){
+        if(closing)return;
+        var p=server.getPlayerManager().getPlayer(playerId);
+        // Vanilla can swap player objects before AFTER_RESPAWN is consumed
+        // at the end of this tick. Only the verified rebind can resume work.
+        if(p!=serverPlayer&&deathAnchor!=null&&serverPlayer==deathAnchor.player()&&
+           p!=null&&p.isAlive()&&p.getWorld()==serverWorld&&p.getUuid().equals(playerId)&&afterReplacement==null){
+            afterReplacement=candidate;
+            return;
+        }
+        requireServer(server,p);
+        if(serverSurface!=candidate.expected())throw new IllegalStateException("Terrain predecessor changed on server");
+        var added=candidate.next().addedCells();
+        for(var cell:added)if(!server.getOverworld().isChunkLoaded(new BlockPos(cell.x(),cell.y(),cell.z())))throw new IllegalStateException("New terrain chunk not loaded");
+        if(!clearCells(server.getOverworld(),added))throw new IllegalStateException("New server terrain occupied");
+        if(!GroundCollision.replace(server.getOverworld(),candidate.expected(),candidate.next(),true))throw new IllegalStateException("Server terrain handoff failed");
+        serverSurface=candidate.next();serverAdmission=candidate;
+    }
+    // Minecraft 1.21.1 StickyKeyBinding.setPressed in toggle mode flips
+    // on true and ignores false. Translate the desired held state only on
+    // transitions, including synthetic releases when a screen takes over.
+    private static void applyModifiers(MinecraftClient c,boolean sneak,boolean sprint){
+        var options=c.options;
+        if(options.sneakKey.isPressed()!=sneak)options.sneakKey.setPressed(sneak||options.getSneakToggled().getValue());
+        if(options.sprintKey.isPressed()!=sprint)options.sprintKey.setPressed(sprint||options.getSprintToggled().getValue());
+    }
+    private void release(MinecraftClient c){
+        if(!controlsOwned)return;
+        c.options.forwardKey.setPressed(false);c.options.backKey.setPressed(false);
+        c.options.leftKey.setPressed(false);c.options.rightKey.setPressed(false);c.options.jumpKey.setPressed(false);
+        if(flight)applyModifiers(c,false,false);
+        controlsOwned=false;
+    }
     public void close(MinecraftClient client){
-        if(closing)return;closing=true;authority=false;keys.close();release(client);stopFlightDrift(client);views.close();if(growth!=null)growth.close();
+        if(closing)return;closing=true;authority=false;requestedStart.set(null);keys.close();release(client);stopFlightDrift(client);views.close();if(growth!=null)growth.close();
         clientQueries.accumulateAndGet(GroundCollision.queries(false),Math::max);serverQueries.accumulateAndGet(GroundCollision.queries(true),Math::max);
         clientReleased=!clientInstalled||GroundCollision.clear((BlockView)clientWorld,surface.run(),surface.sha256(),false);
         if(!serverInstalled.get()){serverReleased.set(true);files.close(null);}
@@ -310,7 +468,7 @@ public final class GameplayMovement {
                     var current=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(current);
                     var stable=lastGrounded.get();
                     if(current.grounded())stable=current;
-                    else if(flight&&(current.flying()||current.falling()||current.gliding())&&serverSurface.containsFeet(m.x(),m.z(),.31)&&m.y()>=serverSurface.groundForFeet(m.x(),m.z(),.3)&&m.y()<=GameplayBoundary.FLIGHT_MAX_Y)stable=current;
+                    else if(flight&&(current.flying()||current.falling()||current.gliding())&&serverSurface.containsFeet(m.x(),m.z(),.31)&&m.y()>=serverSurface.groundForFeet(m.x(),m.z(),.3)&&m.y()<=GameplayBoundary.ceiling(serverSurface))stable=current;
                     if(stable!=null&&System.nanoTime()-stable.at()<=250_000_000L)position=new GameplayTerrainBinding.Position(stable.motion().x(),stable.motion().y(),stable.motion().z(),stable.yaw(),stable.pitch(),stable.flying()&&!stable.grounded(),stable.falling()&&!stable.grounded(),stable.falling()&&!stable.grounded()?stable.fallDistance():0,stable.gliding()&&!stable.grounded());
                 }
             }catch(Exception e){failure.compareAndSet(null,"Gameplay final checkpoint: "+e);}
@@ -343,6 +501,9 @@ public final class GameplayMovement {
     public JsonObject evidence(MinecraftClient client){
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_movement_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
+        j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
+        j.addProperty("server_start_publications",earlyStarts);
+        j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);
         j.addProperty("respawn_epoch",lifecycleEpoch);j.addProperty("death_pending",deathPending());j.addProperty("respawn_pending",respawnPending());j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("death_acknowledged",deathAcknowledged.get());j.addProperty("respawn_acknowledged",respawnAcknowledged.get());
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());
@@ -357,9 +518,14 @@ public final class GameplayMovement {
         if(checkpoint!=null){var p=new JsonObject();p.addProperty("x",checkpoint.x());p.addProperty("y",checkpoint.y());p.addProperty("z",checkpoint.z());p.addProperty("flying",checkpoint.flying());p.addProperty("falling",checkpoint.falling());p.addProperty("gliding",checkpoint.gliding());p.addProperty("fall_distance",checkpoint.fallDistance());j.add("resume_checkpoint",p);}
         j.addProperty("controls_released",!controlsOwned);j.addProperty("client_collision_released",clientReleased);j.addProperty("server_collision_released",serverReleased.get());j.addProperty("shutdown_prepared",shutdownPrepared());j.addProperty("cleanup_complete",cleanupComplete());
         j.addProperty("failure",failure.get()!=null?failure.get():files.failure());j.addProperty("blocks_written",0);
-        if(surface instanceof GameplayTerrain terrain){j.addProperty("terrain_generation",terrain.generation());j.addProperty("terrain_tiles",terrain.tileCount());j.addProperty("terrain_digest",terrain.digest());j.addProperty("terrain_client_generation",terrain.generation());j.addProperty("terrain_server_generation",((GameplayTerrain)serverSurface).generation());j.addProperty("terrain_admissions",admissions);j.addProperty("terrain_failure",growth.failure());j.addProperty("terrain_transition",admission!=null);}
+        if(surface instanceof GameplayTerrain terrain){j.addProperty("terrain_generation",terrain.generation());j.addProperty("terrain_tiles",terrain.tileCount());j.addProperty("terrain_digest",terrain.digest());j.addProperty("terrain_client_generation",terrain.generation());j.addProperty("terrain_server_generation",((GameplayTerrain)serverSurface).generation());j.addProperty("terrain_admissions",admissions);j.add("terrain_handoff",handoffTiming.json());j.addProperty("terrain_failure",growth.failure());j.addProperty("terrain_transition",admission!=null);}
         j.addProperty("terrain_cells_valid",clientWorld!=null&&allAir((BlockView)clientWorld));
-        boolean air=clientWorld!=null;if(air)for(var c:surface.cells())if(!((BlockView)clientWorld).getBlockState(new BlockPos(c.x(),c.y(),c.z())).isAir()){air=false;break;}
+        boolean air=clientWorld!=null&&clientPlayer instanceof Entity;
+        if(air){
+            var p=(Entity)clientPlayer;
+            for(var c:surface.cellsNear(p.getX(),p.getZ(),5))
+                if(!((BlockView)clientWorld).getBlockState(new BlockPos(c.x(),c.y(),c.z())).isAir()){air=false;break;}
+        }
         j.addProperty("ground_cells_air",air);return j;
     }
     private static JsonObject positionJson(GameplayBoundary.Motion m){var p=new JsonObject();p.addProperty("x",m.x());p.addProperty("y",m.y());p.addProperty("z",m.z());return p;}

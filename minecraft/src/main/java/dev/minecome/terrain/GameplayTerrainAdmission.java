@@ -22,7 +22,10 @@ final class GameplayTerrainAdmission implements AutoCloseable {
         var worker=new Thread(this::run,"MineComeTerrainAdmission");worker.setDaemon(true);worker.start();
     }
     Pending pending(){return pending;}String failure(){return failure;}long persistedGeneration(){return persistedGeneration;}boolean finished(){return finished;}
-    synchronized void applied(Pending value){if(closing||value!=pending||!accepted.compareAndSet(null,value))throw new IllegalStateException("Terrain admission ownership changed");}
+    synchronized void applied(Pending value){
+        if(closing||value!=pending||!accepted.compareAndSet(null,value))throw new IllegalStateException("Terrain admission ownership changed");
+        notifyAll();
+    }
     // A published tile can remain in place for the entire session. Compare
     // the actual bytes, since a replacement may have the same size and time.
     // This reader belongs to the admission worker only.
@@ -63,7 +66,11 @@ final class GameplayTerrainAdmission implements AutoCloseable {
                 }
                 if(text!=null)pending=parse(text,store.surface(),identity,world,System.currentTimeMillis());
             }
-            Thread.sleep(10);
+            // Only the client can acknowledge a pending tile. Wake immediately
+            // when it does. The same lock protects the check and shutdown.
+            synchronized(this){
+                if(!closing&&accepted.get()==null)wait(pending==null?10:0);
+            }
         }
     }catch(Exception e){failure=e.toString();}finally{finished=true;}}
     static Pending parse(String text,GameplayTerrain current,HudInputProtocol.Identity id,String world,long now)throws IOException{
@@ -82,7 +89,7 @@ final class GameplayTerrainAdmission implements AutoCloseable {
             int tx=Math.toIntExact(integer(j,"tx")),tz=Math.toIntExact(integer(j,"tz"));String raw=string(j,"tile_json"),hash=string(j,"tile_sha256");
             var encoded=StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(raw));
             byte[] tileBytes=new byte[encoded.remaining()];encoded.get(tileBytes);
-            var tile=GroundPatch.parse(tileBytes,true);if(!tile.sha256().equals(hash))throw new IOException("Terrain tile bytes differ");
+            var tile=GroundPatch.explorationTile(tileBytes);if(!tile.sha256().equals(hash))throw new IOException("Terrain tile bytes differ");
             return new Pending(current,current.admit(tx,tz,tile),tx,tz,hash,raw);
         }catch(RuntimeException e){throw new IOException("Invalid terrain admission",e);}
     }
@@ -95,5 +102,5 @@ final class GameplayTerrainAdmission implements AutoCloseable {
     }
     private static String string(JsonObject j,String k)throws IOException{var p=j.getAsJsonPrimitive(k);if(p==null||!p.isString())throw new IOException("Terrain string required");return p.getAsString();}
     private static long integer(JsonObject j,String k)throws IOException{var p=j.getAsJsonPrimitive(k);if(p==null||!p.isNumber())throw new IOException("Terrain number required");return p.getAsBigDecimal().longValueExact();}
-    @Override public synchronized void close(){closing=true;}
+    @Override public synchronized void close(){closing=true;notifyAll();}
 }

@@ -172,13 +172,31 @@ and native-coordinate feet `position`. WorldBlocks additionally **requires**
 numeric `perspective_request` 0/1/2 (first/back/front) and `camera_collision`;
 legacy poses reject these extra fields. Identity, exact keys, finite bounds, monotonic sequence/source time
 and the 250 ms freshness limit remain enforced. A duplicate or stale pose cannot
-renew a camera request. F5 changes the request, not the acknowledged view.
+renew a camera request. F5 requests a view. Only an actual KCD camera
+readback commits that change.
+
+Flight adds the measured `eyeHeight` and `gliding` fields. Flight with
+WorldBlocks can also send the optional literal `falling: true` for an
+ordinary airborne player under gravity. Omit it in glides and lifecycle
+packets. Only downward displacement on the fall and its landing may use
+the 80 m/s vertical limit. Horizontal movement retains its normal cap.
+At most one unused 50 ms interval can cover clumped server observations.
+This cannot accumulate through a long pause or transfer across a respawn.
+The initial small step from rest may publish on accepted server movement
+before the regular end-of-tick observation. Both share the same monotonic
+sequence, clock and ownership checks.
 
 `camera_collision` has exactly `generation`, `complete`, `origin` and `boxes`.
 The positive integer generation changes whenever geometry or availability changes;
-one generation must never name different data. Its origin is pinned to the saved
-terrain centre `(centerX, centerY, centerZ - 64)`. The server extracts actual
-`getCameraCollisionShape` (vanilla VISUAL) boxes for all confirmed owned blocks.
+one generation must never name different data. The base origin is
+`(centerX, centerY, centerZ - 64)`. The server extracts actual
+`getCameraCollisionShape` (vanilla VISUAL) boxes for confirmed owned blocks.
+Explore limits collision sampling to centres within 16 m on both horizontal
+axes of the authoritative player. For a distant build outside the signed grid,
+each overflowing horizontal component of the origin moves by a multiple of
+1,024 m. The vertical anchor stays fixed. Geometry, translated coordinates
+and the relationship to the player are rechecked. Changing the offset alone
+advances the generation. A distant unloaded chunk retains block ownership.
 Each box uses six signed 16-bit integers in sixteenths of a Minecraft block,
 encoded as 24 lowercase hex characters: min X/Y/Z, max X/Y/Z. Boxes are sorted,
 deduplicated, nondegenerate and at most two metres per axis. There are at most

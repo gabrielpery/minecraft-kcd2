@@ -131,6 +131,24 @@ screen 0. Inventory/chat and screen transitions suppress it. A held F5 does not
 repeat, open chat, alter the selected slot or shift the movement-key mapping.
 The existing full-keyboard lease remains unchanged.
 
+For profile 6, kind 6 with code 1 is a world hotbar scroll. Both pointer
+coordinates must be zero and the signed detent count must be nonzero in
+−16…16. Inventory uses the existing code 0 pointer scroll. Screen changes
+discard mismatched events, so a delayed inventory scroll cannot move a hotbar
+selection or vice versa. Profiles 1–5 reject code 1 for wheel events.
+The revision 6 gameplay proxy accumulates signed Windows wheel units across
+frames until a complete detent (120). A change of mouse owner, mode or capture
+generation, an inactive or draining lease, a reversed clock or a gap over
+250 ms discards the remainder. A full detent in the other direction works
+immediately. The guest separately applies discrete scrolling and sensitivity
+before cycling slots and resets its own fraction on reversal or lost ownership.
+
+A fresh key release between two eligible up samples can recover a short tap.
+World W/A/S/D and Space tolerate a steady Ctrl or Shift across both frames.
+Alt, a changing modifier or a screen transition disables that inference. Text
+and UI recovery requires plain keys. Held world keys rearm independently
+after release, including across inventory transitions.
+
 On the owned Minecraft client thread, F5 cycles the **requested** perspective
 0 → 1 → 2 → 0 (first person, back, front). The request travels in the WorldBlocks
 pose file; the local Minecraft perspective changes only when a fresh native

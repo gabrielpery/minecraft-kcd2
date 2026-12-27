@@ -29,12 +29,12 @@ public final class GameplayTnt {
     private final GameplayBlocks blocks;private final GameplayWorld save;private final boolean enabled;
     private volatile GroundSurface surface;private volatile MinecraftServer server;private volatile ServerWorld world;
     private Object clientWorld;private UUID playerId;private volatile Set<UUID> visible=Set.of(),known=Set.of(),suspended=Set.of();
-    private volatile Box captureBounds;private volatile long nextResumeScan;
+    private volatile long nextResumeScan;
     private final Map<UUID,Entry> entities=new LinkedHashMap<>(); // Server thread only.
     private volatile boolean closing,serverClosed;private volatile String failure;
     private volatile long primed,chainPrimed,explosions,resumed,ownerlessResumed,frozenOnStop,groundRecoveries,affectedOwnedBlocks;
     public GameplayTnt(GameplayBlocks blocks,GameplayWorld save,GroundSurface surface){
-        this.blocks=blocks;this.save=save;this.surface=surface;enabled=blocks.worldBlocksEnabled();captureBounds=bounds(surface);
+        this.blocks=blocks;this.save=save;this.surface=surface;enabled=blocks.worldBlocksEnabled();
         if(enabled){if(active!=null&&!active.closing)throw new IllegalStateException("TNT controller already owned");active=this;}
     }
     public void client(MinecraftClient client){
@@ -43,7 +43,14 @@ public final class GameplayTnt {
         if(clientWorld==null){clientWorld=client.world;playerId=client.player.getUuid();}
         if(client.world!=clientWorld||!client.player.getUuid().equals(playerId)||server!=null&&client.getServer()!=server)throw new IllegalStateException("TNT client owner changed");
     }
-    public void terrain(GroundSurface next){surface=next;captureBounds=bounds(next);nextResumeScan=0;}
+    public void terrain(GroundSurface next){surface=next;}
+    enum SavedFuse { MALFORMED, FOREIGN, WRONG_CAUSE, DEFER, RESUME }
+    static SavedFuse savedFuse(GameplayTntOwnership.Owner tag,UUID world,UUID player,UUID cause,int activeCount){
+        if(tag==null)return SavedFuse.MALFORMED;
+        if(!tag.world().equals(world)||!tag.player().equals(player))return SavedFuse.FOREIGN;
+        if(cause!=null&&!cause.equals(tag.player()))return SavedFuse.WRONG_CAUSE;
+        return activeCount>=GameplayTntOwnership.MAX_ACTIVE?SavedFuse.DEFER:SavedFuse.RESUME;
+    }
     public void observe(MinecraftServer source){
         if(!enabled){if(closing)serverClosed=true;return;}
         if(!source.isOnThread()||!source.getSaveProperties().getLevelName().equals(save.saveName())||server!=null&&server!=source)throw new IllegalStateException("TNT server owner changed");
@@ -52,17 +59,24 @@ public final class GameplayTnt {
         // A bounded spatial/type query is needed only for saved/chunk-loaded TNT;
         // new priming is admitted synchronously by the vanilla spawn hook.
         long now=System.nanoTime();var saved=new ArrayList<TntEntity>();
-        if(now>=nextResumeScan){nextResumeScan=now+1_000_000_000L;world.collectEntitiesByType(TypeFilter.instanceOf(TntEntity.class),captureBounds,
+        var player=now>=nextResumeScan?source.getPlayerManager().getPlayer(owner):null;
+        if(player!=null&&player.getWorld()==world){
+            nextResumeScan=now+1_000_000_000L;
+            // Search the loaded player neighborhood, independent of how far
+            // the route spans. Already tracked TNT remains in entities.
+            var nearby=new Box(player.getX()-208,world.getBottomY(),player.getZ()-208,
+                player.getX()+208,world.getTopY(),player.getZ()+208);
+            world.collectEntitiesByType(TypeFilter.instanceOf(TntEntity.class),nearby,
             tnt->!tnt.isRemoved()&&hasOwnershipTag(tnt)&&!entities.containsKey(tnt.getUuid()),saved,GameplayTntOwnership.MAX_ACTIVE+1);}
         for(var tnt:saved){
-            var tag=tagOwner(tnt);if(tag==null){fail("Malformed or contradictory TNT ownership tags");continue;}
-            if(!tag.world().equals(save.id())||!tag.player().equals(owner))continue;
-            if(!entities.containsKey(tnt.getUuid())){
-                if(liveCount()>=GameplayTntOwnership.MAX_ACTIVE){fail("TNT saved entity capacity exceeded");break;}
-                if(tnt.getOwner()!=null&&!tnt.getOwner().getUuid().equals(tag.player())){fail("TNT saved causing entity differs from ownership");break;}
-                if(!covered(tnt))continue; // Paused safely until its captured coverage is admitted.
-                entities.put(tnt.getUuid(),new Entry(tnt,tag.player()));resumed++;if(tnt.getOwner()==null)ownerlessResumed++;
-            }
+            var tag=tagOwner(tnt);var cause=tnt.getOwner();
+            var decision=savedFuse(tag,save.id(),owner,cause==null?null:cause.getUuid(),liveCount());
+            if(decision==SavedFuse.MALFORMED){fail("Malformed or contradictory TNT ownership tags");break;}
+            if(decision==SavedFuse.WRONG_CAUSE){fail("TNT saved causing entity differs from ownership");break;}
+            // beforeTick freezes tagged entities without a registered entry.
+            // Revisit them on the next neighborhood scan after a slot opens.
+            if(decision!=SavedFuse.RESUME||entities.containsKey(tnt.getUuid())||!covered(tnt))continue;
+            entities.put(tnt.getUuid(),new Entry(tnt,tag.player()));resumed++;if(cause==null)ownerlessResumed++;
         }
         entities.entrySet().removeIf(entry->entry.getValue().entity.isRemoved());
         known=Set.copyOf(entities.keySet());
@@ -157,12 +171,6 @@ public final class GameplayTnt {
     private void suspend(UUID id,boolean value){if(suspended.contains(id)==value)return;var next=new HashSet<>(suspended);if(value)next.add(id);else next.remove(id);suspended=Set.copyOf(next);}
     private static GameplayTntOwnership.Owner tagOwner(TntEntity tnt){return GameplayTntOwnership.owner(tnt.getCommandTags());}
     private static boolean hasOwnershipTag(TntEntity tnt){return tnt.getCommandTags().stream().anyMatch(GameplayTntOwnership::managed);}
-    private static Box bounds(GroundSurface surface){
-        if(surface.cells().isEmpty())return new Box(-.5,-2048,-.5,.5,2048,.5);
-        int minX=Integer.MAX_VALUE,minZ=Integer.MAX_VALUE,maxX=Integer.MIN_VALUE,maxZ=Integer.MIN_VALUE;
-        for(var cell:surface.cells()){minX=Math.min(minX,cell.x());minZ=Math.min(minZ,cell.z());maxX=Math.max(maxX,cell.x()+1);maxZ=Math.max(maxZ,cell.z()+1);}
-        return new Box(minX,-2048,minZ,maxX,2048,maxZ);
-    }
     private void fail(String reason){failure=reason;visible=Set.of();}
     public String failure(){return failure;}
     public void close(){closing=true;GameplayBlasts.ownershipStopped(save.id());if(server==null){visible=Set.of();serverClosed=true;}}

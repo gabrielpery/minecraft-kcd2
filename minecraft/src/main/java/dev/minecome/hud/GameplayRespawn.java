@@ -45,7 +45,7 @@ final class GameplayRespawn implements AutoCloseable {
                     !next.getServer().getSaveProperties().getLevelName().equals(save.saveName())||transition!=null||
                     next.networkHandler.player!=next||next.getServer().getPlayerManager().getPlayer(next.getUuid())!=next)
                 throw new IllegalStateException("Unowned gameplay respawn callback");
-            var surface=movement.surface();var spawn=oldPlayer.getSpawnPointPosition();
+            var surface=movement.committedSurface();var spawn=oldPlayer.getSpawnPointPosition();
             // Default flat-world spawn is not captured KCD terrain. Use the captured
             // origin unless vanilla has an explicit Overworld spawn that is admitted.
             if(spawn!=null&&oldPlayer.getSpawnPointDimension()!=World.OVERWORLD)throw new IllegalStateException("Respawn dimension is not captured");

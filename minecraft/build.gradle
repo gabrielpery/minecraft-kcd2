@@ -11,12 +11,16 @@ loom {
             programArgs '--username', 'MineComeLab'
             vmArgs '--enable-native-access=ALL-UNNAMED'
             if (project.hasProperty('minecomeGameplay')) {
-                vmArgs '-Dminecome.gameplay=true'
+                // Leave headroom for KCD2 and its renderer. With no explicit
+                // cap the second game sizes itself against all physical RAM.
+                vmArgs '-Xms256m', '-Xmx4g', '-Dminecome.gameplay=true'
                 vmArgs "-Dminecome.root=${project.rootDir.parentFile.absolutePath}"
                 if (project.hasProperty('minecomeGameplayInstance'))
                     runDir project.relativePath(project.file(project.property('minecomeGameplayInstance')))
                 if (project.hasProperty('minecomeGameplayStandalone'))
                     vmArgs '-Dminecome.gameplayStandalone=true'
+                if (project.hasProperty('minecomeGameplaySounds'))
+                    vmArgs '-Dminecome.gameplaySounds=true'
                 if (project.hasProperty('minecomeGameplayFixture'))
                     vmArgs "-Dminecome.gameplayFixture=${project.property('minecomeGameplayFixture')}"
                 if (project.hasProperty('minecomeGameplayCombat'))
@@ -73,6 +77,10 @@ loom {
                     vmArgs '-Dminecome.gameplayBlocks=true'
                 if (project.hasProperty('minecomeGameplayExplore'))
                     vmArgs '-Dminecome.gameplayExplore=true'
+                if (project.hasProperty('minecomeGameplayScriptedWorld')) {
+                    vmArgs '-Dminecome.gameplayScriptedWorld=true'
+                    vmArgs "-Dminecome.gameplayTravelMetres=${project.property('minecomeGameplayTravelMetres')}"
+                }
                 if (project.hasProperty('minecomeGameplayChat'))
                     vmArgs '-Dminecome.gameplayChat=true'
                 if (project.hasProperty('minecomeGameplayFlight'))
@@ -457,16 +465,31 @@ tasks.register('gameplayMovementTest', JavaExec) {
     mainClass = 'dev.minecome.terrain.GameplayMovementTests'
 }
 tasks.register('gameplayBlocksTest', JavaExec) {
+    maxHeapSize = '512m'
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.minecome.gameplay.GameplayBlocksTests'
 }
 tasks.named('check') { dependsOn 'gameplayWorldTest', 'gameplayWireTest', 'gameplayMovementTest', 'gameplayBlocksTest' }
 
+// Keep this allocation-heavy replay below a second game's heap budget.
 tasks.register('gameplayTerrainTest', JavaExec) {
+    minHeapSize = '64m'
+    // Opt in to exercising every Explore page on the same incremental path.
+    def capacity = providers.gradleProperty('terrainCapacity').isPresent()
+    maxHeapSize = capacity ? '1024m' : '384m'
+    if (capacity) args '--capacity'
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.minecome.terrain.GameplayTerrainTests'
+}
+// Explicit only. This includes 5,119 durable terrain writes and a cold reopen.
+tasks.register('gameplayTerrainSaveBenchmark', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = '512m'
+    mainClass = 'dev.minecome.terrain.GameplayTerrainStoreTests'
+    args 'benchmark'
 }
 tasks.register('gameplayTerrainAdmissionTest', JavaExec) {
     dependsOn testClasses
@@ -497,3 +520,10 @@ tasks.register('gameplayGlideSafetyTest', JavaExec) {
     mainClass = 'dev.minecome.terrain.GameplayGlideSafetyTests'
 }
 check.dependsOn gameplayGlideSafetyTest
+
+tasks.register('gameplayAudioTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.minecome.hud.GameplayAudioTests'
+}
+check.dependsOn gameplayAudioTest

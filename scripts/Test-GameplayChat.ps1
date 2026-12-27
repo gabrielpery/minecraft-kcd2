@@ -33,6 +33,7 @@ try{
    (Get-ChatFixtureDistance $m.resume_checkpoint $m.server_position) -gt .04){throw 'Chat movement isolation/resume checkpoint or cleanup failed.'}
   if($session.blocks.failure -or $session.blocks.owned_count -ne 0 -or -not $session.blocks.cleanup_complete){throw 'Chat profile altered the stone ledger or failed cleanup.'}
   if($phase -ceq 'chat'){
+   if($f.hotbar_scroll.events -ne 5 -or $f.hotbar_scroll.steps -ne 9 -or $f.hotbar_scroll.discarded -ne 2 -or $f.hotbar_scroll.last_slot -ne 1){throw 'Hotbar wrap, consecutive steps or screen isolation failed.'}
    foreach($flag in @('editing_verified','cancel_verified','invalid_command_recovered','chat_suppression_verified')){if($f.$flag -ne $true){throw "Missing chat editor/isolation capability: $flag"}}
    if(-not $session.new_world -or -not $m.first_attachment -or $f.chat_ticks -lt 5 -or $f.text_events -lt 100 -or $f.edit_events -lt 10 -or
     ($f.submitted_commands -join '|') -cne '/gamemode survival|/give @s minecraft:stone 7|/minecome_nonexistent_command|/gamemode creative|/gamemode survival'){throw 'First chat phase did not exercise expected actual commands and editor controls.'}

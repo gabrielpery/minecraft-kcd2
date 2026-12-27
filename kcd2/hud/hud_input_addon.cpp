@@ -1025,7 +1025,7 @@ struct RuntimeState {
 #endif
 #ifdef MINECOME_HUD_PHYSICAL_MOVEMENT
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    ui::MovementGate movement{127u};
+    ui::MovementGate movement{127u,true};
 #else
     ui::MovementGate movement;
 #endif
@@ -1222,11 +1222,12 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
     const auto step=state.keyboard.update(eligible,f8,gate_controls,now);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    const auto chat_pulses=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&failures==0&&
+    const auto taps=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&failures==0&&
         !state.transition&&!state.observation_recovery.pending()&&!defer_mouse_query&&
-        state.selective_lease.owned()&&!state.selective_lease.pending(),chat_keys,chat_released);
+        state.selective_lease.owned()&&!state.selective_lease.pending(),chat_keys,chat_released,
+        peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons));
     std::uint32_t ui_pulses=0;
-    for(std::size_t i=0;i<ui_key_count;++i)if(chat_pulses[keys[i]])ui_pulses|=1u<<i;
+    for(std::size_t i=0;i<ui_key_count;++i)if(taps.ui[keys[i]])ui_pulses|=1u<<i;
 #endif
     if(step==ui::KeyboardGate::Step::closed) {
 #ifdef MINECOME_HUD_LIVE_MOUSE
@@ -1409,7 +1410,11 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         if(!queue_pointer(state,releases)){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
         std::uint32_t recovery_x=0,recovery_y=0;std::int16_t recovery_wheel=0;
         runtime->get_mouse_cursor_position(&recovery_x,&recovery_y,&recovery_wheel);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(!state.observation_recovery.update(ui::recovery_ui_keys(held),mouse_buttons,recovery_wheel))return;
+#else
         if(!state.observation_recovery.update(held,mouse_buttons,recovery_wheel))return;
+#endif
     }
 #endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
@@ -1443,7 +1448,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         // source/input.hpp is_key_released preserves one sub-frame release;
         // ReleasedTapGate has already rejected transitions/modifier ambiguity.
-        ,chat_pulses[VK_SPACE]?16u:0u
+        ,taps.movement
 #endif
         ),utc)){
         close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;
@@ -1470,7 +1475,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         }
     }
     const bool chat_ready=peer->ack.screen==2&&!state.transition&&state.uploaded_screen==1&&state.selective_lease.allows(mouse::Mode::full)&&!state.observation_recovery.pending();
-    const auto chat_edges=state.chat_keyboard.update(chat_ready,chat_keys,now,chat_pulses);
+    const auto chat_edges=state.chat_keyboard.update(chat_ready,chat_keys,now,taps.ui);
     for(unsigned key=0;key<chat_keys.size();++key)if(chat_edges.up[key]){
         if(!queue_input(state,{utc,ui::Kind::edit_up,key,0,0,0})){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
     }
@@ -1491,7 +1496,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
                 if(key==VK_RETURN||key==VK_ESCAPE){
                     ui::PointerBatch releases;state.pointer.close(utc,releases);
                     if(!queue_pointer(state,releases)){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
-                    state.transition=true;state.transition_screen=ui::return_from_text;state.transition_sequence=state.forwarded_events;
+                    state.transition=true;state.transition_screen=key==VK_ESCAPE?ui::escape_from_text:ui::return_from_text;
+                    state.transition_sequence=state.forwarded_events;
                     break; // Do not type later same-frame keys into a closing chat.
                 }
             } else {
@@ -1507,8 +1513,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     // Acknowledged chat owns every printable key, including E and digits.
     // During either handoff keep a baseline but dispatch no world UI toggles.
-    const bool chat_owned=peer->ack.screen==2||(state.transition&&
-        (state.transition_screen==2||state.transition_screen==ui::return_from_text));
+    const bool chat_owned=ui::text_owns_controls(peer->ack.screen,state.transition,state.transition_screen);
 #endif
     const auto changed=(held^state.previous_keys)
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
@@ -1561,7 +1566,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
         if(toggle){state.transition=true;state.transition_sequence=state.forwarded_events;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            state.transition_screen=ui::chat_opener(keys[i])?2u:peer->ack.screen==1?ui::inventory_toggle:keys[i]==0x45?1u:0u;
+            // The server can open/close a menu while E or Escape is in flight.
+            // Do not force a predicted screen after this event is acknowledged.
+            state.transition_screen=ui::chat_opener(keys[i])?2u:ui::inventory_toggle;
 #else
             state.transition_screen=keys[i]==0x45&&peer->ack.screen==0;
 #endif
@@ -1598,6 +1605,17 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         // still-held click cannot become a KCD attack on screen close.
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
         const bool buttons_ready=state.uploaded_screen==0&&state.mouse_leased&&state.selective_lease.allows(mouse::Mode::buttons);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        // Keep relative steps ordered with number keys and world clicks. The
+        // Minecraft client owns the selected slot, so a delayed ACK cannot
+        // overwrite successive wheel events captured in separate frames.
+        std::uint32_t unused_x=0,unused_y=0;std::int16_t notches=0;
+        runtime->get_mouse_cursor_position(&unused_x,&unused_y,&notches);
+        const int scroll=ui::hotbar_scroll(buttons_ready&&movement_ready,notches);
+        if(scroll&&!queue_input(state,{utc,ui::Kind::wheel,1,0,0,scroll})){
+            close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;
+        }
+#endif
         if(!queue_pointer(state,state.world_buttons.update(buttons_ready,mouse_buttons,utc))){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
 #elif defined(MINECOME_HUD_WORLD_CLICKS)
         auto click=state.world_click.update(state.uploaded_screen==0&&state.mouse_leased

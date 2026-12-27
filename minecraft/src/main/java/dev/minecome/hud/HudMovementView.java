@@ -34,7 +34,9 @@ public record HudMovementView(long sequence,long utcMs,float yaw,float pitch) {
             if(fn<.99||fn>1.01||un<.99||un>1.01)throw new IOException("Moving camera forward/up must be unit vectors within0.01");
             if(Math.abs(forward.dot(up)/(fn*un))>.01)throw new IOException("Moving camera forward/up are not orthogonal");
             double horizontal=Math.hypot(forward.x(),forward.y());
-            if(horizontal/fn<.01)throw new IOException("Near-vertical moving camera unsupported");
+            // The 89.95 degree Play pitch leaves ~0.00087 of horizontal
+            // direction. Exact vertical still has no deterministic yaw.
+            if(horizontal/fn<.0005)throw new IOException("Moving camera lacks a stable heading");
             // Movement consumes yaw/pitch, so roll around forward cannot change
             // these angles. Native melee recoil legitimately rolls the camera.
             // The independent GameplayAimReader -> GameplayWorldRenderer path

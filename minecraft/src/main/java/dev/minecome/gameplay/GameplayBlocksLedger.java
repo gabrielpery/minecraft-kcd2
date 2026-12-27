@@ -41,8 +41,10 @@ final class GameplayBlocksLedger {
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
     static boolean allowed(GroundSurface surface,Cell c){
-        int min=surface instanceof GameplayTerrain?-68:-4,max=surface instanceof GameplayTerrain?67:3;
-        return c.x>=min&&c.x<=max&&c.z>=min&&c.z<=max&&c.y>=56&&c.y<=80&&surface.containsFeet(c.x+.5,c.z+.5,.5);
+        boolean explore=surface instanceof GameplayTerrain;
+        int extent=explore?GameplayTerrain.EXTENT:4;
+        return c.x>=-extent&&c.x<extent&&c.z>=-extent&&c.z<extent&&
+            c.y>=(explore?-56:56)&&c.y<=(explore?314:80)&&surface.containsFeet(c.x+.5,c.z+.5,.5);
     }
     /** Nearest grid bottom for a narrow workstation on the virtual surface.
      * A tiny downhill step must not bury an entire anvil in the lower cell. */
@@ -51,12 +53,26 @@ final class GameplayBlocksLedger {
             throw new IllegalArgumentException("Invalid workstation terrain height");
         return (int)Math.floor(ground+.5);
     }
+    /** Even a pressed button rises only 1/16 above its cell. Keep its top
+     * exposed, using the same 5 cm terrain tolerance as placement rays. */
+    static int buttonBaseY(double ground){
+        if(!Double.isFinite(ground)||ground<Integer.MIN_VALUE||ground>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("Invalid button terrain height");
+        return (int)Math.ceil(ground-.05);
+    }
     /** Reconcile a changed, occupied cell. AIR always releases ownership in the caller.
      * Ordinary live block updates include neighbor shapes. Reopening a save admits
-     * only a container toggle or one vanilla wear step on the same anvil. */
+     * only a container or power toggle, or one vanilla wear step on the same anvil. */
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        if(GameplayBlocksPalette.wireState(before)||GameplayBlocksPalette.wireState(after))
+            return GameplayBlocksPalette.wireState(before)&&GameplayBlocksPalette.wireState(after);
+        if(GameplayBlocksPalette.switchState(before)||GameplayBlocksPalette.switchState(after))
+            return GameplayBlocksPalette.switchToggle(before,after);
+        if(GameplayBlocksPalette.lampState(before)||GameplayBlocksPalette.lampState(after))
+            return GameplayBlocksPalette.lampState(before)&&GameplayBlocksPalette.lampState(after);
+        if("minecraft:redstone_block".equals(before)||"minecraft:redstone_block".equals(after))return false;
         if(GameplayBlocksPalette.grindstoneState(before)||GameplayBlocksPalette.grindstoneState(after))return false;
         if(GameplayBlocksPalette.anvilState(before)||GameplayBlocksPalette.anvilState(after))
             return GameplayBlocksPalette.anvilWear(before,after);

@@ -124,6 +124,13 @@ try{
     Require ($read.gliding -and $read.eyeHeight -eq .4) 'Explicit flight pose rejected.'
     $command=ConvertTo-GameplayMovementPoseCommand $identity.Run $read
     Require ($command -ceq "MineCome.GameplayMovementPose('$($identity.Run)',1,0,1,2,3,nil,nil,nil,nil,nil,nil,nil,0.4,true)") 'New aerial arguments shifted legacy fields.'
+    $v=Copy-WorldPose;$v.eyeHeight=1.62;$v.falling=$true;$v.gliding=$false;Write-Pose $v
+    $fall=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+    Require ((ConvertTo-GameplayMovementPoseCommand $identity.Run $fall $true).EndsWith(',1.62,false,true)')) 'World fall did not reach the gravity profile.'
+    Refuses { Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $false $true }
+    foreach($flag in @('true',1,$false,$null)){$v.falling=$flag;Write-Pose $v;Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}}
+    $v.falling=$true;$v.gliding=$true;$v.eyeHeight=.4;Write-Pose $v
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed+=7
     $v=Copy-WorldPose;$v.eyeHeight=.4000000059604645;$v.gliding=$true;Write-Pose $v
     $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true
     Require $read.gliding 'World-block flight rejected float32 eye height.'
@@ -219,6 +226,38 @@ try{
     foreach($origin in @(@{x=0.1;y=0.;z=-64.},@{x='0';y=0.;z=-64.},@{x=0.;y=0.;z=-63.},@{x=0.;y=0.;z=-64.;extra=1},@{x=1e10;y=0.;z=-64.})){
         $v=Copy-WorldPose;$v.camera_collision.origin=$origin;Write-Pose $v;Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true}
     };$passed++
+    # Only Explore can move the camera grid. Test a fractional captured
+    # anchor and both native signs at the outermost whole-block coordinates.
+    $wide=$identity.PSObject.Copy()
+    $wide.CameraOrigin=[pscustomobject]@{x=100.125;y=200.25;z=-14.5}
+    $wideBounds=[pscustomobject]@{MinX=-8095.565;MaxX=8295.815;MinY=-7995.44;MaxY=8395.94;MinZ=-71.5;MaxZ=302.5}
+    $v=Copy-WorldPose
+    $v.position=@{x=8295.625;y=8395.75;z=299.5}
+    $v.camera_collision.origin=@{x=8292.125;y=8392.25;z=-14.5}
+    $v.camera_collision.boxes='003013a0ffc0004013b0ffd0'
+    Write-Pose $v
+    Refuses {Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true}
+    $wide|Add-Member -NotePropertyName ExploreCamera -NotePropertyValue $true
+    Require ((Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true).camera_collision.origin.x -eq 8292.125) 'Valid Explore camera rebase rejected.'
+    foreach($change in @(
+        @{origin=@{x=8292.12501;y=8392.25;z=-14.5}},
+        @{origin=@{x=8292.125;y=8392.25;z=-13.5}},
+        @{origin=@{x=7268.125;y=8392.25;z=-14.5};boxes='403013a0ffc0404013b0ffd0'},
+        @{boxes='003013a0ffc0004113b0ffd0'},
+        @{boxes='003013b0ffc0004013c1ffd0'},
+        @{boxes='003013a0ffc0004013b0ffd0'+'f00004000000f01004100010'},
+        @{boxes=''}
+    )){
+        $bad=@{};foreach($key in $v.camera_collision.Keys){$bad[$key]=$v.camera_collision[$key]}
+        foreach($key in $change.Keys){$bad[$key]=$change[$key]}
+        $badPose=Copy-WorldPose;$badPose.position=$v.position;$badPose.camera_collision=$bad;Write-Pose $badPose
+        Refuses {Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true}
+    }
+    $v.position=@{x=-8095.375;y=-7995.25;z=-70.5}
+    $v.camera_collision.origin=@{x=-8091.875;y=-7991.75;z=-14.5}
+    $v.camera_collision.boxes='ffc0fc800030ffd0fc900040';Write-Pose $v
+    Require ((Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true).camera_collision.origin.y -eq -7991.75) 'Negative Explore origin or minimum height rejected.'
+    $passed+=10
     foreach($duplicate in @('"generation":1,"generation":2','"complete":true,"complete":false','"boxes":"","boxes":""')){
         $v=Copy-WorldPose;$v.camera_collision.boxes='';$json=$v|ConvertTo-Json -Depth 6 -Compress
         $name=$duplicate.Split(':')[0];$pattern=switch($name){'"generation"' {'"generation":1'};'"complete"' {'"complete":true'};'"boxes"' {'"boxes":""'}}
@@ -414,6 +453,14 @@ $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
 function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds,[scriptblock]$AfterDispatch){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
+    if($TimeoutMilliseconds -ne 150){
+        if($TimeoutMilliseconds -ne 225 -or !$body.Contains('GameplayMovementSample(') -or
+           $body.Contains('GameplayMovementPose(') -or $body.Contains('GameplayCameraGeometry(') -or
+           $body.Contains('GameplayTerrain') -or $body.Contains('GameplayBlocks') -or $body.Contains('GameplayCombat')){
+            throw 'Extended timeout applied outside standalone camera requests.'
+        }
+        $Shared['FixtureCameraBudget']=$true
+    }
     if($WorldBlocks -and $Context.FixtureFault -in @('pipeline','assembly') -and $pendingViewRequest -and $body.Contains('GameplayMovementPose(')){
         # The 60ms ACK should have arrived during the previous 70ms movement
         # write. Inspect the actual guest file at dispatch, before this pose's
@@ -566,6 +613,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         Start-Sleep -Milliseconds 60
         $Shared['FixtureHttpResponse']=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
+    # Unlike the other paired calls, the fourth read has no new pose.
+    # A real 20 Hz source regularly leaves such gaps at 50 camera reads/s.
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $r.event -eq 'view' -and $r.seq -eq 3){return}
     $script:fixtureSequence++
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;seq=$script:fixtureSequence;utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();source_ms=$script:fixtureSequence*10;position=@{x=1.;y=2.;z=3.}}
     if($WorldBlocks){
@@ -642,7 +692,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $boxCount=if($case.ContainsKey('Boxes')){[int]$case['Boxes']}else{1}
         $cameraFault=if($case.ContainsKey('CameraFault')){[string]$case['CameraFault']}else{''}
         $minimumPoses=if($boxCount -gt 32){[int][Math]::Ceiling($boxCount/32.0)+3}elseif($cameraFault){6}else{3}
-        $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}else{3}
+        $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
@@ -709,6 +759,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and @($commands|Where-Object {$_ -match 'GameplayMovementViewChannel'}).Count -eq 1) "Direct camera channel failed: $($s.Failure)"
             Require ($shared.ContainsKey('FixtureStaged')) 'Camera staging did not run during HTTP.'
             if($case.Fault -eq 'direct'){
+                Require ($shared.ContainsKey('FixtureCameraBudget')) 'Standalone camera dispatch did not exercise the bounded stall allowance.'
                 Require ($s.ViewTiming.DirectReplies -ge 3 -and $s.ViewTiming.LogReplies -eq 0) 'Direct view was not consumed exactly once.'
                 Require ($s.ViewTiming.PreparedReplies -ge 1 -and $s.ViewTiming.PreparedReplies -le $s.ViewTiming.DirectReplies-2) 'Expected both prepared and ordinary direct camera reads.'
                 Require ($shared.ContainsKey('FixtureEarlyPair')) 'The direct camera never exercised early paired publication.'

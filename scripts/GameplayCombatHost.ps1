@@ -9,6 +9,7 @@
 
 function Test-GameplayCombatNumber($Value){$Value -is [ValueType] -and $Value -isnot [bool] -and [double]::IsFinite([double]$Value)}
 function Test-GameplayCombatInteger($Value,[long]$Min,[long]$Max){(Test-GameplayCombatNumber $Value) -and $Value -eq [Math]::Floor([double]$Value) -and $Value -ge $Min -and $Value -le $Max}
+function Test-GameplayCombatToken($Value,[int]$Min=1){Test-GameplayCombatInteger $Value $Min 10000000}
 function Assert-GameplayCombatKeys($Value,[string[]]$Keys){
     # Exact field names, independent of order. Avoid sorting twice per
     # packet and don't let one comma-bearing key stand in for two fields.
@@ -46,7 +47,7 @@ function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50)) -or -not(Test-GameplayCombatInteger $v.hurt_ack 0 10000000)){throw 'Combat clock/sequence invalid.'}
     if($null -ne $v.hit){
         $h=$v.hit;Assert-GameplayCombatKeys $h @('seq','token','damage_mc','damage_fraction','weapon','source_seq','origin','target')
-        if(-not(Test-GameplayCombatInteger $h.seq 1 10000000) -or -not(Test-GameplayCombatInteger $h.token 1 256) -or -not(Test-GameplayCombatInteger $h.source_seq 1 10000000) -or
+        if(-not(Test-GameplayCombatInteger $h.seq 1 10000000) -or -not(Test-GameplayCombatToken $h.token) -or -not(Test-GameplayCombatInteger $h.source_seq 1 10000000) -or
             -not(Test-GameplayCombatNumber $h.damage_mc) -or $h.damage_mc -le 0 -or $h.damage_mc -gt 1000 -or -not(Test-GameplayCombatNumber $h.damage_fraction) -or
             $h.damage_fraction -le 0 -or $h.damage_fraction -gt 50 -or [Math]::Abs($h.damage_mc/20-$h.damage_fraction) -gt .00001 -or
             $h.weapon -isnot [string] -or $h.weapon -cnotmatch '^[a-z0-9_.-]+:[a-z0-9_./-]+$' -or $h.weapon.Length -gt 160){throw 'Combat melee payload invalid.'}
@@ -198,7 +199,7 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
             $seen=[Collections.Generic.HashSet[int]]::new();$actors=[Collections.Generic.List[object]]::new()
             foreach($a in @($Receipt.actors)){
                 Assert-GameplayCombatKeys $a @('token','x','y','z','width','height','health','max_health','alive')
-                if(-not(Test-GameplayCombatInteger $a.token 1 256) -or -not $seen.Add([int]$a.token) -or $a.alive -isnot [bool]){throw 'Native combat actor token differs.'}
+                if(-not(Test-GameplayCombatToken $a.token) -or -not $seen.Add([int]$a.token) -or $a.alive -isnot [bool]){throw 'Native combat actor token differs.'}
                 foreach($f in @('x','y','z','width','height','health','max_health')){if(-not(Test-GameplayCombatNumber $a.$f)){throw 'Native combat actor geometry/health invalid.'}}
                 if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 5 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Native combat actor bounds invalid.'}
                 $actors.Add($a)

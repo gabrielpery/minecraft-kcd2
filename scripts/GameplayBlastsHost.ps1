@@ -22,7 +22,7 @@ function Read-GameplayBlastRequest([string]$Path,$Identity,[long]$Now){
     $seen=[Collections.Generic.HashSet[long]]::new()
     foreach($target in $r.targets){
         Assert-GameplayCombatKeys $target @('actor_token','damage_mc','damage_fraction')
-        if(-not(Test-GameplayCombatInteger $target.actor_token 1 256) -or -not $seen.Add([long]$target.actor_token) -or -not(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt 1000 -or
+        if(-not(Test-GameplayCombatToken $target.actor_token) -or -not $seen.Add([long]$target.actor_token) -or -not(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt 1000 -or
             -not(Test-GameplayCombatNumber $target.damage_fraction) -or $target.damage_fraction -le 0 -or $target.damage_fraction -gt 50 -or [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt .00001){throw 'Blast target damage invalid.'}
     }
     return $v
@@ -63,7 +63,7 @@ function Get-GameplayBlastCommands($State,[long]$Now){
 }
 function Assert-GameplayBlastActor($Actor){
     Assert-GameplayCombatKeys $Actor @('token','x','y','z','width','height','health','max_health','alive','exposure')
-    if(-not(Test-GameplayCombatInteger $Actor.token 1 256) -or $Actor.alive -isnot [bool] -or -not $Actor.alive){throw 'Prepared blast actor identity invalid.'}
+    if(-not(Test-GameplayCombatToken $Actor.token) -or $Actor.alive -isnot [bool] -or -not $Actor.alive){throw 'Prepared blast actor identity invalid.'}
     foreach($field in @('x','y','z','width','height','health','max_health')){if(-not(Test-GameplayCombatNumber $Actor.$field)){throw 'Prepared blast actor number invalid.'}}
     if([Math]::Abs($Actor.x) -ge 10000000 -or [Math]::Abs($Actor.y) -ge 10000000 -or [Math]::Abs($Actor.z) -ge 10000000 -or $Actor.width -lt .05 -or $Actor.width -gt 4 -or $Actor.height -lt .05 -or $Actor.height -gt 5 -or
         $Actor.health -le 0 -or $Actor.health -gt $Actor.max_health -or $Actor.max_health -le 0 -or $Actor.max_health -gt 1000000 -or $Actor.exposure -isnot [string] -or $Actor.exposure -cnotmatch '^[01]{1,128}$'){throw 'Prepared blast actor bounds invalid.'}
@@ -104,7 +104,7 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
     }else{
         if($Receipt.actors.Count -or $Receipt.outcomes.Count -ne $r.targets.Count){throw 'Blast commit count differs.'}
         for($i=0;$i -lt $r.targets.Count;$i++){$outcome=$Receipt.outcomes[$i];Assert-GameplayCombatKeys $outcome @('actor_token','result','reason','before','after')
-            if(-not(Test-GameplayCombatInteger $outcome.actor_token 1 256) -or $outcome.actor_token -ne $r.targets[$i].actor_token -or $outcome.result -cnotin @('damaged','no_damage','rejected') -or
+            if(-not(Test-GameplayCombatToken $outcome.actor_token) -or $outcome.actor_token -ne $r.targets[$i].actor_token -or $outcome.result -cnotin @('damaged','no_damage','rejected') -or
                 $outcome.reason -isnot [string] -or $outcome.reason -cnotmatch '^[a-z_]{0,80}$' -or ($outcome.result -ceq 'rejected' -and -not $outcome.reason) -or ($outcome.result -cne 'rejected' -and $outcome.reason)){throw 'Blast outcome identity differs.'}
             foreach($hp in @($outcome.before,$outcome.after)){if($null -ne $hp -and (-not(Test-GameplayCombatNumber $hp) -or $hp -lt 0 -or $hp -gt 1000000)){throw 'Blast health outcome invalid.'}}
             if($outcome.result -cne 'rejected'){

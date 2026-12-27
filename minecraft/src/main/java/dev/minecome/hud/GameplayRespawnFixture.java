@@ -69,7 +69,7 @@ public final class GameplayRespawnFixture {
     private volatile Vec3d forward=new Vec3d(1,0,0);
     private volatile boolean closing,finished;
     private volatile long viewWrites;
-    private volatile boolean prefetchRequested,prefetchAcknowledged;
+    private volatile boolean prefetchRequested,prefetchAcknowledged,finishDuringDeath;
     private volatile int prefetchAdmissions,prefetchAcks;
     private Admission pendingAdmission;
     private boolean admissionWritten,prefetchVerified;
@@ -134,7 +134,11 @@ public final class GameplayRespawnFixture {
             if(failure.get()!=null)throw new IllegalStateException(failure.get());
             if(begun==0){
                 if(System.nanoTime()-created>90_000_000_000L)throw new IllegalStateException("Respawn terrain prefetch setup deadline");
-                if(!movement.ready()||!blocks.ready())return;prefetchRequested=true;if(!expanded(c))return;begin(c);
+                if(!movement.ready()||!blocks.ready())return;
+                prefetchRequested=true;
+                if(nativeMode||expected!=null){if(!expanded(c))return;}
+                else if(prefetchAcks<7||movement.terrainTransition())return;
+                begin(c);
             }owner(c);
             long now=System.nanoTime();if(now-begun>90_000_000_000L||now-stageAt>30_000_000_000L)throw new IllegalStateException("Respawn timeout stage="+stage+" client_alive="+c.player.isAlive()+" screen="+(c.currentScreen==null?"none":c.currentScreen.getClass().getSimpleName())+" state="+state(observation.get()));
             observe();var s=observation.get();if(s==null||now<s.at()||now-s.at()>500_000_000L)return;
@@ -187,6 +191,12 @@ public final class GameplayRespawnFixture {
             case 5->{
                 if(s.alive()||s.health()>0||c.player.isAlive()||!(c.currentScreen instanceof DeathScreen)||s.deaths()!=1||s.diamonds()!=0||s.tables()!=0)return;
                 verifyDrops(s);dead=true;dropped=true;deadState=s;
+                // The last synthetic capture is already queued when the
+                // player dies. Drain and save it with the death screen open.
+                if(!nativeMode){
+                    finishDuringDeath=true;
+                    if(!expanded(c))return;
+                }
                 if(!images.containsKey("dead"))return;validateImage("dead","DeathScreen");rendered=true;
                 if(nativeMode){if(nativeDwellAt==0){nativeDwellAt=now;nativeStartedUtc=System.currentTimeMillis();}if(now-nativeDwellAt<11_000_000_000L)return;nativeCompletedUtc=System.currentTimeMillis();}
                 var button=respawnButton(c);if(button==null||!button.active)return;
@@ -293,6 +303,7 @@ public final class GameplayRespawnFixture {
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_respawn_fixture_v1");p.addProperty("mode",mode);p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",!nativeMode);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("live_kcd_connected",nativeMode);p.addProperty("scripted_aiming",true);p.addProperty("scripted_mouse_input",true);p.addProperty("scripted_movement_input",true);p.addProperty("native_camera_preserved",nativeMode);p.addProperty("direct_world_inventory_entity_writes",false);p.addProperty("position_writes_used",false);p.addProperty("direct_respawn_request_used",false);
         p.addProperty("construction_placement_verified",placed);p.addProperty("death_verified",dead);p.addProperty("death_drops_verified",dropped);p.addProperty("respawn_button_verified",buttonClicked);p.addProperty("respawn_verified",reborn);p.addProperty("construction_preserved_verified",preserved);p.addProperty("walking_after_respawn_verified",walked);p.addProperty("render_pixels_verified",rendered);p.addProperty("resume_verified",resumed);p.addProperty("client_player_replaced",clientReplaced);p.addProperty("server_player_replaced",serverReplaced);p.addProperty("respawn_epoch",movement.respawnEpoch());p.addProperty("respawn_pending",movement.respawnPending());p.addProperty("drop_id",dropId==null?null:dropId.toString());p.addProperty("scripted_view_writes",viewWrites);p.addProperty("walking_pulses",walkPulses);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);p.addProperty("last_stage",stage);
         p.addProperty("native_respawn_started_utc_ms",nativeStartedUtc);p.addProperty("native_respawn_completed_utc_ms",nativeCompletedUtc);
+        p.addProperty("terrain_during_death",finishDuringDeath&&prefetchAcknowledged&&prefetchVerified);
         p.addProperty("terrain_prefetch_verified",prefetchVerified);p.addProperty("terrain_prefetch_admissions",prefetchAdmissions);p.addProperty("terrain_prefetch_acknowledgements",prefetchAcks);
         if(movement.surface() instanceof GameplayTerrain terrain){p.addProperty("terrain_tiles",terrain.tileCount());p.addProperty("terrain_generation",terrain.generation());p.addProperty("terrain_digest",terrain.digest());}
         var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(String name:List.of("dead","respawned","resumed"))if(images.containsKey(name))a.add(images.get(name).deepCopy());p.add("images",a);var s=observation.get();if(s!=null)p.add("final_state",state(s));if(deadState!=null)p.add("dead_state",state(deadState));if(initial!=null)p.add("initial_position",vector(initial));if(deathPosition!=null)p.add("death_position",vector(deathPosition));if(respawnPosition!=null)p.add("respawn_position",vector(respawnPosition));if(base!=null)p.add("table",position());if(deathPointer!=null)p.add("pointer",deathPointer);else if(ui!=null)p.add("pointer",ui.pointerDiagnostics());p.add("blocks",blocks.evidence(c));p.add("movement",movement.evidence(c));
@@ -323,6 +334,7 @@ public final class GameplayRespawnFixture {
             if(terrain.generation()!=pendingAdmission.next().generation()||!terrain.digest().equals(pendingAdmission.next().digest()))return;
             prefetchAcks++;pendingAdmission=null;admissionWritten=false;if(prefetchAcks==8){prefetchAcknowledged=true;return;}
         }
+        if(prefetchAcks==7&&!finishDuringDeath)return;
         if(pendingAdmission==null){
             if(terrain.generation()!=prefetchAcks||terrain.tileCount()!=prefetchAcks+1)throw new IOException("Unexpected synthetic respawn coverage");
             int tx=PREFETCH[prefetchAcks][0],tz=PREFETCH[prefetchAcks][1];var tile=syntheticBase.deepCopy();

@@ -47,9 +47,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
  if($r.event){Write-Receipt 'MineComeGameplayMovement' $r}
  $b=[ordered]@{schema=1;run=$Identity.Run;event='';result='';active=$true;revision=-1;count=0;spawned=0;removed=0;timers_cancelled=$false}
  if($body.Contains('GameplayBlocksBegin')){$b.event='begin';$b.result='ready'}
- elseif($body -match "GameplayBlocksApply\('[a-f0-9]+',(\d+),\{([15]),64,2\}\)"){
+ elseif($body -match "GameplayBlocksApply\('[a-f0-9]+',(\d+),(?:\{1,64,2\}|'([15])_64_2')\)"){
   $b.event='applied';$b.result='mirrored';$b.revision=[long]$Matches[1];$b.count=1;$b.spawned=1
-  if($Matches[2] -ceq '5'){if($TerrainState.Generation -ne 1){throw 'Expanded block dispatched before terrain ack'};$Shared['ExpandedBlockSent']=$true}
+  if($Context.Explore -and $Matches[2] -ceq '5'){if($TerrainState.Generation -ne 1){throw 'Expanded block dispatched before terrain ack'};$Shared['ExpandedBlockSent']=$true}
  }
  elseif($body.Contains('GameplayBlocksEnd')){$b.event='terminal';$b.result='explicit_stop';$b.active=$false;$b.revision=0;$b.spawned=1;$b.removed=1;$b.timers_cancelled=$true}
  # Model a timer-produced terminal whose final line only becomes readable on
@@ -112,10 +112,9 @@ try{
     LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L}
    $tile=$baseRaw|ConvertFrom-Json -Depth 8;$tile.center.x=8;foreach($p in $tile.points){$p.x+=8};$case.TileJson=$tile|ConvertTo-Json -Depth 8 -Compress
   }else{$case.TileJson=$null}
-  $blocks=[pscustomobject]@{Identity=$identity;SnapshotFile=(Join-Path $fixtureHome 'blocks.json');Bounds=[pscustomobject]@{MinX=-4;MaxX=3;MinZ=-4;MaxZ=3};Center=@{x=0.;y=0.;z=0.};ExpiresUtcMs=$now+10000;StartedUtcMs=$now;Probe=$null;
+  $blocks=[pscustomobject]@{Identity=$identity;SnapshotFile=(Join-Path $fixtureHome 'blocks.json');Bounds=(Get-GameplayBlocksBounds $terrain);Center=@{x=0.;y=0.;z=0.};ExpiresUtcMs=$now+10000;StartedUtcMs=$now;Probe=$null;
    BeginSent=$false;Begin=$null;Terminal=$null;Failure=$null;Stopping=$false;LastSendUtcMs=0L;LastSnapshotUtcMs=0L;Sequence=0L;Revision=-1L;Cells=$null;PendingRevision=-1L;PendingSinceUtcMs=0L;PendingCount=0;AppliedRevision=-1L;AppliedCount=0;Applications=0L;Spawned=0L;Removed=0L}
   $blocks|Add-Member NoteProperty TerrainState $terrain
-  if($terrain){$blocks.Bounds=[pscustomobject]@{MinX=-68;MaxX=67;MinZ=-68;MaxZ=67}}
   $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new();$cancel=[Threading.CancellationTokenSource]::new()
   $shared['TerrainReceiptBytes']=0;$shared['TerrainBatchCount']=0
   $runspace=[RunspaceFactory]::CreateRunspace();$pipeline=[PowerShell]::Create()
@@ -138,7 +137,7 @@ try{
    $cancel.Cancel();Require ($async.AsyncWaitHandle.WaitOne(4000)) 'Combined worker cleanup timed out.'
    $null=$pipeline.EndInvoke($async);Require ($pipeline.Streams.Error.Count -eq 0 -and ($failStop -or $case.FailTerrainStop -or -not $pipeline.HadErrors)) ('Worker errors in case '+$passed+': '+($pipeline.Streams.Error|Out-String))
    $s=$shared['Snapshot'];Require ($s.Stopped -and $s.Terminal.result -ceq 'explicit_stop') 'Movement stop was lost behind block cleanup.'
-   Require ($s.ViewCount -ge 3 -and $s.PoseCount -ge 3 -and $s.Blocks.Applications -eq $(if($case.Explore){2}else{1})) ('Combined worker did not run: '+$s.Failure)
+   Require ($s.ViewCount -ge 3 -and $s.PoseCount -ge 3 -and $s.Blocks.Applications -eq $(if($case.Explore){2}else{1})) ("Combined worker case $passed views=$($s.ViewCount) poses=$($s.PoseCount) block updates=$($s.Blocks.Applications) failure=$($s.Failure)")
    if($failStop){Require ($s.Failure -ceq 'simulated block stop dispatch failure' -and -not $s.Blocks.CleanupComplete) 'Failed block stop was hidden.'}
    else{Require (($case.FailTerrainStop -or -not $s.Failure) -and $s.Blocks.CleanupComplete -and $s.Blocks.Removed -eq 1) ('Block cleanup failed: '+$s.Failure)}
    if($case.Explore){

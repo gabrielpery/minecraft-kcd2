@@ -21,6 +21,13 @@ public final class GameplayBlocksPalette {
     private static final Set<String> FURNACE_STATES;
     private static final Set<String> BARREL_STATES;
     private static final Set<String> GRINDSTONE_STATES;
+    private static final String LEVER="minecraft:lever";
+    private static final Set<String> SWITCH_IDS;
+    private static final Map<String,String> SWITCH_TOGGLES;
+    private static final String WIRE="minecraft:redstone_wire";
+    private static final Set<String> WIRE_STATES;
+    private static final Map<String,String> WIRE_TOGGLES;
+    private static final Set<String> LAMP_STATES=Set.of("minecraft:redstone_lamp[lit=false]","minecraft:redstone_lamp[lit=true]");
     private static final List<String> ANVIL_IDS=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
     private static final Map<String,String> ANVIL_WEAR;
     static {
@@ -30,7 +37,7 @@ public final class GameplayBlocksPalette {
                 "mossy_stone_bricks","cracked_stone_bricks","chiseled_stone_bricks","sandstone",
                 "cut_sandstone","chiseled_sandstone","smooth_sandstone","red_sandstone","cut_red_sandstone",
                 "chiseled_red_sandstone","smooth_red_sandstone","iron_block","gold_block","diamond_block",
-                "emerald_block","lapis_block","coal_block","netherite_block","quartz_block",
+                "emerald_block","lapis_block","coal_block","netherite_block","quartz_block","redstone_block",
                 "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table"))plain.add("minecraft:"+name);
         // Minecraft 1.21.1 blockstates/enchanting_table.json and bookshelf.json
         // each have one property-free variant. Only the regular bookshelf occurs
@@ -116,11 +123,42 @@ public final class GameplayBlocksPalette {
         for(var face:List.of("floor","wall","ceiling"))for(var facing:List.of("north","south","east","west"))
             grindstones.add("minecraft:grindstone[face="+face+",facing="+facing+"]");
         GRINDSTONE_STATES=Set.copyOf(grindstones);
+        // Yarn 1.21.1+build.3 ButtonBlock and LeverBlock.appendProperties
+        // expose the same FACE, FACING and POWERED properties.
+        var switches=new HashSet<String>();
+        switches.add(LEVER);
+        for(var material:List.of("stone","polished_blackstone","oak","spruce","birch","jungle","acacia",
+                "dark_oak","mangrove","cherry","bamboo","crimson","warped"))
+            switches.add("minecraft:"+material+"_button");
+        SWITCH_IDS=Set.copyOf(switches);
+        var toggles=new HashMap<String,String>();
+        for(var id:switches)for(var face:List.of("floor","wall","ceiling"))for(var facing:List.of("north","south","east","west")){
+            String prefix=id+"[face="+face+",facing="+facing+",powered=";
+            toggles.put(prefix+"false]",prefix+"true]");
+            toggles.put(prefix+"true]",prefix+"false]");
+        }
+        SWITCH_TOGGLES=Map.copyOf(toggles);
+        // Yarn 1.21.1+build.3 RedstoneWireBlock.appendProperties, WireConnection.
+        // Neighbors can change all four arms while a signal changes POWER.
+        var connections=List.of("none","side","up");
+        var wires=new HashSet<String>();
+        var shapes=new HashMap<String,String>();
+        for(int power=0;power<=15;power++){
+            for(var east:connections)for(var north:connections)for(var south:connections)for(var west:connections)
+                wires.add(wire(east,north,power,south,west));
+            var dot=wire("none","none",power,"none","none");
+            var cross=wire("side","side",power,"side","side");
+            shapes.put(dot,cross);shapes.put(cross,dot);
+        }
+        WIRE_STATES=Set.copyOf(wires);WIRE_TOGGLES=Map.copyOf(shapes);
+    }
+    private static String wire(String east,String north,int power,String south,String west){
+        return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
+    public static boolean supportsBlock(String id){return id!=null&&(SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals("minecraft:redstone_lamp")||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||switchState(state)||wireState(state)||lampState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         for(var value:List.of("x","y","z")){
             var suffix="[axis="+value+"]";
             if(state.endsWith(suffix)&&AXIS.contains(state.substring(0,state.length()-suffix.length())))return true;
@@ -134,6 +172,21 @@ public final class GameplayBlocksPalette {
     public static boolean furnaceState(String state){return state!=null&&FURNACE_STATES.contains(state);}
     public static boolean barrelState(String state){return state!=null&&BARREL_STATES.contains(state);}
     public static boolean grindstoneState(String state){return state!=null&&GRINDSTONE_STATES.contains(state);}
+    static boolean switchState(String state){return state!=null&&SWITCH_TOGGLES.containsKey(state);}
+    public static boolean buttonState(String state){return switchState(state)&&!state.startsWith(LEVER+"[");}
+    static boolean leverState(String state){return switchState(state)&&state.startsWith(LEVER+"[");}
+    static boolean switchToggle(String before,String after){return before!=null&&after!=null&&after.equals(SWITCH_TOGGLES.get(before));}
+    static boolean wireState(String state){return state!=null&&WIRE_STATES.contains(state);}
+    static boolean wireShapeEditable(String state){return state!=null&&WIRE_TOGGLES.containsKey(state);}
+    static boolean wireToggle(String before,String after){return before!=null&&after!=null&&after.equals(WIRE_TOGGLES.get(before));}
+    /** A button can release after dispatch but before lamp placement. Wire
+     * can also change power and connections upon placement. The client must
+     * still agree with the exact state observed on the server. */
+    static boolean placementMatches(String predicted,String actual){
+        return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
+                lampState(predicted)&&lampState(actual));
+    }
+    static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
     public static boolean anvilState(String state){return state!=null&&ANVIL_WEAR.containsKey(state);}
     public static boolean anvilWear(String before,String after){
         return before!=null&&after!=null&&after.equals(ANVIL_WEAR.get(before));
@@ -152,5 +205,5 @@ public final class GameplayBlocksPalette {
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.addAll(ANVIL_IDS);all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.add(WIRE);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }

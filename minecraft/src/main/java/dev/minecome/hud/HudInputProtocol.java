@@ -70,7 +70,8 @@ public final class HudInputProtocol {
             if(!chat||!GameplayChatInput.editKey(e.code())||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid chat edit key");
         }else if(e.kind()>=7){
             if(!blocks||e.code()<0||e.code()>1||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid world button");
-        }else if(e.code()!=0 || e.value()==0 || e.value()< -16 || e.value()>16)throw new IllegalArgumentException("Invalid pointer wheel");
+        }else if((e.code()!=0&&!(chat&&e.code()==1&&e.x()==0&&e.y()==0))||
+                e.value()==0||e.value()< -16||e.value()>16)throw new IllegalArgumentException("Invalid wheel");
     }
     public static Snapshot decode(byte[] bytes,Identity id,long lastFetched,long now,int previousHostState) {
         return decode(bytes,id,lastFetched,now,previousHostState,false);

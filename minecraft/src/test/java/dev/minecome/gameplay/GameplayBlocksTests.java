@@ -27,7 +27,29 @@ public final class GameplayBlocksTests {
         public boolean wide(){return true;}
     };
     private static void write(Path path,JsonObject json)throws IOException{Files.writeString(path,json.toString());}
+    /** Opt-in camera hot-path comparison. A mix of cube, slab, stair
+     * and empty shapes must stay identical for this stationary build. */
+    private static void cameraBenchmark(){
+        var cells=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();
+        var cube=VoxelShapes.fullCube();
+        var slab=VoxelShapes.cuboid(0,0,0,1,.5,1);
+        var stair=VoxelShapes.union(slab,VoxelShapes.cuboid(.5,.5,0,1,1,1));
+        for(int i=0;i<64;i++)cells.put(new BlockPos(i%8,64,i/8),
+                switch(i%4){case 0->cube;case 1->slab;case 2->stair;default->VoxelShapes.empty();});
+        var camera=new GameplayCameraCollision();
+        var first=camera.capture(cells,0,0);
+        check(first.complete()&&!first.boxes().isEmpty(),"Camera performance fixture did not produce geometry");
+        int repeats=12_000;
+        for(int i=0;i<2_000;i++)if(camera.capture(cells,0,0)!=first)throw new AssertionError("Warm-up snapshot changed");
+        var thread=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
+        long allocated=thread.getCurrentThreadAllocatedBytes(),start=System.nanoTime();
+        for(int i=0;i<repeats;i++)if(camera.capture(cells,0,0)!=first)throw new AssertionError("Static camera snapshot changed");
+        long elapsed=System.nanoTime()-start,bytes=thread.getCurrentThreadAllocatedBytes()-allocated;
+        System.out.printf(Locale.ROOT,"Static mixed camera geometry, 64 cells, %d samples: %.2f us/capture, %d bytes/capture%n",
+                repeats,elapsed/(1000.0*repeats),bytes/repeats);
+    }
     public static void main(String[] args)throws Exception{
+        if(Arrays.equals(args,new String[]{"benchmark"})){cameraBenchmark();return;}
         Path root=Files.createTempDirectory("minecome-gameplay-blocks-").toRealPath();
         var save=GameplayWorld.prepare(root.resolve("instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE);
@@ -95,11 +117,63 @@ public final class GameplayBlocksTests {
         enchantingOwnershipTests(root);
         anvilOwnershipTests(root);
         grindstoneOwnershipTests(root);
+        redstoneOwnershipTests(root);
+        wireOwnershipTests(root);
+        slotSyncTests();
+        for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
+                "occupied_target","unowned_switch_support","vanilla_placement_collision","terrain_hit_outside_capture"))
+            check(GameplayBlocks.placementHint(reason)!=null,"Actionable placement feedback for "+reason);
+        for(String reason:List.of("aim_stale","no_owned_block_hit","aim_expired_before_dispatch","cancelled_before_dispatch","untrusted text"))
+            check(GameplayBlocks.placementHint(reason)==null,"Do not show transient misses or raw diagnostics");
         cameraVisibilityTests();
         cameraCollisionTests();
+        renderStateTests();
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
+    }
+    private static void slotSyncTests(){
+        for(long elapsed:List.of(0L,50_000_000L,99_999_999L)){
+            check(GameplayBlocks.awaitingSlotSync(8,0,true,elapsed),"A click may precede the selected-slot packet");
+            check(!GameplayBlocks.awaitingSlotSync(0,0,true,elapsed),"An acknowledged selection is checked immediately");
+            check(!GameplayBlocks.awaitingSlotSync(8,0,false,elapsed),"A different requested item or count cannot wait for approval");
+        }
+        for(long elapsed:List.of(-1L,100_000_000L,300_000_000L))
+            check(!GameplayBlocks.awaitingSlotSync(8,0,true,elapsed),"Slot synchronization has a fixed deadline");
+    }
+    private static void renderStateTests(){
+        // Equal canonical values can be different immutable state instances.
+        record Sample(String name){}
+        var a=new GameplayBlocksLedger.Cell(1,64,0);
+        var b=new GameplayBlocksLedger.Cell(-8196,65,0);
+        var c=new GameplayBlocksLedger.Cell(-17,66,0);
+        var near=new BlockPos(1,64,0);var far=new BlockPos(-8196,65,0);var pending=new BlockPos(-17,66,0);
+        var stone=new Sample("stone");var wood=new Sample("wood");
+        var world=new HashMap<BlockPos,Sample>();
+        world.put(near,stone);world.put(pending,wood);
+        var owner=Map.of(a,"stone",b,"wood",c,"stone");
+        Set<BlockPos> seen=Collections.newSetFromMap(new IdentityHashMap<>());
+        int[] reads={0},names={0};
+        var cache=new GameplayRenderStates<Map<BlockPos,Sample>,Sample>(
+            (source,pos)->{reads[0]++;seen.add(pos);return source.get(pos);},
+            state->{names[0]++;return state.name();});
+        var first=cache.snapshot(owner,world);
+        check(first.size()==1&&first.get(near)==stone,"Missing chunks and client predictions never render");
+        for(int frame=0;frame<60;frame++)check(cache.snapshot(owner,world)==first,"Partial render snapshot reused");
+        check(reads[0]==183&&seen.size()==3&&names[0]==2,"All three cells checked each frame without rebuilding positions or names");
+        world.put(pending,new Sample("sand"));
+        check(cache.snapshot(owner,world)==first,"Changing an excluded prediction leaves the visible snapshot intact");
+        world.put(far,wood);world.put(pending,stone);
+        var returned=cache.snapshot(owner,world);
+        check(returned.size()==3&&returned.get(far)==wood&&returned.get(pending)==stone,"Chunk return and prediction correction appear on the next frame");
+        var replacement=new Sample("stone");world.put(near,replacement);
+        var current=cache.snapshot(owner,world);
+        check(current!=returned&&current.get(near)==replacement&&returned.get(near)==stone,"Equal-valued replacement updates identity without mutating earlier frames");
+        world.remove(far);world.put(pending,wood);
+        var partial=cache.snapshot(owner,world);
+        check(partial.size()==1&&partial.get(near)==replacement,"Unloading and a new prediction immediately hide previously drawn states");
+        check(cache.snapshot(Map.of(c,"wood"),world).equals(Map.of(pending,wood)),"Ledger revision overrides unchanged observations and removes revoked cells");
+        check(cache.snapshot(Map.of(),world).isEmpty(),"Empty ownership clears the render snapshot");
     }
     private static void nearestSurfaceTests(){
         var eye=new Vec3d(0,65.62,0);var direction=new Vec3d(1,-1,0).normalize();
@@ -107,17 +181,157 @@ public final class GameplayBlocksTests {
         check(GameplayBlocks.terrainPrecedesBlock(1,ground,3),"Nearer captured ground remains placeable when a farther owned block intersects the same ray");
         for(double blockDistance:List.of(1.5,2.0,2.049,2.05))check(!GameplayBlocks.terrainPrecedesBlock(1,ground,blockDistance),"Earlier/equal Minecraft block keeps priority within existing5cm tolerance");
         check(GameplayBlocks.terrainPrecedesBlock(1,ground,2.051),"Ground takes priority only beyond existing obstruction tolerance");
-        for(int action:List.of(0,2,3))check(!GameplayBlocks.terrainPrecedesBlock(action,ground,3),"Mining/workstation/ignition cannot bypass nearer terrain occlusion");
+        for(int action:List.of(0,2,3))check(!GameplayBlocks.terrainPrecedesBlock(action,ground,3),"Mining/button/workstation/ignition cannot bypass nearer terrain occlusion");
         var wall=new GameplayBlocks.Aim(1,1,eye,direction,4.5,true,2,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,wall,3),"Native wall hit cannot become a ground placement");
         var unknown=new GameplayBlocks.Aim(1,1,eye,direction,4.5,false,-1,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,unknown,3),"Unknown native obstruction cannot become a ground placement");
         check(!GameplayBlocks.terrainPrecedesBlock(1,ground,Double.NaN),"Invalid Minecraft distance cannot prefer terrain");
     }
+    private static void redstoneOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("redstone-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        var ids=GameplayBlocksPalette.blockIds();
+        String power="minecraft:redstone_block",lamp="minecraft:redstone_lamp",lit=lamp+"[lit=true]",dark=lamp+"[lit=false]";
+        check(ids.contains(power)&&ids.contains(lamp)&&GameplayBlocksPalette.supportsBlock(power)&&GameplayBlocksPalette.supportsBlock(lamp),"Redstone source and receiver admitted");
+        check(GameplayBlocksPalette.placementMatches(lit,dark)&&GameplayBlocksPalette.placementMatches(dark,lit),
+                "A power change between dispatch and placement preserves lamp ownership");
+        for(String other:List.of(power,lamp,lamp+"[lit=True]","minecraft:air","minecraft:stone","minecraft:lever[face=floor,facing=east,powered=true]"))
+            check(!GameplayBlocksPalette.placementMatches(lit,other)&&!GameplayBlocksPalette.placementMatches(other,dark),
+                    "Only canonical lamp states can replace a predicted lamp");
+        var cell=new GameplayBlocksLedger.Cell(1,64,0);
+        var position=new BlockPos(1,64,0);
+        var confirmed=Map.of(cell,dark);
+        var view=new GameplayRenderStates<String,String>((state,pos)->state,state->state);
+        check(view.snapshot(confirmed,lit).isEmpty(),"A client prediction cannot render a lit lamp after server power loss");
+        check(view.snapshot(confirmed,dark).equals(Map.of(position,dark)),"The confirmed dark lamp appears after the client catches up");
+        layout.put(new GameplayBlocksLedger.Cell(0,64,0),power);
+        layout.put(new GameplayBlocksLedger.Cell(1,64,0),lit);
+        layout.put(new GameplayBlocksLedger.Cell(2,64,0),dark);
+        for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
+                "bamboo","crimson","warped","stone","polished_blackstone")){
+            var id="minecraft:"+wood+"_button";
+            check(ids.contains(id)&&GameplayBlocksPalette.supportsBlock(id),"Button item admitted "+id);
+            for(var face:List.of("floor","wall","ceiling"))for(var facing:List.of("east","west","north","south")){
+                var prefix=id+"[face="+face+",facing="+facing+",powered=";
+                var off=prefix+"false]";var on=prefix+"true]";
+                check(GameplayBlocksPalette.buttonState(off)&&GameplayBlocksPalette.buttonState(on)&&
+                        !GameplayBlocksPalette.requiresBlockEntity(off)&&!GameplayBlocksPalette.requiresBlockEntity(on),"Both button models validated");
+                check(!GameplayBlocksPalette.placementMatches(off,on),"Lamp power tolerance does not apply to button placement");
+                for(boolean reopen:List.of(false,true)){
+                    check(GameplayBlocksLedger.canReconcileChange(off,on,reopen)&&GameplayBlocksLedger.canReconcileChange(on,off,reopen),"Only power may toggle in place");
+                    for(String invalid:List.of(on.replace("face="+face,"face="+(face.equals("wall")?"floor":"wall")),
+                            on.replace("facing="+facing,"facing="+(facing.equals("north")?"south":"north")),
+                            on.replace(id,wood.equals("oak")?"minecraft:stone_button":"minecraft:oak_button"),power,"minecraft:stone",lit))
+                        check(!GameplayBlocksLedger.canReconcileChange(off,invalid,reopen)&&!GameplayBlocksLedger.canReconcileChange(invalid,off,reopen),"Reject button replacement on attach and while live");
+                }
+                if(facing.equals("north")){
+                    int i=layout.size();
+                    layout.put(new GameplayBlocksLedger.Cell(i%8-4,65,i/8-4),i%2==0?off:on);
+                }
+            }
+        }
+        for(boolean reopen:List.of(false,true)){
+            check(GameplayBlocksLedger.canReconcileChange(lit,dark,reopen)&&GameplayBlocksLedger.canReconcileChange(dark,lit,reopen),"Vanilla lamp tick admitted");
+            check(!GameplayBlocksLedger.canReconcileChange(lit,power,reopen)&&!GameplayBlocksLedger.canReconcileChange(power,"minecraft:stone",reopen),"Power owner cannot be silently replaced");
+        }
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Power and button mounts survive checkpoint");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone path rejects redstone");
+        for(String malformed:List.of("minecraft:stone_button","minecraft:oak_button[face=wall,facing=east]",
+                "minecraft:oak_button[face=wall,facing=up,powered=false]","minecraft:oak_button[face=wall,facing=east,powered=1]",
+                "minecraft:oak_button[powered=false,face=floor,facing=east]","minecraft:air_button[face=wall,facing=east,powered=false]",
+                "minecraft:oak_button[face=wall,facing=east,powered=true,waterlogged=false]",power+"[powered=false]",lamp,lamp+"[lit=True]",
+                "minecraft:lever","minecraft:lever[face=wall,facing=east]","minecraft:lever[face=wall,facing=up,powered=false]",
+                "minecraft:lever[face=side,facing=east,powered=true]","minecraft:lever[face=floor,facing=west,powered=1]",
+                "minecraft:lever[powered=true,face=ceiling,facing=north]","minecraft:lever[face=ceiling,facing=north,powered=True]",
+                "minecraft:lever[face=wall,facing=south,powered=true,waterlogged=false]","minecraft:lever[face=wall,facing=east,powered=false,powered=true]")){
+            check(!GameplayBlocksPalette.supportsState(malformed),"Reject invalid redstone state");
+            reject(()->ledger.persist(2,Map.of(layout.firstKey(),malformed)),"Cannot persist invalid redstone state");
+        }
+        var levers=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        check(ids.contains("minecraft:lever")&&GameplayBlocksPalette.supportsBlock("minecraft:lever"),"Vanilla lever placement enabled");
+        for(var face:List.of("floor","wall","ceiling"))for(var facing:List.of("north","south","east","west"))for(boolean powered:List.of(false,true)){
+            var lever="minecraft:lever[face="+face+",facing="+facing+",powered="+powered+"]";
+            check(GameplayBlocksPalette.leverState(lever)&&GameplayBlocksPalette.supportsState(lever)&&
+                    !GameplayBlocksPalette.buttonState(lever)&&!GameplayBlocksPalette.requiresBlockEntity(lever),"Lever is a distinct switch without an entity");
+            int i=levers.size();
+            levers.put(new GameplayBlocksLedger.Cell(i%8-4,65,i/8-4),lever);
+        }
+        for(var before:levers.values())for(boolean reopen:List.of(false,true)){
+            String toggle=before.endsWith("true]")?before.replace("true]","false]"):before.replace("false]","true]");
+            for(var after:levers.values()){
+                check(GameplayBlocksPalette.switchToggle(before,after)==toggle.equals(after),"A confirmed lever use must flip power");
+                check(GameplayBlocksLedger.canReconcileChange(before,after,reopen)==(before.equals(after)||toggle.equals(after)),"No lever remount or rotation");
+            }
+            for(var other:List.of(before.replace("minecraft:lever","minecraft:stone_button"),power,dark,"minecraft:stone"))
+                check(!GameplayBlocksLedger.canReconcileChange(before,other,reopen)&&!GameplayBlocksLedger.canReconcileChange(other,before,reopen),"Reject lever substitution");
+        }
+        ledger.persist(2,levers);
+        check(levers.size()==24&&new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(levers),"Every powered and unpowered lever mount survives checkpoint");
+        for(double ground:List.of(63.99,64.0,64.05,64.08,64.5,64.93)){
+            int y=GameplayBlocksLedger.buttonBaseY(ground);
+            check(y+1.0/16>ground&&y-1+.05<ground,"Pressed terrain button stays visible at the first suitable grid level");
+        }
+        reject(()->GameplayBlocksLedger.buttonBaseY(Double.NaN),"No button floor on unknown terrain");
+    }
+    private static void wireOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("wire-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        String id="minecraft:redstone_wire";
+        check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id)&&
+                !GameplayBlocksPalette.supportsBlock("minecraft:redstone"),"Dust stack uses a distinct block id");
+        var connections=List.of("none","side","up");
+        var states=new HashSet<String>();
+        String cross=id+"[east=side,north=side,power=0,south=side,west=side]",dot=cross.replace("side","none");
+        for(int p=0;p<=15;p++)for(var e:connections)for(var n:connections)for(var s:connections)for(var w:connections){
+            String value=id+"[east="+e+",north="+n+",power="+p+",south="+s+",west="+w+"]";
+            check(states.add(value)&&GameplayBlocksPalette.supportsState(value)&&GameplayBlocksPalette.wireState(value)&&
+                    !GameplayBlocksPalette.requiresBlockEntity(value),"Exact installed wire property space");
+            check(GameplayBlocksPalette.placementMatches(cross,value)&&GameplayBlocksLedger.canReconcileChange(cross,value,false)&&
+                    GameplayBlocksLedger.canReconcileChange(value,dot,true),"Neighbor and power updates survive initial placement and load");
+            check(GameplayBlocksPalette.wireToggle(cross,value)==value.equals(dot)&&
+                    GameplayBlocksPalette.wireToggle(dot,value)==value.equals(cross),"Power or connection changes alone cannot confirm a click");
+        }
+        check(states.size()==1296,"Complete wire state count");
+        for(String other:List.of("minecraft:stone","minecraft:redstone_block","minecraft:redstone_lamp[lit=true]","minecraft:lever[face=floor,facing=east,powered=true]")){
+            for(boolean reopening:List.of(true,false))
+                check(!GameplayBlocksLedger.canReconcileChange(cross,other,reopening)&&!GameplayBlocksLedger.canReconcileChange(other,dot,reopening),"No wire substitutions");
+            check(!GameplayBlocksPalette.placementMatches(cross,other)&&!GameplayBlocksPalette.placementMatches(other,dot),"No substitute placement");
+        }
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        for(int i=0;i<64;i++)layout.put(new GameplayBlocksLedger.Cell(i%8-4,65,i/8-4),cross.replace("power=0","power=15"));
+        ledger.persist(1,layout);
+        check(Files.size(ledger.path)<=GameplayBlocksLedger.MAX_BYTES&&new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Maximum wire serialization fits existing ledger");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy ownership excludes wire");
+        layout.put(new GameplayBlocksLedger.Cell(0,66,0),dot);
+        reject(()->ledger.persist(2,layout),"Wire counts toward the same 64 cell limit");
+        var valid=Files.readString(ledger.path);
+        for(String bad:List.of(id,"minecraft:redstone",cross.replace("power=0","power=16"),cross.replace("power=0","power=-1"),
+                cross.replace("power=0","power=01"),cross.replace("power=0","power=0.0"),cross.replace("east=side","east=down"),
+                cross.replace("east=side","east=Side"),cross.replace("east=side,",""),cross.replace("west=side","west=up,west=side"),
+                cross.replace("]"," ,waterlogged=false]"),cross.replace("east=side,north=side","north=side,east=side"))){
+            check(!GameplayBlocksPalette.supportsState(bad)&&!GameplayBlocksPalette.placementMatches(dot,bad),"Reject malformed wire");
+            reject(()->ledger.persist(2,Map.of(layout.firstKey(),bad)),"Invalid wire cannot persist");
+            Files.writeString(ledger.path,valid.replace(layout.firstEntry().getValue(),bad));
+            reject(()->new GameplayBlocksLedger(save,SURFACE,true),"Malformed saved wire rejected");
+            Files.writeString(ledger.path,valid);
+        }
+    }
     private static void tntOwnershipTests(){
         check(GameplayBlocksPalette.supportsBlock("minecraft:tnt")&&GameplayBlocksPalette.blockIds().contains("minecraft:tnt"),"Vanilla TNT item is available for placement");
         check(GameplayBlocksPalette.tntState("minecraft:tnt[unstable=false]")&&GameplayBlocksPalette.supportsState("minecraft:tnt[unstable=false]"),"Normal placed vanilla TNT state persists");
         for(String state:List.of("minecraft:tnt","minecraft:tnt[unstable=true]","minecraft:tnt[unstable=FALSE]","minecraft:tnt[unstable=1]","minecraft:tnt[unstable=false,lit=true]","minecraft:tnt[unstable=false ]"))check(!GameplayBlocksPalette.supportsState(state),"Malformed or unsupported unstable TNT state rejected");
+        var target=new BlockPos(4,64,2);var normal="minecraft:tnt[unstable=false]";
+        check(!GameplayBlocks.pendingTntPlacement(false,0,1,normal,target,target),"A queued plan alone never claims TNT");
+        check(GameplayBlocks.pendingTntPlacement(true,0,1,normal,target,target),"The send itself guards against powered TNT activation");
+        check(GameplayBlocks.pendingTntPlacement(false,1,1,normal,target,target),"The guard remains until the server observes the placed TNT");
+        check(!GameplayBlocks.pendingTntPlacement(true,0,1,normal,target,target.east()),"A neighboring cell has no pending TNT protection");
+        for(int action:List.of(0,2,3))
+            check(!GameplayBlocks.pendingTntPlacement(true,0,action,normal,target,target),"Only a placement can carry the TNT guard");
+        for(String other:List.of("minecraft:stone","minecraft:tnt[unstable=true]","minecraft:redstone_block"))
+            check(!GameplayBlocks.pendingTntPlacement(true,0,1,other,target,target),"No other block qualifies for the TNT guard");
         var world=UUID.fromString("01234567-89ab-cdef-0123-456789abcdef");var player=UUID.fromString("fedcba98-7654-3210-fedc-ba9876543210");var tag=GameplayTntOwnership.tag(world,player);
         check(GameplayTntOwnership.matches(tag,world,player),"Durable TNT tag retains exact saved world and original player");
         check(!GameplayTntOwnership.matches(tag,player,world),"Foreign world/player cannot rebind saved TNT");
@@ -128,6 +342,22 @@ public final class GameplayBlocksTests {
         check(GameplayTntOwnership.owner(List.of(tag,GameplayTntOwnership.tag(player,world)))==null,"Contradictory durable owners cannot be rebound");
         check(GameplayTntOwnership.owner(List.of("ordinary-tag"))==null&&!GameplayTntOwnership.managed("ordinary-tag"),"Ordinary vanilla TNT is untouched by ownership policy");
         check(GameplayTntOwnership.MAX_ACTIVE==16,"Primed entity admission remains bounded");
+        var saved=GameplayTntOwnership.owner(List.of(tag));
+        check(GameplayTnt.savedFuse(saved,world,player,null,16)==GameplayTnt.SavedFuse.DEFER,
+                "A saved fuse returning to a full neighborhood stays frozen");
+        check(GameplayTnt.savedFuse(saved,world,player,null,15)==GameplayTnt.SavedFuse.RESUME,
+                "The same ownerless fuse can resume when a slot opens");
+        check(GameplayTnt.savedFuse(saved,world,player,player,15)==GameplayTnt.SavedFuse.RESUME,
+                "A live matching cause can resume as well");
+        for(int count:List.of(0,16)){
+            check(GameplayTnt.savedFuse(null,world,player,null,count)==GameplayTnt.SavedFuse.MALFORMED,
+                    "A full neighborhood never conceals malformed tags");
+            check(GameplayTnt.savedFuse(saved,world,player,world,count)==GameplayTnt.SavedFuse.WRONG_CAUSE,
+                    "Vanilla cause mismatch cannot be deferred or admitted");
+            check(GameplayTnt.savedFuse(saved,player,player,null,count)==GameplayTnt.SavedFuse.FOREIGN&&
+                    GameplayTnt.savedFuse(saved,world,world,null,count)==GameplayTnt.SavedFuse.FOREIGN,
+                    "Foreign worlds and players remain frozen at all capacities");
+        }
         var blast=List.of("owned_tnt_a","owned_wool","unowned_tnt","unowned_stone","owned_tnt_b");
         var owned=Set.of("owned_tnt_a","owned_wool","owned_tnt_b");var tnt=Set.of("owned_tnt_a","unowned_tnt","owned_tnt_b");
         var unadmitted=new ArrayList<>(blast);GameplayTntOwnership.filterAffected(unadmitted,false,16,owned::contains,tnt::contains);
@@ -171,8 +401,17 @@ public final class GameplayBlocksTests {
         check(producer.capture(Map.of(new BlockPos(-2048,0,0),VoxelShapes.fullCube())).complete(),"Exact signed-sixteenth minimum is representable");
         var tooMany=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();for(int i=0;i<65;i++)tooMany.put(new BlockPos(i,0,0),VoxelShapes.fullCube());
         check(!producer.capture(tooMany).complete(),"Unbounded owned set cannot be partially serialized");
-        var manyParts=VoxelShapes.empty();for(int i=0;i<513;i++)manyParts=VoxelShapes.union(manyParts,VoxelShapes.cuboid(i*.125,0,0,i*.125+.0625,.0625,.0625));
-        check(!producer.capture(Map.of(BlockPos.ORIGIN,manyParts)).complete(),"Over512 actual boxes collapse the whole camera set rather than dropping distant boxes");
+        // Use 64 legal cells and share the eight-part shape. Building a single
+        // 513-part shape recursively simplifies every previous union.
+        var parts=VoxelShapes.empty();
+        for(int i=0;i<8;i++)parts=VoxelShapes.union(parts,VoxelShapes.cuboid(i*.125,0,0,i*.125+.0625,.0625,.0625));
+        var atCapacity=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();
+        for(int i=0;i<64;i++)atCapacity.put(new BlockPos(i,0,0),parts);
+        var full=producer.capture(atCapacity);
+        check(full.complete()&&full.boxes().length()==512*24,"All 512 actual boxes fit the transport");
+        atCapacity.put(BlockPos.ORIGIN,VoxelShapes.union(parts,VoxelShapes.cuboid(0,.5,0,.0625,.5625,.0625)));
+        var overflow=producer.capture(atCapacity);
+        check(!overflow.complete()&&overflow.boxes().isEmpty(),"513 actual boxes invalidate the entire camera set");
         var recovered=producer.capture(Map.of(BlockPos.ORIGIN,VoxelShapes.fullCube()));
         check(recovered.complete()&&recovered.generation()>incomplete.generation(),"A complete fresh geometry set recovers with a new generation");
         var cleared=producer.capture(Map.of());check(cleared.complete()&&cleared.generation()==recovered.generation()+1&&cleared.boxes().isEmpty(),"Mining the final obstacle publishes a new complete empty generation");
@@ -188,15 +427,66 @@ public final class GameplayBlocksTests {
         cells.put(moving,VoxelShapes.cuboid(0,0,0,1,.5,1));
         var mixed=producer.capture(cells);
         check(mixed.generation()==moved.generation()+1&&!mixed.boxes().equals(moved.boxes()),"The same positions with one changed shape invalidate full cubes");
+        check(producer.capture(cells)==mixed,"Noncube geometry reuses a validated matching snapshot");
+        cells.put(moving,stair);
+        var split=producer.capture(cells);
+        check(split.generation()==mixed.generation()+1&&split!=mixed,"An additional local box invalidates the cache");
+        cells.put(moving,VoxelShapes.empty());
+        var hollow=producer.capture(cells);
+        check(hollow.complete()&&hollow!=split&&producer.capture(cells)==hollow,"A cleared obstacle leaves a stable empty shape");
+        cells.put(moving,VoxelShapes.cuboid(0,0,0,1,.5,1));
+        var back=producer.capture(cells);
+        check(back!=hollow&&back.boxes().equals(mixed.boxes()),"Formerly empty shape cannot retain an obsolete cache entry");
+        cells.put(moving,VoxelShapes.cuboid(.25,0,.25,.75,.5,.75));
+        var thin=producer.capture(cells);
+        check(thin!=back&&thin.boxes().length()==back.boxes().length()&&!thin.boxes().equals(back.boxes()),
+                "Equal box counts still require all six coordinates");
         cells.put(moving,VoxelShapes.fullCube());
         var restored=producer.capture(cells);
-        check(restored.generation()==mixed.generation()+1&&restored.boxes().equals(moved.boxes()),"Restoring full cubes repacks the current positions");
+        check(restored.generation()==thin.generation()+1&&restored.boxes().equals(moved.boxes()),"Restoring full cubes repacks the current positions");
         var unavailable=producer.unavailable();
         var resumed=producer.capture(cells);
         check(resumed.complete()&&resumed.generation()==unavailable.generation()+1&&resumed.boxes().equals(restored.boxes()),"Recovery cannot replay a pre-unavailable full-cube generation");
         reject(()->new GameplayCameraCollision.Snapshot(0,true,""),"Zero collision generation rejected");
         reject(()->new GameplayCameraCollision.Snapshot(1,true,"ffff"),"Partial packed box rejected");
         reject(()->new GameplayCameraCollision.Snapshot(1,false,cube.boxes()),"Incomplete collision cannot smuggle partial obstacles");
+        exploreCameraCollisionTests();
+    }
+    private static void exploreCameraCollisionTests()throws Exception{
+        var producer=new GameplayCameraCollision();
+        var near=Map.of(new BlockPos(-2048,64,2046),VoxelShapes.fullCube());
+        var original=producer.capture(near);
+        check(producer.capture(near,-2047.5,2046.5)==original,"Explore keeps the original bytes and generation for representable endpoints");
+        var far=Map.of(new BlockPos(2047,64,-2049),VoxelShapes.fullCube());
+        var shifted=producer.capture(far,2047.5,-2048.5);
+        check(shifted.complete()&&shifted.boxes().equals("fff00400fff0000004100000"),"Signed-sixteenth overflow rebases only horizontal axes");
+        var origin=shifted.json(SURFACE).getAsJsonObject("origin");
+        check(origin.get("x").getAsDouble()==2148&&origin.get("y").getAsDouble()==2248&&origin.get("z").getAsDouble()==-14,
+                "Rebase preserves native Y sign inversion and unchanged vertical anchor");
+        var next=producer.capture(Map.of(new BlockPos(3071,64,-3073),VoxelShapes.fullCube()),3071.5,-3072.5);
+        check(next.boxes().equals(shifted.boxes())&&next.generation()==shifted.generation()+1,
+                "Origin-only change advances the geometry generation");
+        var edge=Map.of(new BlockPos(8195,314,-8196),VoxelShapes.fullCube());
+        var boundary=producer.capture(edge,8195.4,-8195.5);
+        check(boundary.complete()&&boundary.offsetX()==8192&&boundary.offsetZ()==-8192
+                &&boundary.boxes().equals("003013a0ffc0004013b0ffd0"),"Opposite extreme endpoints remain exact");
+        check(!producer.capture(edge).complete(),"Fixed diagnostics cannot inherit an Explore cube cache");
+        var post=VoxelShapes.cuboid(.375,0,.375,.625,1.5,.625);
+        var crossing=Map.of(new BlockPos(-2560,-56,5),post);
+        var fence=producer.capture(crossing,-2561,5);
+        check(fence.complete()&&fence.offsetX()==-2048&&fence.offsetZ()==0&&
+                producer.capture(crossing,-2559,5)==fence,"Player crossing a snap boundary never churns stationary geometry");
+        var ceiling=producer.capture(Map.of(new BlockPos(8195,314,0),post),8195,0);
+        check(ceiling.complete(),"A tall partial shape remains inside the vertical limit");
+        check(!producer.capture(edge,0,0).complete(),"Distant content is not admitted by rebasing");
+        check(!producer.capture(edge,Double.NaN,0).complete(),"Missing player position cannot authorize an origin");
+        check(!producer.capture(Map.of(new BlockPos(8196,64,0),VoxelShapes.fullCube()),8195,0).complete(),"Boxes cannot exceed the horizontal envelope");
+        check(!producer.capture(Map.of(new BlockPos(8195,64,0),VoxelShapes.fullCube().offset(1,0,0)),8195,0).complete(),"Offset shapes cannot cross the envelope");
+        check(!producer.capture(Map.of(new BlockPos(8195,-56,0),VoxelShapes.fullCube().offset(0,-.5,0)),8195,0).complete(),"Boxes cannot fall below the vertical envelope");
+        var cleared=producer.capture(Map.of(),8195,0);
+        check(cleared.complete()&&cleared.offsetX()==0&&cleared.offsetZ()==0&&cleared.boxes().isEmpty(),"Empty observations keep the original anchor");
+        reject(()->new GameplayCameraCollision.Snapshot(1,true,shifted.boxes(),1,0),"Fractional-grid origin rejected");
+        reject(()->new GameplayCameraCollision.Snapshot(1,false,"",1024,0),"Unavailable observations cannot shift origin");
     }
     private static void cameraVisibilityTests()throws Exception{
         var eye=new Vec3d(0,.75,.5);var camera=new Vec3d(-2,.75,.5);var target=new Vec3d(3,.75,.5);
@@ -445,6 +735,11 @@ public final class GameplayBlocksTests {
         }
     }
     private static void anvilOwnershipTests(Path root)throws Exception{
+        check(GameplayBlocks.hasBuildingRoom(63,0,false),"A free final slot admits an anvil");
+        check(!GameplayBlocks.hasBuildingRoom(63,0,true),"A pending placement reserves the final slot on the server");
+        check(!GameplayBlocks.hasBuildingRoom(63,1,false),"A resumed anvil also reserves a slot for placement");
+        check(GameplayBlocks.hasBuildingRoom(61,1,true)&&!GameplayBlocks.hasBuildingRoom(62,1,true),
+                "Only a spare slot can resume a second saved anvil");
         for(double ground:new double[]{56,63.001,63.499,63.5,63.667,63.999999,64,64.001,64.5,79.99999}){
             int y=GameplayBlocksLedger.workstationBaseY(ground);
             check(Math.abs(y-ground)<=.5,"Anvil uses the nearest grid cell even just below a full block");

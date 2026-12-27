@@ -1,0 +1,196 @@
+# Live KCD camera + terrain, real Minecraft inputs/physics, no desktop hooks.
+[CmdletBinding(DefaultParameterSetName='Live')]
+param(
+ [Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,
+ [Parameter(ParameterSetName='Live')][ValidateRange(72,1024)][int]$Metres=280,
+ [Parameter(ParameterSetName='Live')][switch]$Effects,
+ [Parameter(ParameterSetName='Live')][switch]$Circuit,
+ [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
+ [Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',
+ [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory
+)
+. (Join-Path $PSScriptRoot 'powershell7.ps1')
+if($PSVersionTable.PSVersion.Major -lt 7){
+ $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
+ if($code -ne 0){throw "Exploration failed with exit code $code"}
+ return
+}
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$root=Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
+. (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
+. (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+
+function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
+ # Match gameplay/movement_session.lua's live pitch mapping. The guest
+ # publishes only a unit direction to the centre of its real button shape.
+ # The diagnostic turns the actor. It cannot submit a fabricated hit.
+ $switchFile=Join-Path $Directory 'travel-switch.json'
+ $done=Join-Path $Directory 'travel-circuit.done'
+ $end=[DateTime]::UtcNow.AddSeconds(19)
+ $tilted=$false
+ Assert-MineComeProbeContext $Probe
+ Invoke-MineComeProbeConsole $Probe '#player.actor:PlayerSetViewAngles({x=math.rad(-30),y=0,z=math.rad(-12)})'|Out-Null
+ while([DateTime]::UtcNow -lt $end){
+    if((Test-Path -LiteralPath $done) -and (Get-Item $done).Length -eq 32){
+        if(!$tilted -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}
+        return
+    }
+    if(Test-Path -LiteralPath (Join-Path $Directory 'gameplay-session.json')){throw 'Client stopped before completing the circuit.'}
+    if(!$tilted -and (Test-Path -LiteralPath $switchFile) -and (Get-Item $switchFile).Length -gt 32){
+        $target=Read-MineComeGameplayJson $switchFile
+        if($target.run -cne $Run){throw 'Switch check identity differs.'}
+        $x=[double]$target.x;$y=[double]$target.y;$z=[double]$target.z
+        $norm=$x*$x+$y*$y+$z*$z
+        if(![double]::IsFinite($norm) -or [math]::Abs($norm-1) -gt .0001 -or $z -gt -.25 -or $y -gt .1){throw 'Invalid switch eye direction.'}
+        $yaw=[math]::Atan2(-$x,-$z)
+        $angle=-[math]::Asin([math]::Clamp($y,-1.,1.))*180/[math]::PI
+        $lo=0.;$hi=68.
+        for($i=0;$i -lt 16;$i++){
+            $mid=($lo+$hi)*.5;$t=[math]::Clamp(($mid-30)/38,0.,1.)
+            if(($mid+21.95*$t*$t*(2-$t)) -lt $angle){$lo=$mid}else{$hi=$mid}
+        }
+        $pitch=-($lo+$hi)*[math]::PI/360
+        # The tools actor applies its own horizontal offset. Correct against
+        # the actual native view while the guest still raycasts the button.
+        $wanted=$yaw
+        for($attempt=0;$attempt -lt 4;$attempt++){
+            $turn=[string]::Format([Globalization.CultureInfo]::InvariantCulture,
+                '#player.actor:PlayerSetViewAngles({{x={0:R},y=0,z={1:R}}})',$pitch,$yaw)
+            Assert-MineComeProbeContext $Probe
+            $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            Invoke-MineComeProbeConsole $Probe $turn|Out-Null
+            Start-Sleep -Milliseconds 190
+            $pose=Read-GameplayAimSnapshot (Join-Path $Directory 'gameplay-aim.json')
+            if($pose.run -cne $Run -or $pose.perspective -ne 0){throw 'Switch camera identity differs.'}
+            if($pose.utc_ms -le $stamp){continue}
+            $errorAngle=$wanted-[math]::Atan2(-$pose.direction.x,$pose.direction.y)
+            if(![double]::IsFinite($errorAngle) -or [math]::Abs($errorAngle) -gt .3){throw 'Switch camera moved outside the test.'}
+            if([math]::Abs($errorAngle) -lt .003){break}
+            $yaw+=$errorAngle
+        }
+        $tilted=$true
+    }
+    Start-Sleep -Milliseconds 45
+ }
+ throw 'Timed out waiting for the native-view circuit check.'
+}
+
+function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
+ $guest=Read-MineComeGameplayJson (Join-Path $Directory 'gameplay-ready.json')
+ $stream=Read-MineComeGameplayJson (Join-Path $Directory 'capture/stream-ready.json')
+ if($guest.run -cne $Run -or !$guest.new_world -or !$guest.scripted_world -or
+    $stream.run -cne $Run -or $stream.session_kind -cne 'gameplay' -or
+    $stream.target_pid -ne $Probe.GamePid -or $stream.target_start_filetime -cne $Probe.GameStartedUtc.ToFileTimeUtc().ToString()){
+    throw 'Travel check requires its own matching test session.'
+ }
+ $ready=Join-Path $Directory 'travel.ready'
+ $until=[DateTime]::UtcNow.AddSeconds(12)
+ while(!(Test-Path -LiteralPath $ready) -or (Get-Item $ready).Length -lt 32){
+    if([DateTime]::UtcNow -gt $until){throw 'Travel client did not signal readiness.'}
+    Start-Sleep -Milliseconds 50
+ }
+ if([IO.File]::ReadAllText($ready) -cne $Run){throw 'Travel check identity changed.'}
+ $aim=Join-Path $Directory 'gameplay-aim.json'
+ $results=[Collections.Generic.List[object]]::new()
+ # Inspected KCD2 Modding Tools 1.5.5 script_bind_2025_01_14
+ # C_ScriptBind_Actor__PlayerSetViewAngles and Scripts/GameRules/SinglePlayer.lua.
+ # Exercise the native actor limits. No desktop mouse or direct camera override.
+ if($Circuit){
+    $path=Join-Path $Directory 'travel-circuit.request'
+    Set-Content -LiteralPath $path -Value $Run -Encoding utf8NoBOM -NoNewline
+ }
+ $heading=-90+$RouteDegrees
+ $a=$RouteDegrees*[math]::PI/180
+ foreach($pitch in @(-75,85,0)){
+    if($pitch -eq 0 -and $Circuit){Invoke-TravelCircuit $Probe $Directory $Run}
+    Assert-MineComeProbeContext $Probe
+    $until=[DateTime]::UtcNow.AddSeconds(6)
+    $commandYaw=[double]$heading
+    do{
+        $sent=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $turn=[string]::Format([Globalization.CultureInfo]::InvariantCulture,
+            '#player.actor:PlayerSetViewAngles({{x=math.rad({0}),y=0,z=math.rad({1:R})}})',$pitch,$commandYaw)
+        Invoke-MineComeProbeConsole $Probe $turn|Out-Null
+        Start-Sleep -Milliseconds 240
+        $v=Read-GameplayAimSnapshot $aim
+        if($v.schema -ne 3 -or $v.run -cne $Run -or $v.world_id -cne $guest.world_id -or $v.perspective -ne 0){throw 'Travel camera identity changed.'}
+        $passed=$v.utc_ms -gt $sent -and $(if($pitch -lt 0){
+            $v.direction.z -lt -.99999 -and $v.camera_direction.z -lt -.99999 -and $v.known -and $v.terrain_hit -and $v.distance -gt 0
+        }elseif($pitch -gt 0){
+            $v.direction.z -gt .99999 -and $v.camera_direction.z -gt .99999
+        }else{
+            ($v.direction.x*[math]::Cos($a)+$v.direction.y*[math]::Sin($a)) -gt .99999 -and [math]::Abs($v.camera_direction.z) -lt .01
+        })
+        if(!$passed -and $pitch -eq 0 -and $v.utc_ms -gt $sent -and [math]::Abs($v.camera_direction.z) -lt .01){
+            $drift=$RouteDegrees-[math]::Atan2($v.direction.y,$v.direction.x)*180/[math]::PI
+            if(![double]::IsFinite($drift) -or [math]::Abs($drift) -gt 25){throw 'Travel yaw outside the scripted alignment range.'}
+            $commandYaw+=$drift
+        }
+        if(!$passed -and [DateTime]::UtcNow -gt $until){throw "Travel camera did not reach pitch $pitch. Readback $($v.direction)."}
+    }while(!$passed)
+    if($pitch -eq 0){$v|Add-Member -NotePropertyName route_degrees -NotePropertyValue $RouteDegrees}
+    $results.Add($v)
+    Start-Sleep -Milliseconds 240
+ }
+ $results|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory 'travel-view.json') -Encoding utf8NoBOM -NoClobber
+}
+
+if($PSCmdlet.ParameterSetName -eq 'Verify'){
+ $saved=Resolve-MineComeGameplayPath $VerifyEvidenceDirectory -InRuntime
+}else{
+ $probe=Get-MineComeProbeContext
+ $instance=Join-Path $root ('runtime/gameplay/travel-'+[guid]::NewGuid().ToString('N'))
+ $saved=$null
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $instance `
+    -JavaHome $JavaHome -WorldBlocks -Explore -ScriptedWorld -TravelMetres $Metres -GameplaySounds:$Effects | ForEach-Object {
+    if($_ -match '^GAMEPLAY_READY run=([a-f0-9]{32}) stop_file=(.+)$'){
+        $id=$Matches[1];$dir=Split-Path -Parent $Matches[2]
+        Test-MineComeTravelView $probe $dir $id
+    }elseif($_ -match '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$saved=$Matches[1]}
+    Write-Host $_
+ }
+ if(!$saved){throw 'Missing saved travel session.'}
+}
+$s=Read-MineComeGameplayJson (Join-Path $saved 'gameplay-session.json')
+$v=Read-MineComeGameplayJson (Join-Path $saved 'verification.json')
+$hostState=Get-Content -LiteralPath (Join-Path $saved 'host-movement.json') -Raw|ConvertFrom-Json -Depth 32
+$views=@(Read-MineComeGameplayJson (Join-Path $saved 'travel-view.json'))
+$m=$s.movement;$f=$s.fixture
+if($v.result -cne 'passed' -or !$v.normal_client_exit -or !$v.scripted_world -or $v.run -cne $s.run -or
+   !$s.new_world -or !$s.scripted_world -or $s.input_armed_seen -or $s.input_connected -or $s.input_events_applied -ne 0 -or
+   (Test-Path (Join-Path $saved 'arm.ini')) -or $s.failure -or !$s.owned_window_hidden -or
+   !$s.controls_released -or !$s.producer_finished -or $s.producer_failure -or !$s.normal_shutdown_requested){throw 'Travel session ownership or cleanup failed.'}
+$live=$PSCmdlet.ParameterSetName -eq 'Live'
+$angle=if($views.Count -eq 3 -and $views[2].PSObject.Properties['route_degrees']){[int]$views[2].route_degrees}else{0}
+$a=$angle*[math]::PI/180
+if(($live -and ($angle -ne $RouteDegrees -or $Effects.IsPresent -ne $s.audio.effects_enabled -or $v.travel_metres -ne $Metres)) -or
+   [Math]::Abs($angle) -gt 45 -or $views.Count -ne 3 -or @($views|Where-Object {$_.run -cne $s.run -or $_.world_id -cne $s.world_id}).Count -or
+   $views[0].camera_direction.z -gt -.99999 -or !$views[0].terrain_hit -or $views[1].camera_direction.z -lt .99999 -or
+   ($views[2].camera_direction.x*[math]::Cos($a)+$views[2].camera_direction.y*[math]::Sin($a)) -lt .998 -or $f.down_degrees -lt 89 -or $f.up_degrees -lt 89){throw 'Vertical aiming did not reach both games.'}
+if($f.run -cne $s.run -or $f.kind -cne 'minecome_exploration_check_v1' -or $f.result -cne 'passed' -or
+   $f.target_m -ne $v.travel_metres -or $v.travel_metres -lt 72 -or $f.return_distance_m -gt 18 -or $f.walk_m -lt 1.65 -or
+   !$f.inventory_held -or $s.hotbar_scroll.steps -ne 2 -or $s.hotbar_scroll.discarded -ne 1 -or
+   $m.world_id -cne $s.world_id -or $m.server_walk -lt $f.target_m-2 -or !$m.cleanup_complete -or $m.failure -or
+   !$m.terrain_cells_valid -or $m.terrain_failure -or !$m.resume_checkpoint_present -or $m.resume_checkpoint.falling -or $m.resume_checkpoint.gliding -or
+   $m.max_server_altitude -lt 26 -or $m.terrain_tiles -lt [math]::Floor($f.target_m/8)){throw 'Vanilla movement, controls, terrain or flight proof incomplete.'}
+if($f.PSObject.Properties['landing_verified']){
+    if(!$f.landing_verified -or $m.resume_checkpoint.flying -or $m.server_flying -or $m.max_server_altitude -lt 76 -or
+        $f.max_descent_step -lt 1.7){throw 'Expected high-altitude flight and a confirmed grounded checkpoint.'}
+}elseif($live -or !$m.resume_checkpoint.flying){throw 'Missing the landing proof or the legacy airborne checkpoint.'}
+if($hostState.Failure -or !$hostState.ResourcesClosed -or $hostState.Terminal.run -cne $s.run -or
+   $hostState.Terminal.result -cne 'explicit_stop' -or !$hostState.Terminal.timers_cancelled -or !$hostState.Terminal.camera_restored -or
+   $hostState.Terrain.CoverageDigest -cne $m.terrain_digest -or !$hostState.Terrain.CleanupComplete -or
+   $hostState.Terrain.TileCount -ne $m.terrain_tiles){throw 'KCD motion, terrain digest or cleanup differs.'}
+if($Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))){
+    $b=$s.blocks
+    if($f.circuit.steps -ne 12 -or !$f.circuit.lamp -or !$f.circuit.source -or $f.circuit.lamp -eq $f.circuit.source -or
+        $f.circuit.unloaded -ne $f.circuit.returned -or $b.places -ne 3 -or $b.breaks -ne 2 -or $b.rejections -or
+        $b.button_presses -ne 1 -or $b.queue_to_world_frame.count -ne 6 -or $b.failure -or
+        [IO.File]::ReadAllText((Join-Path $saved 'travel-circuit.done')) -cne $s.run){throw 'Native circuit action, power, rendering or return proof incomplete.'}
+}
+if($f.walking_response.Count -ne 12 -or @($f.walking_response|Where-Object {$_.guest_us -lt 1 -or $_.camera_return_us -lt $_.guest_us}).Count){throw 'Walking timing evidence differs.'}
+if($s.audio.effects_enabled -and ($s.audio.sources_submitted.music -ne 0 -or $s.audio.terrain_step_requests -lt 1 -or $s.audio.inventory_cue_requests -lt 2 -or
+    $s.audio.sources_submitted.player -lt 1 -or $s.audio.sources_submitted.master -lt 2)){throw 'Missing in-game audio source submissions.'}
+Write-Output "KCD_EXPLORATION_PASS metres=$($m.server_walk) tiles=$($m.terrain_tiles) evidence=$saved"

@@ -6,6 +6,9 @@
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 
+if(-not ('MineCome.Probes.GameplayTerrainReader' -as [type])){
+    Add-Type -Path (Join-Path $PSScriptRoot 'GameplayTerrainReader.cs')
+}
 function Test-GameplayTerrainNumber($Value){return $Value -is [ValueType] -and $Value -isnot [bool] -and [double]::IsFinite([double]$Value)}
 function Test-GameplayTerrainInteger($Value,[long]$Min,[long]$Max){return (Test-GameplayTerrainNumber $Value) -and $Value -ge $Min -and $Value -le $Max -and $Value -eq [Math]::Floor([double]$Value)}
 function Test-GameplayTerrainCoordinate([double]$Observed,[double]$Expected){
@@ -18,21 +21,12 @@ function Assert-GameplayTerrainFields($Value,[string[]]$Names){
     if($Value -isnot [pscustomobject] -or (($Value.PSObject.Properties.Name|Sort-Object -CaseSensitive)-join ',') -cne (($Names|Sort-Object -CaseSensitive)-join ',')){throw 'Terrain record fields differ.'}
 }
 function ConvertFrom-GameplayTerrainJson([string]$Text,[int]$MaxBytes=65536){
-    if([Text.Encoding]::UTF8.GetByteCount($Text) -gt $MaxBytes){throw 'Terrain JSON exceeds its byte bound.'}
-    $options=[Text.Json.JsonDocumentOptions]::new();$options.MaxDepth=12;$doc=[Text.Json.JsonDocument]::Parse($Text,$options)
-    function Unique-GameplayTerrainMembers($Element){
-        if($Element.ValueKind -eq [Text.Json.JsonValueKind]::Object){
-            $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            foreach($p in $Element.EnumerateObject()){if(-not $seen.Add($p.Name)){throw 'Duplicate terrain JSON field.'};Unique-GameplayTerrainMembers $p.Value}
-        }elseif($Element.ValueKind -eq [Text.Json.JsonValueKind]::Array){foreach($v in $Element.EnumerateArray()){Unique-GameplayTerrainMembers $v}}
-    }
-    try{Unique-GameplayTerrainMembers $doc.RootElement;return ($Text|ConvertFrom-Json -Depth 12)}finally{$doc.Dispose()}
+    [MineCome.Probes.GameplayTerrainReader]::ValidateJson($Text,$MaxBytes)
+    return ($Text|ConvertFrom-Json -Depth 12)
 }
 function Get-GameplayTerrainHash([string]$Text){return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()}
 function Get-GameplayTerrainDigest([string]$BaseHash,$Tiles){
-    $text="minecome_gameplay_coverage_v1`n$BaseHash`n"
-    foreach($tile in $Tiles){$text+=([string]$tile.Tx)+','+([string]$tile.Tz)+':'+$tile.Sha256+"`n"}
-    return Get-GameplayTerrainHash $text
+    return [MineCome.Probes.GameplayTerrainReader]::Digest($BaseHash,$Tiles)
 }
 function Read-GameplayTerrainJsonFile([string]$Path,[int]$MaxBytes){
     $file=$null
@@ -45,63 +39,23 @@ function Read-GameplayTerrainJsonFile([string]$Path,[int]$MaxBytes){
     finally{if($file){$file.Dispose()}}
 }
 function ConvertTo-GameplayTerrainTile([int]$Tx,[int]$Tz,[string]$Json,[string]$Hash,$Base){
-    if($Tx -lt -8 -or $Tx -gt 8 -or $Tz -lt -8 -or $Tz -gt 8 -or $Hash -cnotmatch '^[a-f0-9]{64}$' -or (Get-GameplayTerrainHash $Json) -cne $Hash){throw 'Terrain tile coordinates/hash differ.'}
-    $tile=ConvertFrom-GameplayTerrainJson $Json
-    if(-not(Test-GameplayTerrainInteger $tile.schema 1 1) -or -not(Test-GameplayTerrainInteger $tile.grid_size 9 9) -or
-        -not(Test-GameplayTerrainInteger $tile.spacing 1 1) -or $tile.walking_area -cne 'wide' -or $tile.run -cnotmatch '^[a-f0-9]{32}$' -or
-        $tile.provenance.kind -cne $Base.Data.provenance.kind -or @($tile.points).Count -ne 81){throw 'Terrain tile grid/provenance differs.'}
-    if($tile.provenance.kind -ceq 'live_kcd_ground_patch' -and ($tile.provenance.game_exe_hash -inotmatch '^[a-f0-9]{64}$' -or $tile.provenance.game_exe_hash -ine $Base.Data.provenance.game_exe_hash)){throw 'Terrain tile executable provenance differs.'}
-    if(($tile.PSObject.Properties['stable_player'] -and ($tile.stable_player -isnot [bool] -or -not $tile.stable_player)) -or
-        ($tile.PSObject.Properties['point_count'] -and -not(Test-GameplayTerrainInteger $tile.point_count 81 81)) -or
-        ($tile.PSObject.Properties['valid_count'] -and -not(Test-GameplayTerrainInteger $tile.valid_count 81 81))){throw 'Terrain tile is partial or unstable.'}
-    Assert-GameplayTerrainFields $tile.center @('x','y','z')
-    $expected=@{x=[double]$Base.Data.center.x+8*$Tx;y=[double]$Base.Data.center.y-8*$Tz;z=[double]$Base.Data.center.z}
-    foreach($axis in @('x','y','z')){if(-not(Test-GameplayTerrainNumber $tile.center.$axis) -or [double]$tile.center.$axis -ne $expected[$axis]){throw 'Terrain tile moved the saved origin.'}}
-    for($i=0;$i -lt 81;$i++){
-        $p=$tile.points[$i];$row=[Math]::Floor($i/9);$col=$i%9
-        if(($p.PSObject.Properties['valid'] -and ($p.valid -isnot [bool] -or -not $p.valid)) -or ($p.PSObject.Properties['result'] -and $p.result -cne 'hit')){throw 'Terrain point is not a valid hit.'}
-        if(-not(Test-GameplayTerrainInteger $p.index ($i+1) ($i+1))){throw 'Terrain point index differs.'}
-        foreach($field in @('x','y','z','nx','ny','nz')){if(-not(Test-GameplayTerrainNumber $p.$field)){throw 'Terrain point is not finite.'}}
-        if(-not(Test-GameplayTerrainCoordinate $p.x ($tile.center.x+$col-4)) -or -not(Test-GameplayTerrainCoordinate $p.y ($tile.center.y+$row-4)) -or
-            [Math]::Abs($p.z-$tile.center.z) -gt 8 -or [Math]::Abs($p.nx*$p.nx+$p.ny*$p.ny+$p.nz*$p.nz-1) -gt .05 -or $p.nz -lt .5){throw 'Terrain point geometry differs.'}
-        if(($col -gt 0 -and [Math]::Abs($p.z-$tile.points[$i-1].z) -gt .5) -or ($row -gt 0 -and [Math]::Abs($p.z-$tile.points[$i-9].z) -gt .5)){throw 'Terrain height step exceeds0.5m.'}
+    $tile=[MineCome.Probes.GameplayTerrainReader]::ValidateTile($Tx,$Tz,$Json,$Hash,$Base)
+    if($Tx -eq 0 -and $Tz -eq 0){
+        return [pscustomobject]@{Tx=0;Tz=0;Json=$Json;Sha256=$Hash;Data=($Json|ConvertFrom-Json -Depth 12)}
     }
-    [pscustomobject]@{Tx=$Tx;Tz=$Tz;Json=$Json;Sha256=$Hash;Data=$tile}
+    # Keep the in-flight Data view available without expanding all 81 points
+    # during ordinary admission or retaining a second copy in the index.
+    $tile.PSObject.Properties.Add([Management.Automation.PSScriptProperty]::new('Data',{
+        if($this.Json){return ($this.Json|ConvertFrom-Json -Depth 12)}
+    }))
+    return $tile
 }
 function Test-GameplayTerrainConnection($Known,$Candidate){
-    $adjacent=$false
-    foreach($other in $Known.Values){
-        $dx=$Candidate.Tx-$other.Tx;$dz=$Candidate.Tz-$other.Tz
-        if([Math]::Abs($dx)+[Math]::Abs($dz) -ne 1){continue};$adjacent=$true
-        for($i=0;$i -lt 9;$i++){
-            if($dx -eq 1){$a=$Candidate.Data.points[$i*9];$b=$other.Data.points[$i*9+8]}
-            elseif($dx -eq -1){$a=$Candidate.Data.points[$i*9+8];$b=$other.Data.points[$i*9]}
-            elseif($dz -eq 1){$a=$Candidate.Data.points[72+$i];$b=$other.Data.points[$i]}
-            else{$a=$Candidate.Data.points[$i];$b=$other.Data.points[72+$i]}
-            foreach($f in @('x','y','z','nx','ny','nz')){if([Math]::Abs([double]$a.$f-[double]$b.$f) -gt .0001){return $false}}
-        }
-    }
-    return $adjacent
+    return [MineCome.Probes.GameplayTerrainReader]::Connected($Known,$Candidate)
 }
 function Read-GameplayTerrainCoverage([string]$Path,$Identity,$Base){
-    $tiles=[Collections.Generic.List[object]]::new();$known=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    $tiles.Add($Base);$known.Add('0,0',$Base)
-    if([IO.File]::Exists($Path)){
-        $saved=Read-GameplayTerrainJsonFile $Path 8388608;if(-not $saved){throw 'Saved terrain coverage is not readable.'}
-        Assert-GameplayTerrainFields $saved @('schema','kind','world_id','patch_run','patch_sha256','generation','digest','tiles')
-        if(-not(Test-GameplayTerrainInteger $saved.schema 1 1) -or $saved.kind -cne 'minecome_gameplay_coverage_v1' -or
-            $saved.world_id -cne $Identity.WorldId -or $saved.patch_run -cne $Identity.PatchRun -or $saved.patch_sha256 -cne $Identity.PatchHash -or
-            -not(Test-GameplayTerrainInteger $saved.generation 0 63) -or $saved.generation -ne @($saved.tiles).Count){throw 'Saved terrain coverage identity differs.'}
-        foreach($entry in $saved.tiles){
-            Assert-GameplayTerrainFields $entry @('tx','tz','sha256','json')
-            if(-not(Test-GameplayTerrainInteger $entry.tx -8 8) -or -not(Test-GameplayTerrainInteger $entry.tz -8 8) -or $entry.json -isnot [string]){throw 'Saved tile entry differs.'}
-            $tile=ConvertTo-GameplayTerrainTile $entry.tx $entry.tz $entry.json $entry.sha256 $Base;$key=([string]$entry.tx)+','+([string]$entry.tz)
-            if($known.ContainsKey($key) -or -not(Test-GameplayTerrainConnection $known $tile)){throw 'Saved tile duplicates or changes an admitted edge.'}
-            $known.Add($key,$tile);$tiles.Add($tile)
-        }
-        if((Get-GameplayTerrainDigest $Identity.PatchHash $tiles) -cne $saved.digest){throw 'Saved terrain coverage digest differs.'}
-    }
-    [pscustomobject]@{Tiles=$tiles;Known=$known;Generation=$tiles.Count-1;Digest=(Get-GameplayTerrainDigest $Identity.PatchHash $tiles)}
+    $coverage=[MineCome.Probes.GameplayTerrainReader]::Read($Path,$Identity.WorldId,$Identity.PatchRun,$Identity.PatchHash,$Base)
+    [pscustomobject]@{Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=$coverage.Generation;Digest=$coverage.Digest}
 }
 function New-GameplayTerrainHost {
     param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$CacheFile,[string]$AdmissionFile,[string]$AckFile,[long]$ExpiresUtcMs,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
@@ -154,36 +108,15 @@ function Find-GameplayTerrainInitialFrontier($State){
 function Find-GameplayTerrainFrontier($State,$Pose){
     if(-not $Pose){return $null};$old=$State.LastPose;$State.LastPose=$Pose
     if(-not $old -or $Pose.seq -le $old.seq -or $Pose.utc_ms-$old.utc_ms -gt 500 -or $Pose.utc_ms -lt $old.utc_ms){return $null}
+    if($State.Pending -or $State.CapacityReached -or $State.Known.Count -ge 32768){return $null}
     $dx=[double]$Pose.position.x-$old.position.x;$dz=[double]$old.position.y-$Pose.position.y
-    if([Math]::Abs($dx) -le .001 -and [Math]::Abs($dz) -le .001){return $null}
     $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
-    $tx=[int][Math]::Floor(($x+4)/8);$tz=[int][Math]::Floor(($z+4)/8)
-    if(-not $State.Known.ContainsKey("$tx,$tz")){return $null}
-    # At most one direction on each axis can be approaching an edge.
-    # Compare crossing times directly. Equal times retain the X-first order.
-    $best=$null
-    foreach($axis in 0,1){
-        if($axis -eq 0){
-            $speed=[Math]::Abs($dx);if($speed -le .001){continue}
-            $step=[Math]::Sign($dx);$nx=$tx+$step;$nz=$tz;$distance=4+$step*(8*$tx-$x)
-        }else{
-            $speed=[Math]::Abs($dz);if($speed -le .001){continue}
-            $step=[Math]::Sign($dz);$nx=$tx;$nz=$tz+$step;$distance=4+$step*(8*$tz-$z)
-        }
-        # Request before GameplayBoundary's conservative long-air-coast brake;
-        # actual vanilla walking reaches that brake around1.3m on an8m tile.
-        if($distance -gt 3.25 -or [Math]::Abs($nx) -gt 8 -or [Math]::Abs($nz) -gt 8){continue}
-        $key="$nx,$nz"
-        if($State.Known.ContainsKey($key) -or $State.Refused.Contains($key)){continue}
-        $score=$distance/$speed
-        if(!$best -or $score -lt $best.Score){
-            $best=[pscustomobject]@{Tx=$nx;Tz=$nz;Score=$score}
-        }
-    }
-    return $best
+    $ticks=[Math]::Max(1.,($Pose.utc_ms-$old.utc_ms)/50.)
+    $gliding=$Pose.PSObject.Properties['gliding'] -and $Pose.gliding
+    return [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$x,$z,$dx,$dz,$ticks,$gliding)
 }
 function Test-GameplayTerrainCell($State,[int]$X,[int]$Z){
-    if($X -lt -68 -or $X -gt 67 -or $Z -lt -68 -or $Z -gt 67){return $false}
+    if($X -lt -8196 -or $X -gt 8195 -or $Z -lt -8196 -or $Z -gt 8195){return $false}
     $tx=[int][Math]::Floor(($X+4)/8);$tz=[int][Math]::Floor(($Z+4)/8)
     return $State.Known.ContainsKey("$tx,$tz")
 }
@@ -193,14 +126,14 @@ function Test-GameplayTerrainPose($State,$Pose){
         if($v -isnot [ValueType] -or $v -is [bool] -or -not [double]::IsFinite([double]$v)){return $false}
     }
     $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
-    if([Math]::Abs($x) -gt 68 -or [Math]::Abs($z) -gt 68){return $false}
+    if([Math]::Abs($x) -gt 8196 -or [Math]::Abs($z) -gt 8196){return $false}
     # Match GameplayTerrain.containsFeet, including its exclusive maximum edge.
     # Every column in a tile shares coverage. Check each touched tile once.
     $minX=[int][Math]::Floor(([Math]::Floor($x-.31)+4)/8)
     $maxX=[int][Math]::Floor(([Math]::Ceiling($x+.31)-1+4)/8)
     $minZ=[int][Math]::Floor(([Math]::Floor($z-.31)+4)/8)
     $maxZ=[int][Math]::Floor(([Math]::Ceiling($z+.31)-1+4)/8)
-    if($minX -lt -8 -or $maxX -gt 8 -or $minZ -lt -8 -or $maxZ -gt 8){return $false}
+    if($minX -lt -1024 -or $maxX -gt 1024 -or $minZ -lt -1024 -or $maxZ -gt 1024){return $false}
     for($tx=$minX;$tx -le $maxX;$tx++){
         for($tz=$minZ;$tz -le $maxZ;$tz++){
             if(-not $State.Known.ContainsKey("$tx,$tz")){return $false}
@@ -214,15 +147,14 @@ function Read-GameplayTerrainAck($State){
     $id=$State.Identity
     if(-not(Test-GameplayTerrainInteger $ack.schema 1 1) -or $ack.kind -cne 'minecome_gameplay_terrain_ack_v1' -or $ack.run -cne $id.Run -or $ack.world_id -cne $id.WorldId -or
         $ack.patch_run -cne $id.PatchRun -or $ack.patch_sha256 -cne $id.PatchHash -or -not(Test-GameplayTerrainInteger $ack.target_pid $id.Pid $id.Pid) -or
-        $ack.target_start_filetime -isnot [string] -or $ack.target_start_filetime -cne $id.Start -or -not(Test-GameplayTerrainInteger $ack.generation 1 63) -or
-        -not(Test-GameplayTerrainInteger $ack.tx -8 8) -or -not(Test-GameplayTerrainInteger $ack.tz -8 8) -or $ack.tile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $ack.coverage_digest -cnotmatch '^[a-f0-9]{64}$'){throw 'Terrain admission acknowledgement identity differs.'}
+        $ack.target_start_filetime -isnot [string] -or $ack.target_start_filetime -cne $id.Start -or -not(Test-GameplayTerrainInteger $ack.generation 1 32767) -or
+        -not(Test-GameplayTerrainInteger $ack.tx -1024 1024) -or -not(Test-GameplayTerrainInteger $ack.tz -1024 1024) -or $ack.tile_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $ack.coverage_digest -cnotmatch '^[a-f0-9]{64}$'){throw 'Terrain admission acknowledgement identity differs.'}
     if($ack.generation -le $State.Generation){return}
     $pending=$State.Pending
     if(-not $pending -or -not $pending.Tile -or $ack.generation -ne $State.Generation+1 -or $ack.tx -ne $pending.Tx -or $ack.tz -ne $pending.Tz -or
         $ack.tile_sha256 -cne $pending.Tile.Sha256 -or $ack.status -cne 'admitted'){throw 'Terrain admission acknowledgement differs.'}
-    $next=[Collections.Generic.List[object]]::new();foreach($t in $State.Tiles){$next.Add($t)};$next.Add($pending.Tile)
-    $digest=Get-GameplayTerrainDigest $id.PatchHash $next;if($ack.coverage_digest -cne $digest){throw 'Terrain acknowledgement coverage digest differs.'}
-    $State.Tiles.Add($pending.Tile);$State.Known.Add((([string]$pending.Tx)+','+([string]$pending.Tz)),$pending.Tile);$State.Generation++;$State.Digest=$digest;$State.Admissions++;$State.Pending=$null
+    $digest=$State.Known.Acknowledge($State.Tiles,$pending.Tile,$ack.coverage_digest)
+    $State.Generation++;$State.Digest=$digest;$State.Admissions++;$State.Pending=$null
 }
 function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Terrain session expired.'}
@@ -234,13 +166,16 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     }
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Terrain begin acknowledgement expired.'};return ''}
     if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State}
-    $frontier=Find-GameplayTerrainFrontier $State $Pose
-    if(-not $State.Pending -and (-not $State.PSObject.Properties['InitialCoverageComplete'] -or -not $State.InitialCoverageComplete)){
+    # Lifecycle poses are frozen or intentionally relocated. Never treat
+    # either as travel. Keep receiving the current request and heartbeats.
+    $lifecycle=$null -ne $Pose -and $null -ne $Pose.PSObject.Properties['lifecycle']
+    $frontier=if($lifecycle){$State.LastPose=$null;$null}else{Find-GameplayTerrainFrontier $State $Pose}
+    if(!$lifecycle -and -not $State.Pending -and (-not $State.PSObject.Properties['InitialCoverageComplete'] -or -not $State.InitialCoverageComplete)){
         $initial=Find-GameplayTerrainInitialFrontier $State;if($initial){$frontier=$initial}
     }
     if($State.Pending){
         if($Now-$State.Pending.RequestedUtcMs -gt 5000){throw 'Terrain capture/admission acknowledgement expired.'}
-    }elseif($frontier -and $State.Known.Count -lt 64 -and -not $State.CapacityReached){
+    }elseif($frontier -and $State.Known.Count -lt 32768 -and -not $State.CapacityReached){
         $State.Sequence++;$State.Pending=[pscustomobject]@{Request=$State.Sequence;Tx=$frontier.Tx;Tz=$frontier.Tz;RequestedUtcMs=$Now;Tile=$null;Points=[Collections.Generic.List[object]]::new()};$State.LastSendUtcMs=$Now
         return "MineCome.GameplayTerrainCapture('$run',$($State.Sequence),$($frontier.Tx),$($frontier.Tz))"
     }
@@ -272,11 +207,7 @@ function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
                 $first=$p.Points.Count+1
                 if($Receipt.result -cne 'sampling' -or -not(Test-GameplayTerrainInteger $Receipt.first $first $first) -or
                     -not(Test-GameplayTerrainInteger $Receipt.count 9 9) -or @($Receipt.points).Count -ne 9 -or $first+8 -gt 81 -or $Receipt.ray_count -ne $first+8 -or $Now-$p.RequestedUtcMs -gt 5000){throw 'Native terrain sample sequence differs.'}
-                for($i=0;$i -lt 9;$i++){
-                    $point=$Receipt.points[$i];Assert-GameplayTerrainFields $point @('index','x','y','z','nx','ny','nz')
-                    if(-not(Test-GameplayTerrainInteger $point.index ($first+$i) ($first+$i))){throw 'Native terrain sample index differs.'}
-                    foreach($field in @('x','y','z','nx','ny','nz')){if(-not(Test-GameplayTerrainNumber $point.$field)){throw 'Native terrain sample is not finite.'}}
-                }
+                [MineCome.Probes.GameplayTerrainReader]::ValidateBatch($Receipt.points,$first)
                 foreach($point in $Receipt.points){$p.Points.Add($point)};return
             }
             if($Receipt.result -cne 'sampled' -or $Receipt.ray_count -ne 81 -or $p.Points.Count -ne 81 -or $Receipt.PSObject.Properties['points'] -or $Now-$p.RequestedUtcMs -gt 5000){throw 'Incomplete/expired native terrain tile.'}

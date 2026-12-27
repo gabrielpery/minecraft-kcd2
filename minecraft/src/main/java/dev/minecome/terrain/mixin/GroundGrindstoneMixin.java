@@ -1,6 +1,8 @@
 package dev.minecome.terrain.mixin;
 
 import dev.minecome.hud.GameplaySession;
+import net.minecraft.block.ButtonBlock;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.Direction;
@@ -19,8 +21,12 @@ public abstract class GroundGrindstoneMixin {
     @Inject(method="getPlacementDirections",at=@At("RETURN"),cancellable=true)
     private void minecome$virtualFloor(CallbackInfoReturnable<Direction[]> cir){
         var context=(ItemPlacementContext)(Object)this;
-        if(!context.canReplaceExisting()||context.getSide()!=Direction.UP||
-                !context.getStack().isOf(Items.GRINDSTONE)||!GameplaySession.grindstoneFloor(context))return;
+        if(!context.canReplaceExisting()||context.getSide()!=Direction.UP)return;
+        if(context.getStack().isOf(Items.GRINDSTONE)){
+            if(!GameplaySession.grindstoneFloor(context))return;
+        }else if(!(context.getStack().getItem() instanceof BlockItem item)||
+                !(item.getBlock() instanceof ButtonBlock||context.getStack().isOf(Items.LEVER))||
+                !GameplaySession.buttonFloor(context.getWorld(),context.getBlockPos()))return;
         var order=cir.getReturnValue();
         if(order.length==0||order[0]==Direction.DOWN)return;
         for(int i=1;i<order.length;i++)if(order[i]==Direction.DOWN){

@@ -35,6 +35,34 @@ namespace MineCome.Probes {
                 throw new FormatException("Gameplay position fields differ.");
             foreach (var axis in point.EnumerateObject()) Number(axis.Value);
         }
+        // The packed format is already checked by CameraGeometry.ValidBoxes.
+        // Recompute the only legal per-axis shift from all absolute endpoints.
+        // Coordinates are exact sixteenths. Native Y reverses Minecraft Z.
+        static double CameraOffset(double low, double high) =>
+            low >= -2048 && high < 2048 ? 0 : Math.Floor(low / 1024 + .5) * 1024;
+        public static bool ValidExploreCamera(string packed, double baseX, double baseY,
+                double originX, double originY, double playerX, double playerY) {
+            double dx = Math.Round((originX - baseX) / 1024) * 1024;
+            double dz = Math.Round((baseY - originY) / 1024) * 1024;
+            if (Math.Abs(dx) > 8192 || Math.Abs(dz) > 8192 || originX != baseX + dx || originY != baseY - dz)
+                return false;
+            if (packed.Length == 0) return dx == 0 && dz == 0;
+            double minX = double.PositiveInfinity, minZ = minX, maxX = -minX, maxZ = -minX;
+            double px = playerX - baseX, pz = baseY - playerY;
+            for (int i = 0; i < packed.Length; i += 12) {
+                double x = dx + Sixteenths(packed, i), y = Sixteenths(packed, i + 4), z = dz + Sixteenths(packed, i + 8);
+                // Geometry is sampled within 16 m. Allow motion between the
+                // player observation and its published lifecycle pose.
+                if (Math.Abs(x) > 8196 || Math.Abs(z) > 8196 || y < -56 || y > 316 ||
+                    Math.Abs(x - px) > 32 || Math.Abs(z - pz) > 32) return false;
+                minX = Math.Min(minX, x); minZ = Math.Min(minZ, z);
+                maxX = Math.Max(maxX, x); maxZ = Math.Max(maxZ, z);
+            }
+            return dx == CameraOffset(minX, maxX) && dz == CameraOffset(minZ, maxZ);
+        }
+        static double Sixteenths(string packed, int i) =>
+            short.Parse(packed.AsSpan(i, 4), System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture) / 16.0;
         public static HashSet<string> Read(string json, bool worldBlocks) {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;

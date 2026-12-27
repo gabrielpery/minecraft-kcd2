@@ -19,7 +19,12 @@ capturing Minecraft's actual HUD and inventory pixels for display in the host re
 front. It handles startup and reconnects your dedicated Minecraft save. The HUD
 opens automatically; **F8 saves and stops**. KCD2's native health/stamina bars and
 equipped weapon/consumable icons hide during MineCome and restore afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine).
-This entry requires the existing development setup; it is not a packaged release.
+This launcher requires the existing development setup.
+
+Play now streams terrain as you travel. The mouse wheel selects hotbar slots
+in the world and scrolls inventory when a screen is open. Minecraft sound
+effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
+silence the guest for one session. The launcher leaves KCD2 audio alone.
 
 Play limits background Minecraft rendering to 60 FPS by default. To try a
 different limit for one session, open PowerShell in this folder and run
@@ -32,7 +37,7 @@ The [product target](docs/PRODUCT.md) includes Minecraft's Steve, hands and equi
 Survival health/hunger and combat with KCD2 NPCs, general building/mining, crafting,
 commands such as `/gamemode survival`, Creative flight and Elytra flight. These are
 required goals. Several core systems now work in the prototype; NPC combat,
-Complete host collision and the wider Minecraft systems remain unfinished.
+complete host collision and the wider Minecraft systems remain unfinished.
 
 The experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge)
 adds a primary-melee bridge: Minecraft calculates weapon damage, cooldown and
@@ -109,9 +114,10 @@ reuses the `-Blocks` native bundle. An automatic two-launch Minecraft check pass
 tile admission, walking beyond the old edge, building on the new terrain,
 inventory suppression and saved coverage/player/block restoration. That check
 uses synthetic tiles and scripted input. A separate live KCD2 check passes actual
-terrain capture, shared-edge validation and cleanup; coupled frontier-crossing
-acceptance remains pending. Coverage is capped at 64 tiles; unknown terrain stays
-a boundary. The separate [`-Chat` profile](docs/GAMEPLAY_SESSION.md#type-minecraft-commands-from-kcd2)
+terrain capture, shared-edge validation and cleanup. An automatic two-game check
+has flown beyond 320 m from spawn and returned on real terrain. Explore saves
+up to 32,768 connected tiles. Movement waits at unsampled edges and new tiles
+must pass collision and save checks. Full-map collision is still incomplete. The separate [`-Chat` profile](docs/GAMEPLAY_SESSION.md#type-minecraft-commands-from-kcd2)
 adds real Minecraft chat and command entry to walking/building and can be combined
 with `-Explore`. An automated two-launch Minecraft check passes typed mode/item
 commands, text editing, movement suppression and saved game mode/inventory.
@@ -122,9 +128,9 @@ Creative flight: double-Space toggles flying, Space/Shift rises/descends, WASD m
 and Ctrl sprints. Automated actual-Minecraft checks cover those controls, inventory
 and chat suppression, landing and airborne save/reopen. An automated live KCD2
 check also passes native takeoff, ascent, hovering, inventory and landing with the
-HUD visible. Flight currently uses captured terrain and owned stone collision,
-with an 18m height ceiling above the original capture origin. Complete host
-collision remains incomplete; Elytra support is described below. The WorldBlocks
+HUD visible. Flight uses captured terrain and owned block collision.
+Play and Explore allow flight up to Minecraft Y316. The single-patch test
+profile retains its 18 m ceiling. Some KCD2 objects still lack collision. The WorldBlocks
 profile adds third-person Steve as described below.
 [Elytra flight](docs/GAMEPLAY_SESSION.md#elytra-flight) now uses vanilla glide,
 mouse steering and right-click rocket boosting in the same Play profile. Automatic
@@ -256,7 +262,10 @@ The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) ad
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, furnaces, blast furnaces, smokers, barrels,
-dry slabs/stairs, fences and walls. Minecraft renders their actual state models
+dry slabs/stairs, fences, walls, buttons, levers, redstone blocks, lamps
+and redstone dust. Place dust on solid Minecraft supports. See
+[redstone and supported surfaces](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).
+Minecraft renders their actual state models
 into a transparent layer aligned to KCD2's camera. It also owns placement,
 collision, mining and saved block states. Hovered blocks use Minecraft's black shape outline,
 with the same targeting checks as mining. An automated two-launch Minecraft check places
@@ -357,7 +366,7 @@ deviation during landing; it is not counted as a passing walking check.
 |---|---|
 | Minecraft stone in KCD2 | Actual Minecraft-derived stone appears and disappears in the official KCD2 development world after vanilla placement/breaking. |
 | Hotbar and Creative inventory | Minecraft's real UI is composited inside KCD2. Physical slot selection, inventory opening/closing, clicks, dragging and scrolling have passed live tests. |
-| Creative flight | Native KCD2 takeoff, ascent, hover, inventory and landing pass an automated live check with the HUD visible. Actual-Minecraft fixtures also verify descent, horizontal/sprint flight and airborne save/reopen. Limited to captured terrain/owned stone collision and an 18m ceiling. See the separate Elytra path below. |
+| Creative flight | Native KCD2 takeoff, ascent, hover, inventory and landing pass an automated live check with the HUD visible. Actual-Minecraft fixtures also verify descent, horizontal/sprint flight and airborne save/reopen. Play uses sampled ground and owned blocks with a Y316 ceiling. Single-patch tests retain the 18 m cap. See the separate Elytra path below. |
 | Elytra | Vanilla gliding, steering, rocket boosting, inventory hold, landing/damage and mid-glide save/reopen pass actual-Minecraft checks. Coupled KCD2 glide, camera, HUD and cleanup pass automatically. Flight remains bounded by captured collision and the existing height ceiling. |
 | First-person hands and held items | The `-Hands` profile renders the actual vanilla arm, selected item and swing animation in the transparent stream. Seven actual-Minecraft image checks pass. An automated live KCD2 check passes arm/held stone and chat/inventory hiding/restoration. |
 | Third-person Steve | WorldBlocks connects F5 to KCD2's acknowledged camera. Live checks pass Steve, back/front mouse look, inventory suppression, placement/mining and first-person return. Automated guest key events also drive six walking strides in each native view. Camera collision passes against controlled Minecraft walls; physical third-person walking keys and long sessions remain separate acceptance. |

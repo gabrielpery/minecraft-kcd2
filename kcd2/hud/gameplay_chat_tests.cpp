@@ -1,4 +1,5 @@
 #include "gameplay_chat.hpp"
+#include "gameplay_wheel.hpp"
 #include "movement_forwarding.hpp"
 #include "gameplay_world_buttons.hpp"
 #include "selective_forwarding.hpp"
@@ -13,10 +14,53 @@ unsigned checks=0;
 void check(bool value,const char *label){++checks;if(!value)throw std::runtime_error(label);}
 void put32(std::span<std::uint8_t> b,std::size_t at,std::uint32_t value){for(unsigned i=0;i<4;++i)b[at+i]=static_cast<std::uint8_t>(value>>(i*8));}
 void put64(std::span<std::uint8_t> b,std::size_t at,std::uint64_t value){for(unsigned i=0;i<8;++i)b[at+i]=static_cast<std::uint8_t>(value>>(i*8));}
+void wheel_resolution(){
+    namespace s=minecome::selective;
+    s::Snapshot frame{};
+    frame.flags=s::active;frame.mode=s::Mode::buttons;frame.generation=1;frame.token=19;
+    s::WheelSteps steps;
+    for(int sign:{1,-1}){
+        for(int i=1;i<=4;i++)check(steps.consume(static_cast<short>(sign*30),frame,10*i)==(i==4?sign:0),"four partial wheel messages");
+        check(steps.consume(static_cast<short>(sign*300),frame,50)==2*sign,"whole part of a fast turn");
+        check(steps.consume(static_cast<short>(sign*60),frame,60)==sign,"carry across frames");
+    }
+    for(int change=0;change<8;change++){
+        auto other=frame;
+        std::uint64_t second=200;
+        check(steps.consume(60,frame,100)==0,"start a partial detent");
+        switch(change){
+        case 0: other.token++;break;
+        case 1: other.mode=s::Mode::full;break;
+        case 2: other.generation++;break;
+        case 3: other.flags|=s::draining;break;
+        case 4: other.flags=0;break;
+        case 5: second=351;break;
+        case 6: second=99;break;
+        case 7: other.mode=s::Mode::none;break;
+        }
+        check(steps.consume(60,other,second)==0,"no fractional leakage across owners, screens or pauses");
+        steps={};
+    }
+    check(steps.consume(60,frame,100)==0&&steps.consume(-60,frame,120)==0&&steps.consume(60,frame,130)==0,"opposite partial steps cancel");
+    check(steps.consume(-120,frame,140)==-1,"a full detent reverses immediately");
+    check(steps.consume(-60,frame,150)==0&&steps.consume(120,frame,160)==1,"positive reversal");
+    frame.flags=0;
+    check(steps.consume(-310,frame,161)==-2&&steps.consume(-50,frame,162)==0,"unowned ReShade wheel behavior unchanged");
+}
 void contract(){
+    wheel_resolution();
     constexpr auto profile=ui::Profile::gameplay_chat;
+    for(int n=-18;n<=18;++n){
+        auto delta=ui::hotbar_scroll(true,n);
+        check(delta==(n < -16?-16:n>16?16:n)&&ui::hotbar_scroll(false,n)==0,"wheel bounded to the acknowledged world");
+        check(ui::valid_event({1000,ui::Kind::wheel,1,0,0,n},1000,profile)==(n!=0&&n>=-16&&n<=16),"hotbar notch range");
+    }
+    check(!ui::valid_event({1000,ui::Kind::wheel,1,.2f,0,1},1000,profile),"inventory coordinates cannot enter hotbar");
+    check(!ui::valid_event({1000,ui::Kind::wheel,2,0,0,1},1000,profile),"wheel code range");
     for(unsigned i=1;i<=5;++i){
         const auto old=static_cast<ui::Profile>(i);
+        check(!ui::valid_event({1000,ui::Kind::wheel,1,0,0,-1},1000,old),"old profiles reject hotbar wheel");
+        check(ui::valid_event({1000,ui::Kind::wheel,0,.4f,.6f,1},1000,old),"existing inventory wheel remains supported");
         check(!ui::valid_event({1000,ui::Kind::text,'a'},1000,old),"old profile rejects text");
         check(!ui::valid_event({1000,ui::Kind::edit_down,8},1000,old),"old profile rejects edits");
         check(!ui::valid_key('T',old)&&!ui::valid_key(0xbf,old),"old opener allowlists remain frozen");
@@ -101,12 +145,12 @@ void unicode(){
 }
 void released_taps(){
     ui::ReleasedTapGate gate;ui::ChatKeyboard keyboard;ui::ChatKeyState down{},released{};
-    check(!gate.update(true,down,released)['T'],"first sample only establishes baseline");
+    check(!gate.update(true,down,released).ui['T'],"first sample only establishes baseline");
     for(unsigned key:{static_cast<unsigned>('T'),0xbfu,0x74u,static_cast<unsigned>('2'),static_cast<unsigned>('A'),8u,13u,27u}){
         released={};gate.update(true,down,released);released[key]=1;
-        auto taps=gate.update(true,down,released);
+        auto taps=gate.update(true,down,released).ui;
         check(taps[key]!=0,"fresh release between up samples recovers one short tap");
-        check(!gate.update(true,down,released)[key],"same release observation cannot replay");
+        check(!gate.update(true,down,released).ui[key],"same release observation cannot replay");
         keyboard.update(true,down,1000);
         const auto event=keyboard.update(true,down,1001,taps);
         check(event.down[key]&&event.pulse[key]&&!event.up[key],"tap is explicit one-shot down requiring immediate paired edit up");
@@ -114,24 +158,24 @@ void released_taps(){
         check(!keyboard.update(false,down,2001).up[key],"paired pulse leaves no editor release debt");
     }
     released={};gate.update(true,down,released);down['A']=0x80;
-    check(!gate.update(true,down,released)['A'],"ordinary held edge is not a tap");
+    check(!gate.update(true,down,released).ui['A'],"ordinary held edge is not a tap");
     down['A']=0;released['A']=1;
-    check(!gate.update(true,down,released)['A'],"normal held release cannot duplicate a character");
+    check(!gate.update(true,down,released).ui['A'],"normal held release cannot duplicate a character");
     released={};gate.update(true,down,released);released['A']=1;
-    check(!gate.update(false,down,released)['A'],"transition consumes short tap without dispatch");
-    check(!gate.update(true,down,released)['A'],"transition tap cannot replay after reopening");
+    check(!gate.update(false,down,released).ui['A'],"transition consumes short tap without dispatch");
+    check(!gate.update(true,down,released).ui['A'],"transition tap cannot replay after reopening");
     released={};gate.update(true,down,released);released['A']=1;
-    check(gate.update(true,down,released)['A']!=0,"later distinct tap works after recovery");
+    check(gate.update(true,down,released).ui['A']!=0,"later distinct tap works after recovery");
     for(unsigned modifier:{0x10u,0x11u,0x12u,0xa0u,0xa1u,0xa2u,0xa3u,0xa4u,0xa5u}){
         down={};released={};gate.update(true,down,released);gate.update(true,down,released);
         released[modifier]=released['V']=1;
-        check(!gate.update(true,down,released)['V'],"vanished modifier chord cannot become a plain text tap");
+        check(!gate.update(true,down,released).ui['V'],"vanished modifier chord cannot become a plain text tap");
         released={};released['V']=1;
-        check(!gate.update(true,down,released)['V'],"modifier uncertainty requires a new clean observation");
+        check(!gate.update(true,down,released).ui['V'],"modifier uncertainty requires a new clean observation");
     }
     down={};released={};gate.update(true,down,released);gate.update(true,down,released);
     down['W']=0x80;gate.update(false,down,released);down['W']=0;released['W']=1;
-    check(!gate.update(true,down,released)['W'],"held release across disabled interval never becomes a pulse");
+    check(!gate.update(true,down,released).ui['W'],"held release across disabled interval never becomes a pulse");
 }
 void ownership(){
     ui::GameplayStartup startup;
@@ -167,11 +211,34 @@ void ownership(){
     check(mode.update(true,true,0,1,false,0,true)==minecome::selective::Mode::full,"closing chat retains full capture until pixels agree");
     for(unsigned ack=0;ack<4;++ack)for(unsigned uploaded=0;uploaded<3;++uploaded){
         check(ui::screen_transition_complete(ui::return_from_text,ack,uploaded)==(ack<2&&ack==uploaded),
-              "text entry ends only on confirmed world or inventory pixels");
-        check(ui::screen_transition_complete(2,ack,uploaded)==(ack==2&&uploaded==1),"chat opener still requires its exact ACK");
+              "Enter ends text entry only on confirmed world or inventory pixels");
+        check(ui::screen_transition_complete(ui::escape_from_text,ack,uploaded)==(ack<=2&&uploaded==(ack?1u:0u)),
+              "Escape can dismiss suggestions while keeping the acknowledged chat screen");
+        check(ui::screen_transition_complete(2,ack,uploaded)==((ack==2||ack==1)&&uploaded==1),
+              "chat opener yields only to confirmed text or a server-opened screen");
         check(ui::screen_transition_complete(0,ack,uploaded)==(ack==0&&uploaded==0),"inventory exit still requires actual world pixels");
-        check(ui::screen_transition_complete(ui::inventory_toggle,ack,uploaded)==(ack<=2&&uploaded==(ack?1:0)),
+        check(ui::screen_transition_complete(ui::inventory_toggle,ack,uploaded)==(ack<=2&&uploaded==(ack?1u:0u)),
               "toggle overlapping field activation or server closure follows the acknowledged pixels");
+    }
+    for(bool delayed:{false,true}){
+        ui::ChatKeyboard editor;ui::ChatKeyState down{};
+        down[27]=0x80;
+        check(editor.update(true,down,1000).down[27],"first Escape reaches the open suggestions");
+        editor.forwarded_edit(27);
+        check(ui::text_owns_controls(0,true,ui::escape_from_text),"waiting for Escape ACK suppresses world controls");
+        if(delayed)check(editor.update(false,down,1001).up[27],"pending handoff releases Escape once");
+        check(ui::text_owns_controls(2,false,ui::escape_from_text),"remaining in chat keeps controls in the editor");
+        auto held=editor.update(true,down,1500);
+        check(!held.down[27]&&!held.up[27],"holding Escape cannot dismiss chat after closing suggestions");
+        down={};
+        check(editor.update(true,down,1501).up[27]==!delayed,"exactly one release on either ACK schedule");
+        down['W']=0x80;
+        check(editor.update(true,down,1502).down['W'],"typing resumes after the popup closes");
+        down={};ui::ChatKeyState pulse{};pulse[27]=1;
+        const auto again=editor.update(true,down,1503,pulse);
+        check(again.down[27]&&again.pulse[27]&&!again.up[27],"fresh second Escape can close chat");
+        check(!editor.update(false,down,1504).up[27],"immediately paired Escape pulse has no late release");
+        check(!ui::text_owns_controls(0,false,ui::escape_from_text),"confirmed chat closure relinquishes keys");
     }
     std::uint32_t held=(1u<<0)|(1u<<9);
     std::vector<unsigned> ups;
@@ -206,6 +273,78 @@ void flight_movement(){
         check(!gate.update(true,mask).down&&!gate.armed(),"flight held across UI must release before reuse");
         gate.update(true,0);gate.update(true,0);
         check(gate.update(true,mask).down==mask,"flight controls resume after neutral");
+    }
+    {
+        minecome::selective::ObservationRecovery recovery;
+        ui::MovementGate gate{127u,true};
+        const unsigned held=65u; // Ctrl + W
+        const unsigned packed=held<<ui::gameplay_ui_key_count;
+        gate.update(true,0);gate.update(true,0);
+        check(gate.update(true,held).down==held,"initial sprint");
+        recovery.defer();
+        check(gate.update(false,held).up==held&&!gate.update(false,held).up,"one balancing release after busy observation");
+        check(!recovery.update(ui::recovery_ui_keys(packed|1u),0,0)&&
+              !recovery.update(ui::recovery_ui_keys(packed),1,0)&&
+              !recovery.update(ui::recovery_ui_keys(packed),0,1),"UI, buttons and wheel still require neutral");
+        check(!recovery.update(ui::recovery_ui_keys(packed),0,0)&&
+               recovery.update(ui::recovery_ui_keys(packed),0,0),"stale sprint cannot deadlock observation recovery");
+        gate.update(true,held);gate.update(true,held);
+        check(gate.update(true,held|2u).down==2u,"fresh strafe works while existing sprint stays suppressed");
+    }
+    for(unsigned stuck=1;stuck<127;++stuck) {
+        ui::MovementGate gate{127u,true};
+        gate.update(true,0);gate.update(true,0);
+        check(gate.update(true,stuck).down==stuck,"first world acquired");
+        check(gate.update(false,stuck).up==stuck,"menu releases each previously held key");
+        gate.update(true,stuck);gate.update(true,stuck);
+        check(gate.update(true,127u).down==(127u&~stuck),"new movement works independently of held keys");
+        check(gate.update(true,stuck).up==(127u&~stuck),"only the newly owned keys release");
+        check(gate.update(true,stuck,stuck).pulse==0,"a key held across a menu cannot pulse");
+        gate.update(true,0);gate.update(true,0);
+        check(gate.update(true,stuck).down==stuck,"the other keys rearm after their own neutral frames");
+    }
+    for(unsigned modifiers=0;modifiers<4;++modifiers)for(unsigned mask=0;mask<32;++mask){
+        ui::ReleasedTapGate taps;ui::ChatKeyState down{},released{};
+        ui::MovementGate world{127u,true};
+        world.update(true,0);world.update(true,0);
+        const auto held=modifiers<<5;
+        if(modifiers&1u)down[0x10]=down[0xa0]=0x80;
+        if(modifiers&2u)down[0x11]=down[0xa3]=0x80;
+        taps.update(true,down,released,true);
+        world.update(true,held);
+        for(unsigned i=0;i<5;++i)released[ui::flight_movement_keys[i]]=(mask>>i)&1u;
+        released['T']=released['1']=released[27]=1;
+        const auto recovered=taps.update(true,down,released,true);
+        check(recovered.movement==mask,"steady sprint or sneak preserves only WASD and Space pulses");
+        if(modifiers)check(recovered.ui==ui::ChatKeyState{},"modified movement cannot become text or a UI action");
+        const auto edge=world.update(true,held,recovered.movement);
+        check(edge.pulse==mask&&!edge.down&&!edge.up&&world.held()==held,"tap never changes the held sprint/sneak chord");
+        check(!taps.update(true,down,released,true).movement,"same release cannot replay modified movement");
+    }
+    for(unsigned modifier:{0x10u,0x11u,0xa0u,0xa1u,0xa2u,0xa3u,0x12u,0xa4u,0xa5u}){
+        ui::ReleasedTapGate taps;ui::ChatKeyState down{},released{};
+        taps.update(true,down,released,true);
+        down[modifier]=0x80;released[0x20]=1;
+        check(!taps.update(true,down,released,true).movement,"modifier press makes a simultaneous jump ambiguous");
+        released={};taps.update(true,down,released,true);released['W']=1;
+        const bool alt=modifier==0x12||modifier==0xa4||modifier==0xa5;
+        check(taps.update(true,down,released,true).movement==(alt?0u:1u),"Alt and AltGr never authorize movement taps");
+        down={};released={};released[modifier]=released['D']=1;
+        check(!taps.update(true,down,released,true).movement,"modifier release cannot invent a movement chord");
+        released={};released['A']=1;
+        check(!taps.update(true,down,released,true).movement,"previous modifier release still needs a clean sample");
+    }
+    {
+        ui::ReleasedTapGate taps;ui::ChatKeyState down{},released{};down[0x11]=0x80;
+        taps.update(true,down,released,true);released[0x20]=1;
+        check(!taps.update(true,down,released,false).movement,"screen entry consumes a sprint jump");
+        released={};taps.update(true,down,released,false);released['W']=1;
+        check(!taps.update(true,down,released,true).movement,"screen exit needs a world baseline");
+        released={};taps.update(false,down,released,true);released['D']=1;
+        check(!taps.update(true,down,released,true).movement,"capture recovery needs a fresh baseline");
+        released={};down['W']=0x80;taps.update(true,down,released,true);
+        down['W']=0;released['W']=1;
+        check(!taps.update(true,down,released,true).movement,"an ordinary sprint release is not a tap");
     }
     ui::MovementGate pulse{127u};
     check(!pulse.update(true,0,16).pulse&&!pulse.armed(),"jump pulse suppressed before ownership");

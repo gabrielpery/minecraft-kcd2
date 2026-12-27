@@ -162,4 +162,15 @@ check(not MineCome.GameplayCombatIncomingApplied(run,2),'old Minecraft ACK admit
 movement.stopping=true;check(not MineCome.GameplayCombatIncomingApplied(run,4),'stopping movement ACK admitted');movement.stopping=nil
 v.x=3.001;check(not reaction(),'Minecraft ACK bypassed physical horizontal cap');v.x=1;v.z=6.001;check(not reaction(),'Minecraft ACK bypassed physical vertical cap');v.z=0
 finish();MineCome._gameplay_movement=nil
+-- One unchanged actor and seven replacements per sample. Raw IDs, soul
+-- IDs and names repeat, but each replacement has a distinct native entity.
+reset();begin()
+for seq=1,40 do
+ entities={a};for id=2,8 do entities[id]=npc(id,'traveller_'..id)end
+ t=t+.1;check(MineCome.GameplayCombatSample(run,seq),'large route identity sample failed')
+ local combat=MineCome._gameplay_combat.active;local identities=MineCome._gameplay_incoming.active.identities
+ local count=0;for id in pairs(identities)do count=count+1;check(combat.actors[id],'orphaned incoming name')end
+ check(count<=256 and identities[1] and identities[1+7*seq],'generation lost, reused or unbounded')
+end
+finish()
 print('Minecraft hurt ACK window ownership, coalescing, expiry and idempotent replay passed')

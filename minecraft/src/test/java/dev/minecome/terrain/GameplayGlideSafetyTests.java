@@ -21,8 +21,11 @@ public final class GameplayGlideSafetyTests {
         check("speed_cap".equals(refusal(terrain,0,68,0,3,3,0)),"speed cap includes all axes");
         check("unknown_terrain".equals(refusal(terrain,3.5,68,0,.3,0,0)),"body footprint cannot cross unknown frontier");
         check(refusal(terrain,3.5,68,0,-.3,0,0)==null,"turning inward after frontier hold can recover");
-        check("ceiling".equals(refusal(terrain,0,81.9,0,0,.2,0)),"upward next step cannot cross flight ceiling");
-        check(refusal(terrain,0,82,0,0,-.2,0)==null,"exact ceiling allows descent");
+        check("ceiling".equals(refusal(base,0,81.9,0,0,.2,0)),"fixed diagnostic ceiling is unchanged");
+        check(refusal(base,0,82,0,0,-.2,0)==null,"diagnostic ceiling allows descent");
+        check(refusal(terrain,0,81.9,0,0,.2,0)==null,"Explore crosses the old flight limit");
+        check("ceiling".equals(refusal(terrain,0,315.9,0,0,.2,0)),"Explore respects the absolute flight ceiling");
+        check(refusal(terrain,0,316,0,0,-.2,0)==null,"exact Explore ceiling allows descent");
         check(refusal(terrain,0,64.1,0,0,-3,0)==null,"downward ground contact remains vanilla swept collision");
         check("below_terrain".equals(refusal(terrain,0,63,0,0,0,0)),"invalid below-floor start refused");
         check("invalid_motion".equals(refusal(terrain,0,68,0,Double.NaN,0,0)),"nonfinite velocity refused");

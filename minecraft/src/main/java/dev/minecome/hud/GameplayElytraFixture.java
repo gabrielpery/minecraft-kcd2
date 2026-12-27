@@ -54,6 +54,7 @@ public final class GameplayElytraFixture {
     private boolean finished,takeoffVerified,glideVerified,steeringVerified,poseVerified,inventoryVerified,
         resumedVerified,landingVerified,walkingVerified,noEquipmentVerified,rocketVerified,groundRocketRejected,glidingSaveVerified,resumeVerified;
     private int rocketBaseline,rocketUseBaseline,nativeAscentCycleTick,nativeAscentReachedTick;
+    private int nativeCrouchedTick=-1,nativeStandingTick=-1;
     private Vec3d initial,baseline;
     private double groundY,maxAltitude;
     private JsonObject result;
@@ -88,6 +89,9 @@ public final class GameplayElytraFixture {
     public void tick(MinecraftClient c,boolean armed,GameplayAimReader.RenderSample sample){
         if(!nativeMode)throw new IllegalStateException("Native Elytra overload used by standalone fixture");
         if(closing||finished)return;
+        // Complete the asynchronous failure receipt even if arming timed out
+        // or the input lease was lost. Such a lease will never become fresh.
+        if(result!=null||failure.get()!=null){tick(c);return;}
         if(begun==0){
             if(System.nanoTime()-created>90_000_000_000L){complete(c,false,"Native Elytra never armed");return;}
             if(!armed||sample==null||!sample.fresh()||sample.schema()!=3||sample.perspective()!=0)return;
@@ -221,6 +225,18 @@ public final class GameplayElytraFixture {
         case 1 -> {
             if(s.at()<=stageAt||!s.elytra()||!c.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA)||!s.grounded())return;
             if(!"creative".equals(s.mode()))throw new IllegalStateException("Native fixture did not begin in Creative");
+            // A prior crouch must not leave a stale camera deadline behind
+            // when the next override (Elytra) starts several seconds later.
+            if(nativeCrouchedTick<0){
+                keys(c,0x10);
+                if(Math.abs(s.eyeHeight()-1.27)<.001){point("native_crouched",s);nativeCrouchedTick=s.tick();}
+                return;
+            }
+            if(s.tick()-nativeCrouchedTick<6)return;
+            keys(c);
+            if(Math.abs(s.eyeHeight()-1.62)>.001)return;
+            if(nativeStandingTick<0){point("native_standing",s);nativeStandingTick=s.tick();}
+            if(s.tick()-nativeStandingTick<10)return;
             point("native_equipped",s);command(c,"item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
         }
         case 2 -> {
@@ -230,10 +246,8 @@ public final class GameplayElytraFixture {
         }
         case 3 -> {
             if(!s.flying()||!c.player.getAbilities().flying)throw new IllegalStateException("Native Creative ascent lost vanilla flight");
-            // Additive terrain installation releases all controls. Balance the
-            // fixture's cached key edge too, then wait beyond vanilla's seven-tick
-            // double-tap window. Actual server age bounds each input cycle; this
-            // never changes abilities or treats a lost hold as completed ascent.
+            // Keep the ascent fixture's double tap separate from initial
+            // terrain acquisition. Server age bounds each input cycle.
             if(movement.terrainTransition()){
                 keys(c);nativeAscentCycleTick=s.tick()+12;nativeAscentReachedTick=0;return;
             }

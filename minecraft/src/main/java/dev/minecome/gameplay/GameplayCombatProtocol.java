@@ -11,6 +11,8 @@ import java.util.*;
 
 /** Bounded, duplicate-safe combat snapshots. No game calls or mutable entities. */
 public final class GameplayCombatProtocol {
+    // Monotonic for one session, independent of the small live snapshot and queue limits.
+    static final int MAX_ACTOR_TOKEN=10_000_000;
     public record Point(double x,double y,double z){}
     public record Actor(int token,double x,double y,double z,float width,float height,double health,double maxHealth,boolean alive){}
     public record Hurt(long seq,int attackerToken,float damage,long sourceUtc,String kind){}
@@ -31,7 +33,7 @@ public final class GameplayCombatProtocol {
             long seq=integer(root,"seq",1,10_000_000),utc=integer(root,"utc_ms",1,Long.MAX_VALUE),ack=integer(root,"hit_ack",0,10_000_000);
             var actors=new ArrayList<Actor>();var tokens=new HashSet<Integer>();var list=array(root,"actors",32);
             for(var value:list){var a=value.getAsJsonObject();keys(a,Set.of("token","x","y","z","width","height","health","max_health","alive"));
-                int token=(int)integer(a,"token",1,256);if(!tokens.add(token))throw new IOException("Duplicate native actor");
+                int token=(int)integer(a,"token",1,MAX_ACTOR_TOKEN);if(!tokens.add(token))throw new IOException("Duplicate native actor");
                 double x=number(a,"x",-100000,100000),y=number(a,"y",-100000,100000),z=number(a,"z",-10000,10000);
                 float width=(float)number(a,"width",.05,4),height=(float)number(a,"height",.05,8);
                 double maximum=number(a,"max_health",.001,1000000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
@@ -42,7 +44,7 @@ public final class GameplayCombatProtocol {
             for(var value:array(root,"hurts",32)){var h=value.getAsJsonObject();keys(h,Set.of("seq","attacker_token","damage","kind","source_utc_ms"));long number=integer(h,"seq",1,10_000_000);
                 String kind=string(h,"kind");if(number<=previous||!Set.of("melee","projectile").contains(kind))throw new IOException("Invalid combat damage order/type");previous=number;
                 long sourceUtc=integer(h,"source_utc_ms",1,Long.MAX_VALUE);if(sourceUtc>utc&&sourceUtc-utc>50)throw new IOException("Combat damage source is in the future");
-                hurts.add(new Hurt(number,(int)integer(h,"attacker_token",1,256),(float)number(h,"damage",.001,1000),sourceUtc,kind));
+                hurts.add(new Hurt(number,(int)integer(h,"attacker_token",1,MAX_ACTOR_TOKEN),(float)number(h,"damage",.001,1000),sourceUtc,kind));
             }
             return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}

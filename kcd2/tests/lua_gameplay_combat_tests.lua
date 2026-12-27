@@ -211,6 +211,13 @@ a=npc(1,2);entities={a};start();trace(1);clock=clock+.301;impact(2)
 require_true(projectile_receipt('projectile_impact','rejected'):match('stale_impact') and a.health==100,'stale impact admitted');finish()
 a=npc(1,2);entities={a};start();trace(1);a.soul.GetId=function()return 999999 end;impact(2)
 require_true(projectile_receipt('projectile_impact','rejected'):match('target_changed') and a.health==100,'replaced actor generation damaged');finish()
+for _,phase in ipairs({'before_impact','during_ray'})do
+ a=npc(1,2);entities={a};start();trace(1);local replacement=npc(1,2)
+ if phase=='before_impact'then entities={replacement}else on_ray=function()entities={replacement}end end
+ impact(2);on_ray=nil
+ require_true(projectile_receipt('projectile_impact','rejected'):match('target_changed') and a.health==100 and replacement.health==100,'stale native handle damaged an actor')
+ finish()
+end
 a=npc(1,2);entities={a};start();trace(1);before=damage_calls;saved_wuid=player.this.id
 on_ray=function()player.this.id='replacement-wuid'end;ok,why=impact(2);on_ray=nil
 require_true(not ok and why=='player_changed' and damage_calls==before,'impact changed shooter attribution');player.this.id=saved_wuid;restored()
@@ -321,4 +328,34 @@ entities={};for i=1,9 do entities[i]=npc(i,102+i*.1)end;start();prepare();requir
 entities={};for i=1,8 do entities[i]=npc(i,102+i*.1)end;start();prepare();require_true(#blast_receipt('blast_prepare','prepared')<4000,'blast receipt exceeds native log ceiling');commit(2,'');finish()
 require_true(next(MineCome._gameplay_combat.last.blasts)==nil and MineCome._gameplay_combat.last.blast_last==nil,'blast grants retained after cleanup')
 Physics.RayWorldIntersection=saved_ray;MineCome.GameplayMovementCombatView=view_get
+-- Fill the registry, then sweep halfway through a blast while a melee
+-- snapshot and an arrow contact are still actionable.
+do
+ start()
+ for seq=1,32 do
+  entities={};for i=1,(seq==32 and 5 or 8)do entities[i]=npc(1000+seq*10+i,i+1)end
+  clock=clock+.1;sample(seq)
+ end
+ local melee=entities[1]
+ local target=npc(2000,2);entities={target};trace(1)
+ require_true(projectile_receipt('projectile_trace','actor'):match('"actor_token":254'),'wrong pre-sweep arrow')
+ local victims={npc(2001,102),npc(2002,103),npc(2003,104)}
+ entities=victims;prepare();blast_receipt('blast_prepare','prepared')
+ local p=MineCome._gameplay_combat.active
+ require_true(not p.actors[1] and p.actors[249] and p.actors[254] and p.actors[255] and p.actors[257],'registry sweep lost pending targets')
+ commit(2,'255:0.25;256:0.25;257:0.25');blast_receipt('blast_commit','applied')
+ for _,victim in ipairs(victims)do require_true(victim.health==75,'blast lost an actor across generation 256')end
+ entities={target};impact(2,nil,nil,254);require_true(target.health==75,'sweep invalidated live projectile contact')
+ entities={melee};hit(1,249,32);require_true(melee.health==90,'sweep invalidated live melee sample')
+ local replacement=npc(melee.raw,2);entities={replacement};sample(33)
+ require_true(p.samples[33].actors[258]~=nil,'replacement reused a generation')
+ local _,changed=hit(2,249,32);local _,stale=hit(3,1,33)
+ require_true(changed=='target_changed' and stale=='stale_target' and replacement.health==100,'stale generation damaged replacement')
+ hit(4,258,33);require_true(replacement.health==90,'new generation melee rejected')
+ local next_arrow=string.rep('d',32);trace(3,next_arrow);impact(4,next_arrow,1,258)
+ require_true(replacement.health==65,'new generation projectile rejected')
+ entities={};for seq=34,65 do clock=clock+.1;sample(seq)end
+ entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
+ finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
+end
 print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, projectile and TNT blast prepare/commit (simulated engine)')

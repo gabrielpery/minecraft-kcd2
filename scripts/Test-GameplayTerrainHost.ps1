@@ -20,6 +20,36 @@ function New-State([int]$InitialTerrainRadius=0){
 }
 function Pose([int]$seq,[double]$x,[double]$z){[pscustomobject]@{seq=$seq;utc_ms=$now+50*$seq;position=@{x=120+$x;y=2040-$z;z=56}}}
 function Write-Json([string]$file,$object){[IO.File]::WriteAllText($file,($object|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))}
+function Test-TravelForecast([double]$angle){
+ # A deterministic scheduler check, not a claim about native frame rates.
+ # Model a 200 ms handoff and the same two-tick safety rectangle as the
+ # Creative flight controller. The placeholder values test only the index.
+ $state=New-State
+ try{
+    $rad=$angle*[Math]::PI/180.;$vx=1.086*[Math]::Cos($rad);$vz=1.086*[Math]::Sin($rad)
+    $x=0.;$z=0.;$wx=0.;$wz=0.;$at=0;$pauses=0
+    for($t=1;$t -le 520;$t++){
+        if($state.Pending -and $t -ge $at){
+            $p=$state.Pending;$state.Known["$($p.Tx),$($p.Tz)"]=$true;$state.Pending=$null
+        }
+        $pick=Find-GameplayTerrainFrontier $state (Pose $t $x $z)
+        if($pick){
+            Require (!$state.Pending -and !$state.Known.ContainsKey("$($pick.Tx),$($pick.Tz)")) 'Repeated or overlapping tile request.'
+            $state.Pending=$pick;$at=$t+4
+        }
+        $tx=[int][Math]::Floor(($x+4)/8);$tz=[int][Math]::Floor(($z+4)/8)
+        Require ($state.Known.ContainsKey("$tx,$tz")) 'Flight left confirmed terrain.'
+        $wx+=[Math]::Clamp($vx-$wx,-.10,.10);$wz+=[Math]::Clamp($vz-$wz,-.10,.10)
+        $nx=[int][Math]::Floor(($x+4+2*$wx+.33*[Math]::Sign($wx))/8)
+        $nz=[int][Math]::Floor(($z+4+2*$wz+.33*[Math]::Sign($wz))/8)
+        if(!$state.Known.ContainsKey("$nx,$tz") -or !$state.Known.ContainsKey("$tx,$nz") -or !$state.Known.ContainsKey("$nx,$nz")){
+            $pauses++;$wx=0.;$wz=0.
+        }
+        $x+=$wx;$z+=$wz
+    }
+    Require ($pauses -le 5 -and $state.Known.Count -le 130 -and [Math]::Sqrt($x*$x+$z*$z) -ge 540) "Excessive terrain waits or overfetch at $angle degrees."
+ }finally{$state.Known.Dispose()}
+}
 try{
  $s=New-State
  foreach($pair in @(@(1,0),@(-1,0),@(0,1),@(0,-1))){$t=New-Tile $pair[0] $pair[1];$tile=ConvertTo-GameplayTerrainTile $t.Tx $t.Tz $t.Json $t.Sha256 $base;Require (Test-GameplayTerrainConnection $s.Known $tile) 'Cardinal edge failed.'}
@@ -49,7 +79,8 @@ try{
  Require (Test-GameplayTerrainPose $corner (Pose 1 -4 4)) 'Covered four-tile corner rejected.';$passed++
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 1 0 0))) 'Initial idle capture.'
  Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 2 0 0))) 'Stationary capture.'
- Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 3 .70 0))) 'Capture too early.'
+ $s.LastPose=Pose 2 .6 0
+ Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 3 .70 0))) 'Slow movement requested capture too early.'
  $next=Find-GameplayTerrainFrontier $s (Pose 4 .80 0);Require ($next.Tx -eq 1 -and $next.Tz -eq 0) 'East frontier not requested before boundary braking.'
  $s.LastPose=Pose 5 0 -1.4;$next=Find-GameplayTerrainFrontier $s (Pose 6 0 -1.6);Require ($next.Tx -eq 0 -and $next.Tz -eq -1) 'North coordinate sign differs.';$passed++
  $s.LastPose=Pose 7 0 0;$next=Find-GameplayTerrainFrontier $s (Pose 8 -1 1)
@@ -58,8 +89,35 @@ try{
  Require ($next.Tx -eq 0 -and $next.Tz -eq 1 -and $next.Score -eq 1) 'Closer diagonal edge missed.'
  $null=$s.Refused.Add('0,1');$s.LastPose=Pose 11 0 0;$next=Find-GameplayTerrainFrontier $s (Pose 12 -1 2)
  Require ($next.Tx -eq -1 -and $next.Tz -eq 0) 'Refused edge masked reachable edge.';$passed+=3
+ $s=New-State;$s.LastPose=Pose 1 -.9 0
+ $next=Find-GameplayTerrainFrontier $s (Pose 2 0 0)
+ Require ($next.Tx -eq 1 -and $next.Tz -eq 0) 'Fast flight needs terrain before the old 3.25m threshold.'
+ $s.Known['1,0']=New-Tile 1 0
+ $next=Find-GameplayTerrainFrontier $s (Pose 3 .9 0)
+ Require ($next.Tx -eq 2 -and $next.Tz -eq 0) 'Sprint flight did not look through the first known tile.'
+ $s.Known['0,-1']=New-Tile 0 -1;$s.LastPose=Pose 4 1.2 -1.2
+ $next=Find-GameplayTerrainFrontier $s (Pose 5 1.4 -1.4)
+ Require ($next.Tx -eq 1 -and $next.Tz -eq -1) 'Diagonal coverage hole missed.'
+ $null=$s.Refused.Add('1,-1')
+ Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 6 1.6 -1.6))) 'Refused diagonal retried.'
+ $s=New-State;$s.LastPose=Pose 7 3.5 0
+ $next=Find-GameplayTerrainFrontier $s (Pose 8 3.5 0)
+ Require ($next.Tx -eq 1 -and $next.Tz -eq 0) 'Stopped checkpoint close to frontier cannot acquire terrain.'
+ $null=$s.Refused.Add('1,0');$s.LastPose=Pose 9 0 0
+ Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 10 1 0))) 'Refused edge did not block disconnected lookahead.'
+ $s=New-State;$s.LastPose=Pose 10 -.6 0
+ Require ($null -eq (Find-GameplayTerrainFrontier $s (Pose 15 0 0))) 'Five ticks of slow motion were mistaken for one fast tick.'
+ $s.LastPose=Pose 16 -3 0;$glide=Pose 17 0 0;$glide|Add-Member -NotePropertyName gliding -NotePropertyValue $true
+ $next=Find-GameplayTerrainFrontier $s $glide
+ Require ($next.Tx -eq 1 -and $next.Tz -eq 0) 'A glider must request the nearest reachable tile first.';$passed+=8
  $s=New-State;Require ((Get-GameplayTerrainCommands $s $now) -like '*Begin*120,2040,56*') 'Begin command differs.'
  Accept-GameplayTerrainReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='begin';result='ready';active=$true}) $now
+ foreach($life in 'dead','respawn'){
+  $s.LastPose=Pose 4 0 0;$edge=Pose 5 2 0;$edge|Add-Member -NotePropertyName lifecycle -NotePropertyValue $life
+  $out=Get-GameplayTerrainCommands $s ($now+25) $edge
+  Require (!$out -and $null -eq $s.LastPose -and $null -eq $s.Pending) "Lifecycle $life started capture"
+  $passed++
+ }
  [void](Get-GameplayTerrainCommands $s ($now+50) (Pose 1 1.4 0));$command=Get-GameplayTerrainCommands $s ($now+100) (Pose 2 1.6 0)
  Require ($command -like '*Capture*1,1,0*') 'Motion did not request tile.';Require ($s.Generation -eq 0) 'Request admitted early.'
  $t=New-Tile 1 0;$receipt=[pscustomobject]@{schema=1;run=$id.Run;event='captured';result='sampled';active=$true;request=1;tx=1;tz=0;ray_count=81;mask=256;anchor=$base.Data.center}
@@ -123,6 +181,7 @@ try{
  $s=New-State -InitialTerrainRadius 1
  [void]$s.Refused.Add('1,0');$frontier=Find-GameplayTerrainInitialFrontier $s;$status=Get-GameplayTerrainHostState $s
  Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $s.InitialCoverageComplete -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
+ foreach($angle in 0,6.72,-6.72,30,120,-150,-60){Test-TravelForecast $angle;$passed++}
  Write-Output "PASS $passed gameplay terrain host checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($directory);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

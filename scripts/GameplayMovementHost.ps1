@@ -192,7 +192,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
         $p=ConvertFrom-Json -InputObject $json -Depth 6
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
-    foreach($key in @('gliding','eyeHeight')){if($p.PSObject.Properties[$key]){$keys+=$key}}
+    foreach($key in @('gliding','eyeHeight','falling')){if($p.PSObject.Properties[$key]){$keys+=$key}}
     if($WorldBlocks){$keys+=@('perspective_request','camera_collision')}
     if($WorldBlocks -and $p.PSObject.Properties['lifecycle']){
         $keys+=@('lifecycle','respawn_epoch')
@@ -210,6 +210,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($p.PSObject.Properties['gliding']){if($p.gliding -isnot [bool]){throw 'Invalid gameplay gliding mode.'}}else{$p|Add-Member -NotePropertyName gliding -NotePropertyValue $false}
     if($p.PSObject.Properties['eyeHeight']){if($p.eyeHeight -lt .35 -or $p.eyeHeight -gt 1.7){throw 'Invalid gameplay eye height.'}}else{$p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue 1.62}
     if($p.gliding -and ((-not $Flight -and -not $WorldBlocks) -or [Math]::Abs($p.eyeHeight-.4) -gt .0001)){throw 'Gliding pose differs from the flight profile or vanilla eye height.'}
+    if($p.PSObject.Properties['falling'] -and (!$WorldBlocks -or $p.falling -isnot [bool] -or !$p.falling -or $p.gliding -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid falling pose or incompatible gameplay mode.'}
     if($WorldBlocks -and $p.perspective_request -notin @(0,1,2)){throw 'Invalid gameplay perspective request.'}
     if($WorldBlocks){
         $c=$p.camera_collision
@@ -217,10 +218,16 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
            $c.generation -lt 1 -or $c.generation -gt 10000000 -or $c.generation -ne [Math]::Floor($c.generation) -or
            $c.complete -isnot [bool] -or $c.boxes -isnot [string] -or
            (-not $c.complete -and $c.boxes.Length -ne 0) -or $c.origin -isnot [pscustomobject]){throw 'Invalid gameplay camera collision snapshot.'}
+        $exploreCamera=$Identity.PSObject.Properties['ExploreCamera'] -and $Identity.ExploreCamera -is [bool] -and $Identity.ExploreCamera
         foreach($axis in @('x','y','z')){if([Math]::Abs($c.origin.$axis) -ge 10000000 -or
             -not $Identity.PSObject.Properties['CameraOrigin'] -or -not(Test-GameplayHostNumber $Identity.CameraOrigin.$axis) -or
-            $c.origin.$axis -ne $Identity.CameraOrigin.$axis){throw 'Invalid camera collision origin.'}}
+            [Math]::Abs($Identity.CameraOrigin.$axis) -ge 10000000 -or
+            ((-not $exploreCamera -or $axis -eq 'z') -and [double]$c.origin.$axis -ne [double]$Identity.CameraOrigin.$axis)){throw 'Invalid camera collision origin.'}}
         if(![MineCome.Probes.CameraGeometry]::ValidBoxes($c.boxes)){throw 'Invalid camera collision box.'}
+        if($exploreCamera -and -not [MineCome.Probes.GameplayPoseFields]::ValidExploreCamera(
+            $c.boxes,$Identity.CameraOrigin.x,$Identity.CameraOrigin.y,$c.origin.x,$c.origin.y,$p.position.x,$p.position.y)){
+            throw 'Camera collision origin or geometry differs from the Explore pose.'
+        }
     }
     if($p.seq -lt 1 -or $p.seq -gt 10000000 -or $p.seq -ne [Math]::Floor($p.seq) -or $p.utc_ms -le 0 -or $p.utc_ms -ne [Math]::Floor($p.utc_ms) -or $p.utc_ms -gt $Now+50 -or $p.source_ms -lt 0 -or $p.source_ms -gt 86400000){throw 'Gameplay pose clock/sequence differs.'}
     if($p.position -isnot [pscustomobject]){throw 'Gameplay position differs.'}
@@ -251,8 +258,9 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
     }
     $eye=if($Pose.PSObject.Properties['eyeHeight']){([double]$Pose.eyeHeight).ToString('R',$culture)}else{'nil'}
     $glide=if($Pose.PSObject.Properties['gliding']){([string]$Pose.gliding).ToLowerInvariant()}else{'nil'}
+    $fall=if($WorldBlocks -and $Pose.PSObject.Properties['falling'] -and $Pose.falling){',true'}else{''}
     $p=$Pose.position
-    return [string]::Format($culture,"MineCome.GameplayMovementPose('$Run',$($Pose.seq),{0:R},{1:R},{2:R},{3:R},$view,$life,$eye,$glide)",
+    return [string]::Format($culture,"MineCome.GameplayMovementPose('$Run',$($Pose.seq),{0:R},{1:R},{2:R},{3:R},$view,$life,$eye,$glide$fall)",
         [object[]]@([double]$Pose.source_ms,[double]$p.x,[double]$p.y,[double]$p.z))
 }
 function New-GameplayRespawnHostState {
@@ -372,6 +380,7 @@ function Get-GameplayMovementWorker {
         $cursor=@{Position=$LogOffset;LastLength=$LogOffset}
         $log=$null;$begin=$null;$terminal=$null;$latestView=$null
         $hud=@{Begin=$null;Terminal=$null};$hudStarted=$false
+        $recentPoses=[Collections.Generic.Queue[object]]::new(12)
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
         $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null
                 LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
@@ -451,6 +460,9 @@ function Get-GameplayMovementWorker {
                 LastPoseSequence=$sequence;LastPoseUtcMs=$lastPoseUtc;RequestCount=$wire.RequestCount
                 MaxRequestPathLength=$wire.MaxRequestPathLength;LastDispatch=$wire.LastDispatch
                 ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView
+                LastDisplacements=if($Stopped){@($recentPoses|ForEach-Object {
+                    [pscustomobject]@{Seq=$_.seq;SourceMs=$_.source_ms;Utc=$_.utc_ms;X=$_.position.x;Y=$_.position.y;Z=$_.position.z}
+                })}else{$null}
                 Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null})
                 Blocks=$reports.Blocks;Terrain=$reports.Terrain;Combat=$reports.Combat
             }
@@ -460,7 +472,10 @@ function Get-GameplayMovementWorker {
         function Capture-ViewRequest([long]$LoopUtc,[double]$DispatchMs){
             if($null -eq $wire.RequestedUtc){throw 'Native gameplay sample was not dispatched.'}
             $at=$stopwatch.Elapsed.TotalMilliseconds
-            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$wire.RequestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$wire.ViewHttpCompletedUtc;ViewHttpElapsedMs=$wire.ViewHttpElapsedMs;Timing=$wire.Timing;DeadlineAt=$at+300;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
+            # A read-only camera stall borrows from, never adds to, its
+            # acknowledgement budget. View freshness remains 250 ms.
+            $allowance=300-[Math]::Max(0.0,$wire.ViewHttpElapsedMs-150.0)
+            return [pscustomobject]@{Sequence=$viewSequence;LoopStartedUtcMs=$LoopUtc;RequestedUtcMs=$wire.RequestedUtc;DispatchMs=$DispatchMs;ViewHttpCompletedUtcMs=$wire.ViewHttpCompletedUtc;ViewHttpElapsedMs=$wire.ViewHttpElapsedMs;Timing=$wire.Timing;DeadlineAt=$at+$allowance;LastFlushAt=$at;QuickPollUntil=$at+15;Receipt=$null;AckUtcMs=0L;AimPublicationUtcMs=0L;ViewPublicationUtcMs=0L}
         }
         function Get-CameraAimBytes($Receipt,$Request){
             $aim=[ordered]@{schema=1;kind='minecome_gameplay_aim_v1';run=$run;world_id=$Identity.WorldId;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$Request.Sequence;utc_ms=$Request.RequestedUtcMs;origin=$Receipt.camera;direction=$Receipt.forward;range=$Receipt.aim.range;known=$Receipt.aim.known;distance=$Receipt.aim.distance;terrain_hit=$Receipt.aim.terrain_hit}
@@ -527,14 +542,20 @@ function Get-GameplayMovementWorker {
                     if($request.Command.Contains('MineCome.GameplayCombatIncomingBegin(')){$CombatState.Incoming.BeginSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                     if($request.Command.Contains('MineCome.GameplayCombatIncomingRotate(')){$CombatState.Incoming.RotationSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                 }
+                # A streamed level can stall a single read-only camera
+                # request beyond 150 ms (f0ac062c52cf4389a75fcd68314d2705).
+                # Never replay a request or extend a pose/action deadline.
+                $readOnly=$ViewCall -and $Bodies.Count -eq 1 -and $request.Command.Contains($ViewCall) -and
+                    $viewTiming.DirectReplies -and !$viewTiming.LogReplies
+                $timeout=if($readOnly){225}else{150}
                 $httpStartedAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($AfterViewDispatch){
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -AfterDispatch $AfterViewDispatch
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -AfterDispatch $AfterViewDispatch
                 }elseif($ViewCall -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $request.Command.Contains($ViewCall)){
                     if($staged.Signal){$staged.Signal.Arm()}
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150 -GameplayConnection $cameraConnection -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
                 }else{
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds 150
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
                     $wire.ViewHttpCompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -790,6 +811,8 @@ function Get-GameplayMovementWorker {
                     Send $parts.ToArray() $viewCall
                     if($startView -and $null -eq $wire.RequestedUtc -and $Token.IsCancellationRequested){break}
                     if($pose){
+                        if($recentPoses.Count -eq 12){$null=$recentPoses.Dequeue()}
+                        $recentPoses.Enqueue($pose)
                         $sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed
                         # Count scheduling decisions, including batches that
                         # the encoded URL limit later splits into two calls.
@@ -930,6 +953,12 @@ function Get-GameplayMovementWorker {
                     Start-Sleep -Milliseconds 10
                 }while($stopwatch.Elapsed.TotalMilliseconds -lt $until)
                 if(-not $terminal -and -not $failure){$failure='Native gameplay terminal acknowledgement missing.'}
+                # The HUD lease can report the secondary loss first. Preserve
+                # the actual movement stop reason from the terminal receipt.
+                if($terminal -and $failure -ceq 'Native stats visibility lease ended: movement_stopped' -and
+                   $terminal.result -and $terminal.result -cne 'explicit_stop'){
+                    $failure='Native gameplay movement stopped: '+[string]$terminal.result
+                }
                 if($terminal -and -not $failure){
                     if($terminal.result -cne 'explicit_stop' -or $terminal.active -isnot [bool] -or $terminal.active){$failure='Native gameplay cleanup acknowledgement differs: '+[string]$terminal.result}
                     elseif($WorldBlocks){
@@ -956,6 +985,7 @@ function Get-GameplayMovementWorker {
                 if($terrainStarted -and -not (Get-GameplayTerrainHostState $TerrainState).CleanupComplete -and -not $failure){$failure='Native terrain cleanup incomplete.'}
             }catch{if(-not $failure){$failure=$_.Exception.Message}}}
             if($log){$log.Dispose()}
+            if($TerrainState -and $TerrainState.Known -is [IDisposable]){$TerrainState.Known.Dispose()}
             if($staged.Signal){$staged.Signal.Dispose()}
             Clear-CameraStaging
             if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}
@@ -996,7 +1026,7 @@ function Start-GameplayMovementHost {
     if($Blocks -and ([IO.File]::Exists($aimFile) -or [IO.File]::Exists($aimFile+'.'+$Run+'.tmp'))){throw 'Gameplay host aim path already exists.'}
     if((Get-FileHash -LiteralPath $Patch.Path).Hash -ine $Patch.Hash){throw 'Gameplay capture changed.'}
     if(-not $Bounds){$Bounds=Get-GameplayMovementBounds $Patch}
-    if($Explore){$c=$Patch.Data.center;$Bounds=[pscustomobject]@{MinX=[double]$c.x-67.69;MaxX=[double]$c.x+67.69;MinY=[double]$c.y-67.69;MaxY=[double]$c.y+67.69;MinZ=[double]$c.z-9;MaxZ=[double]$c.z+19}}
+    if($Explore){$c=$Patch.Data.center;$Bounds=[pscustomobject]@{MinX=[double]$c.x-8195.69;MaxX=[double]$c.x+8195.69;MinY=[double]$c.y-8195.69;MaxY=[double]$c.y+8195.69;MinZ=[double]$c.z-121;MaxZ=[double]$c.z+253}}
     if($Blocks){$Bounds.MaxZ=[Math]::Max($Bounds.MaxZ,[double]$Patch.Data.center.z+19)}
     foreach($name in @('MinX','MaxX','MinY','MaxY','MinZ','MaxZ')){if(-not(Test-GameplayHostNumber $Bounds.$name)){throw 'Invalid gameplay coverage bounds.'}}
     $probe=New-MineComeProbeRun $Context 'gameplay-movement' (Join-Path $root 'kcd2/gameplay/movement_session.lua') 'GameplayMovementBegin'
@@ -1012,6 +1042,7 @@ function Start-GameplayMovementHost {
     $combatState=if($Combat){New-GameplayCombatHost -Context $Context -Identity $identity -Directory $evidenceDirectory -ExpiresUtcMs $ExpiresUtcMs}else{$null}
     if($combatState){Initialize-MineComeProbeRun $Context $combatState.Probe;Initialize-MineComeProbeRun $Context $combatState.Incoming.Probe}
     if($WorldBlocks){$identity|Add-Member -NotePropertyName CameraOrigin -NotePropertyValue ([pscustomobject]@{x=[double]$Patch.Data.center.x;y=[double]$Patch.Data.center.y;z=[double]$Patch.Data.center.z-64.0})}
+    if($WorldBlocks -and $Explore){$identity|Add-Member -NotePropertyName ExploreCamera -NotePropertyValue $true}
     if($WorldBlocks -and -not $Explore){$identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @(Get-GameplayRespawnCoverage $Patch)}
     $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new([StringComparer]::Ordinal)
     $shared['Snapshot']=[pscustomobject]@{Stopped=$false;Failure=$null;Stage='starting';PoseCount=0L;ViewCount=0L;LastPoseSequence=0L;LastPoseUtcMs=0L;RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;ViewTiming=$null;Begin=$null;Terminal=$null;LastView=$null;Hud=$null;Blocks=$null;Terrain=$null;Combat=$null}
@@ -1034,7 +1065,7 @@ function Stop-GameplayMovementHost($Session){
     if(-not $Session.Async.AsyncWaitHandle.WaitOne(4000)){throw 'Gameplay host worker did not finish bounded cleanup.'}
     $errorText=$null;try{$null=$Session.PowerShell.EndInvoke($Session.Async)}catch{$errorText=$_.Exception.Message}
     $s=$Session.Shared['Snapshot'];if(-not $errorText -and $Session.PowerShell.Streams.Error.Count -gt 0){$errorText=[string]$Session.PowerShell.Streams.Error[0]}
-    $Session.Final=[pscustomobject]@{Stopped=$s.Stopped;Failure=$(if($s.Failure){$s.Failure}else{$errorText});Stage=$s.Stage;PoseCount=$s.PoseCount;ViewCount=$s.ViewCount;LastPoseSequence=$s.LastPoseSequence;LastPoseUtcMs=$s.LastPoseUtcMs;RequestCount=$s.RequestCount;MaxRequestPathLength=$s.MaxRequestPathLength;LastDispatch=$s.LastDispatch;ViewTiming=$s.ViewTiming;Begin=$s.Begin;Terminal=$s.Terminal;LastView=$s.LastView;Hud=$s.Hud;Blocks=$s.Blocks;Terrain=$s.Terrain;Combat=$s.Combat;ResourcesClosed=$true}
+    $Session.Final=[pscustomobject]@{Stopped=$s.Stopped;Failure=$(if($s.Failure){$s.Failure}else{$errorText});Stage=$s.Stage;PoseCount=$s.PoseCount;ViewCount=$s.ViewCount;LastPoseSequence=$s.LastPoseSequence;LastPoseUtcMs=$s.LastPoseUtcMs;RequestCount=$s.RequestCount;MaxRequestPathLength=$s.MaxRequestPathLength;LastDispatch=$s.LastDispatch;ViewTiming=$s.ViewTiming;LastDisplacements=if($s.PSObject.Properties['LastDisplacements']){$s.LastDisplacements}else{$null};Begin=$s.Begin;Terminal=$s.Terminal;LastView=$s.LastView;Hud=$s.Hud;Blocks=$s.Blocks;Terrain=$s.Terrain;Combat=$s.Combat;ResourcesClosed=$true}
     $Session.PowerShell.Dispose();$Session.Runspace.Dispose();$Session.Cancellation.Dispose();$Session.Disposed=$true
     $Session.Final|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $Session.Probe.Directory 'verification.json') -Encoding utf8NoBOM
     return $Session.Final

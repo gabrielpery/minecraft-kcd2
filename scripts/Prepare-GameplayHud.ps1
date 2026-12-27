@@ -13,7 +13,10 @@ if((Get-MineComeGameplayHash (Join-Path $previous 'bundle.json')) -cne $profile.
 $buildPath=Join-Path $script:mcGameplayRoot $profile.build_receipt
 if((Get-MineComeGameplayHash $buildPath) -cne $profile.build_receipt_sha256){throw 'Gameplay proxy build receipt changed.'}
 $build=Read-MineComeGameplayJson $buildPath
-if($build.kind -cne 'minecome_selective_reshade_build_v2' -or $build.status -cne 'built' -or $build.selective_revision -ne 5 -or $build.gameplay_keyboard_api -ne 5 -or $build.commit -cne $profile.upstream_commit -or $build.version -cne '6.8.0.7'){throw 'Exact successful v5 build receipt required.'}
+$revision=Get-MineComeGameplayRevision $profile
+if($build.kind -cne 'minecome_selective_reshade_build_v2' -or $build.status -cne 'built' -or $build.selective_revision -ne $revision -or
+   $build.gameplay_keyboard_api -ne 5 -or $build.commit -cne $profile.upstream_commit -or $build.version -cne ('6.8.0.'+($revision+2)) -or
+   ($revision -eq 6 -and $build.gameplay_wheel_units -ne 120)){throw 'Exact successful gameplay proxy receipt required.'}
 foreach($flag in @('generated_outputs_unchanged','patched_source_unchanged','installed_proxy_unchanged','reference_unchanged','pristine_source_unchanged','pristine_script_unchanged')){if($build.$flag -ne $true){throw "Missing verified build predicate: $flag"}}
 foreach($input in $build.original_inputs){if((Get-MineComeGameplayHash $input.path) -ine $input.sha256){throw "Proxy source changed after build: $($input.path)"}}
 $sources=@{}
@@ -24,7 +27,7 @@ foreach($r in $profile.files){
 [IO.Directory]::CreateDirectory($bundle)|Out-Null
 foreach($r in $profile.files){$target=Join-Path $bundle $r.path;[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))|Out-Null;[IO.File]::Copy($sources[$r.path],$target,$false);Assert-MineComeGameplayFile $target $r}
 [IO.File]::Copy($buildPath,(Join-Path $bundle 'proxy-build-receipt.json'),$false)
-$manifest=[ordered]@{schema=3;kind='minecome_gameplay_hud_bundle_v3';tools_only=$true;stream_protocol=3;ui_input_protocol=(Get-MineComeGameplayInputProtocol $profile);mouse_capture_api=2;gameplay_keyboard_api=5;selective_revision=5;profile_sha256=(Get-MineComeGameplayHash (Get-MineComeGameplayProfilePath -Movement:$Movement -Blocks:$Blocks -Chat:$Chat));arm_config_relative_path=$profile.arm_config_relative_path;files=$profile.files;build_receipt_sha256=$profile.build_receipt_sha256;preview_armed=$false;game_installation_modified=$false;game_launched=$false;live_kcd_compositing_verified=$false;created_utc=[DateTime]::UtcNow.ToString('o')}
+$manifest=[ordered]@{schema=3;kind='minecome_gameplay_hud_bundle_v3';tools_only=$true;stream_protocol=3;ui_input_protocol=(Get-MineComeGameplayInputProtocol $profile);mouse_capture_api=2;gameplay_keyboard_api=5;selective_revision=$revision;profile_sha256=(Get-MineComeGameplayHash (Get-MineComeGameplayProfilePath -Movement:$Movement -Blocks:$Blocks -Chat:$Chat));arm_config_relative_path=$profile.arm_config_relative_path;files=$profile.files;build_receipt_sha256=$profile.build_receipt_sha256;preview_armed=$false;game_installation_modified=$false;game_launched=$false;live_kcd_compositing_verified=$false;created_utc=[DateTime]::UtcNow.ToString('o')}
 Write-MineComeGameplayJson (Join-Path $bundle 'bundle.json') $manifest
 $null=Assert-MineComeGameplayBundle $bundle $profile
 Write-Output "GAMEPLAY_HUD_PREPARED bundle=$bundle files=6 game_changed=false"

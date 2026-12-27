@@ -1,0 +1,26 @@
+diff --git a/source/input_windows.cpp b/source/input_windows.cpp
+--- a/source/input_windows.cpp
++++ b/source/input_windows.cpp
+@@ -32,3 +32,4 @@
+ bool MineComeGameplayBlocksKey(unsigned vk);
+ bool MineComeGameplayKeyboardActive();
++short MineComeWheelSteps(HWND window, short units);
+ bool MineComeSelectiveCursorLook();
+@@ -224,3 +225,3 @@
+ 			if (raw_data.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
+-				input->_mouse_wheel_delta += static_cast<short>(raw_data.data.mouse.usButtonData) / WHEEL_DELTA;
++				input->_mouse_wheel_delta += MineComeWheelSteps(static_cast<HWND>(input->_window), static_cast<short>(raw_data.data.mouse.usButtonData));
+ 			break;
+@@ -294,3 +295,3 @@
+ 	case WM_MOUSEWHEEL:
+-		input->_mouse_wheel_delta += GET_WHEEL_DELTA_WPARAM(details.wParam) / WHEEL_DELTA;
++		input->_mouse_wheel_delta += MineComeWheelSteps(static_cast<HWND>(input->_window), GET_WHEEL_DELTA_WPARAM(details.wParam));
+ 		break;
+diff --git a/source/windows/dinput8.cpp b/source/windows/dinput8.cpp
+--- a/source/windows/dinput8.cpp
++++ b/source/windows/dinput8.cpp
+@@ -14,3 +14,4 @@
+ #include "raw_motion_capture_adapter.hpp"
+ #include "gameplay_keyboard_adapter.hpp"
++#include "gameplay_wheel_adapter.hpp"
+ namespace gk = minecome::gameplay_keyboard::adapter;

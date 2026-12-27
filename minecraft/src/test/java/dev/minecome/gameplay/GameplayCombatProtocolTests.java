@@ -63,7 +63,13 @@ public final class GameplayCombatProtocolTests {
             var altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty(key,0);reject(altered,"Zero actor identity/shape "+key);
         }
         var altered=valid.deepCopy();altered.getAsJsonArray("actors").add(actor.deepCopy());reject(altered,"Duplicate generation token");
-        altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("token",257);reject(altered,"Token capacity bound");
+        for(int token:List.of(257,10_000_000)){
+            altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("token",token);
+            altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("attacker_token",token);
+            var large=parse(altered.toString());
+            check(large.actors().getFirst().token()==token&&large.hurts().getFirst().attackerToken()==token,"Actor generation was truncated");
+        }
+        altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("token",10_000_001);reject(altered,"Token capacity bound");
         altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("health",0);reject(altered,"Live actor requires positive health");
         altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("alive",false);check(!parse(altered.toString()).actors().getFirst().alive(),"Native dead flag remains authoritative even with residual HP");
         altered=valid.deepCopy();altered.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("health",101);reject(altered,"Health above maximum");

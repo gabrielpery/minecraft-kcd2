@@ -32,17 +32,37 @@ inline constexpr std::uint32_t return_from_text=3;
 // editing. The server can also close a menu before the toggle arrives. Trust
 // the actual screen only after this event's sequence and pixels both match.
 inline constexpr std::uint32_t inventory_toggle=4;
+// Yarn 1.21.1+build.3 ChatScreen.keyPressed consults ChatInputSuggestor
+// first. SuggestionWindow.keyPressed consumes Escape to hide the popup and
+// leaves the chat editor open. Enter still requires an exit from text mode.
+inline constexpr std::uint32_t escape_from_text=5;
+constexpr bool text_owns_controls(std::uint32_t ack,bool transition,std::uint32_t expected) noexcept {
+    return ack==2||(transition&&(expected==2||expected==return_from_text||expected==escape_from_text));
+}
 constexpr bool screen_transition_complete(std::uint32_t expected,std::uint32_t ack,std::uint32_t uploaded) noexcept {
     if(ack>2||uploaded!=chat_render_screen(ack))return false;
-    if(expected==inventory_toggle)return true;
+    if(expected==inventory_toggle||expected==escape_from_text)return true;
+    // A workstation or death screen can arrive before the guest handles
+    // T or slash. The attempted opener is then consumed by an existing UI.
+    if(expected==2)return ack==1||ack==2;
     return expected==return_from_text ? ack==0||ack==1 : expected==ack;
 }
 // Keep world UI controls before movement controls. Chat openers are identified
 // by their virtual keys, never by an index range that would swallow F5.
 inline constexpr std::size_t gameplay_ui_key_count=14;
+// MovementGate releases on a missed observation, then independently
+// requires two neutral observations of each movement key. Only UI controls
+// share the pointer's all-neutral barrier in the Play profile.
+constexpr std::uint32_t recovery_ui_keys(std::uint32_t held) noexcept {
+    return held&((1u<<gameplay_ui_key_count)-1u);
+}
 inline constexpr std::array<std::uint32_t,21> gameplay_capture_keys{
     0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x45,0x1b,0x54,0xbf,0x74,
     0x57,0x41,0x53,0x44,0x20,0x10,0x11};
+// ReShade input_windows.cpp reports accumulated WHEEL_DELTA notches.
+constexpr int hotbar_scroll(bool world_ready,int delta) noexcept {
+    return !world_ready?0:delta>16?16:delta< -16?-16:delta;
+}
 constexpr bool chat_opener(std::uint32_t key) noexcept {return key==0x54||key==0xbf;}
 constexpr bool perspective_key(std::uint32_t key) noexcept {return key==0x74;}
 constexpr bool world_one_shot(std::uint32_t key) noexcept {return chat_opener(key)||perspective_key(key);}
@@ -55,26 +75,36 @@ template<class Sink> bool release_ui_keys(std::uint32_t &mask,Sink sink) {
     return true;
 }
 using ChatKeyState=std::array<std::uint8_t,256>;
+struct ReleasedTaps { ChatKeyState ui{};std::uint32_t movement=0; };
 // ReShade v6.8.0 overwrites down 0x88 with released 0x08. A fresh release
 // between two continuously eligible up samples proves a missed short press.
-// This recovers one plain-key tap, not event ordering or modifier history.
+// Text and UI require plain keys. World movement can also use a steady
+// sprint or sneak modifier, but never infer changes in modifier order.
 class ReleasedTapGate {
 public:
-    ChatKeyState update(bool ready,const ChatKeyState &down,const ChatKeyState &released) noexcept {
-        ChatKeyState taps{};
-        bool modifiers=false;
-        for(unsigned key:{0x10u,0x11u,0x12u,0xa0u,0xa1u,0xa2u,0xa3u,0xa4u,0xa5u})
-            if(down[key]||released[key]||previous_down_[key]||previous_released_[key])modifiers=true;
-        if(ready&&ready_&&!modifiers){
-            for(unsigned key=0;key<256;++key)
-                if(!down[key]&&!previous_down_[key]&&released[key]&&!previous_released_[key])taps[key]=1;
+    ReleasedTaps update(bool ready,const ChatKeyState &down,const ChatKeyState &released,bool world=false) noexcept {
+        ReleasedTaps taps;
+        if(ready&&ready_){
+            bool plain=true,steady=true;
+            for(unsigned key:{0x10u,0x11u,0x12u,0xa0u,0xa1u,0xa2u,0xa3u,0xa4u,0xa5u}){
+                if(!down[key]&&!released[key]&&!previous_down_[key]&&!previous_released_[key])continue;
+                plain=false;
+                const bool alt=key==0x12||key==0xa4||key==0xa5;
+                if(alt||!down[key]||!previous_down_[key]||released[key]||previous_released_[key])steady=false;
+            }
+            const auto tapped=[&](unsigned key){
+                return !down[key]&&!previous_down_[key]&&released[key]&&!previous_released_[key];
+            };
+            if(plain)for(unsigned key=0;key<256;++key)if(tapped(key))taps.ui[key]=1;
+            if(world&&world_&&steady)for(std::size_t i=0;i<5;++i)
+                if(tapped(gameplay_capture_keys[gameplay_ui_key_count+i]))taps.movement|=1u<<i;
         }
-        previous_down_=down;previous_released_=released;ready_=ready;
+        previous_down_=down;previous_released_=released;ready_=ready;world_=world;
         return taps;
     }
 private:
     ChatKeyState previous_down_{},previous_released_{};
-    bool ready_=false;
+    bool ready_=false,world_=false;
 };
 struct ChatEdges { std::array<bool,256> down{},up{},pulse{}; };
 class ChatKeyboard {

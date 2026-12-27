@@ -4,9 +4,43 @@ package dev.minecome.terrain;
 final class GameplayBoundary {
     /** Feet ceiling leaves one metre beneath the existing native +19m envelope. */
     static final double FLIGHT_MAX_Y=GroundPatch.ANCHOR_Y+18;
+    private static final int[] AXIS_SUBSETS={3,5,6,4,1,2};
+    // The fixed test surfaces retain their short flight envelope. Explore has
+    // the overworld build range, with room above the player's eyes.
+    static double ceiling(GroundSurface surface){
+        return surface instanceof GameplayTerrain ? 316 : FLIGHT_MAX_Y;
+    }
     record Motion(double x,double y,double z,double vx,double vy,double vz,boolean ground){}
+    // A blocked direction must not veto a safe strafe, descent or retreat.
+    // Each candidate is checked independently, including its full braking path.
+    record Controls(int forward,int side,boolean jump,boolean sneak){
+        int vertical(){return (jump?1:0)-(sneak?1:0);}
+    }
     private final GroundSurface surface;
-    GameplayBoundary(GroundSurface surface){this.surface=surface;}
+    private final boolean swept;
+    GameplayBoundary(GroundSurface surface){this(surface,false);}
+    GameplayBoundary(GroundSurface surface,boolean stepGuard){
+        this.surface=surface;
+        swept=stepGuard&&surface instanceof GameplayTerrain;
+    }
+    private boolean permits(Motion m,Controls input,boolean flight,double yaw,double speed,boolean sprint){
+        return flight?allowsFlight(m,input.forward(),input.side(),input.vertical(),yaw,speed,sprint)
+            :allows(m,input.forward(),input.side(),input.jump(),yaw,speed);
+    }
+    Controls filter(Motion m,Controls requested,boolean flight,double yaw,double speed,boolean sprint){
+        if(permits(m,requested,flight,yaw,speed,sprint))return requested;
+        // Try pairs before single axes. Preserve crouch on foot, where it
+        // slows motion and never provides thrust. Never invent a direction.
+        int axes=(requested.forward()!=0?1:0)|(requested.side()!=0?2:0)|
+            (requested.jump()||flight&&requested.sneak()?4:0);
+        for(int subset:AXIS_SUBSETS){
+            if(subset==axes||(subset&axes)!=subset)continue;
+            var candidate=new Controls((subset&1)!=0?requested.forward():0,(subset&2)!=0?requested.side():0,
+                (subset&4)!=0&&requested.jump(),(!flight||(subset&4)!=0)&&requested.sneak());
+            if(permits(m,candidate,flight,yaw,speed,sprint))return candidate;
+        }
+        return null;
+    }
     boolean allowsFlight(Motion m,int forward,int side,int vertical,double yaw,double flySpeed,boolean sprint){
         if(!Double.isFinite(flySpeed)||flySpeed<=0||flySpeed>.050001||vertical< -1||vertical>1)return false;
         // Inspected Minecraft1.21.1 ClientPlayerEntity.tickMovement: Y input is
@@ -14,10 +48,10 @@ final class GameplayBoundary {
         // is .91 and PlayerEntity.getOffGroundSpeed doubles sprint acceleration.
         if(!allows(m,forward,side,false,yaw,flySpeed*(sprint?2:1)+.00001))return false;
         if(!Double.isFinite(m.y())||!Double.isFinite(m.vy())||
-                m.y()<surface.groundForFeet(m.x(),m.z(),.3)-.2||m.y()>FLIGHT_MAX_Y)return false;
+                m.y()<surface.groundForFeet(m.x(),m.z(),.3)-.2||m.y()>ceiling(surface))return false;
         // Hovering and descending at a valid ceiling checkpoint need no ascent reserve.
         double ascent=m.vy()+Math.max(0,vertical)*flySpeed*3;
-        return ascent<=0||m.y()+ascent/(1-.600001)+.02<=FLIGHT_MAX_Y;
+        return ascent<=0||m.y()+ascent/(1-.600001)+.02<=ceiling(surface);
     }
     boolean allows(Motion m,int forward,int side,boolean jump,double yaw,double acceleration){
         if(!Double.isFinite(acceleration)||acceleration<=0||acceleration>.25)return false;
@@ -34,8 +68,12 @@ final class GameplayBoundary {
     // The full .31 m body margin above also applies to the starting pose. A
     // glide or save can legally stop there. Reserve extra braking distance only
     // on a side we can move towards, or even a retreat would fail forever.
-    private static double coast(double velocity,double acceleration,double impulse){
+    private double coast(double velocity,double acceleration,double impulse){
         double outward=velocity+Math.max(0,acceleration)+Math.max(0,impulse);
-        return outward<=0?0:outward/(1-.910001)+.02;
+        // Explore's flight profile also validates the final swept displacement
+        // at Entity.move, including drift, knockback and key-up. Retain two
+        // ticks of headroom there, avoiding a full stop 12 m before each seam.
+        // Profiles without that guard still need the full air-braking path.
+        return outward<=0?0:(swept?outward*2:outward/(1-.910001))+.02;
     }
 }

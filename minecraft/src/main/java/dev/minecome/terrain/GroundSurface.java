@@ -13,6 +13,12 @@ public interface GroundSurface {
     List<GroundPatch.Point> points();
     List<GroundPatch.Slab> slabs();
     List<GroundPatch.Cell> cells();
+    /** Conservative horizontal queries, in metres. Fixed diagnostic surfaces are small
+     * enough to return in full. Explore returns the admitted tiles touching the square. */
+    default List<GroundPatch.Slab> slabsNear(double x,double z,int radius){return slabs();}
+    default List<GroundPatch.Cell> cellsNear(double x,double z,int radius){return cells();}
+    /** First install owns the whole fixed surface. Incremental surfaces expose only their latest tile. */
+    default List<GroundPatch.Cell> addedCells(){return cells();}
     double heightAt(double x,double z);
     double groundForFeet(double x,double z,double radius);
     boolean containsFeet(double x,double z,double margin);

@@ -77,12 +77,25 @@ function Assert-MineComeGameplayNoArms([string]$Bin,[string]$AllowedTemporaryPat
         throw "Existing arm or unowned addon-directory file preserved: $($f.FullName)"
     }
 }
+function Get-MineComeGameplayRevision($Profile){
+    if(!$Profile.PSObject.Properties['selective_revision']){return 5}
+    if($Profile.selective_revision -is [string] -or $Profile.selective_revision -ne 6 -or
+        $Profile.kind -cne 'minecome_gameplay_chat_hud_profile_v5' -or $Profile.ui_input_protocol -ne 6){
+        throw 'Unsupported gameplay proxy profile.'
+    }
+    return 6
+}
 function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile){
     $bundle=Resolve-MineComeGameplayPath $BundleDirectory -InRuntime;$m=Read-MineComeGameplayJson (Join-Path $bundle 'bundle.json')
     $inputProtocol=Get-MineComeGameplayInputProtocol $Profile
     $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6)
     if($m.schema -ne 3 -or $m.kind -cne 'minecome_gameplay_hud_bundle_v3' -or $m.stream_protocol -ne 3 -or $m.ui_input_protocol -ne $inputProtocol -or $m.gameplay_keyboard_api -ne 5 -or
        $m.tools_only -ne $true -or $m.arm_config_relative_path -cne $Profile.arm_config_relative_path -or $m.profile_sha256 -cne (Get-MineComeGameplayHash $profilePath)){throw 'Gameplay bundle profile differs.'}
+    if($m.selective_revision -ne (Get-MineComeGameplayRevision $Profile) -or $m.mouse_capture_api -ne 2 -or
+       $m.build_receipt_sha256 -cne $Profile.build_receipt_sha256 -or
+       (Get-MineComeGameplayHash (Join-Path $bundle 'proxy-build-receipt.json')) -cne $Profile.build_receipt_sha256){
+        throw 'Gameplay proxy provenance differs.'
+    }
     Assert-MineComeGameplayRecords $m.files
     foreach($r in $Profile.files){$record=@($m.files|Where-Object{$_.path -ceq $r.path})[0];if($record.sha256 -cne $r.sha256 -or $record.bytes -ne $r.bytes){throw "Gameplay bundle pin differs: $($r.path)"};Assert-MineComeGameplayFile (Join-Path $bundle $r.path) $r}
     if(Test-Path -LiteralPath (Join-Path $bundle $Profile.arm_config_relative_path)){throw 'Prepared gameplay bundle must remain unarmed.'}

@@ -2,6 +2,7 @@ package dev.minecome.terrain;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
@@ -14,9 +15,53 @@ import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.util.shape.VoxelShapes;
 import net.minecraft.world.BlockView;
 
-/** Shapes are built on each owning game thread, then published as immutable world-scoped maps. */
+/** Collision is scoped to the exact immutable surface installed on each owning game thread. */
 public final class GroundCollision {
-    private record Installation(BlockView world,String run,String sha256,GroundSurface surface,Map<Long,VoxelShape> shapes,AtomicLong queries,AtomicLong itemRecoveries) {}
+    private interface Shapes {
+        VoxelShape get(GroundSurface surface,BlockPos position);
+    }
+    private record Installation(BlockView world,String run,String sha256,GroundSurface surface,Shapes shapes,AtomicLong queries,AtomicLong itemRecoveries) {}
+
+    /** Reopening a long route must not instantiate every VoxelShape visited in the past.
+     * Resolve the one admitted column at the collision call, and cache a bounded working
+     * set per world. Check current coverage before any cache hit, including on an old
+     * reader racing a handoff. Cache collisions only evict an entry. */
+    private static final class GameplayShapes implements Shapes {
+        private static final int SLOTS=4096;
+        private record Entry(int x,int y,int z,int generation,double bottom,VoxelShape shape) {}
+        private final AtomicReferenceArray<Entry> cache=new AtomicReferenceArray<>(SLOTS);
+        /** A thin historic tile may meet a newly observed cliff. Close the side of
+         * the higher column down to the lowest confirmed neighboring top, including
+         * a diagonal approach. Never infer a floor in a missing column. */
+        private static double columnBottom(GameplayTerrain terrain,GroundPatch.Slab slab){
+            int x=(int)slab.minX(),z=(int)slab.minZ();
+            double bottom=slab.minY();
+            for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++){
+                if(dx==0&&dz==0)continue;
+                var neighbor=terrain.slabAt(x+dx,z+dz);
+                if(neighbor!=null)bottom=Math.min(bottom,neighbor.maxY());
+            }
+            return bottom;
+        }
+        @Override public VoxelShape get(GroundSurface surface,BlockPos position){
+            int x=position.getX(),y=position.getY(),z=position.getZ();
+            var terrain=(GameplayTerrain)surface;
+            var slab=terrain.slabAt(x,z);
+            if(slab==null||y>=slab.maxY())return null;
+            int slot=(x*73856093^y*19349663^z*83492791)&(SLOTS-1);
+            var entry=cache.get(slot);
+            boolean cached=entry!=null&&entry.x()==x&&entry.y()==y&&entry.z()==z;
+            if(cached&&entry.generation()==terrain.generation())return entry.shape();
+            // Only the old bottom cell and cells beneath it can gain collision.
+            // Cache empty results too, without retaining earlier terrain snapshots.
+            double bottom=y>=slab.minY()?0:Math.max(0,columnBottom(terrain,slab)-y);
+            VoxelShape shape=null;
+            if(cached&&entry.bottom()==bottom)shape=entry.shape();
+            else if(bottom<1)shape=VoxelShapes.cuboid(0,bottom,0,1,Math.min(1,slab.maxY()-y),1);
+            cache.set(slot,new Entry(x,y,z,terrain.generation(),bottom,shape));
+            return shape;
+        }
+    }
     private static volatile Installation client,server;
     private static final ThreadLocal<Installation> recoveringItem=new ThreadLocal<>();
     private GroundCollision() {}
@@ -43,22 +88,27 @@ public final class GroundCollision {
         if(!gameplay&&!GroundExpansion.isTransition(expected,next))throw new IllegalArgumentException("Only the verified additive terrain successor is supported");
         var own=serverSide?server:client;
         if(own==null || own.world()!=world || !own.run().equals(expected.run()) || !own.sha256().equals(expected.sha256()) || gameplay&&own.surface()!=expected)return false;
-        var replacement=prepare(world,next);
-        // Preserve lifetime query counters across generations so admission cannot
-        // erase proof that the original collision map was actually consumed.
-        replacement=new Installation(replacement.world(),replacement.run(),replacement.sha256(),replacement.surface(),replacement.shapes(),own.queries(),own.itemRecoveries());
+        // An exact successor retains all known tops. Newly adjacent lower ground
+        // can extend a side wall, so the shared cache rechecks bottoms by generation.
+        var shapes=gameplay?own.shapes():shapesFor(next);
+        var replacement=new Installation(world,next.run(),next.sha256(),next,shapes,own.queries(),own.itemRecoveries());
         if(serverSide)server=replacement;else client=replacement;
         return true;
     }
     private static Installation prepare(BlockView world,GroundSurface patch){
         Objects.requireNonNull(world);Objects.requireNonNull(patch);
+        return new Installation(world,patch.run(),patch.sha256(),patch,shapesFor(patch),new AtomicLong(),new AtomicLong());
+    }
+    private static Shapes shapesFor(GroundSurface patch){
+        if(patch instanceof GameplayTerrain)return new GameplayShapes();
         Map<Long,VoxelShape> shapes=new HashMap<>();
         for(var cell:patch.cells()) {
             long key=BlockPos.asLong(cell.x(),cell.y(),cell.z());
             var slab=VoxelShapes.cuboid(0,cell.minY(),0,1,cell.maxY(),1);
             shapes.merge(key,slab,VoxelShapes::union);
         }
-        return new Installation(world,patch.run(),patch.sha256(),patch,Map.copyOf(shapes),new AtomicLong(),new AtomicLong());
+        var fixed=Map.copyOf(shapes);
+        return (surface,position)->fixed.get(position.asLong());
     }
     /** Minimal bounded upward recovery for a dropped item embedded by fractional
      * terrain. A newly mined stack may spawn anywhere inside its integer block,
@@ -77,8 +127,13 @@ public final class GroundCollision {
         double floor=own.surface().groundForFeet(x,z,radius),lift=floor-box.minY;
         if(!Double.isFinite(floor)||lift<=.000001||lift>.999)return 0;
         boolean intersects=false;
-        for(var slab:own.surface().slabs())if(box.maxX>slab.minX()&&box.minX<slab.maxX()&&box.maxZ>slab.minZ()&&box.minZ<slab.maxZ()&&
-                box.maxY>slab.minY()&&box.minY<slab.maxY()){intersects=true;break;}
+        for(var slab:own.surface().slabsNear(x,z,1)){
+            if(box.maxX<=slab.minX()||box.minX>=slab.maxX()||box.maxZ<=slab.minZ()||box.minZ>=slab.maxZ()||box.minY>=slab.maxY())continue;
+            if(box.maxY>slab.minY()||own.surface() instanceof GameplayTerrain terrain&&box.maxY>GameplayShapes.columnBottom(terrain,slab)){
+                intersects=true;
+                break;
+            }
+        }
         if(!intersects&&(!newlySpawned||box.minY<Math.floor(floor)||box.maxY<=Math.floor(floor)))return 0;
         return lift+.00001;
     }
@@ -120,7 +175,7 @@ public final class GroundCollision {
         if(own==null || own.world()!=world)own=server;
         if(own==null || own.world()!=world)return original;
         if(recoveringItem.get()==own)return original;
-        VoxelShape slab=own.shapes().get(pos.asLong());
+        VoxelShape slab=own.shapes().get(own.surface(),pos);
         if(slab==null)return original;
         own.queries().incrementAndGet();
         return original.isEmpty()?slab:VoxelShapes.union(original,slab);
@@ -134,6 +189,15 @@ public final class GroundCollision {
     public static boolean matches(BlockView world,GroundSurface patch,boolean serverSide) {
         var own=serverSide?server:client;
         return own!=null && own.world()==world && own.run().equals(patch.run()) && own.sha256().equals(patch.sha256()) && (!(patch instanceof GameplayTerrain)||own.surface()==patch);
+    }
+    /** Read-only support for cells in a committed surface during an
+     * additive handoff. Replacement and cleanup still require exact identity. */
+    public static boolean supports(BlockView world,GroundSurface committed,boolean serverSide){
+        var own=serverSide?server:client;
+        if(own==null||own.world()!=world||committed==null)return false;
+        if(own.surface()==committed)return true;
+        return committed instanceof GameplayTerrain before&&own.surface() instanceof GameplayTerrain next
+                &&next.isSuccessorOf(before);
     }
     public static long queries(boolean serverSide){var own=serverSide?server:client;return own==null?0:own.queries().get();}
     public static boolean available(boolean serverSide){return (serverSide?server:client)==null;}

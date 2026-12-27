@@ -45,6 +45,12 @@ function Test-GameplayBlocksAssets($Context){
 function Test-GameplayBlockInteger($Value,[long]$Minimum,[long]$Maximum){
     return $Value -is [ValueType] -and $Value -isnot [bool] -and [double]::IsFinite([double]$Value) -and $Value -eq [Math]::Floor([double]$Value) -and $Value -ge $Minimum -and $Value -le $Maximum
 }
+function Get-GameplayBlocksBounds($TerrainState){
+    # Match GameplayBlocksLedger.allowed. Explore still requires a durable
+    # terrain acknowledgement for each occupied tile.
+    if($TerrainState){return [pscustomobject]@{MinX=-8196;MaxX=8195;MinY=-56;MaxY=314;MinZ=-8196;MaxZ=8195}}
+    return [pscustomobject]@{MinX=-4;MaxX=3;MinY=56;MaxY=80;MinZ=-4;MaxZ=3}
+}
 function Read-GameplayBlocksSnapshot([string]$Path,$Identity,$Bounds,[long]$Now,$TerrainState=$null){
     if(-not [IO.File]::Exists($Path)){return $null}
     $file=$null
@@ -83,10 +89,10 @@ function Read-GameplayBlocksSnapshot([string]$Path,$Identity,$Bounds,[long]$Now,
     $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$flat=[Collections.Generic.List[string]]::new()
     foreach($b in $blocks){
         if((($b.PSObject.Properties.Name|Sort-Object)-join ',') -cne 'state,x,y,z' -or $b.state -cne 'minecraft:stone' -or
-            -not(Test-GameplayBlockInteger $b.x $Bounds.MinX $Bounds.MaxX) -or -not(Test-GameplayBlockInteger $b.y 56 80) -or
+            -not(Test-GameplayBlockInteger $b.x $Bounds.MinX $Bounds.MaxX) -or -not(Test-GameplayBlockInteger $b.y $Bounds.MinY $Bounds.MaxY) -or
             -not(Test-GameplayBlockInteger $b.z $Bounds.MinZ $Bounds.MaxZ)){throw 'Only complete captured stone cells are supported.'}
         if($TerrainState -and -not (Test-GameplayTerrainCell $TerrainState ([int]$b.x) ([int]$b.z))){throw 'Stone leaves admitted terrain coverage.'}
-        $cell=([string]$b.x)+','+([string]$b.y)+','+([string]$b.z)
+        $cell=([string][int]$b.x)+','+([string][int]$b.y)+','+([string][int]$b.z)
         if(-not $seen.Add($cell)){throw 'Duplicate stone coordinate.'};$flat.Add($cell)
     }
     if($Now-$value.utc_ms -gt 500){return $null}
@@ -102,7 +108,7 @@ function New-GameplayBlocksHost {
     if((Get-FileHash -LiteralPath $Patch.Path).Hash -ine $Patch.Hash){throw 'Gameplay block terrain changed.'}
     $data=Get-Content -LiteralPath $Patch.Path -Raw|ConvertFrom-Json -Depth 12
     if($data.grid_size -ne 9 -or $data.spacing -ne 1 -or @($data.points).Count -ne 81 -or $data.provenance.kind -cne 'live_kcd_ground_patch'){throw 'Block mirror requires the captured wide patch.'}
-    $bounds=if($TerrainState){[pscustomobject]@{MinX=-68;MaxX=67;MinZ=-68;MaxZ=67}}else{[pscustomobject]@{MinX=-4;MaxX=3;MinZ=-4;MaxZ=3}}
+    $bounds=Get-GameplayBlocksBounds $TerrainState
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();if($ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Gameplay blocks expiry differs.'}
     $assets=Test-GameplayBlocksAssets $Context
     $probe=New-MineComeProbeRun $Context 'gameplay-blocks' (Join-Path $Context.ProjectRoot 'kcd2/gameplay/blocks_session.lua') 'GameplayBlocksBegin'
@@ -135,7 +141,10 @@ function Get-GameplayBlocksCommands($State,[long]$Now){
     if($State.PendingRevision -lt 0 -and $State.Revision -gt $State.AppliedRevision){
         $State.PendingRevision=$State.Revision;$State.PendingSinceUtcMs=$Now;$State.LastSendUtcMs=$Now
         $State.PendingCount=$(if([string]::IsNullOrEmpty($State.Cells)){0}else{$State.Cells.Split(',').Length/3})
-        return "MineCome.GameplayBlocksApply('$run',$($State.Revision),{$($State.Cells)})"
+        # A 64-cell Explore table can exceed the 2000-byte console limit
+        # after URL escaping. Underscores cost one byte instead of three.
+        $cells=if($terrainState){"'$($State.Cells.Replace(',','_'))'"}else{"{$($State.Cells)}"}
+        return "MineCome.GameplayBlocksApply('$run',$($State.Revision),$cells)"
     }
     if($Now-$State.LastSendUtcMs -ge 250){$State.LastSendUtcMs=$Now;return "MineCome.GameplayBlocksHeartbeat('$run')"}
     return ''

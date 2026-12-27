@@ -221,6 +221,61 @@ local function perspective_fixture()
  function f:finishPerspective()MineCome.GameplayMovementEnd(A);for i=1,3 do if MineCome._gameplay_movement.active then self:fire('cleanup',.05)end end;eq(self:activeTimers(),0)end
  return f
 end
+test('a single duplicate 20 Hz observation can precede two integrated sprint steps',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.01)
+ eq(f:pose(2,50,1,2,3,0,1,1.62,false),true);f:fire('tick',.05)
+ eq(f:pose(3,100,3.17,2,3,0,1,1.62,false),true);f:fire('tick',.05)
+ eq(MineCome._gameplay_movement.active.batched_steps,1)
+ -- Consumed time cannot grant another double move.
+ eq(f:pose(4,150,5.34,2,3,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
+end)
+test('recorded eastbound sprint accepts delayed catch-up once',function()
+ -- Host 2026-12-27 17:59:08 poses 446..449. The late packet arrived one
+ -- observation after the duplicate, covering 3.255 m over 153 ms.
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ for i,sample in ipairs({{0,1},{50,1},{103,2.085},{153,4.255}})do
+  eq(f:pose(i,sample[1],sample[2],2,3,0,1,1.62,false),true);f:fire('tick',.05)
+ end
+ eq(MineCome._gameplay_movement.active.batched_steps,1)
+ eq(f:pose(5,203,6.425,2,3,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
+end)
+test('cadence credit cannot accumulate over an idle interval or allow a teleport',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+ eq(f:pose(2,180,1,2,3,0),true);f:fire('tick',.18)
+ eq(f:pose(3,230,4,2,3,0),false);f:lastReason('source_velocity_invalid')
+end)
+test('a short sample after a longer one keeps the measured speed envelope',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+ eq(f:pose(2,80,2.08,2,3,0),true);f:fire('tick',.08)
+ eq(f:pose(3,100,3.16,2,3,0),true);f:fire('tick',.02)
+ eq(f:pose(4,120,4.24,2,3,0),false);f:lastReason('source_velocity_invalid')
+end)
+test('fast vanilla gravity is vertical and only applies to an identified fall or its landing',function()
+ local function falling(seq,x,z,flag,glide)
+  return MineCome.GameplayMovementPose(A,seq,50*(seq-1),x,2,z,0,1,nil,nil,nil,nil,nil,glide and .4 or 1.62,glide or false,flag)
+ end
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(falling(1,1,9,true),true);f:fire('tick',.01)
+ eq(falling(2,1.5,5.08,true),true);f:fire('tick',.05)
+ eq(falling(3,2,1.16,nil),true);f:fire('tick',.05)
+ eq(falling(4,2,-2.76,nil),false);f:lastReason('source_velocity_invalid')
+ for _,values in ipairs({{4,2},{1,6},{1,-2}})do
+  f=perspective_fixture();eq(f:beginPerspective(true),true)
+  eq(falling(1,1,3,true),true);f:fire('tick',.01)
+  eq(falling(2,values[1],values[2],true),false);f:lastReason('source_velocity_invalid')
+ end
+ f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(falling(1,1,9,true),true);f:fire('tick',.01)
+ eq(MineCome.GameplayMovementPose(A,2,50,1,2,5,0,1,'dead',1,nil,nil,nil,1.62,false),false)
+ f:lastReason('source_velocity_invalid')
+ for _,flag in ipairs({'true',1,true})do
+  f=perspective_fixture();eq(f:beginPerspective(true),true)
+  eq(falling(1,1,3,flag,flag==true),false);f:lastReason('falling_mode_invalid')
+ end
+end)
 test('compact movement batch keeps rejection identity and sanitization',function()
  local f=fixture();f:begin()
  local n=#f.logs
@@ -254,6 +309,13 @@ test('every unsafe, unavailable or malformed player flag rejects movement',funct
   end
  end
 end)
+test('the first confirmed short stride starts even on the same engine clock',function()
+ local f=perspective_fixture();f:beginPerspective(true);f:pose(1,0,1,2,3,0);f:fire('tick',.01)
+ eq(f:pose(2,45,1.098,2,3,0),true);eq(f.position.x,1)
+ f:fire('tick',0);assert(f.position.x>1.012 and f.position.x<1.04)
+ for i=1,5 do f:fire('tick',.01);assert(f.position.x<=1.098)end
+ eq(f.position.x,1.098);f:finishPerspective()
+end)
 test('normal 20 Hz walk follows on every 100 Hz tick without predicting past the guest',function()
  local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,0);f:fire('tick',.01)
  local last=1;local lag,max_step,min_step=0,0,1
@@ -271,7 +333,7 @@ test('normal 20 Hz walk follows on every 100 Hz tick without predicting past the
   end
   lag=math.max(lag,x-last)
  end
- assert(lag<.065 and max_step-min_step<.001)
+ assert(lag<.02 and max_step-min_step<.001)
  print(string.format('WALK_FOLLOW max_gap_at_50ms=%.5f step_spread=%.5f',lag,max_step-min_step))
  -- A stationary heartbeat must allow the final short segment to finish.
  eq(f:pose(32,1550,7,2,3,0),true);f:fire('tick',.02);eq(f.position.x,7)
@@ -422,6 +484,76 @@ test('startup head allowance is time bounded and rejects unrelated positions or 
   eq(f:activeTimers(),0);eq(f.writes,1);eq(f.camera_writes,0)
  end
 end)
+test('verified downward write accepts only a matching previous head and translated native camera',function()
+ for _,fault in ipairs({'none','delayed','unrelated','camera','expired','missing','unmarked'})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+  local head=player.actor.GetHeadPos;local before=head()
+  player.actor.GetHeadPos=function()return copy(before)end
+  eq(MineCome.GameplayMovementPose(A,2,100,1,2,.65,0,1,nil,nil,nil,nil,nil,1.62,false,fault~='unmarked'),true)
+  f:fire('tick',.11)
+  if fault=='delayed' then before.z=before.z-.589
+  elseif fault=='unrelated' then before.x=before.x+1
+  elseif fault=='camera' then System.GetViewCameraPos=function() local v=head();v.x=v.x+1;return v end
+  elseif fault=='missing' then player.actor.GetHeadPos=function()return nil end end
+  f:fire('tick',fault=='expired' and .26 or .01)
+  if fault=='none' or fault=='delayed' then
+   eq(MineCome.GameplayMovementSample(A,1,true),true)
+   assert(math.abs(f.last_aim.origin.z-2.25)<.001)
+   player.actor.GetHeadPos=head;f:fire('tick',.01)
+   eq(MineCome._gameplay_movement.active.resume_head,nil)
+   f:finishPerspective()
+  else f:lastReason('head_camera_unavailable') end
+ end
+end)
+test('grounded repeats can precede the last interpolated landing frame',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,true),true)
+ f:fire('tick',.01)
+ local head=player.actor.GetHeadPos;local before=head()
+ player.actor.GetHeadPos=function()return copy(before)end
+ eq(f:pose(2,50,1,2,.8,0,1,1.62,false),true)
+ f:fire('tick',.045)
+ eq(f:pose(3,100,1,2,.8,0,1,1.62,false),true)
+ f:fire('tick',.03)
+ eq(f:pose(4,150,1,2,.8,0,1,1.62,false),true)
+ f:fire('tick',.03)
+ eq(MineCome.GameplayMovementSample(A,1,true),true)
+ assert(math.abs(f.last_aim.origin.z-2.4)<.001)
+ player.actor.GetHeadPos=head;f:finishPerspective()
+end)
+test('extended pitch keeps yaw, aim, attack and actual camera together across both caps',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local sequence=0
+ local function look(pitch,mode,eye)
+  sequence=sequence+1
+  local a=math.rad(pitch);f.look={x=.6*math.cos(a),y=.8*math.cos(a),z=math.sin(a)}
+  eq(f:pose(sequence,sequence*50,1,2,3,mode or 0,1,eye or 1.62,eye==.4),true)
+  f:fire('tick',.01);f:fire('tick',.01);f:fire('tick',.01)
+  local ok,why=MineCome.GameplayMovementSample(A,sequence,true);eq(ok,true);eq(why,'sampled')
+  local d=System.GetViewCameraDir();local xy=math.sqrt(d.x*d.x+d.y*d.y)
+  assert(xy>.0005 and math.abs(d.x/xy-.6)<.00001 and math.abs(d.y/xy-.8)<.00001)
+  local attack=MineCome.GameplayMovementCombatView(A)
+  assert(math.abs(attack.direction.z-d.z)<.000001)
+  assert(math.abs(f.last_aim.direction.z/4.5-d.z)<.000001)
+  return math.deg(math.atan2(d.z,xy))
+ end
+ for _,sign in ipairs({-1,1})do
+  local cap=sign==-1 and 68 or 80;local previous=-1
+  for n=0,cap do
+   local pitch=look(n*sign)*sign
+   assert(pitch>previous and pitch-previous<2 and pitch<=89.951)
+   if n<=30 then assert(math.abs(pitch-n)<.001)end
+   previous=pitch
+  end
+  assert(math.abs(previous-89.95)<.001)
+  assert(math.abs(look(sign*cap,1)*sign-89.95)<.001)
+  assert(math.abs(look(sign*cap,0,.4)*sign-89.95)<.001)
+  assert(math.abs(look(28,0,1.62)-28)<.001)
+  assert(math.abs(look(0))<.001);eq(f.camera,nil)
+ end
+ f:finishPerspective()
+end)
 test('gliding first person owns exact Minecraft eye and waits for camera readback',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0,1,.4,true),true)
@@ -443,6 +575,23 @@ test('gliding first person owns exact Minecraft eye and waits for camera readbac
  local writes=f.camera_writes;f:fire('tick',.01);eq(f.camera_writes,writes);f:finishPerspective()
 end)
 
+test('a new Elytra camera after crouch and a long standing interval gets a fresh readback lease',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,1.27,false),true)
+ f:fire('tick',.01);f:fire('tick',.01)
+ eq(f:pose(2,50,1,2,3,0,1,1.62,false),true)
+ f:fire('tick',.01);f:fire('tick',.01);eq(f.camera,nil)
+ for i=3,12 do
+  eq(f:pose(i,(i-1)*50,1,2,3,0,1,1.62,false),true)
+  f:fire('tick',.05)
+ end
+ eq(f:pose(13,600,1,2,3,0,1,.4,true),true)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'camera_pending')
+ f:fire('tick',.01);assert(not MineCome._gameplay_movement.active.stopping,MineCome._gameplay_movement.active.stop_reason)
+ f:fire('tick',.01)
+ assert(f.last_aim and math.abs(f.last_aim.origin.z-3.4)<.000001,'new glide view did not activate')
+ eq(MineCome._gameplay_movement.active.sequence,13);f:finishPerspective()
+end)
 test('gliding third person camera and aim share the Minecraft eye height',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,1,1,.4,true),true);f:fire('tick',.01);f:fire('tick',.01)
@@ -606,6 +755,22 @@ test('successful perspective cleanup permits later legacy and perspective sessio
  end
 end)
 local function pack_box(q)local t={};for _,n in ipairs(q)do t[#t+1]=string.format('%04x',(n*16)%65536)end;return table.concat(t)end
+test('Explore camera rebases a distant wall and refuses mismatched origins and endpoints',function()
+ local f=perspective_fixture();f.position={x=8193,y=8194,z=3}
+ eq(MineCome.GameplayMovementBegin(A,86400000,-8195.69,8195.69,-8195.69,8195.69,-57,317,true,true),true)
+ local wall=pack_box({.5,4,-1,1.5,5,0})
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,8192.5,8192,0,true,wall),false)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,8192,8192,1,true,wall),false)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,8192,8192,0,true,''),false)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,8192,8192,0,true,pack_box({4,4,-1,5,5,0})),false)
+ eq(MineCome.GameplayCameraGeometry(A,2,1,1,8192,8192,0,true,wall),true)
+ eq(f:pose(1,0,8193,8194,3,1,2),true);f:fire('tick',.01);f:fire('tick',.01)
+ assert(math.abs(f.camera.position.y-8193.15)<.000001,tostring(f.camera.position.y))
+ -- A well-formed but distant packet cannot authorize a free orbit.
+ eq(MineCome.GameplayCameraGeometry(A,3,1,1,4096,8192,0,true,wall),true)
+ eq(f:pose(2,100,8193,8194,3,1,3),true);f:fire('tick',.01);f:fire('tick',.01)
+ eq(f.camera.position.y,8194);f:finishPerspective()
+end)
 test('owned camera volume clips full boxes and corners while preserving partial gaps',function()
  -- MC boxes map (x,y,z) to native (x,-z,y). Native eye is (1,2,4.6).
  for _,case in ipairs({

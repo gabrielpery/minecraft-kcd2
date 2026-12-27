@@ -9,6 +9,10 @@ MineCome=MineCome or {}
 MineCome._gameplay_combat=MineCome._gameplay_combat or {}
 local state=MineCome._gameplay_combat
 local LEASE,FRESH=2,.3
+local MAX_ACTOR_TOKEN,MAX_LIVE_ACTORS=10000000,256
+-- A sampled generation can reappear for up to 32 samples. The incoming
+-- host retains its name/GUID substantially longer for delayed damage.
+local GENERATION_GAP=32
 -- Official CombatDebug.TestLock (1324-1327) lists these player-only settings.
 -- Zero-distance/zero-timeout prevented native target lock during actual hostile
 -- attacks in the paired tools check. This is not a direct engine unlock API.
@@ -91,7 +95,7 @@ local function stop(p,why)
  if p.timer then local ok,v=pcall(Script.KillTimer,p.timer);if ok and v~=false then p.timer=nil else p.reason='timer_cleanup_failed'end end
  if not restore_lock_policy(p)then p.reason='lock_policy_cleanup_unconfirmed'end
  p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored
- p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.blasts={};p.blast_last=nil;state.active=nil;state.last=p
+ p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
  emit(p,'terminal',p.reason);return p.cleanup_complete
 end
 local function valid(p)
@@ -121,6 +125,45 @@ local function actor(e)
  return {entity=e,id=e.id,soul=e.soul,soul_id=soul_id,raw=raw,lo=copy(lo),hi=copy(hi),x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2,z=lo.z,width=width,height=height,health=hp,max_health=maximum,alive=not dead and hp>0}
 end
 local function same(a,b)return a and b and a.entity==b.entity and a.id==b.id and a.soul==b.soul and a.soul_id==b.soul_id and a.raw==b.raw end
+-- A captured Lua object may remain readable after the engine replaces it.
+-- Delayed impacts must resolve the original handle to that same generation.
+local function current_actor(old)
+ if not old or type(System.GetEntity)~='function'then return nil end
+ local ok,entity=pcall(System.GetEntity,old.id)
+ if not ok or entity~=old.entity then return nil end
+ local current=actor(entity);return same(old,current) and current.alive and current or nil
+end
+-- Only sweep at capacity. Five eight-actor samples, sixteen outstanding
+-- arrow contacts and sixteen eight-actor explosions (including the one
+-- being prepared) cannot fill the registry. Never recycle a wire token.
+local function retain_targets(p,t,preparing)
+ local live={}
+ local function pin(actors)for id in pairs(actors)do live[id]=p.actors[id]end end
+ for _,sample in pairs(p.samples)do pin(sample.actors)end
+ for _,trajectory in pairs(p.projectiles)do
+  local c=trajectory.collision
+  if c and t-c.time<=FRESH then local id=c.actor.token;live[id]=p.actors[id]end
+ end
+ for _,grant in pairs(p.blasts)do if not grant.done and t-grant.time<=1 then pin(grant.actors)end end
+ if preparing then pin(preparing)end
+ p.actors=live
+end
+local function actor_token(p,a,t,sampled,preparing)
+ local count=0
+ for id,old in pairs(p.actors)do
+  if same(old,a) and (not old.last_sample or p.sequence-old.last_sample<=GENERATION_GAP)then
+   -- A projectile or blast can see the actor before its first identity sample.
+   if sampled then old.first_seen=old.first_seen or t;old.last_sample=p.sequence end
+   return id
+  end
+  count=count+1
+ end
+ if p.next_token>MAX_ACTOR_TOKEN then return nil end
+ if count>=MAX_LIVE_ACTORS then retain_targets(p,t,preparing)end
+ local id=p.next_token;p.next_token=id+1
+ if sampled then a.first_seen=t;a.last_sample=p.sequence end
+ p.actors[id]=a;return id
+end
 local function nearby(p)
  local pos=read(p.player,'GetWorldPos');if not vector(pos)then return nil end
  local ok,entities=pcall(System.GetEntitiesInSphere,copy(pos),p.radius)
@@ -151,16 +194,12 @@ function MineCome.GameplayCombatSample(run,sequence)
  if not integer(sequence,1,10000000) or sequence<=p.sequence then return false,'invalid_sequence'end
  local list=nearby(p);if not list then stop(p,'enumeration_failed');return false,'enumeration_failed'end
  p.sequence=sequence;p.received=t;local sample={time=t,actors={}};local rows={}
- for index=1,math.min(#list,p.max_actors)do local a=list[index];local found
-  for id,old in pairs(p.actors)do if same(old,a) then found=id;break end end
-  if not found then
-   if p.next_token>256 then stop(p,'generation_capacity');return false,'generation_capacity'end
-   found=p.next_token;p.next_token=p.next_token+1;a.first_seen=t;p.actors[found]=a
-  end
+ p.samples[sequence]=sample;for id,s in pairs(p.samples)do if t-s.time>FRESH or id<sequence-4 then p.samples[id]=nil end end
+ for index=1,math.min(#list,p.max_actors)do local a=list[index];local found=actor_token(p,a,t,true)
+  if not found then stop(p,'generation_capacity');return false,'generation_capacity'end
   a.token=found;sample.actors[found]=a
   rows[#rows+1]='{"token":'..found..',"x":'..number(a.x)..',"y":'..number(a.y)..',"z":'..number(a.z)..',"width":'..number(a.width)..',"height":'..number(a.height)..',"health":'..number(a.health)..',"max_health":'..number(a.max_health)..',"alive":'..tostring(a.alive)..'}'
  end
- p.samples[sequence]=sample;for id,s in pairs(p.samples)do if t-s.time>FRESH or id<sequence-4 then p.samples[id]=nil end end
  if type(MineCome.GameplayCombatIncomingSample)=='function' and not MineCome.GameplayCombatIncomingSample(run,sequence,list)then stop(p,'incoming_sample_failed');return false,'incoming_sample_failed'end
  if not emit(p,'sample','sampled',',"seq":'..sequence..',"actors":['..table.concat(rows,',')..']')then stop(p,'log_failed');return false,'log_failed'end
  return true
@@ -196,7 +235,7 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  -- or exception never permits the same attack to be applied a second time.
  p.hit_ack=sequence;p.received=t
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
- if not integer(actor_token,1,256) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
+ if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
  local sample=p.samples[source_seq];local old=sample and sample.actors[actor_token]
  if not sample or t-sample.time>FRESH or not old or not old.alive then return reject(p,sequence,'stale_target')end
  local list=nearby(p);local current
@@ -361,11 +400,8 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
  if a then
   local current=actor(a.entity)
   if not same(a,current) or not current.alive or distance(a.lo,current.lo)>.03 or distance(a.hi,current.hi)>.03 then return projectile_reject(p,request,'target_changed')end
-  local found;for old_token,old in pairs(p.actors)do if same(old,current)then found=old_token;break end end
-  if not found then
-   if p.next_token>256 then return projectile_reject(p,request,'actor_capacity')end
-   found=p.next_token;p.next_token=p.next_token+1;p.actors[found]=current
-  end
+  local found=actor_token(p,current,ended)
+  if not found then return projectile_reject(p,request,'actor_capacity')end
   current.token=found
   trajectory.collision={time=ended,actor=current,point=point,normal=normal,origin=copy(origin),direction=direction,length=length}
   return projectile_reply(p,request,'actor','',point,normal,current)
@@ -377,18 +413,18 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local trajectory=p.projectiles[id];local collision=trajectory and trajectory.collision
  projectile_close(p,id) -- Consume before any native damage setter, including errors.
- if not integer(actor_token,1,256) or not finite(fraction) or fraction<=0 or fraction>50 then return projectile_reply(p,request,'rejected','invalid_damage')end
+ if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not finite(fraction) or fraction<=0 or fraction>50 then return projectile_reply(p,request,'rejected','invalid_damage')end
  if not trajectory or trajectory.segment~=segment or not collision or collision.actor.token~=actor_token or t-collision.time>FRESH then return projectile_reply(p,request,'rejected','stale_impact')end
- local current=actor(collision.actor.entity)
- if not same(collision.actor,current) or not same(p.actors[actor_token],current) or not current.alive then return projectile_reply(p,request,'rejected','target_changed')end
+ local current=current_actor(collision.actor)
+ if not current or not same(p.actors[actor_token],current)then return projectile_reply(p,request,'rejected','target_changed')end
  local point,length,normal=segment_contact(collision.origin,collision.direction,collision.length,current)
  if not point or distance(point,collision.point)>.15 then return projectile_reply(p,request,'rejected','target_changed')end
  local scene_ok,scenery=projectile_scenery(p,collision.origin,collision.direction,length,current.id)
  if not scene_ok then return projectile_reply(p,request,'rejected','scenery_unknown')end
  if scenery and scenery.dist<length-.001 then return projectile_reply(p,request,'rejected','occluded')end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
- local again=actor(current.entity)
- if ended-t>.1 or ended-collision.time>FRESH or not same(current,again) or not again.alive or distance(current.lo,again.lo)>.03 or distance(current.hi,again.hi)>.03 then return projectile_reply(p,request,'rejected','target_changed')end
+ local again=current_actor(current)
+ if ended-t>.1 or ended-collision.time>FRESH or not again or distance(current.lo,again.lo)>.03 or distance(current.hi,again.hi)>.03 then return projectile_reply(p,request,'rejected','target_changed')end
  again.token=actor_token
  local before=again.health;local damage=math.min(before,fraction*again.max_health)
  local applied=pcall(again.soul.DealDamage,again.soul,0,damage,p.player_wuid,false)
@@ -449,12 +485,6 @@ local function blast_exposure(p,a,center)
  end;y=y+dy end;x=x+dx end
  return table.concat(samples)
 end
-local function blast_current(old)
- if not old or type(System.GetEntity)~='function'then return nil end
- local ok,entity=pcall(System.GetEntity,old.id)
- if not ok or entity~=old.entity then return nil end
- local current=actor(entity);return same(old,current) and current.alive and current or nil
-end
 function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power)
  local request={sequence,'blast_prepare',id,owner,0,cx,cy,cz,power,''}
  local p,t=blast_request(run,request);if not p then return t=='duplicate',t end
@@ -470,18 +500,18 @@ function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power)
   local a=actor(entity);if a and a.alive and not seen[entity] and distance(center,{x=a.x,y=a.y,z=a.z})<=8 then seen[entity]=true;list[#list+1]=a end
  end
  if #list>8 then return blast_reply(p,request,'rejected','actor_capacity')end
- table.sort(list,function(a,b)return a.raw<b.raw end);local rows={}
+ table.sort(list,function(a,b)return a.raw<b.raw end);local rows,preparing={},{}
  for _,a in ipairs(list)do
   local mask,why=blast_exposure(p,a,center);if not mask then return blast_reply(p,request,'rejected',why)end
-  local current=blast_current(a);if not current then return blast_reply(p,request,'rejected','target_changed')end
-  local found;for old_token,old in pairs(p.actors)do if same(old,current)then found=old_token;break end end
-  if not found then if p.next_token>256 then return blast_reply(p,request,'rejected','actor_capacity')end;found=p.next_token;p.next_token=p.next_token+1;p.actors[found]=current end
-  a.token=found;a.exposure=mask;grant.actors[found]=a
+  local current=current_actor(a);if not current then return blast_reply(p,request,'rejected','target_changed')end
+  local found=actor_token(p,current,t,false,preparing)
+  if not found then return blast_reply(p,request,'rejected','actor_capacity')end
+  a.token=found;a.exposure=mask;preparing[found]=a
   rows[#rows+1]=actor_json(a):sub(1,-2)..',"exposure":"'..mask..'"}'
  end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
  if ended-t>.25 then return blast_reply(p,request,'rejected','prepare_expired')end
- grant.done=false -- Age starts at the original prepare clock, including ray work.
+ grant.actors=preparing;grant.done=false -- Age starts at the original prepare clock, including ray work.
  return blast_reply(p,request,'prepared','',rows)
 end
 function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,power,packed)
@@ -494,18 +524,18 @@ function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,pow
  if packed~='' then
   for row in (packed..';'):gmatch('(.-);')do
    local a,b=row:match('^(%d+):([%d%.eE%+%-]+)$');a,b=tonumber(a),tonumber(b)
-   if not integer(a,1,256) or not finite(b) or b<=0 or b>50 or seen[a] or #targets>=8 then grant.actors={};return blast_reply(p,request,'rejected','invalid_targets')end
+   if not integer(a,1,MAX_ACTOR_TOKEN) or not finite(b) or b<=0 or b>50 or seen[a] or #targets>=8 then grant.actors={};return blast_reply(p,request,'rejected','invalid_targets')end
    seen[a]=true;targets[#targets+1]={token=a,fraction=b}
   end
  end
  local outcomes={}
  for _,target in ipairs(targets)do
-  local old=grant.actors[target.token];local current=blast_current(old);local reason
+  local old=grant.actors[target.token];local current=current_actor(old);local reason
   if not current or not same(p.actors[target.token],current)then reason='target_changed'
   elseif not old.exposure:find('1',1,true)then reason='occluded'end
   local ended,why=valid(p);if not ended then stop(p,why);return false,why end
   if ended-grant.time>1 then reason='stale_explosion'end
-  local again=blast_current(old)
+  local again=current_actor(old)
   if not reason and not same(current,again)then reason='target_changed'end
   local result,before,after='rejected',nil,nil
   if not reason then

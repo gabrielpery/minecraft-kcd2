@@ -5,6 +5,7 @@ import dev.minecome.gameplay.GameplayWorld;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.security.MessageDigest;
 import java.util.*;
 
 /** Additive geometry, hole/frontier coverage, and save/reopen invariants; no game process. */
@@ -19,7 +20,34 @@ public final class GameplayTerrainTests {
         check(initial.cells().equals(base.cells())&&initial.slabs().equals(base.slabs()),"Base geometry retained byte-for-value");
         check(initial.run().equals(base.run())&&initial.sha256().equals(base.sha256()),"Protocol identity remains base");
         check(initial.containsFeet(3.5,0,.3)&&!initial.containsFeet(3.8,0,.3),"Uncaptured frontier remains closed");
+        var cliff=patch(1,0);
+        for(var value:cliff.getAsJsonArray("points")){
+            var q=value.getAsJsonObject();
+            int col=(q.get("index").getAsInt()-1)%9;
+            q.addProperty("z",56+(col==0?0:col==1?2.81:10.81));
+            q.addProperty("nx",Math.sqrt(.99));q.addProperty("ny",0);q.addProperty("nz",.1);
+        }
+        var steep=GroundPatch.explorationTile(cliff.toString().getBytes(StandardCharsets.UTF_8));
+        check(steep.slabs().get(0).maxY()-steep.slabs().get(0).minY()==8,"Steep sampled terrain retains vertical cover");
+        reject(()->parse(cliff.toString()),"Steep base capture remains invalid");
+        var low=patch(1,0);
+        for(var value:low.getAsJsonArray("points")){
+            var point=value.getAsJsonObject();
+            point.addProperty("z",point.get("index").getAsInt()==1?-56:-64);
+        }
+        var floor=GroundPatch.explorationTile(low.toString().getBytes(StandardCharsets.UTF_8));
+        check(floor.slabs().get(1).maxY()==-56&&floor.cells().stream().allMatch(c->c.y()>=-60),
+                "At the lowest legal top, a tall neighbor must not reach the underlying flat-world layers");
+        cliff.getAsJsonArray("points").get(2).getAsJsonObject().addProperty("z",67);
+        reject(()->GroundPatch.explorationTile(cliff.toString().getBytes(StandardCharsets.UTF_8)),"Over-limit cliff refused");
+        var flying=new GameplayBoundary.Motion(0,80,0,.96,0,0,false);
+        var swept=new GameplayBoundary(initial,true);
+        check(swept.allowsFlight(flying,1,0,0,-90,.05,true)&&!new GameplayBoundary(initial).allowsFlight(flying,1,0,0,-90,.05,true),"Swept controls can keep moving while the next page streams");
+        check(!swept.allowsFlight(new GameplayBoundary.Motion(2,80,0,.96,0,0,false),1,0,0,-90,.05,true),"Even swept controls reserve a margin near unresolved terrain");
         String eastRaw=patch(1,0).toString();var east=initial.admit(1,0,parse(eastRaw));
+        var local=east.tiles().get(1).patch();var eastSource=parse(eastRaw);
+        check(local.slabs().equals(eastSource.slabs())&&local.cells().equals(eastSource.cells())&&local.points().equals(eastSource.points())&&
+            local.groundForFeet(.5,-1.5,.3)==eastSource.groundForFeet(.5,-1.5,.3),"Page-local patch geometry stays in source coordinates");
         check(east.generation()==1&&east.hasTile(1,0)&&east.isSuccessorOf(initial),"One adjacent tile admitted");
         check(east.cells().subList(0,initial.cells().size()).equals(initial.cells())&&east.slabs().subList(0,initial.slabs().size()).equals(initial.slabs()),"Admission never recomputes old collision");
         check(east.containsFeet(4,0,.3)&&east.containsFeet(11.69,0,.31)&&!east.containsFeet(11.71,0,.31),"Former seam opens and new boundary brakes");
@@ -56,7 +84,7 @@ public final class GameplayTerrainTests {
         check(!east.isSuccessorOf(west),"Equal generation in another branch cannot become successor");
         reject(()->initial.admit(2,0,parse(patch(2,0).toString())),"Disconnected capture rejected");
         reject(()->east.admit(1,0,parse(eastRaw)),"Duplicate tile rejected");
-        reject(()->initial.admit(9,0,parse(patch(9,0).toString())),"Offset bound enforced");
+        reject(()->initial.admit(1025,0,base),"Offset bound enforced");
         var changed=patch(1,0);changed.getAsJsonObject("center").addProperty("z",56.1);
         for(var p:changed.getAsJsonArray("points"))p.getAsJsonObject().addProperty("z",p.getAsJsonObject().get("z").getAsDouble()+.1);
         String shifted=changed.toString();reject(()->initial.admit(1,0,parse(shifted)),"Capture cannot move vertical anchor");
@@ -82,11 +110,102 @@ public final class GameplayTerrainTests {
         var j=JsonParser.parseString(good).getAsJsonObject();j.addProperty("generation",.5);Files.writeString(store.path(),j.toString());reject(()->GameplayTerrainStore.open(save,base),"Fractional generation rejected");
         Files.writeString(store.path(),good.replace("\"generation\":1","\"generation\":1,\"generation\":1"));reject(()->GameplayTerrainStore.open(save,base),"Duplicate metadata keys rejected");
         j=JsonParser.parseString(good).getAsJsonObject();j.getAsJsonArray("tiles").get(0).getAsJsonObject().addProperty("sha256","a".repeat(64));Files.writeString(store.path(),j.toString());reject(()->GameplayTerrainStore.open(save,base),"Saved tile digest mismatch rejected");
-        Files.writeString(store.path(),good);var cap=GameplayTerrain.initial(base);
-        for(int z=0;z<8;z++)for(int x=0;x<8;x++)if(x!=0||z!=0)cap=cap.admit(x,z,parse(patch(x,z).toString()));
-        check(cap.tileCount()==64&&cap.generation()==63,"Bounded64-tile coverage admitted");final var full=cap;
-        reject(()->full.admit(8,0,parse(patch(8,0).toString())),"65th tile refused");
+        Files.writeString(store.path(),good);
+        checkWindowsAndSeams(initial,east);
+        checkLongRoute(initial,Arrays.asList(args).contains("--capacity"));
+        GameplayTerrainStoreTests.run();
         System.out.println("GameplayTerrainTests: "+checks+" checks passed; no games");
+    }
+    private static void checkWindowsAndSeams(GameplayTerrain initial,GameplayTerrain east)throws Exception{
+        check(initial.addedCells().equals(initial.base().cells()),"Initial page reports all base cells");
+        check(east.addedCells().equals(east.cells().subList(initial.cells().size(),east.cells().size())),"Only newly admitted cells reported");
+        check(east.cellsNear(8,0,3).equals(east.addedCells()),"Local cell window contains one full tile");
+        check(east.slabsNear(4,0,1).equals(east.slabs()),"Window across shared edge returns both pages in order");
+        check(east.slabsNear(4,0,0).size()==64&&east.cellsNear(-4.01,0,0).isEmpty(),"Point windows respect exclusive edges");
+        check(initial.containsFeet(Math.nextDown(4.0),0,0)&&!initial.containsFeet(4,0,0),"Last representable point inside frontier remains covered");
+        check(initial.containsRectangle(-4,-4,4,4)&&!initial.containsRectangle(-4,-4,Math.nextUp(4.0),4),"Rectangle endpoint is exclusive");
+        reject(()->east.slabsNear(Double.POSITIVE_INFINITY,0,2),"Infinite query center refused");
+        reject(()->east.cellsNear(0,0,-1),"Negative window radius refused");
+        check(east.points().size()==153&&east.points().getLast().index()==153,"Shared points deduplicated in diagnostic export");
+        check(east.digest().equals(fullDigest(east))&&initial.digest().equals(fullDigest(initial)),"Forked digest preserves v1 bytes");
+        var duplicate=GameplayTerrain.initial(initial.base());
+        check(!east.isSuccessorOf(duplicate)&&east.isSuccessorOf(initial),"Byte-identical origin cannot impersonate an exact predecessor");
+        var fork=initial.admit(1,0,east.tiles().getLast().patch());
+        var beyond=east.admit(2,0,parse(patch(2,0).toString()));
+        check(!beyond.isSuccessorOf(fork)&&!fork.hasTile(2,0)&&!east.hasTile(2,0),"Sibling and previous versions remain independent");
+        // A disconnected neighbor touches only one corner of (0,1), away from its north edge.
+        var around=beyond;
+        for(var c:List.of(new int[]{2,1},new int[]{2,2},new int[]{1,2}))
+            around=around.admit(c[0],c[1],parse(patch(c[0],c[1]).toString()));
+        var route=around;
+        var changed=patch(0,1);
+        changed.getAsJsonArray("points").get(8).getAsJsonObject().addProperty("nx",.01);
+        reject(()->route.admit(0,1,parse(changed.toString())),"Changed normal at an isolated diagonal corner rejected");
+        check(route.admit(0,1,parse(patch(0,1).toString())).hasTile(0,1),"Matching isolated diagonal corner accepted");
+        var raw=patch(0,0);var rounded=patch(1,0);
+        double cy=2048.6510009765625;
+        for(var grid:List.of(raw,rounded)){
+            grid.getAsJsonObject("center").addProperty("y",cy);
+            for(var item:grid.getAsJsonArray("points")){
+                var point=item.getAsJsonObject();
+                double y=cy+(point.get("index").getAsInt()-1)/9-4;
+                point.addProperty("y",grid==raw?y:(double)(float)y);
+            }
+        }
+        check(Math.abs((double)(float)cy-cy)>.0001,"Fixture crosses the native float precision transition");
+        var lattice=GameplayTerrain.initial(parse(raw.toString())).admit(1,0,parse(rounded.toString()));
+        check(lattice.containsFeet(4,0,.31),"Validated native float coordinates agree at the canonical lattice seam");
+    }
+    private static String fullDigest(GameplayTerrain surface)throws Exception{
+        var proof=new StringBuilder("minecome_gameplay_coverage_v1\n").append(surface.sha256()).append('\n');
+        for(var tile:surface.tiles())proof.append(tile.tx()).append(',').append(tile.tz()).append(':').append(tile.patch().sha256()).append('\n');
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(proof.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+    private static void checkLongRoute(GameplayTerrain initial,boolean capacity)throws Exception{
+        // Three connected strips reach both x limits on a continuous non-flat grade.
+        // Include the real Explore parser and all immutable admission/digest operations.
+        long started=System.nanoTime();
+        var route=initial;
+        for(int z=0;z<=2;z++){
+            int step=z==1?-1:1;
+            for(int x=z==0?1:-step*1024;Math.abs(x)<=1024;x+=step){
+                var tile=GroundPatch.explorationTile(patch(x,z).toString().getBytes(StandardCharsets.UTF_8));
+                route=route.admit(x,z,tile);
+            }
+        }
+        check(route.tileCount()==5123&&route.generation()==5122&&route.tiles().get(1024).tx()==1024,"Long route and admission order preserved");
+        check(route.digest().equals(fullDigest(route)),"Long-route digest matches full v1 replay");
+        check(route.containsRectangle(-8196,4,8196,20)&&!route.containsRectangle(-8196,3.99,8196,20),"Long rectangle detects a narrow uncovered edge");
+        check(route.containsFeet(-8196,8,0)&&!route.containsFeet(8196,8,0)&&route.containsFeet(Math.nextDown(8196.0),8,0),"Map edge inclusivity");
+        check(!route.hasTile(Integer.MIN_VALUE,0)&&!route.hasTile(0,Integer.MAX_VALUE),"Out-of-range index cannot alias a tile");
+        check(route.cellsNear(8192,16,3).equals(route.addedCells())&&route.slabsNear(8192,16,5).size()==256,"Far-end windows remain local");
+        check(route.cellsNear(-8192,0,3).isEmpty()&&route.slabsNear(-100_000,0,1).isEmpty(),"Sparse and outside windows do not fabricate geometry");
+        check(Math.abs(route.heightAt(-8195.5,8.5)-(64-.01*8195.5-.02*8.5))<1e-10,"Distant negative column uses the original vertical anchor");
+        check(initial.tileCount()==1&&initial.slabs().size()==64&&initial.digest().equals(fullDigest(initial)),"Starting snapshot remains unchanged");
+        var complete=route;
+        reject(()->complete.admit(1025,2,GroundPatch.explorationTile(patch(1025,2).toString().getBytes(StandardCharsets.UTF_8))),"Adjacent tile beyond map extent refused");
+        if(capacity){
+            // Keep following the same serpentine grade, with a real parser,
+            // both spatial indices, seam checks and hashes on every insertion.
+            for(int z=3;route.tileCount()<GameplayTerrain.MAX_TILES;z++){
+                int step=(z&1)==1?-1:1;
+                for(int x=-step*1024;Math.abs(x)<=1024;x+=step){
+                    var tile=GroundPatch.explorationTile(patch(x,z).toString().getBytes(StandardCharsets.UTF_8));
+                    if(route.tileCount()==GameplayTerrain.MAX_TILES){
+                        int column=x,row=z;var full=route;
+                        reject(()->full.admit(column,row,tile),"Refuse the next connected tile at capacity");
+                        break;
+                    }
+                    route=route.admit(x,z,tile);
+                }
+            }
+            check(route.tileCount()==32_768&&route.digest().equals(fullDigest(route)),"Full capacity replay");
+            System.gc();
+            long used=Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory();
+            System.out.println("GameplayTerrainTests capacity JVM used bytes="+used);
+            java.lang.ref.Reference.reachabilityFence(route);
+        }
+        System.out.println("GameplayTerrainTests route tiles="+route.tileCount()+" elapsed_ms="+(System.nanoTime()-started)/1_000_000L);
     }
     private static GroundPatch parse(String raw)throws IOException{return GroundPatch.parse(raw.getBytes(StandardCharsets.UTF_8),true);}
     static JsonObject patch(int tx,int tz){

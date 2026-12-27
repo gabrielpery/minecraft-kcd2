@@ -2,6 +2,7 @@ package dev.minecome.terrain;
 
 import com.google.gson.*;
 import dev.minecome.gameplay.GameplayWorld;
+import net.minecraft.util.math.Vec3d;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 
@@ -13,6 +14,23 @@ public final class GameplayMovementTests {
     private static void invalid(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(IllegalArgumentException expected){checks++;}}
     private interface Action{void run()throws Exception;}
     public static void main(String[] args)throws Exception{
+        var atRest=new GameplayBoundary.Motion(0,64,0,0,0,0,true);
+        var firstMove=new GameplayBoundary.Motion(.098,64,0,.05,0,0,true);
+        check(GameplayMovement.startDisplacement(atRest,atRest,firstMove),"accepted stride can publish at packet return");
+        check(!GameplayMovement.startDisplacement(atRest,firstMove,firstMove),"tick already owns the new position");
+        check(!GameplayMovement.startDisplacement(atRest,atRest,atRest),"stationary turn is not a stride");
+        for(var invalidMove:new GameplayBoundary.Motion[]{
+            new GameplayBoundary.Motion(.5,64,0,0,0,0,true),new GameplayBoundary.Motion(.1,64.42,0,0,0,0,false),
+            new GameplayBoundary.Motion(.09,Double.NaN,0,0,0,0,false),new GameplayBoundary.Motion(0,64,Double.NaN,0,0,0,true)})
+            check(!GameplayMovement.startDisplacement(atRest,atRest,invalidMove),"teleports, jumps and invalid positions require normal observation");
+        var timing=new GameplayInputTiming();
+        check(timing.json().get("p50_ms").getAsLong()==0,"Empty time statistics");
+        timing.elapsed(-1_000_000,2_000_000);timing.elapsed(100,101);timing.elapsed(500,499);
+        timing.add(0,1);timing.add(1,501);timing.add(50,49);timing.add(1,502);
+        var stats=timing.json();
+        check(stats.get("count").getAsInt()==3&&stats.get("out_of_range").getAsInt()==4&&
+              stats.get("p50_ms").getAsInt()==3&&stats.get("p95_ms").getAsInt()==500&&stats.get("max_ms").getAsInt()==500,
+              "Bounded distributions work for small monotonic samples and wall timestamps");
         // Deterministic interleaving: the server publishes after the caller's
         // earlier tick clock, but before the atomic observation is read.
         long tickClock=1_000_000_000L;var order=new StringBuilder();
@@ -28,6 +46,39 @@ public final class GameplayMovementTests {
         keys.authority(now,false);keys.authority(now+1,true);check(!keys.down('W',now+1),"inventory suspends held input");check(!keys.event(1,'A',now+1,true),"held raw input cannot silently resume");
         keys.event(2,'W',now+2,true);keys.event(2,'A',now+2,true);check(keys.event(1,'D',now+3,true),"balanced release permits new press");
         check(!keys.down('D',now+GameplayMovementKeys.LEASE_NS+2),"authority expires promptly");
+        var taps=new GameplayMovementKeys(true);taps.authority(now,true);
+        for(int k:new int[]{'W','S','A','D',0x10,0x11}){
+            check(taps.event(1,k,now,true),"short press admitted");taps.event(2,k,now,true);
+            taps.tick(now);check(taps.down(k,now)&&!taps.neutral(now),"same-frame tap survives through one movement sample");
+            taps.tick(now);check(!taps.down(k,now)&&taps.neutral(now),"same-frame tap released on next sample");
+        }
+        taps.event(1,'W',now,true);taps.event(2,'W',now,true);taps.event(1,'S',now,true);taps.tick(now);
+        check(taps.down('S',now)&&!taps.down('W',now),"new held direction supersedes a released tap");
+        taps.event(2,'S',now,true);taps.event(1,'D',now,true);taps.event(2,'D',now,true);
+        taps.authority(now,false);taps.authority(now,true);taps.tick(now);
+        check(taps.neutral(now),"UI ownership clears queued movement");
+        taps.event(1,'D',now,true);taps.event(2,'D',now,true);taps.tick(now+GameplayMovementKeys.LEASE_NS);
+        check(taps.neutral(now+GameplayMovementKeys.LEASE_NS),"stale movement taps expire");
+        for(int key:new int[]{'W','S','A','D'}){
+            var twice=new GameplayMovementKeys(true);twice.authority(now,true);
+            for(int i=0;i<2;i++){twice.event(1,key,now,true);twice.event(2,key,now,true);}
+            for(boolean expected:new boolean[]{true,false,true,false}){
+                twice.authority(now,true);twice.tick(now);
+                check(twice.down(key,now)==expected,"two confirmed taps retain a neutral tick");
+            }
+            twice.event(1,key,now,true);twice.tick(now);twice.event(2,key,now,true);
+            twice.event(1,key,now,true);twice.tick(now);
+            check(!twice.down(key,now),"press again within one tick releases once");
+            twice.tick(now);check(twice.down(key,now),"second hold begins");
+            twice.suspend();twice.authority(now,true);
+            check(!twice.event(1,key,now,true)&&!twice.down(key,now),"held direction cannot replay across UI");
+            check(twice.event(1,0x11,now,true),"independent modifier after recovery");
+            twice.authority(now+GameplayMovementKeys.LEASE_NS+1,true);
+            twice.event(2,key,now+GameplayMovementKeys.LEASE_NS+2,true);
+            check(twice.event(1,key,now+GameplayMovementKeys.LEASE_NS+3,true),"stale Ctrl cannot disarm a new direction");
+            check(!twice.down(0x11,now+GameplayMovementKeys.LEASE_NS+3),"no held Ctrl after lease loss");
+            twice.close();
+        }
         var flyingKeys=new GameplayMovementKeys(true);flyingKeys.authority(now,true);
         flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);
         for(boolean expected:new boolean[]{true,false,true,false}){flyingKeys.authority(now,true);flyingKeys.tick(now);check(flyingKeys.down(0x20,now)==expected,"batched double tap reaches four distinct vanilla ticks");now+=50_000_000;}
@@ -40,7 +91,32 @@ public final class GameplayMovementTests {
         var binding=GameplayTerrainBinding.open(world,patchFile,true);check(binding.resume()==null,"first attach has no old location");
         motionFiles(root,binding);
         var surface=binding.surface();var gate=new GameplayBoundary(surface);
+        var explore=GameplayTerrain.initial(surface);
+        var coast=new Vec3d(.32,-.28,-.11);
+        check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast).equals(new Vec3d(0,-.28,-.11)),
+            "falling after Creative flight cannot coast beyond a missing tile, and keeps its strafe");
+        check(GameplayGlideSafety.clip(explore,new Vec3d(0,95,1),coast)==coast,
+            "the normal travel path leaves vanilla displacement untouched");
+        var retreat=new Vec3d(-.2,0,0);
+        check(GameplayGlideSafety.clip(explore,new Vec3d(3.69,90,0),retreat)==retreat,"safe retreat preserves vanilla displacement");
+        check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,90,-3.65),coast).equals(new Vec3d(0,-.28,0)),
+            "inside corner cannot lose the vertical step");
+        check(GameplayGlideSafety.clip(explore,new Vec3d(0,316,0),new Vec3d(.2,.3,.1)).equals(new Vec3d(.2,0,.1)),
+            "extended ceiling still permits horizontal movement");
+        check(new GameplayBoundary(explore).allowsFlight(new GameplayBoundary.Motion(0,85,0,0,0,0,false),0,0,1,0,.05,false),
+            "Explore can climb past the legacy flight ceiling");
         check(gate.allows(new GameplayBoundary.Motion(0,64,0,0,0,0,true),1,0,false,-90,.13),"center permits vanilla walking");
+        var edge=new GameplayBoundary.Motion(3.53,64,0,0,0,0,true);
+        var outward=new GameplayBoundary.Controls(1,0,false,false);
+        check(gate.filter(edge,outward,false,-90,.13,false)==null,"outward control blocked");
+        check(gate.filter(edge,outward,false,90,.13,false)==outward,"turning back allows the same held key");
+        var slide=gate.filter(edge,new GameplayBoundary.Controls(1,-1,false,true),false,-90,.13,false);
+        check(slide!=null&&slide.side()==-1&&slide.forward()==0&&slide.sneak(),"blocked step can still crouch-strafe");
+        var descend=gate.filter(new GameplayBoundary.Motion(3.53,70,0,0,0,0,false),new GameplayBoundary.Controls(1,0,false,true),true,-90,.05,false);
+        check(descend!=null&&descend.sneak()&&descend.forward()==0,"blocked flight can still descend");
+        var level=gate.filter(new GameplayBoundary.Motion(0,82,0,0,0,0,false),new GameplayBoundary.Controls(1,0,true,false),true,-90,.05,false);
+        check(level!=null&&level.forward()==1&&!level.jump(),"at ceiling a blocked climb still permits forward flight");
+        check(gate.filter(edge,outward,true,-90,.1,false)==null,"partial admission keeps the speed limit");
         check(!gate.allows(new GameplayBoundary.Motion(3.5,64,0,.1,0,0,true),1,0,false,-90,.13),"unknown terrain frontier stops acceleration");
         check(gate.allowsFlight(new GameplayBoundary.Motion(0,67,0,0,0,0,false),1,0,1,-90,.05,true),"default sprint flight and climb admitted at centre");
         check(!gate.allowsFlight(new GameplayBoundary.Motion(3.2,67,0,.3,0,0,false),1,0,0,-90,.05,true),"sprint flight braking envelope cannot leave terrain");
@@ -72,6 +148,15 @@ public final class GameplayMovementTests {
         invalid(()->new GameplayTerrainBinding.Position(.5,68,-.25,40,2,true,false,0,true),"gliding and Creative flight conflict");
         invalid(()->new GameplayTerrainBinding.Position(.5,68,-.25,40,2,false,true,1,true),"gliding and falling conflict");
         aerial.checkpoint(new GameplayTerrainBinding.Position(.5,64,-.25,40,2));check(!GameplayTerrainBinding.open(world,patchFile,true).resume().flying(),"landed checkpoint remains compatible with previous walking profile");
+        var longFall=new GameplayTerrainBinding.Position(.5,67,-.25,40,2,false,true,188.5f);
+        reject(()->aerial.checkpoint(longFall),"Local flight still limits fall distance");
+        invalid(()->new GameplayTerrainBinding.Position(.5,67,-.25,40,2,false,true,384.01f),"Fall distance cannot exceed the entire overworld height");
+        var expanded=GameplayTerrainBinding.open(world,patchFile,true,true,true,true);
+        expanded.checkpoint(longFall);
+        check(GameplayTerrainBinding.open(world,patchFile,true,true,true,true).resume().equals(longFall),"Explore roundtrips a long fall without clearing damage");
+        expanded.checkpoint(new GameplayTerrainBinding.Position(.5,316,-.25,40,2,true));
+        reject(()->expanded.checkpoint(new GameplayTerrainBinding.Position(.5,316.1,-.25,40,2,true)),"Explore flight ceiling leaves headroom");
+        expanded.checkpoint(new GameplayTerrainBinding.Position(.5,64,-.25,40,2));
         var changed=patch();changed.getAsJsonObject("center").addProperty("z",51);for(var point:changed.getAsJsonArray("points"))point.getAsJsonObject().addProperty("z",51);
         Path other=root.resolve("changed.json");Files.writeString(other,changed.toString());reject(()->GameplayTerrainBinding.open(world,other,true),"new capture cannot silently move established origin");
         var marker=JsonParser.parseString(Files.readString(world.directory().resolve("minecome-terrain/binding.json"))).getAsJsonObject();marker.addProperty("world_id","foreign");Files.writeString(world.directory().resolve("minecome-terrain/binding.json"),marker.toString());

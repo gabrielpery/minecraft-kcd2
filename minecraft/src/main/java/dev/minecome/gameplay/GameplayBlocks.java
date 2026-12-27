@@ -3,9 +3,14 @@ package dev.minecome.gameplay;
 import com.google.gson.*;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.GroundSurface;
+import dev.minecome.terrain.GameplayInputTiming;
 import dev.minecome.terrain.GameplayTerrain;
+import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.WallMountedBlock;
+import net.minecraft.block.enums.BlockFace;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.FurnaceBlockEntity;
 import net.minecraft.block.entity.BlastFurnaceBlockEntity;
@@ -15,6 +20,7 @@ import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientChunkManager;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
@@ -32,11 +38,13 @@ import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
 import net.minecraft.util.math.*;
 import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.*;
+import net.minecraft.world.chunk.ChunkStatus;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
@@ -44,7 +52,7 @@ import java.util.concurrent.atomic.*;
 
 /** Persistent bounded building through vanilla interaction packets, with server-confirmed block states. */
 public final class GameplayBlocks {
-    private static final int WORKSTATION_USE=2;
+    private static final int BLOCK_USE=2;
     private static final int TNT_IGNITE=3;
     public record Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
                       boolean obstructionKnown,double obstructionDistance,boolean terrainHit,Vec3d cameraOrigin) {
@@ -62,7 +70,9 @@ public final class GameplayBlocks {
     }
     private record Selection(BlockPos target,BlockHitResult hit,boolean ground){}
     private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,long at){}
-    private record Intent(Plan plan,long dispatchedAt){}
+    private record Intent(Plan plan,long dispatchedAt,boolean sendingTnt){
+        Intent(Plan plan,long dispatchedAt){this(plan,dispatchedAt,false);}
+    }
     private record Observation(long at,long utc,long planId,boolean admitted,String reason,String targetState,long confirmed,Map<GameplayBlocksLedger.Cell,String> cells){}
     private final GameplayWorld save;private volatile GroundSurface surface;private final HudInputProtocol.Identity identity;
     private final GameplayBlocksLedger ledger;private final GameplayBlocksFiles files;
@@ -82,11 +92,16 @@ public final class GameplayBlocks {
         return info;
     }
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
+    private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private final AtomicReference<Map<GameplayBlocksLedger.Cell,String>> owned=new AtomicReference<>();
-    // Client thread only. Each server revision replaces the immutable owner
-    // map. A client prediction can change a state without changing that map.
-    private Map<GameplayBlocksLedger.Cell,String> renderedRevision;
-    private Map<BlockPos,BlockState> renderedStates=Map.of();
+    // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
+    // checks the loaded ring and exact coordinates. false returns null on
+    // a miss (bytecode 43-54), without substituting the empty chunk.
+    private final GameplayRenderStates<ClientChunkManager,BlockState> rendered=new GameplayRenderStates<>(
+        (chunks,p)->{
+            var chunk=chunks.getChunk(p.getX()>>4,p.getZ()>>4,ChunkStatus.FULL,false);
+            return chunk==null?null:chunk.getBlockState(p);
+        },GameplayBlocks::stateName);
     private final boolean worldBlocks;
     private final GameplayCameraCollision cameraCollision=new GameplayCameraCollision();
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
@@ -94,6 +109,7 @@ public final class GameplayBlocks {
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
     private final GameplayAnvilGravity anvils;
+    private long reservedPlacement; // integrated server only, scoped to the current plan
     private final AtomicReference<Intent> intent=new AtomicReference<>();private final AtomicReference<Observation> observation=new AtomicReference<>();
     private final AtomicReference<String> failure=new AtomicReference<>();
     private volatile MinecraftServer server;private Object clientWorld,clientPlayer,serverWorld,serverPlayer;
@@ -102,6 +118,12 @@ public final class GameplayBlocks {
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,tntIgnitions;
     private String lastResult="starting";
+    private long buttonPresses,leverToggles,wireToggles;
+    private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
+    private long lastPlacementHintAt,earlyActions;
+    private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
+    private Plan waitingForFrame;
+    private String lastPlacementHint;
 
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException {
         this(root,save,surface,identity,evidenceDirectory,false);
@@ -113,7 +135,7 @@ public final class GameplayBlocks {
         anvils=worldBlocks?new GameplayAnvilGravity(this,save):null;
     }
     public void aim(Aim next){aim=next;}
-    /** Called while gameplay is paused, after both collision owners attach the same additive coverage. */
+    /** The client publishes durable, additive coverage. Existing plans stay inside its predecessor. */
     public void terrain(GroundSurface next){
         var before=surface;
         if(closing||next==null||!before.run().equals(next.run())||!before.sha256().equals(next.sha256())||
@@ -132,8 +154,13 @@ public final class GameplayBlocks {
     boolean tntOwnedCell(World source,BlockPos position,boolean onlyTnt){
         if(server==null||!server.isOnThread()||source!=serverWorld||!serverInitialized)return false;
         var state=serverCells.get(cell(position));if(state!=null)return !onlyTnt||GameplayBlocksPalette.tntState(state);
-        var request=intent.get();return onlyTnt&&request!=null&&request.dispatchedAt()>0&&request.plan().action()==1&&
-            request.plan().selection().target().equals(position)&&GameplayBlocksPalette.tntState(request.plan().expectedState());
+        var request=intent.get();
+        if(!onlyTnt||request==null)return false;
+        var plan=request.plan();
+        return pendingTntPlacement(request.sendingTnt(),request.dispatchedAt(),plan.action(),plan.expectedState(),plan.selection().target(),position);
+    }
+    static boolean pendingTntPlacement(boolean sending,long dispatchedAt,int action,String expected,BlockPos target,BlockPos position){
+        return (sending||dispatchedAt>0)&&action==1&&target.equals(position)&&GameplayBlocksPalette.tntState(expected);
     }
     UUID tntIgniter(World source,BlockPos position,net.minecraft.entity.LivingEntity igniter){
         if(!tntOwnedCell(source,position))return null;
@@ -162,21 +189,7 @@ public final class GameplayBlocks {
     /** Render-thread snapshot: never invent state from a palette or expose predicted unconfirmed blocks. */
     public Map<BlockPos,BlockState> ownedBlockStates(MinecraftClient client){
         if(!ready()||client.world!=clientWorld||client.player!=clientPlayer||!client.isOnThread())return Map.of();
-        var confirmed=owned.get();
-        if(renderedRevision==confirmed && renderedStates.size()==confirmed.size()){
-            boolean current=true;
-            for(var entry:renderedStates.entrySet()){
-                if(client.world.getBlockState(entry.getKey())!=entry.getValue()){current=false;break;}
-            }
-            if(current)return renderedStates;
-        }
-        var result=new HashMap<BlockPos,BlockState>();
-        var names=new java.util.IdentityHashMap<BlockState,String>();
-        for(var entry:confirmed.entrySet()){var position=pos(entry.getKey());var state=client.world.getBlockState(position);
-            if(entry.getValue().equals(names.computeIfAbsent(state,GameplayBlocks::stateName)))result.put(position,state);}
-        renderedStates=Map.copyOf(result);
-        renderedRevision=confirmed;
-        return renderedStates;
+        return rendered.snapshot(owned.get(),client.world.getChunkManager());
     }
     /** Called by the pose publisher on END_SERVER_TICK, after observe reconciles
      * confirmed ownership. Never read a client world or predict placement here. */
@@ -186,13 +199,18 @@ public final class GameplayBlocks {
                 player==null||player!=serverPlayer||player.getWorld()!=serverWorld)return cameraCollision.unavailable();
         var shapes=new HashMap<BlockPos,VoxelShape>();var world=source.getOverworld();var context=ShapeContext.of(player);
         for(var entry:serverCells.entrySet()){
-            var position=pos(entry.getKey());if(!world.isChunkLoaded(position))return cameraCollision.unavailable();
+            var position=pos(entry.getKey());
+            // The native camera boom is four metres long. Keep a generous
+            // margin for one tick of flight and for the offset collision rays.
+            if(surface instanceof GameplayTerrain && (Math.abs(position.getX()+.5-player.getX())>16||
+                    Math.abs(position.getZ()+.5-player.getZ())>16))continue;
+            if(!world.isChunkLoaded(position)||unloadedCells.contains(entry.getKey()))return cameraCollision.unavailable();
             var state=world.getBlockState(position);
             var info=serverInfo(state);
             if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
             shapes.put(position,state.getCameraCollisionShape(world,position,context));
         }
-        return cameraCollision.capture(shapes);
+        return surface instanceof GameplayTerrain?cameraCollision.capture(shapes,player.getX(),player.getZ()):cameraCollision.capture(shapes);
     }
     /** Read-only render selection, with the same reach, shape and obstruction checks as mining. */
     public BlockHitResult hoveredBlock(MinecraftClient client,Aim ray){
@@ -201,9 +219,10 @@ public final class GameplayBlocks {
         var observed=observation.get();long now=System.nanoTime();
         if(observed==null||now<observed.at()||now-observed.at()>250_000_000L)return null;
         var confirmed=owned.get();
+        if(confirmed.isEmpty()||!ray.obstructionKnown())return null;
         try{
             var selected=select(client.world,client.player,ray,0,confirmed.keySet());
-            return stateName(client.world.getBlockState(selected.target())).equals(confirmed.get(cell(selected.target())))?selected.hit():null;
+            return rendered.name(client.world.getBlockState(selected.target())).equals(confirmed.get(cell(selected.target())))?selected.hit():null;
         }catch(IllegalArgumentException rejected){return null;}
     }
     private void check(){if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(tnt.failure()!=null)failure.compareAndSet(null,tnt.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
@@ -222,21 +241,7 @@ public final class GameplayBlocks {
                     if(!observed.admitted())finish(client,observed.reason(),false);else dispatch(client,now);
                 }
             }else{
-                if(observed!=null&&observed.confirmed()==pending.id()){
-                    if(expectedStateMatches(pending,state(client.world,pending.selection().target()))){
-                        if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
-                        else if(pending.action()==WORKSTATION_USE){
-                            if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
-                            else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
-                            else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
-                            else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
-                            else if(GameplayBlocksPalette.grindstoneState(pending.expectedState()))grindstoneOpens++;
-                            else craftingOpens++;
-                        }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
-                        else{breaks++;if(!pending.creative())survivalBreaks++;}
-                        finish(client,"confirmed",true);
-                    }
-                }
+                confirmIfReady(client,observed,now);
                 if(pending!=null&&pending.action()==0&&!pending.creative()){
                     if(!actions||!left||!sameCurrentTarget(client,pending)){if(!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
                     else client.interactionManager.updateBlockBreakingProgress(pending.selection().target(),pending.selection().hit().getSide());
@@ -245,61 +250,225 @@ public final class GameplayBlocks {
             if(pending!=null&&now-pending.at()>(pending.action()==0&&!pending.creative()&&!breakCancelled?30_000_000_000L:2_000_000_000L))finish(client,"vanilla_rejected_or_cancelled",false);
         }
         foodUse.tick(client,actions&&pending==null);
-        rangedUse.tick(client,actions&&pending==null&&foodAuthority(client));
+        rangedUse.tick(client,actions&&pending==null&&freshClientOwner(client));
         if(actions&&pending==null&&now-lastDispatch>=250_000_000L){if(left)queue(client,0);else if(right)queue(client,1);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event){
         if(event.kind()!=7&&event.kind()!=8)throw new IllegalArgumentException("Expected world button edge");if(event.code()<0||event.code()>1)throw new IllegalArgumentException("World button");
         if(closing)return;boolean down=event.kind()==7;
         // Vanilla block use precedes food use unless sneaking with a held item.
-        // A valid workstation hit opens its actual handler even while holding food.
-        boolean workstationPress=down&&event.code()==1&&actions&&pending==null&&!left&&workstationTarget(client);
-        if(!workstationPress&&rocketUse.event(client,event,actions&&pending==null&&!left&&foodAuthority(client))){right=false;return;}
-        if(!workstationPress&&foodUse.event(client,event,actions&&pending==null&&!left&&foodAuthority(client))){right=false;return;}
-        if(!workstationPress&&rangedUse.event(client,event,actions&&pending==null&&!left&&foodAuthority(client))){right=false;return;}
-        if(workstationPress){foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();}
+        // Valid switch and workstation hits take priority even while holding food.
+        boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
+        if(!blockPress&&rocketUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
+        if(!blockPress&&foodUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
+        if(!blockPress&&rangedUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
+        if(blockPress){foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();}
         if(down&&event.code()==0){foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();}
         if(event.code()==0)left=down;else right=down;
         if(down&&actions&&pending==null)queue(client,event.code());
         if(!down&&event.code()==0&&dispatched&&pending!=null&&pending.action()==0&&!pending.creative()&&client.interactionManager!=null){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}
     }
+    public boolean hasPendingAction(){return pending!=null;}
     public void suspend(MinecraftClient client){actions=false;left=false;right=false;foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();if(client.interactionManager!=null&&pending!=null&&pending.action()==0&&dispatched&&!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
     /** Recheck input/owner authority before vanilla has an opportunity to continue a held meal. */
-    public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&foodAuthority(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);}
-    public boolean interceptVanillaItemStop(MinecraftClient client,boolean authorityFresh){boolean allowed=authorityFresh&&actions&&pending==null&&foodAuthority(client);return rangedUse.interceptVanillaStop(client,allowed)||foodUse.preserve(client,allowed);}
-    private boolean foodAuthority(MinecraftClient client){
+    public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);}
+    public boolean interceptVanillaItemStop(MinecraftClient client,boolean authorityFresh){boolean allowed=authorityFresh&&actions&&pending==null&&freshClientOwner(client);return rangedUse.interceptVanillaStop(client,allowed)||foodUse.preserve(client,allowed);}
+    private boolean freshClientOwner(MinecraftClient client){
         if(closing||!ready()||!client.isOnThread()||client.world!=clientWorld||client.player!=clientPlayer||client.getServer()!=server||!client.isIntegratedServerRunning())return false;
         var observed=observation.get();long now=System.nanoTime();return observed!=null&&now>=observed.at()&&now-observed.at()<=250_000_000L;
+    }
+    // Keep transient aim races and empty-hand clicks silent. The player can
+    // act on these specific refusals without having to inspect a log.
+    static String placementHint(String reason){
+        if(reason==null)return null;
+        return switch(reason){
+            case "block_capacity" -> "Build limit reached. Break a block to free a space.";
+            case "unsupported_block_item" -> "MineCome cannot place this block yet.";
+            case "unsupported_placement_state" -> "Try a different orientation or support.";
+            case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
+            case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
+            case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
+            case "terrain_hit_outside_capture", "outside_build_coverage_or_reach" -> "Move closer or wait for the ground to load.";
+            case "occupied_target" -> "That space is occupied.";
+            case "vanilla_placement_collision" -> "Check the support and leave room for the block.";
+            default -> null;
+        };
+    }
+    private void placementRejected(MinecraftClient client,String reason){
+        if(!worldBlocks||client.currentScreen!=null||client.player==null||
+                !(client.player.getMainHandStack().getItem() instanceof BlockItem))return;
+        var message=placementHint(reason);
+        if(message==null)return;
+        long now=System.nanoTime();
+        if(message.equals(lastPlacementHint)&&now-lastPlacementHintAt<1_500_000_000L)return;
+        lastPlacementHintAt=now;lastPlacementHint=message;
+        client.player.sendMessage(Text.literal(message),true);
     }
     private void queue(MinecraftClient client,int action){
         var current=aim;long now=System.nanoTime();lastDispatch=now;if(current==null||!current.fresh(System.currentTimeMillis(),now)){rejections++;lastResult="aim_stale";return;}
         try{
-            if(action==1&&workstationTarget(client))action=WORKSTATION_USE;
+            if(action==1&&blockUseTarget(client))action=BLOCK_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
             var selected=select(client.world,client.player,current,action,owned.get().keySet());
             int reserved=anvils==null?0:anvils.visible().size();
-            if(action==1&&!owned.get().containsKey(cell(selected.target()))&&owned.get().size()+reserved>=GameplayBlocksLedger.MAX_BLOCKS){rejections++;lastResult="block_capacity";return;}
-            var expected=action==1?placementState(client.player,selected):action==WORKSTATION_USE?state(client.world,selected.target()):"minecraft:air";
+            if(action==1&&!owned.get().containsKey(cell(selected.target()))&&owned.get().size()+reserved>=GameplayBlocksLedger.MAX_BLOCKS){
+                rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
+            }
+            var expected=action==1?placementState(client.player,selected):action==BLOCK_USE?state(client.world,selected.target()):"minecraft:air";
+            // ButtonBlock.onUse consumes an already-powered click without
+            // extending the pulse. Never dispatch an adjacent placement here.
+            if(action==BLOCK_USE&&GameplayBlocksPalette.buttonState(expected)&&client.world.getBlockState(selected.target()).get(ButtonBlock.POWERED)){
+                lastResult="button_already_pressed";return;
+            }
             int slot=client.player.getInventory().selectedSlot;var stack=client.player.getInventory().getStack(slot);
             pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,now);
-            dispatched=false;breakCancelled=false;intent.set(new Intent(pending,0));lastResult="awaiting_server";
-        }catch(IllegalArgumentException rejected){rejections++;lastResult=rejected.getMessage();}
+            var request=new Intent(pending,0);
+            dispatched=false;breakCancelled=false;intent.set(request);lastResult="awaiting_server";
+            if(worldBlocks)requestAdmission(client,request);
+        }catch(IllegalArgumentException rejected){
+            rejections++;lastResult=rejected.getMessage();
+            if(action==1)placementRejected(client,lastResult);
+        }
+    }
+    /** The same read-only preflight is used by the server tick and by an
+     * immediate request on its own executor. Never simulate a tick, predict
+     * a successful result or write the ledger from the early path. */
+    private boolean admits(World world,ServerPlayerEntity player,Plan plan,String targetState){
+        if(!sameStack(player,plan))return false;
+        var selected=select(world,player,plan.aim(),plan.action(),serverCells.keySet());
+        if(!same(selected,plan.selection())||
+           (plan.action()==1&&!placementState(player,selected).equals(plan.expectedState()))||
+           (plan.action()==BLOCK_USE&&!useTargetMatches(plan,targetState)))return false;
+        if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
+            // A saved falling anvil can enter simulation between the render
+            // thread's queue check and this authoritative observation.
+            if(!hasBuildingRoom(serverCells.size(),anvils==null?0:anvils.activeCount(),false))return false;
+            reservedPlacement=plan.id();
+        }
+        return true;
+    }
+    // A hotbar edge and click can arrive between client ticks. Yarn 1.21.1
+    // ClientPlayerInteractionManager.tick syncs the slot on the next tick
+    // (runtime/evidence/crafting-source-20261108/ClientPlayerInteractionManager.txt).
+    // Allow two normal ticks for that packet. The next observation must
+    // still admit the complete selection and stack before dispatch.
+    static boolean awaitingSlotSync(int selected,int requested,boolean requestedStackMatches,long elapsedNanos){
+        return selected!=requested&&requestedStackMatches&&elapsedNanos>=0&&elapsedNanos<100_000_000L;
+    }
+    private void requestAdmission(MinecraftClient client,Intent request){
+        var owner=server;
+        if(owner==null||!serverInitialized||closing)return;
+        owner.execute(()->{
+            if(!owner.isOnThread()||owner!=server||closing||serverClosed||intent.get()!=request||
+                    failure.get()!=null||owner.getOverworld()!=serverWorld||playerId==null)return;
+            var player=owner.getPlayerManager().getPlayer(playerId);
+            if(player==null||player!=serverPlayer||!player.isAlive()||player.getWorld()!=serverWorld)return;
+            var plan=request.plan();
+            try{
+                var world=owner.getOverworld();
+                if(!admits(world,player,plan,state(world,plan.selection().target())))return;
+            }catch(IllegalArgumentException changed){
+                // A pending selected-slot packet may still be on the way.
+                // The regular observer makes the final refusal decision.
+                return;
+            }catch(Exception failureHere){failure.compareAndSet(null,failureHere.toString());return;}
+            client.execute(()->{
+                if(!client.isOnThread()||intent.get()!=request||pending!=plan||dispatched||!actions||
+                        !ready()||!freshClientOwner(client)||client.player==null||!client.player.isAlive()||
+                        client.interactionManager==null||client.isPaused()||client.currentScreen!=null||
+                        client.getOverlay()!=null||(plan.action()==0&&!plan.creative()&&!left)||
+                        !dev.minecome.hud.GameplaySession.immediateBlockInput(client,this))return;
+                var seen=observation.get();
+                if(seen!=null&&seen.planId()==plan.id()&&!seen.admitted())return;
+                try{
+                    dispatch(client,System.nanoTime());
+                    if(dispatched)earlyActions++;
+                }catch(Exception failureHere){failure.compareAndSet(null,failureHere.toString());}
+            });
+        });
+    }
+    private void confirmIfReady(MinecraftClient client,Observation observed,long now){
+        if(observed!=null&&observed.confirmed()==pending.id()){
+            String actual=state(client.world,pending.selection().target());
+            if(expectedStateMatches(pending,actual)&&
+                    (pending.action()!=1&&!GameplayBlocksPalette.wireState(pending.expectedState())||actual.equals(observed.targetState()))){
+                if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
+                else if(pending.action()==BLOCK_USE){
+                    if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
+                    else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
+                    else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
+                    else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
+                    else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
+                    else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
+                    else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
+                    else if(GameplayBlocksPalette.grindstoneState(pending.expectedState()))grindstoneOpens++;
+                    else craftingOpens++;
+                }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
+                else{breaks++;if(!pending.creative())survivalBreaks++;}
+                // A held Survival break can take many seconds by design.
+                if(pending.action()!=0||pending.creative())queueToConfirmation.elapsed(pending.at(),now);
+                if(worldBlocks&&renderChange(pending))waitingForFrame=pending;
+                finish(client,"confirmed",true);
+            }
+        }
+    }
+    private static boolean renderChange(Plan plan){
+        return plan.action()==1||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
+                (GameplayBlocksPalette.switchState(plan.expectedState())||GameplayBlocksPalette.wireState(plan.expectedState()));
+    }
+    /** Observe a result between ticks without advancing mining or issuing
+     * another action. Survival breaking and workstation screens stay on tick. */
+    public void frameConfirmation(MinecraftClient client){
+        if(!dispatched||pending==null||!ready()||client.world!=clientWorld||client.player!=clientPlayer||
+                !client.isOnThread()||client.interactionManager==null||
+                !renderChange(pending))return;
+        confirmIfReady(client,observation.get(),System.nanoTime());
+    }
+    /** Completion of the first guest world layer with the confirmed change.
+     * This excludes transport and monitor presentation. */
+    public void worldFrame(Map<BlockPos,BlockState> states){
+        var plan=waitingForFrame;
+        if(plan==null)return;
+        long now=System.nanoTime();
+        var actual=states.get(plan.selection().target());
+        if(actual==null?plan.action()==0:expectedStateMatches(plan,rendered.name(actual))){
+            queueToWorldFrame.elapsed(plan.at(),now);waitingForFrame=null;
+        }else if(now-plan.at()>=500_000_000L)waitingForFrame=null;
     }
     private void dispatch(MinecraftClient client,long now){
+        Intent sending=null;
         try{
             var p=pending;if(!p.aim().fresh(System.currentTimeMillis(),now))throw new IllegalArgumentException("aim_expired_before_dispatch");
             var selected=select(client.world,client.player,p.aim(),p.action(),owned.get().keySet());
             if(!same(selected,p.selection())||!sameStack(client.player,p)||(p.action()==1&&!placementState(client.player,selected).equals(p.expectedState()))||
-                (p.action()==WORKSTATION_USE&&!expectedStateMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
+                (p.action()==BLOCK_USE&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
             // Pinned CraftingTableBlock/AbstractFurnaceBlock/BarrelBlock.onUse return SUCCESS
             // on the client and open their actual server handlers. interactBlock
-            // sends the ordinary packet; recipes, fuel and slots remain vanilla.
+            // sends the ordinary packet. ButtonBlock.onUse starts its own
+            // pulse and schedules its release on the same vanilla path.
+            // Yarn 1.21.1+build.3 LeverBlock.onUse delegates to the server's
+            // togglePower, which cycles POWERED and updates both neighbors.
             // Source: runtime/evidence/{crafting,furnace}-source-20261108/
             // and runtime/evidence/barrel-source-20261117/.
+            // interactBlock sends before returning (Yarn 1.21.1, runtime/evidence/
+            // crafting-source-20261108/ClientPlayerInteractionManager.txt:544-560,651-679).
+            // Protect only this TNT cell from automatic priming while the packet
+            // is in flight. Zero dispatchedAt still forbids ledger confirmation.
+            if(p.action()==1&&GameplayBlocksPalette.tntState(p.expectedState())){
+                var before=intent.get();
+                sending=new Intent(p,0,true);
+                if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
+                    throw new IllegalArgumentException("tnt_placement_cancelled");
+            }
             boolean accepted=p.action()!=0?client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit()).isAccepted():client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
             if(!accepted){finish(client,"vanilla_dispatch_rejected",false);return;}
-            dispatched=true;dispatchedAt=System.nanoTime();lastDispatch=dispatchedAt;intent.set(new Intent(p,dispatchedAt));lastResult="awaiting_confirmation";
+            dispatchedAt=System.nanoTime();
+            var sent=new Intent(p,dispatchedAt);
+            if(sending==null)intent.set(sent);
+            else if(!intent.compareAndSet(sending,sent)){finish(client,"tnt_placement_cancelled",false);return;}
+            dispatched=true;queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
+        finally{if(sending!=null)intent.compareAndSet(sending,null);}
     }
     private boolean sameCurrentTarget(MinecraftClient client,Plan p){try{return aim!=null&&aim.fresh(System.currentTimeMillis(),System.nanoTime())&&select(client.world,client.player,aim,0,owned.get().keySet()).target().equals(p.selection().target());}catch(IllegalArgumentException e){return false;}}
     /** Preserve this admitted hold across MinecraftClient's ordinary attack-key cancellation. */
@@ -311,9 +480,14 @@ public final class GameplayBlocks {
         survivalPreservedTicks++;return true;
     }
     private void finish(MinecraftClient client,String reason,boolean success){if(pending!=null&&pending.action()==0&&client.interactionManager!=null)client.interactionManager.cancelBlockBreaking();
-        if(!success){rejections++;if(reason.contains("cancel"))cancellations++;}lastResult=reason;pending=null;intent.set(null);dispatched=false;breakCancelled=false;}
+        if(!success){
+            rejections++;if(reason.contains("cancel"))cancellations++;
+            if(pending!=null&&pending.action()==1)placementRejected(client,reason);
+        }
+        lastResult=reason;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
+    }
     private Selection select(World world,PlayerEntity player,Aim ray,int action,Set<GameplayBlocksLedger.Cell> cells){
-        if(action==WORKSTATION_USE&&(!worldBlocks||!blockUseAllowed(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("workstation_unavailable");
+        if(action==BLOCK_USE&&(!worldBlocks||!blockUseAllowed(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("block_use_unavailable");
         if(action==TNT_IGNITE&&(!worldBlocks||!tnt.canPrime()||!ignitionItem(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("tnt_ignition_unavailable");
         if(!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime()))throw new IllegalArgumentException("aim_unavailable");
         if(ray.origin().distanceTo(player.getEyePos())>.35)throw new IllegalArgumentException("eye_disagrees");
@@ -324,9 +498,17 @@ public final class GameplayBlocks {
             double distance=hit.getPos().distanceTo(ray.origin());
             if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<distance-.05)throw new IllegalArgumentException("native_obstruction");
             requireCameraVisibility(world,player,ray,hit.getPos(),cells);
-            if(action==WORKSTATION_USE&&!workstation(world.getBlockState(hit.getBlockPos())))throw new IllegalArgumentException("not_supported_workstation");
+            var hitState=world.getBlockState(hit.getBlockPos());
+            if(action==BLOCK_USE&&!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
+            // RedstoneWireBlock.onUse may PASS even on a cross that stays
+            // connected. ClientPlayerInteractionManager.interactBlockInternal
+            // would then use the held item without an admitted placement.
+            if(action==BLOCK_USE&&hitState.isOf(Blocks.REDSTONE_WIRE)&&
+                    (!player.getMainHandStack().isEmpty()||!player.getAbilities().allowModifyWorld||
+                            !GameplayBlocksPalette.wireShapeEditable(stateName(hitState))))
+                throw new IllegalArgumentException("wire_requires_empty_hand_and_dot_or_cross");
             if(action==TNT_IGNITE&&!world.getBlockState(hit.getBlockPos()).isOf(Blocks.TNT))throw new IllegalArgumentException("not_owned_tnt");
-            if(action==1&&worldBlocks&&workstation(world.getBlockState(hit.getBlockPos()))&&blockUseAllowed(player))throw new IllegalArgumentException("workstation_action_changed");
+            if(action==1&&worldBlocks&&interactiveBlock(hitState)&&blockUseAllowed(player))throw new IllegalArgumentException("block_action_changed");
             // Vanilla chooses the replaceable hit cell for a slab merge, otherwise
             // its adjacent cell. Never assume every placement offsets a full cube.
             var target=action==1?new ItemPlacementContext(player,Hand.MAIN_HAND,player.getMainHandStack(),hit).getBlockPos():hit.getBlockPos();validateTarget(world,player,target,action,cells);
@@ -339,6 +521,12 @@ public final class GameplayBlocks {
         var target=BlockPos.ofFloored(point);
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
+            if(mountedSwitch(item.getBlock())){
+                if(!GameplayBlocksLedger.allowed(surface,cell(target)))throw new IllegalArgumentException("outside_build_coverage_or_reach");
+                int y=GameplayBlocksLedger.buttonBaseY(surface.heightAt(target.getX()+.5,target.getZ()+.5));
+                target=target.withY(y);
+                groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
+            }
             var context=new ItemPlacementContext(player,Hand.MAIN_HAND,player.getMainHandStack(),groundHit);
             var candidate=item.getBlock().getPlacementState(context);
             var component=player.getMainHandStack().get(DataComponentTypes.BLOCK_STATE);
@@ -358,7 +546,7 @@ public final class GameplayBlocks {
                 // the floored cell. Keep vanilla half/facing and obstruction
                 // rules; use the next grid cell only for a buried candidate.
                 double ground=Math.max(point.y,surface.heightAt(point.x,point.z));
-                if(!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
+                if(!mountedSwitch(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
                     target=target.up();
                     if(target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05)throw new IllegalArgumentException("terrain_covers_placement");
                     groundHit=new BlockHitResult(new Vec3d(point.x,target.getY(),point.z),Direction.UP,target,false);
@@ -378,9 +566,9 @@ public final class GameplayBlocks {
         return action==1&&ray.terrainHit()&&ray.obstructionKnown()&&ray.obstructionDistance()>=0&&
             Double.isFinite(blockDistance)&&ray.obstructionDistance()<blockDistance-.05;
     }
-    private boolean workstationTarget(MinecraftClient client){
+    private boolean blockUseTarget(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null)return false;
-        try{select(client.world,client.player,aim,WORKSTATION_USE,owned.get().keySet());return true;}
+        try{select(client.world,client.player,aim,BLOCK_USE,owned.get().keySet());return true;}
         catch(IllegalArgumentException rejected){return false;}
     }
     private boolean tntTarget(MinecraftClient client){
@@ -405,9 +593,17 @@ public final class GameplayBlocks {
                 request.plan().selection().target().equals(pos))expected=request.plan().expectedState();
         return GameplayBlocksPalette.anvilState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
     }
+    static boolean hasBuildingRoom(int owned,int falling,boolean reserved){
+        return owned+falling+(reserved?1:0)<GameplayBlocksLedger.MAX_BLOCKS;
+    }
+    boolean canResumeAnvil(int falling){
+        var request=intent.get();
+        boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
+        return hasBuildingRoom(serverCells.size(),falling,reserved);
+    }
     boolean anvilDestination(BlockPos pos){
         var c=cell(pos);
-        return serverCells.size()<GameplayBlocksLedger.MAX_BLOCKS&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
+        return canResumeAnvil(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
     }
     void landedAnvil(BlockPos pos,BlockState state){
         serverCells.put(cell(pos),stateName(state));
@@ -423,12 +619,27 @@ public final class GameplayBlocks {
         if(!worldBlocks||closing||failure.get()!=null||player==null||context.getHand()!=Hand.MAIN_HAND||
                 (host?server==null||!server.isOnThread()||world!=serverWorld||player!=serverPlayer:
                         !MinecraftClient.getInstance().isOnThread()||world!=clientWorld||player!=clientPlayer))return false;
-        return dev.minecome.terrain.GroundCollision.matches(world,grid,host)&&
+        return dev.minecome.terrain.GroundCollision.supports(world,grid,host)&&
                 GameplayBlocksLedger.allowed(grid,cell(pos))&&world.isChunkLoaded(pos)&&world.getBlockState(pos).isAir()&&
                 pos.getY()==GameplayBlocksLedger.workstationBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
     }
-    private static boolean workstation(BlockState state){
-        return state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
+    /** The sampled KCD floor has collision, but its Minecraft support cell
+     * is AIR. Never supply side or ceiling support, or override a real block. */
+    public boolean buttonFloor(WorldView world,BlockPos pos){
+        boolean host=world instanceof net.minecraft.server.world.ServerWorld;
+        if(!worldBlocks||closing||failure.get()!=null||
+                (host?server==null||!server.isOnThread()||world!=serverWorld:
+                        !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
+        var grid=surface;
+        if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
+                !world.isChunkLoaded(pos)||pos.getY()!=GameplayBlocksLedger.buttonBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !world.getBlockState(pos.down()).isAir())return false;
+        var state=world.getBlockState(pos);
+        return state.isAir()||mountedSwitch(state.getBlock())&&owned.get().containsKey(cell(pos));
+    }
+    private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
+    private static boolean interactiveBlock(BlockState state){
+        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -475,8 +686,17 @@ public final class GameplayBlocks {
         return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
                 container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
+    private static boolean useTargetMatches(Plan plan,String actual){
+        return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual);
+    }
     private static boolean expectedStateMatches(Plan plan,String actual){
-        return plan.expectedState().equals(actual)||(plan.action()==WORKSTATION_USE&&GameplayBlocksPalette.sameContainer(plan.expectedState(),actual));
+        if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
+        if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
+        if(GameplayBlocksPalette.wireState(plan.expectedState()))
+            return GameplayBlocksPalette.wireToggle(plan.expectedState(),actual);
+        if(GameplayBlocksPalette.switchState(plan.expectedState()))
+            return GameplayBlocksPalette.switchToggle(plan.expectedState(),actual);
+        return useTargetMatches(plan,actual);
     }
     /** Pinned interactBlockInternal cancels block use only while sneaking with
      * an item in either hand; sneaking with both hands empty still uses a workstation. */
@@ -519,11 +739,12 @@ public final class GameplayBlocks {
             if(server==null)server=source;if(server!=source)throw new IllegalStateException("Block server changed");
             var world=source.getOverworld();if(serverWorld==null)serverWorld=world;if(serverWorld!=world)throw new IllegalStateException("Block world changed");
             if(!serverInitialized){
-                if(serverCells.keySet().stream().anyMatch(c->!world.isChunkLoaded(pos(c))))return;
-                boolean reconciled=false;for(var entry:new ArrayList<>(serverCells.entrySet())){var s=state(world,pos(entry.getKey()));
+                boolean reconciled=false;for(var entry:new ArrayList<>(serverCells.entrySet())){
+                    if(!world.isChunkLoaded(pos(entry.getKey()))){unloadedCells.add(entry.getKey());continue;}
+                    var s=state(world,pos(entry.getKey()));
                     if(s.equals("minecraft:air")){serverCells.remove(entry.getKey());reconciled=true;}
                     else{
-                        // Vanilla may tick fuel, close viewers or wear an anvil
+                        // Vanilla may tick fuel, change power, close viewers or wear an anvil
                         // after the last ownership snapshot. Never recreate blocks.
                         if(!s.equals(entry.getValue())){
                             if(!GameplayBlocksLedger.canReconcileChange(entry.getValue(),s,true))throw new IllegalStateException("Saved owned block state changed outside session");
@@ -539,13 +760,19 @@ public final class GameplayBlocks {
                 foodUse.observe(player);
                 rangedUse.observe(player);rocketUse.observe(player);
                 if(request!=null){var plan=request.plan();planId=plan.id();targetState=state(world,plan.selection().target());
-                    if(request.dispatchedAt()==0){try{var selected=select(world,player,plan.aim(),plan.action(),Set.copyOf(serverCells.keySet()));
-                        admitted=same(selected,plan.selection())&&sameStack(player,plan)&&(plan.action()!=1||placementState(player,selected).equals(plan.expectedState()))&&
-                            (plan.action()!=WORKSTATION_USE||expectedStateMatches(plan,targetState));reason=admitted?"admitted":"server_selection_or_stack_changed";
-                    }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}}
+                    if(request.dispatchedAt()==0){
+                        if(awaitingSlotSync(player.getInventory().selectedSlot,plan.slot(),requestedStackMatches(player,plan),System.nanoTime()-plan.at())){
+                            // No admission or refusal yet. Keep the observer heartbeat live.
+                            planId=0;reason="awaiting_slot_sync";
+                        }else try{
+                            admitted=admits(world,player,plan,targetState);
+                            reason=admitted?"admitted":"server_selection_or_stack_changed";
+                        }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
+                    }
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
-                        if(plan.action()==WORKSTATION_USE){
-                            if(openedWorkstation(world,player,plan))confirmed=plan.id();
+                        if(plan.action()==BLOCK_USE){
+                            if(GameplayBlocksPalette.switchState(plan.expectedState())||GameplayBlocksPalette.wireState(plan.expectedState())||
+                                    openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
                             if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();owned.set(Map.copyOf(serverCells));
                         }
@@ -558,14 +785,22 @@ public final class GameplayBlocks {
             for(var entries=serverCells.entrySet().iterator();entries.hasNext();){
                 var entry=entries.next();
                 var c=entry.getKey();var position=pos(c);
-                if(!world.isChunkLoaded(position))throw new IllegalStateException("Owned block chunk unloaded");
+                // Chunk unloading does not remove ownership. Drop the mutable
+                // block entity and use the same strict checks as save/reopen
+                // before accepting its replacement on return.
+                if(!world.isChunkLoaded(position)){
+                    unloadedCells.add(c);serverBlockEntities.remove(c);continue;
+                }
+                boolean returned=unloadedCells.remove(c);
                 var info=serverInfo(world.getBlockState(position));
                 var value=info.name;
                 if(value.equals("minecraft:air")){entries.remove();serverBlockEntities.remove(c);reconciled=true;}
                 else if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
                 else{
                     boolean changed=!value.equals(entry.getValue());
-                    if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,false))throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
+                    if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,returned))throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
+                    if(GameplayBlocksPalette.wireState(value)&&!solidWireSupport(world,position,serverCells))
+                        throw new IllegalStateException("Owned wire lost its confirmed support");
                     if(info.requiresBlockEntity)retainBlockEntity(world,c);
                     if(changed){entry.setValue(value);reconciled=true;}
                 }
@@ -597,7 +832,7 @@ public final class GameplayBlocks {
     }
     public boolean terrainCellAllowed(BlockView world,BlockPos position,boolean serverSide){
         if(world.getBlockState(position).isAir())return true;if(!supported(world.getBlockState(position)))return false;
-        var c=cell(position);if(owned.get().containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&p.plan().expectedState().equals(state(world,position));
+        var c=cell(position);if(owned.get().containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&GameplayBlocksPalette.placementMatches(p.plan().expectedState(),state(world,position));
     }
     public double groundForFeet(BlockView world,double x,double y,double z,double half){
         double result=surface.groundForFeet(x,z,half);
@@ -632,6 +867,13 @@ public final class GameplayBlocks {
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
+        j.addProperty("button_presses",buttonPresses);
+        j.addProperty("lever_toggles",leverToggles);
+        j.addProperty("wire_toggles",wireToggles);
+        j.addProperty("early_actions",earlyActions);
+        j.add("queue_to_dispatch",queueToDispatch.json());
+        j.add("queue_to_confirmation",queueToConfirmation.json());
+        j.add("queue_to_world_frame",queueToWorldFrame.json());
         if(anvils!=null)anvils.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
@@ -642,13 +884,34 @@ public final class GameplayBlocks {
         j.addProperty("minecraft_blocks_removed_on_stop",0);j.addProperty("failure",failure.get()!=null?failure.get():files.failure());return j;}
     private void requireClient(MinecraftClient c){if(!c.isOnThread()||c.world!=clientWorld||c.player!=clientPlayer||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Block client owner changed");}
     private static boolean same(Selection a,Selection b){return a.target().equals(b.target())&&a.hit().getBlockPos().equals(b.hit().getBlockPos())&&a.hit().getSide()==b.hit().getSide()&&a.ground()==b.ground()&&a.hit().getPos().squaredDistanceTo(b.hit().getPos())<1e-8;}
-    private static boolean sameStack(PlayerEntity p,Plan plan){var stack=p.getInventory().getStack(plan.slot());return p.getInventory().selectedSlot==plan.slot()&&Registries.ITEM.getId(stack.getItem()).toString().equals(plan.item())&&stack.getCount()==plan.count();}
+    private static boolean sameStack(PlayerEntity p,Plan plan){return p.getInventory().selectedSlot==plan.slot()&&requestedStackMatches(p,plan);}
+    private static boolean requestedStackMatches(PlayerEntity p,Plan plan){
+        var stack=p.getInventory().getStack(plan.slot());
+        return stack.getCount()==plan.count()&&Registries.ITEM.getId(stack.getItem()).toString().equals(plan.item());
+    }
     private static boolean finite(Vec3d v){return Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     private boolean supported(BlockState state){return worldBlocks?GameplayBlocksPalette.supportsState(stateName(state)):state.isOf(Blocks.STONE);}
+    /** RedstoneWireBlock.canRunOnTop checks the full top face. Restrict
+     * this to an actual loaded, owned foundation, never the heightfield.
+     * The support can be a lamp whose light changes with the circuit. */
+    private static boolean solidWireSupport(World world,BlockPos wire,Map<GameplayBlocksLedger.Cell,String> cells){
+        var support=wire.down();
+        if(!world.isChunkLoaded(support)||!cells.containsKey(cell(support)))return false;
+        return world.getBlockState(support).isSideSolidFullSquare(world,support,Direction.UP);
+    }
     private String placementState(PlayerEntity player,Selection selected){
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
+        // Yarn 1.21.1+build.3 Items registers REDSTONE as an AliasedBlockItem
+        // for REDSTONE_WIRE. Keep the vanilla stack and placement packet.
+        if(item.getBlock()==Blocks.REDSTONE_WIRE){
+            var world=player.getWorld();var target=selected.target();var confirmed=owned.get();
+            if(!stack.isOf(Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
+                    !solidWireSupport(world,target,confirmed)||!state(world,target.down()).equals(confirmed.get(cell(target.down()))))
+                throw new IllegalArgumentException("wire_requires_owned_solid_support");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_wire_override");
+        }
         // Pinned ItemPlacementContext/BlockItem placement: replacement, half,
         // facing, stair neighbors and collision stay under vanilla control.
         // See runtime/evidence/block-shapes-source-20261106.
@@ -660,8 +923,23 @@ public final class GameplayBlocks {
         // placement (runtime/evidence/world-blocks-source-20261106/BlockItem.txt).
         // Predict that same vanilla override, including command-created log axes.
         var component=stack.get(DataComponentTypes.BLOCK_STATE);
-        if(state!=null&&component!=null)state=component.applyToState(state);
+        if(component!=null){
+            var overridden=component.applyToState(state);
+            // Overrides must not bypass vanilla support selection or power updates.
+            if((mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP))&&overridden!=state)
+                throw new IllegalArgumentException("invalid_power_override");
+            state=overridden;
+        }
         if(!context.getBlockPos().equals(selected.target())||state==null||!supported(state))throw new IllegalArgumentException("unsupported_placement_state");
+        if(mountedSwitch(state.getBlock())){
+            var support=switch(state.get(WallMountedBlock.FACE)){
+                case FLOOR -> selected.target().down();
+                case CEILING -> selected.target().up();
+                case WALL -> selected.target().offset(state.get(WallMountedBlock.FACING).getOpposite());
+            };
+            if(selected.ground()?state.get(WallMountedBlock.FACE)!=BlockFace.FLOOR||!buttonFloor(player.getWorld(),selected.target()):
+                    !owned.get().containsKey(cell(support)))throw new IllegalArgumentException("unowned_switch_support");
+        }
         // Command-created state components can change geometry after vanilla's
         // initial collision check; never admit an overridden shape inside an entity.
         if(!player.getWorld().canPlace(state,selected.target(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");

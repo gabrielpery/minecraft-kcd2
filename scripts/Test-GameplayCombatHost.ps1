@@ -18,7 +18,8 @@ try{
  Require ($null -eq (Read-GameplayCombatSnapshot $file $id ($now+501))) 'Stale guest renewed.'
  foreach($field in @('schema','target_pid','seq','utc_ms','hurt_ack')){$old=$valid[$field];$valid[$field]=[string]$old;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$valid[$field]=$old}
  $hit.damage_fraction=.2;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$hit.damage_fraction=.1
- $hit.token=257;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$hit.token=1
+ foreach($token in @(257,10000000)){$hit.token=$token;Write-Snapshot $valid;Require ((Read-GameplayCombatSnapshot $file $id $now).hit.token -eq $token) 'Actor generation changed.'}
+ $hit.token=10000001;Write-Snapshot $valid;Refuses {Read-GameplayCombatSnapshot $file $id $now};$hit.token=1
  $raw=($valid|ConvertTo-Json -Depth 8 -Compress).Replace('"token":1','"token":1,"token":2');[IO.File]::WriteAllText($file,$raw);Refuses {Read-GameplayCombatSnapshot $file $id $now}
  # Exact accepted idle bytes may skip parsing, without freezing admission
  # checks, exposing mutable cached state, or replaying pre-attack snapshots.
@@ -150,6 +151,21 @@ try{
  $incoming.Stopping=$true
  Accept-GameplayIncomingReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='terminal';cvars_restored=$true;buff_restored=$true;health_restored=$true}) ($now+550)
  Require ((Get-GameplayIncomingHostState $incoming).CleanupComplete) 'Incoming native restoration not acknowledged.'
+ # Repeatedly replace one nearby native generation. Keep the other actor's
+ # GUID pinned even when a sample cannot prove its name uniquely.
+ $route=New-GameplayCombatState $id $dir ($now+60000)
+ $route.Incoming.Enabled=$true;$route.Incoming.Begin=$incoming.Incoming.Begin
+ $route.Incoming.Identities[1]=$incoming.Incoming.Identities[1]
+ for($seq=1;$seq -le 320;$seq++){
+     $route.Sequence=$seq;$clock=1000+100*$seq;$guest=$actor.PSObject.Copy();$guest.token=$seq+1
+     $proof=[pscustomobject]@{token=$guest.token;name='Traveller';first_seen_ms=$clock}
+     Accept-GameplayIncomingReceipt $route ([pscustomobject]@{schema=1;run=$id.Run;event='identity';seq=$seq;player_name='Dude';native_clock_ms=$clock;actors=@($proof)}) ($now+$clock)
+     Accept-GameplayCombatReceipt $route ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=$seq;actors=@($actor,$guest);hit_ack=0}) ($now+$clock)
+ }
+ $history=$route.Incoming.Identities
+ Require ($history.Count -le 130 -and !$history[2] -and $history[321] -and $history[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Incoming history grew unbounded, dropped a current attacker or lost its GUID.'
+ $route.Incoming.Identity=[pscustomobject]@{seq=321;actors=@([pscustomobject]@{token=321;name='Impostor';first_seen_ms=$clock})}
+ Refuses {Bind-GameplayIncomingActors $route ([pscustomobject]@{seq=321})}
  'PASS combat host strict identity, numeric bounds, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
