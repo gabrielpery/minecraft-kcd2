@@ -39,7 +39,7 @@ public final class HudStreamProducer implements AutoCloseable {
             int plane=HudPixels.byteSize(width,height);
             if(mapped!=null&&(layersBottomUp!=null||bottomUp!=null||width!=1280||height!=720||mapped.size()!=plane*3))
                 throw new IllegalArgumentException("Invalid mapped frame");
-            if((bottomUp==null&&layersBottomUp==null&&mapped==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || description==null || description.text().length()>16384)
+            if((bottomUp==null&&layersBottomUp==null&&mapped==null)||(bottomUp!=null&&bottomUp.length!=plane)||(layersBottomUp!=null&&layersBottomUp.length!=plane*3)||capturedUtcMs<=0 || selectedSlot<0 || selectedSlot>8 || screen<0 || screen>1 || description==null || !description.withinLimit())
                 throw new IllegalArgumentException("Invalid stream frame");
         }
         @Override public byte[] bottomUp(){

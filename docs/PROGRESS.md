@@ -249,6 +249,37 @@ The following standalone benchmarks measure individual components.
   allocation fell from 26,560 to 1,059 bytes. Every call still compares
   the live shape boxes. Run `gameplayBlocksTest --args=benchmark`.
 
+## Hidden Play client and render costs
+
+**Compiled and verified with actual Minecraft.** The Play guest and scripted
+tests create their own window hidden and unfocused. The manual standalone client
+stays visible. Every scripted guest now checks startup, focus gains and cleanup.
+Two launches each passed for persistence, Elytra, redstone, terrain, block
+outlines, connected blocks, enchanting, dropped items and TNT. The crossbow
+fixture also passed. These launches did not need desktop input or change
+another window's focus. KCD2 still needs focus for interactive input.
+
+The render pass caches only the ordering of immutable block snapshots. It
+reevaluates models, culling and draws every frame. On the local JVM, repeated
+traversal and tracking of 256 entries took 18.1 µs versus 23.1 µs and allocated
+zero versus 12,384 bytes per pass. At 60 entries the same comparison took
+4.4 versus 5.8 µs. Run `gameplayWireTest --args=block-pass` to measure this
+step in isolation.
+
+The frame metadata size guard skips formatting when a conservative bound
+fits. Near the 16,384-character limit it still measures exact JSON. Excess
+optional drop and projectile samples are shortened with truncation flags,
+preserving counts, camera identity and game state. A synthetic 16,786-character
+case shrank to 10,386. For an ordinary 1,251-character record, the guard
+took 0.2 versus 4.6 µs and allocated 24 versus 9,560 bytes in the local test
+(`hudStreamTest --args=frame-metadata`). These are component measurements.
+
+Local evidence `build-capacity-2b28ce672466416384f77a185f4b0513` passed
+fresh and reopened 256-block turns. The guest delivered 478/478 turning
+frames. Capture-to-publication medians were 3 ms in each phase, with 95th
+percentiles of 7 and 6 ms. These exclude host rendering and display latency.
+The updated hidden startup has yet to be measured with both games together.
+
 ## Camera file delivery
 
 **Automated.** A Windows camera replacement hit its 100 ms deadline in the

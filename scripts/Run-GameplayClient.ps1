@@ -24,6 +24,9 @@ $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','runClient','--conso
  "-PminecomeHudStreamRun=$Run","-PminecomeHudStreamTargetPid=$TargetPid",
  "-PminecomeHudStreamTargetStart=$TargetStart","-PminecomeHudStreamExpiresUtcMs=$Expires")
 if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
+# Interactive standalone launches need the Minecraft window. Scripted fixtures
+# and attached guests have their own stop channel and don't need desktop focus.
+if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
 if($SavedTripCheck -and !$ScriptedWorld){throw 'Saved trips require an isolated scripted world.'}
 if($ScriptedWorld){
     $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$SavedTripCheck+[int][bool]$CourtyardCheck

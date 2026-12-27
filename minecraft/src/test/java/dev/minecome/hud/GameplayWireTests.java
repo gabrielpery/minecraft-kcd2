@@ -15,6 +15,18 @@ public final class GameplayWireTests {
     private static void rejects(Runnable call){boolean rejected=false;try{call.run();}catch(IllegalArgumentException e){rejected=true;}check(rejected);}
     public static void main(String[] args){
         if(java.util.Arrays.equals(args,new String[]{"benchmark"})){GameplayViewBenchmark.run();return;}
+        if(java.util.Arrays.equals(args,new String[]{"block-pass"})){GameplayBlockPassTests.benchmark();return;}
+        GameplayBlockPassTests.verify();
+        String sessionId="a".repeat(32);
+        check(GameplayWindowStartup.eligible(true,true,true,"world-blocks-full",sessionId,0,0));
+        check(GameplayWindowStartup.eligible(true,true,false,"",sessionId,0,0));
+        check(!GameplayWindowStartup.eligible(true,true,true,"",sessionId,0,0));
+        check(!GameplayWindowStartup.eligible(false,true,false,"",sessionId,0,0));
+        check(!GameplayWindowStartup.eligible(true,false,false,"",sessionId,0,0));
+        check(!GameplayWindowStartup.eligible(true,true,false,"","invalid",0,0));
+        check(!GameplayWindowStartup.eligible(true,true,false,"",sessionId,1,0));
+        check(!GameplayWindowStartup.eligible(true,true,false,"",sessionId,0,1));
+        check(!GameplayWindowStartup.startedHidden()&&GameplayWindowStartup.initialFocus(true)&&!GameplayWindowStartup.initialFocus(false));
         check(GameplayCaptureCadence.option(0)==260&&GameplayCaptureCadence.option(60)==60&&GameplayCaptureCadence.option(90)==90);
         rejects(()->GameplayCaptureCadence.option(-1));
         rejects(()->GameplayCaptureCadence.option(260));

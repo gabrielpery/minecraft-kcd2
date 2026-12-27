@@ -41,6 +41,24 @@ the second game. It checks available RAM and remaining commit headroom, which
 includes Windows' paging allowance. The warning is advisory. Play doesn't close
 other applications or change Windows memory settings.
 
+Attached Minecraft guests and scripted checks now start with a hidden window.
+An ordinary standalone Minecraft session stays visible and interactive. The
+launcher does not select a desktop monitor or isolate Windows input. KCD2
+still opens its own window and physical controls need foreground focus.
+
+These hooks are scoped to the pinned Yarn 1.21.1+build.3 client. At bytecode
+203–281 of `net.minecraft.client.util.Window.<init>`, Minecraft resets its
+GLFW context hints and calls `glfwCreateWindow`. The guest requests a hidden,
+unfocused window there, then restores the defaults. The original path stays
+in place for fullscreen monitors, shared contexts and launches without the
+gameplay flag and run ID. At 767–775, `MinecraftClient.<init>` assumes a
+new window took focus. The mixin corrects only that initial argument for
+the owned hidden handle. `onWindowFocusChanged` at 0–5 sets the client field.
+Live callbacks still run. Local bytecode inspection is under
+`runtime/evidence/runner-20261227/startup-{Window,MinecraftClient}.txt`.
+The checks record initial visibility, focus gains, framebuffer dimensions
+and the final window identity. They never request focus or move the pointer.
+
 The Play save is separate from diagnostics:
 `runtime/gameplay/play/instance/saves/MineCome-Gameplay`. Run the same launcher to
 resume it. The launcher normally restarts its completed KCD2 session because the
@@ -963,6 +981,14 @@ For normal Play, Minecraft queues the world colour and depth into a reserved
 pixel buffer before clearing the target for the HUD. The foreground goes
 into the same buffer before one completion fence. This avoids an extra
 full-size colour and depth copy. The timestamp comes from the world draw.
+
+Play keeps the camera and rendered entity counts on each capture. Diagnostic
+samples normally include up to 32 dropped items, 32 projectiles and 16 primed
+TNT entities. If the combined frame metadata exceeds 16,384 characters, the
+item and projectile examples shrink to at most 16 each and set their truncation
+flags. This affects the diagnostic lists only. Oversized records that still
+exceed the limit are rejected. When the character bound can be proved directly
+from a frame's typed values, only observers requesting text need to serialize it.
 
 Play first checks the readback fence after flushing the hidden window.
 If the image is still pending and the vanilla limiter has at least 5 ms

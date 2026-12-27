@@ -22,8 +22,7 @@ public final class HudRenderHooks {
         if(!GameplaySession.worldBlocksEnabled())return;
         GameplaySession.beforeWorldClear();
         var frame=GameplaySession.worldBlocksFrame();
-        if(GameplaySession.transparentFrame()&&frame!=null)GameplaySession.worldRenderCompleted(
-            GameplayWorldRenderer.render(camera,tickDelta,frame.view(),frame.blocks(),frame.hover(),frame.surface(),frame.tiles()));
+        GameplaySession.renderWorld(camera,tickDelta,frame);
         GameplaySession.preserveWorldLayers(frame);
     }
     public static void handRenderStarted() { if(GameplaySession.handsEnabled())GameplaySession.handRenderStarted(); }

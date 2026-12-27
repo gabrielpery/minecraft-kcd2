@@ -74,7 +74,11 @@ try{
  $receiver=Start-GameplayChild $ReceiverPath @('--gameplay','--run',$run,'--target-pid',[string]$PID,'--target-start',$targetStart,
   '--producer-pid',[string]$ready.producer_pid,'--producer-start',[string]$ready.producer_start_filetime,'--expires',[string]$expires,'--output',$receiverOutput) 'receiver'
  Write-Output "GAMEPLAY_READY persistent_world=MineCome-Gameplay stop_file=$(Join-Path $EvidenceDirectory 'session.stop')"
- Write-Output 'The guest window uses normal Minecraft controls. Close it normally to save; no KCD connection is claimed by this entry.'
+ if($FixturePhase){
+  Write-Output 'The scripted Minecraft guest runs in the background and closes automatically.'
+ }else{
+  Write-Output 'The guest window uses normal Minecraft controls. Close it normally to save. This launch is independent of KCD2.'
+ }
  $fixtureDeadline=[DateTime]::UtcNow.AddSeconds(90)
  while(-not $helper.HasExited){
   if($receiver.HasExited){
@@ -100,6 +104,11 @@ try{
   -not $session.normal_shutdown_requested -or -not $session.controls_released -or
   -not $session.persistent_world -or $received.result -cne 'passed' -or $received.stream_schema -ne 3 -or -not $received.closed_seen){throw 'Gameplay close/persistence/transport proof failed.'}
  if($FixturePhase -and $session.fixture.result -cne 'passed'){throw 'Gameplay fixture failed.'}
+ if($FixturePhase -and (!$session.started_hidden -or !$session.owned_window_hidden -or $session.focused_before_hide -or
+    $session.startup_focus_gains -ne 0 -or !$session.window_cleanup.cleanup_succeeded -or
+    $session.window_cleanup.original_visible -or !$session.window_cleanup.hidden_for_exit)){
+    throw 'Scripted guest did not stay hidden and unfocused.'
+ }
  if($Movement -and ($session.movement.failure -or -not $session.movement.cleanup_complete -or
   -not $session.movement.controls_released -or -not $session.movement.client_collision_released -or
   -not $session.movement.server_collision_released -or $session.movement.blocks_written -ne 0 -or

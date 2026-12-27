@@ -99,6 +99,7 @@ public final class GameplaySession {
     private GameplayConnectedBlocksFixture connectedFixture; private GameplayShapeWalkingFixture shapeWalkingFixture;
     private GameplayNativeWalkingFixture nativeWalkingFixture;
     private final GameplayBlockViews.Planner blockViews=new GameplayBlockViews.Planner();
+    private final GameplayBlockPass<net.minecraft.block.BlockState> blockPass=new GameplayBlockPass<>();
     private GameplayCourtyardWalk courtyardWalk;
     private GameplayRateProbe rateProbe;
     private final int targetFps=Integer.parseInt(System.getProperty("minecome.gameplayFps",Integer.toString(GameplayCaptureCadence.RENDER_FPS)));
@@ -372,7 +373,7 @@ public final class GameplaySession {
     public static Double virtualMouseX(){var s=active;var c=MinecraftClient.getInstance();return s!=null&&s.ui!=null&&s.owns(c)?s.ui.windowX(c):null;}
     public static Double virtualMouseY(){var s=active;var c=MinecraftClient.getInstance();return s!=null&&s.ui!=null&&s.owns(c)?s.ui.windowY(c):null;}
     public static void timingFocusChanged(boolean focused){
-        var s=active;if(s!=null&&!s.standalone&&s.windowHideRequested&&!focused)s.focusLossCallbacksAfterHide++;
+        var s=active;if(s!=null&&s.windowHideRequested&&!focused)s.focusLossCallbacksAfterHide++;
     }
     public static boolean skipDesktopSwap(long window){
         var s=active;if(s==null||!s.offscreenAllowed(MinecraftClient.getInstance(),window))return false;
@@ -428,7 +429,7 @@ public final class GameplaySession {
         return GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)==0&&s.offscreenAllowed(client,client.getWindow().getHandle());
     }
     private boolean offscreenAllowed(MinecraftClient client,long window){
-        if(standalone||!ready||!windowHideVerified||window!=hiddenWindow||client.getWindow().getHandle()!=hiddenWindow)return false;
+        if(!ready||!windowHideVerified||window!=hiddenWindow||client.getWindow().getHandle()!=hiddenWindow)return false;
         // Continue only the desktop bypass during bounded terminal cleanup, so
         // a hidden drawable cannot block saving; this path applies no input.
         if(stopping)return System.nanoTime()-stopAt<6_000_000_000L;
@@ -507,7 +508,8 @@ public final class GameplaySession {
                 if(!bindLocalServer(client))throw new IllegalStateException("Gameplay server or save path differs");
                 save.verifyOwnership();world=client.world;player=client.player;
                 if(scriptedWorld&&save.newlyCreated()!=(savedTrip==null&&courtyardWalk==null))throw new IOException("Scripted world creation state differs");
-                if(!standalone){ui=new HudVanillaUiAdapter(client,true,chatMode);hideOwnedWindow(client);}
+                if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
+                if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
                 if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
@@ -534,7 +536,7 @@ public final class GameplaySession {
             // transition, before the replacement player/world objects exist.
             if(output.failure()!=null)throw new IllegalStateException("HUD publication failed: "+output.failure());
             if(stopForClosedInput(client))return;
-            if(!standalone)observeHiddenWindow(client);
+            if(windowHideVerified)observeHiddenWindow(client);
             // Respawn/dimension travel can replace the vanilla client objects while
             // retaining the exact integrated server and persistent save.
             if(client.world==null||client.player==null)return;
@@ -737,7 +739,7 @@ public final class GameplaySession {
         restoreOwnedWindow(client);
         GameplayPerspective.select(client,oldPerspective);client.options.pauseOnLostFocus=oldPause;client.options.hudHidden=oldHidden;client.options.getGraphicsMode().setValue(oldGraphics);
         client.options.getGuiScale().setValue(oldScale);client.options.getEnableVsync().setValue(oldVsync);client.options.getMaxFps().setValue(oldFps);
-        if(!standalone&&windowHideVerified){
+        if(windowHideVerified){
             // Restore saved options without a native resize/fullscreen transition
             // that would show the owned guest again immediately before exit.
             client.options.getFullscreen().setValue(oldFullscreen);
@@ -753,11 +755,15 @@ public final class GameplaySession {
     }
     private void hideOwnedWindow(MinecraftClient client){
         RenderSystem.assertOnRenderThread();long handle=client.getWindow().getHandle();
-        if(standalone||save==null||client.getServer()!=server||!client.isIntegratedServerRunning()
+        if((standalone&&!GameplayWindowStartup.startedHidden())||save==null||client.getServer()!=server||!client.isIntegratedServerRunning()
                 ||client.getWindow().isFullscreen()||GLFW.glfwGetWindowMonitor(handle)!=0)
             throw new IllegalStateException("Hiding requires the owned windowed gameplay guest");
         hiddenWindow=handle;oldWindowVisible=windowAttribute(handle,GLFW.GLFW_VISIBLE);oldFocusOnShow=windowAttribute(handle,GLFW.GLFW_FOCUS_ON_SHOW);
-        clientFocusedBeforeHide=client.isWindowFocused();windowHideRequested=true;GLFW.glfwHideWindow(handle);
+        clientFocusedBeforeHide=client.isWindowFocused();
+        if(GameplayWindowStartup.startedHidden()&&(!GameplayWindowStartup.unfocused(handle)||clientFocusedBeforeHide))
+            throw new IllegalStateException("Background guest acquired focus or became visible during startup");
+        windowHideRequested=true;
+        if(oldWindowVisible)GLFW.glfwHideWindow(handle);
         windowHideVerified=!windowAttribute(handle,GLFW.GLFW_VISIBLE);
         if(!windowHideVerified)throw new IllegalStateException("GLFW did not hide the gameplay guest");
         observeHiddenWindow(client);
@@ -891,9 +897,11 @@ public final class GameplaySession {
         return new WorldFrame(view,states,hover,s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),cameraUtc,tiles);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
-    public static void worldRenderCompleted(GameplayWorldRenderer.Result result){
+    static void renderWorld(net.minecraft.client.render.Camera camera,float tickDelta,WorldFrame frame){
         var s=active;
-        if(!worldBlocksEnabled()||!s.frameTransparent)return;
+        if(frame==null||!worldBlocksEnabled()||!s.frameTransparent)return;
+        var result=GameplayWorldRenderer.render(camera,tickDelta,frame.view(),frame.blocks(),frame.hover(),
+                frame.surface(),frame.tiles(),s.blockPass);
         if(s.worldBlocksFixture!=null)s.worldBlocksFixture.renderedBuild(result.blocks());
         s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
         s.playerFrameRendered=result.playerRendered();
@@ -1034,11 +1042,9 @@ public final class GameplaySession {
             meta.addProperty("experience_orb_render_count",renderedExperienceOrbs);
             meta.addProperty("falling_anvil_render_count",renderedFallingAnvils);
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
-            var drops=new com.google.gson.JsonArray();for(var item:renderedDropDetails.subList(0,Math.min(32,renderedDropDetails.size()))){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("item",item.item());d.addProperty("count",item.count());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());drops.add(d);}meta.add("dropped_items",drops);meta.addProperty("dropped_items_truncated",renderedDropDetails.size()>32);
             meta.addProperty("tnt_render_count",renderedTnt);
-            var tnt=new com.google.gson.JsonArray();for(var item:renderedTntDetails){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("fuse",item.fuse());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());tnt.add(d);}meta.add("tnt",tnt);
             meta.addProperty("projectile_render_count",renderedProjectiles);
-            var projectiles=new com.google.gson.JsonArray();for(var item:renderedProjectileDetails.subList(0,Math.min(32,renderedProjectileDetails.size()))){var d=new JsonObject();d.addProperty("id",item.id().toString());d.addProperty("type",item.type());d.addProperty("owner",item.owner().toString());d.addProperty("x",item.x());d.addProperty("y",item.y());d.addProperty("z",item.z());projectiles.add(d);}meta.add("projectiles",projectiles);meta.addProperty("projectiles_truncated",renderedProjectileDetails.size()>32);
+            GameplayFrameDetails.add(meta,renderedDropDetails,renderedTntDetails,renderedProjectileDetails);
             meta.addProperty("player_pixels",playerFrameRendered);meta.addProperty("perspective",client.options.getPerspective().name());
             // worldCamera builds a new lens for each draw. Never mutate it after capture.
             meta.addProperty("frame_format",2);if(frameWorldCamera!=null)meta.add("world_camera",frameWorldCamera);
@@ -1066,7 +1072,7 @@ public final class GameplaySession {
         if(dropsFixture!=null){var stage=dropsFixture.captureStage();if(stage!=null)meta.addProperty("drops_fixture_stage",stage);}
         if(handsFixture!=null){var stage=handsFixture.captureStage();if(stage!=null)meta.addProperty("hands_fixture_stage",stage);}
         meta.addProperty("health_client",client.player.getHealth());meta.addProperty("food_client",client.player.getHungerManager().getFoodLevel());
-        if(readback.capture(client.getFramebuffer(),worldBlocksMode?worldLayers.framebuffer():null,++captureId,HudFrameMetadata.take(meta))){captureCadence.captured(now,cameraUtc);if(handFrameRendered)handCapturedFrames++;}
+        if(readback.capture(client.getFramebuffer(),worldBlocksMode?worldLayers.framebuffer():null,++captureId,GameplayFrameDetails.finish(meta))){captureCadence.captured(now,cameraUtc);if(handFrameRendered)handCapturedFrames++;}
     }
 
     // The full session report, including every block state, is saved beside
@@ -1128,7 +1134,10 @@ public final class GameplaySession {
         if(ui!=null&&chatMode){e.add("chat_input",ui.chatDiagnostics());e.add("hotbar_scroll",ui.hotbarDiagnostics());}
         e.addProperty("normal_shutdown_requested",stopping);e.addProperty("controls_released",gate.heldKeyCount()==0&&gate.heldButtonCount()==0);
         e.addProperty("producer_finished",output!=null&&output.isFinished());e.addProperty("producer_failure",output==null?null:output.failure());
-        if(!standalone){
+        if(!standalone||GameplayWindowStartup.startedHidden()){
+            e.addProperty("started_hidden",GameplayWindowStartup.startedHidden());
+            e.addProperty("startup_focus_gains",GameplayWindowStartup.focusGains());
+            e.addProperty("focused_before_hide",clientFocusedBeforeHide);
             e.addProperty("owned_window_hidden",windowHideVerified);e.addProperty("focus_loss_callbacks_after_hide",focusLossCallbacksAfterHide);
             e.addProperty("desktop_swaps_skipped",desktopSwapsSkipped);
             if(windowCleanup!=null)e.add("window_cleanup",windowCleanup.deepCopy());

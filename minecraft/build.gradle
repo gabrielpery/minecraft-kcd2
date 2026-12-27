@@ -19,6 +19,8 @@ loom {
                     runDir project.relativePath(project.file(project.property('minecomeGameplayInstance')))
                 if (project.hasProperty('minecomeGameplayStandalone'))
                     vmArgs '-Dminecome.gameplayStandalone=true'
+                if (project.hasProperty('minecomeGameplayHiddenStart'))
+                    vmArgs '-Dminecome.gameplayHiddenStart=true'
                 if (project.hasProperty('minecomeGameplaySounds'))
                     vmArgs '-Dminecome.gameplaySounds=true'
                 if (project.hasProperty('minecomeGameplayFixture'))

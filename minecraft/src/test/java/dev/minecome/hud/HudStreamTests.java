@@ -23,6 +23,8 @@ public final class HudStreamTests {
     private static HudStreamProducer producer(Path root,Path parent,String child,HudStreamProducer.Identity id){return new HudStreamProducer(root,parent.resolve(child),id,"MineCome-HudStream-"+UUID.randomUUID(),false);}
     private static HudStreamProducer.Frame frame(long time){return new HudStreamProducer.Frame(2,1,new byte[]{64,0,0,(byte)128,0,0,0,0},time,1,0,"{\"state\":\"fixture\"}");}
     public static void main(String[] args)throws Exception {
+        if(Arrays.equals(args,new String[]{"frame-metadata"})){GameplayFrameDetailsTests.benchmark();return;}
+        GameplayFrameDetailsTests.verify();
         mappedLifetime();
         sampleStates();
         var layout=HudStreamLayout.configured();
