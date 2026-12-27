@@ -28,6 +28,11 @@ the inventory when a screen is open. Minecraft sound
 effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
 silence the guest for one session. The launcher leaves KCD2 audio alone.
 
+Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
+with buttons, levers, power blocks, lamps, dust and repeaters. Buttons and
+levers can sit on sampled ground. Use solid Minecraft blocks under dust and
+repeaters. The build limit is 256 blocks per save.
+
 Play limits background Minecraft rendering to 60 FPS by default. To try a
 different limit for one session, open PowerShell in this folder and run
 `.\Play-MineCome.cmd -MinecraftFps 70`. The other choices are 60, 90 and

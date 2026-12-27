@@ -40,10 +40,13 @@ final class GameplayRedstoneFixture {
     private static final String DOT=CROSS.replace("side","none");
     private static String line(int power){return "minecraft:redstone_wire[east=none,north=side,power="+power+",south=side,west=none]";}
     private static final List<String> EMPTY=List.of(AIR,AIR,AIR,AIR,AIR),SAVED=List.of(LIT,OAK_UP,STONE_UP,BASE,ON,LIT,line(15),line(14));
-    private record State(long at,int tick,int slot,String item,List<String> states,boolean powered,boolean remotePowered){}
+    private record State(long at,int tick,int slot,String item,List<String> states,boolean powered,boolean remotePowered,Direction facing){}
     private record Sample(String name,HudReadback.Completed frame){}
     private final String mode;
     private final boolean resume;
+    private final Repeaters gates;
+    private final List<BlockPos> cells;
+    private volatile Vec3d heading=EAST;
     private final GameplayBlocks blocks;
     private final GameplayMovement movement;
     private final GameplayWorld save;
@@ -66,18 +69,20 @@ final class GameplayRedstoneFixture {
     private HudVanillaUiAdapter ui;
     private Vec3d focus=FACE;
     private long sequence,entered;
-    private int stage,buttons,states,leverStates,wireStates;
+    private int stage,buttons,states,leverStates,wireStates,repeaterStates;
     private String capture;
     private BlockPos outline;
     private boolean done,gapVerified;
 
     GameplayRedstoneFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!Set.of("redstone","redstone-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        if(!Set.of("redstone","redstone-resume","redstone-gates","redstone-gates-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Standalone redstone fixture required");
-        this.mode=mode;resume=mode.equals("redstone-resume");this.blocks=blocks;this.movement=movement;
+        this.mode=mode;resume=mode.endsWith("-resume");this.blocks=blocks;this.movement=movement;
+        gates=mode.startsWith("redstone-gates")?new Repeaters():null;
+        cells=gates==null?CELLS:gates.positions;
         this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
-        save.verifyOwnership();witness=save.directory().resolve("minecome-redstone-fixture.json");
+        save.verifyOwnership();witness=save.directory().resolve(gates==null?"minecome-redstone-fixture.json":"minecome-repeaters-fixture.json");
         if(Files.exists(directory.resolve("host-view.json"))||Files.exists(directory.resolve("gameplay-redstone-fixture.json")))
             throw new IOException("Reused redstone evidence directory");
         if(resume){
@@ -108,15 +113,20 @@ final class GameplayRedstoneFixture {
         if(!c.isOnThread()||!c.isIntegratedServerRunning()||c.getServer()==null||c.player==null||c.world==null||
                 !c.player.isCreative()||resume&&!c.player.getUuid().equals(playerId))throw new IllegalStateException("Expected owned Creative player");
         server=c.getServer();player=c.player;world=c.world;playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,true);
-        for(var pos:CELLS)if(Math.abs(movement.surface().heightAt(pos.getX()+.5,pos.getZ()+.5)-64)>.0001)
+        for(var pos:cells)if(Math.abs(movement.surface().heightAt(pos.getX()+.5,pos.getZ()+.5)-64)>.0001)
             throw new IllegalStateException("Flat test surface required");
         for(var block:Registries.BLOCK){
             if(block instanceof ButtonBlock)buttons++;
-            else if(block!=Blocks.LEVER&&block!=Blocks.REDSTONE_BLOCK&&block!=Blocks.REDSTONE_LAMP&&block!=Blocks.REDSTONE_WIRE)continue;
+            else if(block!=Blocks.LEVER&&block!=Blocks.REDSTONE_BLOCK&&block!=Blocks.REDSTONE_LAMP&&block!=Blocks.REDSTONE_WIRE&&block!=Blocks.REPEATER)continue;
             if(!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(block).toString()))throw new IllegalStateException("Missing redstone item");
             for(var state:block.getStateManager().getStates()){
                 if(state.getRenderType()!=BlockRenderType.MODEL||!GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state)))
                     throw new IllegalStateException("Unrenderable redstone state "+state);
+                if(block==Blocks.REPEATER){
+                    if(state.getOutlineShape(c.world,TOP).isEmpty()||state.getCollisionShape(c.world,TOP).isEmpty())
+                        throw new IllegalStateException("Missing repeater outline or collision "+state);
+                    repeaterStates++;
+                }
                 if(block==Blocks.LEVER||block==Blocks.REDSTONE_WIRE){
                     if(state.getOutlineShape(c.world,TOP).isEmpty()||!state.getCollisionShape(c.world,TOP).isEmpty())
                         throw new IllegalStateException("Redstone outline or collision differs "+state);
@@ -125,7 +135,7 @@ final class GameplayRedstoneFixture {
                 states++;
             }
         }
-        if(buttons!=13||leverStates!=24||wireStates!=1296||states!=1635)throw new IllegalStateException("Unexpected installed redstone state count");
+        if(buttons!=13||leverStates!=24||wireStates!=1296||repeaterStates!=64||states!=1699)throw new IllegalStateException("Unexpected installed redstone state count");
         entered=System.nanoTime();
     }
     void tick(MinecraftClient c){
@@ -147,7 +157,8 @@ final class GameplayRedstoneFixture {
             if(state==null||state.at()<=entered||now-state.at()>500_000_000L||c.currentScreen!=null||
                     blocks.hasPendingAction()||!read(c.world).equals(state.states())||
                     state.slot()!=c.player.getInventory().selectedSlot||!state.item().equals(Registries.ITEM.getId(c.player.getMainHandStack().getItem()).getPath()))return;
-            if(resume)reopen(c,state);else build(c,state);
+            if(gates!=null)gates.tick(c,state);
+            else if(resume)reopen(c,state);else build(c,state);
         }catch(Exception e){finish(c,e.toString());}
     }
     private void build(MinecraftClient c,State s){
@@ -235,6 +246,127 @@ final class GameplayRedstoneFixture {
             default->throw new IllegalStateException("Invalid redstone reopen stage");
         }
     }
+    /** Two vanilla repeaters, one driving a lamp and one locking the first.
+     * The eastward input is switched off before save. The only remaining
+     * power source is on the northward locking line. */
+    private final class Repeaters {
+        private final BlockPos lamp=new BlockPos(3,65,1),main=lamp.west(),lever=main.west();
+        private final BlockPos side=main.south(),battery=side.south();
+        private final List<BlockPos> positions=List.of(lamp,main,lever,side,battery,
+                lamp.down(),main.down(),lever.down(),side.down(),battery.down());
+        private final List<BlockPos> order=List.of(lamp,battery,side,main,lever);
+        private final Vec3d dial=new Vec3d(2.5,65.06,1.5),handle=new Vec3d(1.5,65.17,1.5);
+        private final Vec3d sourceBase=new Vec3d(2.25,64,3.25);
+        private int lockedAt=-1,heldTicks;
+        private boolean groundRefused;
+        private String gate(int delay,boolean locked,boolean powered){
+            return "minecraft:repeater[delay="+delay+",facing=west,locked="+locked+",powered="+powered+"]";
+        }
+        private String lock(boolean on){
+            return "minecraft:repeater[delay=1,facing=south,locked=false,powered="+on+"]";
+        }
+        private boolean circuit(State s,String output,String diode,String input,String latch,String source,
+                                String outBase,String mainBase,String inBase,String sideBase,String powerBase){
+            var wanted=List.of(output,diode,input,latch,source,outBase,mainBase,inBase,sideBase,powerBase);
+            if(!s.states().equals(wanted)||s.powered()!=output.equals(LIT))return false;
+            var owned=blocks.ownedBlocks();
+            for(int i=0;i<positions.size();i++)
+                if(owned.contains(positions.get(i))==wanted.get(i).equals(AIR))return false;
+            return owned.size()==wanted.stream().filter(v->!v.equals(AIR)).count();
+        }
+        private boolean assembled(State s,int delay,boolean powered,String input,String latch,boolean batteryPresent){
+            return circuit(s,powered?LIT:DARK,gate(delay,latch.equals(lock(true)),powered),
+                    input,latch,batteryPresent?BLOCK:AIR,BASE,BASE,BASE,BASE,BASE);
+        }
+        private boolean held(State s){
+            if(!assembled(s,4,true,OFF,lock(true),true)){lockedAt=-1;return false;}
+            if(lockedAt<0)lockedAt=s.tick();
+            heldTicks=s.tick()-lockedAt;
+            return heldTicks>=12;
+        }
+        private boolean facing(MinecraftClient c,State s,Direction direction){
+            return c.player.getHorizontalFacing()==direction&&s.facing()==direction;
+        }
+        void tick(MinecraftClient c,State s){
+            if(resume){restore(c,s);return;}
+            switch(stage){
+                case 0->{if(blocks.ownedCount()==0)supply(c,"stone");}
+                case 1,2,3,4,5->{
+                    if(!holding(s,"stone")||blocks.ownedCount()!=stage-1)return;
+                    var p=order.get(stage-1);
+                    click(c,1,p.equals(battery)?sourceBase:Vec3d.ofBottomCenter(p.down()),true);
+                }
+                case 6->{if(circuit(s,AIR,AIR,AIR,AIR,AIR,BASE,BASE,BASE,BASE,BASE))supply(c,"redstone_lamp");}
+                case 7->{if(holding(s,"redstone_lamp"))click(c,1,Vec3d.ofBottomCenter(lamp),false);}
+                case 8->{if(s.states().getFirst().equals(DARK))supply(c,"redstone_block");}
+                case 9->{if(holding(s,"redstone_block"))click(c,1,Vec3d.ofBottomCenter(battery),false);}
+                case 10->{if(s.states().get(4).equals(BLOCK))supply(c,"repeater");}
+                case 11->{
+                    if(!holding(s,"repeater")||!facing(c,s,Direction.EAST))return;
+                    if(!groundRefused){
+                        // Height samples are walkable but cannot carry a redstone circuit.
+                        blocks.aim(aim(c,new Vec3d(2.5,64,-1.5),true));
+                        blocks.event(c,input(7,1));blocks.event(c,input(8,1));
+                        var result=blocks.evidence(c).get("last_result").getAsString();
+                        if(!"repeater_requires_owned_support".equals(result)||blocks.hasPendingAction()||blocks.ownedCount()!=7)
+                            throw new IllegalStateException("Unexpected bare-ground attempt "+result);
+                        groundRefused=true;
+                        return;
+                    }
+                    click(c,1,Vec3d.ofBottomCenter(main),false);
+                }
+                case 12,13,14,15,16,17,18->{
+                    int delay=(stage-12)%4+1;
+                    if(!assembled(s,delay,false,AIR,AIR,true))return;
+                    if(stage<=16&&!image(stage==16?"wrapped":"delay_"+delay,dial,main,s))return;
+                    click(c,1,dial,false);
+                }
+                case 19->{if(assembled(s,4,false,AIR,AIR,true))supply(c,"lever");}
+                case 20->{if(holding(s,"lever"))click(c,1,Vec3d.ofBottomCenter(lever),false);}
+                case 21->{if(assembled(s,4,false,OFF,AIR,true)&&image("idle",dial,main,s))click(c,1,handle,false);}
+                case 22->{
+                    if(!assembled(s,4,true,ON,AIR,true)||!image("driving",dial,main,s))return;
+                    heading=new Vec3d(0,0,-1);supply(c,"repeater");
+                }
+                case 23->{
+                    if(holding(s,"repeater")&&facing(c,s,Direction.NORTH))click(c,1,new Vec3d(2.08,65,2.86),false);
+                }
+                case 24->{if(assembled(s,4,true,ON,lock(true),true)&&image("locked",dial,main,s))click(c,1,handle,false);}
+                case 25->{if(held(s)&&image("held",dial,main,s))finish(c,null);}
+                default->throw new IllegalStateException("Unknown repeater stage");
+            }
+        }
+        private void restore(MinecraftClient c,State s){
+            switch(stage){
+                case 0->{
+                    if(!held(s)||!holding(s,"repeater")||!movement.evidence(c).get("resume_position_restored").getAsBoolean()||
+                            !image("resumed",dial,main,s))return;
+                    click(c,0,Vec3d.ofCenter(battery),false);
+                }
+                case 1->{
+                    if(assembled(s,4,false,OFF,lock(false),false)&&image("unlocked",dial,main,s))
+                        click(c,0,Vec3d.ofCenter(lever.down()),false);
+                }
+                case 2->{
+                    if(circuit(s,DARK,gate(4,false,false),AIR,lock(false),AIR,BASE,BASE,AIR,BASE,BASE))
+                        click(c,0,Vec3d.ofCenter(main.down()),false);
+                }
+                case 3->{
+                    if(circuit(s,DARK,AIR,AIR,lock(false),AIR,BASE,AIR,AIR,BASE,BASE)&&
+                            image("detached",new Vec3d(2.5,65.06,2.5),side,s))
+                        click(c,0,Vec3d.ofCenter(side.down()),false);
+                }
+                case 4->{
+                    if(circuit(s,DARK,AIR,AIR,AIR,AIR,BASE,AIR,AIR,AIR,BASE))
+                        click(c,0,sourceBase.add(0,.5,0),false);
+                }
+                case 5->{if(blocks.ownedCount()==2)click(c,0,Vec3d.ofCenter(lamp),false);}
+                case 6->{if(blocks.ownedCount()==1)click(c,0,Vec3d.ofCenter(lamp.down()),false);}
+                case 7->{if(circuit(s,AIR,AIR,AIR,AIR,AIR,AIR,AIR,AIR,AIR,AIR)&&image("cleared",dial,null,s))finish(c,null);}
+                default->throw new IllegalStateException("Unknown repeater resume stage");
+            }
+        }
+    }
     private void verifyGap(MinecraftClient c){
         var button=blocks.hoveredBlock(c,aim(c,FACE,false));var gap=blocks.hoveredBlock(c,aim(c,GAP,false));
         if(button==null||!button.getBlockPos().equals(WALL)||gap==null||!gap.getBlockPos().equals(LAMP)||
@@ -249,8 +381,8 @@ final class GameplayRedstoneFixture {
         for(int i=0;i<CELLS.size();i++)if(owned.contains(CELLS.get(i))==expected.get(i).equals(AIR))return false;
         return owned.size()==expected.stream().filter(item->!AIR.equals(item)).count();
     }
-    private static List<String> read(World world){
-        return CELLS.stream().map(p->GameplayBlocks.stateName(world.getBlockState(p))).toList();
+    private List<String> read(World world){
+        return cells.stream().map(p->GameplayBlocks.stateName(world.getBlockState(p))).toList();
     }
     private void observe(){
         if(!reading.compareAndSet(false,true))return;
@@ -261,8 +393,9 @@ final class GameplayRedstoneFixture {
                 if(!server.isOnThread()||p==null||p.getWorld()!=w||!save.saveName().equals(server.getSaveProperties().getLevelName()))
                     throw new IllegalStateException("Redstone server ownership changed");
                 observed.set(new State(System.nanoTime(),server.getTicks(),p.getInventory().selectedSlot,
-                        Registries.ITEM.getId(p.getMainHandStack().getItem()).getPath(),read(w),w.isReceivingRedstonePower(LAMP),
-                        w.getBlockState(REMOTE).isOf(Blocks.REDSTONE_LAMP)&&w.isReceivingRedstonePower(REMOTE)));
+                        Registries.ITEM.getId(p.getMainHandStack().getItem()).getPath(),read(w),w.isReceivingRedstonePower(cells.getFirst()),
+                        gates==null&&w.getBlockState(REMOTE).isOf(Blocks.REDSTONE_LAMP)&&w.isReceivingRedstonePower(REMOTE),
+                        p.getHorizontalFacing()));
             }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{reading.set(false);}
         });
     }
@@ -326,7 +459,7 @@ final class GameplayRedstoneFixture {
                     Files.writeString(directory.resolve("gameplay-redstone-fixture.json"),proof.toString(),StandardOpenOption.CREATE_NEW);
                     written=true;return;
                 }
-                GameplayWorkstationFiles.publishView(directory,identity,movement,++seq,EAST);Thread.sleep(25);
+                GameplayWorkstationFiles.publishView(directory,identity,movement,++seq,heading);Thread.sleep(25);
             }
         }catch(Exception e){failure.compareAndSet(null,e.toString());}
     }
@@ -340,6 +473,11 @@ final class GameplayRedstoneFixture {
         proof.addProperty("native_input_verified",false);proof.addProperty("direct_command_api_used",false);proof.addProperty("position_writes_used",false);
         proof.addProperty("registry_buttons_verified",buttons);proof.addProperty("registry_lever_states_verified",leverStates);proof.addProperty("registry_states_verified",states);
         proof.addProperty("registry_wire_states_verified",wireStates);
+        proof.addProperty("registry_repeater_states_verified",repeaterStates);
+        if(gates!=null){
+            proof.addProperty("held_lock_ticks",gates.heldTicks);
+            proof.addProperty("bare_ground_refused",gates.groundRefused);
+        }
         proof.addProperty("power_verified",error==null);proof.addProperty("gap_verified",gapVerified);
         proof.addProperty("render_pixels_verified",error==null);proof.addProperty("resume_verified",resume&&error==null);
         proof.add("submitted_commands",new Gson().toJsonTree(commands));proof.add("steps",steps);proof.add("blocks",blocks.evidence(c));

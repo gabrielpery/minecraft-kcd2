@@ -82,17 +82,20 @@ public final class GameplayBlocks {
     private final GameplayWorld save;private volatile GroundSurface surface;private final HudInputProtocol.Identity identity;
     private final GameplayBlocksLedger ledger;private final GameplayBlocksFiles files;
     private final Map<GameplayBlocksLedger.Cell,String> serverCells=new TreeMap<>();
-    // Server thread only. Block states are immutable. Cache just their
-    // canonical text and palette membership, never a position or shape.
-    private record StateInfo(String name,boolean supported,boolean requiresBlockEntity){}
+    // Server thread only. Cache immutable state traits, never a position,
+    // chunk or shape. The supporting face is still checked on every tick.
+    private record StateInfo(String name,boolean supported,boolean requiresBlockEntity,
+                             boolean wire,boolean repeater){}
     private final java.util.IdentityHashMap<BlockState,StateInfo> stateNames=new java.util.IdentityHashMap<>();
     private StateInfo serverInfo(BlockState state){
         var info=stateNames.get(state);
         if(info!=null)return info;
         String name=stateName(state);
         info=new StateInfo(name,worldBlocks?GameplayBlocksPalette.supportsState(name):state.isOf(Blocks.STONE),
-                GameplayBlocksPalette.requiresBlockEntity(name));
-        if(stateNames.size()>=256)stateNames.clear();
+                GameplayBlocksPalette.requiresBlockEntity(name),
+                state.isOf(Blocks.REDSTONE_WIRE),state.isOf(Blocks.REPEATER));
+        // Leave room for the occasional air/candidate state at full capacity.
+        if(stateNames.size()>=2*GameplayBlocksLedger.MAX_BLOCKS)stateNames.clear();
         stateNames.put(state,info);
         return info;
     }
@@ -123,7 +126,7 @@ public final class GameplayBlocks {
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,tntIgnitions;
     private String lastResult="starting";
-    private long buttonPresses,leverToggles,wireToggles;
+    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
     private long lastPlacementHintAt,earlyActions;
     private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
@@ -306,6 +309,7 @@ public final class GameplayBlocks {
             case "unsupported_block_item" -> "MineCome cannot place this block yet.";
             case "unsupported_placement_state" -> "Try a different orientation or support.";
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
+            case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
             case "terrain_hit_outside_capture", "outside_build_coverage_or_reach" -> "Move closer or wait for the ground to load.";
@@ -358,7 +362,7 @@ public final class GameplayBlocks {
         if(!sameStack(player,plan))return false;
         var selected=select(world,player,plan.aim(),plan.action(),serverCells.keySet());
         if(!same(selected,plan.selection())||
-           (plan.action()==1&&!placementState(player,selected).equals(plan.expectedState()))||
+           (plan.action()==1&&!GameplayBlocksPalette.samePlacementRequest(plan.expectedState(),placementState(player,selected)))||
            (plan.action()==BLOCK_USE&&!useTargetMatches(plan,targetState)))return false;
         if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
             // A saved falling anvil can enter simulation between the render
@@ -411,13 +415,15 @@ public final class GameplayBlocks {
     private void confirmIfReady(MinecraftClient client,Observation observed,long now){
         if(observed!=null&&observed.confirmed()==pending.id()){
             String actual=state(client.world,pending.selection().target());
-            if(expectedStateMatches(pending,actual)&&
-                    (pending.action()!=1&&!GameplayBlocksPalette.wireState(pending.expectedState())||actual.equals(observed.targetState()))){
+            boolean exact=pending.action()==1||GameplayBlocksPalette.wireState(pending.expectedState())||
+                    GameplayBlocksPalette.repeaterState(pending.expectedState());
+            if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
                 else if(pending.action()==BLOCK_USE){
                     if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
+                    else if(GameplayBlocksPalette.repeaterState(pending.expectedState()))repeaterAdjustments++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
@@ -435,7 +441,7 @@ public final class GameplayBlocks {
     }
     private static boolean renderChange(Plan plan){
         return plan.action()==1||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
-                (GameplayBlocksPalette.switchState(plan.expectedState())||GameplayBlocksPalette.wireState(plan.expectedState()));
+                GameplayBlocksPalette.circuitUse(plan.expectedState());
     }
     /** Observe a result between ticks without advancing mining or issuing
      * another action. Survival breaking and workstation screens stay on tick. */
@@ -461,7 +467,8 @@ public final class GameplayBlocks {
         try{
             var p=pending;if(!p.aim().fresh(System.currentTimeMillis(),now))throw new IllegalArgumentException("aim_expired_before_dispatch");
             var selected=select(client.world,client.player,p.aim(),p.action(),owned.get().keySet());
-            if(!same(selected,p.selection())||!sameStack(client.player,p)||(p.action()==1&&!placementState(client.player,selected).equals(p.expectedState()))||
+            if(!same(selected,p.selection())||!sameStack(client.player,p)||
+                (p.action()==1&&!GameplayBlocksPalette.samePlacementRequest(p.expectedState(),placementState(client.player,selected)))||
                 (p.action()==BLOCK_USE&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
             // Pinned CraftingTableBlock/AbstractFurnaceBlock/BarrelBlock.onUse return SUCCESS
             // on the client and open their actual server handlers. interactBlock
@@ -527,6 +534,10 @@ public final class GameplayBlocks {
             // RedstoneWireBlock.onUse may PASS even on a cross that stays
             // connected. ClientPlayerInteractionManager.interactBlockInternal
             // would then use the held item without an admitted placement.
+            // RepeaterBlock.onUse (0..39) returns PASS without build rights.
+            // Do not let that fall through to an unadmitted item placement.
+            if(action==BLOCK_USE&&hitState.isOf(Blocks.REPEATER)&&!player.getAbilities().allowModifyWorld)
+                throw new IllegalArgumentException("repeater_use_unavailable");
             if(action==BLOCK_USE&&hitState.isOf(Blocks.REDSTONE_WIRE)&&
                     (!player.getMainHandStack().isEmpty()||!player.getAbilities().allowModifyWorld||
                             !GameplayBlocksPalette.wireShapeEditable(stateName(hitState))))
@@ -669,7 +680,7 @@ public final class GameplayBlocks {
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
-        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
+        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -717,11 +728,14 @@ public final class GameplayBlocks {
                 container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
     private static boolean useTargetMatches(Plan plan,String actual){
-        return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual);
+        return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual)||
+                GameplayBlocksPalette.sameRepeater(plan.expectedState(),actual);
     }
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
+        if(GameplayBlocksPalette.repeaterState(plan.expectedState()))
+            return GameplayBlocksPalette.repeaterCycle(plan.expectedState(),actual);
         if(GameplayBlocksPalette.wireState(plan.expectedState()))
             return GameplayBlocksPalette.wireToggle(plan.expectedState(),actual);
         if(GameplayBlocksPalette.switchState(plan.expectedState()))
@@ -809,7 +823,7 @@ public final class GameplayBlocks {
                     }
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
                         if(plan.action()==BLOCK_USE){
-                            if(GameplayBlocksPalette.switchState(plan.expectedState())||GameplayBlocksPalette.wireState(plan.expectedState())||
+                            if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
                             if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();owned.set(Map.copyOf(serverCells));
@@ -837,8 +851,8 @@ public final class GameplayBlocks {
                 else{
                     boolean changed=!value.equals(entry.getValue());
                     if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,returned))throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
-                    if(GameplayBlocksPalette.wireState(value)&&!solidWireSupport(world,position,serverCells))
-                        throw new IllegalStateException("Owned wire lost its confirmed support");
+                    if((info.repeater||info.wire)&&!circuitSupport(world,position,serverCells,info.repeater))
+                        throw new IllegalStateException("Owned circuit component lost its confirmed support");
                     if(info.requiresBlockEntity)retainBlockEntity(world,c);
                     if(changed){entry.setValue(value);reconciled=true;}
                 }
@@ -913,6 +927,7 @@ public final class GameplayBlocks {
         j.addProperty("button_presses",buttonPresses);
         j.addProperty("lever_toggles",leverToggles);
         j.addProperty("wire_toggles",wireToggles);
+        j.addProperty("repeater_adjustments",repeaterAdjustments);
         j.addProperty("early_actions",earlyActions);
         j.add("queue_to_dispatch",queueToDispatch.json());
         j.add("queue_to_confirmation",queueToConfirmation.json());
@@ -934,13 +949,14 @@ public final class GameplayBlocks {
     }
     private static boolean finite(Vec3d v){return Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     private boolean supported(BlockState state){return worldBlocks?GameplayBlocksPalette.supportsState(stateName(state)):state.isOf(Blocks.STONE);}
-    /** RedstoneWireBlock.canRunOnTop checks the full top face. Restrict
-     * this to an actual loaded, owned foundation, never the heightfield.
-     * The support can be a lamp whose light changes with the circuit. */
-    private static boolean solidWireSupport(World world,BlockPos wire,Map<GameplayBlocksLedger.Cell,String> cells){
-        var support=wire.down();
+    /** RedstoneWireBlock.canRunOnTop checks the full top face. The repeater
+     * uses AbstractRedstoneGateBlock.canPlaceAt/Above (Yarn 1.21.1+build.3)
+     * for its rigid top. Both need a real, loaded and owned foundation. */
+    private static boolean circuitSupport(World world,BlockPos component,Map<GameplayBlocksLedger.Cell,String> cells,boolean gate){
+        var support=component.down();
         if(!GameplayChunks.loaded(world,support)||!cells.containsKey(cell(support)))return false;
-        return world.getBlockState(support).isSideSolidFullSquare(world,support,Direction.UP);
+        return gate?Blocks.REPEATER.getDefaultState().canPlaceAt(world,component):
+                world.getBlockState(support).isSideSolidFullSquare(world,support,Direction.UP);
     }
     private String placementState(PlayerEntity player,Selection selected){
         var stack=player.getMainHandStack();
@@ -948,12 +964,14 @@ public final class GameplayBlocks {
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
         // Yarn 1.21.1+build.3 Items registers REDSTONE as an AliasedBlockItem
         // for REDSTONE_WIRE. Keep the vanilla stack and placement packet.
-        if(item.getBlock()==Blocks.REDSTONE_WIRE){
+        boolean gate=item.getBlock()==Blocks.REPEATER;
+        if(gate||item.getBlock()==Blocks.REDSTONE_WIRE){
             var world=player.getWorld();var target=selected.target();var confirmed=owned.get();
-            if(!stack.isOf(Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
-                    !solidWireSupport(world,target,confirmed)||!state(world,target.down()).equals(confirmed.get(cell(target.down()))))
-                throw new IllegalArgumentException("wire_requires_owned_solid_support");
-            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_wire_override");
+            if(!stack.isOf(gate?Items.REPEATER:Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
+                    !circuitSupport(world,target,confirmed,gate)||!state(world,target.down()).equals(confirmed.get(cell(target.down()))))
+                throw new IllegalArgumentException(gate?"repeater_requires_owned_support":"wire_requires_owned_solid_support");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)
+                throw new IllegalArgumentException(gate?"invalid_repeater_override":"invalid_wire_override");
         }
         // Pinned ItemPlacementContext/BlockItem placement: replacement, half,
         // facing, stair neighbors and collision stay under vanilla control.

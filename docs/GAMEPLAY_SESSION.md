@@ -500,7 +500,7 @@ This proves that command path; it is not a human typing-speed or flight check.
 ### Redstone and supported surfaces
 
 The Play palette includes redstone blocks, redstone lamps, all thirteen vanilla
-button types, levers and redstone dust. On sampled slopes Explore snaps the
+button types, levers, repeaters and redstone dust. On sampled slopes Explore snaps the
 bottom of a full cube to the nearest grid level so that most of its side
 stays exposed. This can leave a small gap or overlap on uneven ground.
 Use a solid Minecraft block for a wall
@@ -508,16 +508,26 @@ or ceiling mount. Buttons and levers can also sit on sampled ground. Right-click
 a switch to use it. Buttons release on Minecraft's normal schedule. Breaking
 the supporting block can detach attached components.
 
-Place redstone dust on a solid, owned Minecraft support. Sampled KCD2 ground
-has a height and collision but no vanilla block face for wire connectivity.
-Right-click an isolated dot or cross with an empty hand to change its shape.
-Other components such as repeaters and pistons are outside the current
-palette. TNT keeps its separate ignition rules.
+Build a foundation with Minecraft blocks before placing **dust or repeaters**.
+Sampled KCD2 ground has a height and collision but no vanilla block face
+for a circuit. Right-click isolated dust with an empty hand to switch
+between a dot and a cross.
+
+For a working repeater circuit, place three solid blocks in a row. Stand
+at the input end and look along the row. Put a lever on the first block,
+a repeater on the middle one and a lamp on the last one. The repeater
+sends power away from you. Right-click it to cycle through the four delays.
+Powering a second repeater pointing into its side locks its current output.
+Removing the side signal lets the first repeater follow its input again.
+Comparators and pistons remain unsupported. TNT keeps its separate ignition rules.
 
 `./scripts/Test-GameplayRedstone.ps1` uses an isolated actual Minecraft
 world and reopens it. It verifies the installed state space, lamp and
 switch changes, dust power, support removal, rendering and persistence.
-It does not require KCD2 or physical input.
+Add `-Repeaters` for the two-repeater circuit, locked save and recovery,
+and the bare-ground rejection. Both tests run hidden without KCD2 or
+physical input. For an offline check of a captured run use
+`-VerifyEvidenceDirectory <folder>` with the same mode.
 
 ### Other supported blocks
 

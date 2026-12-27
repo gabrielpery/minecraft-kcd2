@@ -1,6 +1,6 @@
 # Two isolated Creative launches. Recheck their receipts and captured pixels without starting another client.
 [CmdletBinding(DefaultParameterSetName='Launch')]
-param([Parameter(ParameterSetName='Launch')][string]$JavaHome='C:/Program Files/Java/jdk-24',
+param([switch]$Repeaters,[Parameter(ParameterSetName='Launch')][string]$JavaHome='C:/Program Files/Java/jdk-24',
       [Parameter(ParameterSetName='Launch')][string]$ReceiverPath,
       [Parameter(ParameterSetName='Verify',Mandatory)][string]$VerifyEvidenceDirectory)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -60,8 +60,29 @@ $expected=@{
  lever_relit=@($lit,$oak,$air,$air,$on)
  cleared=@($air,$air,$air,$air,$air)
 }
+$phases='redstone','redstone-resume'
+if($Repeaters){
+ $phases='redstone-gates','redstone-gates-resume'
+ $delays=@(1..4|ForEach-Object {"minecraft:repeater[delay=$_,facing=west,locked=false,powered=false]"})
+ $side='minecraft:repeater[delay=1,facing=south,locked=false,powered=false]'
+ $sideOn=$side.Replace('powered=false','powered=true')
+ $active=$delays[3].Replace('powered=false','powered=true')
+ $locked=$active.Replace('locked=false','locked=true')
+ $expected=@{
+  idle=@($dark,$delays[3],$off,$air,$power,$base,$base,$base,$base,$base)
+  driving=@($lit,$active,$on,$air,$power,$base,$base,$base,$base,$base)
+  locked=@($lit,$locked,$on,$sideOn,$power,$base,$base,$base,$base,$base)
+  held=@($lit,$locked,$off,$sideOn,$power,$base,$base,$base,$base,$base)
+  unlocked=@($dark,$delays[3],$off,$side,$air,$base,$base,$base,$base,$base)
+  detached=@($dark,$air,$air,$side,$air,$base,$air,$air,$base,$base)
+  cleared=@($air)*10
+ }
+ foreach($n in 1..4){$expected["delay_$n"]=@($dark,$delays[$n-1],$air,$air,$power,$base,$base,$base,$base,$base)}
+ $expected.wrapped=$expected.delay_1
+ $expected.resumed=$expected.held
+}
 $proofs=@()
-foreach($phase in 'redstone','redstone-resume'){
+foreach($phase in $phases){
  $d=Join-Path $directory $phase
  if(-not $verify){
   $guest=@{FixturePhase=$phase;WorldBlocks=$true;JavaHome=$JavaHome;EvidenceDirectory=$d
@@ -75,7 +96,7 @@ foreach($phase in 'redstone','redstone-resume'){
  $f=$s.fixture;$b=$s.blocks;$m=$s.movement
  if($receipt.kind -cne 'minecome_gameplay_guest_session_v1' -or $receipt.fixture -cne $phase -or
     $receipt.run -cne $s.run -or $receipt.result -cne 'passed' -or -not $receipt.normal_client_exit -or
-    $receipt.kcd_connected -or -not $receipt.world_blocks -or $s.new_world -ne ($phase -ceq 'redstone') -or
+    $receipt.kcd_connected -or -not $receipt.world_blocks -or $s.new_world -ne ($phase -ceq $phases[0]) -or
     $s.failure -or -not $s.world_blocks_enabled -or -not $s.controls_released -or -not $s.normal_shutdown_requested -or
     $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-RedstoneHash $patch) -cne $hash -or
     $m.failure -or -not $m.cleanup_complete -or -not $m.terrain_cells_valid -or
@@ -84,13 +105,39 @@ foreach($phase in 'redstone','redstone-resume'){
     $b.persisted_revision -ne $b.revision -or $b.minecraft_blocks_removed_on_stop -ne 0){
   throw "Invalid terrain, shutdown or persistence in $phase."
  }
+ # Historical saved results predate the 64 repeater states. New launches
+ # must always prove the full installed registry.
+ $registry=($verify -and !$Repeaters -and $f.registry_states_verified -eq 1635) -or
+    ($f.registry_states_verified -eq 1699 -and $f.registry_repeater_states_verified -eq 64)
  if($f.kind -cne 'minecome_gameplay_redstone_fixture_v1' -or $f.mode -cne $phase -or $f.result -cne 'passed' -or
     $f.failure -or $f.world_id -cne $s.world_id -or -not $f.actual_minecraft -or -not $f.standalone_scripted -or
     $f.native_input_verified -or $f.live_kcd_verified -or $f.direct_command_api_used -or $f.position_writes_used -or
     $f.registry_buttons_verified -ne 13 -or $f.registry_lever_states_verified -ne 24 -or
-    $f.registry_wire_states_verified -ne 1296 -or $f.registry_states_verified -ne 1635 -or
-    -not $f.power_verified -or -not $f.gap_verified -or -not $f.render_pixels_verified){throw "Invalid $phase scope or redstone proof."}
- if($phase -ceq 'redstone'){
+    $f.registry_wire_states_verified -ne 1296 -or !$registry -or
+    -not $f.power_verified -or (!$Repeaters -and !$f.gap_verified) -or -not $f.render_pixels_verified){throw "Invalid $phase scope or redstone proof."}
+ if($Repeaters){
+  if($f.held_lock_ticks -lt 12 -or $b.button_presses -ne 0 -or $b.wire_toggles -ne 0 -or
+     $b.rejections -ne [int]($phase -ceq $phases[0]) -or $f.bare_ground_refused -ne ($phase -ceq $phases[0]) -or
+     $b.cancellations -ne 0){throw "Repeater support, lock or action evidence differs for $phase."}
+  if($phase -ceq $phases[0]){
+   $names=@('delay_1','delay_2','delay_3','delay_4','wrapped','idle','driving','locked','held')
+   $items=@('stone','redstone_lamp','redstone_block','repeater','lever','repeater')|ForEach-Object {"/item replace entity @s hotbar.0 with minecraft:$_"}
+   if($f.resume_verified -or $b.owned_count -ne 10 -or $b.places -ne 10 -or $b.breaks -ne 0 -or
+      $b.lever_toggles -ne 2 -or $b.repeater_adjustments -ne 7 -or ($f.submitted_commands -join '|') -cne ($items -join '|') -or
+      @($f.images[0..3].world_sha256|Sort-Object -Unique).Count -ne 4 -or
+      $f.images[5].world_sha256 -ceq $f.images[6].world_sha256 -or $f.images[6].world_sha256 -ceq $f.images[7].world_sha256){
+    throw 'Expected four visible delays, a powered lamp and a locked gate after removing the input signal.'
+   }
+  }else{
+   $names=@('resumed','unlocked','detached','cleared')
+   if(!$f.resume_verified -or !$m.resume_position_restored -or $f.world_id -cne $proofs[0].world_id -or
+      $f.player_id -cne $proofs[0].player_id -or $s.run -ceq $proofs[0].run -or $b.owned_count -ne 0 -or
+      $b.places -ne 0 -or $b.breaks -ne 7 -or $b.lever_toggles -ne 0 -or $b.repeater_adjustments -ne 0 -or
+      @($f.submitted_commands).Count -ne 0 -or $f.images[0].world_sha256 -ceq $f.images[1].world_sha256){
+    throw 'Expected command-free lock recovery, unlock, support loss and cleanup.'
+   }
+  }
+ }elseif($phase -ceq 'redstone'){
   $names=@('wall','pressed','released','floor','floor_pressed','powered','lever_off','lever_on','wire_cross','wire_dot','wire_power','wire_dark','wire_saved')
   $items=@('redstone_lamp','oak_button','stone_button','redstone_block','lever','redstone_lamp','stone','redstone','lever')|ForEach-Object {"/item replace entity @s hotbar.0 with minecraft:$_"}
   if($f.resume_verified -or $b.owned_count -ne 8 -or $b.places -ne 9 -or $b.breaks -ne 1 -or $b.button_presses -ne 2 -or
@@ -122,8 +169,14 @@ foreach($phase in 'redstone','redstone-resume'){
      (Get-RedstoneHash (Join-Path $d $image.world_file)) -cne $image.world_sha256 -or
      (Get-RedstoneHash (Join-Path $d $image.file)) -cne $image.sha256){throw "Invalid signal, states or frame for $name."}
  }
- $proofs+=[ordered]@{phase=$phase;run=$s.run;world_id=$s.world_id;player_id=$f.player_id;steps=$f.steps
+ $record=[ordered]@{phase=$phase;run=$s.run;world_id=$s.world_id;player_id=$f.player_id;steps=$f.steps
   button_presses=$b.button_presses;lever_toggles=$b.lever_toggles;wire_toggles=$b.wire_toggles;places=$b.places;breaks=$b.breaks;session_sha256=(Get-RedstoneHash $sessionFile)}
+ if($Repeaters){
+  $record.repeater_adjustments=$b.repeater_adjustments
+  $record.held_lock_ticks=$f.held_lock_ticks
+  $record.bare_ground_refused=$f.bare_ground_refused
+ }
+ $proofs+=$record
 }
 if(-not $verify){
  [ordered]@{schema=1;kind='minecome_gameplay_redstone_verification_v1';result='passed';run=$run;actual_minecraft=$true

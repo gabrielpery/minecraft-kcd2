@@ -41,6 +41,32 @@ edge passed. The reopened world had no stale hint. This was a standalone
 guest test with a delayed terrain fixture. It did not exercise physical input or composition.
 Evidence `gameplay-terrain-20261227-203844-4719ca107ef544a5bd9de6e02cccc48d`.
 
+**Repeaters.** Play now accepts the 64 canonical repeater states. Use a
+solid Minecraft foundation. Vanilla decides direction, delay, power and
+side locking. A side lock may change while Minecraft evaluates a placement.
+The bridge still checks direction and delay, and waits for client and
+integrated server agreement on the resulting state. The controller caches
+the block type and rechecks the actual support each tick.
+
+- The hidden test placed ten blocks, cycled all four delays, wrapped to
+  one and returned to four. A second repeater held the lamp on after
+  the lever switched off. The lock survived longer than the maximum
+  repeater delay both before and after reopening. Breaking the power
+  source released the lock. Seven breaks plus support loss cleared all
+  ten positions. The one deliberate placement on sampled ground failed
+  without dispatch and a subsequent supported placement succeeded.
+- The fixture checked the 1,699 installed states in the redstone test,
+  including outlines and collision for all 64 repeater states. All 4,096
+  pairs of repeater states were also tested offline. Seven altered test
+  records failed verification, covering changed states, command, image,
+  world startup, ground refusal and time under lock.
+- The only commands supplied hotbar items. Rendering, inventory actions
+  and the server ran in Minecraft. A KCD2 session with repeaters remains
+  unverified. See [the circuit example and test flags](GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).
+  Local evidence `gameplay-redstone-20261227-222511-145849ccb99e40f684549d0d78f38a8c`.
+  The original button, lever, wire and lamp test also passed on the same
+  build in `gameplay-redstone-20261227-222601-abb72dcd1d4043da8470777e75c57f1d`.
+
 **Separate Minecraft runs.** The redstone test covers all thirteen button
 materials, lamps, redstone blocks, levers, wire, support loss, detachment,
 power propagation, rendering and a command-free reopen. Before and after

@@ -137,6 +137,7 @@ public final class GameplayBlocksTests {
         cameraCollisionTests();
         renderStateTests();
         renderChunkTests();
+        repeaterTests();
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
@@ -184,6 +185,41 @@ public final class GameplayBlocksTests {
         check(partial.size()==1&&partial.get(near)==replacement,"Unloading and a new prediction immediately hide previously drawn states");
         check(cache.snapshot(Map.of(c,"wood"),world).equals(Map.of(pending,wood)),"Ledger revision overrides unchanged observations and removes revoked cells");
         check(cache.snapshot(Map.of(),world).isEmpty(),"Empty ownership clears the render snapshot");
+    }
+    private static void repeaterTests(){
+        var gates=new HashSet<String>();
+        check(GameplayBlocksPalette.blockIds().contains("minecraft:repeater")&&
+            GameplayBlocksPalette.supportsBlock("minecraft:repeater"),"Repeater in build palette");
+        for(var facing:List.of("north","south","east","west"))for(int delay=1;delay<=4;delay++)
+            for(boolean locked:List.of(false,true))for(boolean powered:List.of(false,true)){
+                String state="minecraft:repeater[delay="+delay+",facing="+facing+",locked="+locked+",powered="+powered+"]";
+                check(gates.add(state)&&GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.circuitUse(state)&&
+                    !GameplayBlocksPalette.requiresBlockEntity(state),"Supported repeater state "+state);
+            }
+        for(var before:gates){
+            for(var after:gates){
+                // Lock and power changes are independent of orientation and delay.
+                String a=before.substring(0,before.indexOf(",locked="));
+                String b=after.substring(0,after.indexOf(",locked="));
+                boolean same=a.equals(b);
+                int delay=Integer.parseInt(a.substring(a.indexOf('=')+1,a.indexOf(',')));
+                boolean next=a.replace("delay="+delay,"delay="+(delay%4+1)).equals(b);
+                boolean locksOnly=before.equals(after)||same&&!before.contains("powered=true")&&!after.contains("powered=true");
+                check(GameplayBlocksPalette.samePlacementRequest(before,after)==locksOnly,"Only the side lock may race a placement request");
+                check(GameplayBlocksPalette.placementMatches(before,after)==same,"Placement must preserve delay and direction");
+                check(GameplayBlocksPalette.repeaterCycle(before,after)==next,"Only one delay change per use");
+                for(boolean reload:List.of(false,true))check(GameplayBlocksLedger.canReconcileChange(before,after,reload)==(same||next),
+                    "Allow only signal updates or one valid delay step");
+            }
+            for(var bad:List.of("minecraft:repeater",before.replaceFirst("delay=.","delay=0"),before.replaceFirst("delay=.","delay=5"),
+                before.replaceFirst("facing=[a-z]+","facing=up"),before.replace("locked=",""),before.replace("powered=","POWERED=")))
+                check(!GameplayBlocksPalette.supportsState(bad)&&!GameplayBlocksPalette.repeaterState(bad),"Malformed repeater state rejected");
+            for(var other:List.of("minecraft:redstone_block","minecraft:redstone_lamp[lit=true]","minecraft:stone"))
+                check(!GameplayBlocksLedger.canReconcileChange(before,other,false)&&
+                    !GameplayBlocksLedger.canReconcileChange(other,before,true),"No substitutions for repeaters");
+        }
+        check(!GameplayBlocksPalette.repeaterCycle(null,null)&&!GameplayBlocksPalette.sameRepeater(null,null),"Absent state is not a repeater");
+        check(GameplayBlocks.placementHint("repeater_requires_owned_support").contains("solid"),"Support feedback");
     }
     private static void renderChunkTests(){
         record Chunk(int x,int z){}
@@ -244,6 +280,8 @@ public final class GameplayBlocksTests {
         var ids=GameplayBlocksPalette.blockIds();
         String power="minecraft:redstone_block",lamp="minecraft:redstone_lamp",lit=lamp+"[lit=true]",dark=lamp+"[lit=false]";
         check(ids.contains(power)&&ids.contains(lamp)&&GameplayBlocksPalette.supportsBlock(power)&&GameplayBlocksPalette.supportsBlock(lamp),"Redstone source and receiver admitted");
+        check(!GameplayBlocksPalette.samePlacementRequest(lit,dark)&&GameplayBlocksPalette.samePlacementRequest(lit,lit),
+                "Lock races do not weaken other placement requests");
         check(GameplayBlocksPalette.placementMatches(lit,dark)&&GameplayBlocksPalette.placementMatches(dark,lit),
                 "A power change between dispatch and placement preserves lamp ownership");
         for(String other:List.of(power,lamp,lamp+"[lit=True]","minecraft:air","minecraft:stone","minecraft:lever[face=floor,facing=east,powered=true]"))
