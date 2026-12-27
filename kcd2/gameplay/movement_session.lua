@@ -584,7 +584,7 @@ end
 -- most one unused tick from the immediately preceding interval. Consume it
 -- once. Do not pool the fixed tolerance, bank idle time, carry credit over
 -- lifecycle changes or change a diagnostic profile's speed checks.
-local function motion_window(p,target,source_ms,lifecycle,gliding,falling)
+local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling)
  local last=p.latest
  local elapsed=source_ms-last.source_ms
  local glide=gliding==true or last.gliding
@@ -593,7 +593,12 @@ local function motion_window(p,target,source_ms,lifecycle,gliding,falling)
  local d=distance(target,last.target)
  local spent=d*1000/speed
  local buffered=p.flight and p.allow_perspective and not p.lifecycle and not lifecycle
- local extra=buffered and elapsed<90 and (gliding==true)==last.gliding and (last.spare or 0) or 0
+ -- The latest-only file may coalesce a full tick. Across that interval
+ -- preserve any unspent time for the next observation without raising
+ -- this gap's displacement limit. A sequence gap alone grants no credit.
+ local credit=buffered and (gliding==true)==last.gliding and (last.spare or 0) or 0
+ local extra=elapsed<90 and credit or 0
+ local carry=seq>last.seq+1 and elapsed<=150 and credit or extra
  local budget=(elapsed+extra)*.001
  local ok=d<=.5+speed*budget
  if fall and not glide then
@@ -609,7 +614,7 @@ local function motion_window(p,target,source_ms,lifecycle,gliding,falling)
  -- three observations. Carry only unspent time through the middle
  -- one, never more than a single 20 Hz tick. A moving sample always
  -- consumes at least one tick, even when vertical/lateral travel is tiny.
- if buffered then spare=math.min(50,math.max(0,elapsed+extra-(d==0 and 0 or math.max(50,spent)))) end
+ if buffered then spare=math.min(50,math.max(0,elapsed+carry-(d==0 and 0 or math.max(50,spent)))) end
  return ok,spare,d>.5+speed*elapsed*.001 and not fall
 end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling)
@@ -647,7 +652,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  end
  local spare=0
  if not reason and not relocate and p.latest then
-  local ok,remaining,used=motion_window(p,target,source_ms,lifecycle,gliding,falling)
+  local ok,remaining,used=motion_window(p,target,seq,source_ms,lifecycle,gliding,falling)
   if not ok then reason='source_velocity_invalid'
   elseif used then p.batched_steps=(p.batched_steps or 0)+1 end
   spare=remaining
@@ -709,7 +714,9 @@ function MineCome.GameplayMovementSample(run,seq,with_aim)
  local s,t=snapshot(),clock();local reason=safe(s,p)
  if not t or t<p.last_clock or t>=p.deadline then reason='clock_or_deadline' end
  if reason then finish(p,reason);return false,reason end
- p.view_sequence=seq
+ -- This is a latest-only channel. An earlier unready camera must not
+ -- publish its aim over a newer sample that completed synchronously.
+ p.view_sequence=seq;p.pending_view=nil
  local request={seq=seq,with_aim=with_aim==true}
  if sample_view(p,s,request) then return true,'sampled' end
  p.pending_view=request;return true,'camera_pending'
@@ -724,7 +731,8 @@ function MineCome_GameplayMovementTick(data)
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
- if p.pending_view and sample_view(p,s,p.pending_view) then p.pending_view=nil
+ if p.pending_view then
+  if sample_view(p,s,p.pending_view) then p.pending_view=nil end
  elseif p.allow_perspective and p.camera_owned then admit_view(p,s) end
  if p.latest then
   local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))

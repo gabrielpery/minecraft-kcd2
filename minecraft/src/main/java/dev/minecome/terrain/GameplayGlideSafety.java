@@ -18,7 +18,8 @@ public final class GameplayGlideSafety {
         final ClientPlayerEntity player;
         final ClientWorld world;
         GroundSurface surface;
-        boolean held=true;
+        boolean held=true,joining;
+        long joinHolds;
         long travelTicks,heldTicks,stepChecks,acceptedSteps,boundaryHolds,clippedSteps;
         String lastReason="held";
         Ownership(ClientPlayerEntity player,GroundSurface surface){this.player=player;world=(ClientWorld)player.getWorld();this.surface=surface;}
@@ -28,6 +29,17 @@ public final class GameplayGlideSafety {
         requireLocal(player);Objects.requireNonNull(surface);
         if(owner!=null)throw new IllegalStateException("Existing glide safety owner preserved");
         owner=new Ownership(player,surface);
+    }
+    /** World data can arrive many ticks before the loading screen clears.
+     * Hold only this owned aerial rejoin until the server restores its checkpoint.
+     * The first position packet can arrive before equipment and flying flags. */
+    static void installJoining(ClientPlayerEntity player,GroundSurface surface){
+        install(player,surface);owner.joining=true;
+    }
+    static void finishJoining(ClientPlayerEntity player){
+        requireLocal(player);var own=owned(player);
+        if(own==null||!own.joining)throw new IllegalStateException("Aerial join owner changed");
+        own.joining=false;
     }
     public static boolean setHeld(ClientPlayerEntity player,boolean held){
         var own=owned(player);if(own==null)return false;
@@ -56,7 +68,9 @@ public final class GameplayGlideSafety {
     }
     /** HEAD cancellation keeps vanilla from regenerating drift during a UI/lease hold. */
     public static boolean holdTravel(LivingEntity entity){
-        var own=owned(entity);if(own==null||!entity.isFallFlying())return false;
+        var own=owned(entity);if(own==null)return false;
+        if(own.joining){own.joinHolds++;return true;}
+        if(!entity.isFallFlying())return false;
         own.travelTicks++;
         if(own.held){own.heldTicks++;own.lastReason="held";return true;}
         var velocity=entity.getVelocity();
@@ -121,7 +135,8 @@ public final class GameplayGlideSafety {
     private static boolean finite(Vec3d vector){return vector!=null&&Double.isFinite(vector.x)&&Double.isFinite(vector.y)&&Double.isFinite(vector.z);}
     public static JsonObject evidence(){
         var j=new JsonObject();var own=owner;j.addProperty("installed",own!=null);
-        if(own!=null){j.addProperty("clipped_steps",own.clippedSteps);j.addProperty("held",own.held);j.addProperty("travel_ticks",own.travelTicks);j.addProperty("held_ticks",own.heldTicks);
+        if(own!=null){j.addProperty("join_holds",own.joinHolds);j.addProperty("joining",own.joining);
+            j.addProperty("clipped_steps",own.clippedSteps);j.addProperty("held",own.held);j.addProperty("travel_ticks",own.travelTicks);j.addProperty("held_ticks",own.heldTicks);
             j.addProperty("step_checks",own.stepChecks);j.addProperty("accepted_steps",own.acceptedSteps);j.addProperty("boundary_holds",own.boundaryHolds);j.addProperty("last_reason",own.lastReason);}
         return j;
     }

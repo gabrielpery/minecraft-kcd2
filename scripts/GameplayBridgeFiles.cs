@@ -6,15 +6,33 @@ namespace MineCome.Probes {
     public static class GameplayPoseFields {
         static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
         // One handle owns the length and the contents, even across replacement.
-        public static string Snapshot(string path, int maximum) {
-            using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,
-                System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
-            long length = file.Length;
+        public static string Snapshot(string path, int maximum, string previous = null) {
+            if (maximum < 2 || maximum > 20480) throw new ArgumentOutOfRangeException(nameof(maximum));
+            using var handle = System.IO.File.OpenHandle(path, System.IO.FileMode.Open, System.IO.FileAccess.Read,
+                System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+            long length = System.IO.RandomAccess.GetLength(handle);
             if (length < 2 || length > maximum) throw new System.IO.InvalidDataException("Gameplay pose exceeds its byte bound.");
-            var bytes = new byte[length];
-            file.ReadExactly(bytes);
-            if (file.ReadByte() != -1) throw new System.IO.InvalidDataException("Gameplay pose changed size.");
-            return Utf8.GetString(bytes);
+            // Include the overflow probe in the same read. The single file
+            // handle still pins the snapshot across atomic replacements.
+            Span<byte> bytes = stackalloc byte[(int)length + 1];
+            int used = System.IO.RandomAccess.Read(handle, bytes, 0);
+            if (used != length) throw new System.IO.InvalidDataException("Gameplay pose changed size.");
+            // Avoid allocating another JSON string only if the full, strictly
+            // decoded value equals the previous one. All caller-side identity,
+            // sequence, bounds and time checks are unchanged.
+            if (previous != null && previous.Length == used) {
+                char[] rented = null;
+                Span<char> decoded = used <= 4096 ? stackalloc char[used] :
+                    (rented = System.Buffers.ArrayPool<char>.Shared.Rent(used));
+                try {
+                    int count = Utf8.GetChars(bytes.Slice(0, used), decoded);
+                    var value = decoded.Slice(0, count);
+                    return value.SequenceEqual(previous.AsSpan()) ? previous : new string(value);
+                } finally {
+                    if (rented != null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+                }
+            }
+            return Utf8.GetString(bytes.Slice(0, used));
         }
         static void Number(JsonElement value) {
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))

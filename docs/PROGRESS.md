@@ -50,6 +50,196 @@ physics with the official KCD2 test world. They have no desktop input or
 capture arm. They cannot establish physical mouse feel, speaker output,
 the final image on either monitor or KCD2 foreground FPS.
 
+- An earlier long flight stopped on one late camera read. The read-only
+  request can now borrow up to 75 ms of the original acknowledgement budget.
+  The 250 ms source deadline and single-dispatch movement writes are unchanged.
+- The next run caught a lamp at Y63 under a sampled height of 63.689. The
+  confirmed KCD2 ground ray hit before its wall button. Direct Explore ground
+  placement now rounds full cubes to the nearest level. Aim, shape checks and
+  native obstruction remain active. The host turns toward the placed lamp
+  and the actual button in two separate steps.
+- The first successful return failed the new unload check. In the pinned
+  client, `ClientWorld.isChunkLoaded` always returns true. The client now
+  asks the chunk manager directly without loading missing chunks. The next
+  553.07 m outbound trip and return proved both disappearance from the render
+  snapshot and restoration of the same dark lamp. There were three placements,
+  one press and two breaks, all six changes rendered, with zero rejections.
+  Both engines agreed on 113 tiles. The walk covered 2.79 m, the native
+  pitch reached ±89.95°, ascent reached 77.21 m and the session saved grounded.
+  The mixer accepted 17 effect submissions with none for music or records.
+  Evidence `gameplay-kcd-20261227-190836-5302163e688348da91258c82b933abc4`.
+- A longer flight reached 1,032.17 m from spawn and landed within 3.37 m
+  of the start. All 172 pages matched, with no boundary waits. The client
+  unloaded the dark lamp at (0, 64, −4) and rendered it again on return.
+  All 10,581 submitted frames completed. Entity counts matched on all
+  10,513 world passes and 6,694 passes skipped world drawing.
+  The 12 starts had median times of 28.6 ms to Minecraft movement and
+  85.9 ms to received KCD2 camera displacement. The slowest camera
+  observation was 117.9 ms.
+  Evidence `gameplay-kcd-20261227-191537-dbbca9a69f894146933b4d028fc6ff7f`.
+- Each route measures 12 scripted starts. Before early publication the two
+  medians from edge to received KCD camera displacement were 120.6 and
+  153.6 ms. The above run measured 35.7 ms to Minecraft movement and 101.0 ms
+  to the KCD camera receipt. The latter includes the return channel. Test
+  load and tick phase vary, so these are observations rather than an FPS or
+  input-to-display guarantee.
+- A separate glide after crouching, standing and Creative takeoff passed
+  240 inventory hold ticks in Survival. After resuming, vanilla consumed one
+  of three rockets and logged one use. The server travelled 39.45 m further.
+  All 48 swept steps passed with no clipping, the session saved gliding and
+  native cleanup restored the camera.
+  Evidence `gameplay-kcd-20261227-191400-97f84637f9ac4b4abb0600ac847bcf20`.
+
+**Reopening saved trips.** Two fresh, disposable copies were opened against
+a new KCD2 process. The grounded player and camera continued for 1.09 m
+after restoring the exact lamp state and position and all 172 pages. The
+other player resumed gliding, moved 0.91 m horizontally on the server and
+saved while still gliding. The native camera followed the glide and its
+override was released. Grounded first-person walking used the native
+camera without taking ownership. All 67 files in the two source saves
+matched pre-run hashes. The replay refuses the Play instance, an existing
+destination and filesystem redirects.
+
+- Grounded `gameplay-kcd-20261227-193753-b68df91001644f8bb2e3d5dd4972d429`
+- Gliding `gameplay-kcd-20261227-193854-912f2f3e73404f819d7fb5906a5c586a`
+
+**Play-save recovery.** The guest had saved an equipped glide normally
+when the native camera stopped. A byte-matched backup reproduced a second
+problem. The player descended 5.97 m behind the loading screen before
+attachment, losing vanilla flight. The client now holds local travel on
+aerial rejoin until the integrated server resets the checkpoint. It still
+requires the correct flight state. No item, mode or flight flag is granted.
+An older pending native camera read can no longer overwrite a newer
+successful one. The new Lua test failed with three receipts instead of two
+before the fix. All 74 simulated movement cases passed after the camera
+and coalesced-tick changes.
+
+The corrected two-game replay held 36 loading ticks, reopened all seven
+pages and checked all seven log positions and axes against loaded chunks.
+The integrated server confirmed the teleport and the client matched its
+coordinates and posture before the hold released. The replay accepted ten
+gliding steps while looking down, moved 0.389 m horizontally and returned
+the camera and body to baseline. Settled eye error was under 0.000025 m.
+All 27 original save files and their backup still matched their hashes.
+The stopped-eye measurement does not estimate lag in motion. Local evidence
+`gameplay-kcd-20261227-202804-4d607151a7824a98ac6769e8ef433f9e`.
+
+A separate test deliberately stopped after JOIN and before UI readiness.
+The launcher correctly refused to report a completed session. The guest
+released the join hold with zero accepted steps and exited normally. Both
+vanilla player records retained the precise starting position and glide.
+The copy process holds the source session lock, verifies the staged files
+and rechecks the source before publishing. It refuses locked or linked
+saves. Local evidence `gameplay-kcd-20261227-202703-9cce488f7d8748278e0da80addb8b383`.
+
+**Bridge responsiveness.** The guest signals a per-run Windows event after
+publishing the first accepted short stride. The host still reads and validates
+the same file. A missing signal falls back to polling. Two 48-start routes
+with the same heading and distance measured the following intervals. Each
+finished over 104 m from the start before returning. Times are milliseconds.
+
+| Measurement | Polling | First stride signal |
+| --- | ---: | ---: |
+| Median accepted start pose to outgoing batch | 13 | 7 |
+| Median scripted edge to guest motion | 35.23 | 35.06 |
+| Median scripted edge to returned KCD2 camera | 93.71 | 85.32 |
+| 95th percentile to returned camera | 154.32 | 151.19 |
+
+The runs captured 4,426 and 4,649 guest frames respectively, about 60 per
+second. These are local background samples, with different terrain page
+counts and ordinary load variance. Neither had a stale-source pause.
+
+- Polling `gameplay-kcd-20261227-201652-783a30a08692471a894c0c95aa489b3e`
+- Signalled `gameplay-kcd-20261227-201444-a508fb2ed35847b2a31cce21057f17fc`
+
+The next trial caught a Creative stop on sequence 1286. A repeated
+position and an overwritten update preceded two two-step batches. The
+native follower now preserves unused time across a measured gap of up to
+150 ms when a sequence is missing. It grants no extra distance to the gap
+itself and still caps spare time at one tick. A replay of the failing
+sequence passes, including rejection of another unjustified double step.
+
+A regular server tick and its first accepted move can arrive within one
+millisecond. Keeping measured microseconds in the existing source clock
+avoids dropping the second pose. The subsequent 48-start route returned
+from 104.45 m and saved normally. Median and p95 camera return were
+85.37 and 133.30 ms. The median request-to-view interval was 12 ms.
+Capture completed 4,450 of 4,450 submissions. Publication took 5 ms at
+the median and 8 ms at p95, with no stale frames dropped.
+Evidence `gameplay-kcd-20261227-202452-3ffe40f1f1184f76add6788703ca434e`.
+
+A prior run timed out after the native side had already replied. A single
+timed-out direct camera batch can now be dropped when the matching camera
+file proves receipt within the same 250 ms lease. The host never resends
+it or publishes the expired frame. Actions, lifecycle changes, mismatched
+positions, missing or repeated late replies still stop the run. Tests cover
+the recorded timeout and invalid variations. The successful 48-start runs
+did not need this recovery. The launcher also surfaces a matching guest
+error when startup ends before the movement-ready file appears.
+
+**Work avoided.** The 553 m trip captured all 6,805 submitted frames.
+Of 6,736 world passes, 2,816 needed no world draw. Client entity lifecycle
+counts matched the live index throughout. The renderer skipped 26,944 spatial
+queries and used 6,389 smaller terrain depth passes across the primary and
+side views. The counters describe work skipped relative to an unconditional
+pass. The previous XP path already skipped empty orb queries.
+
+The depth pixel check caught an overbroad empty-world optimisation. A
+collision patch may supply terrain depth without coloured block pixels.
+World drawing can now be omitted only on a streamed, first-person view with
+no owned geometry and no relevant entities. Its depth buffer is cleared
+before reuse. The pixel check passed again on the corrected renderer in
+`gameplay-depth-20261227-192158-1ce09f1340cf4b5db40844b0d4ca389c`.
+
+The corrected renderer subsequently completed 6,810 of 6,810 submitted
+frames on a 553.07 m outward trip and return with the working circuit,
+effects, inventory and landing. There were 96 admitted pages, no boundary
+waits and zero entity-count mismatches. The route covered 2.79 m on foot.
+The camera return median was 94.4 ms for 12 starts.
+Evidence `gameplay-kcd-20261227-193941-1ecbf7a00c834d428401b4caabd91dc4`.
+
+**Release checks.** The updated aerial handshake passed a second boosted
+Survival resume and the 172-page grounded restart. All 67 source files matched.
+Three separate Minecraft save/reopen pairs passed for Creative flight, an
+ordinary fall and Elytra. The fall resumed its accumulated distance, reached
+7.54 m and landed at player age 29 during vanilla login protection. Health
+remained 20. The test did not require a damage event in that grace period.
+
+- Survival glide `gameplay-kcd-20261227-202913-3150623efdce48f4b9382493bd0d7522`
+- Grounded trip `gameplay-kcd-20261227-203000-27b7ebd0b82e47d4bb0fb69d3574797f`
+- Minecraft `gameplay-flight-20261227-203050`,
+  `gameplay-flight-fall-20261227-203157` and `gameplay-elytra-20261227-203301`
+
+Gradle `check`, 52 native tests, 58 offline PowerShell test files, 151
+movement host checks, 76 save staging checks and the Play preflight passed.
+The launcher verifier passed on copies of two historical sessions from
+14 December (12:23 and 12:34). A pair with separate instance folders was
+correctly refused. These are archived composition receipts. The new scripted
+sessions did not take desktop focus for input or test physical devices.
+The tools process exited normally and all 1,007 non-telemetry KCD2 files
+matched the pre-deployment backup.
+
+The pose reader opens the current file once, bounds the UTF-8 decode and
+reuses an identical prior string only after comparing contents. In three
+local trials of 3,000 reads of a 690-byte pose, allocated bytes per read
+fell from 6,496 to 1,488 for a new value and 80 for an unchanged one.
+The build daemon also gets one chance to release excess heap before
+launching the game. One launch returned 316 MiB in 71 ms. There is no
+periodic garbage collection request in either game.
+
+The following standalone benchmarks measure individual components.
+
+- At 32,768 synthetic pages, retained heap fell from about 736 MiB to
+  331 MiB. The replay uses the same collision grid and seam checks.
+  Run `gameplayTerrainTest -PterrainCapacity` with the pinned JDK.
+- A 5,120-page write test reopened in 0.96 seconds. Median per-page save
+  time was 7.71 ms for the first 512 and 11.13 ms for the last 512. Use
+  the optional `gameplayTerrainSaveBenchmark` task.
+- Across three 12,000-sample runs with the same 64 mixed shapes, median
+  camera geometry time fell from 14.74 to 2.87 µs per capture. Median
+  allocation fell from 26,560 to 1,059 bytes. Every call still compares
+  the live shape boxes. Run `gameplayBlocksTest --args=benchmark`.
+
 ## Grindstones and experience orbs
 
 Play uses Minecraft's own grindstone screen, repair rules, curse handling

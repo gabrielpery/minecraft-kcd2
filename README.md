@@ -115,7 +115,8 @@ tile admission, walking beyond the old edge, building on the new terrain,
 inventory suppression and saved coverage/player/block restoration. That check
 uses synthetic tiles and scripted input. A separate live KCD2 check passes actual
 terrain capture, shared-edge validation and cleanup. An automatic two-game check
-has flown beyond 320 m from spawn and returned on real terrain. Explore saves
+has flown 1,032 m from spawn and returned on real terrain, with a redstone lamp
+that unloaded and reappeared at its original location. Explore saves
 up to 32,768 connected tiles. Movement waits at unsampled edges and new tiles
 must pass collision and save checks. Full-map collision is still incomplete. The separate [`-Chat` profile](docs/GAMEPLAY_SESSION.md#type-minecraft-commands-from-kcd2)
 adds real Minecraft chat and command entry to walking/building and can be combined

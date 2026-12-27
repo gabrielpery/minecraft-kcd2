@@ -38,13 +38,25 @@ final class GameplayTerrainDepth {
                 |(z0>0?MIN_Z:z1<0?MAX_Z:0);
     }
 
-    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface){
-        return render(matrices,origin,surface,null);
+    // The camera-to-model segment stays within the horizontal rectangle
+    // enclosing its endpoints. Two blocks of padding beyond the model centre
+    // cover the palette, book animation, outline and raster precision.
+    // Entity passes keep the original full depth region.
+    static final int MAX_RADIUS=64;
+    static int blockRadius(Vec3d origin,Iterable<net.minecraft.util.math.BlockPos> blocks){
+        double limit=0;
+        for(var p:blocks){
+            limit=Math.max(limit,Math.max(Math.abs(p.getX()+.5-origin.x),Math.abs(p.getZ()+.5-origin.z))+2);
+            if(limit>=MAX_RADIUS)return MAX_RADIUS;
+        }
+        return (int)Math.ceil(limit);
     }
-    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,Vec3d[] planes){
+
+    static int render(MatrixStack matrices,Vec3d origin,GroundSurface surface,Vec3d[] planes,int radius){
         RenderSystem.assertOnRenderThread();
-        if(surface==null)return 0;
-        var slabs=surface.slabsNear(origin.x,origin.z,64);
+        if(surface==null||radius==0)return 0;
+        if(radius<MAX_RADIUS)GameplayRenderEntities.limitedDepth();
+        var slabs=surface.slabsNear(origin.x,origin.z,radius);
         int first=0;
         if(planes!=null)while(first<slabs.size()&&!GameplayBlockViews.visible(planes,slabs.get(first),origin))first++;
         // Upward and narrow panels frequently have no terrain. Test this

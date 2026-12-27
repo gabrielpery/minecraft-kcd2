@@ -24,6 +24,7 @@ $job=Start-ThreadJob -ArgumentList $listener,$received -ScriptBlock {
                 # Lose the response after processing this command. A retry
                 # would arrive on a second connection with the same name.
                 if($name -eq 'drop'){break}
+                if($name -in @('delay','callback-delay')){[Threading.Thread]::Sleep(400);break}
                 $status=if($name -eq 'redirect'){'302 Found'}else{'200 OK'}
                 $headers=if($name -eq 'close'){"Connection: close`r`n"}else{''}
                 $bytes=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`n${headers}Content-Length: 2`r`n`r`nok")
@@ -46,13 +47,32 @@ try{
     $failed=$false
     try{Send-TestCommand redirect}catch{$failed=$_.Exception.Message -match 'HTTP 302'}
     if(!$failed){throw 'Redirect not rejected.'}
+    $timeout=$false
+    try{Invoke-MineComeToolsRequest -PathAndQuery '/api/delay' -Port $port -GameplayConnection $connection -TimeoutMilliseconds 150}
+    catch [TimeoutException]{
+        $timeout=$_.Exception.InnerException -is [OperationCanceledException] -and
+            $_.Exception.Message -ceq 'Official tools request exceeded its absolute timeout'
+    }
+    if(!$timeout){throw 'Expected a distinct cancellation for an actual transport timeout.'}
+    if((Send-TestCommand ready).Body -cne 'ok'){throw 'Failed to reconnect after timeout.'}
+    # Losing the response must not hide a local failure or make it eligible
+    # for camera timeout recovery. Observe cancellation before returning.
+    $callback=@{Pending=$null};$failed=$false
+    try{
+        Invoke-MineComeToolsRequest -PathAndQuery '/api/callback-delay' -Port $port -GameplayConnection $connection -TimeoutMilliseconds 150 -AfterDispatch {
+            param($responseTask)
+            $callback.Pending=$responseTask
+            throw [IO.IOException]::new('camera staging failed')
+        }
+    }catch [IO.IOException]{$failed=$_.Exception.Message -ceq 'camera staging failed'}
+    if(!$failed -or !$callback.Pending -or !$callback.Pending.IsCanceled){throw 'Camera callback failure lost during transport cancellation.'}
     if((Send-TestCommand end).Body -cne 'ok'){throw 'Last independent request failed.'}
     if(!(Wait-Job $job -Timeout 3)){throw 'Fixture did not finish.'}
     Receive-Job $job
-    if(($received.ToArray() -join ',') -cne 'one,two,drop,close,redirect,end' -or $connection.Connections -ne 4){
+    if(($received.ToArray() -join ',') -cne 'one,two,drop,close,redirect,delay,ready,callback-delay,end' -or $connection.Connections -ne 6){
         throw 'A command was repeated, reordered or missed.'
     }
-    'PASS gameplay HTTP reuse, lost response without replay, peer close, redirect rejection and cleanup'
+    'PASS gameplay HTTP reuse, lost response without replay, peer close, redirect rejection, timeout, callback failure and cleanup'
 }finally{
     $connection.Dispose()
     $listener.Stop()

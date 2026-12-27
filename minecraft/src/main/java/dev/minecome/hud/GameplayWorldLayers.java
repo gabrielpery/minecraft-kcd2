@@ -60,6 +60,23 @@ final class GameplayWorldLayers implements AutoCloseable {
     // Pinned 1.21.1 main framebuffer has one normalized colour attachment.
     // ClearBuffer leaves GL_COLOR_CLEAR_VALUE unchanged. Toggling the
     // scissor test through GlStateManager preserves its cached box.
+    // The transparent colour was already cleared at the beginning of the
+    // frame. The empty streamed pass bypasses GameplayHandRenderState.begin,
+    // so explicitly discard the preceding frame's depth as well.
+    private static final float[] FAR_DEPTH={1.0f};
+    static void clearEmptyDepth(){
+        RenderSystem.assertOnRenderThread();
+        boolean scissor=GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean write=GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        try{
+            if(scissor)GlStateManager._disableScissorTest();
+            if(!write)RenderSystem.depthMask(true);
+            GL30.glClearBufferfv(GL11.GL_DEPTH,0,FAR_DEPTH);
+        }finally{
+            if(!write)RenderSystem.depthMask(false);
+            if(scissor)GlStateManager._enableScissorTest();
+        }
+    }
     void clearCurrentColour(){
         RenderSystem.assertOnRenderThread();
         boolean scissor=GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);

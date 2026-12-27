@@ -5,6 +5,7 @@ param(
  [Parameter(ParameterSetName='Live')][ValidateRange(72,1024)][int]$Metres=280,
  [Parameter(ParameterSetName='Live')][switch]$Effects,
  [Parameter(ParameterSetName='Live')][switch]$Circuit,
+ [Parameter(ParameterSetName='Live')][switch]$MeasureStarts,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
  [Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory
@@ -24,26 +25,27 @@ $root=Split-Path -Parent $PSScriptRoot
 
 function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  # Match gameplay/movement_session.lua's live pitch mapping. The guest
- # publishes only a unit direction to the centre of its real button shape.
+ # publishes unit directions to the centres of its lamp and button.
  # The diagnostic turns the actor. It cannot submit a fabricated hit.
- $switchFile=Join-Path $Directory 'travel-switch.json'
+ $targets=@('lamp','switch')
  $done=Join-Path $Directory 'travel-circuit.done'
  $end=[DateTime]::UtcNow.AddSeconds(19)
- $tilted=$false
+ $targetIndex=0
  Assert-MineComeProbeContext $Probe
  Invoke-MineComeProbeConsole $Probe '#player.actor:PlayerSetViewAngles({x=math.rad(-30),y=0,z=math.rad(-12)})'|Out-Null
  while([DateTime]::UtcNow -lt $end){
     if((Test-Path -LiteralPath $done) -and (Get-Item $done).Length -eq 32){
-        if(!$tilted -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}
+        if($targetIndex -ne $targets.Count -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}
         return
     }
     if(Test-Path -LiteralPath (Join-Path $Directory 'gameplay-session.json')){throw 'Client stopped before completing the circuit.'}
-    if(!$tilted -and (Test-Path -LiteralPath $switchFile) -and (Get-Item $switchFile).Length -gt 32){
-        $target=Read-MineComeGameplayJson $switchFile
-        if($target.run -cne $Run){throw 'Switch check identity differs.'}
+    $targetFile=if($targetIndex -lt $targets.Count){Join-Path $Directory ('travel-'+$targets[$targetIndex]+'.json')}
+    if($targetFile -and (Test-Path -LiteralPath $targetFile)){
+        $target=Read-MineComeGameplayJson $targetFile
+        if($target.run -cne $Run){throw 'Circuit check identity differs.'}
         $x=[double]$target.x;$y=[double]$target.y;$z=[double]$target.z
         $norm=$x*$x+$y*$y+$z*$z
-        if(![double]::IsFinite($norm) -or [math]::Abs($norm-1) -gt .0001 -or $z -gt -.25 -or $y -gt .1){throw 'Invalid switch eye direction.'}
+        if(![double]::IsFinite($norm) -or [math]::Abs($norm-1) -gt .0001 -or $z -gt -.25 -or $y -gt .1){throw 'Invalid circuit eye direction.'}
         $yaw=[math]::Atan2(-$x,-$z)
         $angle=-[math]::Asin([math]::Clamp($y,-1.,1.))*180/[math]::PI
         $lo=0.;$hi=68.
@@ -63,14 +65,14 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
             Invoke-MineComeProbeConsole $Probe $turn|Out-Null
             Start-Sleep -Milliseconds 190
             $pose=Read-GameplayAimSnapshot (Join-Path $Directory 'gameplay-aim.json')
-            if($pose.run -cne $Run -or $pose.perspective -ne 0){throw 'Switch camera identity differs.'}
+            if($pose.run -cne $Run -or $pose.perspective -ne 0){throw 'Circuit camera identity differs.'}
             if($pose.utc_ms -le $stamp){continue}
             $errorAngle=$wanted-[math]::Atan2(-$pose.direction.x,$pose.direction.y)
-            if(![double]::IsFinite($errorAngle) -or [math]::Abs($errorAngle) -gt .3){throw 'Switch camera moved outside the test.'}
+            if(![double]::IsFinite($errorAngle) -or [math]::Abs($errorAngle) -gt .3){throw 'Circuit camera moved outside the test.'}
             if([math]::Abs($errorAngle) -lt .003){break}
             $yaw+=$errorAngle
         }
-        $tilted=$true
+        $targetIndex++
     }
     Start-Sleep -Milliseconds 45
  }
@@ -97,6 +99,9 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
  # Inspected KCD2 Modding Tools 1.5.5 script_bind_2025_01_14
  # C_ScriptBind_Actor__PlayerSetViewAngles and Scripts/GameRules/SinglePlayer.lua.
  # Exercise the native actor limits. No desktop mouse or direct camera override.
+ if($MeasureStarts){
+    Set-Content -LiteralPath (Join-Path $Directory 'travel-timing.request') -Value $Run -Encoding utf8NoBOM -NoNewline
+ }
  if($Circuit){
     $path=Join-Path $Directory 'travel-circuit.request'
     Set-Content -LiteralPath $path -Value $Run -Encoding utf8NoBOM -NoNewline
@@ -186,11 +191,27 @@ if($hostState.Failure -or !$hostState.ResourcesClosed -or $hostState.Terminal.ru
 if($Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))){
     $b=$s.blocks
     if($f.circuit.steps -ne 12 -or !$f.circuit.lamp -or !$f.circuit.source -or $f.circuit.lamp -eq $f.circuit.source -or
-        $f.circuit.unloaded -ne $f.circuit.returned -or $b.places -ne 3 -or $b.breaks -ne 2 -or $b.rejections -or
+        $f.circuit.unloaded -ne $f.circuit.returned -or ($v.travel_metres -ge 512 -and !$f.circuit.unloaded) -or
+        $b.places -ne 3 -or $b.breaks -ne 2 -or $b.rejections -or
         $b.button_presses -ne 1 -or $b.queue_to_world_frame.count -ne 6 -or $b.failure -or
         [IO.File]::ReadAllText((Join-Path $saved 'travel-circuit.done')) -cne $s.run){throw 'Native circuit action, power, rendering or return proof incomplete.'}
 }
-if($f.walking_response.Count -ne 12 -or @($f.walking_response|Where-Object {$_.guest_us -lt 1 -or $_.camera_return_us -lt $_.guest_us}).Count){throw 'Walking timing evidence differs.'}
+$timingRequest=Join-Path $saved 'travel-timing.request'
+$extended=Test-Path -LiteralPath $timingRequest
+if(($live -and $MeasureStarts.IsPresent -ne $extended) -or
+   ($extended -and ((Get-Item -LiteralPath $timingRequest).Length -ne 32 -or [IO.File]::ReadAllText($timingRequest) -cne $s.run))){
+    throw 'Walking timing request differs.'
+}
+$responseCount=if($extended){48}else{12}
+if($f.walking_response.Count -ne $responseCount -or @($f.walking_response|Where-Object {$_.guest_us -lt 1 -or $_.camera_return_us -lt $_.guest_us}).Count){throw 'Walking timing evidence differs.'}
+if($extended){
+    foreach($field in 'guest_us','camera_return_us'){
+        $values=@($f.walking_response.$field | Sort-Object)
+        $median=($values[23]+$values[24])/2000.0
+        $p95=$values[45]/1000.0
+        Write-Output "KCD_START_TIMING sample=$field count=48 median_ms=$median p95_ms=$p95"
+    }
+}
 if($s.audio.effects_enabled -and ($s.audio.sources_submitted.music -ne 0 -or $s.audio.terrain_step_requests -lt 1 -or $s.audio.inventory_cue_requests -lt 2 -or
     $s.audio.sources_submitted.player -lt 1 -or $s.audio.sources_submitted.master -lt 2)){throw 'Missing in-game audio source submissions.'}
 Write-Output "KCD_EXPLORATION_PASS metres=$($m.server_walk) tiles=$($m.terrain_tiles) evidence=$saved"

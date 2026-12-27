@@ -52,6 +52,9 @@ import java.util.concurrent.atomic.*;
 
 /** Persistent bounded building through vanilla interaction packets, with server-confirmed block states. */
 public final class GameplayBlocks {
+    // A crosshair miss is the common case on a long route. Keep it out of
+    // the exception path without changing any click or rejection feedback.
+    private static final int HOVER=-1;
     private static final int BLOCK_USE=2;
     private static final int TNT_IGNITE=3;
     public record Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
@@ -221,7 +224,8 @@ public final class GameplayBlocks {
         var confirmed=owned.get();
         if(confirmed.isEmpty()||!ray.obstructionKnown())return null;
         try{
-            var selected=select(client.world,client.player,ray,0,confirmed.keySet());
+            var selected=select(client.world,client.player,ray,HOVER,confirmed.keySet());
+            if(selected==null)return null;
             return rendered.name(client.world.getBlockState(selected.target())).equals(confirmed.get(cell(selected.target())))?selected.hit():null;
         }catch(IllegalArgumentException rejected){return null;}
     }
@@ -493,10 +497,13 @@ public final class GameplayBlocks {
         if(ray.origin().distanceTo(player.getEyePos())>.35)throw new IllegalArgumentException("eye_disagrees");
         var end=ray.origin().add(ray.direction().multiply(ray.range()));
         var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,player));
-        if(hit.getType()==HitResult.Type.BLOCK&&!terrainPrecedesBlock(action,ray,hit.getPos().distanceTo(ray.origin()))){
+        double distance=hit.getType()==HitResult.Type.BLOCK?hit.getPos().distanceTo(ray.origin()):-1;
+        if(distance>=0&&!terrainPrecedesBlock(action,ray,distance)){
             if(!cells.contains(cell(hit.getBlockPos()))||!supported(world.getBlockState(hit.getBlockPos())))throw new IllegalArgumentException("unowned_target");
-            double distance=hit.getPos().distanceTo(ray.origin());
-            if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<distance-.05)throw new IllegalArgumentException("native_obstruction");
+            if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<distance-.05){
+                if(action==HOVER)return null;
+                throw new IllegalArgumentException("native_obstruction");
+            }
             requireCameraVisibility(world,player,ray,hit.getPos(),cells);
             var hitState=world.getBlockState(hit.getBlockPos());
             if(action==BLOCK_USE&&!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
@@ -514,6 +521,7 @@ public final class GameplayBlocks {
             var target=action==1?new ItemPlacementContext(player,Hand.MAIN_HAND,player.getMainHandStack(),hit).getBlockPos():hit.getBlockPos();validateTarget(world,player,target,action,cells);
             return new Selection(target.toImmutable(),hit,false);
         }
+        if(action==HOVER)return null;
         if(action!=1||!ray.terrainHit()||ray.obstructionDistance()<0)throw new IllegalArgumentException("no_owned_block_hit");
         var point=ray.origin().add(ray.direction().multiply(ray.obstructionDistance()));
         requireCameraVisibility(world,player,ray,point,cells);
@@ -532,12 +540,17 @@ public final class GameplayBlocks {
             var component=player.getMainHandStack().get(DataComponentTypes.BLOCK_STATE);
             if(candidate!=null&&component!=null)candidate=component.applyToState(candidate);
             if(candidate!=null&&supported(candidate)){
-                if(anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)){
+                // In Explore, flooring a downhill hit can bury the centre of
+                // a cube (and its buttons) below the real surface. Choose the
+                // nearest grid base. Only direct ground hits use this branch.
+                boolean full=surface instanceof GameplayTerrain&&
+                        Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
+                if(full||anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)?
                             surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
-                    int y=GameplayBlocksLedger.workstationBaseY(height);
+                    int y=GameplayBlocksLedger.surfaceBaseY(height);
                     target=target.withY(y);
                     groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
                 }
@@ -620,8 +633,8 @@ public final class GameplayBlocks {
                 (host?server==null||!server.isOnThread()||world!=serverWorld||player!=serverPlayer:
                         !MinecraftClient.getInstance().isOnThread()||world!=clientWorld||player!=clientPlayer))return false;
         return dev.minecome.terrain.GroundCollision.supports(world,grid,host)&&
-                GameplayBlocksLedger.allowed(grid,cell(pos))&&world.isChunkLoaded(pos)&&world.getBlockState(pos).isAir()&&
-                pos.getY()==GameplayBlocksLedger.workstationBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
+                GameplayBlocksLedger.allowed(grid,cell(pos))&&GameplayChunks.loaded(world,pos)&&world.getBlockState(pos).isAir()&&
+                pos.getY()==GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
     }
     /** The sampled KCD floor has collision, but its Minecraft support cell
      * is AIR. Never supply side or ceiling support, or override a real block. */
@@ -632,7 +645,7 @@ public final class GameplayBlocks {
                         !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
         var grid=surface;
         if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
-                !world.isChunkLoaded(pos)||pos.getY()!=GameplayBlocksLedger.buttonBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !GameplayChunks.loaded(world,pos)||pos.getY()!=GameplayBlocksLedger.buttonBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
                 !world.getBlockState(pos.down()).isAir())return false;
         var state=world.getBlockState(pos);
         return state.isAir()||mountedSwitch(state.getBlock())&&owned.get().containsKey(cell(pos));
@@ -707,7 +720,7 @@ public final class GameplayBlocks {
         if(!worldBlocks||ray.cameraOrigin().squaredDistanceTo(ray.origin())<1e-12)return;
         var context=ShapeContext.of(player);
         for(var cell:cells){var position=pos(cell);
-            if(!world.isChunkLoaded(position))continue;
+            if(!GameplayChunks.loaded(world,position))continue;
             var shape=world.getBlockState(position).getOutlineShape(world,position,context);
             if(cameraOccludes(ray,target,position,shape))throw new IllegalArgumentException("camera_obstruction");
         }
@@ -722,7 +735,7 @@ public final class GameplayBlocks {
         return hit!=null&&(hit.isInsideBlock()||hit.getPos().distanceTo(ray.cameraOrigin())<target.distanceTo(ray.cameraOrigin())-.0001);
     }
     private void validateTarget(World world,PlayerEntity player,BlockPos target,int action,Set<GameplayBlocksLedger.Cell> cells){
-        if(!GameplayBlocksLedger.allowed(surface,cell(target))||!world.isChunkLoaded(target)||!player.canInteractWithBlockAt(target,0))throw new IllegalArgumentException("outside_build_coverage_or_reach");
+        if(!GameplayBlocksLedger.allowed(surface,cell(target))||!GameplayChunks.loaded(world,target)||!player.canInteractWithBlockAt(target,0))throw new IllegalArgumentException("outside_build_coverage_or_reach");
         if(action==1){if(!world.getBlockState(target).isAir()&&(!cells.contains(cell(target))||!supported(world.getBlockState(target))))throw new IllegalArgumentException("occupied_target");}
         else if(!cells.contains(cell(target))||!supported(world.getBlockState(target)))throw new IllegalArgumentException("unowned_target");
         var state=world.getBlockState(target);
@@ -896,7 +909,7 @@ public final class GameplayBlocks {
      * The support can be a lamp whose light changes with the circuit. */
     private static boolean solidWireSupport(World world,BlockPos wire,Map<GameplayBlocksLedger.Cell,String> cells){
         var support=wire.down();
-        if(!world.isChunkLoaded(support)||!cells.containsKey(cell(support)))return false;
+        if(!GameplayChunks.loaded(world,support)||!cells.containsKey(cell(support)))return false;
         return world.getBlockState(support).isSideSolidFullSquare(world,support,Direction.UP);
     }
     private String placementState(PlayerEntity player,Selection selected){

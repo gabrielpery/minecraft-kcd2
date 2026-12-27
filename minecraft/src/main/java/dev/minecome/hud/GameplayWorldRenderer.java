@@ -1,5 +1,6 @@
 package dev.minecome.hud;
 
+import dev.minecome.gameplay.GameplayChunks;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.VertexSorter;
 import dev.minecome.gameplay.GameplayBlocks;
@@ -81,6 +82,17 @@ public final class GameplayWorldRenderer {
         if(view==null)return EMPTY;
         var client=MinecraftClient.getInstance();
         if(client.world==null||client.player==null||client.getOverlay()!=null)return EMPTY;
+        int active=GameplayRenderEntities.active(client.world);
+        boolean firstPerson=client.options.getPerspective().isFirstPerson();
+        // Streamed terrain only occludes submitted models. Fixed surfaces
+        // also support an independent depth-only pass with no colour at all.
+        if(firstPerson&&active==0&&blocks.isEmpty()&&surface instanceof dev.minecome.terrain.GameplayTerrain){
+            GameplayWorldLayers.clearEmptyDepth();
+            GameplayRenderEntities.emptyWorld();
+            return EMPTY;
+        }
+        int radius=firstPerson&&active==0&&surface instanceof dev.minecome.terrain.GameplayTerrain
+                ?GameplayTerrainDepth.blockRadius(view.origin(),blocks.keySet()):GameplayTerrainDepth.MAX_RADIUS;
         var framebuffer=client.getFramebuffer();
         if(framebuffer.textureWidth<=0||framebuffer.textureHeight<=0)return EMPTY;
         var projection=new Matrix4f(RenderSystem.getProjectionMatrix());
@@ -127,7 +139,7 @@ public final class GameplayWorldRenderer {
                         RenderSystem.setProjectionMatrix(new Matrix4f().setFrustum(tile.x(tile.left()),tile.x(tile.right()),
                                 tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                         var side=rotation(face.forward(),face.up());
-                        GameplayTerrainDepth.render(side,view.origin(),surface,planes);
+                        GameplayTerrainDepth.render(side,view.origin(),surface,planes,radius);
                         pass.draws+=drawBlocks(client,view.origin(),side,blocks,planes,pass,true,tickDelta);
                         vertices.draw();
                     }
@@ -139,24 +151,24 @@ public final class GameplayWorldRenderer {
                     (float)framebuffer.textureWidth/framebuffer.textureHeight,.05f,512f),VertexSorter.BY_DISTANCE);
                 matrices=rotation(view.forward(),view.up());
                 var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
-                terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes);
+                terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes,radius);
                 rendered=drawBlocks(client,view.origin(),matrices,blocks,mainPlanes,pass,false,tickDelta);
             } finally {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
             if(pass.submitted!=null)rendered=pass.submitted.size();
-            int experienceOrbs=GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
-            var droppedItems=GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
-            var projectiles=GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
-            var tnt=GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
-            int fallingAnvils=drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
+            int experienceOrbs=(active&GameplayRenderEntities.ORB)==0?0:GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
+            List<GameplayDroppedItemRenderer.Item> droppedItems=(active&GameplayRenderEntities.ITEM)==0?List.of():GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
+            List<GameplayProjectileRenderer.Projectile> projectiles=(active&GameplayRenderEntities.ARROW)==0?List.of():GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
+            List<GameplayTntRenderer.Tnt> tnt=(active&GameplayRenderEntities.TNT)==0?List.of():GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
+            int fallingAnvils=(active&GameplayRenderEntities.FALLING)==0?0:drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
             BlockPos outlined=null;
             if(hover!=null&&hover.getType()==HitResult.Type.BLOCK&&client.currentScreen==null&&!client.options.hudHidden&&
                 !MinecraftClient.isFabulousGraphicsOrBetter()){
                 var pos=hover.getBlockPos();var state=blocks.get(pos);
-                if(state!=null&&state.getRenderType()==BlockRenderType.MODEL&&client.world.isChunkLoaded(pos)&&
+                if(state!=null&&state.getRenderType()==BlockRenderType.MODEL&&GameplayChunks.loaded(client.world,pos)&&
                     client.world.getBlockState(pos)==state&&GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state))){
                     var shape=state.getOutlineShape(client.world,pos,ShapeContext.of(client.player));
                     if(!shape.isEmpty()){
@@ -193,7 +205,7 @@ public final class GameplayWorldRenderer {
         for(var tracked:owner.visible()){
             if(!(client.world.getEntityById(tracked.id()) instanceof net.minecraft.entity.FallingBlockEntity entity)||
                     !entity.getUuid().equals(tracked.uuid())||entity.isInvisible()||entity.isRemoved()||
-                    !client.world.isChunkLoaded(entity.getBlockPos())||client.world.getBlockState(entity.getBlockPos())==entity.getBlockState()||
+                    !GameplayChunks.loaded(client.world,entity.getBlockPos())||client.world.getBlockState(entity.getBlockPos())==entity.getBlockState()||
                     !GameplayBlocksPalette.anvilState(GameplayBlocks.stateName(entity.getBlockState())))continue;
             var p=new Vec3d(MathHelper.lerp(delta,entity.lastRenderX,entity.getX()),
                 MathHelper.lerp(delta,entity.lastRenderY,entity.getY()),MathHelper.lerp(delta,entity.lastRenderZ,entity.getZ()));
@@ -233,7 +245,7 @@ public final class GameplayWorldRenderer {
         for(var entry:blocks.entrySet()){
             var pos=entry.getKey();var state=entry.getValue();
             if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin,state))continue;
-            if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!client.world.isChunkLoaded(pos)||
+            if(state==null||state.getRenderType()!=BlockRenderType.MODEL||!GameplayChunks.loaded(client.world,pos)||
                 client.world.getBlockState(pos)!=state)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).

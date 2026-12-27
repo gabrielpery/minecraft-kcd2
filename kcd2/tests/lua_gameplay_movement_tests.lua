@@ -240,6 +240,24 @@ test('recorded eastbound sprint accepts delayed catch-up once',function()
  eq(MineCome._gameplay_movement.active.batched_steps,1)
  eq(f:pose(5,203,6.425,2,3,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
 end)
+test('one coalesced pose preserves a preceding spare tick through the next batch',function()
+ -- Real Creative sprint 1282, 1283, 1285 and 1286. A duplicate was
+ -- followed by two two-step batches, with 1284 already overwritten.
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ for _,v in ipairs({{1282,68577,1},{1283,68630,1},{1285,68730,3.17684},{1286,68783,5.35384}})do
+  eq(f:pose(v[1],v[2],v[3],2,3,0,1,1.62,false),true);f:fire('tick',.05)
+ end
+ eq(MineCome._gameplay_movement.active.batched_steps,1)
+ eq(f:pose(1287,68833,7.53084,2,3,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
+end)
+test('a skipped sequence neither widens a long gap nor supplies an unearned tick',function()
+ for _,q in ipairs({{2,50,2.09,4,150,5.10},{2,50,1,4,241,6.10},{2,50,1,3,150,4.01}})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+  eq(f:pose(q[1],q[2],q[3],2,3,0),true);f:fire('tick',.05)
+  eq(f:pose(q[4],q[5],q[6],2,3,0),false);f:lastReason('source_velocity_invalid')
+ end
+end)
 test('cadence credit cannot accumulate over an idle interval or allow a teleport',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
@@ -675,6 +693,15 @@ test('reset retries are bounded and failed camera readback never acknowledges ne
  f=perspective_fixture();f.drop_camera=true;f:beginPerspective();f:pose(1,0,1,2,3,1);f:fire('tick',.01);MineCome.GameplayMovementSample(A,1,true)
  f:fire('tick',.26);f:fire('cleanup',.05);eq(MineCome._gameplay_movement.active,nil);f:lastReason('camera_readback_expired')
  for _,line in ipairs(f.logs)do assert(not line:find('"event":"view"',1,true),line)end
+end)
+test('an immediate new sample supersedes an older pending camera read',function()
+ local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,1);f:fire('tick',.005)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'camera_pending')
+ f.camera=f.pending_camera;f.pending_camera=nil
+ ok,why=MineCome.GameplayMovementSample(A,2,false);eq(ok,true);eq(why,'sampled')
+ local count=#f.logs;f:fire('tick',.005)
+ eq(#f.logs,count);eq(f.last_aim,nil);eq(MineCome._gameplay_movement.active.pending_view,nil)
+ f:finishPerspective()
 end)
 test('delayed camera readback matches its original eye and mode amid newer mouse requests',function()
  local f=perspective_fixture();f:beginPerspective();f:pose(1,0,1,2,3,1);f:fire('tick',.005)

@@ -341,11 +341,48 @@ The route checks vertical aim, wheel selection, walking and inventory,
 terrain admission on the outward and return flights, a high drop and a
 grounded checkpoint. The optional circuit uses native aim to place a lamp
 and power source, remove the source, mount a button, press it, wait for
-release and break the button. It checks the lamp again after the return.
+release and break the button. For routes of at least 512 m, the client
+must see the lamp leave its loaded chunks and render list, then return
+in the same state. A single in-memory read of the lamp cannot pass this test.
 The route depends on the actual grade and visibility at the start. It
 doesn't bypass obstruction, seam or slope checks. To inspect the recorded
 result again, use `-VerifyEvidenceDirectory` with the printed evidence
 directory instead of the live options.
+
+For a longer timing comparison add `-MeasureStarts`. The check alternates
+48 forward and backward starts, up from the usual 12. It measures the
+interval from a scripted input edge to a changed guest position and to
+a changed KCD2 camera sample reaching the guest. This includes the return
+path. Neither physical key latency nor the display is part of this test.
+
+To exercise a restart after that trip, set `$saved` to the full evidence
+directory printed by a successful scripted exploration or boosted Elytra
+check. Run the following in a development world at the same start.
+
+```powershell
+& ./scripts/Test-KcdSavedTrip.ps1 -BundleDirectory $bundle -SourceEvidenceDirectory $saved
+```
+
+The restart check validates the source run and copies only its disposable
+Minecraft save. Each copy lives in a new `runtime/gameplay/saved-trip-<run>`
+directory. It verifies the original world ID, terrain digest and page count,
+lamp state if present, restored posture and server position. Movement must
+resume in the game and in the KCD2 camera. The source and Play saves stay
+closed. Use `-VerifyEvidenceDirectory` with the new output to replay the
+checks without either game running.
+
+For a saved Play incident, use `-BackupDirectory` only with an existing
+backup under `runtime/evidence/<case>/play-copy` and the corresponding
+Play evidence as `-SourceEvidenceDirectory`. This requires a clean guest
+save with matching world, terrain, checkpoint and block records. The host
+may have stopped with an error. The diagnostic copies that backup to a new
+destination. It refuses the live Play directory. It checks each block state
+and coordinate again in loaded chunks after reopening and waits for the
+KCD2 eye to settle after the resumed motion. A distant block outside the
+loaded area prevents this particular test from confirming a complete
+restore. It does not remove the block. A cancelled copy can leave an
+unpublished staging folder. The check never merges folders or overwrites
+an existing destination.
 
 The **Minecraft-only** check uses a separate owned instance and launches
 actual Minecraft twice.
@@ -437,7 +474,10 @@ This proves that command path; it is not a human typing-speed or flight check.
 ### Redstone and supported surfaces
 
 The Play palette includes redstone blocks, redstone lamps, all thirteen vanilla
-button types, levers and redstone dust. Use a solid Minecraft block for a wall
+button types, levers and redstone dust. On sampled slopes Explore snaps the
+bottom of a full cube to the nearest grid level so that most of its side
+stays exposed. This can leave a small gap or overlap on uneven ground.
+Use a solid Minecraft block for a wall
 or ceiling mount. Buttons and levers can also sit on sampled ground. Right-click
 a switch to use it. Buttons release on Minecraft's normal schedule. Breaking
 the supporting block can detach attached components.
@@ -1365,16 +1405,20 @@ fireworks are a separate feature and remain unsupported.
 Inventory, chat or lost input/view authority hold a glide in place. Closing the
 screen or restoring authority resumes it. This bridge-specific hold prevents
 continued travel without usable controls. The saved glide has its own checkpoint
-and vanilla `FallFlying` state; reopening restores that pose at the saved position
-with velocity reset during attachment. It does not reopen as Creative flight or
-silently fall back to an old grounded checkpoint.
+and vanilla `FallFlying` state. During an aerial reopen, the local player
+waits from the initial world join through the server position reset. This
+prevents the saved velocity from carrying the player into the ground during
+the loading screen. Equipment and flight state still have to agree with the
+saved pose. The bridge resets velocity and preserves the distinction between
+Creative flight, a glide and a fall.
 
 The native first-person camera follows Minecraft's actual 0.4-metre gliding eye
 height and restores standing height on landing. Gliding checks the exact vanilla
 movement step against captured coverage before collision runs. Known terrain and
 owned Minecraft blocks retain vanilla swept collision. Unsampled native walls,
-branches and roofs remain a collision limitation; the existing 18-metre ceiling
-and a bounded 80 m/s glide limit also apply. This is not unrestricted world flight.
+branches and roofs remain a collision limitation. Play and Explore use the
+same Y316 ceiling as Creative flight. Single-patch profiles retain the 18 m
+limit over the anchor. The glide step limit is 4 m per tick (80 m/s).
 
 Automatic checks:
 
@@ -1386,8 +1430,20 @@ Automatic checks:
 The first uses real commands/input to equip, glide, steer, boost, hold inventory,
 land and walk. It also checks rejected grounded rocket use and jumping without
 an Elytra. The second saves while gliding and reopens the same isolated world.
-Neither substitutes position, ability, inventory or glide-flag writes. See
-`PROGRESS.md` for the separately recorded native verification scope.
+Neither substitutes position, ability, inventory or glide-flag writes.
+
+For a connected check in a fresh, level-facing KCD2 development test world,
+keep the game open and use a new guest directory. This moves the test player
+through the official game API with no desktop input. It checks crouch release,
+gliding, inventory hold, vanilla rocket use after resuming and camera cleanup.
+
+```powershell
+$guest = Join-Path $PWD ('runtime/gameplay/flight-check-' + [guid]::NewGuid().ToString('N'))
+& ./scripts/Test-KcdElytra.ps1 -ScriptedWorld -BundleDirectory $bundle -InstanceDirectory $guest
+```
+
+See [Play verification](PROGRESS.md#play-controls-terrain-and-redstone)
+for the measured distance and limits.
 
 ## Automatic sustained movement check
 

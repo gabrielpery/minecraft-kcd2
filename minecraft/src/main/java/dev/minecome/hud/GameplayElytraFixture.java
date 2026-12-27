@@ -54,7 +54,7 @@ public final class GameplayElytraFixture {
     private boolean finished,takeoffVerified,glideVerified,steeringVerified,poseVerified,inventoryVerified,
         resumedVerified,landingVerified,walkingVerified,noEquipmentVerified,rocketVerified,groundRocketRejected,glidingSaveVerified,resumeVerified;
     private int rocketBaseline,rocketUseBaseline,nativeAscentCycleTick,nativeAscentReachedTick;
-    private int nativeCrouchedTick=-1,nativeStandingTick=-1;
+    private int nativeCrouchedTick=-1,nativeStandingTick=-1,nativeBoostTick;
     private Vec3d initial,baseline;
     private double groundY,maxAltitude;
     private JsonObject result;
@@ -220,6 +220,10 @@ public final class GameplayElytraFixture {
         }
         default -> throw new IllegalStateException("Unknown Elytra fixture stage");
     }}
+    private void nativeHold(MinecraftClient c,long now){
+        movement.suspend(c);inventory(c);
+        stage=10;stageTicks=0;stageAt=now;
+    }
     private void runNative(MinecraftClient c,State s,long now){switch(stage){
         case 0 -> {command(c,"item replace entity @s armor.chest with minecraft:elytra");next(now);}
         case 1 -> {
@@ -290,10 +294,33 @@ public final class GameplayElytraFixture {
             requireGlide(c,s);
             if(stageTicks>=10){
                 if(s.position().distanceTo(baseline)<.08)throw new IllegalStateException("Native glide did not resume after inventory");
-                resumedVerified=true;point("native_resumed",s);movement.suspend(c);inventory(c);next(now);
+                resumedVerified=true;point("native_resumed",s);
+                if(Boolean.getBoolean("minecome.gameplayScriptedWorld")){
+                    if(s.rockets()!=3||!c.player.getMainHandStack().isOf(Items.FIREWORK_ROCKET))
+                        throw new IllegalStateException("Native glide rocket stack changed before use");
+                    // A real right click and the original item/stat trackers.
+                    // Keep the native mouse-controlled comparison unboosted.
+                    baseline=s.position();nativeBoostTick=s.tick();
+                    rocketBaseline=s.rockets();rocketUseBaseline=s.rocketUses();
+                    blocks.event(c,event(7,1));blocks.event(c,event(8,1));next(now);
+                }else nativeHold(c,now);
             }
         }
         case 9 -> {
+            requireGlide(c,s);
+            if(!rocketVerified&&s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1
+                    &&c.player.getMainHandStack().getCount()==s.rockets()
+                    &&c.player.getVelocity().horizontalLength()>.7&&horizontal(baseline,s.position())>2){
+                rocketVerified=true;point("rocket_boost",s);
+            }
+            int elapsed=s.tick()-nativeBoostTick;
+            if(!rocketVerified&&elapsed>13)throw new IllegalStateException("No live glide boost: "+blocks.evidence(c).get("rocket_use"));
+            if(rocketVerified&&elapsed>=26&&!movement.terrainTransition()){
+                if(horizontal(baseline,s.position())<9)throw new IllegalStateException("Boost did not cross the starting patch");
+                point("native_after_boost",s);nativeHold(c,now);
+            }
+        }
+        case 10 -> {
             requireGlide(c,s);
             if(!HudVanillaUiAdapter.inventory(c.currentScreen))throw new IllegalStateException("Native final glide hold lost inventory");
             if(now-stageAt>=600_000_000L){

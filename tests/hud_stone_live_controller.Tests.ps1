@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $script:checks=0
-$AimedStone=$false
+$AimedStone=$false;$WalkingAimed=$false
 function Check([bool]$Value,[string]$Message){$script:checks++;if(-not $Value){throw $Message}}
 function Reject([scriptblock]$Action,[string]$Message='Invalid live stone evidence accepted'){
     $rejected=$false;try{& $Action}catch{$rejected=$true}
@@ -136,17 +136,29 @@ $config=$fixtureConfig.Clone();$config.OffscreenTrial=$false;Reject {Assert-HudS
 # Gradle invocation and contain no process or file operations.
 $child=Parse-Production 'scripts/Run-HudStreamClient.ps1'
 $childTry=$child.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.TryStatementAst]} | Select-Object -First 1
-$guardStatements=@()
+$guardStatements=@();$gateNames=@()
 foreach($statement in $childTry.Body.Statements){
-    if($statement -isnot [Management.Automation.Language.IfStatementAst]){break}
+    # Separate walking helper calls now precede the stone guards. Collect
+    # simple rejection gates only, and stop before Gradle argument assembly.
+    if($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$arguments'){break}
+    if($statement -isnot [Management.Automation.Language.IfStatementAst] -or $statement.Clauses.Count -ne 1 -or $statement.ElseClause){continue}
+    $clause=$statement.Clauses[0]
+    if($clause.Item2.Statements.Count -ne 1 -or $clause.Item2.Statements[0] -isnot [Management.Automation.Language.ThrowStatementAst]){continue}
+    $gateNames+=$clause.Item1.Find({param($n)$n -is [Management.Automation.Language.VariableExpressionAst]},$true).VariablePath.UserPath
     $guardStatements+=$statement.Extent.Text
 }
-Check ($guardStatements.Count -ge 10) 'All child configuration guards extracted'
+$expectedGates=@('GroundExtensionDelayFixture','GroundExtensionFixture','ExtensionWalking','ExtendedWalking','WideWalking','WideWalking',
+    'FacingSeed','AimedStone','StoneFixture','StoneLive','StoneFixture','LiveMouse','InputFixture','InputPointerFixture',
+    'InputDelayFixture','InputBackgroundTrial','OffscreenPresentation','InputOffscreenTrial')
+Check (($gateNames -join ',') -ceq ($expectedGates -join ',')) 'All child configuration guards extracted'
 $childGuards=[scriptblock]::Create('$PSBoundParameters=@{};if($ExplicitPort){$PSBoundParameters["StonePort"]=38765}' + "`n" + ($guardStatements -join "`n"))
 function Child-Configuration {
     @{StoneLive=$true;StoneFixture=$false;InputMode=$true;LiveMouse=$true;OffscreenPresentation=$true;InputFixture=$false;InputOffscreenTrial=$false;InputPointerFixture=$false;InputDelayFixture=$false;InputBackgroundTrial=$false;StoneTokenFile='owned-token-path';ExplicitPort=$true}
 }
 function Test-ChildConfiguration($Config){
+    foreach($parameter in $child.ParamBlock.Parameters){
+        if($parameter.StaticType -eq [switch]){Set-Variable -Name $parameter.Name.VariablePath.UserPath -Value $false -Scope Local}
+    }
     foreach($key in $Config.Keys){Set-Variable -Name $key -Value $Config[$key] -Scope Local}
     $PSBoundParameters=@{};if($ExplicitPort){$PSBoundParameters['StonePort']=38765}
     & $childGuards

@@ -3,7 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,
- [switch]$ScriptedWorld,[ValidateRange(0,1024)][int]$TravelMetres=0,
+ [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
@@ -49,17 +49,25 @@ if(-not $BundleDirectory){$BundleDirectory=Join-Path $root $(if($Chat){'runtime/
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $BundleDirectory -RequireUnarmed -Movement:$Movement -Blocks:$Blocks -Chat:$Chat
 $context=Get-MineComeProbeContext
 if($context.GamePath -ine $installation.ToolsExe){throw 'Installed HUD and running game differ.'}
+if($ResumeBackupDirectory -and !$ResumeScriptedFrom){throw 'A backup requires its source evidence.'}
 if($ScriptedWorld){
+ $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom
  if(!$Explore -or !$WorldBlocks -or $Combat -or $SmokeSeconds -or $HideNativeVitals -or
-    ([bool]$ElytraCheck -eq ($TravelMetres -gt 0)) -or ($TravelMetres -gt 0 -and $TravelMetres -lt 72) -or
+    $scriptedCount -ne 1 -or ($TravelMetres -gt 0 -and $TravelMetres -lt 72) -or
     ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $_ -ne 'ElytraCheck' -and $PSBoundParameters[$_]})){
-    throw 'Select exactly one isolated Explore travel or Elytra test without desktop input.'
+    throw 'Select exactly one isolated travel, Elytra or saved trip check without desktop input.'
  }
- if(!$InstanceDirectory -or (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+ if($ResumeScriptedFrom){
+    if($InstanceDirectory -or $GroundPatchFile){throw 'Saved trip copies choose their own disposable instance and original terrain.'}
+    . (Join-Path $PSScriptRoot 'GameplaySavedTrip.ps1')
+    $trip=Get-GameplayTripProof $ResumeScriptedFrom $ResumeBackupDirectory
+ }elseif(!$InstanceDirectory -or (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
     throw 'The scripted world requires a new disposable instance in runtime.'
  }
-}elseif($TravelMetres){throw 'TravelMetres requires ScriptedWorld.'}
+}elseif($TravelMetres -or $ResumeScriptedFrom){throw 'Scripted test parameters require ScriptedWorld.'}
 else{Assert-GameplayHudSessionUnused $context $installation.ToolsBin}
+$run=[guid]::NewGuid().ToString('N')
+if($ResumeScriptedFrom){$InstanceDirectory=Join-Path $root ('runtime/gameplay/saved-trip-'+$run)}
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/instance'}
 $InstanceDirectory=[IO.Path]::GetFullPath($InstanceDirectory)
 if(-not $InstanceDirectory.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Gameplay instance must stay inside the project.'}
@@ -67,7 +75,6 @@ if(-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe'))){throw 'Se
 $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'"|Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine -like ('*'+$root+'*')})
 if($clients.Count){throw 'A MineCome client is already open; preserving its session.'}
 if($PreflightOnly){Write-Output 'GAMEPLAY_SESSION_PREFLIGHT_PASS no_changes=true';return}
-$run=[guid]::NewGuid().ToString('N')
 $directory=Join-Path $root ('runtime/evidence/gameplay-kcd-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
 [void][IO.Directory]::CreateDirectory($directory)
 $targetStart=$context.GameStartedUtc.ToFileTimeUtc().ToString()
@@ -93,6 +100,7 @@ function Stop-IncomingCombatFixture {
 }
 try{
  if($IncomingCombatCheck){$incomingFixtureProbe=New-MineComeProbeRun $context 'incoming-combat-fixture' (Join-Path $root 'kcd2/gameplay/combat_fixture.lua') 'GameplayCombatFixtureBegin'}
+ if($ResumeScriptedFrom){New-GameplaySavedTrip $trip $InstanceDirectory $directory $run}
  if($Movement){
   $bindingDirectory=Join-Path $InstanceDirectory 'saves/MineCome-Gameplay/minecome-terrain'
   $cached=Join-Path $bindingDirectory 'ground-patch.json'
@@ -144,6 +152,7 @@ try{
  if($CraftingCheck){$arguments+='-CraftingCheck'}
  if($DropsCheck){$arguments+='-DropsCheck'}
  if($ScriptedWorld){$arguments+=@('-ScriptedWorld','-TravelMetres',[string]$TravelMetres)}
+ if($ResumeScriptedFrom){$arguments+='-SavedTripCheck'}
  if($ThirdPersonWalkingCheck){$arguments+='-ThirdPersonWalkingCheck'}
  if($CourtyardCheck){
   if(!$Combat -or !$Explore -or $SmokeSeconds -lt 54 -or $SmokeSeconds -gt 214 -or ($SmokeSeconds-54)%20 -ne 0){
@@ -157,7 +166,7 @@ try{
  $readyPath=Join-Path $directory 'capture/stream-ready.json'
  do{
   if((Test-Path -LiteralPath $readyPath) -and (Test-Path -LiteralPath (Join-Path $directory 'gameplay-ready.json'))){$ready=Get-Content -LiteralPath $readyPath -Raw|ConvertFrom-Json;break}
-  if($helper.HasExited){throw 'Gameplay client exited before readiness; inspect its logs.'}
+  if($helper.HasExited){throw (Get-GameplayClientError $directory $run 'Gameplay client exited before readiness.')}
   Start-Sleep -Milliseconds 50
  }while([DateTime]::UtcNow -lt $deadline)
  if(-not $ready -or $ready.schema -ne 3 -or $ready.session_kind -cne 'gameplay' -or $ready.run -cne $run -or
@@ -200,7 +209,7 @@ try{
   while(-not (Test-Path -LiteralPath $movementPath)){
    $state=Get-GameplayMovementHostState $hostFollower
    if($state.Failure -or $state.Stopped){throw "Gameplay follower failed during attachment: $($state.Failure)"}
-   if($helper.HasExited -or [DateTime]::UtcNow -gt $until){throw 'Gameplay terrain attachment did not become ready.'}
+   if($helper.HasExited -or [DateTime]::UtcNow -gt $until){throw (Get-GameplayClientError $directory $run 'Gameplay terrain attachment did not become ready.')}
    Start-Sleep -Milliseconds 20
   }
   $attached=Read-MineComeGameplayJson $movementPath
@@ -240,8 +249,9 @@ try{
  Write-Output $(if($WorldBlocks){'Use the mouse wheel or 1-9 to select a slot. Right-click to place a supported block or press a button. Left-click to mine. E opens inventory and F8 saves. Captured ground occludes blocks. Native scenery depth is used when camera/projection checks match.'}elseif($Blocks){'Focus KCD2 with controls released. Walking, HUD and stone controls activate automatically: right-click places held stone, left-click mines owned stone. E opens inventory; F8 stops and saves. Terrain coverage and owned stone capacity are bounded.'}elseif($Movement){'Focus KCD2 with controls released. Minecraft walking and HUD activate automatically. F8 stops and saves at the last safe position. Walking is limited to the captured terrain; blocks, commands and flight are not connected in this path yet.'}else{'Focus KCD2 with controls released. HUD activates automatically; F8 stops and saves. KCD owns walking; Minecraft commands/flight are not connected yet.'})
  }
  $smokeDeadline=[DateTime]::UtcNow.AddSeconds($SmokeSeconds);$projectileFixtureRemoved=$false
+ $scriptedDeadline=$smokeDeadline.AddSeconds(200+.15*[math]::Max(0,$TravelMetres-700))
  while(-not $helper.HasExited){
-  if($ScriptedWorld -and ([DateTime]::UtcNow -gt $smokeDeadline.AddSeconds(200) -or (Test-Path -LiteralPath $arm))){throw 'Scripted world exceeded its duration or encountered an external HUD session.'}
+  if($ScriptedWorld -and ([DateTime]::UtcNow -gt $scriptedDeadline -or (Test-Path -LiteralPath $arm))){throw 'Scripted world exceeded its duration or encountered an external HUD session.'}
   if($IncomingCombatCheck -and -not $incomingFixtureStarted -and (Test-Path -LiteralPath (Join-Path $directory 'incoming-fixture-ready.json'))){
    $readyFixture=Read-MineComeGameplayJson (Join-Path $directory 'incoming-fixture-ready.json')
    Assert-GameplayCombatKeys $readyFixture @('schema','kind','world_id')
@@ -312,15 +322,19 @@ try{
   if($smokeStop -and [DateTime]::UtcNow -gt $smokeDeadline.AddSeconds(15)){throw 'Smoke stop did not finish normal save/shutdown.'}
   Start-Sleep -Milliseconds 100
  }
- if($helper.ExitCode -ne 0){throw "Gameplay client exit code $($helper.ExitCode)."}
+ if($helper.ExitCode -ne 0){throw (Get-GameplayClientError $directory $run "Gameplay client exit code $($helper.ExitCode).")}
  $stream=Get-Content -LiteralPath (Join-Path $directory 'capture/stream-result.json') -Raw|ConvertFrom-Json -Depth 24
  $session=Get-Content -LiteralPath (Join-Path $directory 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 24
  if($stream.schema -ne 3 -or $stream.result -cne 'stopped' -or $session.run -cne $run -or $session.failure -or
   -not $session.producer_finished -or $session.producer_failure -or -not $session.controls_released -or -not $session.normal_shutdown_requested -or
-  $session.scripted_world -ne [bool]$ScriptedWorld){throw 'Gameplay publication/save/shutdown proof failed.'}
+  $session.scripted_world -ne [bool]$ScriptedWorld){throw (Get-GameplayClientError $directory $run 'Gameplay publication/save/shutdown proof failed.')}
  if($ScriptedWorld){
-  if(!$session.new_world -or $session.input_connected -or $session.input_armed_seen -or $session.input_events_applied -ne 0 -or
+  if($session.new_world -isnot [bool] -or $session.new_world -ne (!$ResumeScriptedFrom) -or $session.input_connected -or $session.input_armed_seen -or $session.input_events_applied -ne 0 -or
      -not $session.owned_window_hidden -or $armWritten){throw 'Scripted session acquired input or left its isolated world.'}
+  if($ResumeScriptedFrom -and ($session.fixture.kind -cne 'minecome_saved_trip_check_v1' -or $session.fixture.result -cne 'passed' -or
+     $session.fixture.run -cne $run -or $session.fixture.source_run -cne $trip.Run -or $session.world_id -cne $trip.WorldId -or
+     $session.fixture.restored_digest -cne $trip.Digest -or $session.fixture.restored_tiles -ne $trip.Tiles -or
+     !$session.movement.resume_position_restored)){throw 'Saved trip proof incomplete.'}
   if($TravelMetres -and ($session.fixture.kind -cne 'minecome_exploration_check_v1' -or $session.fixture.result -cne 'passed' -or
      $session.fixture.run -cne $run -or $session.fixture.flight_excursion_m -lt $TravelMetres)){throw 'Exploration check incomplete.'}
  }elseif(-not $session.input_connected -or -not $session.input_armed_seen){throw 'Gameplay native input proof failed.'}
@@ -432,7 +446,7 @@ finally{
  }
  [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
-  scripted_world=[bool]$ScriptedWorld;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
+  scripted_world=[bool]$ScriptedWorld;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
 if(-not $passed){throw $failure}

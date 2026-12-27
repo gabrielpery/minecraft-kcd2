@@ -166,7 +166,7 @@ public final class GameplayMovementTests {
     private static void motionFiles(Path root,GameplayTerrainBinding binding)throws Exception{
         Path out=Files.createDirectories(root.resolve("runtime/evidence/motion"));
         Path pose=out.resolve("gameplay-pose.json"),ready=out.resolve("gameplay-movement-ready.json");
-        var worker=new GameplayMotionFiles(root,out,binding);
+        var worker=new GameplayMotionFiles(root,out,binding,"a".repeat(32));
         var sample=new JsonObject();sample.addProperty("ready",true);
         String signal=sample.toString();
         worker.start();
@@ -181,7 +181,7 @@ public final class GameplayMovementTests {
                 sample.addProperty("seq",i);
                 String expected=sample.toString();
                 long before=System.nanoTime();
-                worker.pose(sample);
+                worker.pose(sample,i==7);
                 while(!Files.exists(pose)||!Files.readString(pose).equals(expected)){
                     if(worker.failure()!=null||System.nanoTime()-before>2_000_000_000L)
                         throw new AssertionError("Missing pose "+i+" "+worker.failure());
@@ -193,7 +193,7 @@ public final class GameplayMovementTests {
             System.out.printf("Pose visibility in microseconds (80 samples at 20 Hz) p50=%d p95=%d%n",delays[39]/1000,delays[75]/1000);
             for(int i=0;i<256;i++){
                 sample.addProperty("seq",delays.length+i);
-                worker.pose(sample);
+                worker.pose(sample,i==7);
             }
         }finally{
             worker.close(null);
@@ -205,7 +205,7 @@ public final class GameplayMovementTests {
         check(Files.readString(ready).equals(signal),"ready bytes preserved independently of later samples");
         check(Files.readString(pose).equals(sample.toString()),"last accepted pose visible");
         check(!Files.exists(out.resolve("gameplay-pose.json.tmp")),"atomic replacement completed");
-        reject(()->new GameplayMotionFiles(root,out,binding),"no motion file reuse");
+        reject(()->new GameplayMotionFiles(root,out,binding,"a".repeat(32)),"no motion file reuse");
     }
     private static JsonObject patch(){
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("run","0123456789abcdef0123456789abcdef");p.addProperty("grid_size",9);p.addProperty("spacing",1);p.addProperty("walking_area","wide");

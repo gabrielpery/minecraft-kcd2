@@ -12,6 +12,23 @@ function Read-GameplayHudSessionEvidence([string]$Path,[long]$Maximum){
         try{return $reader.ReadToEnd()}finally{$reader.Dispose()}
     }finally{$file.Dispose()}
 }
+# Keep the first actionable guest error in the terminal even after the
+# client has saved normally. A malformed or unrelated report is no proof.
+function Get-GameplayClientError([string]$Directory,[string]$Run,[string]$Fallback){
+    try{
+        $json=Read-GameplayHudSessionEvidence (Join-Path $Directory 'gameplay-session.json') 1MB
+        if(!$json -or $Run -cnotmatch '^[0-9a-f]{32}$'){return $Fallback}
+        $report=$json|ConvertFrom-Json -Depth 48 -ErrorAction Stop
+        if($report.schema -ne 1 -or $report.kind -cne 'minecome_gameplay_session_v1' -or $report.run -cne $Run){return $Fallback}
+        foreach($field in 'failure','producer_failure'){
+            $prop=$report.PSObject.Properties[$field]
+            if(!$prop -or $prop.Value -isnot [string]){continue}
+            $reason=($prop.Value -replace '[\p{Cc}\p{Cf}]',' ').Trim()
+            if($reason){return "$Fallback $($reason.Substring(0,[Math]::Min(400,$reason.Length)))"}
+        }
+    }catch{}
+    return $Fallback
+}
 function Get-GameplayHudConsumedRun($Context,[string]$ToolsBin){
     $log=Read-GameplayHudSessionEvidence (Join-Path $ToolsBin 'ReShade.log') 64MB
     if(-not $log){return $null}

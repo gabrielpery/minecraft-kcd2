@@ -35,12 +35,16 @@ function Invoke-MineComeToolsRequest {
     $response = $null
     $stream = $null
     $output = [IO.MemoryStream]::new()
+    $dispatchFailure = $null
     try {
         $pending = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancellation.Token)
         # Optional local work stays on the caller's runspace, inside the
         # original timeout. Observe and dispose the response even if it fails.
         try {
             if ($AfterDispatch) { $null = & $AfterDispatch $pending }
+        } catch {
+            $dispatchFailure = $_
+            throw
         } finally {
             $response = $pending.GetAwaiter().GetResult()
         }
@@ -62,7 +66,21 @@ function Invoke-MineComeToolsRequest {
         [pscustomobject]@{ StatusCode = $status; Body = [Text.Encoding]::UTF8.GetString($output.ToArray()) }
     }
     catch {
-        if ($cancellation.IsCancellationRequested) { throw 'Official tools request exceeded its absolute timeout' }
+        # GetResult in finally can throw a second exception. Preserve the
+        # local failure even when the pending HTTP response timed out too.
+        if ($dispatchFailure) { throw $dispatchFailure }
+        if ($cancellation.IsCancellationRequested) {
+            $message = 'Official tools request exceeded its absolute timeout'
+            # Only a cancelled transport on a direct gameplay request is
+            # eligible for independent receipt checks. A failed callback,
+            # response size violation or HTTP error is never a camera timeout.
+            if ($GameplayConnection -and (!$response -or [int]$response.StatusCode -eq 200)) {
+                $cause = $_.Exception
+                while ($cause -and $cause -isnot [OperationCanceledException]) { $cause = $cause.InnerException }
+                if ($cause) { throw [TimeoutException]::new($message,$cause) }
+            }
+            throw $message
+        }
         throw
     }
     finally {

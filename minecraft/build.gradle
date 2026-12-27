@@ -79,6 +79,7 @@ loom {
                     vmArgs '-Dminecome.gameplayExplore=true'
                 if (project.hasProperty('minecomeGameplayScriptedWorld')) {
                     vmArgs '-Dminecome.gameplayScriptedWorld=true'
+                    if (project.hasProperty('minecomeGameplaySavedTrip')) vmArgs '-Dminecome.gameplaySavedTrip=true'
                     vmArgs "-Dminecome.gameplayTravelMetres=${project.property('minecomeGameplayTravelMetres')}"
                 }
                 if (project.hasProperty('minecomeGameplayChat'))
@@ -243,6 +244,25 @@ sourceSets {
     test.java.srcDir '../protocol/java/src/test/java'
 }
 tasks.withType(JavaCompile).configureEach { options.release = 21 }
+
+// The Loom build process stays alive for the entire play session. Give G1
+// one chance to return build-time heap before it forks the client. This
+// runs in Gradle only, never in Minecraft, on a game tick or while playing.
+if (project.hasProperty('minecomeGameplay')) {
+    tasks.named('runClient').configure {
+        doFirst {
+            def runtime = Runtime.runtime
+            long before = runtime.totalMemory()
+            if (before > 512L * 1024L * 1024L) {
+                long start = System.nanoTime()
+                System.gc()
+                long elapsed = (System.nanoTime() - start).intdiv(1_000_000L)
+                logger.lifecycle("MineCome Gradle heap before client launch " +
+                    "${before.intdiv(1048576L)} -> ${runtime.totalMemory().intdiv(1048576L)} MiB in ${elapsed} ms")
+            }
+        }
+    }
+}
 java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
@@ -463,6 +483,7 @@ tasks.register('gameplayMovementTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.minecome.terrain.GameplayMovementTests'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 tasks.register('gameplayBlocksTest', JavaExec) {
     maxHeapSize = '512m'

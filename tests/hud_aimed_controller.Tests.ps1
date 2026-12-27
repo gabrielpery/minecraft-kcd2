@@ -42,8 +42,16 @@ $armGuardText=@();foreach($statement in $arm.EndBlock.Statements){
     elseif($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$inputProtocol'){continue}
     elseif($armGuardText.Count){break}
 }
-$armGuards=[scriptblock]::Create($armGuardText -join "`n")
-function Check-Arm($Config){$InputMode=$true;$PhysicalMovement=$false;$WalkingAimed=$false;foreach($key in $Config.Keys){Set-Variable $key $Config[$key]};& $armGuards}
+# Keep switch defaults in sync with the real entry points without running setup.
+$armGuards=[scriptblock]::Create($arm.ParamBlock.Extent.Text+"`n"+($armGuardText -join "`n"))
+function Check-Arm($Config){
+    $options=@{InputMode=$true}
+    foreach($parameter in $arm.ParamBlock.Parameters){
+        $name=$parameter.Name.VariablePath.UserPath
+        if($Config.ContainsKey($name)){$options[$name]=$Config[$name]}
+    }
+    & $armGuards @options
+}
 $config=Config;Check-Arm $config;Check $true 'Direct arming accepts explicit aimed revision3 mode'
 foreach($flag in @('StoneLive','WorldClicks','SelectiveMouse','LiveMouse','OffscreenPresentation')){$config=Config;$config[$flag]=$false;Reject {Check-Arm $config} "Direct aimed arm accepted missing $flag"}
 foreach($revision in @(1,2)){$config=Config;$config.SelectiveRevision=$revision;Reject {Check-Arm $config} 'Direct aimed arm accepted earlier capture revision'}
@@ -66,21 +74,31 @@ Assert-HudStoneMode $ready $false $true;Assert-HudAimedArmMode $ready $false;Che
 
 # Execute the child profile guards independently from its Gradle launch.
 $try=$child.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.TryStatementAst]} | Select-Object -First 1
-$guards=@();foreach($statement in $try.Body.Statements){
-    if($statement -is [Management.Automation.Language.IfStatementAst]){$guards+=$statement.Extent.Text}
-    elseif($guards.Count){break}
+$guards=@();$ifCount=0
+foreach($statement in $try.Body.Statements){
+    if($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$arguments'){break}
+    if($statement -is [Management.Automation.Language.IfStatementAst]){$ifCount++}
+    elseif($statement -isnot [Management.Automation.Language.PipelineAst] -or $statement.PipelineElements.Count -ne 1 -or
+           $statement.PipelineElements[0].GetCommandName() -cnotmatch '^Assert-Hud\w+ChildMode$'){
+        throw "Unexpected child statement before argument construction: $($statement.Extent.Text)"
+    }
+    $guards+=$statement.Extent.Text
 }
-Check ($guards.Count -ge 10) 'Actual child guards were isolated after the profile helper calls'
-. (Import-Function $child 'Assert-HudGroundChildMode')
-$childGuards=[scriptblock]::Create($guards -join "`n")
+Check ($ifCount -ge 10) 'Actual child guards were isolated including the profile helper calls'
+foreach($helper in $child.EndBlock.Statements){
+    if($helper -is [Management.Automation.Language.FunctionDefinitionAst] -and $helper.Name -cmatch '^Assert-Hud\w+ChildMode$'){
+        . (Import-Function $child $helper.Name)
+    }
+}
+$childGuards=[scriptblock]::Create($child.ParamBlock.Extent.Text+"`n"+($guards -join "`n"))
 function Child-Config {
-    @{AimedStone=$true;StoneLive=$true;StoneFixture=$false;InputMode=$true;LiveMouse=$true;OffscreenPresentation=$true;InputFixture=$false;InputOffscreenTrial=$false;InputPointerFixture=$false;InputDelayFixture=$false;InputBackgroundTrial=$false;StoneTokenFile='owned-token'
-        WalkingAimed=$false;ExtendedWalking=$false;PhysicalMovement=$false;PhysicalMovementFixture=$false;Standalone=$false;GroundMovementFixture=$false;GroundMovementCoupled=$false;HostViewFile='';GroundPatchFile='';MovementTraceFile=''}
+    @{EvidenceDirectory=$root;Run=('a'*32);TargetPid=42;TargetStart='12345';ExpiresUtcMs=180001;JavaHome='offline'
+        AimedStone=$true;StoneLive=$true;InputMode=$true;LiveMouse=$true;OffscreenPresentation=$true;StoneTokenFile='owned-token'}
 }
-function Check-Child($Config){foreach($key in $Config.Keys){Set-Variable $key $Config[$key]};$PSBoundParameters=@{};& $childGuards}
+function Check-Child($Config){& $childGuards @Config}
 $config=Child-Config;Check-Child $config;Check $true 'Child accepts aimed live profile'
 foreach($flag in @('StoneLive','InputMode','LiveMouse','OffscreenPresentation')){$config=Child-Config;$config[$flag]=$false;Reject {Check-Child $config} "Aimed child accepted missing $flag"}
-foreach($flag in @('StoneFixture','InputFixture','InputOffscreenTrial','InputPointerFixture','InputDelayFixture','InputBackgroundTrial')){$config=Child-Config;$config[$flag]=$true;Reject {Check-Child $config} "Aimed child accepted $flag"}
+foreach($flag in @('StoneFixture','InputFixture','InputOffscreenTrial','InputPointerFixture','InputDelayFixture','InputBackgroundTrial','CorridorWalking','GroundExtensionFixture','WalkingAimed','LateCutoff')){$config=Child-Config;$config[$flag]=$true;Reject {Check-Child $config} "Aimed child accepted $flag"}
 $childFlag=$child.Find({param($n)$n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text -match '^if\(\$AimedStone\)' -and $n.Extent.Text.Contains("'-PminecomeHudAimedStoneBridge'")},$true)
 Check ($null -ne $childFlag) 'Explicit guest argument found'
 $WalkingAimed=$false

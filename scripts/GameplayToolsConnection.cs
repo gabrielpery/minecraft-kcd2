@@ -7,6 +7,37 @@ using System.Threading.Tasks;
 
 namespace MineCome.Probes
 {
+    // The ordinary file remains authoritative. One per-run event lets a
+    // newly accepted first stride interrupt the idle wait. No event is needed
+    // for the regular 20 Hz stream, which shares requests with the camera.
+    public sealed class GameplayPoseSignal : IDisposable
+    {
+        private readonly EventWaitHandle ready;
+        private readonly WaitHandle[] waits;
+        private int wakes, timeouts;
+        public GameplayPoseSignal(string run, WaitHandle cancellation)
+        {
+            if (run == null || run.Length != 32 || !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$"))
+                throw new ArgumentException("Invalid gameplay run.", nameof(run));
+            ready = new EventWaitHandle(false, EventResetMode.AutoReset,
+                @"Local\MineComeFirstStride_" + run, out bool created);
+            if (!created)
+            {
+                ready.Dispose();
+                throw new IOException("First-stride event already in use.");
+            }
+            waits = new WaitHandle[] { cancellation, ready };
+        }
+        public void Wait(int milliseconds)
+        {
+            int which = WaitHandle.WaitAny(waits, milliseconds);
+            if (which == 1) wakes++;
+            else if (which == WaitHandle.WaitTimeout) timeouts++;
+        }
+        public object Counters() => new { wakes, timeouts };
+        public void Dispose() => ready.Dispose();
+    }
+
     // One owner and at most one in-flight request. A console GET can change
     // gameplay. Never let a pooled HTTP retry repeat it on a new connection.
     public sealed class GameplayToolsConnection : IDisposable

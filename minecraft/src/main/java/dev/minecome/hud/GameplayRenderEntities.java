@@ -1,0 +1,78 @@
+package dev.minecome.hud;
+
+import com.google.gson.JsonObject;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.ExperienceOrbEntity;
+import net.minecraft.entity.FallingBlockEntity;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.projectile.PersistentProjectileEntity;
+import java.util.WeakHashMap;
+
+/** Fabric lifecycle-events-v1 2.6.0 ClientEntityEvents load/unload pairs
+ * on the owning client thread. Keep no entity, world or spatial snapshot.
+ * Pinned Yarn 1.21.1 ClientWorld.getRegularEntityCount reads the live
+ * ClientEntityManager index size. If accounting disagrees, use the original
+ * bounded spatial queries until the index agrees again. */
+final class GameplayRenderEntities {
+    static final int ORB=1,ITEM=2,ARROW=4,TNT=8,FALLING=16,ALL=31;
+    private static final WeakHashMap<ClientWorld,Counts> worlds=new WeakHashMap<>();
+    private static long frames,fallback,empty,skips,limited;
+    private GameplayRenderEntities(){}
+
+    static final class Counts {
+        private final int[] counts=new int[5];
+        private int total,mask;
+        private boolean broken;
+        void change(int bit,int delta){
+            total+=delta;
+            if(total<0)broken=true;
+            if(bit==0)return;
+            int i=Integer.numberOfTrailingZeros(bit);
+            int value=counts[i]+=delta;
+            if(value<0)broken=true;
+            if(value==0)mask&=~bit;else mask|=bit;
+        }
+        boolean reliable(int live){return !broken&&total>0&&total==live;}
+        int active(int live){return reliable(live)?mask:ALL;}
+    }
+    private static int kind(Entity e){
+        if(e instanceof ItemEntity)return ITEM;
+        if(e instanceof PersistentProjectileEntity)return ARROW;
+        if(e instanceof ExperienceOrbEntity)return ORB;
+        if(e instanceof TntEntity)return TNT;
+        if(e instanceof FallingBlockEntity)return FALLING;
+        return 0;
+    }
+    private static void track(ClientWorld w,Entity entity,int delta){
+        worlds.computeIfAbsent(w,ignored->new Counts()).change(kind(entity),delta);
+    }
+    static void register(){
+        ClientEntityEvents.ENTITY_LOAD.register((e,w)->track(w,e,1));
+        ClientEntityEvents.ENTITY_UNLOAD.register((e,w)->track(w,e,-1));
+    }
+    static int active(ClientWorld world){
+        frames++;
+        var counts=worlds.get(world);
+        int live=world.getRegularEntityCount();
+        if(counts==null||!counts.reliable(live)){fallback++;return ALL;}
+        int bits=counts.active(live);
+        // The four regular queries use world.collectEntitiesByType.
+        // Falling anvils already have an ownership list.
+        skips+=4-Integer.bitCount(bits&(ORB|ITEM|ARROW|TNT));
+        return bits;
+    }
+    static void emptyWorld(){empty++;}
+    static void limitedDepth(){limited++;}
+    static JsonObject evidence(){
+        var j=new JsonObject();
+        j.addProperty("world_passes",frames);
+        j.addProperty("unverified_entity_counts",fallback);
+        j.addProperty("empty_world_skips",empty);
+        j.addProperty("spatial_queries_skipped",skips);
+        j.addProperty("local_depth_passes",limited);
+        return j;
+    }
+}

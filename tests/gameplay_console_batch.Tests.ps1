@@ -14,6 +14,8 @@ $wrapper=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefi
 Invoke-Expression $wrapper.Extent.Text
 $calls=@("MineCome.GameplayTerrainHeartbeat('$run')","MineCome.GameplayBlocksHeartbeat('$run')",
  "MineCome.GameplayMovementPose('$run',279,17850,120.17870330810547,2040.6510009765625,56.405808448791504)","MineCome.GameplayMovementSample('$run',109,true)")
+# Before the first reply the worker must retain the full log wrapper.
+$viewTiming=[pscustomobject]@{DirectReplies=0;LogReplies=0}
 $parts=@($calls|ForEach-Object {RejectWrapper $_})
 $old='#'+[string]::Join(';',$parts)+";System.LogAlways('[MineComeGameplayFlush] $run')"
 Check (('/api/System/Console/ExecuteString?command='+[Uri]::EscapeDataString($old)).Length -gt 2108) 'Regression no longer reproduces oversized encoded request'
@@ -24,6 +26,17 @@ $suffix=";System.LogAlways('[MineComeGameplayFlush] $run')"
 $joined=(@($requests|ForEach-Object {$_.Command.Substring(1,$_.Command.Length-1-$suffix.Length)}) -join ';')
 Check ($joined -ceq [string]::Join(';',$parts)) 'Splitting changed or reordered complete Lua statements'
 foreach($request in $requests){Check ([Uri]::UnescapeDataString($request.PathAndQuery.Substring('/api/System/Console/ExecuteString?command='.Length)) -ceq $request.Command) 'Encoded request roundtrip changed command'}
+# The compact form is reserved for Pose and Sample on a confirmed direct
+# endpoint. Mixed replies must still take the log path.
+$viewTiming.DirectReplies=1
+$compact=@($calls|ForEach-Object {RejectWrapper $_})
+Check ($compact[0] -ceq $parts[0] -and $compact[1] -ceq $parts[1]) 'Direct reply mode changed a non-movement call'
+foreach($i in 2,3){
+    Check ($compact[$i] -ceq "MineCome.GameplayMovementCheck('$run',$($calls[$i]))") 'Unexpected compact movement wrapper'
+}
+Check (@(ConvertTo-GameplayMovementRequests $run $compact).Count -eq 1) 'Compact direct batch did not fit'
+$viewTiming.LogReplies=1
+Check ((RejectWrapper $calls[2]) -ceq $parts[2]) 'Mixed replies used compact mode'
 $cells=(0..63|ForEach-Object {'-68,80,'+(-68+$_)}) -join ','
 $maximum=RejectWrapper "MineCome.GameplayBlocksApply('$run',10000000,{$cells})"
 $maximumRequests=@(ConvertTo-GameplayMovementRequests $run @($maximum))
@@ -71,7 +84,7 @@ $inject=". (Join-Path `$ProjectRoot 'scripts/GameplayMovementHost.ps1')"
 $worker=$worker.Replace($inject,($inject+"`n. '"+$fake.Replace("'","''")+"'"))
 try{
  $space.Open();$pipeline.Runspace=$space
- $dummy=[pscustomobject]@{BeginSent=$false}
+ $dummy=[pscustomobject]@{BeginSent=$false;Known=$null}
  $null=$pipeline.AddScript($worker).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument((Join-Path $directory 'pose.json')).AddArgument((Join-Path $directory 'view.json')).AddArgument(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+15000)).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($root).AddArgument($dummy).AddArgument($dummy)
  $async=$pipeline.BeginInvoke();$deadline=[DateTime]::UtcNow.AddSeconds(5)
  do{Start-Sleep -Milliseconds 10;if($shared.ContainsKey('Snapshot')){$state=$shared['Snapshot'];if($state.Stopped -or $state.ViewCount -ge 4){break}}}while([DateTime]::UtcNow -lt $deadline)

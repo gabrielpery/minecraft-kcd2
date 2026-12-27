@@ -1,5 +1,6 @@
 package dev.minecome.hud;
 
+import dev.minecome.gameplay.GameplayChunks;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
@@ -47,7 +48,7 @@ public final class GameplayDroppedItemRenderer {
         world.collectEntitiesByType(TypeFilter.instanceOf(ItemEntity.class),bounds,
             item->item.getWorld()==world&&!item.isRemoved()&&!item.isInvisible()&&!item.getStack().isEmpty()&&
                 finite(item.getPos())&&item.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
-                world.isChunkLoaded(item.getBlockPos())&&surface.containsFeet(item.getX(),item.getZ(),0),
+                GameplayChunks.loaded(world,item.getBlockPos())&&surface.containsFeet(item.getX(),item.getZ(),0),
             candidates,MAX_ITEMS);
         candidates.sort(Comparator.comparingDouble((ItemEntity item)->item.squaredDistanceTo(origin)).thenComparingInt(ItemEntity::getId));
         var submitted=new ArrayList<Item>(candidates.size());

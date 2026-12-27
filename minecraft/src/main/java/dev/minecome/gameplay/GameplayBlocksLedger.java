@@ -46,11 +46,11 @@ final class GameplayBlocksLedger {
         return c.x>=-extent&&c.x<extent&&c.z>=-extent&&c.z<extent&&
             c.y>=(explore?-56:56)&&c.y<=(explore?314:80)&&surface.containsFeet(c.x+.5,c.z+.5,.5);
     }
-    /** Nearest grid bottom for a narrow workstation on the virtual surface.
-     * A tiny downhill step must not bury an entire anvil in the lower cell. */
-    static int workstationBaseY(double ground){
+    /** Nearest grid bottom for exposed full blocks and supported workstations.
+     * Always round relative to the sampled column, including below Y zero. */
+    static int surfaceBaseY(double ground){
         if(!Double.isFinite(ground)||ground<Integer.MIN_VALUE||ground>Integer.MAX_VALUE)
-            throw new IllegalArgumentException("Invalid workstation terrain height");
+            throw new IllegalArgumentException("Invalid placement terrain height");
         return (int)Math.floor(ground+.5);
     }
     /** Even a pressed button rises only 1/16 above its cell. Keep its top

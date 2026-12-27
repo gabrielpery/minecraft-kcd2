@@ -107,15 +107,23 @@ $archive=Parse-Script 'scripts/Archive-HudArm.ps1'
 $null=Parse-Script 'scripts/Build-SelectiveReShade.ps1'
 $null=Parse-Script 'scripts/HudMouseProfile.ps1'
 $WalkingAimed=$false;$PhysicalMovement=$false
+$CorridorWalking=$false;$WideWalking=$false;$RepeatSession=$false;$PreviousArmReceipt=$null
+$FromWalkingAimedRepeat=$false;$FromPhysicalMovement=$false
 foreach($ast in @($arm,$update,$disable)){
     Check (@($ast.ParamBlock.Parameters|Where-Object{$_.Name.VariablePath.UserPath -eq 'SelectiveMouse'}).Count -eq 1) 'Explicit selective option present'
     $guards=@()
     foreach($statement in $ast.EndBlock.Statements){
-        if($statement -is [Management.Automation.Language.IfStatementAst]){$guards+=$statement.Extent.Text}
+        if($statement -is [Management.Automation.Language.IfStatementAst]){
+            # The repeat-session helper import sits between two groups of guards.
+            # Extract only the production rejection branches for offline execution.
+            $body=$statement.Clauses[0].Item2.Statements
+            if($body.Count -eq 1 -and $body[0] -is [Management.Automation.Language.ThrowStatementAst]){$guards+=$statement.Extent.Text}
+            else{Check ($ast -eq $arm -and $statement.Clauses[0].Item1.Extent.Text -ceq '$RepeatSession' -and $statement.Extent.Text.Contains("'HudRepeatSession.ps1'")) 'Unexpected statement inside profile guards'}
+        }
         elseif($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$inputProtocol'){continue}
         elseif($guards.Count){break}
     }
-    Check ($guards.Count -eq $(if($ast -eq $arm){9}else{5})) 'Initial pure configuration guards found'
+    Check ($guards.Count -eq $(if($ast -eq $arm){13}elseif($ast -eq $update){8}else{6})) 'Initial pure configuration guards found'
     $guard=[scriptblock]::Create($guards -join "`n")
     foreach($world in @($false,$true)){
         foreach($mouse in @($false,$true)){
@@ -123,6 +131,16 @@ foreach($ast in @($arm,$update,$disable)){
             if($world -and $mouse){& $guard;Check $true 'Explicit selective configuration accepted'}
             else{Reject {& $guard} 'Partial selective configuration accepted'}
         }
+    }
+    $WorldClicks=$true;$LiveMouse=$true
+    $RepeatSession=$true;Reject {& $guard} 'Repeat session accepted with selective mode';$RepeatSession=$false
+    if($ast -eq $arm){
+        $WideWalking=$true;Reject {& $guard} 'Wide walking accepted with selective mode';$WideWalking=$false
+        $CorridorWalking=$true;Reject {& $guard} 'Corridor walking accepted with selective mode';$CorridorWalking=$false
+        $PreviousArmReceipt='prior.json';Reject {& $guard} 'Prior arm accepted without repeat session';$PreviousArmReceipt=$null
+    }elseif($ast -eq $update){
+        $FromWalkingAimedRepeat=$true;Reject {& $guard} 'Walking repeat predecessor accepted for selective mode';$FromWalkingAimedRepeat=$false
+        $FromPhysicalMovement=$true;Reject {& $guard} 'Physical predecessor accepted for selective mode';$FromPhysicalMovement=$false
     }
 }
 foreach($ast in @($arm,$update,$archive)){

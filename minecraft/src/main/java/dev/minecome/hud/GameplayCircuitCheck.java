@@ -1,5 +1,6 @@
 package dev.minecome.hud;
 
+import dev.minecome.gameplay.GameplayChunks;
 import com.google.gson.JsonObject;
 import dev.minecome.gameplay.GameplayAimReader;
 import dev.minecome.gameplay.GameplayBlocks;
@@ -26,6 +27,7 @@ final class GameplayCircuitCheck {
     private int stage,ticks;
     private long sequence;
     private BlockPos lamp,source,currentSwitch;
+    private Vec3d lampDirection;
     private boolean unloaded,returned;
 
     GameplayCircuitCheck(Path directory,String run){this.directory=directory;this.run=run;}
@@ -53,12 +55,15 @@ final class GameplayCircuitCheck {
         if(!blocks.hasPendingAction())throw new IOException("Circuit click rejected at "+stage+": "+blocks.evidence(c).get("last_result"));
         next();
     }
-    private void target(MinecraftClient c,BlockPos pos,Vec3d origin)throws IOException{
+    private Vec3d target(MinecraftClient c,BlockPos pos,Vec3d origin,String name)throws IOException{
         var shape=c.world.getBlockState(pos).getOutlineShape(c.world,pos);
         var to=shape.getBoundingBox().getCenter().add(Vec3d.of(pos)).subtract(origin).normalize();
         var view=new JsonObject();view.addProperty("run",run);
         view.addProperty("x",to.x);view.addProperty("y",to.y);view.addProperty("z",to.z);
-        Files.writeString(directory.resolve("travel-switch.json"),view.toString(),StandardOpenOption.CREATE_NEW);
+        var staging=directory.resolve("travel-"+name+".tmp");
+        Files.writeString(staging,view.toString(),StandardOpenOption.CREATE_NEW);
+        Files.move(staging,directory.resolve("travel-"+name+".json"));
+        return to;
     }
     private boolean lit(MinecraftClient c){
         var state=c.world.getBlockState(lamp);
@@ -87,8 +92,16 @@ final class GameplayCircuitCheck {
             }
             case 1 -> {if(holding(c,Items.REDSTONE_LAMP)&&aim.terrainHit())click(c,blocks,1);}
             case 2 -> {
-                if(states.size()!=1||hovered==null||!states.containsKey(hovered)||!states.get(hovered).isOf(Blocks.REDSTONE_LAMP))return false;
-                lamp=hovered;
+                if(states.size()!=1)return false;
+                if(lamp==null){
+                    lamp=states.keySet().iterator().next();
+                    if(!states.get(lamp).isOf(Blocks.REDSTONE_LAMP))throw new IOException("Unexpected initial circuit block");
+                    lampDirection=target(c,lamp,aim.origin(),"lamp");
+                }
+                // An exposed block on a slope need not intersect the ray
+                // that originally hit the ground. Aim at its vertical face.
+                if(!lamp.equals(hovered)||!hit.getSide().getAxis().isHorizontal()
+                        ||aim.direction().dotProduct(lampDirection)<.9998)return false;
                 if(lit(c))throw new IOException("Lamp lit before source");
                 supply(c,ui,movement,"redstone_block");
             }
@@ -109,7 +122,7 @@ final class GameplayCircuitCheck {
                 if(states.size()!=2||!states.containsKey(source)||!states.get(source).isOf(Blocks.OAK_BUTTON))return false;
                 currentSwitch=source;
                 if(powered(c)||lit(c))throw new IOException("Button lit before press");
-                target(c,currentSwitch,aim.origin());next();
+                target(c,currentSwitch,aim.origin(),"switch");next();
             }
             case 8 -> {if(ticks>=6&&currentSwitch.equals(hovered))click(c,blocks,1);}
             case 9 -> {if(states.size()==2&&powered(c)&&lit(c))next();}
@@ -125,8 +138,11 @@ final class GameplayCircuitCheck {
 
     void observe(MinecraftClient c,GameplayBlocks blocks)throws IOException{
         if(!complete())return;
-        if(!c.world.isChunkLoaded(lamp))unloaded=true;
-        else if(unloaded&&!returned){
+        if(!GameplayChunks.loaded(c.world,lamp)){
+            if(!unloaded&&blocks.ownedBlockStates(c).containsKey(lamp))throw new IOException("Unloaded lamp still in render snapshot");
+            unloaded=true;
+            returned=false;
+        }else if(unloaded&&!returned){
             var restored=blocks.ownedBlockStates(c).get(lamp);
             if(restored!=null){
                 if(!restored.isOf(Blocks.REDSTONE_LAMP)||lit(c))throw new IOException("Circuit changed across chunk unload");

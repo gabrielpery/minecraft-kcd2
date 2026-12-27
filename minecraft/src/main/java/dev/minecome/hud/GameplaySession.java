@@ -8,6 +8,7 @@ import dev.minecome.gameplay.GameplayCombat;
 import dev.minecome.gameplay.GameplayAimReader;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import dev.minecome.terrain.GameplayMovement;
 import dev.minecome.terrain.GameplayMovementKeys;
@@ -46,6 +47,7 @@ public final class GameplaySession {
     private final boolean scriptedWorld=Boolean.getBoolean("minecome.gameplayScriptedWorld");
     private final int travelMetres=Integer.getInteger("minecome.gameplayTravelMetres",0);
     private GameplayTravelCheck travelCheck;
+    private GameplaySavedTripCheck savedTrip;
     private final boolean chatMode=Boolean.getBoolean("minecome.gameplayChat");
     private final boolean flightMode=Boolean.getBoolean("minecome.gameplayFlight");
     private final boolean handsMode=Boolean.getBoolean("minecome.gameplayHands"); private final boolean worldBlocksMode=Boolean.getBoolean("minecome.gameplayWorldBlocks");
@@ -69,6 +71,11 @@ public final class GameplaySession {
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
     private volatile GameplayMovement movement;
+    public static void confirmedPlayerTeleport(net.minecraft.server.network.ServerPlayerEntity player){
+        var session=active;
+        var owner=session==null?null:session.movement;
+        if(owner!=null)owner.confirmedTeleport(player);
+    }
     public static void acceptedPlayerMotion(net.minecraft.server.network.ServerPlayerEntity player){
         var session=active;
         var owner=session==null?null:session.movement;
@@ -158,15 +165,18 @@ public final class GameplaySession {
         if(!root.isAbsolute()||!directory.isAbsolute())throw new IllegalArgumentException("Absolute gameplay paths required");
         this.root=root.toRealPath();this.directory=directory.normalize();this.identity=identity;
         Path parent=directory.getParent().toRealPath();
+        boolean reopen=Boolean.getBoolean("minecome.gameplaySavedTrip");
         if(scriptedWorld){
+            int checks=(nativeElytraCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0);
             if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
-                    !fixtureMode.isEmpty()||nativeElytraCheck==(travelMetres>0)||nativeWalkingCheck||combatMode||
+                    !fixtureMode.isEmpty()||checks!=1||nativeWalkingCheck||combatMode||
                     nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
                     nativeAnvilCheck||nativeGrindstoneCheck||nativeRespawnCheck||nativeTntCheck||
                     Boolean.getBoolean("minecome.gameplayCourtyardCheck"))
                 throw new IllegalArgumentException("Scripted world requires a dedicated connected flight test");
             if(travelMetres>0)travelCheck=new GameplayTravelCheck(parent,identity.run(),travelMetres);
-        }else if(travelMetres!=0)throw new IllegalArgumentException("Travel check requires isolated scripted input");
+            if(reopen)savedTrip=new GameplaySavedTripCheck(this.root,parent,identity.run());
+        }else if(travelMetres!=0||reopen)throw new IllegalArgumentException("Travel check requires isolated scripted input");
         if(Boolean.getBoolean("minecome.gameplayCourtyardCheck")){
             if(standalone||!worldBlocksMode||!fixtureMode.isEmpty()||nativeWalkingCheck)throw new IllegalArgumentException("Connected courtyard test required");
             courtyardWalk=new GameplayCourtyardWalk(parent,identity.run());
@@ -220,7 +230,14 @@ public final class GameplaySession {
                     Long.parseUnsignedLong(required("minecome.hudStreamTargetStart")),Long.parseLong(required("minecome.hudStreamExpiresUtcMs")));
             var session=new GameplaySession(Path.of(required("minecome.root")),Path.of(required("minecome.hudStreamDirectory")),identity);
             active=session;
-            if(session.worldBlocksMode)GameplayExperienceOrbs.register();
+            if(session.worldBlocksMode)GameplayRenderEntities.register();
+            // Fabric networking v1 4.3.1+d30f6a7919: ClientPlayNetworkHandlerMixin:52-54
+            // and ClientPlayNetworkAddon:58 dispatch JOIN at onGameJoin RETURN,
+            // before the first local travel tick and the later UI-ready test.
+            ClientPlayConnectionEvents.JOIN.register((handler,sender,client)->{
+                if(!session.stopping&&session.movement!=null&&session.bindLocalServer(client))
+                    session.movement.onPlayJoin(client);
+            });
             ClientTickEvents.START_CLIENT_TICK.register(session::beforeTick);
             ClientTickEvents.END_CLIENT_TICK.register(session::tick);
             if(session.rateProbe!=null)ServerTickEvents.END_SERVER_TICK.register(session.rateProbe::onServerTick);
@@ -237,6 +254,17 @@ public final class GameplaySession {
         if(!api.GetProcessTimes(api.GetCurrentProcess(),created,new WinBase.FILETIME(),new WinBase.FILETIME(),new WinBase.FILETIME()))throw new IllegalStateException("Gameplay process identity unavailable");
         long start=(Integer.toUnsignedLong(created.dwHighDateTime)<<32)|Integer.toUnsignedLong(created.dwLowDateTime);
         return new HudInputProtocol.Identity(identity.run(),api.GetCurrentProcessId(),start,identity.targetPid(),identity.targetStart(),identity.expiresUtcMs());
+    }
+    // A stop file may arrive during terrain download. Resolve the same
+    // owned server at JOIN, at UI readiness and during pre-ready cleanup.
+    private boolean bindLocalServer(MinecraftClient client){
+        var local=client.getServer();
+        if(!client.isOnThread()||!opening||save==null||local==null||!client.isIntegratedServerRunning()
+                ||(server!=null&&local!=server)||!save.saveName().equals(local.getSaveProperties().getLevelName())
+                ||!save.directory().equals(local.getSavePath(net.minecraft.util.WorldSavePath.ROOT).toAbsolutePath().normalize()))
+            return false;
+        server=local;
+        return true;
     }
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
@@ -397,10 +425,13 @@ public final class GameplaySession {
                 if(!client.isFinishedLoading()||client.getOverlay()!=null)return;
                 if(client.world!=null||client.isIntegratedServerRunning())throw new IllegalStateException("Refusing an existing active world");
                 opening=true;configure(client);
-                save=GameplayWorld.prepare(client.getLevelStorage().getSavesDirectory().toAbsolutePath(),root);
+                Path saves=client.getLevelStorage().getSavesDirectory().toAbsolutePath();
+                if(savedTrip!=null)savedTrip.checkDestination(saves);
+                save=GameplayWorld.prepare(saves,root);
                 if(movementMode){
                     var wire=wireIdentity();
                     movement=new GameplayMovement(root,save,Path.of(required("minecome.gameplayGroundFile")),standalone,wire,directory.getParent());
+                    if(savedTrip!=null)savedTrip.checkWorld(save,movement);
                     if(blocksMode){
                         blocks=new GameplayBlocks(root,save,movement.surface(),wire,directory.getParent(),worldBlocksMode);
                         movement.blockController(blocks);
@@ -454,9 +485,9 @@ public final class GameplaySession {
             if(!ready){
                 if(System.nanoTime()-initializedAt>120_000_000_000L)throw new IllegalStateException("Gameplay world startup deadline");
                 if(client.world==null||client.player==null||!client.isIntegratedServerRunning()||(client.currentScreen!=null&&!HudVanillaUiAdapter.death(client.currentScreen))||client.getOverlay()!=null)return;
-                if(!client.getServer().getSaveProperties().getLevelName().equals(save.saveName()))throw new IllegalStateException("Gameplay world name differs");
-                save.verifyOwnership();world=client.world;player=client.player;server=client.getServer();
-                if(scriptedWorld&&!save.newlyCreated())throw new IOException("Scripted travel requires a fresh world");
+                if(!bindLocalServer(client))throw new IllegalStateException("Gameplay server or save path differs");
+                save.verifyOwnership();world=client.world;player=client.player;
+                if(scriptedWorld&&save.newlyCreated()!=(savedTrip==null))throw new IOException("Scripted world creation state differs");
                 if(!standalone){ui=new HudVanillaUiAdapter(client,true,chatMode);hideOwnedWindow(client);}
                 ready=true;readyAt=System.nanoTime();
                 if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!fixtureMode.equals("shape-walking")&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
@@ -499,6 +530,10 @@ public final class GameplaySession {
             admitNativeView(client,false);
             updateCombat(client);
             if(!standalone)inputTick(client);
+            if(savedTrip!=null&&!stopping){
+                var result=savedTrip.tick(client,movement,blocks,nativeView.current(),scriptReady());
+                if(result!=null){fixtureResult=result;requestStop(client,"saved_trip_complete",null);}
+            }
             if(travelCheck!=null&&!stopping){
                 var result=travelCheck.tick(client,ui,movement,blocks,nativeView.current(),scriptReady());
                 if(result!=null){fixtureResult=result;requestStop(client,"exploration_check_complete",null);}
@@ -599,7 +634,7 @@ public final class GameplaySession {
             ui.synchronizeScreen(client);
             var sample=nativeView.current();
             boolean live=scriptReady()&&sample!=null&&sample.fresh()&&sample.schema()==3;
-            movement.authority(client,System.nanoTime(),live);
+            movement.authority(client,System.nanoTime(),live&&(savedTrip==null||!savedTrip.waiting()));
             if(live)audio.tick(client,movement.surface());else audio.suspend(client);
             return;
         }
@@ -808,7 +843,7 @@ public final class GameplaySession {
         }
         boolean isolateTnt=s.tntFixture!=null&&s.tntFixture.isolateTntRender();
         var states=isolateTnt?java.util.Map.<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState>of():s.blocks.ownedBlockStates(client);
-        var hover=isolateTnt?null:s.blocks.hoveredBlock(client,ray);
+        var hover=states.isEmpty()?null:s.blocks.hoveredBlock(client,ray);
         // Read the latest presentation axes after client updates. Keep the
         // admitted eye and ray fixed, and pack and draw with this one lens.
         if(admitted!=null){
@@ -1033,7 +1068,10 @@ public final class GameplaySession {
         e.addProperty("player_render_frames",playerRenderFrames);e.addProperty("native_perspective_connected",nativePerspectiveObserved);
         e.addProperty("native_perspective_requested",desiredPerspective);if(nativePerspectiveObserved)e.addProperty("native_perspective_last_acknowledged",lastAcknowledgedPerspective);
         e.addProperty("inventory_prepared_before_input",uiWarmupComplete);e.addProperty("inventory_preparation_frames",uiWarmupFrames);
-        if(worldBlocksMode)e.addProperty("terrain_depth_render_frames",terrainDepthFrames);
+        if(worldBlocksMode){
+            e.addProperty("terrain_depth_render_frames",terrainDepthFrames);
+            e.add("world_render_work",GameplayRenderEntities.evidence());
+        }
         if(ui!=null&&chatMode){e.add("chat_input",ui.chatDiagnostics());e.add("hotbar_scroll",ui.hotbarDiagnostics());}
         e.addProperty("normal_shutdown_requested",stopping);e.addProperty("controls_released",gate.heldKeyCount()==0&&gate.heldButtonCount()==0);
         e.addProperty("producer_finished",output!=null&&output.isFinished());e.addProperty("producer_failure",output==null?null:output.failure());
@@ -1171,6 +1209,7 @@ public final class GameplaySession {
     private void disconnectForSave(MinecraftClient client){
         if(movement==null)return;
         if(client.getServer()!=null){
+            if(server==null&&!ready)bindLocalServer(client);
             if(client.getServer()!=server)throw new IllegalStateException("Save disconnect server ownership changed");
             // Match GameMenuScreen.disconnect: close the player connection before
             // waiting for the integrated server's final save and termination.

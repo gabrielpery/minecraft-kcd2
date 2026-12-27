@@ -77,9 +77,41 @@ public final class GameplayWireTests {
         chat(id);
         nativeViewAdmission();
         sideFrusta();
+        renderWork();
         terrainDepthFaces();
         cameraCaptureCadence();
         System.out.println("GameplayWireTests: "+checks+" checks passed; no games");
+    }
+    private static void renderWork(){
+        var c=new GameplayRenderEntities.Counts();
+        check(c.active(0)==GameplayRenderEntities.ALL);
+        c.change(0,1); // player
+        check(c.active(1)==0&&c.active(2)==GameplayRenderEntities.ALL);
+        for(int bit=1;bit<=16;bit<<=1){
+            c.change(bit,1);c.change(bit,1);
+            check(c.active(3)==bit);
+            c.change(bit,-1);check(c.active(2)==bit);
+            c.change(bit,-1);check(c.active(1)==0);
+        }
+        c.change(2,1);c.change(8,1);check(c.active(3)==10);
+        c.change(1,-1);check(c.active(2)==GameplayRenderEntities.ALL);
+        check(GameplayTerrainDepth.blockRadius(Vec3d.ZERO,java.util.List.of())==0);
+        check(GameplayTerrainDepth.blockRadius(Vec3d.ZERO,java.util.List.of(new BlockPos(0,64,-4)))==6);
+        check(GameplayTerrainDepth.blockRadius(Vec3d.ZERO,java.util.List.of(new BlockPos(-65,0,1)))==64);
+        var rng=new java.util.Random(27482);
+        var cells=new java.util.ArrayList<BlockPos>();
+        for(int i=0;i<200;i++){
+            var eye=new Vec3d(rng.nextDouble()*12000-6000,73,rng.nextDouble()*12000-6000);
+            cells.clear();
+            for(int j=0;j<12;j++)cells.add(BlockPos.ofFloored(eye.add(rng.nextDouble()*100-50,0,rng.nextDouble()*100-50)));
+            int radius=GameplayTerrainDepth.blockRadius(eye,cells);
+            for(var cell:cells){
+                for(int u=-1;u<=2;u+=3)for(int v=-1;v<=2;v+=3){
+                    var corner=Vec3d.of(cell).add(u,1,v);
+                    check(Math.abs(corner.x-eye.x)<=radius&&Math.abs(corner.z-eye.z)<=radius);
+                }
+            }
+        }
     }
     private static void terrainDepthFaces(){
         var identity=new Matrix4f();

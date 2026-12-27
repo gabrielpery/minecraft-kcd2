@@ -65,7 +65,17 @@ if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
     $s.input_events_applied -ne 0 -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
      throw 'Expected a new scripted world without native input.'
  }
- Write-Output "KCD_ELYTRA_SCRIPTED_PASS evidence=$saved input=false composition_unverified=true"
+ if($ScriptedWorld -or $f.rocket_boost_verified){
+    $use=$s.blocks.rocket_use
+    $before=$f.points.native_resumed
+    $after=$f.points.native_after_boost
+    $travel=[math]::Sqrt([math]::Pow($after.x-$before.x,2)+[math]::Pow($after.z-$before.z,2))
+    if(!$f.rocket_boost_verified -or !$f.points.rocket_boost.gliding -or !$after.gliding -or $after.flying -or
+       $use.attempts -ne 1 -or $use.accepted -ne 1 -or $use.rejected -or $use.direct_velocity_or_stack_writes -or !$use.controls_released -or
+       $before.rockets -ne 3 -or $after.rockets -ne 2 -or $after.rocket_uses -ne ($before.rocket_uses+1) -or
+       $use.server_count -ne 2 -or $use.server_uses -ne $after.rocket_uses -or $travel -lt 9){throw 'Native Elytra boost lacks vanilla use, consumption or travel.'}
+ }
+ Write-Output "KCD_ELYTRA_SCRIPTED_PASS evidence=$saved input=false composition_unverified=true boost=$($f.rocket_boost_verified)"
  return
 }
 $nativeLog=Join-Path $saved 'native-hud.log'

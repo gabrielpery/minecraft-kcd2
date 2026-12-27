@@ -38,6 +38,10 @@ try{
  if($verification.result -cne 'passed' -or -not $verification.normal_client_exit -or -not $verification.movement -or -not $verification.blocks){throw 'Elytra guest did not save and close normally.'}
  $session=Get-Content -LiteralPath (Join-Path $guestDirectory 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 24
  $f=$session.fixture;$m=$session.movement
+ if($phase -eq 'elytra-resume' -and (!$VerifyEvidenceDirectory -or $m.PSObject.Properties['aerial_join_confirmed']) -and
+    (!$m.aerial_join_confirmed -or $m.glide_safety.joining -or !$m.glide_safety.released)){
+    throw 'Glide reopen did not confirm the position and release the loading hold.'
+ }
  if($f.kind -cne 'minecome_gameplay_elytra_fixture_v1' -or $f.mode -cne $phase -or $f.result -cne 'passed' -or $f.failure -or
   -not $f.actual_minecraft -or -not $f.standalone_scripted -or $f.native_input_verified -or $f.live_kcd_verified -or
   $f.direct_command_api_used -or $f.ability_writes_used -or $f.position_writes_used -or $f.glide_flag_writes_used -or

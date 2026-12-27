@@ -25,6 +25,9 @@ try{
   if($verification.result -cne 'passed' -or -not $verification.normal_client_exit -or -not $verification.movement -or -not $verification.blocks){throw 'Flight guest did not save and close normally.'}
   $sessionFile=Join-Path $result[0].EvidenceDirectory 'gameplay-session.json';$session=Get-Content -LiteralPath $sessionFile -Raw|ConvertFrom-Json -Depth 24
   $f=$session.fixture;$m=$session.movement
+  if($phase.EndsWith('-resume') -and (!$m.aerial_join_confirmed -or $m.glide_safety.joining -or !$m.glide_safety.released)){
+    throw 'Aerial reopen did not confirm the position and release the loading hold.'
+  }
   if($f.kind -cne 'minecome_gameplay_flight_fixture_v1' -or $f.mode -cne $phase -or $f.result -cne 'passed' -or $f.failure -or
    -not $f.actual_minecraft -or -not $f.standalone_scripted -or $f.native_input_verified -or $f.live_kcd_verified -or $f.direct_command_api_used -or $f.ability_writes_used -or $f.position_writes_used -or
    $f.world_id -cne $session.world_id -or $session.kcd_movement_connected -or $session.host_command_typing_verified -or $f.game_mode -cne $(if($falling){'survival'}else{'creative'}) -or -not $session.flight_enabled){throw 'Flight fixture identity/state or evidence scope differs.'}

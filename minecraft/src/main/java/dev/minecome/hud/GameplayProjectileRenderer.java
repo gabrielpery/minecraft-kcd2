@@ -1,5 +1,6 @@
 package dev.minecome.hud;
 
+import dev.minecome.gameplay.GameplayChunks;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayProjectiles;
 import dev.minecome.terrain.GroundSurface;
@@ -49,7 +50,7 @@ public final class GameplayProjectileRenderer {
             projectile->projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 projectile.getOwner()==player&&finite(projectile.getPos())&&
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
-                world.isChunkLoaded(projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0),
+                GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0),
             candidates,MAX_PROJECTILES);
         candidates.sort(Comparator.comparingDouble((PersistentProjectileEntity projectile)->projectile.squaredDistanceTo(origin))
             .thenComparingInt(PersistentProjectileEntity::getId));

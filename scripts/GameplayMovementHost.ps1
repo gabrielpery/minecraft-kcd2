@@ -63,6 +63,29 @@ namespace MineCome.Probes {
             all.Add(request,response,aim,view);
             rows[count++ % rows.Length]=(request,response,aim,view);
         }
+        readonly Histogram validated=new(), prepared=new(), starting=new();
+        long stillSince;
+        double lastX, lastY;
+        bool havePosition;
+        // Timestamp real server observations, not duplicate polling passes.
+        // Keep these separate from the time spent in KCD and camera readback.
+        public void AddPose(long captured,long read,long batch,double x,double y) {
+            validated.Add(read-captured);
+            prepared.Add(batch-captured);
+            // The two KCD horizontal axes. Label just the first displacement
+            // after at least 100 ms stationary, including any new direction.
+            double dx=x-lastX, dy=y-lastY;
+            if (havePosition && dx*dx+dy*dy>0.000025) {
+                if (stillSince!=0 && captured-stillSince>=100) starting.Add(batch-captured);
+                stillSince=0;
+            } else if (stillSince==0) stillSince=captured;
+            havePosition=true;
+            lastX=x; lastY=y;
+        }
+        public object Pose() => new {
+            capture_to_validated_ms=validated.Result(), capture_to_batch_ms=prepared.Result(),
+            first_step_to_batch_ms=starting.Result()
+        };
         public object Run() => all.Result();
         public object Walk(long start, long end) {
             int first=System.Math.Max(0,count-rows.Length);
@@ -178,13 +201,14 @@ if(-not ('MineCome.Probes.GameplayPoseFields' -as [type])){
 function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null){
     try{
         $maximum=if($WorldBlocks){20480}else{4096}
-        $json=[MineCome.Probes.GameplayPoseFields]::Snapshot($Path,$maximum)
+        $prior=if($LastValidated){$LastValidated['Json']}
+        $json=[MineCome.Probes.GameplayPoseFields]::Snapshot($Path,$maximum,$prior)
         # The camera usually polls faster than the 20 Hz pose producer.
         # Only skip an exact repeat of the last validated AND sent pose.
         # The worker owns this memo for one immutable identity/bounds pair.
         # Never reuse a position or renew its lease from this path.
         if($LastValidated -and $LastSequence -gt 0 -and $LastValidated['Sequence'] -eq $LastSequence -and
-           $LastValidated['Utc'] -le $Now+50 -and [string]::Equals($LastValidated['Json'],$json,[StringComparison]::Ordinal)){
+           $LastValidated['Utc'] -le $Now+50 -and [string]::Equals($prior,$json,[StringComparison]::Ordinal)){
             $LastValidated['Skipped']++
             return $null
         }
@@ -357,11 +381,38 @@ function Read-GameplayViewReply([string]$File,[string]$Run,[long]$Sequence){
     $payload=[MineCome.Probes.GameplayCameraReply]::Read($File)
     if(!$payload){return}
     $r=ConvertFrom-Json -InputObject $payload -Depth 6
-    if($r.schema -ne 1 -or $r.run -cne $Run -or $r.event -cne 'view' -or
+    if(!(Test-GameplayHostNumber $r.schema) -or $r.schema -ne 1 -or
+       $r.run -isnot [string] -or $r.run -cne $Run -or $r.event -isnot [string] -or $r.event -cne 'view' -or
        !(Test-GameplayHostNumber $r.seq) -or $r.seq -lt 1 -or $r.seq -ne [math]::Floor($r.seq) -or $r.seq -gt $Sequence){
         throw 'Gameplay camera reply identity differs.'
     }
     if($r.seq -eq $Sequence){return $r}
+}
+# After an HTTP cancellation a current direct XML receipt can prove that a
+# lone view, or a single ordinary pose followed by that view, reached Lua.
+# Never acknowledge an unrelated action or publish a timed-out camera frame.
+function Test-GameplayTimeoutReceipt([string]$File,[string]$Run,[long]$ViewSequence,[long]$PoseSequence,
+    [string[]]$Bodies,$Pose,[long]$RequestedUtc,[long]$Now){
+    if($ViewSequence -lt 2 -or $Run -cnotmatch '^[a-f0-9]{32}$' -or $Now -lt $RequestedUtc -or
+        $Now-$RequestedUtc -gt 250 -or $Bodies.Count -notin @(1,2)){return $false}
+    $sample="MineCome.GameplayMovementSample('$Run',$ViewSequence,true)"
+    if($Bodies[-1] -cne "MineCome.GameplayMovementCheck('$Run',$sample)"){return $false}
+    if($Bodies.Count -eq 2){
+        if(!$Pose -or $Pose.PSObject.Properties['lifecycle'] -or $Pose.seq -le $PoseSequence -or
+           $Now-$Pose.utc_ms -gt 250 -or $Pose.utc_ms -gt $Now+50){return $false}
+        $call=ConvertTo-GameplayMovementPoseCommand $Run $Pose $true
+        if($Bodies[0] -cne "MineCome.GameplayMovementCheck('$Run',$call)"){return $false}
+        $PoseSequence=$Pose.seq
+    }
+    if($PoseSequence -le 0){return $false}
+    $r=Read-GameplayViewReply $File $Run $ViewSequence
+    return ($r -and $r.result -is [string] -and $r.result -ceq 'sampled' -and $r.active -is [bool] -and $r.active -and
+        $r.camera_basis_valid -is [bool] -and $r.camera_basis_valid -and
+        (Test-GameplayHostNumber $r.pose_seq) -and $r.pose_seq -eq $PoseSequence -and
+        (Test-GameplayHostNumber $r.applied_seq) -and $r.applied_seq -ge 0 -and
+        $r.applied_seq -le $PoseSequence -and $r.applied_seq -eq [math]::Floor($r.applied_seq) -and
+        (Test-GameplayHostNumber $r.perspective) -and $r.perspective -in @(0,1,2) -and
+        (Test-GameplayHostNumber $r.fov) -and $r.fov -gt .05 -and $r.fov -lt ([math]::PI-.05))
 }
 function Wait-GameplayMovementTick([Threading.WaitHandle]$Cancellation,[int]$Milliseconds){
     # The loop rechecks cancellation before any further dispatch. Startup
@@ -385,6 +436,7 @@ function Get-GameplayMovementWorker {
         $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null
                 LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
+        $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
@@ -399,6 +451,7 @@ function Get-GameplayMovementWorker {
         $viewInterval=if($WorldBlocks){20}else{40}
         $cameraGeometry=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
         $cancelWait=$Token.WaitHandle
+        $poseSignal=$null
         $temp=$ViewFile+'.'+$run+'.tmp'
         $aimFile=Join-Path (Split-Path -Parent $ViewFile) 'gameplay-aim.json';$aimTemp=$aimFile+'.'+$run+'.tmp'
         # Only one camera request may own staging files. Open exclusive, private
@@ -553,7 +606,30 @@ function Get-GameplayMovementWorker {
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -AfterDispatch $AfterViewDispatch
                 }elseif($ViewCall -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $request.Command.Contains($ViewCall)){
                     if($staged.Signal){$staged.Signal.Arm()}
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
+                    try{
+                        $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection -AfterDispatch {param($responseTask) Start-CameraStaging $responseTask}
+                    }catch [TimeoutException]{
+                        # Do not retry a console GET. Discard staged bytes even
+                        # when the exact run, sample and pose can be proved.
+                        Clear-CameraStaging
+                        $nowUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        if($_.Exception.InnerException -isnot [OperationCanceledException] -or
+                           $_.Exception.Message -cne 'Official tools request exceeded its absolute timeout' -or
+                           $requests.Count -ne 1 -or !$WorldBlocks -or $Token.IsCancellationRequested -or
+                           $viewTiming.LastSkippedView -ge $viewSequence-1 -or
+                           !(Test-GameplayTimeoutReceipt $directFile $run $viewSequence $sequence $Bodies $pose $wire.RequestedUtc $nowUtc)){throw}
+                        Assert-MineComeProbeContext $Context
+                        $endAt=$stopwatch.Elapsed.TotalMilliseconds
+                        $endUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        if($Token.IsCancellationRequested -or $endUtc -ge $ExpiresUtcMs -or $endAt -ge $limit -or
+                           ($Bodies.Count -eq 2 -and $endUtc-$pose.utc_ms -gt 250) -or
+                           $endAt-$wire.LastViewAt -gt 250 -or $endUtc-$wire.RequestedUtc -gt 250 -or $endUtc -lt $nowUtc){throw}
+                        $viewTiming.LastSkippedView=$viewSequence
+                        $viewTiming.LastSkippedAgeMs=$endUtc-$wire.RequestedUtc
+                        $viewTiming.SkippedAfterTimeout++
+                        $wire.Timing=$null
+                        return
+                    }
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
@@ -663,7 +739,7 @@ function Get-GameplayMovementWorker {
                 }
                 if($r.event -cne 'view'){continue}
                 $query=$pendingViewRequest
-                if(-not $query -or $query.Receipt -or $r.seq -ne $query.Sequence -or $r.result -cne 'sampled' -or -not $r.active -or -not $r.camera_basis_valid){return 'Native gameplay view acknowledgement differs.'}
+                if(-not $query -or $query.Receipt -or $r.seq -ne $query.Sequence -or $r.result -isnot [string] -or $r.result -cne 'sampled' -or -not $r.active -or -not $r.camera_basis_valid){return 'Native gameplay view acknowledgement differs.'}
                 if($stopwatch.Elapsed.TotalMilliseconds -ge $query.DeadlineAt){return 'Native gameplay camera acknowledgement expired.'}
                 if($WorldBlocks){
                     if(-not(Test-GameplayHostNumber $r.fov) -or $r.fov -le .05 -or $r.fov -ge ([Math]::PI-.05)){return 'World block camera FOV unavailable.'}
@@ -702,6 +778,8 @@ function Get-GameplayMovementWorker {
             if($directFile){
                 try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}
                 catch{$staged.Signal=$null} # File notifications are optional.
+                try{$poseSignal=[MineCome.Probes.GameplayPoseSignal]::new($run,$cancelWait)}
+                catch{$poseSignal=$null}
             }
             if($HideNativeVitals){
                 $hudStarted=$true
@@ -808,6 +886,7 @@ function Get-GameplayMovementWorker {
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){
+                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y)}
                     Send $parts.ToArray() $viewCall
                     if($startView -and $null -eq $wire.RequestedUtc -and $Token.IsCancellationRequested){break}
                     if($pose){
@@ -823,7 +902,7 @@ function Get-GameplayMovementWorker {
                     }
                 }
                 $dispatchMs=$stopwatch.Elapsed.TotalMilliseconds-$dispatchAt
-                if($startView){$pendingViewRequest=Capture-ViewRequest $utc $dispatchMs}
+                if($startView -and $viewTiming.LastSkippedView -ne $viewSequence){$pendingViewRequest=Capture-ViewRequest $utc $dispatchMs}
                 if($poses -gt 0 -and $elapsed-$lastPoseAt -gt 350){throw 'Gameplay guest pose expired.'}
                 $requestView=$null -ne $pendingViewRequest
                 $until=if($requestView){$pendingViewRequest.DeadlineAt}else{$stopwatch.Elapsed.TotalMilliseconds}
@@ -914,7 +993,10 @@ function Get-GameplayMovementWorker {
                         # Wake 1 ms early to batch both on the first pass.
                         $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-1),1,10)}
                     }
-                    if($idleMs -gt 0){Wait-GameplayMovementTick $cancelWait $idleMs}
+                    if($idleMs -gt 0){
+                        if($poseSignal -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){$poseSignal.Wait($idleMs)}
+                        else{Wait-GameplayMovementTick $cancelWait $idleMs}
+                    }
                 }
             }
         }catch{$failure=$_.Exception.Message}
@@ -986,6 +1068,7 @@ function Get-GameplayMovementWorker {
             }catch{if(-not $failure){$failure=$_.Exception.Message}}}
             if($log){$log.Dispose()}
             if($TerrainState -and $TerrainState.Known -is [IDisposable]){$TerrainState.Known.Dispose()}
+            if($poseSignal){$viewTiming.PoseWake=$poseSignal.Counters();$poseSignal.Dispose()}
             if($staged.Signal){$staged.Signal.Dispose()}
             Clear-CameraStaging
             if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}
@@ -993,6 +1076,7 @@ function Get-GameplayMovementWorker {
             if([IO.File]::Exists($respawnTemp)){[IO.File]::Delete($respawnTemp)}
             if($cameraTiming){
                 $viewTiming.Run=$cameraTiming.Run()
+                $viewTiming.Pose=$cameraTiming.Pose()
                 $walkPath=Join-Path (Split-Path -Parent $PoseFile) 'courtyard-walk.json'
                 # A missing or malformed optional receipt must never break cleanup.
                 # The evidence replay verifies the exact window against the guest.

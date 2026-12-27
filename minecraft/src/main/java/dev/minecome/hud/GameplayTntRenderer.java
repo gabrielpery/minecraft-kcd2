@@ -1,5 +1,6 @@
 package dev.minecome.hud;
 
+import dev.minecome.gameplay.GameplayChunks;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayTnt;
 import dev.minecome.terrain.GroundSurface;
@@ -45,7 +46,7 @@ public final class GameplayTntRenderer {
         world.collectEntitiesByType(TypeFilter.instanceOf(TntEntity.class),bounds,
             tnt->tnt.getWorld()==world&&!tnt.isRemoved()&&!tnt.isInvisible()&&GameplayTnt.renderAllowed(tnt)&&
                 finite(tnt.getPos())&&tnt.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
-                world.isChunkLoaded(tnt.getBlockPos())&&surface.containsFeet(tnt.getX(),tnt.getZ(),0),
+                GameplayChunks.loaded(world,tnt.getBlockPos())&&surface.containsFeet(tnt.getX(),tnt.getZ(),0),
             candidates,MAX_TNT);
         candidates.sort(Comparator.comparingDouble((TntEntity tnt)->tnt.squaredDistanceTo(origin)).thenComparingInt(TntEntity::getId));
         var submitted=new ArrayList<Tnt>(candidates.size());var dispatcher=client.getEntityRenderDispatcher();

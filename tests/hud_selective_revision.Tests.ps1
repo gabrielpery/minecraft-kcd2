@@ -8,6 +8,8 @@ $script:checks=0
 $AimedStone=$false
 $PhysicalMovement=$false
 $WalkingAimed=$false
+$CorridorWalking=$false;$WideWalking=$false;$RepeatSession=$false;$PreviousArmReceipt=$null
+$FromWalkingAimedRepeat=$false;$FromPhysicalMovement=$false
 function Check([bool]$Value,[string]$Message){$script:checks++;if(-not $Value){throw $Message}}
 function Reject([scriptblock]$Action,[string]$Message){$failed=$false;try{& $Action}catch{$failed=$true};Check $failed $Message}
 function Parse-Script([string]$Name){
@@ -58,7 +60,7 @@ foreach($arguments in @(@{},@{WorldClicks=$true})){
     Reject {Get-MineComeMouseProfile @arguments -SelectiveRevision 2} 'Revision 2 implicitly enabled selective mode'
     Reject {Assert-MineComeMouseBundle (New-Manifest 2) (New-Profile 2) @arguments -SelectiveRevision 2} 'Revision 2 bundle enabled an undeclared mode'
 }
-foreach($revision in @(0,5)){
+foreach($revision in @(0,5,6,7)){
     Reject {Get-MineComeMouseProfile -WorldClicks -SelectiveMouse -SelectiveRevision $revision} 'Unsupported revision accepted'
 }
 function New-BuildReceipt {
@@ -134,16 +136,43 @@ $asts=@{}
 foreach($name in @('Build-SelectiveReShade','Prepare-HudCompositor','Update-HudCompositor','Disable-HudCompositor','Arm-HudStream','Start-HudInputLab')){
     $ast=Parse-Script $name;$asts[$name]=$ast
     $parameter=@($ast.ParamBlock.Parameters|Where-Object{$_.Name.VariablePath.UserPath -eq 'SelectiveRevision'})
-    Check ($parameter.Count -eq 1 -and $parameter[0].DefaultValue.Extent.Text -ceq '1' -and $parameter[0].Extent.Text.Contains('ValidateSet(1,2,3,4)')) "Closed revision selector/default missing: $name"
+    # Only the proxy builder also produces gameplay revisions. Legacy
+    # staging, arming, rollback and input labs stay on revisions 1 through 4.
+    $selector=if($name -eq 'Build-SelectiveReShade'){'ValidateSet(1,2,3,4,5,6)'}else{'ValidateSet(1,2,3,4)'}
+    Check ($parameter.Count -eq 1 -and $parameter[0].DefaultValue.Extent.Text -ceq '1' -and $parameter[0].Extent.Text.Contains($selector)) "Closed revision selector/default missing: $name"
 }
+. (Join-Path $root 'scripts/GameplayHudProfile.ps1')
+foreach($options in @(@{},@{Movement=$true},@{Blocks=$true})){
+    $gameplay=Get-MineComeGameplayProfile @options
+    Check ((Get-MineComeGameplayRevision $gameplay) -eq 5) 'Legacy gameplay profile changed proxy revision'
+    $gameplay|Add-Member -NotePropertyName selective_revision -NotePropertyValue 6
+    Reject {Get-MineComeGameplayRevision $gameplay} 'Non-chat gameplay profile accepted wheel proxy'
+}
+$chat=Get-MineComeGameplayProfile -Chat
+Check ((Get-MineComeGameplayRevision $chat) -eq 6 -and $chat.ui_input_protocol -eq 6) 'Chat gameplay profile requires the wheel proxy and input protocol 6'
+$chat.ui_input_protocol=5
+Reject {Get-MineComeGameplayRevision $chat} 'Wheel proxy accepted a legacy chat protocol'
+$wheel=@($asts['Build-SelectiveReShade'].EndBlock.Statements|Where-Object{$_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$wheelPatch'})
+Check ($wheel.Count -eq 1) 'Expected one wheel patch selector'
+foreach($SelectiveRevision in 1..6){
+    . ([scriptblock]::Create($wheel[0].Extent.Text))
+    if($SelectiveRevision -eq 6){Check ($wheelPatch -ceq (Join-Path $root 'kcd2/reshade/gameplay-wheel-v6.patch')) 'Revision 6 wheel patch missing'}
+    else{Check ($null -eq $wheelPatch) 'Wheel patch selected for an older proxy'}
+}
+$guardCounts=@{'Arm-HudStream'=13;'Update-HudCompositor'=8;'Disable-HudCompositor'=6}
 foreach($name in @('Update-HudCompositor','Disable-HudCompositor','Arm-HudStream')){
     $guards=@()
     foreach($statement in $asts[$name].EndBlock.Statements){
-        if($statement -is [Management.Automation.Language.IfStatementAst]){$guards+=$statement.Extent.Text}
+        if($statement -is [Management.Automation.Language.IfStatementAst]){
+            # Never execute the interleaved repeat-session helper import.
+            $body=$statement.Clauses[0].Item2.Statements
+            if($body.Count -eq 1 -and $body[0] -is [Management.Automation.Language.ThrowStatementAst]){$guards+=$statement.Extent.Text}
+            else{Check ($name -eq 'Arm-HudStream' -and $statement.Clauses[0].Item1.Extent.Text -ceq '$RepeatSession' -and $statement.Extent.Text.Contains("'HudRepeatSession.ps1'")) 'Unexpected statement inside revision guards'}
+        }
         elseif($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$inputProtocol'){continue}
         elseif($guards.Count){break}
     }
-    Check ($guards.Count -eq $(if($name -eq 'Arm-HudStream'){9}else{5})) 'All pure profile prerequisites isolated'
+    Check ($guards.Count -eq $guardCounts[$name]) "All pure profile prerequisites isolated: $name"
     $guard=[scriptblock]::Create($guards -join "`n")
     foreach($revision in @(2,3,4)){
         foreach($selective in @($false,$true)){

@@ -13,7 +13,16 @@ palette now covers redstone blocks, lamps, buttons, levers and dust. Read the
 repeating any diagnostics. Use `Test-KcdExploration.ps1` and
 `Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended
 two-game checks. These drive the official game APIs and the guest controls.
-They cannot measure the user's physical keyboard, speaker output or scanout.
+Use `Test-KcdSavedTrip.ps1` with the resulting evidence for a restart on a
+copy. A kilometre round trip, lamp unload and return, and grounded and
+Elytra restarts all passed. A byte-checked backup of the formerly failing
+Play glide now reopens with all seven loaded states and a confirmed
+position reset. An early stop before UI readiness released the join hold.
+The saved-trip diagnostic only copies a matching backup in a dedicated
+runtime evidence folder. Never point a test at the active Play folder.
+The 48-start route returned the KCD2 camera in 85 ms at the median and
+133 ms at p95. These checks cannot measure the user's physical keyboard,
+speaker output, foreground FPS or scanout.
 
 Enchanting, bookshelves and the floating book work. Henry's character slot
 now stays suppressed across Play views. See the [latest evidence](PROGRESS.md#enchanting-and-kcd2-player-visibility).

@@ -26,10 +26,10 @@ final class GameplayTravelCheck {
     private boolean sprint,jump;
     private double down,up,walk,maximum,maxAltitude,maxDescent;
     private int groundedTicks;
-    private boolean circuitRequested;
+    private boolean requestsRead;
     private GameplayCircuitCheck circuit;
     private Vec3d origin,last,inventoryPosition;
-    private static final int PULSES=12;
+    private int pulseCount=12;
     private final JsonArray pulseTimes=new JsonArray();
     private long pulseDue,pressedAt,clientAt,readbackAt;
     private int pulseTick,pulseDirection;
@@ -39,6 +39,14 @@ final class GameplayTravelCheck {
     GameplayTravelCheck(Path directory,String run,int metres){
         if(metres<72||metres>1024)throw new IllegalArgumentException("Travel distance outside test range");
         this.directory=directory;this.run=run;this.metres=metres;
+    }
+    private boolean requested(String name)throws IOException{
+        var file=directory.resolve(name);
+        if(!Files.exists(file,java.nio.file.LinkOption.NOFOLLOW_LINKS))return false;
+        if(!Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)||
+                Files.size(file)!=32||!Files.readString(file).equals(run))
+            throw new IOException("Travel request identity differs: "+name);
+        return true;
     }
     private HudInputProtocol.Event edge(int kind,int key){
         return new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),kind,key,0,0,0);
@@ -94,7 +102,7 @@ final class GameplayTravelCheck {
             pulseTimes.add(sample);
             pulseDue=pressedAt=clientAt=readbackAt=0;
         }
-        if(pulseTimes.size()==PULSES)return true;
+        if(pulseTimes.size()==pulseCount)return true;
         // Vary the phase against the 20 Hz client input sampler.
         if(pulseDue==0)pulseDue=now+(pulseTimes.size()%3)*15_000_000L;
         return false;
@@ -102,7 +110,10 @@ final class GameplayTravelCheck {
     JsonObject tick(MinecraftClient c,HudVanillaUiAdapter ui,GameplayMovement movement,GameplayBlocks blocks,
                     GameplayAimReader.RenderSample sample,boolean armed)throws IOException{
         long now=System.nanoTime();
-        if(now-created>195_000_000_000L||ticks>2700)
+        // The 1 km test traverses 2 km including the return leg. Budget that
+        // extra flight time separately from all camera and movement timeouts.
+        long allowance=195_000_000_000L+Math.max(0,metres-700)*150_000_000L;
+        if(now-created>allowance||ticks>2700)
             throw new IOException("Travel deadline at stage "+stage+" distance "+maximum);
         if(started==0){
             if(!armed||!movement.ready()||!c.player.isOnGround())return null;
@@ -123,17 +134,12 @@ final class GameplayTravelCheck {
         switch(stage){
             case 0 -> {
                 down=Math.max(down,c.player.getPitch());up=Math.max(up,-c.player.getPitch());
-                if(ticks>700)throw new IOException("Travel setup timed out: "+down+" / "+up);
+                if(ticks>700+(pulseCount-12)*20)throw new IOException("Travel setup timed out: "+down+" / "+up);
                 if(down<89||up<89)return null;
-                if(!circuitRequested){
-                    circuitRequested=true;
-                    Path request=directory.resolve("travel-circuit.request");
-                    if(Files.exists(request,java.nio.file.LinkOption.NOFOLLOW_LINKS)){
-                        if(!Files.isRegularFile(request,java.nio.file.LinkOption.NOFOLLOW_LINKS)||
-                            Files.size(request)!=32||!Files.readString(request).equals(run))
-                            throw new IOException("Circuit request identity differs");
-                        circuit=new GameplayCircuitCheck(directory,run);
-                    }
+                if(!requestsRead){
+                    requestsRead=true;
+                    if(requested("travel-circuit.request"))circuit=new GameplayCircuitCheck(directory,run);
+                    if(requested("travel-timing.request"))pulseCount=48;
                 }
                 if(circuit!=null&&!circuit.tick(c,ui,movement,blocks,sample))return null;
                 if(Math.abs(c.player.getPitch())>2||Math.abs(c.player.getYaw()+90)>48)return null;

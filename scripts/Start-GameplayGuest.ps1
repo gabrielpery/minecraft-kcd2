@@ -87,14 +87,16 @@ try{
  }
  if($helper.ExitCode -ne 0){throw "Gameplay client exit code $($helper.ExitCode)."}
  if(-not $receiver.WaitForExit(5000) -or $receiver.ExitCode -ne 0){throw 'Gameplay receiver did not verify a normal closed stream.'}
+ # A failed guest may deliberately omit stream-result.json. Report the
+ # original diagnostic before checking the normal transport receipts.
+ $session=Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 24
+ if($session.kind -cne 'minecome_gameplay_session_v1' -or $session.run -cne $run){throw 'Guest receipt does not belong to this run.'}
+ if($session.failure){throw "Gameplay client failed: $($session.failure)"}
+ if($session.producer_failure){throw "Gameplay producer failed: $($session.producer_failure)"}
  $stream=Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'capture/stream-result.json') -Raw|ConvertFrom-Json -Depth 24
  $received=Get-Content -LiteralPath $receiverOutput -Raw|ConvertFrom-Json
- # Gson's stream snapshot omits null fields; use the final receipt for shutdown
- # and failure checks, after the client has finished saving and draining frames.
- $session=Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 24
- if($stream.schema -ne 3 -or $stream.result -cne 'stopped' -or $session.kind -cne 'minecome_gameplay_session_v1' -or
-  $session.run -cne $run -or $session.world_id -cne $stream.lab_evidence.world_id -or
-  $session.failure -or $session.producer_failure -or -not $session.producer_finished -or
+ if($stream.schema -ne 3 -or $stream.result -cne 'stopped' -or
+  $session.world_id -cne $stream.lab_evidence.world_id -or -not $session.producer_finished -or
   -not $session.normal_shutdown_requested -or -not $session.controls_released -or
   -not $session.persistent_world -or $received.result -cne 'passed' -or $received.stream_schema -ne 3 -or -not $received.closed_seen){throw 'Gameplay close/persistence/transport proof failed.'}
  if($FixturePhase -and $session.fixture.result -cne 'passed'){throw 'Gameplay fixture failed.'}

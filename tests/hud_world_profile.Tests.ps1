@@ -78,16 +78,21 @@ $null=Parse-Script 'scripts/HudMouseProfile.ps1'
 foreach($ast in @($arm,$update,$disable)){
     Check (@($ast.ParamBlock.Parameters|Where-Object{$_.Name.VariablePath.UserPath -eq 'WorldClicks'}).Count -eq 1) 'Explicit world option is available'
 }
-# Execute only the initial, pure guards. Stop before the first dot-source or
-# assignment to a project path, so no helper discovery or game access occurs.
-# The pure protocol selection between mode guards is deliberately not executed.
-$guardText=@()
+# Only execute top-level throw guards before the first function. Skip helper
+# imports (including the conditional RepeatSession import) and protocol setup.
+$guardText=@();$gateNames=@()
 foreach($statement in $arm.EndBlock.Statements){
-    if($statement -is [Management.Automation.Language.IfStatementAst]){$guardText+=$statement.Extent.Text}
-    elseif($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$inputProtocol'){continue}
-    elseif($guardText.Count){break}
+    if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){break}
+    if($statement -isnot [Management.Automation.Language.IfStatementAst] -or $statement.Clauses.Count -ne 1 -or $statement.ElseClause){continue}
+    $clause=$statement.Clauses[0]
+    if($clause.Item2.Statements.Count -ne 1 -or $clause.Item2.Statements[0] -isnot [Management.Automation.Language.ThrowStatementAst]){continue}
+    $gateNames+=$clause.Item1.Find({param($n)$n -is [Management.Automation.Language.VariableExpressionAst]},$true).VariablePath.UserPath
+    $guardText+=$statement.Extent.Text
 }
-Check ($guardText.Count -eq 8) 'All arm configuration guards isolated'
+$expectedGates=@('CorridorWalking','WideWalking','RepeatSession','PreviousArmReceipt','WalkingAimed','PhysicalMovement',
+    'OffscreenPresentation','LiveMouse','StoneLive','WorldClicks','SelectiveMouse','SelectiveRevision','AimedStone')
+Check (($gateNames -join ',') -ceq ($expectedGates -join ',')) 'All arm configuration guards isolated'
+$CorridorWalking=$false;$WideWalking=$false;$RepeatSession=$false;$PreviousArmReceipt='';$WalkingAimed=$false
 $PhysicalMovement=$false
 $SelectiveMouse=$false
 $SelectiveRevision=1
@@ -103,6 +108,14 @@ foreach($inputEnabled in @($false,$true)){
         }
     }
 }
+foreach($flag in @('CorridorWalking','WideWalking','RepeatSession','WalkingAimed','PhysicalMovement','AimedStone')){
+    Set-Variable -Name $flag -Value $true
+    Reject {& $guards} "World arm accepted incompatible $flag"
+    Set-Variable -Name $flag -Value $false
+}
+$PreviousArmReceipt='previous-arm.json'
+Reject {& $guards} 'World arm accepted a previous receipt without RepeatSession'
+$PreviousArmReceipt=''
 $updateGuard=$update.EndBlock.Statements|Where-Object{$_ -is [Management.Automation.Language.IfStatementAst] -and $_.Extent.Text.StartsWith('if($WorldClicks ')}|Select-Object -First 1
 $WorldClicks=$true;$LiveMouse=$false;Reject {& ([scriptblock]::Create($updateGuard.Extent.Text))} 'World update accepted without mouse mode'
 $LiveMouse=$true;& ([scriptblock]::Create($updateGuard.Extent.Text));Check $true 'Explicit world update accepted'

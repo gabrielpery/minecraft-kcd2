@@ -28,8 +28,18 @@ try{
     Require ($null -eq (Get-GameplayHudConsumedRun $context $bin)) 'Reused PID with a new start was rejected.'
     [IO.File]::WriteAllText($logPath,'[MineComeHudInput] {not valid JSON}'+"`n")
     Require ($null -eq (Get-GameplayHudConsumedRun $context $bin)) 'Malformed receipt was treated as native acceptance.'
-    Write-Output 'PASS gameplay HUD session guard (12 identity/readiness cases; no game/network)'
+    $report=Join-Path $directory 'gameplay-session.json'
+    $notice=[ordered]@{schema=1;kind='minecome_gameplay_session_v1';run=$run;failure="Glide`r`n`eerror";producer_failure=$null}
+    [IO.File]::WriteAllText($report,($notice|ConvertTo-Json -Compress))
+    Require ((Get-GameplayClientError $directory $run 'Error.') -ceq 'Error. Glide   error') 'Guest reason was lost or unsanitized.'
+    Require ((Get-GameplayClientError $directory ('b'*32) 'Error.') -ceq 'Error.') 'Unrelated guest supplied an error.'
+    $notice.failure=$null;$notice.producer_failure='x'*1000
+    [IO.File]::WriteAllText($report,($notice|ConvertTo-Json -Compress))
+    Require ((Get-GameplayClientError $directory $run 'Error.').Length -eq 407) 'Producer reason was lost or unbounded.'
+    [IO.File]::WriteAllText($report,'{')
+    Require ((Get-GameplayClientError $directory $run 'Error.') -ceq 'Error.') 'Unreadable report hid the original error.'
+    Write-Output 'PASS gameplay HUD session guard (16 identity/readiness and error cases, no game/network)'
 }finally{
-    [IO.File]::Delete($armPath);[IO.File]::Delete($logPath)
+    [IO.File]::Delete($armPath);[IO.File]::Delete($logPath);[IO.File]::Delete((Join-Path $directory 'gameplay-session.json'))
     [IO.Directory]::Delete($directory);[IO.Directory]::Delete((Join-Path $root 'runtime/evidence'));[IO.Directory]::Delete((Join-Path $root 'runtime'));[IO.Directory]::Delete($bin);[IO.Directory]::Delete($root)
 }

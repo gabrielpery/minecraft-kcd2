@@ -130,6 +130,13 @@ foreach($script:cleanupCase in @('success','hud_stop_throws','hud_evidence_throw
     $hostHudSession=[pscustomobject]@{VisibilityValid=($cleanupCase -ne 'hud_invalid');Failure=$null}
     $hostBudgetSession=[pscustomobject]@{BudgetValid=($cleanupCase -ne 'gpu_invalid');Failure=$null}
     $hostHudEvidence=$null;$hostBudgetEvidence=$null;$HideHostHud=$true;$HostGpuBudget=$true
+    # The visibility-only controller still initializes these optional resources
+    # before its try block, and records their inactive state in verification.json.
+    $StoneFixture=$false;$StoneLive=$false;$AimedStone=$false;$WorldClicks=$false
+    $SelectiveMouse=$false;$SelectiveRevision=1;$selectiveArmVerified=$false
+    $stonePeer=$null;$stonePeerResult=$null;$stoneRelay=$null;$stoneRelayEvidence=$null
+    $worldClickState=$null;$worldClickEvidence=$null
+    $stonePreview=[pscustomobject]@{Stage=0;ArmedAtMs=0L;PlaceAtMs=0L;ConfirmedAtMs=0L;PlaceRequestId='';Save=''}
     $LiveMouse=$false;$liveMouseGuestVerified=$false;$pointerEventsApplied=0
     $producerExitObserved=$true;$producerExitCode=0
     $passed=$cleanupCase -ne 'body_failed';$bodyPassed=$passed;$failure=if($passed){$null}else{'simulated input body failure'}
@@ -139,16 +146,14 @@ foreach($script:cleanupCase in @('success','hud_stop_throws','hud_evidence_throw
     $client=[pscustomobject]@{};$client | Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:cleanupCalls.Add('client_disposed')}
     $producer=[pscustomobject]@{};$producer | Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:cleanupCalls.Add('producer_disposed')}
     $fixture=[pscustomobject]@{};$fixture | Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:cleanupCalls.Add('fixture_disposed')}
-    $cleanupThrew=$false;try{. $cleanup}catch{$cleanupThrew=$true}
+    try{. $cleanup}catch{throw "${cleanupCase}: controller cleanup failed before completion: $($_.Exception.Message)"}
     Check ($cleanupCalls.Contains('hud') -and $cleanupCalls.Contains('gpu')) "${cleanupCase}: both resources need cleanup despite another resource failure"
     Check ($cleanupCalls.IndexOf('hud') -lt $cleanupCalls.IndexOf('gpu')) "${cleanupCase}: original HUD restored before host FPS budget"
     Check ($cleanupCalls.Contains('client_disposed') -and $cleanupCalls.Contains('fixture_disposed') -and $cleanupCalls.Contains('producer_disposed')) "${cleanupCase}: process wrappers and retained producer always disposed"
-    Check ($cleanupThrew -or ($passed -eq ($cleanupCase -eq 'success'))) "${cleanupCase}: failed body/cleanup must not become a passing input run"
-    if(Test-Path -LiteralPath (Join-Path $directory 'verification.json')){
-        $saved=Get-Content -LiteralPath (Join-Path $directory 'verification.json') -Raw | ConvertFrom-Json
-        Check (($saved.result -ceq 'passed') -eq ($cleanupCase -eq 'success')) "${cleanupCase}: persisted controller outcome differs"
-        if($cleanupCase -eq 'body_failed'){Check ($saved.body_passed -eq $false -and $saved.failure -ceq 'simulated input body failure') 'Successful restoration cannot overwrite failed input evidence'}
-    }
+    Check ($passed -eq ($cleanupCase -eq 'success')) "${cleanupCase}: failed body/cleanup must not become a passing input run"
+    $saved=Get-Content -LiteralPath (Join-Path $directory 'verification.json') -Raw | ConvertFrom-Json
+    Check (($saved.result -ceq 'passed') -eq ($cleanupCase -eq 'success')) "${cleanupCase}: persisted controller outcome differs"
+    if($cleanupCase -eq 'body_failed'){Check ($saved.body_passed -eq $false -and $saved.failure -ceq 'simulated input body failure') 'Successful restoration cannot overwrite failed input evidence'}
 }
 if($failures.Count){$failures | ForEach-Object {Write-Output "FAIL $_"};throw "HUD visibility lifecycle failed $($failures.Count)/$checks checks; evidence=$testRoot"}
 Write-Output "HUD_VISIBILITY_CONTROLLER_TEST_PASS checks=$checks simulated_console_only=true evidence=$testRoot"

@@ -25,17 +25,23 @@ $disable=Parse 'scripts/Disable-HudCompositor.ps1'
 $profileAst=Parse 'scripts/HudPhysicalMovement.ps1'
 . (Import-Function $profileAst 'Assert-MineComePhysicalMovementBundle')
 . (Import-Function $disable 'Assert-MineComePhysicalMovementRollbackReceipt')
-$guards=@()
+$guards=@();$gateNames=@()
 foreach($statement in $disable.EndBlock.Statements){
-    if($statement -is [Management.Automation.Language.IfStatementAst]){$guards+=$statement.Extent.Text}
+    if($statement -is [Management.Automation.Language.IfStatementAst]){
+        $clause=$statement.Clauses[0]
+        Check ($statement.Clauses.Count -eq 1 -and -not $statement.ElseClause -and $clause.Item2.Statements.Count -eq 1 -and
+            $clause.Item2.Statements[0] -is [Management.Automation.Language.ThrowStatementAst]) 'Rollback gate must only reject a mode'
+        $gateNames+=$clause.Item1.Find({param($n)$n -is [Management.Automation.Language.VariableExpressionAst]},$true).VariablePath.UserPath
+        $guards+=$statement.Extent.Text
+    }
     elseif($guards.Count){break}
 }
-Check ($guards.Count -eq 5) 'All initial rollback mode gates must be exercised'
+Check (($gateNames -join ',') -ceq 'RepeatSession,WalkingAimed,PhysicalMovement,WorldClicks,SelectiveMouse,SelectiveRevision') 'All initial rollback mode gates must be exercised'
 $guard=[scriptblock]::Create($guards -join "`n")
-$WalkingAimed=$false;$PhysicalMovement=$true;$LiveMouse=$false;$WorldClicks=$false;$SelectiveMouse=$false;$SelectiveRevision=1
+$RepeatSession=$false;$WalkingAimed=$false;$PhysicalMovement=$true;$LiveMouse=$false;$WorldClicks=$false;$SelectiveMouse=$false;$SelectiveRevision=1
 & $guard
 Check $true 'Explicit physical rollback accepted'
-foreach($field in @('LiveMouse','WorldClicks','SelectiveMouse')){
+foreach($field in @('RepeatSession','WalkingAimed','LiveMouse','WorldClicks','SelectiveMouse')){
     Set-Variable -Name $field -Value $true
     Reject {& $guard} "Physical rollback accepted mixed $field profile"
     Set-Variable -Name $field -Value $false
@@ -58,6 +64,12 @@ $BundleDirectory=$explicit
 . $default
 Check ($BundleDirectory -ceq $explicit) 'Explicit physical bundle was overwritten'
 $PhysicalMovement=$false
+$RepeatSession=$true
+Reject {& $guard} 'Repeat rollback accepted without WalkingAimed'
+$WalkingAimed=$true
+& $guard
+Check $true 'Repeat rollback accepted only with its own WalkingAimed profile'
+$RepeatSession=$false;$WalkingAimed=$false
 foreach($mode in @('static','mouse','world','selective1','selective2','selective3','selective4')){
     $LiveMouse=$mode -ne 'static';$WorldClicks=$mode -notin @('static','mouse')
     $SelectiveMouse=$mode.StartsWith('selective');$SelectiveRevision=if($SelectiveMouse){[int]$mode.Substring(9)}else{1}

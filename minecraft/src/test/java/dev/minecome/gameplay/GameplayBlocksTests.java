@@ -741,9 +741,13 @@ public final class GameplayBlocksTests {
         check(GameplayBlocks.hasBuildingRoom(61,1,true)&&!GameplayBlocks.hasBuildingRoom(62,1,true),
                 "Only a spare slot can resume a second saved anvil");
         for(double ground:new double[]{56,63.001,63.499,63.5,63.667,63.999999,64,64.001,64.5,79.99999}){
-            int y=GameplayBlocksLedger.workstationBaseY(ground);
+            int y=GameplayBlocksLedger.surfaceBaseY(ground);
             check(Math.abs(y-ground)<=.5,"Anvil uses the nearest grid cell even just below a full block");
         }
+        check(GameplayBlocksLedger.surfaceBaseY(63.689)==64&&GameplayBlocksLedger.surfaceBaseY(63.499)==63
+                &&GameplayBlocksLedger.surfaceBaseY(-.311)==0&&GameplayBlocksLedger.surfaceBaseY(-.501)==-1,
+                "Full-height ground placement keeps the usable face above the sampled slope, including below zero");
+        reject(()->GameplayBlocksLedger.surfaceBaseY(Double.NaN),"No placement on unknown terrain");
         var ids=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
         var layout=new HashMap<GameplayBlocksLedger.Cell,String>();
         for(var id:ids){
