@@ -60,7 +60,12 @@ function Get-GameplayHudConsumedRun($Context,[string]$ToolsBin){
     }
     return $null
 }
+function Assert-GameplayCourtyardDuration([int]$Seconds){
+    if($Seconds -lt 54 -or $Seconds -gt 214 -or ($Seconds-54)%20 -ne 0){
+        throw 'Courtyard walking requires -SmokeSeconds 54 plus zero to eight 20-second rate comparisons.'
+    }
+}
 function Assert-GameplayHudSessionUnused($Context,[string]$ToolsBin){
     $consumed=Get-GameplayHudConsumedRun $Context $ToolsBin
-    if($consumed){throw "KCD2 process $($Context.GamePid) already consumed its gameplay HUD session ($consumed). Close and restart KCD2 normally before starting another gameplay session. No Minecraft client was launched."}
+    if($consumed){throw "KCD2 process $($Context.GamePid) already consumed its gameplay HUD session ($consumed). Close and restart KCD2 normally before starting another gameplay session."}
 }

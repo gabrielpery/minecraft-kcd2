@@ -60,6 +60,37 @@ foreach($case in @(@(4,0,0,0,'focus'),@(6,1,1,1,'focus'),@(2,0,0,0,'overlay'),@(
  Require (!$((Get-MineComePlayActivation ($line.Replace('age_ms":14','age_ms":914')) $run))) 'Stale readiness sample admitted.'
  Require ((Get-MineComePlayActivation ($line+$armed) $run) -ceq 'active') 'Prompt superseded valid activation.'
 }
+# A fresh process can replace an old ReShade log during resource loading.
+# Start at the new pre-arm offset. Exercise split UTF-8, JSON, and CRLF
+# writes through the same reader that prints Play's one-time status.
+$tempLog=[IO.Path]::GetTempFileName()
+try{
+ [IO.File]::WriteAllText($tempLog,('old log '*512))
+ $oldLength=[IO.FileInfo]::new($tempLog).Length
+ [IO.File]::WriteAllText($tempLog,$armed.Replace('input_armed','session_end'))
+ $beforeArm=[IO.FileInfo]::new($tempLog).Length
+ $watch=New-MineComePlayActivation $tempLog $run $beforeArm
+ $data=[Text.Encoding]::UTF8.GetBytes(([string][char]0x2713+"`r`n"+$armed.Replace($run,('b'*32))+$armed.TrimEnd()+"`r`n"))
+ $stream=[IO.FileStream]::new($tempLog,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+ try{
+  Require ($stream.Position -eq $beforeArm -and $oldLength -gt $beforeArm+$data.Length) 'Invalid log rollover fixture.'
+  for($i=0;$i -lt $data.Length;$i++){
+   $stream.WriteByte($data[$i]);$stream.Flush()
+   $status=@(Update-MineComePlayActivation $watch 6>&1)
+   if($i -lt $data.Length-1){
+    Require (!$watch.Done -and !$watch.Last -and $status.Count -eq 0) 'Old, foreign or incomplete log line changed readiness.'
+    if($data[$i] -eq 10){Require ($watch.Cursor -eq $stream.Position) 'Complete lines were not retired.'}
+   }
+  }
+  Require ($watch.Done -and $watch.Last -ceq 'active' -and $watch.Cursor -eq $stream.Position -and
+           $status.Count -eq 1 -and [string]$status[0] -like 'MineCome ready.*') 'One-byte writes lost automatic activation.'
+  Require (@(Update-MineComePlayActivation $watch 6>&1).Count -eq 0) 'Repeated the activation message.'
+ }finally{$stream.Dispose()}
+ $watch=New-MineComePlayActivation $tempLog $run $beforeArm
+ [IO.File]::WriteAllText($tempLog,'')
+ Update-MineComePlayActivation $watch
+ Require ($watch.Done -and !$watch.Last) 'Log truncation was not handled.'
+}finally{[IO.File]::Delete($tempLog)}
 $pose=[ordered]@{schema=1;player=@{x=120.;y=2040.;z=56.};camera=@{x=120.;y=2040.;z=57.6};forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.};fov_raw=1.26;calibrated=$false}
 function Log-Pose($Value){return "[12:00:00] [MineComePlayPose] $run begin`n[12:00:00] [MineComePose] $($Value|ConvertTo-Json -Depth 5 -Compress)`n[12:00:00] [MineComePlayPose] $run end true`n"}
 $log=Log-Pose $pose
@@ -104,4 +135,4 @@ foreach($name in @('Play-MineCome.ps1','PlayMineComeHelpers.ps1','Run-GameplayCl
  $tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$errors)
  Require ($errors.Count -eq 0) "PowerShell syntax failed: $name"
 }
-Write-Output 'PASS Play readiness identity, menu rejection, save ownership and restart preservation (no games or file changes).'
+Write-Output 'PASS Play readiness identity, menu rejection, save ownership and restart preservation (isolated logs only, no games).'

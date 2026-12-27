@@ -14,6 +14,7 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+if($CourtyardCheck){Assert-GameplayCourtyardDuration $SmokeSeconds}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/play/instance'}
 $InstanceDirectory=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime

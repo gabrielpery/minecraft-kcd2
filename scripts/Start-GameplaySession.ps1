@@ -43,6 +43,10 @@ if(($AnvilCheck -or $EnchantingCheck -or $GrindstoneCheck) -and (-not $WorldBloc
 if($CraftingCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck -or $DropsCheck)){throw "CraftingCheck requires WorldBlocks and owns its bounded duration; omit other checks/SmokeSeconds."}
 if($DropsCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0 -or $ThirdPersonWalkingCheck)){throw "DropsCheck requires WorldBlocks and owns its bounded duration; omit other checks/SmokeSeconds."}
 if($ThirdPersonWalkingCheck -and (-not $WorldBlocks -or $SmokeSeconds -ne 0)){throw 'ThirdPersonWalkingCheck requires WorldBlocks and owns its bounded duration; omit SmokeSeconds.'}
+if($CourtyardCheck -and !$ScriptedWorld){
+ if(!$Combat -or !$Explore){throw 'Courtyard walking requires Combat and Explore.'}
+ Assert-GameplayCourtyardDuration $SmokeSeconds
+}
 if($HideNativeVitals -and -not $Movement){throw 'HideNativeVitals requires the movement session that owns its cleanup lease.'}
 if(-not $Movement -and $GroundPatchFile){throw 'GroundPatchFile requires Movement.'}
 if(-not $BundleDirectory){$BundleDirectory=Join-Path $root $(if($Chat){'runtime/hud-compositor-gameplay-chat'}elseif($Blocks){'runtime/hud-compositor-gameplay-blocks'}elseif($Movement){'runtime/hud-compositor-gameplay-movement'}else{'runtime/hud-compositor-gameplay'})}
@@ -98,7 +102,9 @@ $targetStart=$context.GameStartedUtc.ToFileTimeUtc().ToString()
 $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+86400000L
 $arm=Join-Path $installation.ToolsBin $installation.Profile.arm_config_relative_path
 $renderLog=Join-Path $installation.ToolsBin 'ReShade.log'
-$logOffset=if(Test-Path -LiteralPath $renderLog){(Get-Item -LiteralPath $renderLog).Length}else{0L}
+# ReShade may still be replacing the previous log during parallel load.
+# No run-specific receipt is possible before the arm is published.
+$logOffset=$null
 $helper=$null;$armText=$null;$armWritten=$false;$passed=$false;$failure=$null;$smokeStop=$false
 $hostFollower=$null;$hostProof=$null;$patch=$null
 $incomingFixtureProbe=$null;$incomingFixtureStarted=$false;$incomingFixtureRemoved=$false
@@ -177,12 +183,7 @@ try{
  if($ScriptedWorld){$arguments+=@('-ScriptedWorld','-TravelMetres',[string]$TravelMetres)}
  if($ResumeScriptedFrom){$arguments+='-SavedTripCheck'}
  if($ThirdPersonWalkingCheck){$arguments+='-ThirdPersonWalkingCheck'}
- if($CourtyardCheck){
-  if(!$ScriptedWorld -and (!$Combat -or !$Explore -or $SmokeSeconds -lt 54 -or $SmokeSeconds -gt 214 -or ($SmokeSeconds-54)%20 -ne 0)){
-   throw 'Courtyard walking requires the 54 second test plus at most eight 20 second rate comparisons.'
-  }
-  $arguments+='-CourtyardCheck'
- }
+ if($CourtyardCheck){$arguments+='-CourtyardCheck'}
  $quoted=@($arguments|ForEach-Object {ConvertTo-MineComeWindowsArgument $_})
  $helper=Start-Process -FilePath (Get-MineComePowerShell7) -ArgumentList ([string]::Join(' ',$quoted)) -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'client.log') -RedirectStandardError (Join-Path $directory 'client-errors.log')
  if($playDeadline){
@@ -265,6 +266,7 @@ try{
  # A synchronous consumer of the dedicated courtyard test may measure
  # the running guest before the renderer and input channel are attached.
  if($CourtyardCheck){Write-Output "COURTYARD_ATTACHED run=$run directory=$directory"}
+ $logOffset=if(Test-Path -LiteralPath $renderLog -PathType Leaf){(Get-Item -LiteralPath $renderLog).Length}else{0L}
  if(!$ScriptedWorld){
  $armText="[HudStream]`nSchema=3`nRun=$run`nTargetPid=$($context.GamePid)`nTargetStart=$targetStart`nProducerPid=$($ready.producer_pid)`nProducerStart=$($ready.producer_start_filetime)`nExpiresUtcMs=$expires`n"
  $file=[IO.FileStream]::new($arm,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
@@ -273,7 +275,7 @@ try{
  }elseif(Test-Path -LiteralPath $arm){throw 'Another session armed the native input channel.'}
  $activation=$null
  if($PlayLaunch){
-  $activation=[pscustomobject]@{GameLog=$renderLog;Offset=$logOffset;Run=$run;Length=$logOffset;Last='';Done=$false;Next=0L}
+  $activation=New-MineComePlayActivation $renderLog $run $logOffset
   Write-Host 'Minecraft has loaded. Keep KCD2 in front and release the controls to begin automatically.'
  }else{Write-Output "GAMEPLAY_READY run=$run stop_file=$(Join-Path $directory 'session.stop')"}
  if($ScriptedWorld){Write-Output 'SCRIPTED_WORLD testing through the game APIs with desktop capture disabled.'}
@@ -496,7 +498,7 @@ finally{
  if($armWritten -and (Test-Path -LiteralPath $arm)){
   if([IO.File]::ReadAllText($arm) -ceq $armText){Remove-Item -LiteralPath $arm}else{$passed=$false;$failure='Arm changed; preserved instead of removing it.'}
  }
- if(Test-Path -LiteralPath $renderLog){
+ if($null -ne $logOffset -and (Test-Path -LiteralPath $renderLog)){
   $reader=[IO.FileStream]::new($renderLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
   try{
    if($reader.Length -ge $logOffset -and $reader.Length-$logOffset -le 8MB){

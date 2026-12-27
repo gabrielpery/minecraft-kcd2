@@ -13,6 +13,12 @@ function Log([string]$Event,[string]$Result='accepted'){
     [IO.File]::WriteAllText($logPath,('19:00:00:000 [1] | INFO | [MineComeHudInput] '+(@{schema=1;event=$Event;result=$Result;run=$run}|ConvertTo-Json -Compress)+"`r`n"))
 }
 try{
+    foreach($seconds in 54,74,94,114,134,154,174,194,214){Assert-GameplayCourtyardDuration $seconds}
+    foreach($seconds in 0,1,34,53,55,60,73,75,213,215,234,300){
+        $threw=$false
+        try{Assert-GameplayCourtyardDuration $seconds}catch{$threw=$_.Exception.Message -like '*-SmokeSeconds 54*'}
+        Require $threw "Unexpected courtyard duration accepted ($seconds)."
+    }
     Require ($null -eq (Get-GameplayHudConsumedRun $context $bin)) 'Fresh process without log was rejected.'
     [IO.File]::WriteAllText($armPath,$arm)
     Require ($null -eq (Get-GameplayHudConsumedRun $context $bin)) 'Written unconsumed arm was treated as native acceptance.'
@@ -38,7 +44,7 @@ try{
     Require ((Get-GameplayClientError $directory $run 'Error.').Length -eq 407) 'Producer reason was lost or unbounded.'
     [IO.File]::WriteAllText($report,'{')
     Require ((Get-GameplayClientError $directory $run 'Error.') -ceq 'Error.') 'Unreadable report hid the original error.'
-    Write-Output 'PASS gameplay HUD session guard (16 identity/readiness and error cases, no game/network)'
+    Write-Output 'PASS gameplay HUD session guard (16 identity/readiness and error cases, 21 duration cases, no game/network)'
 }finally{
     [IO.File]::Delete($armPath);[IO.File]::Delete($logPath);[IO.File]::Delete((Join-Path $directory 'gameplay-session.json'))
     [IO.Directory]::Delete($directory);[IO.Directory]::Delete((Join-Path $root 'runtime/evidence'));[IO.Directory]::Delete((Join-Path $root 'runtime'));[IO.Directory]::Delete($bin);[IO.Directory]::Delete($root)

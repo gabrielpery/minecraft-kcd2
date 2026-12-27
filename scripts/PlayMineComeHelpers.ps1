@@ -99,7 +99,8 @@ function Get-MineComePlayActivation([string]$Text,[string]$Run){
    if($r['event'] -ceq 'input_armed' -and $r['host_state'] -is [long] -and $r['host_state'] -eq 1 -and
       $r['guest_state'] -is [long] -and $r['guest_state'] -eq 1){$state='active';continue}
    if($state -eq 'active' -or $r['event'] -cne 'counters' -or $r['prearm_samples'] -lt 1 -or
-      $r['prearm_observation_age_ms'] -isnot [long] -or $r['prearm_observation_age_ms'] -gt 500){continue}
+      $r['prearm_observation_age_ms'] -isnot [long] -or $r['prearm_observation_age_ms'] -lt 0 -or
+     $r['prearm_observation_age_ms'] -gt 500){continue}
    $failures=[long]$r['prearm_failures']
    $state=if($failures -band 4){'focus'}
     elseif($failures -band 2){'overlay'}
@@ -110,14 +111,29 @@ function Get-MineComePlayActivation([string]$Text,[string]$Run){
  }
  return $state
 }
+function New-MineComePlayActivation([string]$GameLog,[string]$Run,[long]$Offset){
+ return [pscustomobject]@{GameLog=$GameLog;Run=$Run;Cursor=$Offset;Length=$Offset;Last='';Done=$false;Next=0L}
+}
 function Update-MineComePlayActivation($Watch){
+ if($Watch.Done){return}
  $Watch.Next=[Environment]::TickCount64+400
  try{
   $length=[IO.FileInfo]::new($Watch.GameLog).Length
   if($length -eq $Watch.Length){return}
-  if($length -lt $Watch.Offset -or $length-$Watch.Offset -gt 1MB){$Watch.Done=$true;return}
-  $state=Get-MineComePlayActivation (Read-MineComeProbeLog $Watch $Watch.Offset) $Watch.Run
+  if($length -lt $Watch.Length -or $length-$Watch.Cursor -gt 1MB){$Watch.Done=$true;return}
+  # Only reread the unfinished line. Work in raw bytes so a split UTF-8
+  # character or CRLF never moves the next read beyond the receipt.
+  $bytes=[byte[]]::new([int]($length-$Watch.Cursor))
+  $file=[IO.FileStream]::new($Watch.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+  try{
+   $file.Position=$Watch.Cursor
+   $file.ReadExactly($bytes,0,$bytes.Length)
+  }finally{$file.Dispose()}
   $Watch.Length=$length
+  $count=1+[array]::LastIndexOf($bytes,[byte]10)
+  if(!$count){return}
+  $Watch.Cursor+=$count
+  $state=Get-MineComePlayActivation ([Text.Encoding]::UTF8.GetString($bytes,0,$count)) $Watch.Run
   if(!$state -or $Watch.Last -eq $state){return}
   $Watch.Last=$state
   switch($state){

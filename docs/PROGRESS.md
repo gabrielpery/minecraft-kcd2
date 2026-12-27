@@ -36,6 +36,11 @@ After activation, loss of focus or the input lease still ends ownership.
   options, including `-MuteMinecraft`. Both shells passed 635 bootstrap
   checks each. Installed launcher preflights confirmed automatic Play,
   muted automatic Play and a separate timed courtyard diagnostic.
+  The latter requires a valid duration before any launch. The readiness
+  monitor starts at the current renderer log position just before
+  activation. It consumes complete lines once. A replay of an actual
+  input receipt and a separate one-byte-at-a-time test after replacing
+  the old log each printed exactly one ready message.
 - `Test-GameplayPersistence.ps1 -PreloadCheck` used three real hidden
   Minecraft launches with a controlled readiness signal. Cancelling the
   second launch before world open left all 20 test save files unchanged.
