@@ -3,7 +3,7 @@
 param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$InstanceDirectory,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [string]$EvidenceDirectory,[string]$ReceiverPath,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','depth','connected','connected-resume','redstone','redstone-resume','shape-walking','player')][string]$FixturePhase='',
- [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$PreflightOnly)
+ [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$CapacityFrames,[switch]$PreflightOnly)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -12,6 +12,11 @@ if($PSVersionTable.PSVersion.Major -lt 7){
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=[IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
+$witness=$null
+if($CapacityFrames){
+ if(!$WorldBlocks -or $FixturePhase -cnotin 'world-blocks-full','world-blocks-full-resume'){throw 'Frame capture requires the scripted build capacity fixture.'}
+ . (Join-Path $PSScriptRoot 'GameplayCapacityCapture.ps1')
+}
 if($Combat -or $FixturePhase -eq 'combat'){$Combat=$true;$WorldBlocks=$true};if($WorldBlocks){$Hands=$true};if($Hands){$Flight=$true};if($Flight){$Chat=$true}
 if($Explore -or $Chat){$Blocks=$true};if($Blocks){$Movement=$true}
 if($CrossbowCheck){$ProjectileCheck=$true};if($ProjectileCheck){$BowCheck=$true};if($BowCheck -and $FixturePhase -cne 'combat'){throw 'BowCheck requires the isolated standalone combat fixture.'}
@@ -79,6 +84,7 @@ try{
  }else{
   Write-Output 'The guest window uses normal Minecraft controls. Close it normally to save. This launch is independent of KCD2.'
  }
+ if($CapacityFrames){$witness=New-GameplayCapacityReader $ready $EvidenceDirectory}
  $fixtureDeadline=[DateTime]::UtcNow.AddSeconds(90)
  while(-not $helper.HasExited){
   if($receiver.HasExited){
@@ -87,7 +93,10 @@ try{
    break
   }
   if($FixturePhase -and [DateTime]::UtcNow -gt $fixtureDeadline){throw 'Gameplay fixture did not finish normally.'}
-  Start-Sleep -Milliseconds 100
+  if($CapacityFrames -and $witness.Captured.Count -lt 4){
+   Save-GameplayCapacityFrame $witness
+   Start-Sleep -Milliseconds 50
+  }else{Start-Sleep -Milliseconds 100}
  }
  if($helper.ExitCode -ne 0){throw "Gameplay client exit code $($helper.ExitCode)."}
  if(-not $receiver.WaitForExit(5000) -or $receiver.ExitCode -ne 0){throw 'Gameplay receiver did not verify a normal closed stream.'}
@@ -103,6 +112,7 @@ try{
   $session.world_id -cne $stream.lab_evidence.world_id -or -not $session.producer_finished -or
   -not $session.normal_shutdown_requested -or -not $session.controls_released -or
   -not $session.persistent_world -or $received.result -cne 'passed' -or $received.stream_schema -ne 3 -or -not $received.closed_seen){throw 'Gameplay close/persistence/transport proof failed.'}
+ if($CapacityFrames -and $witness.Captured.Count -ne 4){throw "Incomplete turning views ($($witness.Captured.Count)/4)."}
  if($FixturePhase -and $session.fixture.result -cne 'passed'){throw 'Gameplay fixture failed.'}
  if($FixturePhase -and (!$session.started_hidden -or !$session.owned_window_hidden -or $session.focused_before_hide -or
     $session.startup_focus_gains -ne 0 -or !$session.window_cleanup.cleanup_succeeded -or
@@ -117,6 +127,11 @@ try{
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
 finally{
+ if($null -ne $witness){
+  $witness.Lock.Dispose()
+  $witness.Reader.Dispose()
+  $witness.Map.Dispose()
+ }
  if($helper -and -not $helper.HasExited){
   Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'session.stop') -Value 'stop' -Encoding utf8NoBOM
   [void]$helper.WaitForExit(10000)

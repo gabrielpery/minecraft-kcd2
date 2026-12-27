@@ -593,6 +593,18 @@ a reference to `gameplay-session.json` so larger lists don't overflow the report
 The test uses Play's paced readback and MCV2 layer delivery during rotation.
 Its native receiver has no input or orientation feedback. This runs
 independently of KCD2.
+
+Add `-ShaderReplay` to the capacity test after building the Release
+`minecome_world_reprojection_tests` target. It saves four local layer
+snapshots from each turn under the test evidence directory (about 85 MiB).
+It checks the exact session and camera before saving. After both launches
+exit, it renders twelve views per snapshot through the project's shader on
+D3D11 WARP. No desktop screenshots are taken. The test compares the output
+against independent rays through the walls and the single nearby block.
+The recent-view check simulates a 5.4° yaw change at 180°/s over 30 ms.
+The distant-view checks deliberately force the smaller side tiles into view.
+These tests do not measure the game's physical input or display latency.
+
 Single-patch tests keep Y56–80. Explore permits Y−56 through Y314.
 Minecraft handles player collision against owned blocks. This does not add
 native KCD collision for NPCs.

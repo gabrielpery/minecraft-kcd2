@@ -620,18 +620,102 @@ void courtyard_foreground(effect &e,const std::vector<pixel> &unobstructed,foreg
  check(covered>1000&&clear>10000&&gaps>100,"synthetic foreground crosses courtyard and leaves one-pixel gaps");
  ++score.views;score.covered+=covered;score.gaps+=gaps;score.clear+=clear;
 }
-// The game fixture contains two solid, perpendicular rows of blocks.
+// Use the contrast local to a known checker boundary. Comparing the two
+// concrete colours across an entire room also measures changes in lighting.
+// A crisp edge has nearly all its contrast in one pixel step, even if its
+// position shifted slightly between an atlas sample and the target camera.
+struct edge_profiles {
+ static constexpr unsigned radius=12;
+ unsigned total=0,sharp=0,aligned=0;
+ void add(const pixel *row,unsigned stride,int sign){
+  ++total;
+  float luma[2*radius];
+  for(unsigned j=0;j<2*radius;++j){
+   auto p=row[j*stride];
+   if(same(p,background))return; // Missing coverage counts as a miss.
+   luma[j]=(p.r+p.g+p.b)*(sign/3.f);
+  }
+  float contrast=0;
+  for(unsigned j=0;j<4;++j)contrast+=.25f*(luma[2*radius-1-j]-luma[j]);
+  if(contrast<.12f)return;
+  float jump=0;
+  int offset=0;
+  for(int j=-8;j<=8;++j){
+   const auto i=int(radius)+j;
+   float diff=luma[i]-luma[i-1];
+   if(diff>jump){jump=diff;offset=j;}
+  }
+  if(jump<.85f*contrast)return;
+  ++sharp;
+  if(std::abs(offset)<=1)++aligned;
+ }
+ void scan(const std::vector<pixel> &image,const std::vector<signed char> &labels,unsigned width){
+  // Signed labels encode expected black/white and wall identity. Ignore
+  // corners and oblique profiles that would cross two checker boundaries.
+  for(unsigned j=0;j<image.size();++j){
+   const int sign=labels[j];
+   if(!sign)continue;
+   for(unsigned stride:{1u,width}){
+    auto coordinate=stride==1?j%width:j/width;
+    auto limit=stride==1?width:image.size()/width;
+    if(coordinate<radius||coordinate+radius>limit||labels[j-stride]!=-sign)continue;
+    unsigned k=1;
+    for(;k<radius;++k)if(labels[j-(k+1)*stride]!=-sign||labels[j+k*stride]!=sign)break;
+    if(k==radius)add(&image[j-radius*stride],stride,sign>0?1:-1);
+   }
+  }
+ }
+};
+void edge_profile_check(){
+ std::vector<pixel> line(2*edge_profiles::radius);
+ std::vector<signed char> labels(line.size());
+ auto probe=[&](int shift,bool blur,bool hole){
+  edge_profiles score;
+  for(unsigned i=0;i<line.size();++i){
+   const int x=int(i)-int(edge_profiles::radius);
+   labels[i]=x<0?-1:1;
+   float c=blur?std::clamp(.5f+x*.15f,0.f,1.f):float(x>=shift);
+   line[i]=(hole&&x==0)?background:pixel{c,c,c,1};
+  }
+  score.scan(line,labels,unsigned(line.size()));
+  check(score.total==1,"one checker boundary");
+  return score;
+ };
+ check(probe(0,false,false).aligned==1,"sharp and aligned edge");
+ const auto shifted=probe(3,false,false);
+ check(shifted.sharp==1&&shifted.aligned==0,"displaced edge");
+ check(!probe(0,true,false).sharp&&!probe(0,false,true).sharp,"soft and missing edges");
+}
+// Both fixtures contain solid walls on the integer Minecraft grid.
 // All ray tests are relative to the local host binding, independent of
 // the guest panel crop and the shader's reconstructed world depth.
-void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome::host_depth::vec3 &host,effect *prior=nullptr){
+void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome::host_depth::vec3 &host,effect *prior=nullptr,bool capacity=false){
  using namespace minecome::host_depth;
  const auto scene=load_atlas(e,file);
+ if(capacity)edge_profile_check();
  check(scene.adaptive,"courtyard requires a captured adaptive block atlas");
  struct box {vec3 lo,hi;};
- constexpr box arms[]={{{-4,-4,2},{-3,4,6}},{{-3,-4,2},{4,-3,6}}};
- constexpr vec3 aims[]={{-3,.5f,4},{.5f,-3,4},{-3,-3,4}};
+ constexpr box courtyard[]={{{-4,-4,2},{-3,4,6}},{{-3,-4,2},{4,-3,6}}};
+ constexpr vec3 corners[]={{-3,.5f,4},{.5f,-3,4},{-3,-3,4}};
+ // Prepare-NativeDepthFixture -Capacity uses Minecraft (x,y,z) at
+ // host (x,-z,y-64). Both turns precede mining the 256th block.
+ constexpr box tower[]={{{-4,-4,0},{-3,4,9}},{{3,-4,0},{4,4,9}},
+                        {{-3,-4,0},{3,-3,9}},{{-3,3,0},{3,4,9}},
+                        {{-1,3,9},{2,4,10}},{{2,-1,0},{3,0,1}}};
+ // A recent frame at 180 degrees/sec and 30 ms of motion sees about
+ // 5.4 degrees of yaw error. Also check the dirt block at the player's feet.
+ constexpr float yaw_error=-.09424778f;
+ vec3 recent{};
+ recent[0]=scene.origin[0]-host[0]+3.2f*(scene.forward[0]*std::cos(yaw_error)-scene.forward[1]*std::sin(yaw_error));
+ recent[1]=scene.origin[1]-host[1]+3.2f*(scene.forward[0]*std::sin(yaw_error)+scene.forward[1]*std::cos(yaw_error));
+ recent[2]=scene.origin[2]-host[2]+3.2f*scene.forward[2];
+ const vec3 walls[]={{-3,.5f,4},{.5f,-3,4},{3,-.5f,4},{0,3,4},{2,-.5f,.5f},recent};
+ const auto arms=capacity?std::span<const box>{tower}:std::span<const box>{courtyard};
+ const auto aims=capacity?std::span<const vec3>{walls}:std::span<const vec3>{corners};
  struct score {
   double iou=1,drift=0,checker=1,edge=1,contrast=1,blur=0;
+  double sharp=1,aligned=1,recent_sharp=0,recent_aligned=0;
+  unsigned profiles=0;
   unsigned expected=0,interior=0,edges=0;
  } results[2];
  unsigned row_checks[2]{};
@@ -681,6 +765,7 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
     check_rows(e,image,row_checks);
    }
    std::vector<float> reference(moving?image.size():0,512);
+   std::vector<signed char> labels(capacity?image.size():0);
    unsigned expected=0,visible=0,matched=0;
    double ex=0,ey=0,ax=0,ay=0;
    // Histograms include holes separately as misses. Use known interior
@@ -714,8 +799,10 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
     const float t=nearest+.0001f;
     const float x=eye[0]+ray[0]*t,z=-(eye[1]+ray[1]*t),y=64+eye[2]+ray[2]*t;
     const int row=int(std::floor(y));
-    if(row==67)continue; // Mortar and bricks do not form a binary checker.
+    // Score every silhouette pixel, but exclude bricks and dirt from checker colours.
+    if(capacity?(row==73||(row==64&&std::floor(x)==2&&std::floor(z)==0)):row==67)continue;
     const bool white=(int(std::floor(x))+int(std::floor(z))+row)%2==0;
+    if(capacity)labels[i]=static_cast<signed char>((white?1:-1)*(1+axis*2+(ray[axis]>0)));
     const float h=axis==0?z:x;
     const float border=std::min(std::abs(h-std::round(h)),std::abs(y-std::round(y)));
     auto &bin=tone[border<.15f][white];++bin.count;
@@ -725,6 +812,18 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
     }
    }
    check(expected>10000&&visible>10000,"visible courtyard silhouette");
+   if(capacity){
+    edge_profiles profiles;
+    profiles.scan(image,labels,e.width);
+    check(profiles.total>1000,"enough checker boundaries for local edge profiles");
+    out.profiles+=profiles.total;
+    out.sharp=std::min(out.sharp,double(profiles.sharp)/profiles.total);
+    out.aligned=std::min(out.aligned,double(profiles.aligned)/profiles.total);
+    if(&aim==&aims.back()){
+     out.recent_sharp=double(profiles.sharp)/profiles.total;
+     out.recent_aligned=double(profiles.aligned)/profiles.total;
+    }
+   }
    if(moving){
     courtyard_foreground(e,image,close_foreground,reference,.35f);
     courtyard_foreground(e,image,foreground,reference,1.5f);
@@ -750,7 +849,7 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
    }
   }
  }
- std::cout<<"COURTYARD_REPLAY views=6 secondary_pixels="<<scene.pixels
+ std::cout<<(capacity?"CAPACITY_REPLAY":"COURTYARD_REPLAY")<<" views="<<2*aims.size()<<" secondary_pixels="<<scene.pixels
           <<" occupied_rows="<<e.bounds().row_bounds().count()/1280<<" row_batch="<<e.bounds().row_batch()
           <<" identical_half_views="<<row_checks[0]<<" identical_wide_views="<<row_checks[1]
           <<" strict_foreground_views="<<close_foreground.views<<" strict_covered="<<close_foreground.covered
@@ -766,6 +865,8 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
   std::cout<<key<<"expected="<<s.expected<<key<<"min_iou="<<s.iou<<key<<"max_centroid_error_px="<<s.drift
            <<key<<"interior_pixels="<<s.interior<<key<<"checker_accuracy="<<s.checker<<key<<"edge_pixels="<<s.edges
            <<key<<"edge_accuracy="<<s.edge<<key<<"contrast="<<s.contrast<<key<<"midtone_fraction="<<s.blur;
+  if(capacity)std::cout<<key<<"profiles="<<s.profiles<<key<<"single_step="<<s.sharp<<key<<"within_one_px="<<s.aligned
+                       <<key<<"recent_single_step="<<s.recent_sharp<<key<<"recent_within_one_px="<<s.recent_aligned;
  }
  std::cout<<"\n";
  if(prior){
@@ -773,13 +874,14 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
            <<" lost="<<lost<<" gained="<<gained<<" exact_depth_pixels="<<3*e.width*e.height<<"\n";
   check(!lost&&!gained,"courtyard coverage identical to the prior shader");
  }
- check(foreground.views==3&&foreground.leaks==0&&foreground.changed==0,"synthetic foreground hides only covered courtyard pixels");
- check(close_foreground.views==3&&close_foreground.nearer==0&&close_foreground.leaks==0&&
+ check(foreground.views==aims.size()&&foreground.leaks==0&&foreground.changed==0,"synthetic foreground hides only covered courtyard pixels");
+ check(close_foreground.views==aims.size()&&close_foreground.nearer==0&&close_foreground.leaks==0&&
        close_foreground.changed==0&&close_foreground.differences==0,"near mask always wins and preserves every gap");
  for(unsigned i=0;i<2;++i){
   const auto &s=results[i];
   check(s.iou>.99&&s.drift<1.0,"courtyard silhouette remains fixed");
   check(s.contrast>.15&&s.checker>.995&&s.edge>.90&&s.blur<.10,"courtyard checker detail retained");
+  if(capacity)check(s.recent_sharp>.97&&s.recent_aligned>.85,"recent turning view holds sharp checker edges");
  }
 }
 void gpu_cases(effect &e){
@@ -986,7 +1088,7 @@ int wmain(int argc,wchar_t **argv){try{
  if(argc==5&&std::wstring(argv[2])==L"--hardware-compare"){
   hardware_compare(std::filesystem::absolute(argv[1]),std::filesystem::absolute(argv[3]),argv[4]);return 0;
  }
- check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars")||((argc==7||argc==8)&&std::wstring(argv[3])==L"--courtyard"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3 | --courtyard hostX hostY hostZ [prior.fx]>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
+ check(argc==2||argc==6||(argc==13&&std::wstring(argv[3])==L"--pillars")||(argc==7&&std::wstring_view(argv[3])==L"--capacity")||((argc==7||argc==8)&&std::wstring(argv[3])==L"--courtyard"),"usage: minecome_world_reprojection_tests <actual MineComeWorldHud.fx> [turn-before.bin <centreX centreY centreZ | --pillars x1 y1 z1 x2 y2 z2 x3 y3 z3 | --courtyard hostX hostY hostZ [prior.fx] | --capacity hostX hostY hostZ>]");const auto path=std::filesystem::absolute(argv[1]);check(std::filesystem::is_regular_file(path)&&std::filesystem::file_size(path)<1024*1024,"bounded actual shader source");cpu_guards();
  const auto began=std::chrono::steady_clock::now();effect synthetic(path,64,36,false);gpu_cases(synthetic);const auto correctness_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-began).count();
  effect production(path,1280,720,true);production.clear();production.patch(640,360,4,4,10,red8);const auto full_at=std::chrono::steady_clock::now();const auto smoke=production.render();const auto full_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-full_at).count();check(count(smoke,red)==16,"default1280x720 full-grid production smoke");hud(smoke,1280);
  std::cout<<"WORLD_REPROJECTION_GPU_PASS checks="<<checks<<" synthetic_resolution=64x36 production_resolution=1280x720 production_vertices_per_geometry_pass=5529600 correctness_ms="<<correctness_ms<<" production_full_grid_ms="<<full_ms<<" adapter=WARP actual_fx_bytecode=true live_game_verified=false\n";
@@ -997,7 +1099,7 @@ int wmain(int argc,wchar_t **argv){try{
  if(argc==7||argc==8){
   std::unique_ptr<effect> prior;
   if(argc==8)prior=std::make_unique<effect>(argv[7],1280,720,true,D3D_DRIVER_TYPE_WARP,true);
-  replay_courtyard(production,argv[2],centre(4),prior.get());
+  replay_courtyard(production,argv[2],centre(4),prior.get(),std::wstring_view(argv[3])==L"--capacity");
  }
  if(argc==13)replay_builds<3>(production,argv[2],{centre(4),centre(7),centre(10)});
  hardware_benchmark(path);return 0;

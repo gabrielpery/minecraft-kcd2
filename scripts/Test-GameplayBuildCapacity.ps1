@@ -2,7 +2,7 @@
 # Real client/server interactions in a disposable copy of Test-GameplayWorldBlocks.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$SourceEvidenceDirectory,
-      [string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath)
+      [string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$ShaderReplay)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplaySavedTrip.ps1')
@@ -12,6 +12,11 @@ if($v.kind -cne 'minecome_gameplay_world_blocks_verification_v1' -or $v.result -
    !$v.actual_minecraft -or $v.kcd_connected -or $v.instance -ine (Join-Path $source 'instance') -or
    ($v.launches.phase -join ',') -cne 'world-blocks,world-blocks-resume' -or $v.launches[1].session.blocks.owned_count -ne 0){
     throw 'Expected a completed, cleared standalone WorldBlocks test.'
+}
+if($ShaderReplay){
+    $test=Join-Path $script:mcGameplayRoot 'build/native/Release/minecome_world_reprojection_tests.exe'
+    $shader=Join-Path $script:mcGameplayRoot 'kcd2/hud/shaders/MineComeWorldHud.fx'
+    if(!(Test-Path -LiteralPath $test -PathType Leaf)){throw 'Build the Release minecome_world_reprojection_tests target first.'}
 }
 $run=[guid]::NewGuid().ToString('N')
 $directory=Join-Path $script:mcGameplayRoot ('runtime/evidence/build-capacity-'+$run)
@@ -27,6 +32,7 @@ foreach($phase in 'world-blocks-full','world-blocks-full-resume'){
     $d=Join-Path $directory $phase
     if((Get-MineComeGameplayHash $patch) -cne $layout.patch_sha256){throw 'Terrain changed between capacity runs.'}
     $options=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=$d;FixturePhase=$phase;WorldBlocks=$true;GroundPatchFile=$patch}
+    if($ShaderReplay){$options.CapacityFrames=$true}
     if($ReceiverPath){$options.ReceiverPath=$ReceiverPath}
     $job=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @options | ForEach-Object {
         if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
@@ -76,5 +82,20 @@ foreach($phase in 'world-blocks-full','world-blocks-full-resume'){
 $original=Join-Path $v.instance 'saves/MineCome-Gameplay'
 foreach($record in $layout.source_files){
     if((Get-MineComeGameplayHash (Join-Path $original $record.path)) -cne $record.sha256){throw 'Original fixture changed.'}
+}
+if($ShaderReplay){
+    $binding=Read-MineComeGameplayJson (Join-Path $save 'minecome-terrain/binding.json')
+    $centre=@($binding.host_x,$binding.host_y,$binding.host_z)
+    foreach($phase in 'world-blocks-full','world-blocks-full-resume'){
+        foreach($index in 0..3){
+            $frame=Join-Path $directory "$phase/turn-capacity-$index.bin"
+            $lines=& $test $shader $frame --capacity @centre
+            $code=$LASTEXITCODE
+            $lines|Set-Content -LiteralPath "$frame.log" -Encoding utf8NoBOM
+            $proof=@($lines|Where-Object {$_ -clike 'CAPACITY_REPLAY views=12 *'})
+            if($code -ne 0 -or $proof.Count -ne 1){throw "Missing shader verification for $phase frame $index."}
+            "BUILD_CAPACITY_SHADER phase=$phase frame=$index $proof"
+        }
+    }
 }
 "GAMEPLAY_BUILD_CAPACITY_PASS evidence=$directory"

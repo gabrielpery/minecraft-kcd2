@@ -280,6 +280,22 @@ frames. Capture-to-publication medians were 3 ms in each phase, with 95th
 percentiles of 7 and 6 ms. These exclude host rendering and display latency.
 The updated hidden startup has yet to be measured with both games together.
 
+**Layer replay.** With `-ShaderReplay`, 256-block save and reopen runs delivered
+237/237 and 238/238 rotating frames. Eight actual guest frames produced 96
+fixed and translated views in the compiled shader on WARP. Minimum silhouette
+intersection over union was 0.99472 and the worst silhouette centroid error
+was 0.735 pixels at 1280×720. Neither synthetic foreground test leaked
+covered pixels. Local evidence `build-capacity-88f2f101698e4c7a924dcd00322d093a`.
+
+Profiles through known concrete boundaries also compare the largest adjacent
+pixel change with the local contrast over 24 pixels. A step must carry 85% of
+that contrast. Low contrast and holes count as misses. With 5.4° of simulated
+turning, at least 99.2% passed, and at least 91.6% also fell within one pixel.
+For extreme turns much of the view comes from small side tiles. As few as 37%
+of profiles met both conditions in one fixed view. Sharpness of individual
+edges and alignment of the overall silhouette therefore have separate scores.
+These are frozen-frame tests, without a running KCD2 renderer.
+
 ## Camera file delivery
 
 **Automated.** A Windows camera replacement hit its 100 ms deadline in the
