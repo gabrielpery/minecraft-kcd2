@@ -54,8 +54,27 @@ function Get-MineComePowerShell7 {
 function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDictionary]$BoundParameters) {
     $arguments=[Collections.Generic.List[string]]::new()
     foreach($argument in @('-NoLogo','-NoProfile','-File',[IO.Path]::GetFullPath($ScriptPath))){$arguments.Add($argument)}
-    $switchNames=@('PreflightOnly','HideNativeVitals','WithoutMods','CorridorWalking','ExtensionWalking','ExtendedWalking','AimedBlocks','WideWalking','FacingSeed','LateCutoff','DelayHandoff','Movement','Blocks','Explore','Chat','Flight','Hands','WorldBlocks','Combat','CombatCheck','IncomingCombatCheck','BowCheck','ProjectileCheck','CrossbowCheck','ThirdPersonWalkingCheck','DropsCheck','CraftingCheck','FurnaceCheck','StorageCheck','EnchantingCheck','AnvilCheck','GrindstoneCheck','AnvilKeyboardCheck','TntCheck','TntCombatCheck','RespawnCheck')
-    $valueNames=@('GameRoot','Level','JavaHome','BundleDirectory','TraceDirectory','GroundPatchFile','GroundCorridorFile','GroundExtensionFile','YawDegrees','InstanceDirectory','EvidenceDirectory','VerifyEvidenceDirectory','FirstEvidenceDirectory','SecondEvidenceDirectory','ReceiverPath','FixturePhase','SmokeSeconds','SourceInstance','DestinationInstance','CellsJson','CombatFixtureRun','InitialTerrainRadius','IncomingWeapon','MinecraftFps')
+    # Only declared launcher arguments cross the process boundary. The AST
+    # coverage test in powershell_bootstrap.Tests.ps1 detects omissions.
+    $switchNames=@(
+        'AimedBlocks','AnvilCheck','AnvilKeyboardCheck','Blocks','BowCheck','Capacity','CapacityFrames',
+        'Chat','Circuit','Combat','CombatCheck','CorridorWalking','Courtyard','CourtyardCheck','CraftingCheck',
+        'CrossbowCheck','DelayHandoff','DropsCheck','Effects','ElytraCheck','EnchantingCheck','Explore',
+        'ExtendedWalking','ExtensionWalking','FacingSeed','Flight','FurnaceCheck','GameplaySounds',
+        'GrindstoneCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
+        'LateCutoff','LaunchTestWorld','MeasureStarts','Movement','MuteMinecraft','Persistence',
+        'PhysicalController','Pillars','PreflightOnly','ProjectileCheck','Repeaters','RespawnCheck',
+        'ScriptedWorld','StorageCheck','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','WideWalking',
+        'WithoutMods','WorldBlocks'
+    )
+    $valueNames=@(
+        'BackupDirectory','BundleDirectory','CellsJson','CombatFixtureRun','CorridorFile','DestinationInstance',
+        'EvidenceDirectory','ExtensionFile','FirstEvidenceDirectory','FixturePhase','FurnaceKind','GameRoot',
+        'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
+        'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','ReceiverPath','ResumeBackupDirectory',
+        'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
+        'SourceInstance','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
+    )
     foreach($name in @($valueNames)+@($switchNames)){
         if($BoundParameters.Keys -notcontains $name){continue}
         $value=$BoundParameters[$name]
