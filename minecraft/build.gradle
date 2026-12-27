@@ -21,6 +21,8 @@ loom {
                     vmArgs '-Dminecome.gameplayStandalone=true'
                 if (project.hasProperty('minecomeGameplayHiddenStart'))
                     vmArgs '-Dminecome.gameplayHiddenStart=true'
+                if (project.hasProperty('minecomePlayLaunch'))
+                    vmArgs "-Dminecome.playLaunch=${project.property('minecomePlayLaunch')}"
                 if (project.hasProperty('minecomeGameplaySounds'))
                     vmArgs '-Dminecome.gameplaySounds=true'
                 if (project.hasProperty('minecomeGameplayFixture'))

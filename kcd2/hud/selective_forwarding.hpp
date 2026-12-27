@@ -7,8 +7,13 @@ namespace minecome::selective {
 class ModeGate {
 public:
     Mode update(bool active,bool transition,unsigned screen,unsigned uploaded,bool toggle,
-                unsigned buttons,bool already_buttons) noexcept {
-        if(!active||transition||screen!=0||uploaded!=0||toggle){neutral_=0;return Mode::full;}
+                unsigned buttons,bool already_buttons,bool completing_start=false) noexcept {
+        if(!active||transition||screen!=0||uploaded!=0){neutral_=0;return Mode::full;}
+        // An existing device drain is immutable. During Play startup no UI
+        // event has been accepted, and the real held controls still prevent
+        // activation. Never let a pre-start press reverse the pending drain.
+        if(completing_start)return Mode::buttons;
+        if(toggle){neutral_=0;return Mode::full;}
         if(already_buttons)return Mode::buttons;
         if(buttons){neutral_=0;return Mode::full;}
         if(neutral_<2)++neutral_;
@@ -40,6 +45,7 @@ public:
     enum class Step { failed, pending, ready };
     bool owned() const noexcept { return owned_; }
     bool pending() const noexcept { return pending_; }
+    bool starting_buttons() const noexcept { return pending_&&requested_==Mode::buttons; }
     Mode request_mode(Mode desired) const noexcept { return pending_ ? requested_ : desired; }
     bool allows(Mode mode) const noexcept { return owned_ && !pending_ && mode_ == mode; }
     std::uint64_t generation() const noexcept { return generation_; }

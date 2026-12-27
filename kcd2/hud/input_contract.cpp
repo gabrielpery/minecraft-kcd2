@@ -103,7 +103,13 @@ KeyboardGate::Step KeyboardGate::update(bool eligible,bool f8,std::uint32_t keys
         reason_=!eligible?Close::ineligible:edge?Close::second_f8:now<began_?Close::clock_regressed:Close::expired;
         closed_=true;return Step::closed;
     }
-    if(settling_) {--settling_;if(keys) {reason_=Close::key_during_settle;closed_=true;return Step::closed;}return Step::starting;}
+    if(settling_) {
+        // Play starts without a countdown. A key arriving while the native
+        // capture drains must be released, never replayed or treated as quit.
+        if(gameplay_&&keys){settling_=2;return Step::starting;}
+        if(keys){reason_=Close::key_during_settle;closed_=true;return Step::closed;}
+        --settling_;return Step::starting;
+    }
     return Step::active;
 }
 } // namespace minecome::hud::input

@@ -63,7 +63,19 @@ void input_tests(){
     ui::KeyboardGate lost(true);lost.update(true,false,0,100);lost.update(true,false,0,101);lost.update(true,false,0,102);
     check(lost.update(false,false,0,103)==ui::KeyboardGate::Step::closed&&lost.close_reason()==ui::KeyboardGate::Close::ineligible,"peer or owner loss still closes");
     ui::KeyboardGate early(true);early.update(true,false,0,100);
-    check(early.update(true,false,1,101)==ui::KeyboardGate::Step::closed,"settling control edge refuses takeover");
+    check(early.update(true,false,1,101)==ui::KeyboardGate::Step::starting,"early control waits instead of closing Play");
+    check(early.update(true,false,1,150)==ui::KeyboardGate::Step::starting,"held control still unavailable");
+    check(early.update(true,false,0,160)==ui::KeyboardGate::Step::starting,"neutral starts again after release");
+    check(early.update(true,false,2,170)==ui::KeyboardGate::Step::starting,"different key interrupts settling too");
+    check(early.update(true,false,0,180)==ui::KeyboardGate::Step::starting&&
+          early.update(true,false,0,190)==ui::KeyboardGate::Step::starting&&
+          early.update(true,false,0,200)==ui::KeyboardGate::Step::active,"release resumes automatic takeover once");
+    ui::KeyboardGate interrupted(true);interrupted.update(true,false,0,101);
+    interrupted.update(true,false,1,110);
+    check(interrupted.update(false,false,1,111)==ui::KeyboardGate::Step::closed,"focus loss still closes during settle");
+    ui::KeyboardGate stop(true);stop.update(true,false,0,101);
+    check(stop.update(true,true,1,102)==ui::KeyboardGate::Step::closed&&stop.close_reason()==ui::KeyboardGate::Close::second_f8,
+          "explicit stop wins over settle retry");
     ui::KeyboardGate legacy;legacy.update(true,false,0,100);legacy.update(true,true,0,101);
     check(legacy.update(true,false,0,30101)==ui::KeyboardGate::Step::closed&&legacy.close_reason()==ui::KeyboardGate::Close::expired,"legacy30s bound unchanged");
     const st::Identity id{"0123456789abcdef0123456789abcdef",17,19,100,200,100000+st::gameplay_max_lease_ms,3};

@@ -27,8 +27,8 @@ $plan=Get-MineComePlayPlan $BundleDirectory $InstanceDirectory $Level
 $gameRoot=Split-Path -Parent (Split-Path -Parent $plan.ToolsBin)
 if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome-diagnostics.pak'))){throw 'The MineCome diagnostics package is missing from the official tools installation.'}
 function Assert-PlayNoClient {
- $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine -like ('*'+$root+'*')})
- if($clients.Count){throw 'A MineCome Minecraft session is already running. Return to KCD2 and use F8 to save and stop it first.'}
+ $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ if($clients.Count){throw (Get-MineComePlayClientConflict -CommandLines $clients.CommandLine)}
 }
 function Get-PlayGame {
  $games=@(Get-Process KingdomCome -ErrorAction SilentlyContinue | Where-Object {
@@ -56,9 +56,10 @@ function Wait-PlayGameClosed($Game){
 Assert-PlayNoClient
 $game=Get-PlayGame
 $memory=Get-MineComePlayMemory ($null -ne $game)
-$gameplaySounds=$SmokeSeconds -eq 0 -and -not $CourtyardCheck -and -not $MuteMinecraft
+$interactive=$SmokeSeconds -eq 0 -and -not $CourtyardCheck
+$gameplaySounds=$interactive -and -not $MuteMinecraft
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;memory=$memory;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;memory=$memory;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -85,10 +86,19 @@ if(-not $plan.Installed){
 }
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $plan.Bundle -RequireUnarmed -Chat
 $restartChecked=$false
+if($interactive){Write-Host 'MineCome starts automatically. Leave this terminal open. No start key is needed.'}
 while($true){
  $game=Get-PlayGame
+ $considerPreload=$false;$preloadUntil=0L
  if(-not $game){
-  Write-Host 'Starting the KCD2 development world. Leave this window open; setup continues after loading.'
+  # A first visit still needs a real terrain capture. A returning instance
+  # can load resources concurrently, before the verified player is ready.
+  if($interactive -and (Test-Path -LiteralPath $worldIdentityPath -PathType Leaf) -and
+     (Test-Path -LiteralPath (Join-Path $InstanceDirectory 'saves/MineCome-Gameplay/minecome-terrain/binding.json') -PathType Leaf)){
+   $beforeGame=Get-MineComePlayMemory $false
+   $considerPreload=$true
+  }
+  Write-Host 'Starting the KCD2 development world. Setup continues after loading.'
   & (Join-Path $PSScriptRoot 'Start-Kcd2ToolsTest.ps1') -GameRoot $gameRoot -Level $Level | Out-Null
   $restartChecked=$true
  }
@@ -130,26 +140,15 @@ while($true){
     break
    }
   }
-  $nonce=[guid]::NewGuid().ToString('N');$offset=(Get-Item -LiteralPath $context.GameLog).Length
-  $command="#System.LogAlways('[MineComePlayPose] $nonce begin'); local ok=MineCome and type(MineCome.SamplePose)=='function' and MineCome.SamplePose(); System.LogAlways('[MineComePlayPose] $nonce end '..tostring(ok))"
-  try{
-   Invoke-MineComeProbeConsole $context $command
-   # An additional harmless log line flushes the preceding original pose receipt.
-   Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComePlayFlush] $nonce')")
-  }catch{
-   if(-not(Test-MineComePlayReadOnlyRetry $_)){throw}
-   # Recheck exact process AND endpoint ownership after a timeout before any
-   # subsequent read-only retry. A fresh nonce excludes delayed old replies.
-   Assert-MineComeProbeContext $context
-   if([DateTime]::UtcNow -ge $nextNotice){Write-Host 'KCD2 is still loading; waiting for its player pose...';$nextNotice=[DateTime]::UtcNow.AddSeconds(15)}
-   Start-Sleep -Milliseconds 500;continue
+  if($considerPreload){
+   $considerPreload=$false
+   if((Test-MineComePlayPreload $beforeGame (Get-MineComePlayMemory $true)) -and
+      [DateTime]::UtcNow.AddSeconds(10) -lt $deadline){
+    $preloadUntil=([DateTimeOffset]$deadline).ToUnixTimeMilliseconds()
+    $ready=$true;break
+   }
   }
-  $poseDeadline=[DateTime]::UtcNow.AddSeconds(1)
-  do{
-   if(Test-MineComePlayPoseReceipt (Read-MineComeProbeLog $context $offset) $nonce){$ready=$true;break}
-   Start-Sleep -Milliseconds 50
-  }while([DateTime]::UtcNow -lt $poseDeadline)
-  if($ready){break}
+  if(Test-MineComePlayWorldOnce $context){$ready=$true;break}
   if([DateTime]::UtcNow -ge $nextNotice){Write-Host 'Waiting for the KCD2 world and player to finish loading...';$nextNotice=[DateTime]::UtcNow.AddSeconds(15)}
   Start-Sleep -Milliseconds 500
  }
@@ -157,17 +156,25 @@ while($true){
  if(Get-PlayGame){throw 'KCD2 did not produce a fresh ready-player pose within four minutes. Finish any launcher/loading prompt and run Play-MineCome again.'}
 }
 if(!$memory -or !$memory.low){Write-MineComePlayMemoryWarning (Get-MineComePlayMemory $true)}
-Write-Host 'World ready. Loading Minecraft; keep KCD2 in front with menus and console closed.'
-Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place'
-Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
-Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
-Write-Host 'F8 saves and stops MineCome. There is no activation countdown. Leave this window open.'
+$playLaunch=''
+if($interactive){$playLaunch="$expectedPid-$($expectedStart.ToFileTimeUtc())-$preloadUntil"}
+if($preloadUntil){Write-Host 'Loading Minecraft alongside KCD2. Your save will open once the KCD2 player is ready.'}
+else{Write-Host 'World ready. Loading Minecraft in the background.'}
+if($interactive){
+ Write-Host 'Keep KCD2 in front, close menus and release the controls. Wait for MineCome ready.'
+ Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place'
+ Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
+ Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
+ Write-Host 'F8 saves and stops MineCome.'
+}else{
+ Write-Host 'Keep KCD2 in front for this timed diagnostic.'
+}
 if(-not(Test-Path -LiteralPath $worldIdentityPath)){
  [void][IO.Directory]::CreateDirectory($InstanceDirectory)
  Write-MineComeGameplayJson $worldIdentityPath ([ordered]@{schema=1;kind='minecome_play_world_v1';level=$Level})
 }
 $savedDirectory=$null
-& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds | ForEach-Object {
+& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch | ForEach-Object {
  if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$savedDirectory=Resolve-MineComeGameplayPath $Matches[1] -InRuntime}
  Write-Output $_
 }

@@ -185,7 +185,7 @@ public final class HudInputReader implements AutoCloseable {
             finished.set(true);
         }
     }
-    private static long creation(Kernel32 api,WinNT.HANDLE process){
+    static long creation(Kernel32 api,WinNT.HANDLE process){
         var time=new WinBase.FILETIME();if(!api.GetProcessTimes(process,time,new WinBase.FILETIME(),new WinBase.FILETIME(),new WinBase.FILETIME()))throw new IllegalStateException("Input GetProcessTimes failed");
         return (Integer.toUnsignedLong(time.dwHighDateTime)<<32)|Integer.toUnsignedLong(time.dwLowDateTime);
     }

@@ -14,12 +14,15 @@ owns its blocks, inventory and interactions; KCD2 provides the host world. The
 architecture draws on [SkyCraft and EldenCraft](docs/research/MASHUPS.md), including
 capturing Minecraft's actual HUD and inventory pixels for display in the host renderer.
 
-**Play on the configured development machine:** double-click
-[`Play-MineCome.cmd`](Play-MineCome.cmd), leave its terminal open and keep KCD2 in
-front. It starts the windowed Minecraft guest hidden and reconnects your
-dedicated Minecraft save. The HUD opens automatically. **F8 saves and stops**. KCD2's native health/stamina bars and
-equipped weapon/consumable icons hide during MineCome and restore afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine).
-This launcher requires the existing development setup.
+**Double-click [`Play-MineCome.cmd`](Play-MineCome.cmd) to play** on the configured
+development machine. Leave the terminal open. Keep KCD2 in front with menus
+closed and release the keys and mouse buttons. Minecraft loads in the background
+and the bridge starts automatically. Start playing when **MineCome ready**
+appears above the hotbar. **F8 saves and stops the session.**
+
+KCD2's health and stamina bars and equipped weapon and consumable icons hide
+while playing and return afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
+for setup, automatic loading and how to resume your world.
 
 Play streams terrain as you travel. If movement stalls, a short message above
 the hotbar explains the limit. Keep holding a movement key to resume as new

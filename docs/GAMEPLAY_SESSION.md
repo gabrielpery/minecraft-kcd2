@@ -29,12 +29,28 @@ separate.
 
 ## Play on the configured development machine
 
-Double-click **`Play-MineCome.cmd`** in the repository folder. Leave its terminal
-open. It selects installed PowerShell 7, checks the supported KCD2 development
-build and renderer, loads a fresh native world, then connects Minecraft using the
-combined Combat/Explore profile. Keep KCD2 in front with its menus closed. The
-Minecraft HUD appears automatically; **F8 saves and stops**, with no activation
-countdown or short demo timer.
+1. Double-click **`Play-MineCome.cmd`** in the repository folder. Leave the
+   terminal open. It selects the installed PowerShell 7 runtime and checks
+   the supported development build and renderer.
+2. Keep KCD2 in front. Close menus and the console, then briefly release
+   the keys and mouse buttons. The bridge starts automatically. No start key
+   or countdown is involved. Wait for **MineCome ready** above the hotbar.
+3. Play normally. **F8 saves and stops the session.** Wait for the save
+   confirmation in the terminal before closing the game.
+
+The launcher uses the combined Combat/Explore profile. A first visit needs
+a ground sample from the loaded native world. On later visits, Play can start
+loading the hidden Minecraft client while a newly launched KCD2 finishes
+loading. This needs a saved terrain binding, the matching tools process and
+enough free memory. If any memory reading is low or unavailable, Play loads
+the games in sequence. The guest checks that the launcher and KCD2 processes
+are still alive and waits for a matching world-ready signal before opening
+the Minecraft save. An interrupted preload can end without opening the save.
+
+If the hotbar appears but the ready message hasn't appeared, release any
+held controls, including F8. The terminal can report a missing foreground
+window, open ReShade overlay, unavailable mouse or held controls. The two
+games must agree on the current input and camera before play begins.
 
 If Windows reports low memory, Play warns before launch or before connecting
 the second game. It checks available RAM and remaining commit headroom, which

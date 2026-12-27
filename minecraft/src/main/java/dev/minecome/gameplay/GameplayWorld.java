@@ -80,6 +80,9 @@ public final class GameplayWorld {
 
     /** Must run on the Minecraft client thread; ordinary saved rules and player state are preserved. */
     public void open(MinecraftClient client,Runnable onCancelled)throws IOException{
+        open(client,onCancelled,false);
+    }
+    public void open(MinecraftClient client,Runnable onCancelled,boolean isolatedPersistenceCheck)throws IOException{
         if(client==null||onCancelled==null)throw new IllegalArgumentException("Client and cancellation callback required");
         if(!client.isOnThread())throw new IllegalStateException("Gameplay world must open on the client thread");
         if(opened||client.world!=null||client.isIntegratedServerRunning())throw new IllegalStateException("A world is already opening or active");
@@ -91,6 +94,10 @@ public final class GameplayWorld {
                     ||Files.exists(directory.resolve("level.dat_old"),LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("Reserved new world acquired unexpected saved data");
             GameRules rules=new GameRules();
+            // A random superflat slime can kill the stationary Survival test
+            // player before the persistence witness. Only that disposable
+            // world changes this rule, before its first server tick.
+            if(isolatedPersistenceCheck)rules.get(GameRules.DO_MOB_SPAWNING).set(false,null);
             LevelInfo info=new LevelInfo(SAVE_NAME,GameMode.CREATIVE,false,Difficulty.NORMAL,true,rules,DataConfiguration.SAFE_MODE);
             opened=true;
             // Inspected Yarn 1.21.1+build.3 IntegratedServerLoader.createAndStart: creates

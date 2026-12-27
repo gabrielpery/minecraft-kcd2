@@ -7,6 +7,49 @@ and [terrain](GAMEPLAY_SESSION.md#grow-captured-terrain-during-a-session)
 describe the current limits. Use the pinned Play bundle, an isolated Minecraft
 instance and the supported development build for connected tests.
 
+**Automatic Play startup.** Double-click `Play-MineCome.cmd`. The older
+timed input labs use F8 to begin. Play already had automatic activation,
+but a press during the two settling frames could close the connection, or
+the HUD could appear before the first useful click. Play now waits for a
+stable foreground device for 200 ms and two neutral observations with
+keyboard capture, mouse buttons, the rendered screen and the guest in
+agreement. An early press delays the handoff until release. The green
+**MineCome ready** message lasts two seconds. F8 saves and stops Play.
+After activation, loss of focus or the input lease still ends ownership.
+
+- A returning Play instance can load hidden Minecraft resources alongside
+  a fresh KCD2 launch. This requires a saved terrain binding and at least
+  14 GiB available RAM and 21 GiB commit headroom before launch, then
+  7 GiB and 11 GiB respectively. First visits and lower or unknown memory
+  use sequential loading. The launcher still verifies the native player.
+  Minecraft checks the launcher, game, both process start times and the
+  unique run before opening the save. The four-minute KCD2 deadline is
+  separate from the 120-second world-open budget.
+- Normal world input now checks 29 virtual keys instead of scanning all
+  256 every frame. Text and screen transitions retain the full scan.
+  The Windows input mapping test passed ten consecutive runs with an
+  early W and right click, release, automatic readiness, the first
+  deliberate inputs on the channel and an F8 stop. The test uses simulated
+  frame samples without desktop input. All 52 native tests and Gradle
+  `check` passed. The query count measures only input sampling.
+- The Windows PowerShell handoff now passes the declared Play and test
+  options, including `-MuteMinecraft`. Both shells passed 635 bootstrap
+  checks each. Installed launcher preflights confirmed automatic Play,
+  muted automatic Play and a separate timed courtyard diagnostic.
+- `Test-GameplayPersistence.ps1 -PreloadCheck` used three real hidden
+  Minecraft launches with a controlled readiness signal. Cancelling the
+  second launch before world open left all 20 test save files unchanged.
+  The third restored the same Survival world, inventory, health and hunger
+  3.7 seconds after release. None acquired focus. Random mob spawning is
+  suppressed only in newly created persistence fixtures after a slime
+  killed the stationary test player. All 27 original Play save files
+  matched their backup.
+  Evidence `gameplay-persistence-20261227-225630-1a4e55f00e9c4061b43c6f5af1c3f80d`.
+- The installed add-on and launcher passed their preflight. The combined
+  routes below predate the latest automatic handoff. The two-game cold
+  launch, visible ready cue and physical first input still need a live
+  check with enough free memory and foreground access.
+
 **Controls and sound.** The Play path retains short movement and jump edges,
 handles release and rearming per key, and routes wheel steps to the hotbar
 or the active Minecraft screen. A steep look can reach both poles. Collision

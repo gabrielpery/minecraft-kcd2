@@ -3,7 +3,8 @@
 // Input APIs: pinned ReShade include/reshade_api.hpp:114-152,721;
 // source/runtime_api.cpp:16-63 and runtime_gui.cpp:843-845,1502-1508.
 // EldenCraft compositor/src/addon.cpp:350-389 uses the same public key/block APIs.
-// F8 is a one-shot physical ownership latch. The default target forwards only
+// Play activates automatically and F8 stops it. Labs use F8 to start.
+// The default target forwards only
 // 1-9/E/Esc; the separate mouse target requires the original strict-capture API.
 // Exact inspected upstreams for unchanged rendering:
 // ReShade v6.8.0 18deaa52de0c425a78b329e9cb3c497281cd00ec,
@@ -1139,7 +1140,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
 #endif
     std::uint32_t held=0;
+#ifndef MINECOME_HUD_GAMEPLAY_CHAT
     for(std::size_t i=0;i<keys.size();++i)if(runtime->is_key_down(keys[i]))held|=1u<<i;
+#endif
     const auto now=st::steady_ms();
     const auto utc=st::utc_ms();const bool f8=runtime->is_key_down(VK_F8);
 #ifdef MINECOME_HUD_LIVE_MOUSE
@@ -1153,18 +1156,11 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     ui::WindowSnapshot window;HWND observed_foreground=nullptr;
     const bool window_eligible=visible(runtime,state,&window,&observed_foreground);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    ui::ChatKeyState chat_keys{},chat_released{};
+    ui::GameplayKeySample sample(*runtime,window_eligible,state.transition||peer->ack.screen!=0||state.uploaded_screen!=0);
+    auto &chat_keys=sample.down;
+    const auto &chat_released=sample.released;
+    held=sample.held;
     if(window_eligible){
-        for(unsigned key=0;key<chat_keys.size();++key){
-            chat_keys[key]=runtime->is_key_down(key)?0x80:0;
-            chat_released[key]=runtime->is_key_released(key)?1:0;
-        }
-        chat_keys[VK_SHIFT]|=chat_keys[VK_LSHIFT]|chat_keys[VK_RSHIFT];
-        chat_keys[VK_CONTROL]|=chat_keys[VK_LCONTROL]|chat_keys[VK_RCONTROL];
-        // Public ReShade input_windows.cpp stores the reported virtual key;
-        // accept generic and side-specific modifier reports as one world key.
-        if(chat_keys[VK_SHIFT])held|=1u<<(ui_key_count+5);
-        if(chat_keys[VK_CONTROL])held|=1u<<(ui_key_count+6);
         // GetKeyState is suppressed by the existing v5 full keyboard lease.
         // Bootstrap Caps Lock only before acquiring it, then track physical
         // ReShade edges instead of asking a deliberately filtered game API.
@@ -1194,12 +1190,14 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
 #endif
     auto gate_controls=held;
-#ifdef MINECOME_HUD_GAMEPLAY
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(held>>ui_key_count)gate_controls|=1u<<31;
+#elif defined(MINECOME_HUD_GAMEPLAY)
     // No movement, modifier or jump control may be held during takeover.
     for(const auto key:std::array<std::uint32_t,7>{'W','A','S','D',VK_SPACE,VK_SHIFT,VK_CONTROL})
         if(runtime->is_key_down(key))gate_controls|=1u<<31;
 #endif
-    if(!state.keyboard.consumed()) {
+    if(peer->state==0) {
         service->prearm_failures.store(failures,std::memory_order_relaxed);
         service->prearm_keys.store(gate_controls,std::memory_order_relaxed);
         service->prearm_f8.store(f8?1u:0u,std::memory_order_relaxed);
@@ -1222,10 +1220,10 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
     const auto step=state.keyboard.update(eligible,f8,gate_controls,now);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    const auto taps=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&failures==0&&
+    const auto taps=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&peer->state==1&&failures==0&&
         !state.transition&&!state.observation_recovery.pending()&&!defer_mouse_query&&
         state.selective_lease.owned()&&!state.selective_lease.pending(),chat_keys,chat_released,
-        peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons));
+        peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons),sample.complete);
     std::uint32_t ui_pulses=0;
     for(std::size_t i=0;i<ui_key_count;++i)if(taps.ui[keys[i]])ui_pulses|=1u<<i;
 #endif
@@ -1261,8 +1259,10 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         !service->input_owner.compare_exchange_strong(empty,runtime,std::memory_order_acq_rel))return;
     input_signals.load()->input_has_started.store(true,std::memory_order_release);
     service->last_input_render.store(now,std::memory_order_release);
+#ifndef MINECOME_HUD_GAMEPLAY_CHAT
     unsigned request=0;
     service->input_request.compare_exchange_strong(request,1,std::memory_order_acq_rel);
+#endif
     // Public ReShade request affects the following frame. The gate waits two
     // fully neutral frames before forwarding UI edges. F8 itself may reach KCD.
 #ifndef MINECOME_HUD_GAMEPLAY
@@ -1292,13 +1292,21 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #else
     const bool toggle_edge=!state.observation_recovery.pending()&&((held&~state.previous_keys)&((1u<<9)|(1u<<10)))!=0;
 #endif
-    const auto desired=state.selective_mode.update(step==ui::KeyboardGate::Step::active&&peer->state==1,
+    // Play has to finish the full -> buttons drain before telling the guest
+    // it can move. Other profiles still wait for the original channel ACK.
+    bool active=step==ui::KeyboardGate::Step::active;
+#ifndef MINECOME_HUD_GAMEPLAY_CHAT
+    active=active&&peer->state==1;
+#endif
+    const auto desired=state.selective_mode.update(active,
         state.transition,peer->ack.screen,state.uploaded_screen,toggle_edge,mouse_buttons,
 #if defined(MINECOME_HUD_GAMEPLAY_MOVEMENT) && !defined(MINECOME_HUD_GAMEPLAY_BLOCKS)
         // Once neutral world passthrough is established, ordinary native clicks
         // must not reacquire full mouse capture or interrupt walking. Inventory
         // still owns a mouse lease until held buttons drain on screen close.
         state.gameplay_keyboard_leased&&!state.mouse_leased);
+#elif defined(MINECOME_HUD_GAMEPLAY_CHAT)
+        state.selective_lease.allows(mouse::Mode::buttons),peer->state==0&&state.selective_lease.starting_buttons());
 #else
         state.selective_lease.allows(mouse::Mode::buttons));
 #endif
@@ -1376,6 +1384,27 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     if(!state.mouse_leased){state.mouse_generation=world_capture.generation;state.mouse_leased=true;mouse_receipt("world_mouse_acquired",capture_result,world_capture);}
 #endif
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(peer->state==0){
+        if(service->input_request.load(std::memory_order_acquire)!=0)return;
+        // Nothing has been forwarded yet. A missed observation still has to
+        // drain, but cannot generate a synthetic movement, release or click.
+        bool ready=step==ui::KeyboardGate::Step::active&&!state.transition&&
+            peer->ack.screen==0&&state.uploaded_screen==0&&state.gameplay_keyboard_leased&&
+            state.selective_lease.allows(mouse::Mode::buttons);
+        if(state.observation_recovery.pending()){
+            std::uint32_t x=0,y=0;std::int16_t wheel=0;
+            runtime->get_mouse_cursor_position(&x,&y,&wheel);
+            state.observation_recovery.update(gate_controls,mouse_buttons,wheel);
+            ready=false;
+        }
+        if(ui::prime_gameplay_controls(state.movement,state.world_buttons,ready,gate_controls,mouse_buttons,utc)){
+            unsigned request=0;
+            service->input_request.compare_exchange_strong(request,1,std::memory_order_acq_rel);
+        }
+        return;
+    }
+#endif
     if(step!=ui::KeyboardGate::Step::active||peer->state!=1)return;
 #ifdef MINECOME_HUD_SELECTIVE_MOUSE
     if(state.observation_recovery.pending()){
@@ -1401,7 +1430,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         state.previous_keys=0;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         state.chat_world_held=0;
-        const auto recovered_chat=state.chat_keyboard.update(false,chat_keys,now);
+        const auto recovered_chat=state.chat_keyboard.update(false,chat_keys,now,{},sample.complete);
         for(unsigned key=0;key<chat_keys.size();++key)if(recovered_chat.up[key]){
             if(!queue_input(state,{utc,ui::Kind::edit_up,key,0,0,0})){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
         }
@@ -1475,7 +1504,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         }
     }
     const bool chat_ready=peer->ack.screen==2&&!state.transition&&state.uploaded_screen==1&&state.selective_lease.allows(mouse::Mode::full)&&!state.observation_recovery.pending();
-    const auto chat_edges=state.chat_keyboard.update(chat_ready,chat_keys,now,taps.ui);
+    const auto chat_edges=state.chat_keyboard.update(chat_ready,chat_keys,now,taps.ui,sample.complete);
     for(unsigned key=0;key<chat_keys.size();++key)if(chat_edges.up[key]){
         if(!queue_input(state,{utc,ui::Kind::edit_up,key,0,0,0})){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
     }

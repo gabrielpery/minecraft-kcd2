@@ -1,5 +1,7 @@
 #pragma once
 #include "input_contract.hpp"
+#include "movement_forwarding.hpp"
+#include "gameplay_world_buttons.hpp"
 #include <array>
 
 namespace minecome::hud::input {
@@ -21,6 +23,17 @@ public:
 private:
     std::uint64_t generation_=0,since_=0,last_=0;
 };
+// Until the first arm request, neither forwarder has sent a down edge.
+// Observe actual neutral frames under the same confirmed buttons lease the
+// world will use. A pending capture, key, click, or stale view resets both.
+// Once the worker has been asked to arm, only the normal forwarders run.
+inline bool prime_gameplay_controls(MovementGate &movement,GameplayWorldButtons &world,
+                                    bool world_ready,std::uint32_t held,unsigned buttons,std::uint64_t utc) noexcept {
+    const bool neutral=world_ready&&!held&&!buttons;
+    movement.update(neutral,0);
+    world.update(neutral,0,utc);
+    return movement.armed()&&world.active();
+}
 // Chat uses a distinct ACK screen; the frozen HUD schema still renders any
 // actual Minecraft screen as 1. No invented third texture screen is accepted.
 constexpr std::uint32_t chat_render_screen(std::uint32_t screen) noexcept { return screen==2?1:screen; }
@@ -75,6 +88,45 @@ template<class Sink> bool release_ui_keys(std::uint32_t &mask,Sink sink) {
     return true;
 }
 using ChatKeyState=std::array<std::uint8_t,256>;
+// ReShade 6.8.0 source/runtime_api.cpp:16-26 and input.cpp:14-38 expose
+// side-effect-free state queries. Read the world bindings and modifiers once.
+// An opener takes a full baseline on the same frame, before a chat/anvil
+// handoff, so a previously held printable key cannot appear as new text.
+inline constexpr std::array<unsigned,8> world_extra_keys{0x12u,0x14u,0xa0u,0xa1u,0xa2u,0xa3u,0xa4u,0xa5u};
+inline constexpr auto world_key_mask=[]{
+    std::array<bool,256> used{};
+    for(auto key:gameplay_capture_keys)used[key]=true;
+    for(auto key:world_extra_keys)used[key]=true;
+    return used;
+}();
+struct GameplayKeySample {
+    ChatKeyState down{},released{};
+    std::uint32_t held=0;
+    bool complete=false;
+    template<class Source> explicit GameplayKeySample(Source &source,bool eligible,bool text_possible) noexcept {
+        if(!eligible)return;
+        const auto sample=[&](unsigned key){
+            down[key]=source.is_key_down(key)?0x80:0;
+            released[key]=source.is_key_released(key)?1:0;
+        };
+        if(text_possible){
+            for(unsigned key=0;key<down.size();++key)sample(key);
+            complete=true;
+        }else{
+            for(auto key:gameplay_capture_keys)sample(key);
+            for(auto key:world_extra_keys)sample(key);
+            if(down['T']||released['T']||down[0xbf]||released[0xbf]||down['E']||released['E']){
+                for(unsigned key=0;key<down.size();++key)if(!world_key_mask[key])sample(key);
+                complete=true;
+            }
+        }
+        // Generic and side-specific modifiers are one movement control.
+        down[0x10]|=down[0xa0]|down[0xa1];
+        down[0x11]|=down[0xa2]|down[0xa3];
+        for(std::size_t i=0;i<gameplay_capture_keys.size();++i)
+            if(down[gameplay_capture_keys[i]])held|=1u<<i;
+    }
+};
 struct ReleasedTaps { ChatKeyState ui{};std::uint32_t movement=0; };
 // ReShade v6.8.0 overwrites down 0x88 with released 0x08. A fresh release
 // between two continuously eligible up samples proves a missed short press.
@@ -82,7 +134,7 @@ struct ReleasedTaps { ChatKeyState ui{};std::uint32_t movement=0; };
 // sprint or sneak modifier, but never infer changes in modifier order.
 class ReleasedTapGate {
 public:
-    ReleasedTaps update(bool ready,const ChatKeyState &down,const ChatKeyState &released,bool world=false) noexcept {
+    ReleasedTaps update(bool ready,const ChatKeyState &down,const ChatKeyState &released,bool world=false,bool complete=true) noexcept {
         ReleasedTaps taps;
         if(ready&&ready_){
             bool plain=true,steady=true;
@@ -95,7 +147,10 @@ public:
             const auto tapped=[&](unsigned key){
                 return !down[key]&&!previous_down_[key]&&released[key]&&!previous_released_[key];
             };
-            if(plain)for(unsigned key=0;key<256;++key)if(tapped(key))taps.ui[key]=1;
+            if(plain){
+                if(complete){for(unsigned key=0;key<256;++key)if(tapped(key))taps.ui[key]=1;}
+                else for(auto key:gameplay_capture_keys)if(tapped(key))taps.ui[key]=1;
+            }
             if(world&&world_&&steady)for(std::size_t i=0;i<5;++i)
                 if(tapped(gameplay_capture_keys[gameplay_ui_key_count+i]))taps.movement|=1u<<i;
         }
@@ -111,8 +166,13 @@ class ChatKeyboard {
 public:
     // Observe even while disabled: an opener or key held during a screen/lease
     // handoff must release before it can be interpreted as newly typed text.
-    ChatEdges update(bool ready,const ChatKeyState &keys,std::uint64_t now,const ChatKeyState &pulses={}) noexcept {
+    ChatEdges update(bool ready,const ChatKeyState &keys,std::uint64_t now,const ChatKeyState &pulses={},bool complete=true) noexcept {
         ChatEdges edges;
+        // Drain once on exit. On any unanticipated entry from the world,
+        // take a complete baseline before allowing editor input.
+        if(!complete&&!complete_)return edges;
+        ready=ready&&complete&&complete_;
+        complete_=complete;
         const bool chord=keys[0x11]||keys[0x12]||keys[0xa2]||keys[0xa3]||keys[0xa4]||keys[0xa5];
         for(unsigned key=0;key<256;++key){
             const bool held=keys[key]!=0;
@@ -133,6 +193,7 @@ public:
     // sampled batch before its later keys ever reach the ordered ring.
     void forwarded_edit(unsigned key) noexcept { if(key<256&&valid_edit(key))forwarded_[key]=true; }
 private:
+    bool complete_=true;
     std::array<bool,256> previous_{},forwarded_{};
     std::array<std::uint64_t,256> next_{};
 };

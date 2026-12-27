@@ -62,13 +62,16 @@ public final class GameplaySession {
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
-    private final long initializedAt=System.nanoTime();
+    private long worldLoadStarted=System.nanoTime();
     private GameplayWorld save;
     private HudStreamProducer output;
     private final java.util.List<java.util.function.Consumer<HudReadback.Completed>> captureObservers=new java.util.ArrayList<>();
     private HudLayerPixels.ReadbackPool readbackPool;
     private HudInputReader input;
     private long travelHintFrames;
+    private GameplayPreload preload;
+    private boolean startupHint;
+    private long controlsAt,startupHintFrames;
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
     private volatile GameplayMovement movement;
@@ -189,6 +192,15 @@ public final class GameplaySession {
         Path requested=Path.of(System.getProperty("minecome.gameplayStopFile",parent.resolve("session.stop").toString())).toAbsolutePath().normalize();
         if(!requested.getParent().equals(parent))throw new IOException("Gameplay stop file must be in this session directory");
         stopFile=requested;
+        String launch=System.getProperty("minecome.playLaunch","");
+        if(!launch.isEmpty()){
+            boolean testPreload=standalone&&(fixtureMode.equals("create")||fixtureMode.equals("resume"));
+            if(!Boolean.getBoolean("minecome.gameplayHiddenStart")||!testPreload&&
+                    (standalone||scriptedWorld||!combatMode||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")))
+                throw new IllegalArgumentException("Unexpected Play launch mode");
+            startupHint=!standalone;
+            preload=new GameplayPreload(parent,launch,identity.run(),identity.targetPid(),identity.targetStart());
+        }
         if(!fixtureMode.isEmpty()&&!standalone)throw new IllegalArgumentException("Persistence fixture requires standalone gameplay");
         if(combatMode&&!worldBlocksMode)throw new IllegalArgumentException("Combat requires WorldBlocks");
         if(incomingCombatCheck&&(standalone||!combatMode||!fixtureMode.isEmpty()||nativeCombatCheck||nativeWalkingCheck||nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeRespawnCheck||nativeTntCheck))throw new IllegalArgumentException("Incoming combat check requires connected Combat without another fixture");
@@ -277,14 +289,25 @@ public final class GameplaySession {
     private void drawTravelHint(net.minecraft.client.gui.DrawContext context){
         var controller=movement;
         String text=controller==null?null:controller.travelHint();
+        boolean startup=false;
+        if(startupHint&&text==null&&ready&&!stopping){
+            long now=System.nanoTime();
+            text=startupMessage(inputArmedSeen,now-(inputArmedSeen?controlsAt:readyAt));
+            startup=text!=null;
+            if(inputArmedSeen&&!startup)startupHint=false;
+        }
         if(text==null)return;
         var client=MinecraftClient.getInstance();
         if(!owns(client)||client.options.hudHidden||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return;
         int x=context.getScaledWindowWidth()/2,y=Math.max(5,context.getScaledWindowHeight()-94);
         int half=(client.textRenderer.getWidth(text)+1)/2+5;
         context.fill(x-half,y-3,x+half,y+client.textRenderer.fontHeight+2,0xB0101010);
-        context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,0xFFFFE6A8);
-        travelHintFrames++;
+        context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,startup&&inputArmedSeen?0xFFC2FFC5:0xFFFFE6A8);
+        if(startup)startupHintFrames++;else travelHintFrames++;
+    }
+    static String startupMessage(boolean active,long elapsed){
+        if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
+        return elapsed>=750_000_000L?"Focus KCD2 and release keys and mouse buttons":null;
     }
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
@@ -444,6 +467,16 @@ public final class GameplaySession {
             if(!opening){
                 if(!client.isFinishedLoading()||client.getOverlay()!=null)return;
                 if(client.world!=null||client.isIntegratedServerRunning())throw new IllegalStateException("Refusing an existing active world");
+                // A hidden guest can finish resource loading first. No save,
+                // player, input reader or publisher exists on the waiting path.
+                if(preload!=null){
+                    if(!preload.ready(GameplayWindowStartup.unfocused(client.getWindow().getHandle())&&
+                            !client.isWindowFocused(),System.nanoTime()))return;
+                    // KCD2's startup wait must not consume the independent
+                    // Minecraft world-open budget.
+                    worldLoadStarted=System.nanoTime();
+                    preload=null;
+                }
                 opening=true;configure(client);
                 Path saves=client.getLevelStorage().getSavesDirectory().toAbsolutePath();
                 if(savedTrip!=null)savedTrip.checkDestination(saves);
@@ -499,11 +532,11 @@ public final class GameplaySession {
                         fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"movement_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                     });
                 }
-                save.open(client,()->requestStop(client,"world_load_cancelled",null));
+                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&fixtureMode.equals("create"));
                 return;
             }
             if(!ready){
-                if(System.nanoTime()-initializedAt>120_000_000_000L)throw new IllegalStateException("Gameplay world startup deadline");
+                if(System.nanoTime()-worldLoadStarted>120_000_000_000L)throw new IllegalStateException("Gameplay world startup deadline");
                 if(client.world==null||client.player==null||!client.isIntegratedServerRunning()||(client.currentScreen!=null&&!HudVanillaUiAdapter.death(client.currentScreen))||client.getOverlay()!=null)return;
                 if(!bindLocalServer(client))throw new IllegalStateException("Gameplay server or save path differs");
                 save.verifyOwnership();world=client.world;player=client.player;
@@ -669,7 +702,6 @@ public final class GameplaySession {
         }
         if(input==null||stopForClosedInput(client))return;
         if(input.connected())inputConnectedSeen=true;
-        if(input.connected()&&input.hostState()==1)inputArmedSeen=true;
         ui.synchronizeScreen(client);
         long now=System.nanoTime(),utc=System.currentTimeMillis();
         if(movement!=null)movement.authority(client,now,input.connected()&&input.hostState()==1);
@@ -677,6 +709,10 @@ public final class GameplaySession {
             if(!hiddenClientUnfocused(client))throw new IllegalStateException("Gameplay guest window is not hidden and unfocused");
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
             if(now-output.lastPublishedAt()>250_000_000L)throw new IllegalStateException("Gameplay HUD publication stale");
+            if(!inputArmedSeen){
+                inputArmedSeen=true;controlsAt=now;
+                if(startupHint)LOG.info("MINECOME_CONTROLS_ACTIVE run={}",identity.run());
+            }
             audio.tick(client,movement==null?null:movement.surface());
             for(int i=0;i<64;i++){
                 var event=input.poll();if(event==null)break;gate.apply(event,System.currentTimeMillis());
@@ -1104,6 +1140,7 @@ public final class GameplaySession {
         e.add("capture_to_client_dispatch",inputTiming.json());
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
+        e.addProperty("startup_hint_frames",startupHintFrames);
         e.addProperty("input_connected",inputConnectedSeen);e.addProperty("input_armed_seen",inputArmedSeen);
         e.addProperty("scripted_world",scriptedWorld);
         e.addProperty("active_ms",readyAt==0?0:(System.nanoTime()-readyAt)/1_000_000);e.addProperty("bootstrap_ground","vanilla_superflat");

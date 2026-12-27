@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$InstanceDirectory,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
+ [ValidateSet('release','cancel')][string]$PreloadProbe,
  [string]$EvidenceDirectory,[string]$ReceiverPath,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','shape-walking','player')][string]$FixturePhase='',
  [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$CapacityFrames,[switch]$PreflightOnly)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -33,9 +34,17 @@ if($Movement){
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/instance'}
 $InstanceDirectory=[IO.Path]::GetFullPath($InstanceDirectory)
 if(-not $InstanceDirectory.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Gameplay instance must stay inside the project.'}
+if($PreloadProbe){
+ . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+ $InstanceDirectory=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+ if($FixturePhase -cnotin 'create','resume' -or $Movement -or
+   !$InstanceDirectory.StartsWith((Join-Path $root 'runtime/evidence/gameplay-persistence-'),[StringComparison]::OrdinalIgnoreCase)){
+  throw 'Use an isolated persistence fixture for Play preload checks.'
+ }
+}
 if(-not $ReceiverPath){$ReceiverPath=Join-Path $root 'build/native/kcd2/hud/stream/Release/minecome_hud_stream_receiver.exe'}
 if(-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe')) -or -not (Test-Path -LiteralPath $ReceiverPath)){throw 'Build the gameplay receiver and select an installed JDK first.'}
-$clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'"|Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine -like ('*'+$root+'*')})
+$clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'"|Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
 if($clients.Count){throw 'A MineCome client is already open; preserving its session.'}
 if($PreflightOnly){Write-Output 'GAMEPLAY_GUEST_PREFLIGHT_PASS no_changes=true';return}
 $run=[guid]::NewGuid().ToString('N')
@@ -63,9 +72,34 @@ try{
  if($Chat){$childArgs+='-Chat'}
  if($Flight){$childArgs+='-Flight'}
  if($Hands){$childArgs+='-Hands'};if($WorldBlocks){$childArgs+='-WorldBlocks'};if($Combat){$childArgs+='-Combat'};if($BowCheck){$childArgs+='-BowCheck'};if($ProjectileCheck){$childArgs+='-ProjectileCheck'};if($CrossbowCheck){$childArgs+='-CrossbowCheck'}
+ if($PreloadProbe){$owner="$PID-$targetStart";$childArgs+=@('-PlayLaunch',$owner)}
  $helper=Start-GameplayChild $powerShell $childArgs 'client'
  $deadline=[DateTime]::UtcNow.AddSeconds(120)
  $readyPath=Join-Path $EvidenceDirectory 'capture/stream-ready.json'
+ if($PreloadProbe){
+  $notice=Join-Path $EvidenceDirectory 'play-resources.ready'
+  while(![IO.File]::Exists($notice)){
+   if($helper.HasExited -or [DateTime]::UtcNow -ge $deadline){throw 'Minecraft did not reach the hidden resources stage.'}
+   Start-Sleep -Milliseconds 100
+  }
+  Start-Sleep -Milliseconds 900
+  if($helper.HasExited -or [IO.File]::Exists($readyPath) -or [IO.File]::Exists((Join-Path $EvidenceDirectory 'gameplay-ready.json')) -or
+     [IO.File]::ReadAllText($notice) -cne "MineComePlay1 $run $owner $owner"){
+   throw 'Guest failed to wait with the correct owner and no publication.'
+  }
+  if($PreloadProbe -ceq 'cancel'){
+   [IO.File]::WriteAllText((Join-Path $EvidenceDirectory 'session.stop'),'cancel before world load')
+   if(!$helper.WaitForExit(25000) -or $helper.ExitCode -ne 0){throw 'Preload cancellation did not exit cleanly.'}
+   $session=Read-MineComeGameplayJson (Join-Path $EvidenceDirectory 'gameplay-session.json')
+   if($session.run -cne $run -or $session.stop_reason -cne 'stop_requested' -or $session.failure -or !$session.normal_shutdown_requested -or
+      !$session.started_hidden -or $session.startup_focus_gains -ne 0 -or $session.PSObject.Properties['world_id'] -or
+      $session.input_connected -or [IO.File]::Exists($readyPath)){throw 'Cancelled preload touched a world, input or publication.'}
+   $passed=$true
+   Write-Output 'GAMEPLAY_PRELOAD_CANCEL_PASS no_world=true no_input=true'
+   return
+  }
+  Publish-MineComePlayWorld $EvidenceDirectory $run $owner $PID $targetStart
+ }
  do{
   if(Test-Path -LiteralPath $readyPath){$ready=Get-Content -LiteralPath $readyPath -Raw|ConvertFrom-Json;break}
   if($helper.HasExited){throw 'Gameplay client exited before readiness; inspect client-errors.log and client.log.'}
@@ -137,7 +171,7 @@ finally{
   [void]$helper.WaitForExit(10000)
  }
  [ordered]@{schema=1;kind='minecome_gameplay_guest_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
-  instance=$InstanceDirectory;fixture=$FixturePhase;movement=[bool]$Movement;blocks=[bool]$Blocks;explore=[bool]$Explore;chat=[bool]$Chat;flight=[bool]$Flight;hands=[bool]$Hands;world_blocks=[bool]$WorldBlocks;kcd_connected=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
+  instance=$InstanceDirectory;fixture=$FixturePhase;preload=$PreloadProbe;movement=[bool]$Movement;blocks=[bool]$Blocks;explore=[bool]$Explore;chat=[bool]$Chat;flight=[bool]$Flight;hands=[bool]$Hands;world_blocks=[bool]$WorldBlocks;kcd_connected=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'verification.json') -Encoding utf8NoBOM
 }
 [pscustomobject]@{EvidenceDirectory=$EvidenceDirectory;VerificationFile=(Join-Path $EvidenceDirectory 'verification.json')}

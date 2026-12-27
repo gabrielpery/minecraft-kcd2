@@ -2,6 +2,25 @@
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 function Require([bool]$Result,[string]$Message){if(-not $Result){throw $Message}}
+$client='java.exe "-Dminecome.gameplay=true" -Dminecome.gameplayHiddenStart=true'
+$standalone="$client -Dminecome.gameplayStandalone=true"
+Require ($null -eq (Get-MineComePlayClientConflict -CommandLines @())) 'No client reported a conflict.'
+Require ((Get-MineComePlayClientConflict $client) -match 'F8') 'Hidden Play client lost its stop instructions.'
+Require ((Get-MineComePlayClientConflict $standalone) -match 'standalone') 'Standalone guest sent to KCD2.'
+foreach($check in @(
+ "$standalone -Dminecome.gameplayFixture=redstone-resume",
+ ($standalone+' "-Dminecome.gameplayFixture=redstone-gates" net.fabricmc.devlaunchinjector.Main'),
+ "$client -Dminecome.gameplayScriptedWorld=true",
+ "$client -Dminecome.gameplayCourtyardCheck=true"
+)){
+ $message=Get-MineComePlayClientConflict $check
+ Require ($message -match 'automated' -and $message -notmatch 'F8|KCD2|java.exe') 'Automated check prompted for manual input or exposed process arguments.'
+}
+foreach($other in @('java.exe','java.exe -Dminecome.gameplay=trueish', 'java.exe -Dfoo=-Dminecome.gameplay=true')){
+ Require ((Get-MineComePlayClientConflict $other) -match 'Another MineCome session') 'Unknown client prompted for input.'
+}
+Require ((Get-MineComePlayClientConflict @($standalone,$client)) -match 'Another MineCome session') 'Multiple clients prompted for input.'
+Require ((Get-MineComePlayClientConflict "$client -Dminecome.gameplayStandalone=trueish -Dminecome.gameplayScriptedWorld=false") -match 'F8') 'A partial or disabled flag changed the instructions.'
 $sample=@{FreePhysicalMemory=8GB/1KB;FreeVirtualMemory=15GB/1KB}
 Require (!(Get-MineComePlayMemory $false $sample).low) 'Enough headroom warned at startup.'
 $sample.FreeVirtualMemory--
@@ -15,6 +34,32 @@ Require ($low.low -and $low.commit_free_mib -eq 635 -and $low.ram_free_mib -eq 4
 Require ($null -eq (Get-MineComePlayMemory $true $null)) 'Missing memory data must remain optional.'
 Require ($null -eq (Get-MineComePlayMemory $false @{})) 'Incomplete data must not change launch.'
 $run='a'*32
+$before=@{ram_free_mib=14336;commit_free_mib=21504};$after=@{ram_free_mib=7168;commit_free_mib=11264}
+Require (Test-MineComePlayPreload $before $after) 'Sufficient memory refused parallel loading.'
+Require (!(Test-MineComePlayPreload $null $after)) 'Missing initial memory admitted parallel load.'
+Require (!(Test-MineComePlayPreload $before $null)) 'Missing current memory admitted parallel load.'
+foreach($key in @('ram_free_mib','commit_free_mib')){
+ foreach($reading in @($before,$after)){
+  $reading[$key]--
+  Require (!(Test-MineComePlayPreload $before $after)) "Low $key admitted parallel load."
+  $reading[$key]++
+ }
+}
+$armed='[MineComeHudInput] {"schema":1,"event":"input_armed","run":"'+$run+'","host_state":1,"guest_state":1}'+"`n"
+Require ((Get-MineComePlayActivation $armed $run) -ceq 'active') 'Correct active session missed.'
+Require (!$((Get-MineComePlayActivation $armed ('b'*32)))) 'Foreign arm reported as current.'
+Require (!$((Get-MineComePlayActivation $armed.TrimEnd() $run))) 'Truncated record reported as current.'
+Require (!$((Get-MineComePlayActivation ($armed.Replace('"guest_state":1','"guest_state":0')) $run))) 'Guest not ready.'
+Require (!$((Get-MineComePlayActivation ($armed.Replace('"host_state":1','"host_state":"1"')) $run))) 'Malformed state reported as current.'
+Require ((Get-MineComePlayActivation ($armed+$armed.Replace('input_armed','input_closed')) $run) -ceq 'closed') 'Ended session still reported ready.'
+foreach($case in @(@(4,0,0,0,'focus'),@(6,1,1,1,'focus'),@(2,0,0,0,'overlay'),@(0,1,0,0,'release'),@(0,0,1,0,'release'),@(512,0,0,1,'release'),@(512,0,0,0,'mouse'),@(0,0,0,0,'sync'))){
+ $record=@{schema=1;event='counters';run=$run;prearm_samples=1000;prearm_observation_age_ms=14;
+   prearm_failures=$case[0];prearm_keys=$case[1];prearm_f8=$case[2];prearm_mouse_buttons=$case[3]}
+ $line='[MineComeHudInput] '+($record|ConvertTo-Json -Compress)+"`n"
+ Require ((Get-MineComePlayActivation $line $run) -ceq $case[4]) "Incorrect startup guidance for $($case[4])."
+ Require (!$((Get-MineComePlayActivation ($line.Replace('age_ms":14','age_ms":914')) $run))) 'Stale readiness sample admitted.'
+ Require ((Get-MineComePlayActivation ($line+$armed) $run) -ceq 'active') 'Prompt superseded valid activation.'
+}
 $pose=[ordered]@{schema=1;player=@{x=120.;y=2040.;z=56.};camera=@{x=120.;y=2040.;z=57.6};forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.};fov_raw=1.26;calibrated=$false}
 function Log-Pose($Value){return "[12:00:00] [MineComePlayPose] $run begin`n[12:00:00] [MineComePose] $($Value|ConvertTo-Json -Depth 5 -Compress)`n[12:00:00] [MineComePlayPose] $run end true`n"}
 $log=Log-Pose $pose
@@ -28,6 +73,14 @@ $pose.fov_raw=0.;Require (-not(Test-MineComePlayPoseReceipt (Log-Pose $pose) $ru
 $instance=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../runtime/gameplay/play/instance'))
 $context=[pscustomobject]@{GamePid=123;GameStartedUtc=[DateTime]::SpecifyKind([DateTime]'2026-11-09T12:00:00',[DateTimeKind]::Utc)}
 $start=$context.GameStartedUtc.ToFileTimeUtc().ToString()
+$utc=1798400000000L
+Require ((Get-MineComePlayDeadline "123-$start-0" $context $utc) -eq 0) 'Sequential Play launch refused.'
+Require ((Get-MineComePlayDeadline "123-$start-$($utc+240000)" $context $utc) -eq ($utc+240000)) 'Warm Play deadline lost.'
+foreach($bad in @("124-$start-0","123-1-0","123-$start-$utc","123-$start-$($utc+240001)",'auto','')){
+ $rejected=$false
+ try{$null=Get-MineComePlayDeadline $bad $context $utc}catch{$rejected=$true}
+ Require $rejected "Invalid Play launch admitted $bad."
+}
 $saved=[pscustomobject]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result='passed';failure=$null;normal_client_exit=$true;target_pid=123;target_start_filetime=$start;instance=$instance}
 $play=[pscustomobject]@{schema=1;kind='minecome_play_saved_v1';run=$run;target_pid=123;target_start_filetime=$start;instance=$instance}
 Require (Test-MineComePlaySavedProcess $saved $play $context $run $instance) 'Exact completed Play session refused.'

@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][string]$InstanceDirectory,
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
+ [ValidatePattern('^[1-9][0-9]{0,9}-[1-9][0-9]{0,18}$')][string]$PlayLaunch,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
@@ -27,6 +28,13 @@ if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
 # Interactive standalone launches need the Minecraft window. Scripted fixtures
 # and attached guests have their own stop channel and don't need desktop focus.
 if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
+if($PlayLaunch){
+    $testPreload=!$Connected -and $FixturePhase -in 'create','resume'
+    if(!$testPreload -and (!$Connected -or !$WorldBlocks -or !$Explore -or !$Combat -or $ScriptedWorld -or $FixturePhase)){
+        throw 'Play launch requires the full interactive profile or an isolated startup check.'
+    }
+    $arguments+="-PminecomePlayLaunch=$PlayLaunch"
+}
 if($SavedTripCheck -and !$ScriptedWorld){throw 'Saved trips require an isolated scripted world.'}
 if($ScriptedWorld){
     $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$SavedTripCheck+[int][bool]$CourtyardCheck

@@ -63,7 +63,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'ExtendedWalking','ExtensionWalking','FacingSeed','Flight','FurnaceCheck','GameplaySounds',
         'GrindstoneCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
         'LateCutoff','LaunchTestWorld','MeasureStarts','Movement','MuteMinecraft','Persistence',
-        'PhysicalController','Pillars','PreflightOnly','ProjectileCheck','Repeaters','RespawnCheck',
+        'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RespawnCheck',
         'ScriptedWorld','StorageCheck','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','WideWalking',
         'WithoutMods','WorldBlocks'
     )
@@ -71,7 +71,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'BackupDirectory','BundleDirectory','CellsJson','CombatFixtureRun','CorridorFile','DestinationInstance',
         'EvidenceDirectory','ExtensionFile','FirstEvidenceDirectory','FixturePhase','FurnaceKind','GameRoot',
         'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
-        'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','ReceiverPath','ResumeBackupDirectory',
+        'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','PlayLaunch','PreloadProbe','ReceiverPath','ResumeBackupDirectory',
         'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
         'SourceInstance','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
     )

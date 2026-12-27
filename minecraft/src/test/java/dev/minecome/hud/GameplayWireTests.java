@@ -13,10 +13,49 @@ public final class GameplayWireTests {
     private static int checks;
     private static void check(boolean ok){checks++;if(!ok)throw new AssertionError("Gameplay wire check "+checks);}
     private static void rejects(Runnable call){boolean rejected=false;try{call.run();}catch(IllegalArgumentException e){rejected=true;}check(rejected);}
+    private static void startupChecks() throws java.io.IOException {
+        check(GameplaySession.startupMessage(false,749_999_999L)==null);
+        check(GameplaySession.startupMessage(false,750_000_000L).contains("release"));
+        check(GameplaySession.startupMessage(true,0).equals("MineCome ready"));
+        check(GameplaySession.startupMessage(true,2_000_000_000L)==null);
+        if(!com.sun.jna.Platform.isWindows())return;
+        var api=com.sun.jna.platform.win32.Kernel32.INSTANCE;
+        int process=api.GetCurrentProcessId();
+        long start=HudInputReader.creation(api,api.GetCurrentProcess());
+        String owner=process+"-"+start,run="1".repeat(32);
+        var dir=java.nio.file.Files.createTempDirectory("minecome-preload-");
+        var signal=dir.resolve("play-world.ready");
+        var notice=dir.resolve("play-resources.ready");
+        try{
+            rejects(()->new GameplayPreload(dir,"1",run,process,start));
+            rejects(()->new GameplayPreload(dir,owner,"bad",process,start));
+            for(var wrong:new GameplayPreload[]{new GameplayPreload(dir,owner,run,process,start+1),
+                    new GameplayPreload(dir,process+"-"+(start+1),run,process,start)}){
+                try{wrong.ready(true,System.nanoTime());check(false);}catch(java.io.IOException expected){check(!java.nio.file.Files.exists(notice));}
+            }
+            var gate=new GameplayPreload(dir,owner,run,process,start);
+            try{gate.ready(false,System.nanoTime());check(false);}catch(java.io.IOException expected){check(!java.nio.file.Files.exists(notice));}
+            check(!gate.ready(true,System.nanoTime())&&java.nio.file.Files.exists(notice));
+            check(!gate.ready(true,System.nanoTime()));
+            String exact=java.nio.file.Files.readString(notice);
+            for(String invalid:new String[]{"",exact+" ",exact.replace(run,"0".repeat(32)),exact.repeat(100)}){
+                java.nio.file.Files.writeString(signal,invalid);
+                try{gate.ready(true,System.nanoTime());check(false);}catch(java.io.IOException expected){check(expected.getMessage().contains("identity"));}
+            }
+            java.nio.file.Files.writeString(signal,exact);
+            check(gate.ready(true,System.nanoTime()));
+            try{gate.ready(true,System.nanoTime()+251_000_000_000L);check(false);}catch(java.io.IOException expected){check(expected.getMessage().contains("loading"));}
+        }finally{
+            java.nio.file.Files.deleteIfExists(signal);
+            java.nio.file.Files.deleteIfExists(notice);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
     public static void main(String[] args){
         if(java.util.Arrays.equals(args,new String[]{"benchmark"})){GameplayViewBenchmark.run();return;}
         if(java.util.Arrays.equals(args,new String[]{"block-pass"})){GameplayBlockPassTests.benchmark();return;}
         GameplayBlockPassTests.verify();
+        try{startupChecks();}catch(java.io.IOException e){throw new AssertionError(e);}
         String sessionId="a".repeat(32);
         check(GameplayWindowStartup.eligible(true,true,true,"world-blocks-full",sessionId,0,0));
         check(GameplayWindowStartup.eligible(true,true,false,"",sessionId,0,0));

@@ -2,6 +2,22 @@
 # Launcher plan selection is read-only. Only Play moves a verified expired arm.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'PlayMineComeArmRecovery.ps1')
+# The caller has already matched this checkout's running Fabric clients.
+# Diagnose the conflict without printing arguments or operating the guest.
+function Get-MineComePlayClientConflict([string[]]$CommandLines){
+ if(!$CommandLines){return}
+ $unknown='Another MineCome session is running. Wait for it to finish before starting Play.'
+ if($CommandLines.Count -ne 1){return $unknown}
+ $line=$CommandLines[0]
+ if($line -cnotmatch '(?:^|[\s"])-Dminecome\.gameplay=true(?:[\s"]|$)'){return $unknown}
+ if($line -cmatch '(?:^|[\s"])-Dminecome\.gameplay(?:Fixture=[a-z0-9_-]+|(?:ScriptedWorld|[A-Za-z]+Check)=true)(?:[\s"]|$)'){
+  return 'An automated MineCome check is running. Wait for it to save and close before starting Play.'
+ }
+ if($line -cmatch '(?:^|[\s"])-Dminecome\.gameplayStandalone=true(?:[\s"]|$)'){
+  return 'The standalone MineCome client is open. Save and close its Minecraft window before starting Play.'
+ }
+ return 'A MineCome Minecraft session is already running. Return to KCD2 and use F8 to save and stop it first.'
+}
 # Observed local pressure levels, not requirements. A tools load can use
 # about 11 GiB of commit before starting the guest. Never gate Play on
 # telemetry, change the page file, or close any other application.
@@ -26,6 +42,95 @@ function Write-MineComePlayMemoryWarning($Reading){
  }
 }
 
+# Overlap only the hidden resource load. Keep sequential startup if either
+# reading is missing or memory is tight. These checks never refuse Play.
+function Test-MineComePlayPreload($Before,$Current){
+ return [bool]($Before -and $Current -and $Before.ram_free_mib -ge 14336 -and $Before.commit_free_mib -ge 21504 -and
+  $Current.ram_free_mib -ge 7168 -and $Current.commit_free_mib -ge 11264)
+}
+function Get-MineComePlayDeadline([string]$Launch,$Context,[long]$NowMs){
+ if($Launch -cnotmatch '^([1-9][0-9]{0,9})-([1-9][0-9]{0,18})-(0|[1-9][0-9]{12})$' -or
+    $Matches[1] -cne [string]$Context.GamePid -or $Matches[2] -cne $Context.GameStartedUtc.ToFileTimeUtc().ToString()){
+    throw 'KCD2 changed between Play and the session. The replacement was left untouched.'
+ }
+ $end=[long]$Matches[3]
+ if($end -and ($end -le $NowMs -or $end-$NowMs -gt 240000)){throw 'Play world readiness deadline expired or out of bounds.'}
+ return $end
+}
+function Publish-MineComePlayWorld([string]$Directory,[string]$Run,[string]$Owner,[int]$TargetPid,[string]$TargetStart){
+ if($Run -cnotmatch '^[0-9a-f]{32}$' -or $Owner -cnotmatch '^[1-9][0-9]{0,9}-[1-9][0-9]{0,18}$' -or
+    $TargetPid -lt 1 -or $TargetStart -cnotmatch '^[1-9][0-9]{0,18}$'){throw 'Invalid Play preload signal identity.'}
+ $dir=Resolve-MineComeGameplayPath $Directory -InRuntime
+ $bytes=[Text.Encoding]::ASCII.GetBytes("MineComePlay1 $Run $Owner $TargetPid-$TargetStart")
+ $tmp=Join-Path $dir 'play-world.tmp'
+ $file=[IO.FileStream]::new($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
+ [IO.File]::Move($tmp,(Join-Path $dir 'play-world.ready'),$false)
+}
+function Test-MineComePlayWorldOnce($Context){
+ $nonce=[guid]::NewGuid().ToString('N');$offset=(Get-Item -LiteralPath $Context.GameLog).Length
+ $command="#System.LogAlways('[MineComePlayPose] $nonce begin'); local ok=MineCome and type(MineCome.SamplePose)=='function' and MineCome.SamplePose(); System.LogAlways('[MineComePlayPose] $nonce end '..tostring(ok))"
+ try{
+  Invoke-MineComeProbeConsole $Context $command
+  # One harmless log line flushes the preceding original pose receipt.
+  Invoke-MineComeProbeConsole $Context ("#System.LogAlways('[MineComePlayFlush] $nonce')")
+ }catch{
+  if(-not(Test-MineComePlayReadOnlyRetry $_)){throw}
+  Assert-MineComeProbeContext $Context
+  return $false
+ }
+ $poseDeadline=[DateTime]::UtcNow.AddSeconds(1)
+ do{
+  if(Test-MineComePlayPoseReceipt (Read-MineComeProbeLog $Context $offset) $nonce){return $true}
+  Start-Sleep -Milliseconds 50
+ }while([DateTime]::UtcNow -lt $poseDeadline)
+ return $false
+}
+# Display-only status from this session's native receipts. This watcher has
+# no input or activation rights and is discarded as soon as Play is active.
+function Get-MineComePlayActivation([string]$Text,[string]$Run){
+ if($Run -cnotmatch '^[a-f0-9]{32}$'){return}
+ $state=$null
+ foreach($line in [regex]::Matches($Text,'\[MineComeHudInput\] (\{[^\r\n]{1,4096}\})\r?\n')){
+  try{
+   $r=$line.Groups[1].Value | ConvertFrom-Json -AsHashtable -Depth 5 -ErrorAction Stop
+   if($r['schema'] -isnot [long] -or $r['schema'] -ne 1 -or $r['run'] -cne $Run){continue}
+   if($r['event'] -cin 'input_closed','input_final','session_end'){return 'closed'}
+   if($r['event'] -ceq 'input_armed' -and $r['host_state'] -is [long] -and $r['host_state'] -eq 1 -and
+      $r['guest_state'] -is [long] -and $r['guest_state'] -eq 1){$state='active';continue}
+   if($state -eq 'active' -or $r['event'] -cne 'counters' -or $r['prearm_samples'] -lt 1 -or
+      $r['prearm_observation_age_ms'] -isnot [long] -or $r['prearm_observation_age_ms'] -gt 500){continue}
+   $failures=[long]$r['prearm_failures']
+   $state=if($failures -band 4){'focus'}
+    elseif($failures -band 2){'overlay'}
+    elseif($r['prearm_f8'] -or $r['prearm_keys'] -or $r['prearm_mouse_buttons']){'release'}
+    elseif($failures -band 512){'mouse'}
+    else{'sync'}
+  }catch{continue}
+ }
+ return $state
+}
+function Update-MineComePlayActivation($Watch){
+ $Watch.Next=[Environment]::TickCount64+400
+ try{
+  $length=[IO.FileInfo]::new($Watch.GameLog).Length
+  if($length -eq $Watch.Length){return}
+  if($length -lt $Watch.Offset -or $length-$Watch.Offset -gt 1MB){$Watch.Done=$true;return}
+  $state=Get-MineComePlayActivation (Read-MineComeProbeLog $Watch $Watch.Offset) $Watch.Run
+  $Watch.Length=$length
+  if(!$state -or $Watch.Last -eq $state){return}
+  $Watch.Last=$state
+  switch($state){
+   'closed' {$Watch.Done=$true}
+   'active' {$Watch.Done=$true;Write-Host 'MineCome ready. Controls are active. F8 saves and stops.'}
+   'focus' {Write-Host 'Waiting for KCD2 to be in front. No start key is needed.'}
+   'overlay' {Write-Host 'Close the ReShade overlay to finish starting MineCome.'}
+   'release' {Write-Host 'Release the keys and mouse buttons. MineCome starts automatically.'}
+   'mouse' {Write-Host 'Waiting for the KCD2 mouse to be available.'}
+   'sync' {Write-Host 'Waiting for the Minecraft HUD and KCD2 controls to be ready.'}
+  }
+ }catch [IO.IOException]{}catch{$Watch.Done=$true}
+}
 function Get-MineComePlayPlan([string]$BundleDirectory,[string]$InstanceDirectory,[string]$Level='trosecko'){
  $profile=Get-MineComeGameplayProfile -Chat;$bin=Get-MineComeGameplayToolsBin $profile
  $expiredArm=Get-MineComeExpiredPlayArm $InstanceDirectory $Level

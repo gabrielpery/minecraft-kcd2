@@ -37,11 +37,19 @@ int main(){
     check(l.owned()&&l.pending()&&!l.allows(Mode::buttons)&&!l.allows(Mode::full),"no forwarding during drain");
     check(l.generation()==11&&l.request_mode(Mode::full)==Mode::buttons,"pending immutable request");
     check(l.observe(Result::ok,pending,123,120),"active own drain observed");
+    check(l.starting_buttons()&&!l.allows(Mode::buttons),"pending buttons cannot forward");
+    ModeGate startup;
+    for(unsigned held=0;held<4;held++){
+        check(startup.update(true,false,0,0,false,held,false,l.starting_buttons())==Mode::buttons,"startup click preserves drain");
+        check(startup.update(true,false,0,0,true,held,false,l.starting_buttons())==Mode::buttons,"startup menu key preserves drain");
+    }
+    check(startup.update(true,false,1,0,true,0,false,true)==Mode::full,"a real inventory still blocks camera");
+    check(startup.update(true,false,0,0,true,0,false,false)==Mode::full,"after activation UI still takes precedence");
     check(l.accept(Result::draining,pending,Mode::buttons,123,150)==Step::pending,"same transition renew");
     auto done=sample(Mode::buttons,11);
     check(l.observe(Result::ok,done,123,151),"device completed before next render request");
     check(l.accept(Result::ok,done,Mode::buttons,123,151)==Step::ready,"buttons ready");
-    check(l.allows(Mode::buttons)&&!l.pending(),"camera allowed after drain");
+    check(l.allows(Mode::buttons)&&!l.pending()&&!l.starting_buttons(),"camera allowed after drain");
     check(l.accept(Result::ok,done,Mode::buttons,123,200)==Step::ready,"steady renewal preserves generation");
     auto back=sample(Mode::full,12,active|draining);
     check(l.accept(Result::draining,back,Mode::full,123,210)==Step::pending,"inventory drain");

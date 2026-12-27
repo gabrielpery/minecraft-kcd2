@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
- [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,
+ [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -49,6 +49,16 @@ if(-not $BundleDirectory){$BundleDirectory=Join-Path $root $(if($Chat){'runtime/
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $BundleDirectory -RequireUnarmed -Movement:$Movement -Blocks:$Blocks -Chat:$Chat
 $context=Get-MineComeProbeContext
 if($context.GamePath -ine $installation.ToolsExe){throw 'Installed HUD and running game differ.'}
+$playDeadline=0L
+if($PlayLaunch){
+ if(!$Combat -or !$WorldBlocks -or !$Explore -or !$HideNativeVitals -or $ScriptedWorld -or $SmokeSeconds -or
+    !$InstanceDirectory -or $GroundPatchFile -or
+    ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $PSBoundParameters[$_]})){
+  throw 'Automatic Play activation requires the interactive gameplay profile.'
+ }
+ . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+ $playDeadline=Get-MineComePlayDeadline $PlayLaunch $context ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+}
 if($ResumeBackupDirectory -and !$ResumeScriptedFrom){throw 'A backup requires its source evidence.'}
 if($ScriptedWorld){
  $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom+[int][bool]$CourtyardCheck
@@ -72,14 +82,14 @@ if($ScriptedWorld){
     throw 'The scripted world requires a new disposable instance in runtime.'
  }
 }elseif($TravelMetres -or $ResumeScriptedFrom){throw 'Scripted test parameters require ScriptedWorld.'}
-else{Assert-GameplayHudSessionUnused $context $installation.ToolsBin}
+elseif(!$playDeadline -or $PreflightOnly){Assert-GameplayHudSessionUnused $context $installation.ToolsBin}
 $run=[guid]::NewGuid().ToString('N')
 if($ResumeScriptedFrom){$InstanceDirectory=Join-Path $root ('runtime/gameplay/saved-trip-'+$run)}
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/instance'}
 $InstanceDirectory=[IO.Path]::GetFullPath($InstanceDirectory)
 if(-not $InstanceDirectory.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Gameplay instance must stay inside the project.'}
 if(-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe'))){throw 'Select an installed JDK.'}
-$clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'"|Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine -like ('*'+$root+'*')})
+$clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'"|Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
 if($clients.Count){throw 'A MineCome client is already open; preserving its session.'}
 if($PreflightOnly){Write-Output 'GAMEPLAY_SESSION_PREFLIGHT_PASS no_changes=true';return}
 $directory=Join-Path $root ('runtime/evidence/gameplay-kcd-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
@@ -122,6 +132,7 @@ try{
    if($GroundPatchFile -and (Get-MineComeGameplayHash $GroundPatchFile) -cne $hash){throw 'This save is already bound to different terrain; preserving it.'}
    $patch=[pscustomobject]@{Path=$cached;Hash=$hash;Run=$data.run;Data=$data}
   }else{
+   if($playDeadline){throw 'Play preload requires a verified existing terrain binding.'}
    if(-not $GroundPatchFile){
     $capture=@(& (Join-Path $PSScriptRoot 'Test-KcdGroundProbe.ps1') -Patch -WideWalking | ForEach-Object {
      if($_ -isnot [string] -and $_.PSObject.Properties['GroundPatchFile']){$_}elseif($_ -is [string]){Add-Content -LiteralPath (Join-Path $directory 'terrain-capture.log') -Value $_ -Encoding utf8}
@@ -134,6 +145,11 @@ try{
  $arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Run-GameplayClient.ps1'),'-EvidenceDirectory',$directory,
   '-InstanceDirectory',$InstanceDirectory,'-Run',$run,'-TargetPid',[string]$context.GamePid,'-TargetStart',$targetStart,
   '-Expires',[string]$expires,'-JavaHome',$JavaHome,'-Connected')
+ if($PlayLaunch){
+  $self=Get-Process -Id $PID
+  try{$owner="$PID-$($self.StartTime.ToUniversalTime().ToFileTimeUtc())"}finally{$self.Dispose()}
+  $arguments+=@('-PlayLaunch',$owner)
+ }
  if($Movement){$arguments+=@('-Movement','-GroundPatchFile',$patch.Path)}
  if($Blocks){$arguments+='-Blocks'}
  if($Explore){$arguments+='-Explore'}
@@ -169,6 +185,30 @@ try{
  }
  $quoted=@($arguments|ForEach-Object {ConvertTo-MineComeWindowsArgument $_})
  $helper=Start-Process -FilePath (Get-MineComePowerShell7) -ArgumentList ([string]::Join(' ',$quoted)) -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'client.log') -RedirectStandardError (Join-Path $directory 'client-errors.log')
+ if($playDeadline){
+  $nextNotice=[DateTime]::UtcNow.AddSeconds(12)
+  while($true){
+   if($helper.HasExited){throw (Get-GameplayClientError $directory $run 'Minecraft exited during preload.')}
+   if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $playDeadline){throw 'KCD2 did not finish loading. Minecraft will close without opening the save.'}
+   if(Test-MineComePlayWorldOnce $context){break}
+   if([DateTime]::UtcNow -ge $nextNotice){
+    if([IO.File]::Exists((Join-Path $directory 'play-resources.ready'))){Write-Host 'Minecraft is waiting for the KCD2 player.'}
+    else{Write-Host 'KCD2 and Minecraft are still loading.'}
+    $nextNotice=[DateTime]::UtcNow.AddSeconds(15)
+   }
+   Start-Sleep -Milliseconds 500
+  }
+  # A new ReShade log can briefly be empty during engine initialization.
+  # The hidden client cannot open its save before this check succeeds.
+  Assert-GameplayHudSessionUnused $context $installation.ToolsBin
+ }
+ if($PlayLaunch){
+  Assert-MineComeProbeContext $context
+  Assert-MineComeGameplayNoArms $installation.ToolsBin
+  if($playDeadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $playDeadline){throw 'KCD2 player readiness arrived too late.'}
+  Publish-MineComePlayWorld $directory $run $owner $context.GamePid $targetStart
+  if($playDeadline){Write-Host 'KCD2 is ready. Opening your Minecraft world.'}
+ }
  $deadline=[DateTime]::UtcNow.AddSeconds(120);$ready=$null
  $readyPath=Join-Path $directory 'capture/stream-ready.json'
  do{
@@ -231,7 +271,11 @@ try{
  try{$bytes=[Text.Encoding]::UTF8.GetBytes($armText);$file.Write($bytes,0,$bytes.Length);$file.Flush($true);$armWritten=$true}finally{$file.Dispose()}
  [IO.File]::WriteAllText((Join-Path $directory 'arm.ini'),$armText)
  }elseif(Test-Path -LiteralPath $arm){throw 'Another session armed the native input channel.'}
- Write-Output "GAMEPLAY_READY run=$run stop_file=$(Join-Path $directory 'session.stop')"
+ $activation=$null
+ if($PlayLaunch){
+  $activation=[pscustomobject]@{GameLog=$renderLog;Offset=$logOffset;Run=$run;Length=$logOffset;Last='';Done=$false;Next=0L}
+  Write-Host 'Minecraft has loaded. Keep KCD2 in front and release the controls to begin automatically.'
+ }else{Write-Output "GAMEPLAY_READY run=$run stop_file=$(Join-Path $directory 'session.stop')"}
  if($ScriptedWorld){Write-Output 'SCRIPTED_WORLD testing through the game APIs with desktop capture disabled.'}
  elseif($ProjectileCheck){Write-Output 'AUTOMATED_PROJECTILE_CHECK: actual vanilla bow/crossbow arrows against native NPCs and scenery; no physical input or reciprocal native damage claim.'}
  elseif($CombatCheck){Write-Output 'AUTOMATED_COMBAT_CHECK: production native NPC snapshots and vanilla primary melee; no physical input or reciprocal native damage claim.'}
@@ -247,7 +291,7 @@ try{
  if($CraftingCheck){Write-Output 'AUTOMATED_CRAFTING_CHECK: keep KCD2 focused; real guest UI clicks craft ingredients/table/tool, verify unused-input return, then save. Physical input is not claimed.'}
  if($DropsCheck){Write-Output 'AUTOMATED_DROPS_CHECK: keep KCD2 focused and controls released; scripted guest actions mine, render and walk to collect a drop, then save. Physical mouse/keys are not claimed.'}
  if($ThirdPersonWalkingCheck){Write-Output 'AUTOMATED_THIRD_PERSON_WALKING_CHECK: keep KCD2 focused and controls released; the guest will test back/front walking, inventory suppression and first-person return, then save and close. Physical keyboard input is not claimed by this check.'}
- if(!$ScriptedWorld){
+ if(!$ScriptedWorld -and !$PlayLaunch){
  if($Explore){Write-Output 'Terrain loads ahead as you travel. Unverified ground can pause a step. The save keeps up to 32,768 tiles at their original coordinates.'}
  if($Chat){Write-Output 'T opens Minecraft chat; / opens commands. Type a command and press Enter; Escape cancels. Walking and mining pause while chat is open.'}
  if($Flight){Write-Output 'Elytra: equip in the chest slot, press Space while falling, steer with the mouse, and right-click a held rocket to boost. Inventory holds a glide; captured collision and height limits apply.'}
@@ -258,6 +302,10 @@ try{
  $smokeDeadline=[DateTime]::UtcNow.AddSeconds($SmokeSeconds);$projectileFixtureRemoved=$false
  $scriptedDeadline=$smokeDeadline.AddSeconds(200+.15*[math]::Max(0,$TravelMetres-700))
  while(-not $helper.HasExited){
+  if($activation -and [Environment]::TickCount64 -ge $activation.Next){
+   Update-MineComePlayActivation $activation
+   if($activation.Done){$activation=$null}
+  }
   if($ScriptedWorld -and ([DateTime]::UtcNow -gt $scriptedDeadline -or (Test-Path -LiteralPath $arm))){throw 'Scripted world exceeded its duration or encountered an external HUD session.'}
   if($IncomingCombatCheck -and -not $incomingFixtureStarted -and (Test-Path -LiteralPath (Join-Path $directory 'incoming-fixture-ready.json'))){
    $readyFixture=Read-MineComeGameplayJson (Join-Path $directory 'incoming-fixture-ready.json')

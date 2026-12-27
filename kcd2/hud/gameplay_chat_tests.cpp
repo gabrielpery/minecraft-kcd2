@@ -177,6 +177,83 @@ void released_taps(){
     down['W']=0x80;gate.update(false,down,released);down['W']=0;released['W']=1;
     check(!gate.update(true,down,released).ui['W'],"held release across disabled interval never becomes a pulse");
 }
+void world_keys(){
+    struct Probe {
+        ui::ChatKeyState down{},up{};
+        unsigned reads=0;
+        bool is_key_down(unsigned key){++reads;return down[key]!=0;}
+        bool is_key_released(unsigned key){++reads;return up[key]!=0;}
+    };
+    Probe source;
+    const ui::GameplayKeySample unfocused(source,false,true);
+    check(!source.reads&&!unfocused.held&&!unfocused.complete,"background cannot read gameplay keys");
+    const ui::GameplayKeySample idle(source,true,false);
+    check(source.reads==58&&!idle.complete,"normal world uses only 29 key pairs");
+    for(unsigned key=0;key<256;++key)for(unsigned variant=0;variant<2;++variant){
+        source={};
+        (variant?source.up:source.down)[key]=1;
+        const ui::GameplayKeySample world(source,true,false);
+        const bool opener=key=='T'||key=='E'||key==0xbf;
+        check(world.complete==opener&&source.reads==(opener?512u:58u),"observe opener on either edge without double sampling");
+        source.reads=0;
+        const ui::GameplayKeySample full(source,true,true);
+        check(full.complete&&source.reads==512&&world.held==full.held,"compact and full masks match");
+        for(unsigned observed=0;observed<256;++observed)if(ui::world_key_mask[observed]||opener)
+            check(world.down[observed]==full.down[observed]&&world.released[observed]==full.released[observed],
+                  "the compact read preserves all needed edges");
+    }
+    // Held unrelated letters must never be synthesized as new key presses,
+    // including when a text screen appears without a chat opener.
+    ui::ChatKeyboard editor;ui::ChatKeyState keys{};
+    editor.update(false,keys,1000,{},false);
+    keys['Q']=0x80;
+    check(!editor.update(true,keys,1001).down['Q']&&!editor.update(true,keys,1002).down['Q'],
+          "unexpected editor entry takes baseline");
+    keys['Q']=0;editor.update(true,keys,1003);
+    keys['Q']=0x80;check(editor.update(true,keys,1004).down['Q'],"release rearms editor");
+    keys={};keys[8]=0x80;editor.update(true,keys,1005);editor.forwarded_edit(8);
+    check(editor.update(false,{},1006,{},false).up[8]&&!editor.update(false,{},1007,{},false).up[8],
+          "compact mode drains editor exactly once");
+    source={};source.down['Q']=1;source.down['T']=1;source.down[0xa1]=1;source.down[0xa2]=1;
+    const ui::GameplayKeySample opener(source,true,false);
+    check(opener.complete&&opener.down['Q']&&opener.down[0x10]&&opener.down[0x11]&&
+          (opener.held>>ui::gameplay_ui_key_count)==96,"baseline preserves letters and side modifiers");
+    editor.update(false,opener.down,1100,{},opener.complete);
+    source.down={};source.down['Q']=1;source.down['B']=1;
+    const ui::GameplayKeySample typing(source,true,true);
+    const auto edges=editor.update(true,typing.down,1101,{},typing.complete);
+    check(!edges.down['Q']&&edges.down['B'],"only a fresh letter types after the opener");
+}
+void automatic_start(){
+    namespace s=minecome::selective;
+    // The first two captured neutral observations must be consecutive. Press
+    // every key and mouse combination during each half of the handoff.
+    for(unsigned key=0;key<ui::gameplay_capture_keys.size();++key)for(unsigned buttons=0;buttons<4;++buttons){
+        ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world;
+        auto ready=[&](bool valid,unsigned keys=0,unsigned mouse=0){
+            return ui::prime_gameplay_controls(movement,world,valid,keys,mouse,1000);
+        };
+        check(!ready(true,1u<<key,buttons)&&!ready(true),"held input blocks first sample");
+        check(!ready(true,1u<<key,buttons)&&!ready(true),"early press resets both gates");
+        check(!ready(false)&&!ready(true),"pending lease resets both gates");
+        check(!ready(true,0,1)&&!ready(true),"mouse release needs new neutral observations");
+        check(!movement.held()&&!world.held()&&!movement.armed()&&!world.active(),"no stale movement or click");
+        check(ready(true)&&movement.armed()&&world.active(),"guest can now be told that controls are ready");
+        const auto first=movement.update(true,1,16);
+        const auto click=world.update(true,1,1010);
+        check(first.down==1&&first.pulse==16&&click.count==1&&click.events[0].kind==ui::Kind::world_button_down,
+              "first W, jump and click work on first post-activation frame");
+        check(!movement.update(true,1).down&&!world.update(true,1,1020).count,"holds are not repeated");
+        check(movement.update(false,1).up==1&&world.update(false,1,1030).count==1,"ownership loss drains both");
+    }
+    s::ModeGate mode;
+    ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world;
+    for(unsigned i=0;i<5;++i){
+        const auto next=mode.update(i>0,false,0,0,false,0,i>=3);
+        const bool ready=ui::prime_gameplay_controls(movement,world,i>=3&&next==s::Mode::buttons,0,0,1100+i);
+        check(ready==(i==4),"pending buttons lease cannot publish premature activation");
+    }
+}
 void ownership(){
     ui::GameplayStartup startup;
     ui::KeyboardGate session(true);
@@ -361,4 +438,4 @@ void flight_movement(){
     check(!legacy.update(true,96).down&&!legacy.held(),"legacy gate still masks flight modifiers");
 }
 }
-int main(){try{contract();keyboard();perspective_controls();unicode();released_taps();ownership();flight_movement();std::cout<<"HUD_GAMEPLAY_CHAT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{contract();keyboard();perspective_controls();unicode();released_taps();world_keys();automatic_start();ownership();flight_movement();std::cout<<"HUD_GAMEPLAY_CHAT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

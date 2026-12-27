@@ -1,4 +1,5 @@
 #include "input_channel.hpp"
+#include "gameplay_chat.hpp"
 #include "input_json.hpp"
 #include "input_background_trial.hpp"
 #include "input_diagnostics.hpp"
@@ -288,6 +289,60 @@ struct Guest {
         std::memcpy(bytes+128,header.data(),128);check(ReleaseMutex(mutex.value)!=FALSE,"guest unlock");
     }
 };
+// Exercise the Play handoff through the real v6 Win32 mapping and wake
+// event. Simulate frame inputs here without reading the desktop or posting
+// keys to any window. A loading-screen press must never reach the guest.
+void play_activation() {
+    auto id=identity(17);id.schema=3;id.expires_utc_ms=st::utc_ms()+st::gameplay_max_lease_ms;
+    ui::Writer host;
+    check(host.create(id,ui::Profile::gameplay_chat),"Play activation channel");
+    Guest guest(id);guest.write(0);
+    const auto name=L"Local\\MineComeHudInputReady_"+std::wstring(id.run.begin(),id.run.end());
+    st::Handle wake(OpenEventW(SYNCHRONIZE,FALSE,name.c_str()));
+    check(wake&&host.poll()&&host.ready(),"Play has a guest, awaiting neutral controls");
+    ui::GameplayStartup startup;
+    ui::KeyboardGate keyboard(true);
+    ui::MovementGate movement{127u,true};
+    ui::GameplayWorldButtons buttons;
+    using Step=ui::KeyboardGate::Step;
+    auto frame=[&](std::uint64_t now,unsigned keys=0,unsigned mouse=0,bool capture=true){
+        const bool stable=keyboard.consumed()||startup.ready(!keys&&!mouse,1,now);
+        const auto step=keyboard.update(stable,false,keys,now);
+        check(step!=Step::closed,"input during Play setup must not stop the session");
+        if(ui::prime_gameplay_controls(movement,buttons,step==Step::active&&capture,keys,mouse,st::utc_ms())){
+            check(host.poll()&&host.arm(),"automatic arm with no start key");
+            return true;
+        }
+        check(host.poll()&&guest.bytes[96]==0&&host.status().sequence==0&&
+              WaitForSingleObject(wake.value,0)==WAIT_TIMEOUT,"pending activation remains silent");
+        return false;
+    };
+    check(!frame(1000,1)&&!frame(1100)&&!frame(1200)&&!frame(1300)&&keyboard.consumed(),
+          "held key delays automatic capture");
+    check(!frame(1310,1)&&!frame(1320)&&!frame(1330)&&!frame(1340,0,0,false)&&
+          !frame(1350)&&!frame(1360,0,2)&&!frame(1370)&&frame(1380),"capture waits for two neutral samples after click");
+    check(guest.bytes[96]==1&&guest.bytes[100]==0&&WaitForSingleObject(wake.value,0)==WAIT_OBJECT_0,
+          "first wake is automatic readiness, with no phantom input");
+    for(unsigned down:{1u,0u}){
+        const auto now=st::utc_ms();
+        const auto keys=movement.update(true,down);
+        const auto mouse=buttons.update(true,down*2,now);
+        check(keys.down==down&&keys.up==1-down&&mouse.count==1,"first movement and right click are paired");
+        const std::array<ui::Event,2> batch{{{now,down?ui::Kind::key_down:ui::Kind::key_up,0x57},mouse.events[0]}};
+        check(host.append(batch)&&WaitForSingleObject(wake.value,0)==WAIT_OBJECT_0,"first Play edges wake the reader");
+        const auto offset=ui::header_bytes+(1-down)*2*ui::record_bytes;
+        check(guest.bytes[offset+20]==0x57&&guest.bytes[offset+ui::record_bytes+20]==1&&
+              guest.bytes[offset+ui::record_bytes+16]==static_cast<unsigned>(down?ui::Kind::world_button_down:ui::Kind::world_button_up),
+              "guest sees W and the correct right button edge");
+        guest.write(host.status().sequence);
+        check(host.poll(),"Play guest acknowledged controls");
+    }
+    check(keyboard.update(true,true,0,1420)==Step::closed&&keyboard.close_reason()==ui::KeyboardGate::Close::second_f8,
+          "first F8 in Play requests stop");
+    host.finish("explicit_stop");guest.write(4,2);
+    check(host.poll()&&guest.bytes[96]==2&&host.status().ack.state==2&&host.status().sequence==4,
+          "stopped cleanly without forwarding F8");
+}
 void channels() {
     auto id=identity(1);ui::Writer writer;check(writer.create(id),"writer new objects");Guest guest(id);
     check(!writer.ready()&&writer.poll(),"initial waiting permitted");guest.write(0);check(writer.poll()&&writer.ready(),"client ready acknowledged");
@@ -387,4 +442,4 @@ void channels() {
 
 }
 }
-int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}
+int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();play_activation();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}
