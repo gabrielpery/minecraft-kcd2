@@ -7,6 +7,44 @@ using System.Threading.Tasks;
 
 namespace MineCome.Probes
 {
+    // A first stride can already be on its way just before a view is due.
+    // Bank only time actually lost between direct dispatches. Preserve the
+    // 50 Hz long-run ceiling, leaving a minimum of 10 ms between samples.
+    // This worker-local hint never acknowledges, holds or predicts a pose.
+    public sealed class GameplayStepCadence
+    {
+        const double Interval = 20, MaxAdvance = 10;
+        double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
+
+        public void Dispatched(double at)
+        {
+            if (dispatched >= 0)
+                spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance);
+            dispatched = at;
+        }
+
+        public bool Pair(double at, double source, double x, double y, double z, bool ordinary)
+        {
+            double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
+            double distance2 = dx*dx + dy*dy;
+            lastX = x; lastY = y; lastZ = z;
+            bool continuous = ordinary && previous >= 0 && source > previous && source - previous <= 100;
+            previous = ordinary ? source : -1;
+            if (!continuous || Math.Abs(dz) >= .0001) {
+                since = ordinary ? source : -1;
+                return false;
+            }
+            if (distance2 <= .000025) {
+                if (since < 0) since = source;
+                return false;
+            }
+            bool first = since >= 0 && source - since >= 100 && distance2 <= .32*.32;
+            since = -1;
+            double elapsed = at - dispatched;
+            return first && dispatched >= 0 && elapsed < Interval && elapsed + spare >= Interval;
+        }
+    }
+
     // The validated snapshot remains authoritative. One per-run event lets a
     // first stride interrupt an idle or camera wait. A confirmed continuing stride
     // can also signal early in a mapped camera interval. No ordinary tick,

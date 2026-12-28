@@ -461,7 +461,7 @@ function Get-GameplayMovementWorker {
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
-        $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L
+        $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -472,6 +472,7 @@ function Get-GameplayMovementWorker {
         # Layered captures can consume a new camera between 20 Hz game ticks.
         # Keep a single outstanding sample, with a bounded 50 Hz request rate.
         $viewInterval=if($WorldBlocks){20}else{40}
+        $stepCadence=if($Exchange -and $directFile){[MineCome.Probes.GameplayStepCadence]::new()}
         $cameraGeometry=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
         $cancelWait=$Token.WaitHandle
         $poseSignal=$null
@@ -624,6 +625,7 @@ function Get-GameplayMovementWorker {
                         # Earlier split commands and pose preparation must not
                         # consume the next camera's 20 ms cadence budget.
                         $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
+                        if($stepCadence){$stepCadence.Dispatched($wire.LastViewAt)}
                     }
                 }
                 if($CombatState -and $CombatState.Incoming.Enabled){
@@ -931,6 +933,18 @@ function Get-GameplayMovementWorker {
                 # during preparation. Never wait on a camera to send a pose.
                 $sampleAt=if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){$stopwatch.Elapsed.TotalMilliseconds}else{$elapsed}
                 $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
+                if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
+                    # An ordinary level start can spend up to 10 ms of prior
+                    # dispatch slack to share its command with a fresh sample.
+                    # Always observe motion, even when an older reply is due.
+                    $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and
+                        [Math]::Abs($pose.eyeHeight-1.62) -lt .0001 -and
+                        !$pose.PSObject.Properties['lifecycle'] -and !$pose.PSObject.Properties['falling']
+                    if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary) -and
+                       !$pendingViewRequest -and !$startView -and $parts.Count -eq 1){
+                        $startView=$true;$viewTiming.AdvancedStepViews++
+                    }
+                }
                 $viewCall=''
                 if($startView){
                     $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0
@@ -1050,8 +1064,8 @@ function Get-GameplayMovementWorker {
                 # Return through the outer pose/cancellation pass immediately;
                 # its pending-receipt loop retains a bounded polling wait.
                 # Allow the next pose/terrain read to start just before the
-                # direct sample is due. The dispatch gate still requires the
-                # full 20 ms. Never spin or hold an available pose for a view.
+                # direct sample is due. Keep 20 ms between regular samples.
+                # Never spin or hold an available pose for a view.
                 if($null -eq $pendingViewRequest){
                     $idleMs=10
                     if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){

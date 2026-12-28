@@ -95,6 +95,30 @@ try{
         $walk.timing.view_interval_ms.count -eq 99 -and $walk.timing.view_interval_ms.max -eq 20 -and
         $walk.timing.request_to_view_ms.p50 -eq 13) 'Walk timing included out-of-window requests.'
     Require (!$tracker.Walk(20,42000) -and !$tracker.Walk(40020,100001)) 'An incomplete window was reported as a full walk.'
+    # A view can only advance after real dispatch slack and a confirmed
+    # first step. Phase offsets in ticks and on the wire are independent.
+    $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+    $cadence.Dispatched(0);$cadence.Dispatched(20)
+    Require (!$cadence.Pair(20,0,1,2,3,$true) -and !$cadence.Pair(21,50,1,2,3,$true) -and
+        !$cadence.Pair(39,100,1.1,2,3,$true)) 'A baseline at 50 Hz has no unused capacity.'
+    $cadence.Dispatched(50)
+    Require (!$cadence.Pair(53,150,1.1,2,3,$true) -and !$cadence.Pair(58,200,1.1,2,3,$true) -and
+        $cadence.Pair(60,250,1.2,2,3,$true)) 'A confirmed step did not use the previous 10 ms of slack.'
+    $cadence.Dispatched(60)
+    Require (!$cadence.Pair(70,300,1.2,2,3,$true) -and !$cadence.Pair(71,350,1.2,2,3,$true) -and
+        !$cadence.Pair(79,400,1.3,2,3,$true)) 'Dispatch slack was spent twice.'
+    foreach($kind in @('short','long','height','special','continuous','late','repeated','due','gap')){
+        $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+        $cadence.Dispatched(100);$cadence.Dispatched(1000)
+        $null=$cadence.Pair(992,0,1,2,3,$true)
+        $null=$cadence.Pair(999,50,$(if($kind -eq 'continuous'){1.01}else{1}),2,3,$true)
+        $dispatch=switch($kind){short{1009.999}due{1020}default{1014}}
+        $step=switch($kind){late{99.99}repeated{50}gap{151}default{100}}
+        $x=if($kind -eq 'long'){1.321}else{1.15}
+        $z=if($kind -eq 'height'){3.01}else{3}
+        Require (!$cadence.Pair($dispatch,$step,$x,2,$z,($kind -ne 'special'))) "Invalid stride advance for $kind"
+    }
+    $passed++
     $tracker.AddPose(100,102,104, 5,3)
     $tracker.AddPose(150,153,154, 5,3)
     $tracker.AddPose(200,204,209, 5.004,3.12,$true)

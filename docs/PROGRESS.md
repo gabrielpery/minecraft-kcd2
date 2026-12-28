@@ -64,6 +64,24 @@ three shapes and mined them. I checked the captured corner image.
 All 34,021 block checks passed. The registry pass does not establish
 individual placement for every variant. Both runs were isolated from KCD2.
 
+## First step sampling
+
+On the mapped Play path, a confirmed level first step can share a single
+request with the next camera sample up to 10 ms early. The worker earns
+that time from previous intervals over 20 ms and spends it only once.
+The average ceiling stays at 50 Hz. It never holds a pose, supersedes
+an outstanding view, or advances a deadline. File sessions keep the
+ordinary sampling interval.
+
+**Automated checks.** 180 host contract checks and the local HTTP suite
+passed. A Lua timing replay varied the time to the next camera request
+from 0 to 10 ms, timer phase, 50–144 FPS and a simulated zero or one
+frame of eye delay. Of 4,608 paired starts, 1,134 returned the changed
+camera sooner and none later. Mean improvement within that window was
+1.69 ms for immediate eye updates and 0.01 ms for a one-frame lag.
+This models the timer only. The next coupled run should inspect
+`ViewTiming.AdvancedStepViews` alongside the 48 measured starts.
+
 ## Input delivery during camera waits
 
 The native Play add-on now wakes the input worker once after a frame
