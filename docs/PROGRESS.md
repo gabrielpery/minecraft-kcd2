@@ -1,5 +1,30 @@
 # MineCome progress — 2026-12-28
 
+## Camera and key delivery
+
+The active Play worker drains waiting keys and commits them with the current
+camera axes in one Win32 transaction. An empty batch still refreshes the
+heartbeat and reads the Minecraft acknowledgement. Readiness and activation
+keep their separate pre-arm checks. The transaction still validates the
+identity, expiry, guest process, acknowledgement, ring capacity and every
+event under the shared protocol. A timeout preserves the entire unsent batch.
+
+**Windows checks.** All 518 input checks and 53 CTest cases passed.
+The real mapping test holds the guest mutex, retries a complete W tap with
+changed axes, observes a single wake and checks closure and corrupt data.
+A local Release comparison in `latency-20261228/armed-frame` measured
+10,000 uncontended batches per path at 0.9 µs median before and 0.5 µs
+after. With the mutex deliberately unavailable, 12 samples per path took
+11.64 and 5.70 ms at the median respectively. These numbers cover worker
+time only. They do not measure normal lock contention or camera latency.
+
+**Installed.** Verified the rollback copy, updated the unarmed development
+bundle to `hud-play-frame-20261228` and checked the exact add-on pin.
+Play preflight found automatic activation enabled and the normal 60 FPS
+Minecraft limit. Both PowerShell hosts passed 796 bootstrap checks. All
+27 Play save files matched the earlier backup. The two-game activation
+and route checks still need sufficient free memory.
+
 ## Walking away from a collision
 
 The first-step request used to live for the whole 500 ms measurement window,
@@ -400,7 +425,7 @@ passed. File and mapped fixtures withheld the reply until the new stride
 was sent. Cancellation during the process check suppressed that send.
 The loopback tools connection checks passed.
 
-The installed, unarmed `hud-play-input-20261228` development bundle
+The previous unarmed `hud-play-input-20261228` development bundle
 matches the Release build. Play preflight selected automatic activation
 with the Minecraft cap at 60. The fresh-world check still requires
 12 GiB available RAM and 21 GiB free commit. These results don't

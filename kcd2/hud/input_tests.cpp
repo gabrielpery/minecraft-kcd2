@@ -315,6 +315,58 @@ void sampled_input_wake() {
     ui::wake_after_input(nullptr,12,13);
 }
 
+void play_delivery() {
+    auto id=identity(71);id.schema=3;id.expires_utc_ms=st::utc_ms()+st::gameplay_max_lease_ms;
+    ui::Writer host;
+    check(host.create(id,ui::Profile::gameplay_chat),"active frame fixture");
+    Guest guest(id);guest.write(0);
+    const auto name=L"Local\\MineComeHudInputReady_"+std::wstring(id.run.begin(),id.run.end());
+    st::Handle wake(OpenEventW(SYNCHRONIZE,FALSE,name.c_str()));
+    auto notified=[&]{return WaitForSingleObject(wake.value,0)==WAIT_OBJECT_0;};
+    check(wake&&host.poll()&&!host.publish_armed({})&&host.arm()&&notified(),"only the explicit arm changes state");
+
+    const auto now=st::utc_ms();
+    const std::array<ui::Event,2> tap{{{now,ui::Kind::key_down,0x57},{now,ui::Kind::key_up,0x57}}};
+    host.orientation({now,{0,-1,0},{0,0,1}});
+    // Keep the mutex in the guest while the sole producer attempts the
+    // update. Only the blocking worker waits. The render thread never does.
+    check(WaitForSingleObject(guest.mutex.value,10)==WAIT_OBJECT_0,"hold guest mutex");
+    bool sent=false;
+    std::thread blocked([&]{sent=host.publish_armed(tap);});
+    blocked.join();
+    check(ReleaseMutex(guest.mutex.value)!=FALSE,"release contended mutex");
+    check(!sent&&host.status().sequence==0&&host.status().state==1&&!notified()&&guest.bytes[104]==0,
+          "mutex timeout publishes neither the orientation nor the keys");
+    check(host.publish_armed(tap)&&notified()&&!notified(),"one retry wakes the guest once");
+    const auto *first=guest.bytes+ui::header_bytes;
+    check(host.status().sequence==2&&!std::memcmp(guest.bytes+104,"MCV1",4)&&guest.bytes[119]==128&&
+          first[16]==static_cast<unsigned>(ui::Kind::key_down)&&first[20]==0x57&&
+          first[ui::record_bytes+16]==static_cast<unsigned>(ui::Kind::key_up)&&first[ui::record_bytes+20]==0x57,
+          "axes and the whole tap become visible together in order");
+    guest.write(2);
+    check(host.publish_armed({})&&host.status().ack.sequence==2&&!notified(),"unchanged heartbeat still reads ACK");
+    host.orientation({st::utc_ms(),{1,0,0},{0,0,1}});
+    check(host.publish_armed({})&&notified()&&!notified(),"new axes alone still wake");
+    guest.write(2,2);
+    check(!host.publish_armed(tap)&&host.status().state==2&&host.status().sequence==2&&
+          host.reason()=="guest_closed"&&!host.publish_armed(tap),"close wins over a pending tap");
+
+    for(unsigned mode=0;mode<4;++mode){
+        auto test=identity(80+mode);test.schema=3;test.expires_utc_ms=st::utc_ms()+st::gameplay_max_lease_ms;
+        ui::Writer sender;
+        check(sender.create(test,ui::Profile::gameplay_chat),"refusal fixture");
+        Guest peer(test);peer.write(0);
+        check(sender.poll()&&sender.arm(),"fresh cached readiness before refusal");
+        auto keys=tap;
+        if(mode==0)put64(std::span<std::uint8_t>(peer.bytes+128,128),8,st::utc_ms()-2000);
+        if(mode==1)peer.bytes[10]^=1;
+        if(mode==2)keys[1].captured=st::utc_ms()-2000;
+        if(mode==3)peer.write(3);
+        check(!sender.publish_armed(keys)&&sender.status().state==2&&sender.status().sequence==0&&
+              peer.bytes[ui::header_bytes+20]==0,"stale ack, changed header, stale tail or future ack rejects whole batch");
+    }
+}
+
 // Exercise the Play handoff through the real v6 Win32 mapping and wake
 // event. Simulate frame inputs here without reading the desktop or posting
 // keys to any window. A loading-screen press must never reach the guest.
@@ -468,4 +520,4 @@ void channels() {
 
 }
 }
-int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();sampled_input_wake();play_activation();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}
+int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();sampled_input_wake();play_activation();play_delivery();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}

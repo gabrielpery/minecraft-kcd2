@@ -716,7 +716,15 @@ struct Service {
                         record_close(ui::CloseCause::render_stale);
                         inputs.finish("render_stale");
                     } else {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                        // Once armed, sample the header and commit any waiting
+                        // edges under one lock. A separate poll could wake the
+                        // reader with new axes but without the queued keys.
+                        const bool streaming=inputs.status().state==1;
+                        if(!streaming)inputs.poll();
+#else
                         inputs.poll();
+#endif
                         if(inputs.status().state==0&&input_request.load(std::memory_order_acquire)==1) {
                             if(!inputs.arm())inputs.finish("arm_not_ready");
                             else {receipt("input","keyboard_armed",identity.run);input_receipt("input_armed",inputs,identity.run);}
@@ -724,6 +732,11 @@ struct Service {
                         if(inputs.status().state==1) {
                             ui::Event event;
                             while(pending_input.size()<ui::ring_count&&input_mailbox->pop(event))pending_input.push_back(event);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                            if(streaming) {
+                                if(inputs.publish_armed(pending_input))pending_input.clear();
+                            } else
+#endif
                             if(!pending_input.empty()&&inputs.append(pending_input))pending_input.clear();
                         }
                     }

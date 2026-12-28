@@ -2,14 +2,14 @@
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-input-20261228`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-frame-20261228`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
 Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
-and [input delivery checks](PROGRESS.md#input-delivery-during-camera-waits).
+and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
 Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Keep the same heading for comparisons.
 For the client alone, the [latest 48 starts](PROGRESS.md#walking-away-from-a-collision)

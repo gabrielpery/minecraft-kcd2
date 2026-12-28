@@ -29,6 +29,14 @@ public:
     bool arm();
     void orientation(const Orientation &v) noexcept { orientation_=v; }
     bool append(std::span<const Event> events);
+    // An armed worker can drain its local mailbox before taking the
+    // shared mutex. transact validates the current guest ACK, lease,
+    // capacity and every edge before committing axes and keys together.
+    // An empty batch is the normal heartbeat. Retain the batch on timeout.
+    bool publish_armed(std::span<const Event> events) {
+        if(status_.state!=1||!status_.live)return false;
+        return transact(events);
+    }
     void finish(std::string_view reason="closed");
     const Status &status() const { return status_; }
     const std::string &reason() const { return reason_; }
