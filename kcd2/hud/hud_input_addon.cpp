@@ -571,11 +571,13 @@ struct Service {
         if (!start || config.empty()) { receipt("compatibility","process_identity_failed"); return false; }
         compatible.store(true,std::memory_order_release); receipt("compatibility","exact_tools_exe");
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-        // Generic Depth metadata is source-specific. Read it only with this
-        // exact deployed v6.8.0.7 selective-r5 binary, not a version guess.
+        // ReShade 18deaa52de0c425a78b329e9cb3c497281cd00ec,
+        // examples/09-depth/generic_depth_addon.cpp:158-171. The reviewed
+        // selective-r6 patch leaves that source and UUID unchanged.
         const bool proxy_read=renderer_module && st::read_file(st::module_path(renderer_module),16u*1024u*1024u,stop.value,nullptr,&digest);
-        const bool depth_compatible=proxy_read && digest=="f0552e7cc1ea8f1490e2953d562639843e13c478502ab40eb2c315beb1ecfeab";
-        // The older same-ABI proxy revoked ownership after a BUSY request.
+        const bool depth_compatible=proxy_read && digest==MINECOME_PLAY_PROXY_SHA256;
+        // kcd2/reshade/selective_capture_adapter.hpp:161-172 preserves
+        // the previously proven lease on BUSY without renewing it.
         // Enable bounded renewal deferral only for the rebuilt exact proxy;
         // this identity is independent of optional DXIL reflection support.
         busy_request_preserves_lease.store(depth_compatible,std::memory_order_release);

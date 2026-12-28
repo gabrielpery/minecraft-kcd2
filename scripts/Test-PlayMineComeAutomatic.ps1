@@ -34,20 +34,20 @@ $plan=Get-MineComePlayPlan '' $instance
 if(!$plan.Installed -or $plan.ExpiredArm){throw 'This check requires the installed Play profile and an unused input channel.'}
 if(Get-Process KingdomCome -ErrorAction SilentlyContinue){throw 'Existing KCD2 preserved. This test needs a fresh tools process.'}
 $memory=Get-MineComePlayMemory $false
-$room=$memory -and $memory.ram_free_mib -ge 14336 -and $memory.commit_free_mib -ge 21504
+$room=Test-MineComePlayHeadroom $memory $false
 if(!$LaunchTestWorld){
  [pscustomobject]@{installed=$true;fresh_process=$true;launch_headroom=$room;current_memory=$memory;resuming=[bool]$FirstEvidenceDirectory;game_launched=$false}
  return
 }
-if(!$room){throw 'Waiting for 14 GiB available RAM and 21 GiB commit headroom before the live check.'}
+if(!$room){throw 'Waiting for 12 GiB available RAM and 21 GiB commit headroom before the live check.'}
 $trial=Join-Path $evidence ('auto-check-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
 $stdout=Join-Path $trial 'launcher.log'
 $stderr=Join-Path $trial 'launcher-errors.log'
 $target=$null;$run=$null;$session=$null;$activeAt=$null;$armedAt=$null;$stopRequested=$false
 $started=[DateTime]::UtcNow
-$launcher=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -ArgumentList @('/d','/c','Play-MineCome.cmd','-InstanceDirectory',$relative) -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
-Write-Output "PLAY_CHECK_STARTED instance=$name record=$trial"
+$launcher=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -ArgumentList @('/d','/c','Play-MineCome.cmd','-InstanceDirectory',$relative,'-RequireMemoryHeadroom') -WorkingDirectory $root -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
+Write-Output "PLAY_CHECK_STARTED instance=$name record=$trial ram_mib=$($memory.ram_free_mib) commit_mib=$($memory.commit_free_mib)"
 function Request-TestStop([string]$Directory){
  $path=Resolve-MineComeGameplayPath (Join-Path $Directory 'session.stop') -InRuntime
  if(![IO.File]::Exists($path)){[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read).Dispose()}

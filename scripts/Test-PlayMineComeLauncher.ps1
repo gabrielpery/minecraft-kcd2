@@ -21,6 +21,15 @@ foreach($other in @('java.exe','java.exe -Dminecome.gameplay=trueish', 'java.exe
 }
 Require ((Get-MineComePlayClientConflict @($standalone,$client)) -match 'Another MineCome session') 'Multiple clients prompted for input.'
 Require ((Get-MineComePlayClientConflict "$client -Dminecome.gameplayStandalone=trueish -Dminecome.gameplayScriptedWorld=false") -match 'F8') 'A partial or disabled flag changed the instructions.'
+foreach($budget in @(@{game=$false;ram=12288;commit=21504},@{game=$true;ram=3072;commit=6144})){
+ $reading=@{ram_free_mib=$budget.ram;commit_free_mib=$budget.commit}
+ Require (Test-MineComePlayHeadroom $reading $budget.game) 'Unattended budget refused its boundary.'
+ Require (!(Test-MineComePlayHeadroom $null $budget.game)) 'Unknown memory admitted.'
+ $reading.ram_free_mib--
+ Require (!(Test-MineComePlayHeadroom $reading $budget.game)) 'Unattended budget admitted low RAM.'
+ $reading.ram_free_mib++;$reading.commit_free_mib--
+ Require (!(Test-MineComePlayHeadroom $reading $budget.game)) 'Unattended budget admitted low commit.'
+}
 $sample=@{FreePhysicalMemory=8GB/1KB;FreeVirtualMemory=15GB/1KB}
 Require (!(Get-MineComePlayMemory $false $sample).low) 'Enough headroom warned at startup.'
 $sample.FreeVirtualMemory--

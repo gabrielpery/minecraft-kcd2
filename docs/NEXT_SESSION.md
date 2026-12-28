@@ -2,7 +2,7 @@
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-auto-20261227`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-depth-20261228`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 

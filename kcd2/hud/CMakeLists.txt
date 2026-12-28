@@ -244,9 +244,17 @@ endif()
 add_custom_command(TARGET minecome_hud_gameplay_blocks_compositor POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/shaders/MineComeMouseHud.fx"
     "$<TARGET_FILE_DIR:minecome_hud_gameplay_blocks_compositor>/MineComeHud.fx")
-# Chat/commands add input v6 on the existing pinned v5 keyboard proxy.
+# Chat/commands add input v6 on the reviewed selective-r6 proxy.
+# A proxy change needs a source check of Generic Depth and BUSY handling.
+# Reconfigure on profile changes so a stale pairing cannot silently ship.
+set(play_profile "${CMAKE_CURRENT_SOURCE_DIR}/../../config/hud-gameplay-chat-profile-v5.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${play_profile}")
+file(READ "${play_profile}" play_json)
+include("${CMAKE_CURRENT_SOURCE_DIR}/PlayProxy.cmake")
+minecome_verified_proxy("${play_json}" play_proxy_sha256)
 # Its separate arm/output leaves all previous installed profiles intact.
 add_library(minecome_hud_gameplay_chat_compositor SHARED hud_input_addon.cpp)
+target_compile_definitions(minecome_hud_gameplay_chat_compositor PRIVATE MINECOME_PLAY_PROXY_SHA256="${play_proxy_sha256}")
 target_link_libraries(minecome_hud_gameplay_chat_compositor PRIVATE minecome_hud_input user32 d3dcompiler)
 target_include_directories(minecome_hud_gameplay_chat_compositor PRIVATE "${MINECOME_RESHADE_ROOT}/include")
 target_compile_definitions(minecome_hud_gameplay_chat_compositor PRIVATE MINECOME_HUD_UI_INPUT=1 MINECOME_HUD_LIVE_MOUSE=1 MINECOME_HUD_SELECTIVE_MOUSE=1 MINECOME_HUD_MOTION_FILTER=1 MINECOME_HUD_RAW_OWNER_FILTER=1 MINECOME_HUD_GAMEPLAY=1 MINECOME_HUD_GAMEPLAY_MOVEMENT=1 MINECOME_HUD_GAMEPLAY_BLOCKS=1 MINECOME_HUD_GAMEPLAY_CHAT=1 MINECOME_HUD_PHYSICAL_MOVEMENT=1)
@@ -273,6 +281,9 @@ if(BUILD_TESTING)
     target_compile_definitions(minecome_host_depth_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_link_libraries(minecome_host_depth_tests PRIVATE d3dcompiler bcrypt)
     add_test(NAME hud_host_depth COMMAND minecome_host_depth_tests)
+    add_test(NAME hud_play_proxy COMMAND "${CMAKE_COMMAND}"
+        "-Daddon=$<TARGET_FILE:minecome_hud_gameplay_chat_compositor>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/PlayProxyTests.cmake")
     target_link_libraries(minecome_hud_gameplay_chat_tests PRIVATE minecome_hud_input user32)
     if(MSVC)
         set_target_properties(minecome_hud_gameplay_chat_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

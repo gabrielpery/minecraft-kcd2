@@ -36,6 +36,14 @@ function Get-MineComePlayMemory([bool]$GameOpen,$Reading){
   [pscustomobject]@{ram_free_mib=[math]::Floor($ram/1MB);commit_free_mib=[math]::Floor($commit/1MB);low=$low}
  }catch{return}
 }
+# Optional headroom check for unattended launches. When the guest
+# cannot preload, KCD2 must finish loading and pass a second check before
+# starting Java. Parallel loading has its own stricter gates below.
+function Test-MineComePlayHeadroom($Reading,[bool]$GameOpen){
+ if(!$Reading){return $false}
+ if($GameOpen){return $Reading.ram_free_mib -ge 3072 -and $Reading.commit_free_mib -ge 6144}
+ return $Reading.ram_free_mib -ge 12288 -and $Reading.commit_free_mib -ge 21504
+}
 function Write-MineComePlayMemoryWarning($Reading){
  if($Reading -and $Reading.low){
   Write-Warning ("Windows has {0:N1} GiB of RAM available and {1:N1} GiB of commit headroom. Running both games may stutter or run out of memory. Closing other large apps can help." -f ($Reading.ram_free_mib/1024),($Reading.commit_free_mib/1024))

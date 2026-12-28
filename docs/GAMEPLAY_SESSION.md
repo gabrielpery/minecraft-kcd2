@@ -221,8 +221,15 @@ is still pending. This does not establish Minecraft-driven movement.
 Run `./scripts/Test-PlayMineComeAutomatic.ps1` for a read-only preflight.
 Add `-LaunchTestWorld` to exercise the actual CMD launcher in a fresh
 development world. It needs the Play renderer installed, no running KCD2,
-14 GiB available RAM and 21 GiB free commit. Keep KCD2 in front with no
-controls held. The test creates a disposable Minecraft world, observes
+12 GiB available RAM and 21 GiB free commit. The unattended check
+passes `-RequireMemoryHeadroom` to Play. It rechecks before starting the
+game and requires at least 3 GiB of RAM and 6 GiB free commit before
+starting Minecraft. Parallel loading still needs the higher 14/21 GiB
+initial and 7/11 GiB subsequent thresholds. Normal Play keeps its
+advisory warnings.
+
+Keep KCD2 in front with no controls held. The test creates a disposable
+Minecraft world, observes
 automatic activation and the ready cue, then requests a normal save after
 16 seconds of active input ownership. No F8, scripted input or desktop
 capture is involved. The verifier checks native composition and the number

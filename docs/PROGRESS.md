@@ -85,10 +85,19 @@ After activation, loss of focus or the input lease still ends ownership.
   killed the stationary test player. All 27 original Play save files
   matched their backup.
   Evidence `gameplay-persistence-20261227-225630-1a4e55f00e9c4061b43c6f5af1c3f80d`.
-- The installed add-on and launcher passed their preflight. The combined
-  routes below predate the latest automatic handoff. The two-game cold
-  launch, visible ready cue and physical first input still need a live
-  check with enough free memory and foreground access.
+- **Renderer correction.** The selective-r6 input profile had the
+  selective-r5 depth check compiled into its add-on. The hotbar could
+  appear with zero depth compositions. CMake now checks the reviewed
+  proxy digest, source revision and upstream commit and passes the
+  digest into the native build. The DLL check remains exact at runtime.
+  The new test rejects an old compiled add-on and five incompatible
+  profiles. All 53 native tests and 652 PowerShell checks per shell passed.
+- **First live observation.** The corrected Play build started without
+  F8 and showed the hotbar, hand and crosshair. It recorded 119 ready
+  frames and 906 depth compositions with no source error in ten seconds.
+  Foreground ownership ended before the save request. Play saved on
+  focus loss. This run does not count as a complete restart check.
+  Evidence `gameplay-kcd-20261228-020505-c2cacb147742450fa40158dcd7bcffba`.
 
 **Controls and sound.** The Play path retains short movement and jump edges,
 handles release and rearming per key, and routes wheel steps to the hotbar

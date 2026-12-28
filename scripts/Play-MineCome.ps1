@@ -3,7 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('trosecko','kutnohorsko','klaster')][string]$Level='trosecko',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge,[switch]$RequireMemoryHeadroom)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $playExit=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -99,6 +99,9 @@ while($true){
    $beforeGame=Get-MineComePlayMemory $false
    $considerPreload=$true
   }
+  if($RequireMemoryHeadroom -and !(Test-MineComePlayHeadroom (Get-MineComePlayMemory $false) $false)){
+   throw 'Unattended launch needs 12 GiB available RAM and 21 GiB commit headroom before KCD2 starts.'
+  }
   Write-Host 'Starting the KCD2 development world. Setup continues after loading.'
   & (Join-Path $PSScriptRoot 'Start-Kcd2ToolsTest.ps1') -GameRoot $gameRoot -Level $Level | Out-Null
   $restartChecked=$true
@@ -156,7 +159,13 @@ while($true){
  if($ready){break}
  if(Get-PlayGame){throw 'KCD2 did not produce a fresh ready-player pose within four minutes. Finish any launcher/loading prompt and run Play-MineCome again.'}
 }
-if(!$memory -or !$memory.low){Write-MineComePlayMemoryWarning (Get-MineComePlayMemory $true)}
+if($RequireMemoryHeadroom){
+ $available=Get-MineComePlayMemory $true
+ if($available){Write-Host "PLAY_MEMORY_BEFORE_GUEST ram_mib=$($available.ram_free_mib) commit_mib=$($available.commit_free_mib)"}
+ if(!(Test-MineComePlayHeadroom $available $true)){
+  throw 'Unattended launch needs 3 GiB available RAM and 6 GiB commit headroom before Minecraft starts.'
+ }
+}elseif(!$memory -or !$memory.low){Write-MineComePlayMemoryWarning (Get-MineComePlayMemory $true)}
 $playLaunch=''
 if($interactive){$playLaunch="$expectedPid-$($expectedStart.ToFileTimeUtc())-$preloadUntil"}
 if($preloadUntil){Write-Host 'Loading Minecraft alongside KCD2. Your save will open once the KCD2 player is ready.'}
