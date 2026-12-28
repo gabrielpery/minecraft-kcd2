@@ -1,5 +1,19 @@
 # MineCome progress — 2026-12-28
 
+## Brewing stands
+
+Play admits the eight bottle configurations, checks the original stand
+entity and its five slots, and uses the vanilla brewing screen. An ordinary
+stand has an empty container component. Placement compares its contents
+with the registered defaults so this component alone cannot block a click.
+
+`scripts/Test-GameplayBrewing.ps1` passed in actual Survival Minecraft.
+Six clicks supplied a water bottle, nether wart and blaze powder. The brew
+saved with 381 ticks left and was active at 344 after a fresh launch.
+Two clicks moved the finished awkward potion to the player with 19 uses
+of fuel left. The furnace and barrel checks also passed. KCD2 menu input
+for brewing has not been tested yet.
+
 ## Torches and lanterns
 
 Play uses the wall or floor state selected by Minecraft's torch item.

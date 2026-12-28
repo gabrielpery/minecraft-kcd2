@@ -24,6 +24,8 @@ import net.minecraft.block.entity.FurnaceBlockEntity;
 import net.minecraft.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.block.entity.SmokerBlockEntity;
 import net.minecraft.block.entity.BarrelBlockEntity;
+import net.minecraft.block.entity.BrewingStandBlockEntity;
+import net.minecraft.screen.BrewingStandScreenHandler;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
@@ -145,7 +147,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -502,6 +504,7 @@ public final class GameplayBlocks {
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
+                    else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
                     else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
                     else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
@@ -654,7 +657,7 @@ public final class GameplayBlocks {
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
                 if(full||anvil(candidate)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
-                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.SMITHING_TABLE)){
+                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock?
@@ -820,7 +823,7 @@ public final class GameplayBlocks {
         return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -839,6 +842,10 @@ public final class GameplayBlocks {
         return state.isOf(Blocks.FURNACE)&&handler instanceof FurnaceScreenHandler ||
                state.isOf(Blocks.BLAST_FURNACE)&&handler instanceof BlastFurnaceScreenHandler ||
                state.isOf(Blocks.SMOKER)&&handler instanceof SmokerScreenHandler;
+    }
+    private static boolean brewingEntity(World world,BlockPos pos,BlockEntity entity){
+        return entity instanceof BrewingStandBlockEntity stand&&!stand.isRemoved()&&stand.getWorld()==world&&
+                stand.getPos().equals(pos)&&stand.getCachedState().isOf(Blocks.BREWING_STAND)&&stand.size()==5;
     }
     private boolean openedWorkstation(World world,ServerPlayerEntity player,Plan plan){
         var target=plan.selection().target();
@@ -869,6 +876,18 @@ public final class GameplayBlocks {
             var entity=serverBlockEntities.get(cell(target));
             return handler instanceof EnchantmentScreenHandler enchanting&&enchanting.syncId>0&&
                     enchantingEntity(world,target,entity)&&entity==world.getBlockEntity(target)&&enchanting.canUse(player);
+        }
+        if(GameplayBlocksPalette.brewingState(plan.expectedState())){
+            // Inspected Yarn 1.21.1+build.3 BrewingStandBlock.onUse,
+            // BrewingStandBlockEntity.createScreenHandler and
+            // BrewingStandScreenHandler.<init>/canUse. The first five slots
+            // reference this exact inventory, even while bottle flags change.
+            var entity=serverBlockEntities.get(cell(target));
+            if(!(handler instanceof BrewingStandScreenHandler brewing)||brewing.syncId<=0||
+                    !brewingEntity(world,target,entity)||entity!=world.getBlockEntity(target)||
+                    !brewing.canUse(player)||brewing.slots.size()!=41)return false;
+            for(int slot=0;slot<5;slot++)if(brewing.getSlot(slot).inventory!=entity)return false;
+            return true;
         }
         if(GameplayBlocksPalette.furnaceState(plan.expectedState()))return furnaceHandler(world.getBlockState(target),handler);
         return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
@@ -949,6 +968,7 @@ public final class GameplayBlocks {
             if(other==null||!cells.contains(cell(other))||!GameplayHinges.mate(actual).equals(state(world,other)))
                 throw new IllegalArgumentException("incomplete_door");
         }
+        if(state.isOf(Blocks.BREWING_STAND)&&!brewingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_brewing_stand");
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
         if(state.isOf(Blocks.ENCHANTING_TABLE)&&!enchantingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_enchanting_table");
@@ -1051,7 +1071,8 @@ public final class GameplayBlocks {
     }
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
-        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
+        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
+                state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
                 state.isOf(Blocks.ENCHANTING_TABLE)&&enchantingEntity(world,position,entity)))throw new IllegalStateException("Owned block entity missing");
         var previous=serverBlockEntities.putIfAbsent(cell,entity);
         if(previous!=null&&previous!=entity)throw new IllegalStateException("Owned block entity replaced");
@@ -1110,7 +1131,7 @@ public final class GameplayBlocks {
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
-        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
+        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
@@ -1158,6 +1179,15 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
+        if(item.getBlock()==Blocks.BREWING_STAND){
+            // Even a factory-fresh brewing stand has container metadata.
+            // Compare against the registered stack, including its empty slots.
+            var defaults=stack.getDefaultComponents();
+            for(var type:List.of(DataComponentTypes.BLOCK_STATE,DataComponentTypes.BLOCK_ENTITY_DATA,
+                    DataComponentTypes.LOCK,DataComponentTypes.CONTAINER))
+                if(!Objects.equals(stack.get(type),defaults.get(type)))
+                    throw new IllegalArgumentException("invalid_brewing_stand_override");
+        }
         if(item.getBlock()==Blocks.LADDER){
             if(selected.ground())throw new IllegalArgumentException("ladder_requires_support");
             if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_ladder_override");

@@ -130,6 +130,7 @@ public final class GameplayBlocksTests {
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
         lightOwnershipTests(root);
+        brewingOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
@@ -349,6 +350,33 @@ public final class GameplayBlocksTests {
         var unknown=new GameplayBlocks.Aim(1,1,eye,direction,4.5,false,-1,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,unknown,3),"Unknown native obstruction cannot become a ground placement");
         check(!GameplayBlocks.terrainPrecedesBlock(1,ground,Double.NaN),"Invalid Minecraft distance cannot prefer terrain");
+    }
+    private static void brewingOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("brewing-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        final String id="minecraft:brewing_stand";
+        check(GameplayBlocksPalette.blockIds().contains(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                !GameplayBlocksPalette.supportsState(id),"Brewing stand item is distinct from its bottle states");
+        var a=new GameplayBlocksLedger.Cell(0,64,0);
+        String previous=null;
+        for(int mask=0;mask<8;mask++){
+            String state=id+"[has_bottle_0="+((mask&1)!=0)+",has_bottle_1="+((mask&2)!=0)+",has_bottle_2="+((mask&4)!=0)+"]";
+            check(GameplayBlocksPalette.brewingState(state)&&GameplayBlocksPalette.supportsState(state)&&
+                    GameplayBlocksPalette.requiresBlockEntity(state)&&GameplayBlocksPalette.containerState(state),
+                    "Stand keeps all three independent bottle flags");
+            if(previous!=null)check(GameplayBlocksLedger.canReconcileChange(previous,state,true)&&
+                    GameplayBlocksPalette.sameContainer(previous,state)&&!GameplayBlocksPalette.samePlacementRequest(previous,state),
+                    "A live stand may gain or lose bottles, a new stand cannot claim them");
+            check(!GameplayBlocksLedger.canReconcileChange(state,"minecraft:stone",false)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:barrel[facing=north,open=false]",state,true),
+                    "Stand never becomes a different block type");
+            ledger.persist(mask+1,Map.of(a,state));
+            check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.get(a).equals(state),"Bottle mask survives save");
+            previous=state;
+        }
+        for(String invalid:List.of(id+"[has_bottle_0=true]",id+"[has_bottle_0=false,has_bottle_2=false,has_bottle_1=false]",
+                id+"[has_bottle_0=false,has_bottle_1=false,has_bottle_2=false,brew_time=1]"))
+            reject(()->ledger.persist(9,Map.of(a,invalid)),"Invalid bottle state must not enter the save");
     }
     private static void lightOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("light-instance/saves"),root);

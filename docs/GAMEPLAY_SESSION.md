@@ -1820,6 +1820,16 @@ the connected check in an already loaded development world with its own
 temporary Minecraft save. Aiming and clicks are scripted in the guest.
 Use `-VerifyEvidenceDirectory` to check either set of saved results.
 
+## Brewing
+
+Place a brewing stand and right-click it. Put blaze powder in the fuel
+slot, a water bottle in a bottom slot and nether wart above. Collect the
+awkward potion when the bubbles finish, or leave it in place and add the
+next ingredient. Minecraft handles the recipe, bottles, timer and fuel.
+E closes the menu. You can close Play and continue a brew on the next
+launch. Start with a normal stand. Custom prefilled or locked stand items
+are outside the current placement rules.
+
 ## Furnace smelting
 
 Select a furnace, blast furnace or smoker and right-click captured ground to

@@ -39,7 +39,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container && container.getScreenHandler().getRows()==3;}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
@@ -167,6 +167,11 @@ final class HudVanillaUiAdapter {
         if(current instanceof AnvilScreen anvil && (anvil.getScreenHandler()!=client.player.currentScreenHandler ||
                 anvil.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Anvil screen handler ownership changed");
+        // Yarn 1.21.1+build.3 BrewingStandScreenHandler constructs
+        // five stand slots and the normal 36 player inventory slots.
+        if(current instanceof BrewingStandScreen stand&&(stand.getScreenHandler()!=client.player.currentScreenHandler||
+                stand.getScreenHandler().syncId<=0||stand.getScreenHandler().slots.size()!=41))
+            throw new IllegalStateException("Brewing stand screen handler ownership changed");
         // The three vanilla AbstractFurnaceScreen subclasses inherit HandledScreen slot/close behavior.
         // recipes, fuel and stored contents remain on its actual server handler.
         // Inspected runtime/evidence/furnace-source-20261108/FurnaceScreen.txt.

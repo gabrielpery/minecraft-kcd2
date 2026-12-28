@@ -70,6 +70,9 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+[Brewing stands](docs/GAMEPLAY_SESSION.md#brewing) now keep their
+bottles, fuel and progress between Play sessions.
+
 **Swap hands with F.** Select a shield and press F to put it in the
 offhand, then switch to your weapon. Q drops one item from the selected
 slot. Hold Ctrl and press Q to drop the stack. These shortcuts work
