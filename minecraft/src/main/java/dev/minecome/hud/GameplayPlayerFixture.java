@@ -22,8 +22,8 @@ import java.util.function.Consumer;
 
 /** Actual player/armor/item pixels through the gameplay world layer, in one owned vanilla save. */
 public final class GameplayPlayerFixture {
-    private static final List<String> STAGES=List.of("back","front","armored","sword","walking_a","walking_b","inventory","restored","first_person");
-    private record State(long at,String head,String chest,String held,int slot,Vec3d position,Vec3d velocity){}
+    private static final List<String> STAGES=List.of("back","front","wings","armored","sword","walking_a","walking_b","inventory","restored","first_person");
+    private record State(long at,String head,String chest,String held,int slot,Vec3d position,Vec3d velocity,Gear gear,boolean survival){}
     private record Sample(String name,HudReadback.Completed frame){}
     private final GameplayBlocks blocks;private final GameplayMovement movement;private final GameplayWorld save;
     private final HudInputProtocol.Identity identity;private final Path directory;private final Consumer<JsonObject> completed;
@@ -54,8 +54,15 @@ public final class GameplayPlayerFixture {
         if(stage!=9&&stage!=10&&(start.distanceTo(c.player.getPos())>.025||start.distanceTo(s.position())>.025))throw new IllegalStateException("Perspective fixture unexpectedly moved the player");
         switch(stage){
             case 0->{requireEquipment(c,s,"minecraft:air","minecraft:air","minecraft:air",8);if(images.containsKey("back")){GameplayPerspective.select(c,Perspective.THIRD_PERSON_FRONT);next(1,now);}}
-            case 1->{if(images.containsKey("front")){command(c,"item replace entity @s armor.head with minecraft:diamond_helmet");command(c,"item replace entity @s armor.chest with minecraft:diamond_chestplate");next(2,now);}}
-            case 2->{if(!equipmentMatches(c,s,"minecraft:diamond_helmet","minecraft:diamond_chestplate","minecraft:air",8))return;if(s.at()<=stageAt)return;next(3,now);}
+            case 1->{if(images.containsKey("front"))beginGear(c,now);}
+            case 2->wear(c,s,now);
+            case 11->{
+                if(images.containsKey("wings")){
+                    GameplayPerspective.select(c,Perspective.THIRD_PERSON_FRONT);
+                    wearStep++;next(2,now);
+                }
+            }
+            case 12->{if(equipmentMatches(c,s,"minecraft:diamond_helmet","minecraft:diamond_chestplate","minecraft:air",8)&&s.at()>stageAt)next(3,now);}
             case 3->{requireEquipment(c,s,"minecraft:diamond_helmet","minecraft:diamond_chestplate","minecraft:air",8);if(images.containsKey("armored")){command(c,"item replace entity @s hotbar.0 with minecraft:diamond_sword");key(c,'1');next(4,now);}}
             case 4->{if(!equipmentMatches(c,s,"minecraft:diamond_helmet","minecraft:diamond_chestplate","minecraft:diamond_sword",0))return;if(s.at()<=stageAt)return;next(5,now);}
             case 5->{requireEquipment(c,s,"minecraft:diamond_helmet","minecraft:diamond_chestplate","minecraft:diamond_sword",0);if(images.containsKey("sword")){walkStart=c.player.getPos();forward(c,true);next(9,now);}}
@@ -78,11 +85,53 @@ public final class GameplayPlayerFixture {
         originalPerspective=c.options.getPerspective();GameplayPerspective.select(c,Perspective.THIRD_PERSON_BACK);key(c,'9');begun=stageAt=System.nanoTime();
     }
     private static String item(net.minecraft.item.ItemStack stack){return Registries.ITEM.getId(stack.getItem()).toString();}
+    private record Gear(String head,String chest,String legs,String feet,String held,int chestWear,int handWear,int total){}
+    private static Gear gear(net.minecraft.entity.player.PlayerEntity p){
+        var chest=p.getEquippedStack(EquipmentSlot.CHEST);var held=p.getMainHandStack();
+        var inv=p.getInventory();int total=0;
+        for(int i=0;i<inv.size();i++)total+=inv.getStack(i).getCount();
+        return new Gear(item(p.getEquippedStack(EquipmentSlot.HEAD)),item(chest),item(p.getEquippedStack(EquipmentSlot.LEGS)),
+                item(p.getEquippedStack(EquipmentSlot.FEET)),item(held),chest.getDamage(),held.getDamage(),total);
+    }
+    private static final List<String> GEAR=List.of("diamond_helmet[enchantments={levels:{\"minecraft:binding_curse\":1}}]",
+        "iron_helmet","diamond_leggings","diamond_boots","diamond_chestplate[damage=21]","elytra[damage=4]");
+    private int wearStep;
+    private boolean pressing;
+    private final JsonArray equipmentSteps=new JsonArray();
+    private void beginGear(MinecraftClient c,long now){
+        command(c,"gamemode survival");
+        for(int i=0;i<GEAR.size();i++)command(c,"item replace entity @s hotbar."+(i+1)+" with minecraft:"+GEAR.get(i));
+        key(c,'2');next(2,now);
+    }
+    private void wear(MinecraftClient c,State s,long now){
+        if(s.at()<=stageAt||!s.survival()||s.slot()!=Math.min(wearStep+1,6)||s.slot()!=c.player.getInventory().selectedSlot||
+                !s.gear().equals(gear(c.player))||s.gear().total()!=6)return;
+        if(!pressing){
+            String id=wearStep==6?"diamond_chestplate":GEAR.get(wearStep).split("\\[",2)[0];
+            if(!s.held().equals("minecraft:"+id))return;
+            blocks.tick(c,true);blocks.event(c,event(7,1));
+            pressing=true;next(2,now);return;
+        }
+        if(ticks<8)return;
+        var expected=new Gear("minecraft:diamond_helmet",wearStep==5?"minecraft:elytra":wearStep>=4?"minecraft:diamond_chestplate":"minecraft:air",
+            wearStep>=2?"minecraft:diamond_leggings":"minecraft:air",wearStep>=3?"minecraft:diamond_boots":"minecraft:air",
+            switch(wearStep){case 1->"minecraft:iron_helmet";case 5->"minecraft:diamond_chestplate";case 6->"minecraft:elytra";default->"minecraft:air";},
+            wearStep==5?4:wearStep>=4?21:0,wearStep==5?21:wearStep==6?4:0,6);
+        if(!s.gear().equals(expected))throw new IllegalStateException("Equipment swap "+wearStep+" differs: "+s.gear());
+        // A held press must still have the same outcome after the controller's
+        // block-repeat interval. The bound helmet must resist replacement.
+        blocks.event(c,event(8,1));pressing=false;equipmentSteps.add(new Gson().toJsonTree(s.gear()));
+        if(wearStep==5){
+            GameplayPerspective.select(c,Perspective.THIRD_PERSON_BACK);next(11,now);return;
+        }
+        if(++wearStep<7){key(c,'2'+wearStep);next(2,now);}
+        else{key(c,'9');next(12,now);}
+    }
     private boolean equipmentMatches(MinecraftClient c,State s,String head,String chest,String held,int slot){return s.head().equals(head)&&s.chest().equals(chest)&&s.held().equals(held)&&s.slot()==slot&&item(c.player.getEquippedStack(EquipmentSlot.HEAD)).equals(head)&&item(c.player.getEquippedStack(EquipmentSlot.CHEST)).equals(chest)&&item(c.player.getMainHandStack()).equals(held)&&c.player.getInventory().selectedSlot==slot;}
     private void requireEquipment(MinecraftClient c,State s,String head,String chest,String held,int slot){if(ticks>=12&&!equipmentMatches(c,s,head,chest,held,slot))throw new IllegalStateException("Player fixture client/server equipment differs at stage "+stage+": "+s);}
     private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Player fixture server owner changed");
-        observed.set(new State(System.nanoTime(),item(p.getEquippedStack(EquipmentSlot.HEAD)),item(p.getEquippedStack(EquipmentSlot.CHEST)),item(p.getMainHandStack()),p.getInventory().selectedSlot,p.getPos(),p.getVelocity()));
+        observed.set(new State(System.nanoTime(),item(p.getEquippedStack(EquipmentSlot.HEAD)),item(p.getEquippedStack(EquipmentSlot.CHEST)),item(p.getMainHandStack()),p.getInventory().selectedSlot,p.getPos(),p.getVelocity(),gear(p),p.interactionManager.getGameMode().getName().equals("survival")));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private void requireOwner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Player fixture owner changed");}
     private void next(int value,long now){stage=value;ticks=0;stageAt=now;}
@@ -92,7 +141,7 @@ public final class GameplayPlayerFixture {
     private void command(MinecraftClient c,String text){movement.suspend(c);key(c,0xbf);if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("Player fixture command screen absent");text.codePoints().forEach(cp->ui.apply(c,event(9,cp)));if(!ui.chatText(c).equals("/"+text))throw new IllegalStateException("Player fixture command differs");ui.apply(c,event(10,13));ui.apply(c,event(11,13));if(c.currentScreen!=null)throw new IllegalStateException("Player command did not submit");commands.add("/"+text);}
     public String captureStage(){if(closing||finished||result!=null||begun==0)return null;String name;
         if(stage==9){var c=MinecraftClient.getInstance();if(ticks<2||c.player.getVelocity().horizontalLength()<.05||c.player.limbAnimator.getSpeed()<.1f)return null;name=!queued.contains("walking_a")&&!images.containsKey("walking_a")?"walking_a":ticks>=4?"walking_b":null;}
-        else{if(ticks<12)return null;name=switch(stage){case 0->"back";case 1->"front";case 3->"armored";case 5->"sword";case 6->"inventory";case 7->"restored";case 8->"first_person";default->null;};}
+        else{if(ticks<12)return null;name=switch(stage){case 0->"back";case 1->"front";case 11->"wings";case 3->"armored";case 5->"sword";case 6->"inventory";case 7->"restored";case 8->"first_person";default->null;};}
         return name==null||queued.contains(name)||images.containsKey(name)?null:name;
     }
     /** Recorded with each PBO's metadata, before another tick can change the pose. */
@@ -104,7 +153,7 @@ public final class GameplayPlayerFixture {
     }
     public void captured(HudReadback.Completed frame){if(closing||finished||result!=null)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("player_fixture_stage"))return;String name=meta.get("player_fixture_stage").getAsString();if(!STAGES.contains(name)||!queued.add(name))return;if(!samples.offer(new Sample(name,frame)))failure.compareAndSet(null,"Player image queue full");}
     private void validateImages(){for(String name:STAGES){var p=images.get(name);if(p==null)throw new IllegalStateException("Missing player frame "+name);var meta=p.getAsJsonObject("metadata");boolean first=name.equals("first_person"),inventory=name.equals("inventory");
-        String perspective=first?"FIRST_PERSON":name.equals("back")?"THIRD_PERSON_BACK":"THIRD_PERSON_FRONT";
+        String perspective=first?"FIRST_PERSON":(name.equals("back")||name.equals("wings"))?"THIRD_PERSON_BACK":"THIRD_PERSON_FRONT";
         if(meta.get("frame_format").getAsInt()!=2||meta.get("rendered_world_blocks").getAsInt()!=0||meta.get("player_pixels").getAsBoolean()==first||!meta.get("perspective").getAsString().equals(perspective)||meta.get("hand_pass_rendered").getAsBoolean()!=first||meta.get("screen").getAsInt()!=(inventory?1:0))throw new IllegalStateException("Player render metadata differs: "+p);
         long body=p.get("world_opaque_pixels").getAsLong();if(!p.get("depth_finite_unit_range").getAsBoolean()||(first?body!=0:body<500||p.get("world_with_depth_pixels").getAsLong()<body*.95))throw new IllegalStateException("Player body/depth absent or leaked into first person: "+p);
         if(p.get("world_stray_pixels").getAsLong()!=0)throw new IllegalStateException("Player rendering leaked outside its central view: "+p);
@@ -120,6 +169,7 @@ public final class GameplayPlayerFixture {
     private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{forward(c,false);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);restorePerspective(c);}catch(Exception e){passed=false;error=e.toString();}
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_player_fixture_v1");j.addProperty("mode","player");j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("native_camera_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("walking_verified",false);j.addProperty("render_pixels_verified",passed);j.addProperty("perspective_restored",perspectiveRestored);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);
         j.addProperty("walking_verified",walkVerified);j.addProperty("inventory_suppression_verified",inventoryVerified);j.addProperty("velocity_writes_used",false);j.addProperty("client_walk_distance",clientDistance);j.addProperty("server_walk_distance",serverDistance);
+        j.add("equipment_steps",equipmentSteps.deepCopy());
         j.addProperty("skin_texture",skinTexture);j.addProperty("skin_model",skinModel);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:STAGES)if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);
         var s=observed.get();if(s!=null){j.addProperty("helmet",s.head());j.addProperty("chestplate",s.chest());j.addProperty("held",s.held());j.addProperty("selected_slot",s.slot());}result=j;pendingResult.set(j.deepCopy());
     }
@@ -138,8 +188,9 @@ public final class GameplayPlayerFixture {
             if(x>f.width()*.65&&y>f.height()*.2&&y<f.height()*.91&&(layers[bottom+3]&255)>8)hand++;
         }
         var p=new JsonObject();p.addProperty("stage",sample.name());p.addProperty("file",file.getFileName().toString());p.addProperty("sha256",hash(png));p.addProperty("world_file",worldFile.getFileName().toString());p.addProperty("world_sha256",hash(worldPng));p.addProperty("world_rgba_sha256",hash(world));p.addProperty("capture_id",f.id());p.addProperty("width",f.width());p.addProperty("height",f.height());p.addProperty("world_opaque_pixels",body);p.addProperty("world_with_depth_pixels",bodyDepth);p.addProperty("depth_finite_unit_range",valid);p.addProperty("world_stray_pixels",stray);p.addProperty("foreground_hand_pixels",hand);p.addProperty("changed_from_front_pixels",changes(worldPixels.get("front"),world));p.addProperty("changed_from_armored_pixels",changes(worldPixels.get("armored"),world));p.add("metadata",JsonParser.parseString(f.metadata()));
+        p.addProperty("changed_from_back_pixels",changes(worldPixels.get("back"),world));
         p.addProperty("changed_from_sword_pixels",changes(worldPixels.get("sword"),world));p.addProperty("changed_from_walking_a_pixels",changes(worldPixels.get("walking_a"),world));
-        if(Set.of("front","armored","sword","walking_a").contains(sample.name()))worldPixels.put(sample.name(),world);images.put(sample.name(),p);
+        if(Set.of("back","front","armored","sword","walking_a").contains(sample.name()))worldPixels.put(sample.name(),world);images.put(sample.name(),p);
     }
     private void writeLoop(){long seq=0;try{while(!closing){var sample=samples.poll();if(sample!=null)writeSample(sample);var proof=pendingResult.getAndSet(null);if(proof!=null){Files.writeString(directory.resolve("gameplay-player-fixture.json"),proof.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);written=true;}
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("source_kind","standalone_hud_physical_view_fixture");j.addProperty("run",identity.run());j.addProperty("patch_run",movement.surface().run());j.addProperty("patch_sha256",movement.surface().sha256());j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("seq",++seq);j.addProperty("utc_ms",System.currentTimeMillis());j.add("forward",json(new Vec3d(1,0,0)));j.add("up",json(new Vec3d(0,0,1)));Path temp=directory.resolve("host-view-fixture.tmp");Files.writeString(temp,j.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json"));Thread.sleep(25);

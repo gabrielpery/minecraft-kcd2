@@ -29,8 +29,21 @@ try{
  if($m.failure -or $m.patch_run -cne $run -or $m.patch_sha256 -cne $patchHash -or $m.world_id -cne $session.world_id -or
   -not $m.cleanup_complete -or -not $m.terrain_cells_valid -or -not $m.controls_released -or -not $m.client_collision_released -or -not $m.server_collision_released -or
   $b.failure -or $b.pending -or -not $b.cleanup_complete -or -not $b.controls_released -or $b.owned_count -ne 0){throw 'Player fixture collision/controls cleanup failed.'}
- if(($f.submitted_commands -join '|') -cne '/item replace entity @s armor.head with minecraft:diamond_helmet|/item replace entity @s armor.chest with minecraft:diamond_chestplate|/item replace entity @s hotbar.0 with minecraft:diamond_sword'){throw 'Equipment did not come through actual vanilla chat.'}
- $names=@('back','front','armored','sword','walking_a','walking_b','inventory','restored','first_person')
+ $expected=@('/gamemode survival','/item replace entity @s hotbar.1 with minecraft:diamond_helmet[enchantments={levels:{"minecraft:binding_curse":1}}]',
+    '/item replace entity @s hotbar.2 with minecraft:iron_helmet','/item replace entity @s hotbar.3 with minecraft:diamond_leggings',
+    '/item replace entity @s hotbar.4 with minecraft:diamond_boots','/item replace entity @s hotbar.5 with minecraft:diamond_chestplate[damage=21]',
+    '/item replace entity @s hotbar.6 with minecraft:elytra[damage=4]','/item replace entity @s hotbar.0 with minecraft:diamond_sword')
+ if(($f.submitted_commands -join '|') -cne ($expected -join '|')){throw 'Equipment did not come through actual vanilla chat.'}
+ $steps=$f.equipment_steps
+ if($b.equipment_uses -ne 6 -or $b.equipment_refusals -ne 1 -or $b.equipment_press -or $steps.Count -ne 7 -or
+    @($steps|Where-Object {$_.total -ne 6 -or $_.head -cne 'minecraft:diamond_helmet'}).Count -or
+    $steps[1].held -cne 'minecraft:iron_helmet' -or $steps[2].legs -cne 'minecraft:diamond_leggings' -or
+    $steps[3].feet -cne 'minecraft:diamond_boots' -or $steps[4].chest -cne 'minecraft:diamond_chestplate' -or
+    $steps[5].chest -cne 'minecraft:elytra' -or $steps[5].held -cne 'minecraft:diamond_chestplate' -or
+    $steps[5].chestWear -ne 4 -or $steps[5].handWear -ne 21 -or
+    $steps[6].chest -cne 'minecraft:diamond_chestplate' -or $steps[6].held -cne 'minecraft:elytra' -or
+    $steps[6].chestWear -ne 21 -or $steps[6].handWear -ne 4){throw 'Armour, binding or Elytra component swap differs.'}
+ $names=@('back','front','wings','armored','sword','walking_a','walking_b','inventory','restored','first_person')
  if(@($f.images).Count -ne $names.Count -or (@($f.images.stage) -join '|') -cne ($names -join '|')){throw 'Player image set incomplete.'}
  foreach($capture in $f.images){
   $file=Join-Path $result[0].EvidenceDirectory $capture.file;$worldFile=Join-Path $result[0].EvidenceDirectory $capture.world_file
@@ -39,13 +52,15 @@ try{
    (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $capture.sha256 -or (Get-FileHash -LiteralPath $worldFile).Hash.ToLowerInvariant() -cne $capture.world_sha256 -or
    $capture.metadata.world_id -cne $session.world_id -or $capture.metadata.player_fixture_stage -cne $capture.stage){throw 'Player PNG content/identity differs.'}
   $first=$capture.stage -ceq 'first_person';$inventory=$capture.stage -ceq 'inventory'
-  $perspective=if($first){'FIRST_PERSON'}elseif($capture.stage -ceq 'back'){'THIRD_PERSON_BACK'}else{'THIRD_PERSON_FRONT'}
+  $perspective=if($first){'FIRST_PERSON'}elseif($capture.stage -cin 'back','wings'){'THIRD_PERSON_BACK'}else{'THIRD_PERSON_FRONT'}
   if($capture.metadata.frame_format -ne 2 -or $capture.metadata.rendered_world_blocks -ne 0 -or [bool]$capture.metadata.player_pixels -eq $first -or
    $capture.metadata.perspective -cne $perspective -or [bool]$capture.metadata.hand_pass_rendered -ne $first -or $capture.metadata.screen -ne $(if($inventory){1}else{0}) -or
    -not $capture.depth_finite_unit_range -or $capture.world_stray_pixels -ne 0){throw 'Player perspective/depth/hand metadata differs.'}
   if($first){if($capture.world_opaque_pixels -ne 0 -or $capture.foreground_hand_pixels -lt 100){throw 'First-person body suppression/hand return failed.'}}
   elseif($capture.world_opaque_pixels -lt 500 -or $capture.world_with_depth_pixels -lt $capture.world_opaque_pixels*.95){throw 'Actual player pixels lack same-frame world depth.'}
  }
+ $wings=@($f.images|Where-Object stage -CEQ 'wings')[0]
+ if($wings.changed_from_back_pixels -lt 150){throw 'Equipped Elytra did not change rear body pixels.'}
  $armored=@($f.images|Where-Object stage -CEQ 'armored')[0];$sword=@($f.images|Where-Object stage -CEQ 'sword')[0]
  if($armored.changed_from_front_pixels -lt 150 -or $sword.changed_from_armored_pixels -lt 50){throw 'Armor/held-item changes did not change body pixels.'}
  $walkA=@($f.images|Where-Object stage -CEQ 'walking_a')[0];$walkB=@($f.images|Where-Object stage -CEQ 'walking_b')[0]

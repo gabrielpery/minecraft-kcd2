@@ -22,8 +22,10 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientChunkManager;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
+import net.minecraft.item.ArmorItem;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.registry.Registries;
@@ -115,6 +117,8 @@ public final class GameplayBlocks {
     private long cameraRevision=-1;
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
     private final GameplayShieldUse shieldUse=new GameplayShieldUse();
+    private boolean equipmentPress;
+    private long equipmentUses,equipmentRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
@@ -285,14 +289,19 @@ public final class GameplayBlocks {
     public void event(MinecraftClient client,HudInputProtocol.Event event){
         if(event.kind()!=7&&event.kind()!=8)throw new IllegalArgumentException("Expected world button edge");if(event.code()<0||event.code()>1)throw new IllegalArgumentException("World button");
         if(closing)return;boolean down=event.kind()==7;
-        // Vanilla block use precedes food use unless sneaking with a held item.
+        if(event.code()==1&&equipmentPress){
+            if(!down)equipmentPress=false;
+            return;
+        }
+        // Vanilla block use precedes item use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
         boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
         if(down&&event.code()==0&&GameplayShieldUse.using(client))return;
         if(!blockPress&&event.code()==1){
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
             if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
-                    rangedUse.event(client,event,allowed)||shieldUse.event(client,event,allowed)){
+                    rangedUse.event(client,event,allowed)||shieldUse.event(client,event,allowed)||
+                    (down&&equip(client,allowed))){
                 right=false;return;
             }
         }
@@ -302,7 +311,26 @@ public final class GameplayBlocks {
         if(down&&actions&&pending==null)queue(client,event.code());
         if(!down&&event.code()==0&&dispatched&&pending!=null&&pending.action()==0&&!pending.creative()&&client.interactionManager!=null){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}
     }
+    /** Yarn 1.21.1 ArmorItem.use and ElytraItem.use call Equipment.equipAndSwap.
+     * Let the vanilla use packet enforce slots, binding and item components.
+     * Holding the same button cannot immediately swap the old item back. */
+    private boolean equip(MinecraftClient c,boolean allowed){
+        if(!worldBlocks||c.player==null)return false;
+        var stack=c.player.getMainHandStack();
+        if(stack.isEmpty()||!(stack.isOf(Items.ELYTRA)||
+                stack.getItem() instanceof ArmorItem armor&&armor.getSlotType()!=EquipmentSlot.BODY))return false;
+        equipmentPress=true;
+        if(!allowed||c.interactionManager==null||!c.player.isAlive()||c.player.isSpectator()||c.player.isUsingItem()||
+                c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()){
+            equipmentRefusals++;return true;
+        }
+        var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
+        if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
+        if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
+        return true;
+    }
     private void suspendItems(MinecraftClient client){
+        equipmentPress=false;
         foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();shieldUse.suspend(client);
     }
     public boolean hasPendingAction(){return pending!=null;}
@@ -958,6 +986,8 @@ public final class GameplayBlocks {
         if(anvils!=null)anvils.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
+        j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("equipment_press",equipmentPress);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
         j.add("ranged_use",rangedUse.evidence());j.add("rocket_use",rocketUse.evidence());
         j.addProperty("world_blocks",worldBlocks);

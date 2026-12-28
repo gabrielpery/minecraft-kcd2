@@ -549,6 +549,17 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Hotbar equipment swaps
+
+Implemented and compiled main-hand armour and Elytra use in Play. The
+isolated Survival run of `scripts/Test-GameplayPlayer.ps1` passed with six
+uses and one Curse of Binding refusal. Holding use did not swap the item
+back. Chestplate and Elytra kept 21 and 4 damage across both swaps, with
+all six pieces accounted for. The third-person wings frame carried valid
+depth on all 32,191 player pixels. Walking, inventory and the return to
+first person also passed. This is real Minecraft evidence from scripted
+controls. Equipment swaps in the live KCD2 window remain unverified.
+
 ## Shields
 
 The [shield controls](GAMEPLAY_SESSION.md#shields) support both hands,

@@ -2080,6 +2080,18 @@ Run the check with a fresh loaded tools world:
 & './scripts/Test-KcdTntCombat.ps1' -VerifyEvidenceDirectory $nativeCombatEvidence
 ```
 
+## Equipping armour and Elytra
+
+Select a helmet, chestplate, leggings, boots or Elytra in the hotbar and
+press the right mouse button. Hold it down to keep the new equipment on.
+Release before the next swap. An interactive block takes priority unless
+you sneak. In Survival, Curse of Binding can prevent replacement.
+
+Play sends Minecraft the ordinary main-hand use. The game selects the
+armour slot and handles the inventory exchange, item damage, enchantments
+and refusal. No creative-mode command is required to wear a piece you own.
+Use F5 to inspect your gear.
+
 ## Shields
 
 Put a shield in the hotbar or move it to the offhand slot in inventory.

@@ -55,6 +55,10 @@ cancellation and command-free reload check. Use
 loaded development game to check the live screen. Keep Play instances
 separate from these fixtures.
 
+Held drinks, shields in either hand and hotbar armour and Elytra swaps
+passed isolated Minecraft tests. See [equipment swaps](PROGRESS.md#hotbar-equipment-swaps).
+Cover the new controls together when checking the live window.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

@@ -70,6 +70,10 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+**Wear armour or Elytra** by selecting it in your hotbar and right-clicking
+once. The previous piece returns to your hand. Aim away from workstations
+or sneak to avoid opening them.
+
 **Shields** work in either hand. Hold right-click to guard and release to
 attack. You can carry a shield in the offhand alongside a sword. Minecraft
 checks facing and applies shield wear. [The shield check](docs/GAMEPLAY_SESSION.md#shields)
