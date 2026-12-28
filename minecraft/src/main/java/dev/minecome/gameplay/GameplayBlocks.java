@@ -146,6 +146,7 @@ public final class GameplayBlocks {
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayMinerals minerals;
+    private volatile GameplayWildlife wildlife;
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
         if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, chest or piston");
@@ -1692,7 +1693,13 @@ public final class GameplayBlocks {
             var world=source.getOverworld();if(serverWorld==null)serverWorld=world;if(serverWorld!=world)throw new IllegalStateException("Block world changed");
             if(!serverInitialized){
                 reconcile(world,true,null);
-                if(worldBlocks)minerals=GameplayMinerals.open(world,save);
+                if(worldBlocks){
+                    var sites=GameplaySurvivalSites.open(world,save);
+                    if(sites!=null){
+                        minerals=new GameplayMinerals(sites,save.id());
+                        wildlife=new GameplayWildlife(sites);
+                    }
+                }
                 serverInitialized=true;
             }
             save.onServerTick(source);
@@ -1770,6 +1777,7 @@ public final class GameplayBlocks {
                     if(!generated.isEmpty()){
                         serverCells.putAll(generated);revision++;publishBuild();
                     }
+                    if(surface instanceof GameplayTerrain terrain)wildlife.tick(world,owner,terrain);
                 }
             }
             refreshPistons(world);
@@ -1941,6 +1949,8 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("pastures",wildlife==null?0:wildlife.visited());
+        j.addProperty("herds_created",wildlife==null?0:wildlife.pairs());
         j.addProperty("mineral_sites",minerals==null?0:minerals.visited());
         j.addProperty("new_mineral_sites",minerals==null?0:minerals.generated());
         j.addProperty("mineral_blocks",minerals==null?0:minerals.blocks());

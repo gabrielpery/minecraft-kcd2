@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Finding livestock on foot
+
+Survival terrain can now populate a pair of sheep, cows, chickens or
+pigs at clear sites. The server checks the floor, neighboring cells,
+player distance, loaded chunks, entities, mob rule and local population.
+Pasture IDs persist alongside the mineral index. The existing mineral-only
+index remains readable. Vanilla controls mob AI, tracking, drops and save
+data. Inspected Yarn 1.21.1+build.3 EntityType.create (72..190),
+SheepEntity.initialize and ServerWorld.spawnEntity.
+
+The two-launch `Test-GameplayTrail.ps1` run used real Survival with
+four additional synthetic terrain tiles, ordinary movement input and
+zero setup commands. After 12.73 m it found six remote mineral cells
+plus two adult sheep, with matching IDs in both worlds and the rendered
+layer. Both sheep and all fifteen cells survived reopening at the same
+position. No second herd or outcrop was generated. Evidence prefix
+`gameplay-trail-20261228-144549`. The isolated block suite passed 152,614
+checks. Live KCD2 scenery and other generated species remain separate.
+
 ## Redstone ore in Survival
 
 Redstone is now one of the regional ore rolls. Both stone and deepslate

@@ -2158,6 +2158,16 @@ storage dwell; see [the evidence](PROGRESS.md#persistent-storage-barrels).
 
 ## Livestock
 
+In a [Survival start](#survival-start) world, explore on foot to find
+small pastures. The first possible sheep pair is about 16 m east of the
+original spawn, cows to the west, chickens to the north and pigs to the
+south. The ground must be loaded, clear and fairly level. The game skips
+crowded areas and respects `doMobSpawning`. Each pasture generates once.
+Animals can wander, breed or die. KCD2 props outside the ground samples
+can still overlap them.
+
+Spawn eggs also work in Play.
+
 Select a plain cow, mooshroom, sheep, pig, chicken, rabbit or goat egg.
 Right-click clear captured ground or the face of a placed block with
 enough room for the animal. In Survival you can get a cow egg with

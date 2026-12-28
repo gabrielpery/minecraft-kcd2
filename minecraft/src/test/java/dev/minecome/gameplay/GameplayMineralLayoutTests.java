@@ -56,29 +56,59 @@ final class GameplayMineralLayoutTests {
     private static void savedSites(){
         var data=new net.minecraft.nbt.NbtCompound();
         data.putUuid("owner",WORLD);data.putInt("schema",1);data.putIntArray("sites",new int[]{});
-        var sites=GameplayMineralSites.read(data,WORLD);
-        int a=GameplayMineralSites.index(-1023,1023),b=GameplayMineralSites.index(1023,-1023);
+        var sites=GameplaySurvivalSites.read(data,WORLD);
+        int a=GameplaySurvivalSites.index(-1023,1023),b=GameplaySurvivalSites.index(1023,-1023);
         sites.record(b);sites.record(a);
         check(sites.isDirty()&&a!=b&&sites.size()==2,"Distinct site extrema persisted");
         var record=sites.writeNbt(new net.minecraft.nbt.NbtCompound(),null);
-        var copy=GameplayMineralSites.read(record,WORLD);
-        check(copy.generated(a)&&copy.generated(b)&&!copy.generated(GameplayMineralSites.index(0,0))&&
+        var copy=GameplaySurvivalSites.read(record,WORLD);
+        check(copy.generated(a)&&copy.generated(b)&&!copy.generated(GameplaySurvivalSites.index(0,0))&&
                 !copy.isDirty()&&Arrays.equals(record.getIntArray("sites"),new int[]{a,b}),"Reload sorted depleted sites");
         invalid(()->copy.record(a));
         invalid(()->copy.record(a+1));
-        invalid(()->GameplayMineralSites.index(0,1));
-        invalid(()->GameplayMineralSites.index(-1026,0));
-        invalid(()->GameplayMineralSites.read(record,new UUID(2,1)));
+        invalid(()->GameplaySurvivalSites.index(0,1));
+        invalid(()->GameplaySurvivalSites.index(-1026,0));
+        invalid(()->GameplaySurvivalSites.read(record,new UUID(2,1)));
         for(int[] ids:List.of(new int[]{b,b},new int[]{a-1},new int[]{-1},new int[]{Integer.MAX_VALUE},new int[32769])){
             data.putIntArray("sites",ids);
-            invalid(()->GameplayMineralSites.read(data,WORLD));
+            invalid(()->GameplaySurvivalSites.read(data,WORLD));
         }
-        data.putString("sites","0");invalid(()->GameplayMineralSites.read(data,WORLD));
-        record.putInt("schema",2);invalid(()->GameplayMineralSites.read(record,WORLD));
+        data.putString("sites","0");invalid(()->GameplaySurvivalSites.read(data,WORLD));
+        record.putInt("schema",2);invalid(()->GameplaySurvivalSites.read(record,WORLD));
     }
+    private static void pastures(){
+        var sites=new net.minecraft.nbt.NbtCompound();
+        sites.putUuid("owner",WORLD);sites.putInt("schema",1);sites.putIntArray("sites",new int[0]);
+        var index=GameplaySurvivalSites.read(sites,WORLD);
+        check(index.pastures()==0,"Old mineral data does not imply old livestock");
+        int id=GameplaySurvivalSites.pastureIndex(2,0);
+        index.populate(id);invalid(()->index.populate(id));invalid(()->index.populate(GameplaySurvivalSites.index(0,0)));
+        var record=index.writeNbt(new net.minecraft.nbt.NbtCompound(),null);
+        var copy=GameplaySurvivalSites.read(record,WORLD);
+        check(!copy.isDirty()&&copy.populated(id)&&copy.pastures()==1&&copy.size()==0,"Pastures persist independently of mineral depletion");
+        record.putIntArray("pastures",new int[]{id,id});invalid(()->GameplaySurvivalSites.read(record,WORLD));
+        record.putIntArray("pastures",new int[]{0});invalid(()->GameplaySurvivalSites.read(record,WORLD));
+        record.putInt("schema",1);invalid(()->GameplaySurvivalSites.read(record,WORLD));
+        invalid(()->GameplaySurvivalSites.pastureIndex(Integer.MAX_VALUE,0));
+        check(GameplayPasture.kind(2,0)==GameplayPasture.Species.SHEEP&&
+                GameplayPasture.kind(-2,0)==GameplayPasture.Species.COW&&
+                GameplayPasture.kind(0,2)==GameplayPasture.Species.PIG&&
+                GameplayPasture.kind(0,-2)==GameplayPasture.Species.CHICKEN,"Four directions, four species");
+        for(int x=-32;x<=32;x++)for(int z=-32;z<=32;z++)if(GameplayPasture.kind(x,z)!=null)
+            check(x%3!=0||z%3!=0,"Pastures do not occupy mineral sites");
+        var flat=new Tile(2,0,(x,z)->64.23);
+        var pair=GameplayPasture.choose(flat,2,0,4.5,0,s->s.z()>0);
+        check(pair!=null&&pair.first().y()==64.23&&pair.first().z()>0&&pair.second().z()>0&&
+                pair.second().x()-pair.first().x()>=2,"Spawn two separated animals on a fractional shelf");
+        check(GameplayPasture.choose(flat,2,0,16,0,s->true)==null,"Keep player clear");
+        check(GameplayPasture.choose(flat,2,0,4,0,s->false)==null,"No room to spawn");
+        check(GameplayPasture.choose(flat,4,0,4,0,s->true)==null,"No terrain beneath herd");
+        check(GameplayPasture.choose(new Tile(2,0,(x,z)->x%2==0?62:64),2,0,0,0,s->true)==null,"Cliff edges excluded");
+    }
+
     static int run(){
         checks=0;
-        savedSites();
+        savedSites();pastures();
         var search=Map.of(new Cell(0,64,0),STONE,new Cell(0,64,2),IRON,new Cell(0,64,-2),COAL,
                 new Cell(1,64,0),"minecraft:deepslate_iron_ore",new Cell(51,64,0),"minecraft:diamond_ore",
                 new Cell(-1,64,0),"minecraft:nether_quartz_ore");

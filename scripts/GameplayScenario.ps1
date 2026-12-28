@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','ore','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','ore','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -44,6 +44,15 @@ function Invoke-MineComeGameplayScenario {
    }
   }
  }
+ if($Phase -ceq 'trail'){
+  # Four successive exploration admissions, each on its original 8 m lattice.
+  for($i=1;$i -le 4;$i++){
+   $tile=New-HudGroundMovementPatch ([Guid]::NewGuid().ToString('N')) -WideWalking
+   $tile.center.x+=8*$i
+   foreach($point in $tile.points){$point.x+=8*$i}
+   $tile|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath (Join-Path $directory "trail-$i.json") -Encoding utf8NoBOM
+  }
+ }
  if($Phase -ceq 'travel'){
   # Raise one vertex away from spawn. The four-corner average of
   # (-2,1) now gives an uneven column at Y=64.1175.
@@ -68,6 +77,7 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
+  if($Phase -ceq 'trail'){$arguments.Explore=$true}
   if($Phase -cin 'pearl','throwing'){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {

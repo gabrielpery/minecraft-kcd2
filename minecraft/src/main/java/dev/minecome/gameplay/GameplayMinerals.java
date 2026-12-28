@@ -20,17 +20,13 @@ import java.util.UUID;
 /** At most one site in the nearest 24 m region. Never request a chunk or
  * terrain tile to generate resources. All world access is server-thread. */
 final class GameplayMinerals {
-    private final GameplayMineralSites sites;
+    private final GameplaySurvivalSites sites;
     private final UUID owner;
     private int cached=-1,retry;
     private volatile long deferred;
     private volatile int generated,blocks,total;
 
-    private GameplayMinerals(GameplayMineralSites sites,UUID owner){this.sites=sites;this.owner=owner;total=sites.size();}
-    static GameplayMinerals open(ServerWorld world,GameplayWorld save){
-        var data=GameplayMineralSites.open(world,save);
-        return data==null?null:new GameplayMinerals(data,save.id());
-    }
+    GameplayMinerals(GameplaySurvivalSites sites,UUID owner){this.sites=sites;this.owner=owner;total=sites.size();}
     int visited(){return total;}
     int generated(){return generated;}
     int blocks(){return blocks;}
@@ -44,7 +40,7 @@ final class GameplayMinerals {
         if(player.getWorld()!=world||!player.isAlive()||player.isSpectator())return Map.of();
         int tx=nearest(player.getX()),tz=nearest(player.getZ());
         if(Math.abs(tx)>GameplayTerrain.MAX_TILE_OFFSET||Math.abs(tz)>GameplayTerrain.MAX_TILE_OFFSET)return Map.of();
-        int key=GameplayMineralSites.index(tx,tz);
+        int key=GameplaySurvivalSites.index(tx,tz);
         if(key==cached)return Map.of();
         if(retry>0){retry--;return Map.of();}
         if(sites.generated(key)){cached=key;return Map.of();}
