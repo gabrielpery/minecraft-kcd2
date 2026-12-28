@@ -168,7 +168,7 @@ public final class GameplayBlocks {
     private long endedAttackAt,finalStrikeAt;
     private long bedUses,bedSpawnRequest;
     private long finalStrikes,partialReleases;
-    private long equipmentUses,equipmentRefusals;
+    private long equipmentUses,equipmentRefusals,pearlUses,pearlRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
@@ -377,7 +377,7 @@ public final class GameplayBlocks {
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
             if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
                     rangedUse.event(client,event,allowed)||shieldUse.event(client,event,allowed)||
-                    (down&&equip(client,allowed))){
+                    (down&&instantItem(client,allowed))){
                 right=false;return;
             }
         }
@@ -410,18 +410,25 @@ public final class GameplayBlocks {
     /** Yarn 1.21.1 ArmorItem.use and ElytraItem.use call Equipment.equipAndSwap.
      * Let the vanilla use packet enforce slots, binding and item components.
      * Holding the same button cannot immediately swap the old item back. */
-    private boolean equip(MinecraftClient c,boolean allowed){
+    private boolean instantItem(MinecraftClient c,boolean allowed){
         if(!worldBlocks||c.player==null)return false;
         var stack=c.player.getMainHandStack();
-        if(stack.isEmpty()||!(stack.isOf(Items.ELYTRA)||
+        // EnderPearlItem.use (1.21.1+build.3, 0..137) owns cooldown,
+        // sound, projectile creation, usage stat and Survival decrement.
+        boolean pearl=stack.isOf(Items.ENDER_PEARL);
+        if(stack.isEmpty()||!(pearl||stack.isOf(Items.ELYTRA)||
                 stack.getItem() instanceof ArmorItem armor&&armor.getSlotType()!=EquipmentSlot.BODY))return false;
         equipmentPress=true;
         if(!allowed||c.interactionManager==null||!c.player.isAlive()||c.player.isSpectator()||c.player.isUsingItem()||
-                c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()){
-            equipmentRefusals++;return true;
+                c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||
+                pearl&&(!GameplayProjectiles.readyForDraw(c)||
+                c.player.getItemCooldownManager().isCoolingDown(Items.ENDER_PEARL))){
+            if(pearl)pearlRefusals++;else equipmentRefusals++;
+            return true;
         }
         var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
-        if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
+        if(pearl){if(result.isAccepted())pearlUses++;else pearlRefusals++;}
+        else if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
         if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
         return true;
     }
@@ -1903,6 +1910,7 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
         j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);
         j.addProperty("water_flows",waterFlows);

@@ -1,0 +1,70 @@
+package dev.minecome.hud;
+
+import com.google.gson.*;
+import dev.minecome.gameplay.GameplayCombatProtocol;
+import dev.minecome.gameplay.GameplayCombatSnapshot;
+import dev.minecome.gameplay.GameplayMode;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Isolated host for real thrown-item ticks. Operates only on the worker's
+ * fixture directory. Emits clear traces and, on request, one wall in the
+ * middle of the first projectile's second segment. Never reports damage. */
+final class GameplayThrowPeer {
+    private final GameplayScenarioFixture.Setup setup;
+    private final boolean wall;
+    private final Map<String,Integer> segments=new HashMap<>();
+    private long trace;
+    GameplayThrowPeer(GameplayScenarioFixture.Setup setup,boolean wall){
+        if(!GameplayMode.throwingScenario(System.getProperties())||
+                !setup.mode().equals(System.getProperty("minecome.gameplayFixture")))
+            throw new IllegalArgumentException("Throw peer requires the standalone scenario");
+        this.setup=setup;this.wall=wall;
+    }
+    private JsonObject header(String kind,long sequence){
+        var j=GameplayCombatProtocol.identity(setup.identity(),setup.save().id().toString(),setup.movement().surface(),kind);
+        j.addProperty("seq",sequence);j.addProperty("utc_ms",System.currentTimeMillis());return j;
+    }
+    private boolean send(String file,JsonObject j)throws Exception{
+        var path=setup.directory().resolve(file);var temp=path.resolveSibling(file+".fixture.tmp");
+        Files.writeString(temp,j.toString());
+        return HudFixtureCameraFiles.replace(temp,path);
+    }
+    void step(long sequence)throws Exception{
+        var state=header("minecome_gameplay_combat_host_v1",sequence);
+        state.add("actors",new JsonArray());state.add("hurts",new JsonArray());state.addProperty("hit_ack",0);
+        send("host-combat.json",state);
+        var text=GameplayCombatSnapshot.read(setup.directory().resolve("projectiles.json"));
+        if(text==null)return;
+        var message=JsonParser.parseString(text).getAsJsonObject();
+        long next=message.get("seq").getAsLong();
+        if(next==trace)return;
+        if(next!=trace+1)throw new IOException("Out-of-order projectile segment");
+        var expected=GameplayCombatProtocol.identity(setup.identity(),setup.save().id().toString(),setup.movement().surface(),
+                "minecome_gameplay_projectiles_guest_v1");
+        for(var entry:expected.entrySet())if(!entry.getValue().equals(message.get(entry.getKey())))
+            throw new IOException("Throw identity changed: "+entry.getKey());
+        var q=message.getAsJsonObject("request");
+        String shot=q.get("projectile").getAsString();int segment=q.get("segment").getAsInt();
+        if(!q.get("operation").getAsString().equals("trace")||q.get("damage_mc").getAsDouble()!=0||
+                q.get("actor_token").getAsInt()!=0||!shot.matches("[0-9a-f]{32}")||
+                segment!=segments.getOrDefault(shot,0)+1)throw new IOException("Unexpected attack or repeated segment");
+        boolean hit=wall&&next==2&&segment==2;
+        var from=q.getAsJsonObject("from");var at=q.getAsJsonObject("to").deepCopy();
+        var normal=new JsonObject();
+        for(String axis:new String[]{"x","y","z"}){
+            normal.addProperty(axis,hit&&axis.equals("x")?1:0);
+            if(hit)at.addProperty(axis,(at.get(axis).getAsDouble()+from.get(axis).getAsDouble())*.5);
+        }
+        var reply=new JsonObject();reply.addProperty("operation","trace");reply.addProperty("projectile",shot);
+        reply.addProperty("segment",segment);reply.addProperty("result",hit?"scenery":"clear");
+        reply.addProperty("reason","");reply.addProperty("actor_token",0);
+        reply.add("contact",at);reply.add("normal",normal);
+        for(String key:new String[]{"actor","before","after"})reply.add(key,JsonNull.INSTANCE);
+        var answer=header("minecome_gameplay_projectiles_host_v1",next);
+        answer.add("request_utc_ms",message.get("utc_ms"));answer.add("reply",reply);
+        if(send("host-projectiles.json",answer)){segments.put(shot,segment);trace=next;}
+    }
+}

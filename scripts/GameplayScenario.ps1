@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','pearl','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -34,6 +34,7 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
+  if($Phase -ceq 'pearl'){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}

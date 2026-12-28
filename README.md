@@ -187,6 +187,9 @@ to find your coordinates, land on captured terrain and return. Minecraft
 underfoot. [Isolated Minecraft checks](docs/PROGRESS.md#travel-commands)
 verified safe landings, refusals, walking after a trip and reopening at the
 saved position. The two-game camera check for these commands is pending.
+[Ender pearls](docs/GAMEPLAY_SESSION.md#ender-pearls) can also take you to
+nearby dry ground and raised blocks. Stay still for the landing. Minecraft
+applies its usual damage, and a failed throw can still cost a pearl.
 
 The [`-Flight` profile](docs/GAMEPLAY_SESSION.md#creative-flight) adds vanilla
 Creative flight: double-Space toggles flying, Space/Shift rises/descends, WASD moves

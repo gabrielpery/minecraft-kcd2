@@ -68,6 +68,22 @@ public final class GameplayWorldTests {
         profile.remove("minecome.gameplayProjectileFixture");reject(()->GameplayMode.requireExclusive(profile),"Crossbow fixture cannot bypass projectile owner");
         profile.setProperty("minecome.gameplayProjectileFixture","true");profile.remove("minecome.gameplayBowFixture");reject(()->GameplayMode.requireExclusive(profile),"Projectile fixture cannot bypass bow owner");profile.remove("minecome.gameplayProjectileFixture");profile.remove("minecome.gameplayCrossbowFixture");
         check(!GameplayMode.rangedUseEnabled(profile),"Ordinary standalone does not admit connected bow input");profile.remove("minecome.gameplayStandalone");profile.remove("minecome.gameplayFixture");check(GameplayMode.rangedUseEnabled(profile),"Connected Combat owns production bows");
+        check(!GameplayMode.throwingScenario(profile),"Connected gameplay cannot synthesize throw receipts");
+        var thrown=new java.util.Properties();
+        for(String name:new String[]{"gameplay","gameplayStandalone","gameplayWorldBlocks","gameplayCombat"})
+            thrown.setProperty("minecome."+name,"true");
+        for(String scenario:new String[]{"pearl","pearl-reopen"}){
+            thrown.setProperty("minecome.gameplayFixture",scenario);
+            check(GameplayMode.throwingScenario(thrown)&&!GameplayMode.projectileFixtureEnabled(thrown),
+                    "Dedicated throw peer for "+scenario);
+            for(String name:thrown.stringPropertyNames()){
+                var incomplete=(java.util.Properties)thrown.clone();
+                incomplete.remove(name);
+                check(!GameplayMode.throwingScenario(incomplete),"Throw peer needs "+name);
+            }
+        }
+        thrown.setProperty("minecome.gameplayFixture","combat");
+        check(!GameplayMode.throwingScenario(thrown),"Throw peer unavailable to the combat fixture");
         Path root=Files.createTempDirectory("minecome-gameplay-world-").toRealPath();
         Path saves=root.resolve("instance/saves");
         var fresh=GameplayWorld.prepare(saves,root);

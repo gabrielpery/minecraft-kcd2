@@ -41,7 +41,12 @@ final class GameplayWorkstationFiles {
         p.addProperty("patch_run",movement.surface().run());p.addProperty("patch_sha256",movement.surface().sha256());
         p.addProperty("target_pid",identity.targetPid());p.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));
         p.addProperty("seq",sequence);p.addProperty("utc_ms",System.currentTimeMillis());
-        p.add("forward",vector(new Vec3d(f.x,-f.z,0)));p.add("up",vector(new Vec3d(0,0,1)));
+        // Include real pitch for thrown items. The host basis is X,-Z,Y.
+        // Rotate up with the sightline so the reader can validate both axes.
+        f=f.normalize();double h=f.horizontalLength();
+        if(!(h>1e-6))throw new IllegalArgumentException("Missing fixture heading");
+        p.add("forward",vector(new Vec3d(f.x,-f.z,f.y)));
+        p.add("up",vector(new Vec3d(-f.x*f.y/h,f.z*f.y/h,h)));
         Path temp=directory.resolve("host-view-fixture.tmp");Files.writeString(temp,p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
         return HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json"));
     }

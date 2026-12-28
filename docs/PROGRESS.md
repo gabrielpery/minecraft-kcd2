@@ -1,5 +1,11 @@
 # MineCome progress — 2026-12-28
 
+## Ender pearl travel
+
+Play uses EnderPearlItem.use and the vanilla EnderPearlEntity collision path. Minecraft owns the cooldown, decrement, damage, death and respawn. A landing requires a fresh world and a clear loaded player footprint on dry ground. Ground hits on top of construction can land there, while walls use the near side. Use /minecome back after a successful trip.
+
+Inspected Yarn 1.21.1+build.3 EnderPearlItem, EnderPearlEntity.onCollision (110, 240..284), ThrownEntity.tick (11..27), ProjectileUtil and FlyingItemEntityRenderer. The build passed 81 world, 326 movement and 149,701 block checks. scripts/Test-GameplayPearl.ps1 ran two Minecraft Survival launches in `gameplay-pearl-20261228-133220-15ccd6e155514cda98cab53b6c706eeb` with a simulated host. Confirmed five actual throws and 19 traces. Tested a duplicate click during cooldown, ground and raised landings, an out-of-area throw without displacement, a command-free reload on the raised block, a wall contact and lethal damage followed by normal respawn. Random mob spawning was off only in these test saves. The two-launch command travel and trident regressions passed. A frame near launch showed an oversized pearl. Presentation at close range and KCD2 scenery need further verification.
+
 ## Connected trident check
 
 The native combat fixture can run two distinct Loyalty III throws in a

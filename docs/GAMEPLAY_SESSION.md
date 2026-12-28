@@ -543,6 +543,22 @@ server with a disposable save. On a fresh supported KCD2 world, add
 -Metres 96 -MeasureStarts` to check both cameras after landing and
 return. Run the circuit check separately.
 
+## Ender pearls
+
+Select an Ender pearl and right-click to throw. In a test world you can use
+`/give @s ender_pearl 4`. Aim at nearby dry ground or a block's top and
+stand still as the pearl lands. The player needs clear standing room on a
+loaded, supported surface. A wall stops the throw on the near side. An
+unsafe landing or flight out of captured terrain spends the thrown pearl
+in Survival and leaves the player where they are. `/minecome back` returns
+to the last successful departure.
+
+Minecraft handles the item cooldown, ordinary five points of fall damage
+before mitigation, possible endermite, and death or respawn. Avoid testing
+on low health. A throw still in flight ends when the session closes.
+`./scripts/Test-GameplayPearl.ps1` runs two isolated Survival launches with
+a simulated scenery trace. A connected native throw still needs verification.
+
 ## Type Minecraft commands from KCD2
 
 `-Chat` includes walking and blocks and selects input protocol 6. It uses a

@@ -10,6 +10,8 @@ import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.mob.PillagerEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
+import net.minecraft.entity.projectile.ProjectileEntity;
+import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.TypeFilter;
 import net.minecraft.util.math.Box;
@@ -44,12 +46,13 @@ public final class GameplayProjectileRenderer {
                 !finite(origin)||!Float.isFinite(tickDelta))return List.of();
         var bounds=new Box(origin.x-MAX_DISTANCE,origin.y-MAX_DISTANCE,origin.z-MAX_DISTANCE,
                            origin.x+MAX_DISTANCE,origin.y+MAX_DISTANCE,origin.z+MAX_DISTANCE);
-        var candidates=new ArrayList<PersistentProjectileEntity>();
+        var candidates=new ArrayList<ProjectileEntity>();
         // The bounded spatial query includes only actual client-tracked entities.
         // A tracked pillager can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
-        world.collectEntitiesByType(TypeFilter.instanceOf(PersistentProjectileEntity.class),bounds,
-            projectile->projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
+        world.collectEntitiesByType(TypeFilter.instanceOf(ProjectileEntity.class),bounds,
+            projectile->(projectile instanceof PersistentProjectileEntity||projectile instanceof EnderPearlEntity)&&
+                        projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
                         projectile instanceof ArrowEntity&&projectile.getOwner() instanceof PillagerEntity mob&&
                         !mob.isRemoved()&&world.getEntityById(mob.getId())==mob)&&
@@ -57,8 +60,8 @@ public final class GameplayProjectileRenderer {
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
                 GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0),
             candidates,MAX_PROJECTILES);
-        candidates.sort(Comparator.comparingDouble((PersistentProjectileEntity projectile)->projectile.squaredDistanceTo(origin))
-            .thenComparingInt(PersistentProjectileEntity::getId));
+        candidates.sort(Comparator.comparingDouble((ProjectileEntity projectile)->projectile.squaredDistanceTo(origin))
+            .thenComparingInt(ProjectileEntity::getId));
         var submitted=new ArrayList<Projectile>(candidates.size());var dispatcher=client.getEntityRenderDispatcher();
         for(var projectile:candidates){
             var owner=projectile.getOwner();

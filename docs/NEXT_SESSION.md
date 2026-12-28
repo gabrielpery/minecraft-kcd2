@@ -30,7 +30,8 @@ repeaters, [comparators](GAMEPLAY_SESSION.md#comparators),
 [waterlogged building shapes](GAMEPLAY_SESSION.md#water-and-irrigation),
 [swimming](PROGRESS.md#swimming-in-player-built-water),
 [oak and birch trees](GAMEPLAY_SESSION.md#trees),
-[bed checkpoints](GAMEPLAY_SESSION.md#beds) and
+[bed checkpoints](GAMEPLAY_SESSION.md#beds),
+[Ender pearls](GAMEPLAY_SESSION.md#ender-pearls) and
 [lava generators](GAMEPLAY_SESSION.md#lava-and-cobblestone). See the
 [lava checks](PROGRESS.md#lava-and-renewable-cobblestone) and
 [glass and mining checks](PROGRESS.md#glass-water-and-survival-mining). Read the

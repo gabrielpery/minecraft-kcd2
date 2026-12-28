@@ -13,6 +13,15 @@ public final class GameplayMode {
         Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&
         "combat".equals(properties.getProperty("minecome.gameplayFixture"));}
+    /** The isolated throwing scenario uses the live trace protocol. It has
+     * no actors and cannot acknowledge a damage transaction. */
+    public static boolean throwingScenario(Properties properties){
+        return "true".equals(properties.getProperty("minecome.gameplay"))&&
+                "true".equals(properties.getProperty("minecome.gameplayStandalone"))&&
+                "true".equals(properties.getProperty("minecome.gameplayCombat"))&&
+                "true".equals(properties.getProperty("minecome.gameplayWorldBlocks"))&&
+                Set.of("pearl","pearl-reopen").contains(properties.getProperty("minecome.gameplayFixture",""));
+    }
     public static boolean projectileFixtureEnabled(Properties properties){return bowFixtureEnabled(properties)&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileFixture","false"));}
     public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&!Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"));}

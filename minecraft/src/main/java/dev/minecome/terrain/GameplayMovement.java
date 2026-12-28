@@ -77,10 +77,11 @@ public final class GameplayMovement {
     private Observation lastAlive;private volatile Observation deathAnchor;
     private volatile RespawnStep respawnStep;
     private record TravelStep(long epoch,Observation origin,GameplayBoundary.Motion target,
-                              GameplayCameraCollision.Snapshot collision,long at){}
+                              GameplayCameraCollision.Snapshot collision,long at,boolean pearl){}
     private volatile TravelStep travel;
     private volatile long departureSent,arrivalSent,travelConfirmed,departureAck,arrivalAck;
     private volatile long commandTravels,commandRefusals;
+    private volatile long pearlTravels,pearlRefusals,pearlDeaths;
     private volatile String lastRefusal;
     private boolean ordinaryGroundSent;
     private Vec3d previousTrip; // integrated server only, after arrival
@@ -201,25 +202,83 @@ public final class GameplayMovement {
      * Only publish() selects the frozen host pose during the handshake. */
     public boolean commandTeleport(ServerPlayerEntity player,net.minecraft.server.world.ServerWorld world,
             Vec3d target,java.util.function.BooleanSupplier vanilla)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        String reason=travelOriginRefusal(player,world);
+        if(reason==null)reason=GameplayCommandTravel.refusal(player,committedSurface,blocks,target);
+        if(reason!=null)throw refuseCommand(reason);
+        var collision=collisionSnapshot();
+        if(!vanilla.getAsBoolean())return false;
+        beginTravel(player,collision,false);
+        return true;
+    }
+    private String travelOriginRefusal(ServerPlayerEntity player,net.minecraft.server.world.ServerWorld world){
         if(server==null||!server.isOnThread())throw new IllegalStateException("Teleport outside the owning server");
         if(!worldBlocks||blocks==null||!ready()||!teleported.get()||failure.get()!=null||
                 player!=serverPlayer||world!=serverWorld||player.getWorld()!=world||player.getServer()!=server||
                 server.getPlayerManager().getPlayer(playerId)!=player||!GroundCollision.matches(world,serverSurface,true))
-            throw refuseCommand("Teleport requires the active captured Overworld.");
+            return "Teleport requires the active captured Overworld.";
         if(deathAnchor!=null||respawnStep!=null||travel!=null||admission!=null||serverAdmission!=null||
                 serverSurface!=committedSurface||surface!=committedSurface||lifecycleEpoch>=10_000_000)
-            throw refuseCommand("Wait for the current world transition to finish.");
+            return "Wait for the current world transition to finish.";
         var origin=lastAlive;
         if(!ordinaryGroundSent||origin==null||origin.player()!=player||!origin.grounded()||
                 origin.flying()||origin.falling()||origin.gliding()||distance(origin.motion(),motion(player))>.01)
-            throw refuseCommand("Stand still on the ground before teleporting.");
-        String reason=GameplayCommandTravel.refusal(player,committedSurface,blocks,target);
-        if(reason!=null)throw refuseCommand(reason);
-        var collision=collisionSnapshot();
-        if(!vanilla.getAsBoolean())return false;
-        travel=new TravelStep(++lifecycleEpoch,origin,motion(player),collision,System.nanoTime());
+            return "Stand still on the ground before teleporting.";
+        return null;
+    }
+    private void beginTravel(ServerPlayerEntity player,GameplayCameraCollision.Snapshot collision,boolean pearl){
+        travel=new TravelStep(++lifecycleEpoch,lastAlive,motion(player),collision,System.nanoTime(),pearl);
         requestedStart.set(null);walkRelay.cancel();lastGrounded.set(null);
-        return true;
+    }
+    /** Before vanilla EnderPearlEntity can detach, teleport or damage the
+     * player. Land on the impacted top face or the previous side of a
+     * wall. Never search sideways through an obstacle. */
+    public record PearlLanding(ServerPlayerEntity player,Vec3d target,GameplayCameraCollision.Snapshot collision){}
+    public PearlLanding preparePearl(ServerPlayerEntity player,Vec3d from,net.minecraft.util.hit.HitResult hit){
+        String reason=travelOriginRefusal(player,player.getServerWorld());
+        if(reason!=null)return denyPearl(player,reason);
+        var contact=hit.getPos();
+        var at=hit instanceof net.minecraft.util.hit.BlockHitResult b&&b.getSide()==Direction.UP?contact:from;
+        if(!Double.isFinite(at.x)||!Double.isFinite(at.y)||!Double.isFinite(at.z)||
+                !Double.isFinite(from.y)||!Double.isFinite(contact.y)||!committedSurface.containsFeet(at.x,at.z,.31))
+            return denyPearl(player,"Ender pearl landed outside captured terrain.");
+        var world=player.getServerWorld();
+        for(int x=(int)Math.floor(at.x-.31);x<=Math.floor(at.x+.31);x++)
+            for(int z=(int)Math.floor(at.z-.31);z<=Math.floor(at.z+.31);z++)
+                if(!dev.minecome.gameplay.GameplayChunks.loaded(world,BlockPos.ofFloored(x,at.y,z)))
+                    return denyPearl(player,"Ender pearl needs loaded ground.");
+        double y=blocks.groundForFeet(world,at.x,at.y,at.z,.3);
+        if(!Double.isFinite(y)||y>Math.max(at.y,from.y)+.2||y<Math.min(from.y,contact.y)-1.8)
+            return denyPearl(player,"Ender pearl needs a nearby landing surface.");
+        var target=new Vec3d(at.x,y,at.z);
+        reason=GameplayCommandTravel.refusal(player,committedSurface,blocks,target);
+        if(reason!=null)return denyPearl(player,reason);
+        return new PearlLanding(player,target,collisionSnapshot());
+    }
+    private PearlLanding denyPearl(ServerPlayerEntity player,String reason){
+        pearlRefusals++;
+        if(player==serverPlayer&&player.isAlive())player.sendMessage(net.minecraft.text.Text.literal(reason),true);
+        return null;
+    }
+    public boolean keepPearl(ServerPlayerEntity player,Vec3d position){
+        if(server==null||!server.isOnThread()||player!=serverPlayer||player.getWorld()!=serverWorld||!ready())return false;
+        if(Double.isFinite(position.x)&&Double.isFinite(position.y)&&Double.isFinite(position.z)&&
+                committedSurface.containsFeet(position.x,position.z,0)&&
+                position.y>=committedSurface.heightAt(position.x,position.z)-.1&&
+                position.y<=GameplayBoundary.ceiling(committedSurface)&&
+                dev.minecome.gameplay.GameplayChunks.loaded(player.getWorld(),BlockPos.ofFloored(position)))return true;
+        denyPearl(player,"Ender pearl left captured terrain.");
+        return false;
+    }
+    public void finishPearl(PearlLanding landing){
+        var p=landing.player();
+        if(!server.isOnThread()||p!=serverPlayer||p.getWorld()!=serverWorld)
+            throw new IllegalStateException("Ender pearl owner changed during impact");
+        // Lethal vanilla fall damage goes straight to death/respawn at
+        // the last published host position. Never send a live arrival.
+        if(!p.isAlive()){pearlDeaths++;return;}
+        if(p.squaredDistanceTo(landing.target())>1e-8)
+            throw new IllegalStateException("Ender pearl missed the validated landing");
+        beginTravel(p,landing.collision(),true);
     }
     private com.mojang.brigadier.exceptions.CommandSyntaxException refuseCommand(String message){
         lastRefusal=message;commandRefusals++;
@@ -227,6 +286,8 @@ public final class GameplayMovement {
     }
     public boolean travelPending(){return travel!=null;}
     public long completedTravels(){return commandTravels;}
+    public long completedPearls(){return pearlTravels;}
+    public long deniedPearls(){return pearlRefusals;}
     public long deniedTravels(){return commandRefusals;}
     public record TravelReceipt(long epoch,Vec3d from,Vec3d target,boolean departed,boolean arrivalSent){}
     public TravelReceipt expectedTravel(){
@@ -488,7 +549,7 @@ public final class GameplayMovement {
                 if(arrivalAck==trip.epoch()&&travelConfirmed==trip.epoch()&&o.grounded()){
                     var start=trip.origin().motion();
                     previousTrip=new Vec3d(start.x(),start.y(),start.z());
-                    lastAlive=o;commandTravels++;travel=null;
+                    lastAlive=o;if(trip.pearl())pearlTravels++;else commandTravels++;travel=null;
                 }
             }
             if(!o.alive()&&deathAnchor==null){
@@ -749,6 +810,7 @@ public final class GameplayMovement {
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
         j.addProperty("command_travels",commandTravels);j.addProperty("command_refusals",commandRefusals);
+        j.addProperty("pearl_travels",pearlTravels);j.addProperty("pearl_refusals",pearlRefusals);j.addProperty("pearl_deaths",pearlDeaths);
         if(lastRefusal!=null)j.addProperty("last_travel_refusal",lastRefusal);
         j.addProperty("travel_pending",travelPending());j.addProperty("travel_confirmed_epoch",travelConfirmed);
         j.addProperty("departure_ack_epoch",departureAck);j.addProperty("arrival_ack_epoch",arrivalAck);

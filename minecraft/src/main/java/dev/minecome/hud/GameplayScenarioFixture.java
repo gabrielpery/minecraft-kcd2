@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -51,6 +51,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "travel","travel-reopen" -> new GameplayTravelFixture(setup);
             case "portable","portable-reopen" -> new GameplayPortableFixture(setup);
             case "observer","observer-reopen" -> new GameplayObserverFixture(setup);
+            case "pearl","pearl-reopen" -> new GameplayPearlFixture(setup);
             case "heat" -> new GameplayHeatFixture(setup);
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);
@@ -215,16 +216,18 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     }
     final boolean image(String name){capture=name;return images.containsKey(name);}
     final String captureStage(){return closing||finished||capture==null||queued.contains(capture)?null:capture;}
+    boolean acceptsImage(String name,JsonObject metadata){return true;}
     final void captured(HudReadback.Completed frame){
         String name=captureStage();if(name==null)return;
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
         if(!meta.has("scenario_fixture_stage")||!meta.get("scenario_fixture_stage").getAsString().equals(name)||
                 meta.get("frame_format").getAsInt()!=2||!meta.get("world_block_pixels").getAsBoolean()||
-                !meta.get("world_id").getAsString().equals(setup.save().id().toString()))return;
+                !meta.get("world_id").getAsString().equals(setup.save().id().toString())||!acceptsImage(name,meta))return;
         if(shot.compareAndSet(null,new Shot(name,frame)))queued.add(name);
     }
     // Worker thread, immutable capture only. No client or server calls.
     void measure(String name,HudReadback.Completed frame,JsonObject image){}
+    void publishServices(long sequence)throws Exception{}
     private void writeLoop(){
         long sequence=0;
         try{
@@ -236,6 +239,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
                     measure(next.name(),next.frame(),image);images.put(next.name(),image);
                 }
                 GameplayWorkstationFiles.publishView(setup.directory(),setup.identity(),movement,++sequence,heading);
+                publishServices(sequence);
                 Thread.sleep(25);
             }
         }catch(Exception e){failure.compareAndSet(null,e.toString());}
