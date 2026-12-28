@@ -259,6 +259,9 @@ if($extended){
             if($timing.PSObject.Properties['AdvancedTurnViews'] -and $timing.PSObject.Properties['PoseWake']){
                 $wake=$timing.PoseWake
                 Write-Output "KCD_START_WAKE turn_samples_advanced=$($timing.AdvancedTurnViews) step_samples_advanced=$($timing.AdvancedStepViews) pose_wakes=$($wake.wakes) during_camera_wait=$($wake.cameraInterrupts) timer_arms=$($wake.timerWaits) timer_fires=$($wake.timerFires)"
+                if($wake.PSObject.Properties['walkWakes']){
+                    Write-Output "KCD_WALK_WAKE host_idle=$($wake.walkWakes) late=$($wake.walkLate)"
+                }
             }
             foreach($field in 'server','host','next_camera','sample_age'){
                 $values=@($joined.$field|Sort-Object)

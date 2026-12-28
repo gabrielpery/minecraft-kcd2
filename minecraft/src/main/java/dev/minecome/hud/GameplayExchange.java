@@ -47,7 +47,10 @@ public final class GameplayExchange implements AutoCloseable {
             if(mapping==null)throw new IOException("Missing gameplay exchange "+lane);
             mutex=api.OpenMutex(WinNT.SYNCHRONIZE|WinNT.MUTEX_MODIFY_STATE,false,name+"_lock");
             if(mutex==null)throw new IOException("Missing gameplay exchange lock");
-            if(!pose){
+            if(pose){
+                // Optional. An older host still polls the committed mapping.
+                changed=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_walk");
+            }else{
                 changed=api.OpenEvent(WinNT.SYNCHRONIZE,false,name+(lane==Lane.AIM?"_aim":"_view"));
                 if(changed==null)throw new IOException("Missing gameplay camera event");
             }
@@ -83,6 +86,11 @@ public final class GameplayExchange implements AutoCloseable {
             return true;
         }finally{release();}
     }
+    /** Schedule a read only after the worker committed a continuing stride.
+     * Startup and first-step signals use a separate event on both transports. */
+    public boolean signalWalk(){
+        return lane==Lane.POSE&&changed!=null&&generation>0&&api.SetEvent(changed);
+    }
     public byte[] readCamera()throws IOException {
         if(lane==Lane.POSE||view==null)throw new IOException("No gameplay camera reader");
         if(!acquire(2))return null;
@@ -100,7 +108,7 @@ public final class GameplayExchange implements AutoCloseable {
 
     /** A missed or coalesced wake must not suppress the periodic read. */
     public boolean awaitCamera(int milliseconds)throws IOException {
-        if(changed==null||milliseconds<1||milliseconds>100)throw new IOException("Invalid camera wait");
+        if(lane==Lane.POSE||changed==null||milliseconds<1||milliseconds>100)throw new IOException("Invalid camera wait");
         int result=api.WaitForSingleObject(changed,milliseconds);
         if(result==WinBase.WAIT_OBJECT_0)return true;
         if(result==WinError.WAIT_TIMEOUT)return false;

@@ -609,8 +609,9 @@ tasks.register('gameplayExchangeTest', JavaExec) {
     doFirst {
         def run = project.property('minecomeExchangeTestRun')
         def handoff = project.property('minecomeExchangeHandoff')
-        if (!(run ==~ /[0-9a-f]{32}/) || !(handoff ==~ /[0-9a-f]{32}/) || run == handoff)
+        def walk = project.property('minecomeExchangeWalk')
+        if (![run, handoff, walk].every { it ==~ /[0-9a-f]{32}/ } || [run, handoff, walk].toSet().size() != 3)
             throw new GradleException('Run scripts/Test-GameplayExchange.ps1')
-        args run, new File(project.rootDir.parentFile, "runtime/evidence/exchange-${run}").absolutePath, handoff
+        args run, new File(project.rootDir.parentFile, "runtime/evidence/exchange-${run}").absolutePath, handoff, walk
     }
 }

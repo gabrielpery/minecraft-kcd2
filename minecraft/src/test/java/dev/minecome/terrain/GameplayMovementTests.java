@@ -231,15 +231,15 @@ public final class GameplayMovementTests {
         System.out.println("GameplayMovementTests: "+checks+" checks passed; no games");
     }
     /** Called by Test-GameplayExchange.ps1 with a second, empty live mapping. */
-    public static void mappedWriter(Path evidence,String run)throws Exception{
-        var directory=Files.createDirectory(evidence.resolve("handoff"));
+    public static void mappedWriter(Path evidence,String run,boolean walk)throws Exception{
+        var directory=Files.createDirectory(evidence.resolve(walk?"walking":"handoff"));
         var worker=new GameplayMotionFiles(evidence.getParent().getParent().getParent(),directory,null,run);
         var row=new JsonObject();row.addProperty("run",run);
         worker.ready(row);
         // Deterministic burst before the writer starts. The single next
         // commit must contain the newer observation and the earlier wake.
-        row.addProperty("seq",1);worker.pose(row,true);
-        row.addProperty("seq",2);worker.pose(row,false);
+        row.addProperty("seq",1);worker.pose(row,!walk);
+        row.addProperty("seq",2);worker.pose(row,false,true);
         worker.start();
         long deadline=System.nanoTime()+3_000_000_000L;
         while(!worker.finished()&&!Files.exists(directory.resolve("gameplay-movement-ready.json"))&&System.nanoTime()<deadline)
@@ -247,6 +247,7 @@ public final class GameplayMovementTests {
         worker.close(null);
         while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(1);
         check(worker.finished()&&worker.failure()==null&&worker.writes()==1,"coalesced pose: "+worker.failure());
+        check(worker.strideWakes()==(walk?1:0),"only the non-first motion sends a walk hint");
         check(Files.readString(directory.resolve("gameplay-pose.json")).equals(row.toString()),"archive equals committed pending pose");
     }
     private static void walkRelay(GroundSurface surface,GroundSurface other,GameplayBoundary.Motion origin,GameplayBoundary.Motion moved){
@@ -295,17 +296,18 @@ public final class GameplayMovementTests {
         Path pose=out.resolve("gameplay-pose.json"),ready=out.resolve("gameplay-movement-ready.json");
         var first=new GameplayMotionFiles.Pending("stride",true);
         var ordinary=new GameplayMotionFiles.Pending("tick",false);
-        var continuing=new GameplayMotionFiles.Pending("accepted",false,1_000);
-        check(first.signal(false,20_000)&&first.signal(true,20_000),"first step always wakes after commit");
-        check(!ordinary.signal(true,0)&&!ordinary.signal(false,5),"no wake for a regular tick");
-        check(continuing.signal(true,1_000)&&continuing.signal(true,1_010),"an early mapped stride can wake");
-        check(!continuing.signal(true,999)&&!continuing.signal(true,1_011)&&!continuing.signal(false,1_007),
-                "no extra wake on clock skew, late commit or file transport");
-        check(GameplayMotionFiles.Pending.combine(first,continuing).signal(true,2_000),
+        var continuing=new GameplayMotionFiles.Pending("accepted",false,true);
+        check(first.wake()&&!first.walking(),"first step uses the high-priority signal");
+        check(!ordinary.wake()&&!ordinary.walking(),"no wake for a regular tick");
+        check(continuing.walking()&&!continuing.wake(),"a continuing stride uses only its optional signal");
+        check(new GameplayMotionFiles.Pending("both",true,true).wake()&&
+                !new GameplayMotionFiles.Pending("both",true,true).walking(),"first-step signal takes priority");
+        var combined=GameplayMotionFiles.Pending.combine(first,continuing);
+        check(combined.wake()&&!combined.walking()&&combined.value().equals("accepted"),
                 "a continuing stride cannot cancel an uncommitted first wake");
-        check(!GameplayMotionFiles.Pending.combine(continuing,ordinary).signal(true,1_002),
+        check(!GameplayMotionFiles.Pending.combine(continuing,ordinary).walking(),
                 "a later stationary pose does not inherit the optional stride wake");
-        check(GameplayMotionFiles.Pending.combine(continuing,null)==continuing,"a retry retains its original wake window");
+        check(GameplayMotionFiles.Pending.combine(continuing,null)==continuing,"a retry retains its original hint");
         var overlap=GameplayMotionFiles.Pending.combine(first,ordinary);
         check(overlap.wake()&&overlap.value().equals("tick"),"coalescing keeps the wake and only the new position");
         check(GameplayMotionFiles.Pending.combine(ordinary,first)==first,"a first step replaces an idle update");

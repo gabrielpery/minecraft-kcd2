@@ -1093,7 +1093,9 @@ function Get-GameplayMovementWorker {
                         $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-1),1,10)}
                     }
                     if($idleMs -gt 0){
-                        if($poseSignal -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){$poseSignal.Wait($idleMs)}
+                        if($poseSignal -and $stepCadence -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
+                        $poseSignal.WaitBetweenViews($Exchange.WalkReady,$idleMs,$stopwatch.Elapsed.TotalMilliseconds-$wire.LastViewAt,$viewInterval)
+                    }elseif($poseSignal -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){$poseSignal.Wait($idleMs)}
                         else{Wait-GameplayMovementTick $cancelWait $idleMs}
                     }
                 }

@@ -196,6 +196,36 @@ try{
         }finally{if($writer){$writer.Dispose()};$wake.Dispose();$cts.Dispose()}
         Refuses {[Threading.EventWaitHandle]::OpenExisting($name)}
         $passed+=7
+        $cad=[MineCome.Probes.GameplayPoseSignal]
+        Require ($cad::WalkFits(10,20) -and !$cad::WalkFits(10.001,20) -and
+            $cad::WalkFits(6.66,(1000/60)) -and !$cad::WalkFits(6.67,(1000/60)) -and
+            !$cad::WalkFits(-1,20) -and !$cad::WalkFits(0,[double]::NaN) -and
+            !$cad::WalkFits(0,21) -and !$cad::WalkFits([double]::PositiveInfinity,20)) 'A walk could consume reserved camera time.'
+        $optional=[Threading.AutoResetEvent]::new($true)
+        $stopWalk=[Threading.CancellationTokenSource]::new()
+        $idle=[MineCome.Probes.GameplayPoseSignal]::new($signalRun,$stopWalk.Token.WaitHandle)
+        $first=[Threading.EventWaitHandle]::OpenExisting($name)
+        try{
+            $idle.WaitBetweenViews($optional,1,11,20)
+            Require ($optional.WaitOne(0) -and !$idle.Counters().walkWakes) 'A late step triggered an unpaired request.'
+            [void]$optional.Set();[void]$first.Set()
+            $idle.WaitBetweenViews($optional,2,0,20)
+            Require ($idle.Counters().wakes -eq 1 -and !$idle.Counters().walkWakes) 'A walk superseded a simultaneous first step.'
+            $idle.WaitBetweenViews($optional,2,0,20)
+            Require ($idle.Counters().walkWakes -eq 1 -and !$optional.WaitOne(0)) 'An early walk failed to interrupt idle time exactly once.'
+            # Enter exactly at the last admissible instant. When the
+            # waiter resumes the same deadline must still own this wait.
+            [void]$optional.Set()
+            $arms=$idle.Counters().timerWaits
+            $idle.WaitBetweenViews($optional,3,10,20)
+            $counts=$idle.Counters()
+            Require ($counts.walkLate -eq 1 -and $counts.walkWakes -eq 1 -and $counts.timeouts -eq 2 -and
+                $counts.timerWaits-$arms -le 1) 'A signal crossing the cutoff renewed or interrupted the wait.'
+            [void]$optional.Set();$stopWalk.Cancel()
+            $idle.WaitBetweenViews($optional,2,0,20)
+            Require ($optional.WaitOne(0) -and $idle.Counters().walkWakes -eq 1) 'A walk escaped cancellation.'
+            $passed+=6
+        }finally{$first.Dispose();$idle.Dispose();$stopWalk.Dispose();$optional.Dispose()}
     }
     if($MeasureWaits -and $IsWindows){
         # An idle worker and identical deadlines on this Windows host.

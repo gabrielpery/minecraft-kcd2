@@ -430,11 +430,8 @@ public final class GameplayMovement {
             if(camera.falling()&&dead==null&&transition==null&&worldBlocks)
                 j.addProperty("falling",true);
         }
-        // A view timestamp is a scheduling hint only. Never delay, predict
-        // or change a pose when no current view is available.
-        var recent=early&&level&&!firstStep?views.current(o.utc(),o.at()):null;
-        long requested=recent!=null&&recent.view().utcMs()<=o.utc()?recent.view().utcMs():0;
-        j.add("position",nativePosition(published));files.pose(j,firstStep,requested);
+        j.add("position",nativePosition(published));
+        files.pose(j,firstStep,early&&level&&!firstStep);
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep));

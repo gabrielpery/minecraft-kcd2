@@ -1,5 +1,30 @@
 # MineCome progress — 2026-12-28
 
+## Walking after a camera request
+
+Continuing level steps now signal their own event after a successful mapped
+commit. The host knows the current request time even while the guest has
+only the previous camera. It may leave an idle wait if at least 10 ms
+remains before the next sample. Late notifications keep the original timer.
+First steps still use their priority event. File transport keeps polling for
+continuing steps. No pose content, tick rate or authority checks changed.
+
+- **Windows and Java.** The two-process exchange test coalesced a first
+  step with a newer walking pose and observed one priority wake. An
+  independent stream observed one walking wake and no priority wake. Both
+  returned the newest archived position. The 202 host checks include late
+  hints, turn deadlines, simultaneous events and cancellation. The loopback
+  HTTP suite and 227 movement and 906 HUD checks passed.
+- **Estimated dispatch only.** A phase sweep used the last 63 intervals
+  from the 28 December 02:05 and 27 December 20:24 runs, one possible
+  stride per millisecond and 1 ms of host preparation. Compared with using
+  the previous reply time, the current-request rule advanced modeled sends
+  by another 2.99 and 1.34 ms per stride. The model holds the recorded
+  camera times fixed. Mixing in those recorded HTTP durations estimated
+  0.14 and 0.06 ms extra overlap per stride with the next camera deadline.
+  This is not a measured in-game gain. The next live exploration check
+  reports `KCD_WALK_WAKE` beside `KCD_START_WAKE`.
+
 ## Glass, water and Survival mining
 
 - Stained blocks and panes in all sixteen colors plus tinted glass are

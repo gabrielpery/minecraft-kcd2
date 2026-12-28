@@ -193,8 +193,13 @@ After committing both camera payloads the host signals the camera name
 with suffixes `_aim` and `_view`. Each reader also polls after a bounded
 wait. A new stride wakes the host via `Local\MineComeFirstStride_<run>`
 after a successful commit. A newer unsent pose inherits a pending wake
-without inheriting any older coordinates or time. Events only prompt a
-read. They never grant input, movement or camera authority.
+without inheriting any older coordinates or time. Continuing level steps
+on the mapped transport use a separate auto-reset event, the pose mapping
+name plus `_walk`. The newest unsent pose can cancel this optional hint.
+Only an idle host with at least 10 ms left in its current view interval
+can take the early wake. Normal reads drain the hint. A pending camera,
+cancellation and first steps take priority. Events only prompt a read.
+They never grant input, movement or camera authority.
 
 `gameplay-pose.json` keeps schema 1 and kind
 `minecome_gameplay_pose_v1`: `run`, `world_id`, `target_pid`, string

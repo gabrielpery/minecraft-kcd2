@@ -144,7 +144,8 @@ public final class GameplayExchangeTests {
             if(request!=null)api.CloseHandle(request);
             if(done!=null)api.CloseHandle(done);
         }
-        dev.minecome.terrain.GameplayMovementTests.mappedWriter(root,args[2]);
+        dev.minecome.terrain.GameplayMovementTests.mappedWriter(root,args[2],false);
+        dev.minecome.terrain.GameplayMovementTests.mappedWriter(root,args[3],true);
         System.out.println("JAVA_EXCHANGE_PASS");
     }
 }

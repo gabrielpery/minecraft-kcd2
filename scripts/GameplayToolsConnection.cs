@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.IO;
+using System.Diagnostics;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -114,7 +115,8 @@ namespace MineCome.Probes
         private readonly WaitHandle[] cameraWaits = new WaitHandle[3];
         private readonly WaitHandle[] timedIdle, timedCamera;
         private readonly GameplayDeadline clock;
-        private int timerWaits, timerFires;
+        private int timerWaits, timerFires, walkWakes, walkLate;
+        private readonly WaitHandle[] walking = new WaitHandle[3], timedWalking;
         public GameplayPoseSignal(string run, WaitHandle cancellation)
         {
             if (run == null || run.Length != 32 || !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$"))
@@ -130,17 +132,18 @@ namespace MineCome.Probes
             clock = GameplayDeadline.Open();
             if (clock != null) {
                 timedIdle = new WaitHandle[] { cancellation, ready, clock };
+                timedWalking = new WaitHandle[] { cancellation, ready, null, clock };
                 timedCamera = new WaitHandle[] { cancellation, null, ready, clock };
             }
         }
         // The managed timeout remains in place even if arming fails.
         // A new relative deadline also resets a previous signal when
         // a stride or camera won the last wait.
-        private int WaitEither(WaitHandle[] fallback, WaitHandle[] timed, int milliseconds)
+        private int WaitEither(WaitHandle[] fallback, WaitHandle[] timed, int milliseconds, bool alreadyArmed = false)
         {
-            if (timed == null || milliseconds <= 0 || !clock.Arm(milliseconds))
+            if (timed == null || milliseconds <= 0 || (!alreadyArmed && !clock.Arm(milliseconds)))
                 return WaitHandle.WaitAny(fallback, milliseconds);
-            timerWaits++;
+            if (!alreadyArmed) timerWaits++;
             int which = WaitHandle.WaitAny(timed, milliseconds);
             if (which != timed.Length - 1) return which;
             timerFires++;
@@ -151,6 +154,37 @@ namespace MineCome.Probes
             int which = WaitEither(waits, timedIdle, milliseconds);
             if (which == 1) wakes++;
             else if (which == WaitHandle.WaitTimeout) timeouts++;
+        }
+        // This worker has the dispatch clock. A continuing step may
+        // interrupt idle time only if at least 10 ms of this actual
+        // interval remains. Never put it ahead of a pending reply.
+        public static bool WalkFits(double elapsed, double interval) =>
+            elapsed >= 0 && interval >= 1000d/60 && interval <= 20 && elapsed <= interval - 10;
+
+        public void WaitBetweenViews(WaitHandle stride, int milliseconds, double elapsed, double interval)
+        {
+            if (stride == null || !WalkFits(elapsed, interval)) { Wait(milliseconds); return; }
+            walking[0] = waits[0]; walking[1] = ready; walking[2] = stride;
+            if (timedWalking != null) timedWalking[2] = stride;
+            int previousArms = timerWaits;
+            long start = Stopwatch.GetTimestamp();
+            int which = WaitEither(walking, timedWalking, milliseconds);
+            if (which == 1) wakes++;
+            else if (which == WaitHandle.WaitTimeout) timeouts++;
+            else if (which == 2) {
+                double waited = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (WalkFits(elapsed + waited, interval)) { walkWakes++; return; }
+                // Crossing the cutoff must not produce an extra HTTP
+                // request. Finish the original wait with first-step and
+                // cancellation interrupts still active.
+                walkLate++;
+                int remaining = Math.Max(0, milliseconds - (int)waited);
+                int result = previousArms == timerWaits
+                    ? WaitHandle.WaitAny(waits, remaining)
+                    : WaitEither(waits, timedIdle, remaining, true);
+                if (result == 1) wakes++;
+                else if (result == WaitHandle.WaitTimeout) timeouts++;
+            }
         }
         // Probe between camera receipt polls. A miss is not an idle timeout.
         public bool TryTake()
@@ -175,7 +209,7 @@ namespace MineCome.Probes
             cameraInterrupts++;
             return true;
         }
-        public object Counters() => new { wakes, timeouts, cameraInterrupts, timerWaits, timerFires };
+        public object Counters() => new { wakes, timeouts, cameraInterrupts, timerWaits, timerFires, walkWakes, walkLate };
         public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 
