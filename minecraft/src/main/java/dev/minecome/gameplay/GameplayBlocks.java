@@ -30,6 +30,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.AnvilScreenHandler;
 import net.minecraft.screen.GrindstoneScreenHandler;
+import net.minecraft.screen.SmithingScreenHandler;
 import net.minecraft.screen.EnchantmentScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
 import net.minecraft.screen.BlastFurnaceScreenHandler;
@@ -124,7 +125,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -429,6 +430,7 @@ public final class GameplayBlocks {
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
                     else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
                     else if(GameplayBlocksPalette.grindstoneState(pending.expectedState()))grindstoneOpens++;
+                    else if(pending.expectedState().equals("minecraft:smithing_table"))smithingOpens++;
                     else craftingOpens++;
                 }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
                 else{breaks++;if(!pending.creative())survivalBreaks++;}
@@ -573,7 +575,7 @@ public final class GameplayBlocks {
                 // nearest grid base. Only direct ground hits use this branch.
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
-                if(full||anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)){
+                if(full||anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)?
@@ -680,7 +682,7 @@ public final class GameplayBlocks {
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
-        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
+        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -704,6 +706,13 @@ public final class GameplayBlocks {
         var target=plan.selection().target();
         var handler=player.currentScreenHandler;
         if(plan.expectedState().equals("minecraft:crafting_table"))return handler instanceof CraftingScreenHandler;
+        if(plan.expectedState().equals("minecraft:smithing_table")){
+            // Yarn 1.21.1+build.3 SmithingTableBlock creates a SmithingScreenHandler.
+            // Its inherited canUse checks the world context and player reach.
+            return plan.expectedState().equals(serverCells.get(cell(target)))&&
+                    world.getBlockState(target).isOf(Blocks.SMITHING_TABLE)&&
+                    handler instanceof SmithingScreenHandler smith&&smith.syncId>0&&smith.canUse(player);
+        }
         if(GameplayBlocksPalette.grindstoneState(plan.expectedState())){
             // Yarn GrindstoneBlock.createScreenHandlerFactory and GrindstoneScreenHandler.canUse.
             // The handler owns the inputs. No persistent inventory lives in the block.
@@ -924,6 +933,7 @@ public final class GameplayBlocks {
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
+        j.addProperty("smithing_opens",smithingOpens);
         j.addProperty("button_presses",buttonPresses);
         j.addProperty("lever_toggles",leverToggles);
         j.addProperty("wire_toggles",wireToggles);

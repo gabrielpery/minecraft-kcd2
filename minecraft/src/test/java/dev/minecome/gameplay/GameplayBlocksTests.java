@@ -125,6 +125,7 @@ public final class GameplayBlocksTests {
         enchantingOwnershipTests(root);
         anvilOwnershipTests(root);
         grindstoneOwnershipTests(root);
+        smithingOwnershipTests(root);
         redstoneOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -838,6 +839,30 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt an enchanting setup");
         layout.remove(tableCell);reopened.persist(2,layout);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Removing the table preserves every bookshelf");
+    }
+    private static void smithingOwnershipTests(Path root)throws Exception{
+        String id="minecraft:smithing_table";
+        check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id)&&
+                GameplayBlocksPalette.supportsState(id)&&!GameplayBlocksPalette.requiresBlockEntity(id)&&
+                !GameplayBlocksPalette.containerState(id),"The smithing table is a plain block with temporary inputs");
+        var save=GameplayWorld.prepare(root.resolve("smithing-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var pos=new GameplayBlocksLedger.Cell(0,64,0);
+        var layout=Map.of(pos,id);
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Smithing table survives a checkpoint");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot load the smithing table");
+        for(boolean reopen:List.of(false,true)){
+            check(GameplayBlocksLedger.canReconcileChange(id,id,reopen),"A smithing table can be used repeatedly");
+            for(var other:List.of("minecraft:anvil[facing=east]","minecraft:crafting_table","minecraft:stone"))
+                check(!GameplayBlocksLedger.canReconcileChange(id,other,reopen)&&!GameplayBlocksLedger.canReconcileChange(other,id,reopen),
+                        "No implicit workstation swaps");
+        }
+        for(var suffix:List.of("[]","[facing=west]","[waterlogged=false]","[has_book=true]")){
+            String bad=id+suffix;
+            check(!GameplayBlocksPalette.supportsState(bad),"Reject malformed smithing table");
+            reject(()->ledger.persist(2,Map.of(pos,bad)),"No malformed state in the ownership ledger");
+        }
     }
     private static void grindstoneOwnershipTests(Path root)throws Exception{
         String id="minecraft:grindstone";

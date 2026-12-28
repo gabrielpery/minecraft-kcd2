@@ -49,9 +49,11 @@ Run `scripts/Test-GameplayGrindstone.ps1` for the three isolated checks.
 For the connected test use `-BundleDirectory $bundle` with a fresh tools
 world. Clicks and aiming are scripted. No separate manual retest is pending.
 
-The next suggested workstation is the smithing table. Check template,
-equipment and material order, preservation of names and enchantments,
-armor trim rendering, canceled previews and command-free reload.
+[Smithing](PROGRESS.md#smithing-tables) passed the isolated upgrade, trim,
+cancellation and command-free reload check. Use
+`& ./scripts/Test-GameplaySmithing.ps1 -BundleDirectory $bundle` with the
+loaded development game to check the live screen. Keep Play instances
+separate from these fixtures.
 
 ## Performance checkpoint
 

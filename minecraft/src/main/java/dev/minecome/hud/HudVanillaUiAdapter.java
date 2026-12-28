@@ -39,7 +39,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof EnchantmentScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container && container.getScreenHandler().getRows()==3;}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
@@ -149,6 +149,11 @@ final class HudVanillaUiAdapter {
         if(current instanceof EnchantmentScreen enchanting && (enchanting.getScreenHandler()!=client.player.currentScreenHandler ||
                 enchanting.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Enchanting screen handler ownership changed");
+        // SmithingScreen is a ForgingScreen like AnvilScreen, with template,
+        // base and material slots. It does not acquire anvil text input.
+        if(current instanceof SmithingScreen smith && (smith.getScreenHandler()!=client.player.currentScreenHandler ||
+                smith.getScreenHandler().syncId<=0))
+            throw new IllegalStateException("Smithing screen handler ownership changed");
         // Yarn 1.21.1+build.3 GrindstoneScreen extends HandledScreen. Vanilla
         // returns both temporary inputs on close and awards XP on taking output.
         if(current instanceof GrindstoneScreen grind && (grind.getScreenHandler()!=client.player.currentScreenHandler ||

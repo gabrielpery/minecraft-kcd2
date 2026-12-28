@@ -41,7 +41,7 @@ public final class GameplayBlocksPalette {
                 "cut_sandstone","chiseled_sandstone","smooth_sandstone","red_sandstone","cut_red_sandstone",
                 "chiseled_red_sandstone","smooth_red_sandstone","iron_block","gold_block","diamond_block",
                 "emerald_block","lapis_block","coal_block","netherite_block","quartz_block","redstone_block",
-                "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table"))plain.add("minecraft:"+name);
+                "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table","smithing_table"))plain.add("minecraft:"+name);
         // Minecraft 1.21.1 blockstates/enchanting_table.json and bookshelf.json
         // each have one property-free variant. Only the regular bookshelf occurs
         // in data/minecraft/tags/block/enchantment_power_provider.json.

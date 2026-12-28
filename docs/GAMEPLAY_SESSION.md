@@ -1730,6 +1730,29 @@ The check requires the KCD2 input reader to deliver those edits to the real
 text field. The other clicks and the starting name are scripted. The ordinary
 Play launcher never runs this sequence.
 
+## Smithing tables
+
+1. Place a smithing table, then right-click to open **Upgrade Gear**. In a
+   world with commands you can get one with `/give @s smithing_table`.
+2. For a netherite upgrade, put a netherite upgrade template on the left,
+   diamond equipment in the middle and a netherite ingot on the right.
+   For a trim, use a trim template, a compatible piece of armour and a
+   trim material. A Sentry template and a gold ingot give a gold pattern.
+3. Check the preview before taking the result. Taking it consumes the
+   template and material. Reapplying the same trim and colour gives no
+   output. Close with **E** or **Escape** to return unspent inputs.
+   The table itself has no storage.
+
+Run `& ./scripts/Test-GameplaySmithing.ps1` for a disposable Survival world
+and a second launch without setup commands. The check uses real clicks on
+Minecraft's screen from a scripted guest. It compares slot contents and
+equipment components on the client and integrated server, checks the changed
+colour on the armour stand and verifies the table and inventory after reload.
+Use `-BundleDirectory $bundle` with a fresh, loaded KCD2 tools world for
+the connected version. That version holds the upgrade preview for native
+composition checks and uses a separate disposable instance. Neither test
+requires the regular Play save.
+
 ## Grindstones
 
 1. Right-click captured ground with a grindstone to set it upright.

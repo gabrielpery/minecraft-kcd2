@@ -532,6 +532,24 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Smithing tables
+
+Play can place a smithing table, open Minecraft's **Upgrade Gear** screen
+and perform vanilla upgrades and trims. See [controls and automated
+checks](GAMEPLAY_SESSION.md#smithing-tables).
+
+**Standalone Survival and save reload passed.** The guest placed a table on
+a slope, checked wrong-slot clicks and an incompatible recipe, canceled a
+valid preview and reopened the empty table. It upgraded a diamond chestplate
+and applied a gold Sentry trim. Both peers retained the name, 27 damage,
+prior work cost of 7, Protection III and Unbreaking II. Taking each result
+spent one template and material. A duplicate trim produced no output.
+Movement remained suppressed during the preview. Gold-coloured pixels on
+the stand's chest rose from 1.7% to 13.0%. The command-free launch reopened
+the table and retained the finished item and both leftover ingredients.
+The dedicated KCD2 composition check is pending. Physical input was not
+used. Evidence `gameplay-smithing-20261228-053713-e2a0236fcde44d1c8a27436aa0e4cc39`.
+
 ## Grindstones and experience orbs
 
 Play uses Minecraft's own grindstone screen, repair rules, curse handling

@@ -202,6 +202,12 @@ disenchant it, or an enchanted book to recover a regular book. Take the
 result to release XP orbs. Use an anvil if you want to keep the enchantments.
 See [grindstone controls and tests](docs/GAMEPLAY_SESSION.md#grindstones).
 
+**Smithing tables** use the vanilla **Upgrade Gear** screen. Place a table
+and right-click it. Add the template, equipment and material from left to
+right. You can upgrade diamond gear to netherite or apply an armour trim.
+Check the preview before taking the result.
+See [smithing controls and tests](docs/GAMEPLAY_SESSION.md#smithing-tables).
+
 Furnaces, blast furnaces and smokers use Minecraft's own screens, recipes and
 fuel rules. Use a blast furnace for raw iron or a smoker for raw beef. Each
 takes five seconds at 20 TPS. Right-click the placed block, put the ingredient
@@ -276,7 +282,7 @@ See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
-grindstones, furnaces, blast furnaces, smokers, barrels,
+grindstones, smithing tables, furnaces, blast furnaces, smokers, barrels,
 dry slabs/stairs, fences, walls, buttons, levers, redstone blocks, lamps
 and redstone dust. Place dust on solid Minecraft supports. See
 [redstone and supported surfaces](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).

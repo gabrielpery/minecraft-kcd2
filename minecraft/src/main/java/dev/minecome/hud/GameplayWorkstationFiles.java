@@ -10,7 +10,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 
-/** Fixture worker I/O shared by the anvil and grindstone. Only isolated
+/** Fixture worker I/O shared by the anvil, grindstone and smithing table. Only isolated
  * sessions publish a simulated view. Connected tests keep the live lens. */
 final class GameplayWorkstationFiles {
     private GameplayWorkstationFiles(){}
