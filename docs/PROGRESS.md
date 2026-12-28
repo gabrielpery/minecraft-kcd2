@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## A visible border on the current mining target
+
+The separate Minecraft world layer now draws a bright stroke inside a
+dark one along the actual outline shape. Both use the same depth and
+camera as the model, including rendered block entities. Selection still
+requires the controller's current admitted target. Inspected Yarn
+1.21.1+build.3 `RenderLayer.draw` offsets 0..12, the lines render phase
+and `ShaderProgram` line-width lookup. No new mixin or native binary.
+
+`Test-GameplayWorldBlocks.ps1` passed in real Minecraft, including save
+and reopen (`gameplay-world-blocks-20261228-150712`). Against the same
+oak log without an outline, 1,121 visible wood pixels darkened and 891
+brightened. All 891 bright samples had a dark neighbor within three
+pixels and depth within 3 cm of the wood. Missed, obstructed and stale
+aim produced zero such pairs. The line returned after inventory.
+`Test-GameplayDepth.ps1` also passed foreground terrain occlusion
+(`gameplay-depth-20261228-150923`). This checks the actual layers before
+KCD2 composition. A fresh live comparison of the new colors is pending.
+
 ## TNT bursts at terrain boundaries
 
 A primed charge could leave part of its 0.98 m footprint outside the

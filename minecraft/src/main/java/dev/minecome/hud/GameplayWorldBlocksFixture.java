@@ -11,6 +11,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.math.*;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -27,6 +29,7 @@ public final class GameplayWorldBlocksFixture {
     private static final Vec3d FORWARD=new Vec3d(Math.cos(PITCH),-Math.sin(PITCH),0),UP=new Vec3d(Math.sin(PITCH),Math.cos(PITCH),0);
     private record State(long at,Vec3d position,int selected,String item,List<String> blocks){}
     private record Sample(String stage,HudReadback.Completed frame,GameplayWorldRenderer.View view,BlockPos outlineCell){}
+    private record LogPixel(int pixel,int light,double depth){}
     private final String mode;private final GameplayBlocks blocks;private final GameplayMovement movement;private final GameplayWorld save;
     private final HudInputProtocol.Identity identity;private final Path directory,witness;private final Consumer<JsonObject> completed;
     private final JsonObject expected;private final AtomicReference<State> observed=new AtomicReference<>();private final AtomicBoolean observing=new AtomicBoolean();
@@ -36,6 +39,7 @@ public final class GameplayWorldBlocksFixture {
     private final boolean capacity,capacityResume;
     private int turnFrames,fullFrames,enclosed;
     private byte[] outlineBaseline;private boolean[] outlineMask;private int outlineWidth,outlineHeight;
+    private final List<LogPixel> logPixels=new ArrayList<>();
     private MinecraftServer server;private Object world,player;private UUID playerId;private HudVanillaUiAdapter ui;
     private long begun,stageAt,actionAt,sequence;private int stage,index,ticks;private Vec3d target;private boolean terrainTarget,finished,resumeVerified;private volatile boolean closing,written;private volatile long viewWrites;private JsonObject result;
 
@@ -189,6 +193,10 @@ public final class GameplayWorldBlocksFixture {
             var baseline=images.get("outline_stale");if(!p.getAsJsonObject("outline_view").equals(baseline.getAsJsonObject("outline_view")))throw new IllegalStateException("Outline comparison camera changed: "+name);
             long changed=p.get("outline_changed_pixels").getAsLong(),darkened=p.get("outline_darkened_pixels").getAsLong(),edge=p.get("outline_edge_pixels").getAsLong();
             if(edge<100||outline&&(changed<20||darkened<10||changed>edge*.6||changed>p.get("pixels").getAsLong()*.025)||!outline&&changed>20)throw new IllegalStateException("Outline edge pixel comparison failed: "+name+" changed="+changed+" darkened="+darkened+" edge="+edge);
+            var layer=p.getAsJsonObject("outline_world");
+            int dark=layer.get("dark").getAsInt(),bright=layer.get("bright").getAsInt(),paired=layer.get("paired").getAsInt();
+            if(layer.get("wood").getAsInt()<100||outline&&(dark<40||bright<40||paired<24)||!outline&&(dark!=0||bright!=0))
+                throw new IllegalStateException("Expected a depth-tested two-tone edge only on hover: "+name+" "+layer);
         }
     }}
     private static int count(String name){return name.startsWith("outline_")||Set.of("resumed","inventory","restored").contains(name)?4:name.equals("cleared")||name.equals("empty")?0:ITEMS.indexOf(name)+1;}
@@ -215,6 +223,61 @@ public final class GameplayWorldBlocksFixture {
             if((outlineBaseline[i+3]&255)>=128&&(rgba[i+3]&255)>=128&&oldLight-newLight>=12)darkened++;
         }
         proof.addProperty("outline_edge_pixels",edges);proof.addProperty("outline_changed_pixels",changed);proof.addProperty("outline_darkened_pixels",darkened);proof.addProperty("outline_edge_sha256",HexFormat.of().formatHex(digest.digest()));proof.addProperty("outline_comparison_baseline","outline_stale");
+        proof.add("outline_world",outlineWorld(sample));
+    }
+    /** The PNG can include HUD pixels or pixels with no usable depth. Check the
+     * original premultiplied world plane against the visible oak in the stale
+     * capture. Never require an outline on the back of the cube or empty sky. */
+    private JsonObject outlineWorld(Sample sample){
+        byte[] layers=sample.frame().layersBottomUp();
+        int w=outlineWidth,h=outlineHeight,plane=HudPixels.byteSize(w,h);
+        HudLayerPixels.require(layers,w,h);
+        var raw=ByteBuffer.wrap(layers).order(ByteOrder.LITTLE_ENDIAN);
+        if(sample.stage().equals("outline_stale")){
+            var view=sample.view();var eye=view.origin();var cube=new Box(sample.outlineCell());
+            var right=view.forward().crossProduct(view.up()).normalize();
+            double focal=h/(2*Math.tan(view.verticalFovRadians()/2));
+            for(int i=0;i<outlineMask.length;i++)if(outlineMask[i]){
+                int x=i%w,y=i/w,pixel=(h-1-y)*w+x,offset=4*pixel;
+                if((layers[offset+3]&255)>8||(layers[plane+offset+3]&255)<240)continue;
+                var ray=view.forward().add(right.multiply((x+.5-w*.5)/focal)).add(view.up().multiply((h*.5-y-.5)/focal));
+                var hit=cube.raycast(eye,eye.add(ray.multiply(6)));
+                if(hit.isEmpty())continue;
+                double depth=hit.get().subtract(eye).dotProduct(view.forward());
+                if(atLogDepth(raw.getFloat(2*plane+offset),depth))
+                    logPixels.add(new LogPixel(pixel,light(layers,plane+offset),depth));
+            }
+        }
+        int visible=0,paired=0;
+        var dark=new BitSet();var bright=new BitSet();
+        for(var old:logPixels){
+            int offset=4*old.pixel();
+            if((layers[offset+3]&255)>8||(layers[plane+offset+3]&255)<192||
+                    !atLogDepth(raw.getFloat(2*plane+offset),old.depth()))continue;
+            visible++;
+            int light=light(layers,plane+offset);
+            if(light<=72&&old.light()-light>=20)dark.set(old.pixel());
+            if(light>=160&&light-old.light()>=40)bright.set(old.pixel());
+        }
+        // Require the opposing tones to be neighbours, not unrelated
+        // lighting changes on opposite ends of the projected block.
+        for(int p=bright.nextSetBit(0);p>=0;p=bright.nextSetBit(p+1)){
+            for(int dy=-3;dy<=3;dy++){
+                int row=p+dy*w,other=dark.nextSetBit(Math.max(0,row-3));
+                if(other>=0&&other<=row+3){paired++;break;}
+            }
+        }
+        var j=new JsonObject();j.addProperty("wood",logPixels.size());j.addProperty("with_depth",visible);
+        j.addProperty("dark",dark.cardinality());j.addProperty("bright",bright.cardinality());j.addProperty("paired",paired);
+        return j;
+    }
+    private static int light(byte[] rgba,int offset){
+        return (54*(rgba[offset]&255)+183*(rgba[offset+1]&255)+19*(rgba[offset+2]&255)+128)>>8;
+    }
+    private static boolean atLogDepth(float raw,double expected){
+        // GameplayWorldRenderer uses a 0.05..512 m projection. Compare
+        // positive-forward distances, allowing a small line view offset.
+        return raw>0&&raw<1&&Math.abs(.05*512/(512-raw*(512-.05))-expected)<=.03;
     }
     private static boolean[] edgeMask(GameplayWorldRenderer.View view,BlockPos cell,int width,int height){
         var right=view.forward().crossProduct(view.up()).normalize();double focal=height/(2*Math.tan(view.verticalFovRadians()/2));double[][] corners=new double[8][2];

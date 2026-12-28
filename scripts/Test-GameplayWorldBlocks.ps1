@@ -61,13 +61,27 @@ try{
    }
    if($capture.stage.StartsWith('outline_') -or $capture.stage -ceq 'restored'){
     $baseline=@($f.images|Where-Object stage -CEQ 'outline_stale')[0]
-    if($capture.outline_comparison_baseline -cne 'outline_stale' -or
+    $layer=$capture.outline_world
+    if($capture.metadata.frame_format -ne 2 -or $capture.outline_comparison_baseline -cne 'outline_stale' -or
      ($capture.outline_view|ConvertTo-Json -Depth 8 -Compress) -cne ($baseline.outline_view|ConvertTo-Json -Depth 8 -Compress) -or
      $capture.outline_edge_pixels -ne $baseline.outline_edge_pixels -or $capture.outline_edge_pixels -lt 100){throw 'Outline comparison did not use the same camera/projected cube edge mask.'}
+    # The qualifying pixels must belong to the original log surface in the
+    # unflattened world plane. The HUD and off-cube outlines do not count.
+    if($layer.wood -ne $baseline.outline_world.wood -or $layer.wood -lt 100 -or $layer.wood -gt $capture.outline_edge_pixels -or
+       $layer.with_depth -gt $layer.wood -or $layer.with_depth -lt ($layer.dark+$layer.bright) -or
+       $layer.paired -lt 0 -or $layer.paired -gt $layer.bright){
+     throw "World-layer outline depth or sample counts differ at $($capture.stage)."
+    }
     if($outlined){
      if($capture.outline_changed_pixels -lt 20 -or $capture.outline_darkened_pixels -lt 10 -or
       $capture.outline_changed_pixels -gt $capture.outline_edge_pixels*.6 -or $capture.outline_changed_pixels -gt $capture.pixels*.025){throw 'Actual outline pixels were absent or not localized to cube edges.'}
-    }elseif($capture.outline_changed_pixels -gt 20){throw 'Stale/blocked/missed targeting changed the settled cube-edge pixels.'}
+     if($layer.dark -lt 40 -or $layer.bright -lt 40 -or $layer.paired -lt 24){
+      throw "Expected adjacent dark and bright outline pixels at the log depth in $($capture.stage)."
+     }
+     Write-Output "WORLD_OUTLINE stage=$($capture.stage) dark=$($layer.dark) bright=$($layer.bright) paired=$($layer.paired) depth_samples=$($layer.with_depth)"
+    }elseif($capture.outline_changed_pixels -gt 20 -or $layer.dark -ne 0 -or $layer.bright -ne 0){
+     throw 'Stale/blocked/missed targeting changed the settled cube-edge pixels.'
+    }
    }
   }
   $proofs.Add([pscustomobject]@{phase=$phase;directory=$result[0].EvidenceDirectory;session=$session})

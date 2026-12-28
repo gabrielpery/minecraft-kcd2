@@ -426,7 +426,8 @@ fences block normal walking and jumping. Inventory suppresses movement on stairs
 An automated KCD2 check also selected, placed and mined an oak fence with its
 actual model and selection outline visible. Native walls and walking over partial
 shapes still await acceptance; some automated clicks required retries.
-Captured ground now hides blocks and their outlines through a depth-only pass;
+A white line with a dark border marks the selected block under the crosshair.
+Captured ground hides blocks and their outlines through a depth-only pass, and
 hands and HUD stay visible. Automated Minecraft pixel checks and a live KCD2
 buried-slab check cover this pass. It uses the approximate collision heightfield
 and does not by itself occlude blocks behind trees, buildings or NPCs.

@@ -790,12 +790,14 @@ guest renders owned blocks with Minecraft's actual baked block-state models and
 textures, aligned to the captured KCD camera position, basis and vertical FOV.
 This profile disables the older native stone-only mirror to avoid double rendering.
 
-Looking at an owned block within reach draws Minecraft's black selection outline.
-The border follows the actual block outline shape and uses the same native ray,
-reach, ownership and obstruction checks as mining. Camera projection and target
-come from one sample. Inventory/chat, hidden HUD, stale aim and a
-closer native obstruction suppress it. It shares the models' depth buffer, but
-does not add KCD scenery depth to the transparent layer.
+A light line with a dark border marks the block under the crosshair. It
+follows the actual selection shape, including steps and thin parts, and uses
+the same approved eye ray, reach, ownership and obstruction checks as mining.
+Inventory, chat, a hidden HUD, stale aim and closer obstructions suppress it.
+Both strokes use Minecraft's line layer and the depth buffer shared by
+the models and terrain. They move with the selected block during camera
+reprojection. The displaced third-person camera cannot select another block.
+The outline also accepts visible block-entity models such as chests.
 
 With KCD2 closed, prepare/install a fresh bundle and start the test world:
 

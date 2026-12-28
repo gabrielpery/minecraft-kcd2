@@ -25,8 +25,9 @@ import net.minecraft.client.render.OverlayTexture;
 import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.client.render.block.BlockModelRenderer;
 import net.minecraft.client.render.RenderLayer;
+import net.minecraft.client.render.BufferRenderer;
+import net.minecraft.client.render.Tessellator;
 import net.minecraft.client.render.RenderLayers;
-import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.render.model.BasicBakedModel;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.mob.MobEntity;
@@ -180,17 +181,20 @@ public final class GameplayWorldRenderer {
             if(hover!=null&&hover.getType()==HitResult.Type.BLOCK&&client.currentScreen==null&&!client.options.hudHidden&&
                 !MinecraftClient.isFabulousGraphicsOrBetter()){
                 var pos=hover.getBlockPos();var state=blocks.get(pos);
-                if(state!=null&&state.getRenderType()==BlockRenderType.MODEL&&GameplayChunks.loaded(client.world,pos)&&
+                if(state!=null&&state.getRenderType()!=BlockRenderType.INVISIBLE&&GameplayChunks.loaded(client.world,pos)&&
                     client.world.getBlockState(pos)==state&&GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state))){
                     var shape=state.getOutlineShape(client.world,pos,ShapeContext.of(client.player));
                     if(!shape.isEmpty()){
                         // Same camera and depth buffer as the owned models above. This
                         // receives the controller's admitted eye hit in all perspectives,
                         // never an independent ray from the displaced rendering camera.
-                        // The vanilla line layer supplies scaled width, view-offset and LEQUAL.
-                        drawOutline(matrices,vertices.getBuffer(RenderLayer.getLines()),shape,
-                            pos.getX()-view.origin().x,pos.getY()-view.origin().y,pos.getZ()-view.origin().z);
-                        vertices.draw(RenderLayer.getLines());outlined=pos.toImmutable();
+                        // Two narrow strokes stay legible on both dark log ends and
+                        // sunlit stone. Scale once in guest pixels before reprojection.
+                        double x=pos.getX()-view.origin().x,y=pos.getY()-view.origin().y,z=pos.getZ()-view.origin().z;
+                        float scale=Math.max(1f,framebuffer.textureWidth/1280f);
+                        drawOutline(matrices,shape,x,y,z,4.0f*scale,0f,.88f);
+                        drawOutline(matrices,shape,x,y,z,1.8f*scale,1f,.92f);
+                        outlined=pos.toImmutable();
                     }
                 }
             }
@@ -385,13 +389,27 @@ public final class GameplayWorldRenderer {
      * the public drawShapeOutline debug helper splits boxes and adds internal seams.
      * Inspected bytecode: runtime/evidence/block-outline-source-20261106/WorldRenderer.txt.
      */
-    private static void drawOutline(MatrixStack matrices,VertexConsumer vertices,VoxelShape shape,double x,double y,double z){
+    private static void drawOutline(MatrixStack matrices,VoxelShape shape,double x,double y,double z,float width,float tone,float alpha){
+        // RenderLayer.getLines() installs its own window-dependent width.
+        // Follow RenderLayer.draw(BuiltBuffer) offsets 0..12, overriding only
+        // that width after startDrawing. Keep vanilla view offset and LEQUAL.
+        var layer=RenderLayer.getLines();
+        var vertices=Tessellator.getInstance().begin(layer.getDrawMode(),layer.getVertexFormat());
         var entry=matrices.peek();
         shape.forEachEdge((x1,y1,z1,x2,y2,z2)->{
             float dx=(float)(x2-x1),dy=(float)(y2-y1),dz=(float)(z2-z1);
             float length=MathHelper.sqrt(dx*dx+dy*dy+dz*dz);dx/=length;dy/=length;dz/=length;
-            vertices.vertex(entry,(float)(x1+x),(float)(y1+y),(float)(z1+z)).color(0f,0f,0f,.4f).normal(entry,dx,dy,dz);
-            vertices.vertex(entry,(float)(x2+x),(float)(y2+y),(float)(z2+z)).color(0f,0f,0f,.4f).normal(entry,dx,dy,dz);
+            vertices.vertex(entry,(float)(x1+x),(float)(y1+y),(float)(z1+z)).color(tone,tone,tone,alpha).normal(entry,dx,dy,dz);
+            vertices.vertex(entry,(float)(x2+x),(float)(y2+y),(float)(z2+z)).color(tone,tone,tone,alpha).normal(entry,dx,dy,dz);
         });
+        var stroke=vertices.endNullable();
+        if(stroke==null)return;
+        layer.startDrawing();
+        try{
+            RenderSystem.lineWidth(width);
+            BufferRenderer.drawWithGlobalProgram(stroke);
+        }finally{
+            layer.endDrawing();
+        }
     }
 }
