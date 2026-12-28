@@ -298,7 +298,7 @@ public final class GameplayBlocks {
                 var held=GameplayPistons.payload(world,position,state);
                 if(held==null)return cameraCollision.unavailable();
                 var info=serverInfo(held);
-                if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
+                if(!GameplayCane.agrees(info.name,entry.getValue())||!info.supported)return cameraCollision.unavailable();
                 cameraShapes.put(position,state.getCameraCollisionShape(world,position,context));
             }
         }
@@ -334,7 +334,7 @@ public final class GameplayBlocks {
             if(selected==null)return null;
             if(worldBlocks&&GameplayMobActions.target(client.world,client.player,surface,ray,
                     selected.hit().getPos().distanceTo(ray.origin()))!=null)return null;
-            return rendered.name(client.world.getBlockState(selected.target())).equals(confirmed.get(cell(selected.target())))?selected.hit():null;
+            return GameplayCane.agrees(rendered.name(client.world.getBlockState(selected.target())),confirmed.get(cell(selected.target())))?selected.hit():null;
         }catch(IllegalArgumentException rejected){return null;}
     }
     private void check(){if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(tnt.failure()!=null)failure.compareAndSet(null,tnt.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
@@ -640,7 +640,7 @@ public final class GameplayBlocks {
             boolean exact=bucket(pending.action())||pending.action()==1||pending.action()==ITEM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayBlocksPalette.comparatorState(pending.expectedState())||
                     GameplayHinges.manual(pending.expectedState());
-            if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
+            if(expectedStateMatches(pending,actual)&&(!exact||GameplayCane.agrees(actual,observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
                 else if(pending.action()==POUR){if(pending.selection().lava())lavaPours++;else waterPours++;}
@@ -1008,6 +1008,39 @@ public final class GameplayBlocks {
         revision++;publishBuild();bucketDone=plan.id();
     }
 
+    private volatile int caneGrown,caneRefusals;
+    /** Preserve SugarCaneBlock's own age and three-high growth rule.
+     * Only the tip can add a new owned cell, and only on the server. */
+    public void tickCane(ServerWorld world,BlockPos pos,BlockState state,Runnable tick){
+        if(world!=serverWorld){tick.run();return;}
+        if(!worldUpdatesReady(world)||currentPiston!=null||world.getBlockState(pos)!=state||
+                !GameplayCane.isCane(serverCells.get(cell(pos)))||reservedForAction(pos))return;
+        if(state.get(net.minecraft.block.SugarCaneBlock.AGE)<15){
+            tick.run();return;
+        }
+        var above=pos.up();
+        if(!world.isAir(above))return;
+        var next=cell(above);
+        int falling=anvils==null?0:anvils.activeCount();
+        if(!world.isInBuildLimit(above)||!world.getWorldBorder().contains(above)||
+            !GameplayBlocksLedger.aboveFloor(surface,next)||serverCells.containsKey(next)||
+            !world.getBlockState(above).isOf(Blocks.AIR)||reservedForAction(above)||
+            !hasRoomForGrowth(falling)||!GameplayCane.support(world,pos,serverCells)){
+            caneRefusals++;return;
+        }
+        tick.run();
+        var shoot=world.getBlockState(above);
+        if(shoot.isAir())return; // Includes the vanilla height cap.
+        var stem=world.getBlockState(pos);
+        if(shoot!=Blocks.SUGAR_CANE.getDefaultState()||stem!=Blocks.SUGAR_CANE.getDefaultState()){
+            failure.compareAndSet(null,"Unexpected sugar cane growth at "+pos);return;
+        }
+        String fresh=serverInfo(shoot).name;
+        serverCells.put(cell(pos),fresh);
+        serverCells.put(next,fresh);
+        caneGrown++;revision++;publishBuild();
+    }
+
     private int treesGrown,treeCells,treeRefusals;
     public boolean growTree(ServerWorld world,BlockPos root,net.minecraft.world.gen.feature.ConfiguredFeature<?,?> feature,
                             java.util.function.BooleanSupplier generate){
@@ -1257,7 +1290,8 @@ public final class GameplayBlocks {
     static boolean hasBuildingRoom(int capacity,int owned,int falling,int required){
         return required>0&&owned+(long)falling+required<=capacity;
     }
-    boolean canResumeAnvil(int falling){
+    boolean canResumeAnvil(int falling){return hasRoomForGrowth(falling);}
+    private boolean hasRoomForGrowth(int falling){
         var request=intent.get();
         boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
         int held=reserved?placementCells(request.plan().expectedState()):0;
@@ -1969,6 +2003,7 @@ public final class GameplayBlocks {
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
         j.addProperty("pastures",wildlife==null?0:wildlife.visited());
         j.addProperty("herds_created",wildlife==null?0:wildlife.pairs());
+        j.addProperty("cane_grown",caneGrown);j.addProperty("cane_refusals",caneRefusals);
         j.addProperty("pasture_blocks_created",wildlife==null?0:wildlife.grassPlaced());
         j.addProperty("mineral_sites",minerals==null?0:minerals.visited());
         j.addProperty("new_mineral_sites",minerals==null?0:minerals.generated());
@@ -2025,6 +2060,15 @@ public final class GameplayBlocks {
                         throw new IllegalArgumentException("invalid_shulker_contents");
                 }else if(!Objects.equals(stack.get(type),defaults.get(type)))
                     throw new IllegalArgumentException("invalid_container_override");
+        }
+        if(item.getBlock()==Blocks.SUGAR_CANE){
+            if(!stack.isOf(Items.SUGAR_CANE)||stack.get(DataComponentTypes.BLOCK_STATE)!=null||
+                    stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null)
+                throw new IllegalArgumentException("invalid_cane_override");
+            var target=selected.target();
+            if(selected.ground()||!GameplayBlocksLedger.aboveFloor(surface,cell(target))||
+                    !GameplayCane.support(player.getWorld(),target,player.getWorld().isClient?build.states:serverCells))
+                throw new IllegalArgumentException("cane_needs_owned_support_and_water");
         }
         if(item.getBlock() instanceof net.minecraft.block.SaplingBlock){
             if(selected.ground()||!GameplayTrees.soil(player.getWorld(),selected.target(),build.states))

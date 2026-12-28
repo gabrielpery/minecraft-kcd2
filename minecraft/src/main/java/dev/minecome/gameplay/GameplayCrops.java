@@ -10,7 +10,8 @@ import java.util.Set;
 final class GameplayCrops {
     static final String DIRT="minecraft:dirt",COARSE="minecraft:coarse_dirt",SOIL="minecraft:farmland",PATH="minecraft:dirt_path";
     static final String GRASS_ID="minecraft:grass_block",GRASS=GRASS_ID+"[snowy=false]";
-    static final Set<String> IDS=Set.of(SOIL,PATH,GRASS_ID,"minecraft:wheat","minecraft:beetroots","minecraft:carrots","minecraft:potatoes");
+    private static final Set<String> PLANTED=Set.of("minecraft:wheat","minecraft:beetroots","minecraft:carrots","minecraft:potatoes");
+    static final Set<String> IDS;
     private record Stage(String crop,int age,int limit){}
     private static final Map<String,Stage> STATES;
     private static final Set<String> FIELDS;
@@ -18,8 +19,10 @@ final class GameplayCrops {
         var stages=new HashMap<String,Stage>();
         var fields=new java.util.HashSet<String>();
         for(int moisture=0;moisture<8;moisture++)fields.add(SOIL+"[moisture="+moisture+"]");
-        for(String id:IDS){
-            if(id.equals(SOIL)||id.equals(PATH)||id.equals(GRASS_ID))continue;
+        var ids=new java.util.HashSet<>(PLANTED);
+        ids.addAll(Set.of(SOIL,PATH,GRASS_ID,GameplayCane.ID));
+        IDS=Set.copyOf(ids);
+        for(String id:PLANTED){
             int limit=id.equals("minecraft:beetroots")?3:7;
             for(int age=0;age<=limit;age++)stages.put(id+"[age="+age+"]",new Stage(id,age,limit));
         }
@@ -28,7 +31,7 @@ final class GameplayCrops {
     private GameplayCrops(){}
     static boolean soil(String state){return state!=null&&FIELDS.contains(state);}
     static boolean crop(String state){return state!=null&&STATES.containsKey(state);}
-    static boolean supported(String state){return soil(state)||crop(state)||PATH.equals(state)||GRASS.equals(state);}
+    static boolean supported(String state){return soil(state)||crop(state)||PATH.equals(state)||GRASS.equals(state)||GameplayCane.isCane(state);}
     static boolean tillable(String state){return DIRT.equals(state)||COARSE.equals(state)||PATH.equals(state)||GRASS.equals(state);}
     // EatGrassGoal.tick 91..168 turns grass into dirt. SpreadableBlock.randomTick
     // 3..17 / 89..144 replaces grass under cover or converts existing dirt.
@@ -62,6 +65,7 @@ final class GameplayCrops {
         // Rain, drying and trampling can happen while loaded, before or
         // after the first ledger observation, independent of player input.
         // Yarn DirtPathBlock.scheduledTick restores dirt under a solid cover.
+        if(GameplayCane.samePlant(before,after))return true;
         if(grassChange(before,after)||PATH.equals(before)&&DIRT.equals(after))return true;
         if(soil(before))return soil(after)||DIRT.equals(after);
         return grown(before,after)||!reopening&&tended(before,after);

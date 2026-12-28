@@ -15,7 +15,7 @@ function Test-MineComeSupplyChecks($checks){
         $v=$entry.Value
         if($v.mode -cne 'survival' -or !$v.supplies_intact -or $v.dirt -ne 12 -or $v.saplings -ne 2 -or
            $v.bone_meal -ne 8 -or $v.bread -ne 8 -or $v.torches -ne 4 -or $v.water_buckets -ne 2 -or
-           $v.lava_buckets -ne 1 -or $v.seeds -ne 4 -or $v.carrots -ne 2){
+           $v.lava_buckets -ne 1 -or $v.seeds -ne 4 -or $v.carrots -ne 2 -or $v.sugar_cane -ne 1){
             throw "Starter inventory changed unexpectedly at $($entry.Name)."
         }
     }
@@ -35,7 +35,7 @@ Invoke-MineComeGameplayScenario -Phase supplies -JavaHome $JavaHome -ReceiverPat
     $a=$checks.start;$r=$checks.placed
     if(!$s.new_world -or !$s.survival_start -or !$s.starter_supplies -or $a.logs -ne 4 -or $a.owned -ne 9 -or $b.mineral_sites -ne 1 -or
        $b.new_mineral_sites -ne 1 -or $b.mineral_blocks -ne 9 -or $a.target -cne 'minecraft:stone' -or
-       $a.stone -ne 4 -or $a.coal_ore -ne 2 -or $a.iron_ore -ne 3 -or
+       $a.free_hotbar -ne 2 -or $r.free_hotbar -ne 2 -or $a.stone -ne 4 -or $a.coal_ore -ne 2 -or $a.iron_ore -ne 3 -or
        $a.crafted_tables -or $a.crafted_planks -or $a.picks -or $a.tables -or $a.block -cne 'minecraft:air' -or
        $r.logs -ne 3 -or $r.owned -ne 10 -or $r.block -cne 'minecraft:crafting_table' -or
        $r.crafted_planks -ne 4 -or $r.crafted_tables -ne 1 -or $r.tables -or $r.planks -or $r.cursor -or
@@ -48,7 +48,7 @@ Invoke-MineComeGameplayScenario -Phase supplies -JavaHome $JavaHome -ReceiverPat
     Test-MineComeSupplyChecks $checks
     $r=$checks.reloaded;$p=$checks.equipped
     if($s.new_world -or $s.survival_start -or $s.starter_supplies -or $r.logs -ne 3 -or $r.owned -ne 10 -or
-       $r.block -cne 'minecraft:crafting_table' -or $r.crafted_tables -ne 1 -or $r.crafted_planks -ne 4 -or
+       $r.free_hotbar -ne 2 -or $r.block -cne 'minecraft:crafting_table' -or $r.crafted_tables -ne 1 -or $r.crafted_planks -ne 4 -or
        $checks.recipe.handler -ne 1 -or $checks.recipe.output -cne 'minecraft:wooden_pickaxe' -or
        $p.slot -ne 7 -or $p.logs -ne 1 -or $p.sticks -ne 2 -or $p.planks -ne 3 -or $p.picks -ne 1 -or
        $p.crafted_planks -ne 12 -or $p.crafted_sticks -ne 4 -or $p.crafted_tables -ne 1 -or

@@ -41,7 +41,7 @@ final class GameplaySuppliesFixture extends GameplayScenarioFixture<GameplaySupp
             new BlockPos(-1,64,2),Blocks.STONE,TARGET,Blocks.STONE,new BlockPos(1,64,2),Blocks.STONE,
             new BlockPos(-1,64,3),Blocks.IRON_ORE,new BlockPos(0,64,3),Blocks.IRON_ORE,
             new BlockPos(1,64,3),Blocks.IRON_ORE,new BlockPos(-1,65,3),Blocks.STONE);
-    private static final int LOG=0,TOOL=7,PLANK=8,STICK=13,COBBLE=14;
+    private static final int LOG=0,TOOL=7,PLANK=8,STICK=14,COBBLE=15;
     private final boolean reopen,returning;
     private final ArrayDeque<Click> pending=new ArrayDeque<>();
     private View beforeClick;
@@ -101,7 +101,7 @@ final class GameplaySuppliesFixture extends GameplayScenarioFixture<GameplaySupp
             return bag.get(1).is("dirt",12)&&bag.get(2).is("oak_sapling",2)&&bag.get(3).is("bone_meal",8)&&
                     bag.get(4).is("bread",8)&&bag.get(5).is("torch",4)&&bag.get(6).is("water_bucket",1)&&
                     bag.get(9).is("water_bucket",1)&&bag.get(10).is("lava_bucket",1)&&
-                    bag.get(11).is("wheat_seeds",4)&&bag.get(12).is("carrot",2)&&
+                    bag.get(11).is("wheat_seeds",4)&&bag.get(12).is("carrot",2)&&bag.get(13).is("sugar_cane",1)&&
                     (bag.get(COBBLE).equals(Cell.EMPTY)||bag.get(COBBLE).is("cobblestone",1))&&
                     bag.subList(COBBLE+1,bag.size()).stream().allMatch(Cell.EMPTY::equals);
         }
@@ -169,6 +169,8 @@ final class GameplaySuppliesFixture extends GameplayScenarioFixture<GameplaySupp
         j.addProperty("bone_meal",v.count("bone_meal"));j.addProperty("bread",v.count("bread"));
         j.addProperty("torches",v.count("torch"));j.addProperty("water_buckets",v.count("water_bucket"));
         j.addProperty("lava_buckets",v.count("lava_bucket"));j.addProperty("seeds",v.count("wheat_seeds"));
+        j.addProperty("sugar_cane",v.count("sugar_cane"));
+        j.addProperty("free_hotbar",v.bag.subList(0,9).stream().filter(Cell.EMPTY::equals).count());
         j.addProperty("carrots",v.count("carrot"));j.addProperty("owned",blocks.ownedCount());j.addProperty("block",v.site.table);
         j.addProperty("target",v.site.target);j.addProperty("stone",v.site.stone);
         j.addProperty("coal_ore",v.site.coal);j.addProperty("iron_ore",v.site.iron);

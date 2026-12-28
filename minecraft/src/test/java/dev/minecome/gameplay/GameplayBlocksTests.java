@@ -810,6 +810,29 @@ public final class GameplayBlocksTests {
                 GameplayBlocksLedger.canReconcileChange(moist,"minecraft:dirt",true),
                 "Water and drying update farmland, including rehydration");
         }
+        String cane=GameplayCane.ID;
+        check(GameplayBlocksPalette.supportsBlock(cane)&&!GameplayBlocksPalette.supportsState(cane),
+                "Cane needs a vanilla age");
+        for(int age=0;age<=15;age++){
+            String state=cane+"[age="+age+"]";
+            var crop=Map.of(base,GameplayCrops.DIRT,top,state);
+            ledger.persist(++revision,crop);
+            check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(crop),
+                    "The save keeps the real cane counter");
+            check(!GameplayCrops.canGrow(state)&&!GameplayCrops.tillable(state)&&
+                    !GameplayCrops.useResult(state,state),"Bone meal and hoes do not grow cane");
+            check(!GameplayCane.agrees(state,GameplayCrops.DIRT)&&!GameplayCane.agrees(null,state)&&
+                    !GameplayBlocksLedger.canReconcileChange(state,"minecraft:wheat[age=1]",false),
+                    "Client and ledger require the same plant");
+            for(int next=0;next<=15;next++){
+                String actual=cane+"[age="+next+"]";
+                check(GameplayCane.agrees(state,actual)&&GameplayBlocksLedger.canReconcileChange(state,actual,false)&&
+                        GameplayBlocksPalette.placementMatches(state,actual),"Server age may reset or lead the client");
+            }
+        }
+        for(String invalid:List.of(cane,cane+"[age=-1]",cane+"[age=16]",cane+"[age=00]",cane+"[age=0,wet=true]"))
+            check(!GameplayCane.isCane(invalid)&&!GameplayBlocksPalette.supportsState(invalid)&&
+                    !GameplayCane.agrees(invalid,cane+"[age=0]"),"No malformed cane state");
         for(String name:List.of("wheat","beetroots","carrots","potatoes")){
             String id="minecraft:"+name;
             int max=name.equals("beetroots")?3:7;

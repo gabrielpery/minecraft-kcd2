@@ -264,6 +264,8 @@ in your inventory.
 **[Farming](docs/GAMEPLAY_SESSION.md#farming)** works on Minecraft dirt you
 place. Till it with a hoe and plant wheat, beetroot, carrots or potatoes.
 Bone meal speeds growth. To eat a carrot or potato, aim away from the tilled plot.
+For paper, plant [sugar cane](docs/GAMEPLAY_SESSION.md#sugar-cane) on
+dirt beside water and harvest the upper two segments.
 
 **Food and drinks** use Minecraft's own item effects. Select food, a
 drinkable potion or a milk bucket and hold right-click. Milk clears effects.

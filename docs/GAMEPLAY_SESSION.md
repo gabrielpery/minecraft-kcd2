@@ -525,7 +525,7 @@ normally. Each launcher can restart its own completed session.
 On a fresh Survival save, the hotbar starts with four oak logs, 12 dirt,
 two oak saplings, eight bone meal, eight bread, four torches and a water
 bucket. Open **E** for a second water bucket, a lava bucket, four wheat
-seeds and two carrots. These resources give you a way to gather materials
+seeds, two carrots and one [sugar cane](#sugar-cane). You can gather materials
 on KCD2's landscape. The ground itself supplies support and collision.
 
 1. Craft one log into four planks. Fill the inventory grid with the planks
@@ -2423,6 +2423,25 @@ irrigation.
 
 `./scripts/Test-GameplayGarden.ps1` uses a new Survival save, grows
 wheat, reopens it, harvests the crop and replants a carrot.
+
+## Sugar cane
+
+Place a dirt or grass block next to Minecraft water at the same height.
+A waterlogged slab beside the soil works too. Plant the cane on top of
+the soil. It grows up to three blocks tall while the area is loaded and
+random ticks run. Leave space overhead and harvest only the upper two
+segments for another crop. Use three cane in a row to craft paper.
+Bone meal has no effect on Java Edition sugar cane.
+
+New Survival starts include one cane. In an older save, use Creative
+inventory or `/give @s minecraft:sugar_cane`. Existing inventories
+receive no automatic refill.
+
+`scripts/Test-GameplayCane.ps1` plants one cane beside a waterlogged
+slab in an isolated Survival world. It calls the vanilla random-tick
+method for 32 ticks to check each stage without waiting for random
+selection. It then reopens that save, breaks both upper segments by hand
+and verifies the retained root and both drops.
 
 ## Survival food and regeneration
 

@@ -21,7 +21,8 @@ final class GameplayStarterSupplies {
             new Supply(6,Items.WATER_BUCKET,1),
             // Keep two hotbar slots free for crafts. Start lava in the pack.
             new Supply(9,Items.WATER_BUCKET,1),new Supply(10,Items.LAVA_BUCKET,1),
-            new Supply(11,Items.WHEAT_SEEDS,4),new Supply(12,Items.CARROT,2));
+            new Supply(11,Items.WHEAT_SEEDS,4),new Supply(12,Items.CARROT,2),
+            new Supply(13,Items.SUGAR_CANE,1));
     private GameplayStarterSupplies(){}
 
     // Called on Fabric END_SERVER_TICK as soon as the local owner has

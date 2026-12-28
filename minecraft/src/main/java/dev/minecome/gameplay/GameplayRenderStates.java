@@ -103,7 +103,7 @@ final class GameplayRenderStates<W,C,S> {
                 // of the interned MOVING_PISTON state. Match its payload every
                 // frame, but pass the actual state on to the entity renderer.
                 var candidate=slot.moving?pushed.read(chunk,slot.pos,state):state;
-                if(candidate!=null&&slot.expected.equals(name(candidate))){
+                if(candidate!=null&&GameplayCane.agrees(name(candidate),slot.expected)){
                     if(matches.put(slot.pos,state)!=state)dirty=true;
                 }else if(matches.remove(slot.pos)!=null)dirty=true;
                 slot.observed=state;

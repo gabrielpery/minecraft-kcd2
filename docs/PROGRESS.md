@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-28
 
+## Sugar cane and paper supplies
+
+Fresh Survival saves have one cane in the main inventory. Both free
+hotbar slots, existing inventories and the previous starter counts are
+unchanged. The block path validates actual owned soil, water and cane
+segments. Growth reserves space in the same construction ledger before
+the vanilla tick can add a block. The ledger retains the exact age.
+Client rendering can use the same plant with a delayed age counter,
+since the 16 possible ages have one model. Bone meal remains unavailable.
+Inspected Yarn 1.21.1+build.3 `SugarCaneBlock.randomTick` offsets
+2..126 and `canPlaceAt` 2..139.
+
+`Test-GameplayCane.ps1` passed across two isolated Survival launches
+(`gameplay-cane-20261228-153544`). A dirt block beside a waterlogged
+slab supported a plant through 32 scripted vanilla random ticks and
+two extensions. Reopening and harvesting the two upper segments left
+the root and yielded two cane. `Test-GameplaySupplies.ps1` passed three
+launches with no setup commands, duplicate supplies or extra outcrops
+(`gameplay-supplies-20261228-153401`). The block suite passed 153,311
+checks. Live KCD2 presentation and natural growth timing remain separate.
+
 ## Survival mining progress on the block
 
 Mining uses Minecraft's own break stage and destruction layer for ordinary
