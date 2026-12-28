@@ -8,7 +8,7 @@ import java.util.*;
  */
 public final class GameplayBlocksPalette {
     // Yarn 1.21.1+build.3 LadderBlock.appendProperties and getPlacementState.
-    // The captured world has no water authority. Keep the dry orientations.
+    // Keep dry orientations. Free water is handled separately from waterlogging.
     private static final Set<String> LADDERS=Set.of(
             "minecraft:ladder[facing=north,waterlogged=false]",
             "minecraft:ladder[facing=south,waterlogged=false]",
@@ -279,7 +279,7 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayWater.state(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||

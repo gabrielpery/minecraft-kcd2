@@ -76,6 +76,10 @@ passed isolated Survival checks using the smaller fixture heap. Play
 still uses 4 GiB. For movement check the [first-step schedule](PROGRESS.md#first-step-sampling)
 and report measured results from a two-game route separately.
 
+[Block tools](PROGRESS.md#block-tools), [water and irrigation](PROGRESS.md#water-and-irrigation)
+passed isolated Survival checks. Use the same Play bundle for the next
+connected check. Include a turn past a filled basin if time permits.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

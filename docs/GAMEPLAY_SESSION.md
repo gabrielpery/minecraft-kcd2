@@ -2052,6 +2052,26 @@ remain separate. Each original visibility state is restored on stop or peer loss
 The automatic Play checks verify hiding, restoration and continued composition;
 see the current evidence in [PROGRESS.md](PROGRESS.md).
 
+## Water and irrigation
+
+Hold a water bucket and right-click clear ground or the inner face of
+a solid wall. In Survival the bucket comes back empty. Aim at the source
+and right-click with an empty bucket to collect it. Flowing cells drain
+on Minecraft's normal schedule.
+
+For a simple farm, till nearby dirt and leave water in an open channel.
+You can ring one cell with four solid blocks to make a compact reservoir.
+Aim over the nearest wall at the inside of the far one to fill it.
+
+Water occupies the same build budget as placed blocks. It spreads into
+clear space above the sampled floor and stops at the captured edge. This
+version keeps other blocks dry, including slabs and containers. It does
+not add native KCD2 rivers to your Minecraft inventory. Lava is unsupported.
+
+- `scripts/Test-GameplayWater.ps1` fills, saves, reopens and drains the basin.
+- `scripts/Test-GameplayIrrigation.ps1` pours onto open terrain, checks
+  farmland hydration and waits for the channel to drain.
+
 ## Using tools on your build
 
 Aim at a placed Minecraft block and right-click with the tool in your main hand.

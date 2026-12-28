@@ -52,7 +52,7 @@ final class GameplayBlocksLedger {
             var cells=new TreeMap<Cell,String>();var blocks=j.getAsJsonArray("blocks");if(blocks.size()>capacity)throw new IOException("Block ledger exceeds "+capacity+" blocks");
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
-                if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowed(surface,c)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
+                if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowedState(surface,c,state)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
             if(!validPairs(cells))throw new IOException("Unpaired saved door or chest");
             initialStates=Map.copyOf(cells);initial=Set.copyOf(cells.keySet());persistedRevision=initialRevision;
         }catch(RuntimeException error){throw new IOException("Invalid persistent block ledger",error);}
@@ -60,6 +60,9 @@ final class GameplayBlocksLedger {
     static java.math.BigDecimal number(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isNumber())throw new IllegalArgumentException("Numeric "+key+" required");return v.getAsBigDecimal();}
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
+    private static boolean allowedState(GroundSurface surface,Cell c,String state){
+        return GameplayWater.state(state)?GameplayWater.aboveFloor(surface,c):allowed(surface,c);
+    }
     static boolean allowed(GroundSurface surface,Cell c){
         boolean explore=surface instanceof GameplayTerrain;
         int extent=explore?GameplayTerrain.EXTENT:4;
@@ -92,6 +95,8 @@ final class GameplayBlocksLedger {
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        if(GameplayWater.state(before)||GameplayWater.state(after))
+            return GameplayWater.state(before)&&GameplayWater.state(after);
         if(GameplayCrops.supported(before)||GameplayCrops.supported(after))
             return GameplayCrops.reconcile(before,after,reopening);
         String window=GameplayBlocksPalette.windowKind(before);
@@ -164,7 +169,7 @@ final class GameplayBlocksLedger {
         persist(revision,stones(cells));
     }
     JsonArray persist(long revision,Map<Cell,String> cells)throws IOException,InterruptedException {
-        if(revision<=persistedRevision||cells.size()>capacity||!validPairs(cells)||cells.entrySet().stream().anyMatch(e->!allowed(surface,e.getKey())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
+        if(revision<=persistedRevision||cells.size()>capacity||!validPairs(cells)||cells.entrySet().stream().anyMatch(e->!allowedState(surface,e.getKey(),e.getValue())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
         save.verifyOwnership();if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>maxBytes||!Files.readString(path,StandardCharsets.UTF_8).equals(previous))throw new IOException("Block ledger changed outside session");
         JsonArray entries=blocks(cells);
         String next=json(revision,entries).toString();

@@ -83,7 +83,11 @@ public final class GameplayBlocks {
     private static final int HOVER=-1;
     private static final int BLOCK_USE=2;
     private static final int TNT_IGNITE=3;
-    private static final int ITEM_USE=4;
+    private static final int ITEM_USE=4,POUR=5,SCOOP=6;
+    private Plan servingBucket;
+    private volatile long bucketDone,waterFlows;
+    private boolean waterChanged;
+    private long waterPours,waterPickups;
     private long tillings,fertilizations,logsStripped,pathsMade,copperWaxed,copperUnwaxed,copperScraped;
     private Plan admittedEdit; // server thread only, same lifetime as an admitted use
     // Only the server records the pre-dispatch bone meal counter.
@@ -458,6 +462,7 @@ public final class GameplayBlocks {
         try{
             if(action==1&&blockUseTarget(client))action=BLOCK_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
+            else if(action==1&&worldBlocks&&bucketAction(client.player)!=0)action=bucketAction(client.player);
             else if(action==1&&worldBlocks&&(farmTool(client.player)||blockTool(client.player)!=null))action=ITEM_USE;
             var snapshot=build.states;
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
@@ -465,10 +470,10 @@ public final class GameplayBlocks {
                 throw new IllegalArgumentException("chest_lid_blocked");
             int reserved=anvils==null?0:anvils.visible().size();
             boolean placingDoor=client.player.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock() instanceof DoorBlock;
-            if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
+            if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
-            var expected=action==1?placementState(client.player,selected):(action==BLOCK_USE||action==ITEM_USE)?state(client.world,selected.target()):"minecraft:air";
+            var expected=action==POUR?GameplayWater.SOURCE:action==1?placementState(client.player,selected):(action==BLOCK_USE||action==ITEM_USE)?state(client.world,selected.target()):"minecraft:air";
             // ButtonBlock.onUse consumes an already-powered click without
             // extending the pulse. Never dispatch an adjacent placement here.
             if(action==BLOCK_USE&&GameplayBlocksPalette.buttonState(expected)&&client.world.getBlockState(selected.target()).get(ButtonBlock.POWERED)){
@@ -504,7 +509,7 @@ public final class GameplayBlocks {
             mealPlan=plan.id();
             mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
         }
-        if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
+        if((plan.action()==1||plan.action()==POUR)&&!serverCells.containsKey(cell(selected.target()))){
             // A saved falling anvil can enter simulation between the render
             // thread's queue check and this authoritative observation.
             if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),
@@ -556,11 +561,13 @@ public final class GameplayBlocks {
     private void confirmIfReady(MinecraftClient client,Observation observed,long now){
         if(observed!=null&&observed.confirmed()==pending.id()){
             String actual=state(client.world,pending.selection().target());
-            boolean exact=pending.action()==1||pending.action()==ITEM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
+            boolean exact=bucket(pending.action())||pending.action()==1||pending.action()==ITEM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
+                else if(pending.action()==POUR)waterPours++;
+                else if(pending.action()==SCOOP)waterPickups++;
                 else if(pending.action()==ITEM_USE){
                     if(pending.edit()!=null){
                         switch(pending.edit().kind()){
@@ -602,7 +609,7 @@ public final class GameplayBlocks {
         }
     }
     private static boolean renderChange(Plan plan){
-        return plan.action()==1||plan.action()==ITEM_USE||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
+        return bucket(plan.action())||plan.action()==1||plan.action()==ITEM_USE||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
                 GameplayBlocksPalette.circuitUse(plan.expectedState());
     }
     /** Observe a result between ticks without advancing mining or issuing
@@ -646,14 +653,15 @@ public final class GameplayBlocks {
             // of a joining chest from premature reconciliation during send.
             // A zero dispatchedAt still forbids ledger confirmation.
             boolean tntPlacement=p.action()==1&&GameplayBlocksPalette.tntState(p.expectedState());
-            String sendCancelled=tntPlacement?"tnt_placement_cancelled":"chest_placement_cancelled";
-            if(tntPlacement||p.action()==1&&p.chestChange()!=null){
+            String sendCancelled=bucket(p.action())?"bucket_cancelled":tntPlacement?"tnt_placement_cancelled":"chest_placement_cancelled";
+            if(bucket(p.action())||tntPlacement||p.action()==1&&p.chestChange()!=null){
                 var before=intent.get();
                 sending=new Intent(p,0,true);
                 if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
                     throw new IllegalArgumentException(sendCancelled);
             }
-            boolean accepted=p.action()!=0?client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit()).isAccepted():client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
+            boolean accepted=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND).isAccepted():
+                    p.action()!=0?client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit()).isAccepted():client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
             if(!accepted){finish(client,"vanilla_dispatch_rejected",false);return;}
             dispatchedAt=System.nanoTime();
             var sent=new Intent(p,dispatchedAt);
@@ -685,7 +693,8 @@ public final class GameplayBlocks {
         if(!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime()))throw new IllegalArgumentException("aim_unavailable");
         if(ray.origin().distanceTo(player.getEyePos())>.35)throw new IllegalArgumentException("eye_disagrees");
         var end=ray.origin().add(ray.direction().multiply(ray.range()));
-        var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,player));
+        var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,
+                action==SCOOP?RaycastContext.FluidHandling.SOURCE_ONLY:RaycastContext.FluidHandling.NONE,player));
         double distance=hit.getType()==HitResult.Type.BLOCK?hit.getPos().distanceTo(ray.origin()):-1;
         if(distance>=0&&!terrainPrecedesBlock(action,ray,distance)){
             if(!cells.contains(cell(hit.getBlockPos()))||!supported(world.getBlockState(hit.getBlockPos())))throw new IllegalArgumentException("unowned_target");
@@ -695,6 +704,7 @@ public final class GameplayBlocks {
             }
             requireCameraVisibility(world,player,ray,hit.getPos(),cells);
             var hitState=world.getBlockState(hit.getBlockPos());
+            if(bucket(action))return bucketSelection(world,player,hit,false,action,cells);
             if(action==ITEM_USE){
                 if(farmTool(player))requireFarmUse(world,player,hit,hitState);
                 else requireBlockTool(world,player,hit,hitState);
@@ -719,11 +729,18 @@ public final class GameplayBlocks {
             return new Selection(target.toImmutable(),hit,false);
         }
         if(action==HOVER)return null;
-        if(action!=1||!ray.terrainHit()||ray.obstructionDistance()<0)throw new IllegalArgumentException("no_owned_block_hit");
+        if((action!=1&&action!=POUR)||!ray.terrainHit()||ray.obstructionDistance()<0)throw new IllegalArgumentException("no_owned_block_hit");
         var point=ray.origin().add(ray.direction().multiply(ray.obstructionDistance()));
         requireCameraVisibility(world,player,ray,point,cells);
         if(!surface.containsFeet(point.x,point.z,.001)||Math.abs(surface.heightAt(point.x,point.z)-point.y)>.65)throw new IllegalArgumentException("terrain_hit_outside_capture");
         var target=BlockPos.ofFloored(point);
+        if(action==POUR){
+            int y=GameplayBlocksLedger.surfaceBaseY(surface.heightAt(target.getX()+.5,target.getZ()+.5));
+            // BucketItem.use offsets from the clicked block. On captured
+            // terrain the virtual support is one cell below the surface.
+            var floor=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target.withY(y-1),false);
+            return bucketSelection(world,player,floor,true,action,cells);
+        }
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
             boolean light=lightItem(item.getBlock());
@@ -776,9 +793,110 @@ public final class GameplayBlocks {
      * not hide captured ground; the normal ground branch still validates its
      * coverage, height, camera visibility, reach and placement collision. */
     static boolean terrainPrecedesBlock(int action,Aim ray,double blockDistance){
-        return action==1&&ray.terrainHit()&&ray.obstructionKnown()&&ray.obstructionDistance()>=0&&
+        return (action==1||action==POUR)&&ray.terrainHit()&&ray.obstructionKnown()&&ray.obstructionDistance()>=0&&
             Double.isFinite(blockDistance)&&ray.obstructionDistance()<blockDistance-.05;
     }
+    private static boolean bucket(int action){return action==POUR||action==SCOOP;}
+    private static int bucketAction(PlayerEntity player){
+        var stack=player.getMainHandStack();
+        return stack.isOf(Items.WATER_BUCKET)?POUR:stack.isOf(Items.BUCKET)?SCOOP:0;
+    }
+    private Selection bucketSelection(World world,PlayerEntity player,BlockHitResult hit,boolean ground,int action,
+                                      Set<GameplayBlocksLedger.Cell> owned){
+        if(!worldBlocks||!player.getAbilities().allowModifyWorld||player.currentScreenHandler!=player.playerScreenHandler||
+                bucketAction(player)!=action)throw new IllegalArgumentException("bucket_unavailable");
+        var anchor=hit.getBlockPos();
+        if(!GameplayChunks.loaded(world,anchor))throw new IllegalArgumentException("bucket_unloaded");
+        var support=world.getBlockState(anchor);
+        if(action==SCOOP){
+            validateTarget(world,player,anchor,SCOOP,owned);
+            if(!support.isOf(Blocks.WATER)||!support.getFluidState().isStill())
+                throw new IllegalArgumentException("water_source_required");
+            return new Selection(anchor.toImmutable(),hit,false);
+        }
+        // BucketItem.use would prefer the hit block itself when it
+        // implements FluidFillable. Do not silently waterlog an untracked
+        // state, or let a failed pour fall through to a different cell.
+        if(ground?!support.isAir():support.getBlock() instanceof net.minecraft.block.FluidFillable)
+            throw new IllegalArgumentException("solid_bucket_face_required");
+        var dest=anchor.offset(hit.getSide());
+        if(!GameplayWater.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
+                !player.canInteractWithBlockAt(dest,0)||!world.getBlockState(dest).isAir()||owned.contains(cell(dest)))
+            throw new IllegalArgumentException("clear_water_cell_required");
+        return new Selection(dest.toImmutable(),hit,ground);
+    }
+
+    // Never let the hidden client's camera choose a cell. Both the sending
+    // client and integrated server re-select the approved hit against the
+    // current world. A stale or mismatched click becomes a vanilla miss.
+    public BlockHitResult bucketAim(World world,PlayerEntity player,RaycastContext.FluidHandling handling){
+        boolean remote=!world.isClient;
+        if(!worldBlocks||(remote?world!=serverWorld:world!=clientWorld))return null;
+        var miss=BlockHitResult.createMissed(player.getEyePos(),Direction.UP,player.getBlockPos());
+        if(remote?(server==null||!server.isOnThread()||player!=serverPlayer):
+                (!MinecraftClient.getInstance().isOnThread()||player!=clientPlayer))return miss;
+        if(remote)servingBucket=null;
+        var r=intent.get();
+        if(closing||failure.get()!=null||r==null||(!r.sendingPlacement()&&r.dispatchedAt()==0))return miss;
+        var plan=r.plan();
+        if(!bucket(plan.action())||plan.id()<=bucketDone||!sameStack(player,plan)||
+                handling!=(plan.action()==SCOOP?RaycastContext.FluidHandling.SOURCE_ONLY:RaycastContext.FluidHandling.NONE))
+            return miss;
+        try{
+            var selected=select(world,player,plan.aim(),plan.action(),remote?serverCells.keySet():build.states.keySet());
+            if(!same(plan.selection(),selected))return miss;
+            if(remote)servingBucket=plan;
+            return selected.hit();
+        }catch(IllegalArgumentException stale){return miss;}
+    }
+
+    public void bucketResult(World world,PlayerEntity player,boolean accepted){
+        if(world!=serverWorld||server==null||!server.isOnThread()||player!=serverPlayer)return;
+        var plan=servingBucket;servingBucket=null;
+        if(plan==null||!accepted)return;
+        var target=plan.selection().target();
+        String actual=state(world,target);
+        if(!plan.expectedState().equals(actual)){
+            failure.compareAndSet(null,"Vanilla bucket changed a different cell");
+            return;
+        }
+        if(plan.action()==POUR)serverCells.put(cell(target),actual);
+        else serverCells.remove(cell(target));
+        revision++;publishBuild();bucketDone=plan.id();
+    }
+
+    public boolean waterReady(World level){
+        return worldBlocks&&level==serverWorld&&server!=null&&server.isOnThread()&&serverInitialized&&
+                !closing&&!serverClosed&&failure.get()==null;
+    }
+    public boolean waterSpace(BlockView level,BlockPos pos,BlockState existing){
+        if(level!=serverWorld)return true;
+        if(!waterReady((World)level)||!GameplayChunks.loaded((World)level,pos))return false;
+        var c=cell(pos);
+        if(!GameplayWater.aboveFloor(surface,c))return false;
+        if(existing.isOf(Blocks.WATER))return GameplayWater.state(serverCells.get(c));
+        if(!existing.isAir()||serverCells.containsKey(c))return false;
+        var pending=intent.get();
+        if(pending!=null){
+            var plan=pending.plan();
+            if(plan.action()==POUR&&plan.selection().target().equals(pos)||
+                    plan.action()==1&&placementAt(plan,pos)!=null)return false;
+        }
+        return canResumeAnvil(anvils==null?0:anvils.activeCount());
+    }
+    public boolean waterFlow(WorldAccess level,BlockPos pos,BlockState existing,Direction direction){
+        if(level!=serverWorld)return true;
+        return waterSpace(level,pos,existing)&&GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite()))));
+    }
+    public void waterAdded(WorldAccess level,BlockPos pos,Direction direction){
+        if(level!=serverWorld||!waterReady((World)level))return;
+        var actual=level.getBlockState(pos);
+        if(!actual.isOf(Blocks.WATER)||!GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite())))))return;
+        // Record new cells immediately for the remaining directions in
+        // this tick. Publish one immutable build for the complete wave.
+        if(serverCells.putIfAbsent(cell(pos),stateName(actual))==null){waterChanged=true;waterFlows++;}
+    }
+
     private static GameplayBlockTools.Tool blockTool(PlayerEntity player){
         var stack=player.getMainHandStack();
         if(stack.isOf(Items.HONEYCOMB))return GameplayBlockTools.Tool.HONEYCOMB;
@@ -1229,7 +1347,9 @@ public final class GameplayBlocks {
                         }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
                     }
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&pairedCellsConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
-                        if(plan.action()==ITEM_USE){
+                        if(bucket(plan.action())){
+                            if(bucketDone==plan.id())confirmed=plan.id();
+                        }else if(plan.action()==ITEM_USE){
                             // ItemStack.useOnBlock increments Stats.USED on an
                             // accepted interaction. Natural ageing alone is not
                             // a bone meal receipt. Reconcile records any change.
@@ -1291,7 +1411,7 @@ public final class GameplayBlocks {
         // transition once. Never reuse it on reload or chunk return.
         if(admittedEdit!=null&&(reopening||System.nanoTime()-admittedEdit.at()>2_000_000_000L))
             admittedEdit=null;
-        boolean reconciled=false;
+        boolean reconciled=waterChanged;waterChanged=false;
         for(var group:build.chunks){
             var chunk=loadedChunk(world,group);
             for(var entry:group.entries()){
@@ -1417,6 +1537,8 @@ public final class GameplayBlocks {
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
+        j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);
+        j.addProperty("water_flows",waterFlows);
         j.addProperty("logs_stripped",logsStripped);j.addProperty("paths_made",pathsMade);
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);

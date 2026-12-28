@@ -189,6 +189,10 @@ height limits still apply; native boosted landing and third-person glide visuals
 remain separate acceptance.
 Bounded labs remain available.
 
+**[Water buckets](docs/GAMEPLAY_SESSION.md#water-and-irrigation)** can fill
+a stone basin or irrigate nearby farmland. Right-click the source with
+an empty bucket to collect it and let the channel drain.
+
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
 

@@ -137,6 +137,7 @@ public final class GameplayBlocksTests {
         floorCoverTests(root);
         cropTests(root);
         blockToolTests();
+        waterTests(root);
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -348,6 +349,8 @@ public final class GameplayBlocksTests {
     private static void nearestSurfaceTests(){
         var eye=new Vec3d(0,65.62,0);var direction=new Vec3d(1,-1,0).normalize();
         var ground=new GameplayBlocks.Aim(1,1,eye,direction,4.5,true,2,true);
+        check(GameplayBlocks.terrainPrecedesBlock(5,ground,3)&&!GameplayBlocks.terrainPrecedesBlock(6,ground,3),
+                "Pour at a nearer ground hit, never collect through it");
         check(GameplayBlocks.terrainPrecedesBlock(1,ground,3),"Nearer captured ground remains placeable when a farther owned block intersects the same ray");
         for(double blockDistance:List.of(1.5,2.0,2.049,2.05))check(!GameplayBlocks.terrainPrecedesBlock(1,ground,blockDistance),"Earlier/equal Minecraft block keeps priority within existing5cm tolerance");
         check(GameplayBlocks.terrainPrecedesBlock(1,ground,2.051),"Ground takes priority only beyond existing obstruction tolerance");
@@ -407,6 +410,40 @@ public final class GameplayBlocksTests {
             }
         }
     }
+    private static void waterTests(Path root)throws Exception{
+        check(!GameplayBlocksPalette.supportsBlock("minecraft:water"),"Only the bucket can pour water");
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        for(int i=0;i<16;i++){
+            String name="minecraft:water[level="+i+"]";
+            check(GameplayWater.state(name)&&GameplayBlocksPalette.supportsState(name),"Recognize all vanilla water levels");
+            check(!GameplayBlocksPalette.requiresBlockEntity(name),"Plain water has no block entity");
+            var c=new GameplayBlocksLedger.Cell(i/4-2,64,i%4-2);
+            check(GameplayWater.aboveFloor(SURFACE,c),"On the sampled surface");
+            check(!GameplayWater.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(c.x(),63,c.z())),"No void spill");
+            for(boolean reload:List.of(false,true)){
+                check(!GameplayBlocksLedger.canReconcileChange(name,"minecraft:stone",reload)&&
+                        !GameplayBlocksLedger.canReconcileChange("minecraft:stone",name,reload),"No spontaneous material swap");
+                for(int next=0;next<16;next++)
+                    check(GameplayBlocksLedger.canReconcileChange(name,"minecraft:water[level="+next+"]",reload),
+                            "Owned water levels update without releasing the cell");
+            }
+            layout.put(c,name);
+        }
+        for(String state:List.of("minecraft:water","minecraft:water[level=16]","minecraft:water[level=-1]",
+                "minecraft:flowing_water[level=1]","minecraft:water[level=01]","minecraft:water[level=0,falling=true]",
+                "minecraft:lava[level=0]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=true]"))
+            check(!GameplayBlocksPalette.supportsState(state),"Reject malformed or unsupported water "+state);
+        for(int x:List.of(-5,-4,3,4))for(int y:List.of(55,63,64,65,80,81))
+            check(GameplayWater.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(x,y,0))==
+                    (x>=-4&&x<4&&y>=64&&y<=80),"Flow must respect all three capture axes");
+        var save=GameplayWorld.prepare(root.resolve("water-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Source and flow levels round trip");
+        reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(0,63,0),GameplayWater.SOURCE)),"Reject hidden source below surface");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy relay cannot load fluid");
+    }
+
     private static void blockToolTests(){
         for(boolean shield:List.of(false,true))for(boolean sneaking:List.of(false,true))
             check(GameplayBlockTools.axeTakesPriority(shield,sneaking)==(sneaking||!shield),

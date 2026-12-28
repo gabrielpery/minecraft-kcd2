@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-28
 
+## Water and irrigation
+
+Play passes the admitted bucket aim to vanilla on both the client and
+integrated server. The same loaded cell and ground height constraints
+guide water spread and ledger validation. Capture edges and capacity
+limit new flow. The world layer renders real fluid geometry using the
+vanilla section coordinates, including negative sections.
+
+- **Build and offline tests.** The Java block suite passed 35,632 checks,
+  including all 16 levels, state transitions and floor bounds.
+- **Isolated Survival.** In `gameplay-water-20261228-084922-b91dd6f82fbc403486ababb1756c6cad`,
+  a four-wall reservoir went from zero water-colored pixels in the
+  center to 5,579 after a pour. The world layer retained all 5,579 on
+  reload and returned to zero after bucket collection. Earlier the
+  verifier incorrectly counted blue-gray stone as water. The current
+  check requires a stronger blue tint and finite depth.
+- **Flow.** `gameplay-irrigation-20261228-085343-777f0c41af054b5aa32c462c0943021d`
+  recorded a ground pour across a section boundary, level 1 and 2
+  flows, farmland at moisture 7 in clear weather, pickup and complete
+  drainage. The scripted save accelerated random ticks to observe
+  hydration. Play uses the world's normal game rules.
+- **Scope.** Only clear space, no waterlogging or lava. Native KCD2
+  presentation and physical bucket controls have not been verified.
+
 ## Block tools
 
 The Play block controller accepts a tool transformation on an owned cell

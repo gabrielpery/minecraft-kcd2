@@ -100,6 +100,7 @@ public final class GameplayWorldRenderer {
         int blendSourceAlpha=GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),blendDestinationAlpha=GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
         var modelView=RenderSystem.getModelViewStack();
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
+        var water=new GameplayWaterRenderer();
         // A model spanning multiple panels still counts once in the receipt.
         // A reload may change the baked model without changing the BlockState.
         // Share the shape check only across panels of this one frame.
@@ -142,8 +143,9 @@ public final class GameplayWorldRenderer {
                                 tile.y(tile.bottom()),tile.y(tile.top()),.05f,512f),VertexSorter.BY_DISTANCE);
                         var side=rotation(face.forward(),face.up());
                         GameplayTerrainDepth.render(side,view.origin(),surface,planes,radius);
-                        pass.draws+=drawBlocks(client,view.origin(),side,planes,pass,true,tickDelta);
+                        pass.draws+=drawBlocks(client,view.origin(),side,planes,pass,water,true,tickDelta);
                         vertices.draw();
+                        pass.draws+=water.draw(client,view.origin(),side,pass);
                     }
                     RenderSystem.viewport(0,160,1280,560);
                 }
@@ -154,11 +156,10 @@ public final class GameplayWorldRenderer {
                 matrices=rotation(view.forward(),view.up());
                 var mainPlanes=tiles==null?null:GameplayBlockViews.primary(view).planes();
                 terrainOccluders=GameplayTerrainDepth.render(matrices,view.origin(),surface,mainPlanes,radius);
-                rendered=drawBlocks(client,view.origin(),matrices,mainPlanes,pass,false,tickDelta);
+                rendered=drawBlocks(client,view.origin(),matrices,mainPlanes,pass,water,false,tickDelta);
             } finally {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
-            if(surround)rendered=pass.unique();
             var mobs=GameplayMobRenderer.render(client,candidates,tickDelta,view.origin(),surface,matrices,vertices);
             int experienceOrbs=(active&GameplayRenderEntities.ORB)==0?0:GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayDroppedItemRenderer.Item> droppedItems=(active&GameplayRenderEntities.ITEM)==0?List.of():GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -167,6 +168,8 @@ public final class GameplayWorldRenderer {
             int fallingAnvils=(active&GameplayRenderEntities.FALLING)==0?0:drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
+            rendered+=water.draw(client,view.origin(),matrices,pass);
+            if(surround)rendered=pass.unique();
             BlockPos outlined=null;
             if(hover!=null&&hover.getType()==HitResult.Type.BLOCK&&client.currentScreen==null&&!client.options.hudHidden&&
                 !MinecraftClient.isFabulousGraphicsOrBetter()){
@@ -249,7 +252,8 @@ public final class GameplayWorldRenderer {
         return true;
     }
     private static int drawBlocks(MinecraftClient client,Vec3d origin,MatrixStack matrices,
-                                  Vec3d[] planes,GameplayBlockPass<BlockState> pass,boolean side,float tickDelta){
+                                  Vec3d[] planes,GameplayBlockPass<BlockState> pass,GameplayWaterRenderer water,
+                                  boolean side,float tickDelta){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
         for(int i=pass.next(0);i<pass.size();i=pass.next(i+1)){
@@ -259,8 +263,15 @@ public final class GameplayWorldRenderer {
             // HudRenderHooks.beforeWorld takes a freshly validated snapshot
             // and draws all panels synchronously on this client thread. The
             // snapshot already checked both the loaded chunk and the exact
-            // state. No tick, packet processing or deferred drawing in between.
+            // state. No tick or packet processing between the panel's layers.
             if(state==null)continue;
+            // Yarn 1.21.1+build.3 FluidBlock.getRenderType returns INVISIBLE.
+            // Keep only the matched plain water cells for this panel's final layer.
+            if(state.isOf(Blocks.WATER)){
+                if(side&&!GameplayBlockViews.visible(planes,pos,origin,true))pass.culled++;
+                else water.queue(i);
+                continue;
+            }
             boolean chest=state.getBlock() instanceof ChestBlock;
             if(!chest&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
