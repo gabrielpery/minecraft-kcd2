@@ -94,6 +94,9 @@ final class GameplayBlocksLedger {
         if(GameplayLights.supported(before)||GameplayLights.supported(after))return GameplayLights.powerChange(before,after);
         if(GameplayBlocksPalette.ladderState(before)||GameplayBlocksPalette.ladderState(after))return false;
         if(GameplayHinges.supported(before)||GameplayHinges.supported(after))return GameplayHinges.reconcile(before,after);
+        // Hinges above own their separate copper door and trapdoor states.
+        if(before.contains("copper")||after.contains("copper"))
+            return GameplayBlocksPalette.copperChange(before,after,reopening);
         if(GameplayBlocksPalette.repeaterState(before)||GameplayBlocksPalette.repeaterState(after))
             return GameplayBlocksPalette.sameRepeater(before,after)||GameplayBlocksPalette.repeaterCycle(before,after);
         if(GameplayBlocksPalette.wireState(before)||GameplayBlocksPalette.wireState(after))

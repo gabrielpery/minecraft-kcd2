@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-28
 
+## Building materials
+
+There are now 60 dry slab families, 56 stair families and 25 wall
+families. Added materials include terracotta, glazed colours, ore,
+pillars, bark, tuff, deepslate, prismarine, Nether and End blocks and
+solid copper at each stage of weathering. Copper changes follow
+Yarn 1.21.1 build 3 `Oxidizable.getDegradationResult`. Doors and
+trapdoors retain their existing hinge logic.
+
+Both launches of `Test-GameplayConnectedBlocks.ps1` matched 426
+materials and 7,119 dry states to Minecraft's own registry, item and
+model types. The checks included 4,242 fence and wall states. In
+`Test-GameplayShapes.ps1 -Materials` the player placed deepslate tile
+slabs above a 0.6 m rise, merged two slabs, made an upper slab and
+joined two waxed weathered cut copper stairs into a corner. Removing
+the neighbour restored the straight stair. The client and server agreed
+on support height and collision volumes. The next launch reopened
+three shapes and mined them. I checked the captured corner image.
+All 34,021 block checks passed. The registry pass does not establish
+individual placement for every variant. Both runs were isolated from KCD2.
+
 ## Input delivery during camera waits
 
 The native Play add-on now wakes the input worker once after a frame

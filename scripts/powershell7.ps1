@@ -63,7 +63,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'Entrances','Explore','ExploreCapacity',
         'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds',
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
-        'LateCutoff','LaunchTestWorld','Lights','Slope','Windows','MeasureStarts','MemoryBridge','Movement','MuteMinecraft','Persistence',
+        'LateCutoff','LaunchTestWorld','Lights','Materials','Slope','Windows','MeasureStarts','MemoryBridge','Movement','MuteMinecraft','Persistence',
         'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RequireMemoryHeadroom','RespawnCheck',
         'ScriptedWorld','StorageCheck','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','WideWalking',
         'WithoutMods','WorldBlocks'

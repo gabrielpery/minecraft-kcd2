@@ -34,6 +34,7 @@ public final class GameplayShapesFixture {
     private record Step(String name,int button,String item,Vec3d target,boolean terrain,Vec3d facing,List<String> states,int focus){}
     private record Sample(String stage,HudReadback.Completed frame,GameplayWorldRenderer.View view,BlockPos focus,List<Box> shapes){}
     private final boolean lights,windows;
+    private final String slabItem,stairItem;
     private final String mode;private final GameplayBlocks blocks;private final GameplayMovement movement;private final GameplayWorld save;
     private final HudInputProtocol.Identity identity;private final Path directory,witness;private final Consumer<JsonObject> completed;private final JsonObject expected;
     private final AtomicReference<State> observed=new AtomicReference<>();private final AtomicBoolean observing=new AtomicBoolean();private final AtomicReference<String> failure=new AtomicReference<>();
@@ -47,8 +48,11 @@ public final class GameplayShapesFixture {
     public GameplayShapesFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         lights=mode.equals("shapes-lights")||mode.equals("shapes-lights-resume");
         windows=mode.equals("shapes-windows")||mode.equals("shapes-windows-resume");
-        if((!windows&&!lights&&!Set.of("shapes","shapes-resume").contains(mode))||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone shape fixture required");
-        this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;this.directory=directory.toRealPath();witness=save.directory().resolve(windows?"minecome-shapes-windows-fixture.json":lights?"minecome-shapes-lights-fixture.json":WITNESS);save.verifyOwnership();
+        boolean materials=mode.equals("shapes-materials")||mode.equals("shapes-materials-resume");
+        slabItem=materials?"deepslate_tile_slab":"oak_slab";
+        stairItem=materials?"waxed_weathered_cut_copper_stairs":"oak_stairs";
+        if((!windows&&!lights&&!materials&&!Set.of("shapes","shapes-resume").contains(mode))||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone shape fixture required");
+        this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;this.directory=directory.toRealPath();witness=save.directory().resolve(materials?"minecome-shapes-materials-fixture.json":windows?"minecome-shapes-windows-fixture.json":lights?"minecome-shapes-lights-fixture.json":WITNESS);save.verifyOwnership();
         if(Files.exists(this.directory.resolve("host-view.json"))||Files.exists(this.directory.resolve("gameplay-shapes-fixture.json")))throw new IOException("Shape fixture output exists");
         if(!mode.endsWith("-resume")){if(!save.newlyCreated()||Files.exists(witness,LinkOption.NOFOLLOW_LINKS))throw new IOException("New shape fixture save required");expected=null;}
         else{if(save.newlyCreated()||Files.isSymbolicLink(witness)||!Files.isRegularFile(witness)||Files.size(witness)>16384)throw new IOException("Owned shape witness required");expected=JsonParser.parseString(Files.readString(witness)).getAsJsonObject();if(expected.get("schema").getAsInt()!=1||!expected.get("world_id").getAsString().equals(save.id().toString()))throw new IOException("Shape witness identity differs");}
@@ -93,13 +97,13 @@ public final class GameplayShapesFixture {
         if(windows)windowSteps(y,hill);
         else if(lights)lightSteps(y,hill);
         else if(expected==null){
-            steps.add(new Step("raised_slab",1,"oak_slab",new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
+            steps.add(new Step("raised_slab",1,slabItem,new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
             steps.add(new Step("raised_mined",0,null,new Vec3d(-1.5,y+1.5,2.5),false,EAST,states(AIR,AIR,AIR,AIR),4));
-            steps.add(new Step("bottom_slab",1,"oak_slab",new Vec3d(2.5,y,.5),true,EAST,states(slab("bottom"),AIR,AIR,AIR),0));
-            steps.add(new Step("double_slab",1,"oak_slab",new Vec3d(2.5,y+.5,.5),false,EAST,states(slab("double"),AIR,AIR,AIR),0));
-            steps.add(new Step("top_slab",1,"oak_slab",new Vec3d(2,y+.75,.5),false,EAST,states(slab("double"),slab("top"),AIR,AIR),1));
-            steps.add(new Step("straight_stair",1,"oak_stairs",new Vec3d(2.5,y,-.5),true,NORTH,states(slab("double"),slab("top"),stair("north","straight"),AIR),2));
-            steps.add(new Step("corner_stair",1,"oak_stairs",new Vec3d(2.5,y,-1.5),true,EAST,states(slab("double"),slab("top"),stair("north","outer_right"),stair("east","straight")),2));
+            steps.add(new Step("bottom_slab",1,slabItem,new Vec3d(2.5,y,.5),true,EAST,states(slab("bottom"),AIR,AIR,AIR),0));
+            steps.add(new Step("double_slab",1,slabItem,new Vec3d(2.5,y+.5,.5),false,EAST,states(slab("double"),AIR,AIR,AIR),0));
+            steps.add(new Step("top_slab",1,slabItem,new Vec3d(2,y+.75,.5),false,EAST,states(slab("double"),slab("top"),AIR,AIR),1));
+            steps.add(new Step("straight_stair",1,stairItem,new Vec3d(2.5,y,-.5),true,NORTH,states(slab("double"),slab("top"),stair("north","straight"),AIR),2));
+            steps.add(new Step("corner_stair",1,stairItem,new Vec3d(2.5,y,-1.5),true,EAST,states(slab("double"),slab("top"),stair("north","outer_right"),stair("east","straight")),2));
             steps.add(new Step("restored_stair",0,null,new Vec3d(2.5,y+.25,-1.5),false,EAST,savedStates(),2));
         }else{
             steps.add(new Step("mined_stair",0,null,new Vec3d(2.5,y+.25,-.5),false,EAST,states(slab("double"),slab("top"),AIR,AIR),0));
@@ -130,7 +134,7 @@ public final class GameplayShapesFixture {
         var glazed=states(STONE,GLASS,AIR,AIR);
         var isolated=states(STONE,GLASS,AIR,PANE);
         if(expected==null){
-            steps.add(new Step("raised_slab",1,"oak_slab",new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
+            steps.add(new Step("raised_slab",1,slabItem,new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
             steps.add(new Step("raised_mined",0,null,new Vec3d(-1.5,y+1.5,2.5),false,EAST,empty,4));
             steps.add(new Step("backing",1,"stone",new Vec3d(2.5,y,.5),true,EAST,states(STONE,AIR,AIR,AIR),0));
             steps.add(new Step("window",1,"glass",new Vec3d(2,y+.5,.5),false,EAST,glazed,1));
@@ -145,8 +149,8 @@ public final class GameplayShapesFixture {
             steps.add(new Step("cleared",0,null,new Vec3d(1.5,y+.5,.5),false,EAST,empty,1));
         }
     }
-    private static String slab(String type){return "minecraft:oak_slab[type="+type+",waterlogged=false]";}
-    private static String stair(String facing,String shape){return "minecraft:oak_stairs[facing="+facing+",half=bottom,shape="+shape+",waterlogged=false]";}
+    private String slab(String type){return "minecraft:"+slabItem+"[type="+type+",waterlogged=false]";}
+    private String stair(String facing,String shape){return "minecraft:"+stairItem+"[facing="+facing+",half=bottom,shape="+shape+",waterlogged=false]";}
     private static List<String> states(String... states){var result=new ArrayList<>(List.of(states));if(result.size()==4)result.add(AIR);return List.copyOf(result);}
     private List<String> savedStates(){return windows?states(STONE,GLASS,BARS,LINKED_PANE):lights?states(AIR,AIR,AIR,LANTERN):states(slab("double"),slab("top"),stair("north","straight"),AIR);}
     private void prepare(MinecraftClient c){var s=steps.get(index);hostForward=s.facing();if(s.item()!=null){command(c,"item replace entity @s hotbar.0 with minecraft:"+s.item());key(c,'1');}}

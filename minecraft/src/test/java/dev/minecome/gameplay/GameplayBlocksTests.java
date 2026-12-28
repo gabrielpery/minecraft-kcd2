@@ -132,6 +132,7 @@ public final class GameplayBlocksTests {
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
         hopperOwnershipTests(root);
+        materialTests(root);
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -401,6 +402,52 @@ public final class GameplayBlocksTests {
                 check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
             }
         }
+    }
+    private static void materialTests(Path root)throws Exception{
+        var ids=GameplayBlocksPalette.materialIds();
+        check(ids.size()==426&&GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
+        for(var family:Map.of("_wall",25,"_stairs",56,"_slab",60,"_glazed_terracotta",16,"_wood",16).entrySet())
+            check(ids.stream().filter(k->k.endsWith(family.getKey())).count()==family.getValue(),"All dry "+family.getKey()+" items");
+        for(var id:ids){
+            check(GameplayBlocksPalette.supportsBlock(id),"Advertised material "+id);
+            if(id.endsWith("_glazed_terracotta")){
+                for(var face:List.of("north","south","east","west"))
+                    check(GameplayBlocksPalette.supportsState(id+"[facing="+face+"]"),"Glaze rotates horizontally");
+                check(!GameplayBlocksPalette.supportsState(id)&&!GameplayBlocksPalette.supportsState(id+"[facing=up]"),
+                    "Glazed blocks require a full horizontal state");
+            }
+        }
+        for(String state:List.of("bone_block[axis=x]","deepslate[axis=y]","stripped_crimson_hyphae[axis=z]",
+                "deepslate_diamond_ore","calcite","raw_copper_block","chiseled_tuff_bricks","packed_ice","sea_lantern",
+                "terracotta","pink_terracotta","purple_glazed_terracotta[facing=north]","smooth_stone_slab[type=top,waterlogged=false]"))
+            check(GameplayBlocksPalette.supportsState("minecraft:"+state),"Canonical material "+state);
+        for(String state:List.of("quartz_pillar","stripped_oak_wood[axis=Z]","diamond_ore[lit=false]",
+                "terracotta[facing=west]","light_blue_glazed_terracotta[facing=north,waterlogged=false]",
+                "deepslate_tile_slab[type=double,waterlogged=true]","unwaxed_cut_copper","exposed_copper_block"))
+            check(!GameplayBlocksPalette.supportsState("minecraft:"+state),"Noncanonical material "+state);
+        String fresh="minecraft:cut_copper_stairs[facing=north,half=top,shape=straight,waterlogged=false]";
+        String aged=fresh.replace("cut_copper","weathered_cut_copper");
+        String wax=aged.replace("weathered","waxed_weathered"),corner=aged.replace("straight","outer_left");
+        for(boolean reopening:List.of(false,true)){
+            check(GameplayBlocksLedger.canReconcileChange(fresh,aged,reopening)&&
+                GameplayBlocksLedger.canReconcileChange("minecraft:copper_block","minecraft:oxidized_copper",reopening),
+                "Weathering advances in the same block family");
+            check(!GameplayBlocksLedger.canReconcileChange(aged,fresh,reopening)&&
+                !GameplayBlocksLedger.canReconcileChange(fresh,wax,reopening)&&
+                !GameplayBlocksLedger.canReconcileChange(wax,wax.replace("weathered","oxidized"),reopening)&&
+                !GameplayBlocksLedger.canReconcileChange(fresh,aged.replace("north","east"),reopening)&&
+                !GameplayBlocksLedger.canReconcileChange(fresh,aged.replace("top","bottom"),reopening)&&
+                !GameplayBlocksLedger.canReconcileChange(fresh,"minecraft:stone",reopening),
+                "Weathering cannot reorient, wax, reverse age or replace construction");
+            check(GameplayBlocksLedger.canReconcileChange(aged,corner,reopening)!=reopening,
+                "Corner changes require live neighbour updates");
+        }
+        var save=GameplayWorld.prepare(root.resolve("material-instance/saves"),root);
+        var layout=Map.of(new GameplayBlocksLedger.Cell(0,64,0),wax,
+                new GameplayBlocksLedger.Cell(1,64,0),"minecraft:purple_glazed_terracotta[facing=south]",
+                new GameplayBlocksLedger.Cell(2,64,0),"minecraft:polished_basalt[axis=x]");
+        new GameplayBlocksLedger(save,SURFACE,true).persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Dry material identity retained across reload");
     }
     private static void hopperOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("hopper-instance/saves"),root);

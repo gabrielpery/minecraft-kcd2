@@ -311,9 +311,10 @@ See [progress](docs/PROGRESS.md) for results and remaining limitations.
 See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering-and-perspective).
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
-an initial palette of solid blocks, including planks, oriented logs, wool,
-concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
-grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests,
+building materials including planks, stripped wood, oriented logs and pillars,
+wool, terracotta, glazed terracotta, concrete, ores and copper. You can place
+crafting tables, enchanting tables, bookshelves, anvils,
+grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests, hoppers,
 clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, redstone blocks, lamps
@@ -334,7 +335,8 @@ slab merging, stair corners, partial collision and saved shape states. A native
 half-slab check found a terrain-height issue, now fixed and covered automatically.
 A subsequent automated KCD2 check placed the slab above ground, merged it and
 mined it; native stairs and walking over partial shapes remain unverified.
-The palette also includes 12 fence and 10 wall types with vanilla neighbor
+The palette also includes 60 dry slab, 56 stair, 12 fence and 25 wall types.
+Fences and walls use vanilla neighbor
 connections, outlines, collision and saved states. Automated Minecraft checks
 place/connect/remove/reopen them, walk up and down slabs/stairs, and verify that
 fences block normal walking and jumping. Inventory suppresses movement on stairs.

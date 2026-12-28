@@ -14,6 +14,15 @@ public final class GameplayBlocksPalette {
             "minecraft:ladder[facing=south,waterlogged=false]",
             "minecraft:ladder[facing=east,waterlogged=false]",
             "minecraft:ladder[facing=west,waterlogged=false]");
+    // Minecraft 1.21.1 Yarn build 3 Blocks, PillarBlock, HayBlock and
+    // GlazedTerracottaBlock. The connected fixture cross-checks each of
+    // these families against the actual registered item and dry states.
+    private static final List<String> WOODS=List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry");
+    private static final Set<String> AXIS_SUFFIXES=Set.of("[axis=x]","[axis=y]","[axis=z]");
+    private static final Set<String> GLAZED;
+    private static final Set<String> HORIZONTAL_SUFFIXES=Set.of("[facing=north]","[facing=south]","[facing=east]","[facing=west]");
+    private record Copper(String form,int weather,boolean waxed){}
+    private static final Map<String,Copper> COPPER;
     private static final Set<String> PLAIN;
     private static final Set<String> AXIS;
     private static final Set<String> SLABS;
@@ -62,23 +71,64 @@ public final class GameplayBlocksPalette {
         plain.add("minecraft:glass");
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped"))plain.add("minecraft:"+wood+"_planks");
+        for(String name:List.of("smooth_stone","mossy_cobblestone","terracotta","clay","calcite","mud_bricks",
+                "packed_mud","dripstone_block","dried_kelp_block","snow_block","packed_ice","blue_ice","honeycomb_block",
+                "slime_block","bamboo_mosaic","prismarine","prismarine_bricks","dark_prismarine","sea_lantern",
+                "tuff","polished_tuff","chiseled_tuff","tuff_bricks","chiseled_tuff_bricks",
+                "cobbled_deepslate","polished_deepslate","chiseled_deepslate","deepslate_bricks",
+                "cracked_deepslate_bricks","deepslate_tiles","cracked_deepslate_tiles","amethyst_block",
+                "raw_copper_block","raw_iron_block","raw_gold_block","ancient_debris","gilded_blackstone",
+                "netherrack","nether_gold_ore","nether_quartz_ore","nether_bricks","chiseled_nether_bricks",
+                "cracked_nether_bricks","red_nether_bricks","quartz_bricks","smooth_basalt","soul_soil",
+                "nether_wart_block","warped_wart_block","glowstone","shroomlight","blackstone","polished_blackstone",
+                "chiseled_polished_blackstone","polished_blackstone_bricks","cracked_polished_blackstone_bricks",
+                "end_stone","end_stone_bricks","purpur_block","crying_obsidian"))plain.add("minecraft:"+name);
+        for(String ore:List.of("coal","copper","iron","gold","diamond","lapis","emerald")){
+            plain.add("minecraft:"+ore+"_ore");plain.add("minecraft:deepslate_"+ore+"_ore");
+        }
+        for(String coral:List.of("tube","brain","bubble","fire","horn"))plain.add("minecraft:dead_"+coral+"_coral_block");
+        var glazed=new HashSet<String>();
         for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
                 "light_gray","cyan","purple","blue","brown","green","red","black")){
             plain.add("minecraft:"+color+"_wool");plain.add("minecraft:"+color+"_concrete");
+            plain.add("minecraft:"+color+"_terracotta");glazed.add("minecraft:"+color+"_glazed_terracotta");
         }
-        PLAIN=Set.copyOf(plain);var axis=new HashSet<String>();
-        for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry")){
-            axis.add("minecraft:"+wood+"_log");axis.add("minecraft:stripped_"+wood+"_log");
-        }
+        GLAZED=Set.copyOf(glazed);
+        var axis=new HashSet<String>();
+        for(var wood:WOODS)for(String finish:List.of("","stripped_"))for(String cut:List.of("_log","_wood"))
+            axis.add("minecraft:"+finish+wood+cut);
+        for(var wood:List.of("crimson","warped"))for(String finish:List.of("","stripped_"))for(String cut:List.of("_stem","_hyphae"))
+            axis.add("minecraft:"+finish+wood+cut);
+        for(String name:List.of("bamboo_block","stripped_bamboo_block","basalt","polished_basalt","deepslate","bone_block",
+                "quartz_pillar","purpur_pillar","hay_block","muddy_mangrove_roots","ochre_froglight","pearlescent_froglight","verdant_froglight"))
+            axis.add("minecraft:"+name);
         AXIS=Set.copyOf(axis);
         var slab=new HashSet<String>();var stair=new HashSet<String>();
+        var copper=new HashMap<String,Copper>();
+        var weather=List.of("","exposed_","weathered_","oxidized_");
+        for(boolean waxed:List.of(false,true))for(int age=0;age<weather.size();age++){
+            String prefix="minecraft:"+(waxed?"waxed_":"")+weather.get(age);
+            for(String form:List.of("copper","chiseled_copper","cut_copper","cut_copper_stairs","cut_copper_slab")){
+                String block=prefix+form+(age==0&&form.equals("copper")?"_block":"");
+                copper.put(block,new Copper(form,age,waxed));
+                if(form.endsWith("_stairs"))stair.add(block);
+                else if(form.endsWith("_slab"))slab.add(block);
+                else plain.add(block);
+            }
+        }
+        PLAIN=Set.copyOf(plain);COPPER=Map.copyOf(copper);
         for(var material:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped","stone","cobblestone","granite","polished_granite","diorite",
                 "polished_diorite","andesite","polished_andesite","brick","stone_brick","mossy_stone_brick",
-                "sandstone","smooth_sandstone","red_sandstone","smooth_red_sandstone","quartz","smooth_quartz")){
+                "sandstone","smooth_sandstone","red_sandstone","smooth_red_sandstone","quartz","smooth_quartz",
+                "bamboo_mosaic","mossy_cobblestone","mud_brick","prismarine","prismarine_brick","dark_prismarine",
+                "tuff","polished_tuff","tuff_brick","cobbled_deepslate","polished_deepslate","deepslate_tile",
+                "deepslate_brick","nether_brick","red_nether_brick","blackstone","polished_blackstone",
+                "polished_blackstone_brick","end_stone_brick","purpur")){
             slab.add("minecraft:"+material+"_slab");stair.add("minecraft:"+material+"_stairs");
         }
         slab.add("minecraft:cut_sandstone_slab");slab.add("minecraft:cut_red_sandstone_slab");
+        slab.add("minecraft:smooth_stone_slab");slab.add("minecraft:petrified_oak_slab");
         SLABS=Set.copyOf(slab);STAIRS=Set.copyOf(stair);
         // Inspected pinned Yarn1.21.1+build.3 SlabBlock/StairsBlock appendProperties
         // and their enums; stateName serializes these properties alphabetically.
@@ -93,8 +143,12 @@ public final class GameplayBlocksPalette {
                 "bamboo","crimson","warped"))fences.add("minecraft:"+wood+"_fence");
         fences.add("minecraft:nether_brick_fence");FENCES=Set.copyOf(fences);
         var walls=new HashSet<String>();
-        for(var material:List.of("cobblestone","mossy_cobblestone","brick","granite","diorite","andesite",
-                "stone_brick","mossy_stone_brick","sandstone","red_sandstone"))walls.add("minecraft:"+material+"_wall");
+        for(var material:List.of(
+                "andesite","blackstone","brick","cobbled_deepslate","cobblestone",
+                "deepslate_brick","deepslate_tile","diorite","end_stone_brick","granite",
+                "mossy_cobblestone","mossy_stone_brick","mud_brick","nether_brick","polished_blackstone",
+                "polished_blackstone_brick","polished_deepslate","polished_tuff","prismarine","red_nether_brick",
+                "red_sandstone","sandstone","stone_brick","tuff","tuff_brick"))walls.add("minecraft:"+material+"_wall");
         WALLS=Set.copyOf(walls);
         // Yarn 1.21.1+build.3 PaneBlock extends HorizontalConnectingBlock.
         // Panes and iron bars have the same four dry direction flags as
@@ -198,16 +252,17 @@ public final class GameplayBlocksPalette {
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(GameplayChests.ITEMS.contains(id)||GameplayLights.ITEMS.contains(id)||id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||HOPPER.equals(id)||BREWING.equals(id)||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||PANES.contains(id)||WALLS.contains(id));}
+    private static final Set<String> MATERIALS=materials();
+    private static final Set<String> BLOCKS=blocks();
+    public static boolean supportsBlock(String id){return id!=null&&BLOCKS.contains(id);}
+    public static Set<String> materialIds(){return MATERIALS;}
+    public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
         if(state==null)return false;if(PLAIN.contains(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
-        for(var value:List.of("x","y","z")){
-            var suffix="[axis="+value+"]";
-            if(state.endsWith(suffix)&&AXIS.contains(state.substring(0,state.length()-suffix.length())))return true;
-        }
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
-            return SLABS.contains(block)&&SLAB_SUFFIXES.contains(suffix)||STAIRS.contains(block)&&STAIR_SUFFIXES.contains(suffix)||
+            return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
+                SLABS.contains(block)&&SLAB_SUFFIXES.contains(suffix)||STAIRS.contains(block)&&STAIR_SUFFIXES.contains(suffix)||
                 (FENCES.contains(block)||PANES.contains(block))&&CONNECTION_SUFFIXES.contains(suffix)||WALLS.contains(block)&&WALL_SUFFIXES.contains(suffix);}
         return false;
     }
@@ -278,5 +333,33 @@ public final class GameplayBlocksPalette {
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameHopper(before,after)||sameBarrel(before,after)||brewingState(before)&&brewingState(after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(PANES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add(BREWING);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.addAll(GameplayChests.ITEMS);all.addAll(GameplayLights.ITEMS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add(HOPPER);all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    private static Set<String> materials(){
+        var ids=new HashSet<>(PLAIN);
+        for(var group:List.of(GLAZED,AXIS,SLABS,STAIRS,FENCES,PANES,WALLS))ids.addAll(group);
+        return Set.copyOf(ids);
+    }
+    private static Set<String> blocks(){
+        var ids=new TreeSet<>(MATERIALS);
+        for(var group:List.of(GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
+            ids.addAll(group);
+        ids.addAll(List.of(BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
+                "minecraft:grindstone","minecraft:barrel","minecraft:tnt"));
+        return Collections.unmodifiableSortedSet(ids);
+    }
+
+    // Yarn 1.21.1+build.3 Oxidizable.getDegradationResult copies
+    // common properties. Waxed forms never weather. A later snapshot can
+    // have skipped intermediate ages but cannot change the block's form.
+    static boolean copperChange(String before,String after,boolean reopening){
+        int a=before.indexOf('['),b=after.indexOf('[');
+        Copper from=COPPER.get(a<0?before:before.substring(0,a));
+        Copper to=COPPER.get(b<0?after:after.substring(0,b));
+        if(from==null||to==null||!from.form().equals(to.form())||from.waxed()!=to.waxed()||
+                from.weather()>to.weather()||from.waxed()&&from.weather()!=to.weather())return false;
+        if(a<0||b<0)return a==b;
+        if(before.regionMatches(a,after,b,before.length()-a)&&before.length()-a==after.length()-b)return true;
+        // Only the computed corner shape can follow neighbours while live.
+        int shape=before.indexOf(",shape=",a);
+        return !reopening&&shape>a&&shape-a==after.indexOf(",shape=",b)-b&&before.regionMatches(a,after,b,shape-a);
+    }
 }

@@ -39,7 +39,7 @@ public final class GameplayConnectedBlocksFixture {
     private final List<BlockPos> cells=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<String> commands=new ArrayList<>();private final List<JsonObject> shapeChecks=new ArrayList<>();
     private MinecraftServer server;private Object world,player;private UUID playerId;private HudVanillaUiAdapter ui;
     private long begun,stageAt,actionAt,sequence;private int stage,index,ticks;private boolean finished,resumeVerified;private volatile boolean closing,written;private volatile long viewWrites;
-    private volatile Vec3d hostForward=EAST;private JsonObject result;private int registryBlocksVerified,registryStatesVerified;
+    private volatile Vec3d hostForward=EAST;private JsonObject result;private int registryBlocksVerified,registryStatesVerified,materialsVerified,materialStatesVerified;
 
     public GameplayConnectedBlocksFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         if(!Set.of("connected","connected-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone shape fixture required");
@@ -94,17 +94,32 @@ public final class GameplayConnectedBlocksFixture {
         begun=stageAt=System.nanoTime();key(c,'9');
     }
     private void verifyRegistry(){
-        for(var id:GameplayBlocksPalette.blockIds()){
-            if(!id.endsWith("_fence")&&!id.endsWith("_wall"))continue;
+        for(var id:GameplayBlocksPalette.materialIds()){
             var block=Registries.BLOCK.get(Identifier.of(id));
-            if(!(block instanceof FenceBlock)&&!(block instanceof WallBlock))throw new IllegalStateException("Connected palette registry type differs: "+id);
-            registryBlocksVerified++;
-            for(var state:block.getStateManager().getStates())if(!state.get(Properties.WATERLOGGED)){
-                if(!GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state))||state.getRenderType()!=BlockRenderType.MODEL)throw new IllegalStateException("Connected vanilla state rejected: "+state);
-                registryStatesVerified++;
+            if(!Registries.BLOCK.getId(block).toString().equals(id)||!(block.asItem() instanceof net.minecraft.item.BlockItem item)||
+                    item.getBlock()!=block||!GameplayBlocksPalette.supportsBlock(id))
+                throw new IllegalStateException("Missing material or item: "+id);
+            boolean connected=id.endsWith("_fence")||id.endsWith("_wall");
+            if(connected){
+                if(!(block instanceof FenceBlock)&&!(block instanceof WallBlock))throw new IllegalStateException("Connected block type differs: "+id);
+                registryBlocksVerified++;
             }
+            int checked=0;
+            for(var state:block.getStateManager().getStates()){
+                String name=GameplayBlocks.stateName(state);
+                if(state.contains(Properties.WATERLOGGED)&&state.get(Properties.WATERLOGGED)){
+                    if(GameplayBlocksPalette.supportsState(name))throw new IllegalStateException("Unexpected wet material: "+name);
+                    continue;
+                }
+                if(!GameplayBlocksPalette.supportsState(name)||state.getRenderType()!=BlockRenderType.MODEL||!state.getFluidState().isEmpty())
+                    throw new IllegalStateException("Unsupported dry material: "+name);
+                if(connected)registryStatesVerified++;
+                checked++;
+            }
+            if(checked==0)throw new IllegalStateException("Empty material family: "+id);
+            materialsVerified++;materialStatesVerified+=checked;
         }
-        if(registryBlocksVerified!=22||registryStatesVerified!=1812)throw new IllegalStateException("Connected registry state coverage differs");
+        if(registryBlocksVerified!=37||registryStatesVerified!=4242)throw new IllegalStateException("Connected registry state coverage differs");
     }
     private static String fence(boolean north,boolean south){return "minecraft:oak_fence[east=false,north="+north+",south="+south+",waterlogged=false,west=false]";}
     private static String wall(boolean north,boolean south){return "minecraft:cobblestone_wall[east=none,north="+(north?"low":"none")+",south="+(south?"low":"none")+",up=true,waterlogged=false,west=none]";}
@@ -138,7 +153,7 @@ public final class GameplayConnectedBlocksFixture {
         if(meta.get("rendered_world_blocks").getAsInt()!=count||meta.get("screen").getAsInt()!=0||!meta.get("hand_pass_rendered").getAsBoolean()||meta.get("world_block_outline").getAsBoolean()!=(count>0))throw new IllegalStateException("Connected render/hover metadata differs: "+name);
         if(count>0&&(p.get("occupied_samples").getAsLong()<20||p.get("occupied_mismatches").getAsLong()>p.get("occupied_samples").getAsLong()*.02||p.get("empty_samples").getAsLong()<20||p.get("empty_mismatches").getAsLong()>p.get("empty_samples").getAsLong()*.02))throw new IllegalStateException("Connected solid post or open space pixels absent: "+name+" proof="+p);
     }}
-    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_connected_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("walking_verified",false);j.addProperty("render_pixels_verified",passed);j.addProperty("shape_support_verified",passed);j.addProperty("resume_verified",resumeVerified);j.addProperty("registry_blocks_verified",registryBlocksVerified);j.addProperty("registry_states_verified",registryStatesVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);a=new JsonArray();shapeChecks.forEach(a::add);j.add("shape_checks",a);j.add("blocks",blocks.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.states().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
+    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_connected_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("walking_verified",false);j.addProperty("render_pixels_verified",passed);j.addProperty("shape_support_verified",passed);j.addProperty("resume_verified",resumeVerified);j.addProperty("registry_blocks_verified",registryBlocksVerified);j.addProperty("registry_states_verified",registryStatesVerified);j.addProperty("materials_verified",materialsVerified);j.addProperty("material_states_verified",materialStatesVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);a=new JsonArray();shapeChecks.forEach(a::add);j.add("shape_checks",a);j.add("blocks",blocks.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.states().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
     private void writeSample(Sample sample)throws Exception{var f=sample.frame();var rgba=HudPixels.straightTopLeft(f.bottomUp(),f.width(),f.height());var png=HudPixels.png(rgba,f.width(),f.height());Path file=directory.resolve("connected-"+sample.stage()+".png");Files.write(file,png,StandardOpenOption.CREATE_NEW);var p=new JsonObject();p.addProperty("stage",sample.stage());p.addProperty("file",file.getFileName().toString());p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.add("metadata",JsonParser.parseString(f.metadata()));

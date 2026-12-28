@@ -31,7 +31,7 @@ try{
    $b.failure -or $b.pending -or -not $b.cleanup_complete -or -not $b.controls_released -or $b.minecraft_blocks_removed_on_stop -ne 0 -or $b.persisted_revision -ne $b.revision){throw 'Shape/collision ownership or cleanup failed.'}
   $fence='minecraft:oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]'
   $wall='minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]'
-  if($f.registry_blocks_verified -ne 22 -or $f.registry_states_verified -ne 1812){throw 'Actual registry states were not verified.'}
+  if($f.registry_blocks_verified -ne 37 -or $f.registry_states_verified -ne 4242 -or $f.materials_verified -ne 426 -or $f.material_states_verified -ne 7119){throw 'Actual registry states were not verified.'}
   if($phase -ceq 'connected'){
    if(-not $session.new_world -or $b.owned_count -ne 2 -or $b.places -ne 4 -or $b.breaks -ne 2 -or
     ($f.actual_states -join '|') -cne ($fence+'|minecraft:air|'+$wall+'|minecraft:air')){throw 'Disconnected fence/wall states did not persist.'}

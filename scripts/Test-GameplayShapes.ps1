@@ -1,13 +1,15 @@
 # Real vanilla shaped blocks, neighbour updates, model pixels and saved-state continuation.
 [CmdletBinding()]
-param([switch]$Lights,[string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$Windows)
+param([switch]$Lights,[string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$Windows,[switch]$Materials)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Shape check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
-if($Lights -and $Windows){throw 'Select either -Lights or -Windows for a shape test.'}
-$name=if($Windows){'shapes-windows'}elseif($Lights){'shapes-lights'}else{'shapes'}
+if(([int]$Windows.IsPresent+[int]$Lights.IsPresent+[int]$Materials.IsPresent) -gt 1){throw 'Select at most one of -Lights, -Windows and -Materials.'}
+$slabItem=if($Materials){'deepslate_tile_slab'}else{'oak_slab'}
+$stairItem=if($Materials){'waxed_weathered_cut_copper_stairs'}else{'oak_stairs'}
+$name=if($Materials){'shapes-materials'}elseif($Windows){'shapes-windows'}elseif($Lights){'shapes-lights'}else{'shapes'}
 $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/evidence/gameplay-'+$name+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
 [void][IO.Directory]::CreateDirectory($directory)
 $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
@@ -111,12 +113,15 @@ try{
      }
     }
    }
-  }elseif($phase -ceq 'shapes'){
+  }elseif($phase -ceq $name){
+   $placed=@("minecraft:$slabItem[type=double,waterlogged=false]","minecraft:$slabItem[type=top,waterlogged=false]",
+     "minecraft:$stairItem[facing=north,half=bottom,shape=straight,waterlogged=false]",'minecraft:air','minecraft:air')
+   $commands=@($slabItem,$slabItem,$slabItem,$slabItem,$stairItem,$stairItem)|ForEach-Object {"/item replace entity @s hotbar.0 with minecraft:$_"}
    if(-not $session.new_world -or $b.owned_count -ne 3 -or $b.places -ne 6 -or $b.breaks -ne 2 -or
-    ($f.actual_states -join '|') -cne 'minecraft:oak_slab[type=double,waterlogged=false]|minecraft:oak_slab[type=top,waterlogged=false]|minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]|minecraft:air|minecraft:air'){throw 'Merged/top slabs and restored stair did not persist.'}
+      ($f.actual_states -join '|') -cne ($placed -join '|')){throw 'Merged/top slabs and restored stair did not persist.'}
    $names=@('empty','raised_slab','raised_mined','bottom_slab','double_slab','top_slab','straight_stair','corner_stair','restored_stair')
    if(@($f.shape_checks).Count -ne 8 -or @($f.submitted_commands).Count -ne 6 -or
-    ($f.submitted_commands -join '|') -cne '/item replace entity @s hotbar.0 with minecraft:oak_slab|/item replace entity @s hotbar.0 with minecraft:oak_slab|/item replace entity @s hotbar.0 with minecraft:oak_slab|/item replace entity @s hotbar.0 with minecraft:oak_slab|/item replace entity @s hotbar.0 with minecraft:oak_stairs|/item replace entity @s hotbar.0 with minecraft:oak_stairs'){throw 'Real chat/shape check sequence differs.'}
+      ($f.submitted_commands -join '|') -cne ($commands -join '|')){throw 'Real chat/shape check sequence differs.'}
    $raised=@($f.shape_checks | Where-Object stage -CEQ raised_slab)
    if($raised.Count -ne 1 -or [Math]::Abs($raised[0].host_ground_y-64.6) -gt .000001 -or $raised[0].placed_y -ne 65 -or $raised[0].visible_top_y -ne 65.5 -or -not $raised[0].heightfield_aim_checked){throw 'Fractional native-ground placement and targeting regression was not covered.'}
   }else{

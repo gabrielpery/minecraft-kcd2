@@ -638,19 +638,20 @@ worlds containing these additional blocks with `-WorldBlocks`; the legacy stone
 profile does not adopt unsupported saved states. Placement currently targets
 captured terrain or owned blocks, not arbitrary KCD walls or other native objects.
 
-The palette contains opaque full cubes: dirt/coarse dirt, common stone
-and masonry variants, planks, ordinary and stripped logs, wool, concrete, mineral
-blocks and obsidian. The exact list is in
+The building palette covers 426 materials. It includes tuff, deepslate,
+blackstone, prismarine, clay, terracotta, plain and glazed colours,
+wood, pillars, wool, concrete and ore blocks. The exact list is in
 [`GameplayBlocksPalette.java`](../minecraft/src/main/java/dev/minecome/gameplay/GameplayBlocksPalette.java).
-It also includes 30 dry slab and 28 stair types across wood and masonry. Slabs
-place in the upper/lower half and merge into double slabs; stairs use vanilla
+There are 60 dry slab and 56 stair types. Unwaxed copper can weather.
+Waxed copper retains its finish. Slabs can occupy the upper or lower
+half or merge into double slabs. Stairs use vanilla
 facing, upside-down placement and inner/outer corner updates. Their model,
 selection border and player collision use the actual shape. Standing support
 and checkpoints use each collision box's height rather than the whole cell.
 The ownership ledger retains neighbor-driven stair shapes across saves.
 Dry connected blocks add 12 fence types (the eleven supported woods and nether
-brick) and 10 masonry wall types. Vanilla updates their arms and wall posts when
-neighbors change; the renderer, selection outline and saved ledger follow those
+brick) and 25 masonry wall types. Vanilla updates their arms and wall posts when
+neighbors change. The renderer, selection outline and saved ledger follow those
 states. Their collision rises 1.5 blocks, including the portion above the visible
 model. Leads and native NPC interaction with these blocks remain unsupported.
 
@@ -738,8 +739,10 @@ and precisely isolated top-face merge input remain unverified.
 `./scripts/Test-GameplayConnectedBlocks.ps1` places oak fences and cobblestone
 walls through the actual controller, verifies reciprocal connections and removal,
 checks ten model/outline images, then reopens the save and mines both remaining
-posts. It validates all 22 registry IDs and 1,812 dry state combinations. Evidence:
-`runtime/evidence/gameplay-connected-20261106-163159-b21f62d6c2cb471caeb7be0fcdedb051/verification.json`.
+posts. It also checks 7,119 dry material states against the installed registry,
+including 4,242 states from 37 fences and walls. Run
+`./scripts/Test-GameplayShapes.ps1 -Materials` for deepslate tile slabs,
+waxed weathered cut copper stairs, corner updates, mining and saved collision.
 
 `./scripts/Test-GameplayShapeWalking.ps1` uses ordinary movement keys on actual
 controller-placed blocks. Both client and server step onto a bottom slab, onto
