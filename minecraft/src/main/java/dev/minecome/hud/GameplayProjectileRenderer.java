@@ -11,7 +11,8 @@ import net.minecraft.entity.mob.PillagerEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
-import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
+import dev.minecome.gameplay.GameplayThrows;
+import net.minecraft.entity.projectile.thrown.ThrownItemEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.TypeFilter;
 import net.minecraft.util.math.Box;
@@ -51,7 +52,7 @@ public final class GameplayProjectileRenderer {
         // A tracked pillager can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
         world.collectEntitiesByType(TypeFilter.instanceOf(ProjectileEntity.class),bounds,
-            projectile->(projectile instanceof PersistentProjectileEntity||projectile instanceof EnderPearlEntity)&&
+            projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null)&&
                         projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
                         projectile instanceof ArrowEntity&&projectile.getOwner() instanceof PillagerEntity mob&&
@@ -72,6 +73,16 @@ public final class GameplayProjectileRenderer {
             double y=MathHelper.lerp(tickDelta,projectile.lastRenderY,projectile.getY());
             double z=MathHelper.lerp(tickDelta,projectile.lastRenderZ,projectile.getZ());
             if(presentation!=null){x=presentation.position().x;y=presentation.position().y;z=presentation.position().z;}
+            // FlyingItemEntityRenderer checks the live entity and its age.
+            // During confirmed playback the sprite can still be at the
+            // shooter's eye. Cull using the actual presentation point.
+            if(projectile instanceof ThrownItemEntity){
+                if(origin.squaredDistanceTo(x,y,z)<.72*.72)continue;
+                // Match FlyingItemEntityRenderer.render 0..29. Don't
+                // report a sprite the vanilla renderer would skip.
+                if(projectile.age<2&&(dispatcher.camera==null||dispatcher.camera.getFocusedEntity()==null||
+                        dispatcher.camera.getFocusedEntity().squaredDistanceTo(projectile)<12.25))continue;
+            }
             if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)||!surface.containsFeet(x,z,0)||
                     (x-origin.x)*(x-origin.x)+(y-origin.y)*(y-origin.y)+(z-origin.z)*(z-origin.z)>MAX_DISTANCE*MAX_DISTANCE||
                     !Float.isFinite(projectile.prevPitch)||!Float.isFinite(projectile.getPitch()))continue;

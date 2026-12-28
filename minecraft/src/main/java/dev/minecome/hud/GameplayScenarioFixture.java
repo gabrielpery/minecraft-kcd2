@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -52,6 +52,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "portable","portable-reopen" -> new GameplayPortableFixture(setup);
             case "observer","observer-reopen" -> new GameplayObserverFixture(setup);
             case "pearl","pearl-reopen" -> new GameplayPearlFixture(setup);
+            case "throwing" -> new GameplayThrowingFixture(setup);
             case "heat" -> new GameplayHeatFixture(setup);
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);
@@ -220,8 +221,11 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     final void captured(HudReadback.Completed frame){
         String name=captureStage();if(name==null)return;
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+        // The throwing scenario deliberately has no placed blocks so
+        // the world depth capture isolates the flying item.
+        boolean expectBlocks=!setup.mode().equals("throwing");
         if(!meta.has("scenario_fixture_stage")||!meta.get("scenario_fixture_stage").getAsString().equals(name)||
-                meta.get("frame_format").getAsInt()!=2||!meta.get("world_block_pixels").getAsBoolean()||
+                meta.get("frame_format").getAsInt()!=2||meta.get("world_block_pixels").getAsBoolean()!=expectBlocks||
                 !meta.get("world_id").getAsString().equals(setup.save().id().toString())||!acceptsImage(name,meta))return;
         if(shot.compareAndSet(null,new Shot(name,frame)))queued.add(name);
     }

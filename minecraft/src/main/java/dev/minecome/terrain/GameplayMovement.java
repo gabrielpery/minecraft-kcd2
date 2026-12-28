@@ -259,14 +259,14 @@ public final class GameplayMovement {
         if(player==serverPlayer&&player.isAlive())player.sendMessage(net.minecraft.text.Text.literal(reason),true);
         return null;
     }
-    public boolean keepPearl(ServerPlayerEntity player,Vec3d position){
+    public boolean keepThrow(ServerPlayerEntity player,Vec3d position,boolean pearl){
         if(server==null||!server.isOnThread()||player!=serverPlayer||player.getWorld()!=serverWorld||!ready())return false;
         if(Double.isFinite(position.x)&&Double.isFinite(position.y)&&Double.isFinite(position.z)&&
                 committedSurface.containsFeet(position.x,position.z,0)&&
                 position.y>=committedSurface.heightAt(position.x,position.z)-.1&&
                 position.y<=GameplayBoundary.ceiling(committedSurface)&&
                 dev.minecome.gameplay.GameplayChunks.loaded(player.getWorld(),BlockPos.ofFloored(position)))return true;
-        denyPearl(player,"Ender pearl left captured terrain.");
+        if(pearl)denyPearl(player,"Ender pearl left captured terrain.");
         return false;
     }
     public void finishPearl(PearlLanding landing){

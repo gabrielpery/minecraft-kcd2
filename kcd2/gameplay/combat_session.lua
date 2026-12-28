@@ -276,9 +276,30 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  p.last_hit={seq=sequence,result=result,extra=',"seq":'..sequence..',"before":'..number(before)..',"after":'..number(after)..',"locked_before":'..boolean(locked_before)..',"locked_after":'..boolean(locked_after)}
  emit(p,'hit',result,p.last_hit.extra);return true
 end
--- Arrow trajectory uses its own contiguous, bounded segments. Only the first
--- segment uses the shooter's eye; subsequent contacts are not melee eye rays.
--- The real Minecraft arrow computes damage after the native trace acknowledgement.
+-- Only launch uses the shooter's eye. Weapons may subsequently report a
+-- vanilla damage fraction. Thrown items receive a trace only, even on actors.
+-- Yarn 1.21.1+build.3, runtime/evidence/latency-20261228: ThrowablePotionItem,
+-- ExperienceBottleItem, SnowballItem, EggItem, EnderPearlItem use divergence 1.
+-- ProjectileEntity.txt:218-255,305-364 normalizes before the independent
+-- component dispersion, scales by speed, then adds the owner's movement.
+local THROW_SPEED={throw=1.5,potion=.5,experience=.7}
+local DISPERSION=math.sqrt(3)*.0172275
+local LOB_COS,LOB_SIN=math.cos(math.rad(20)),math.sin(math.rad(20))
+local function launch_matches(view,direction,profile,origin,target,mx,my,mz)
+ if not profile then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
+ -- Remove inherited motion only for checking launch. The native ray always
+ -- follows the complete displacement, including the shooter's contribution.
+ local dx,dy,dz=target.x-origin.x-(mx or 0),target.y-origin.y-(my or 0),target.z-origin.z-(mz or 0)
+ local length=math.sqrt(dx*dx+dy*dy+dz*dz);local speed=THROW_SPEED[profile]
+ if math.abs(length-speed)>speed*DISPERSION+.002 then return false end -- native coordinate rounding
+ local z=view.z
+ if profile~='throw' then
+  -- z = -sin(pitch). Only the vertical term uses pitch-20 degrees.
+  z=z*LOB_COS+math.sqrt(math.max(0,1-z*z))*LOB_SIN
+ end
+ local norm=math.sqrt(view.x*view.x+view.y*view.y+z*z)
+ return dx*view.x+dy*view.y+dz*z>=.97*norm*length
+end
 local function point_json(v)return '{"x":'..number(v.x)..',"y":'..number(v.y)..',"z":'..number(v.z)..'}'end
 local function actor_json(a)
  if not a then return 'null'end
@@ -297,8 +318,9 @@ local function projectile_request(run,request)
  if not integer(request[1],1,10000000) or not token(request[3]) or not integer(request[4],1,10000)then return nil,'invalid_request'end
  if request[1]==p.projectile_ack and p.projectile_last then
   local previous=p.projectile_last
-  if #request~=#previous.request then return nil,'request_changed'end
-  for i=1,#request do if request[i]~=previous.request[i]then return nil,'request_changed'end end
+  -- An invalid request can have holes in its optional motion fields. Lua's
+  -- length operator would let a changed duplicate hide behind such a hole.
+  for i=1,14 do if request[i]~=previous.request[i]then return nil,'request_changed'end end
   emit(p,previous.event,previous.result,previous.extra);return nil,'duplicate'
  end
  if request[1]<=p.projectile_ack then return nil,'replayed_request'end
@@ -308,10 +330,15 @@ local function projectile_request(run,request)
  return p,t
 end
 local function projectile_close(p,id)
- local s=p.projectiles[id];if s then p.projectiles[id]={done=true}end
+ local s=p.projectiles[id];if s then p.projectiles[id]={done=true,profile=s.profile}end
 end
 local function projectile_reject(p,request,reason)
- projectile_close(p,request[3]);return projectile_reply(p,request,'rejected',reason)
+ local id=request[3]
+ if not p.projectiles[id] and request[11]~=nil and p.projectile_count<4096 then
+  -- Even a refused throw cannot be retried as a weapon under the same id.
+  p.projectiles[id]={done=true};p.projectile_count=p.projectile_count+1
+ else projectile_close(p,id)end
+ return projectile_reply(p,request,'rejected',reason)
 end
 -- Yarn1.21.1+build.3 PersistentProjectileEntity.getEntityCollision delegates to
 -- ProjectileUtil's six-argument overload, which expands the target box by0.3f.
@@ -362,9 +389,14 @@ local function projectile_actor(p,origin,target,direction,length)
  end
  return true,nearest,point,normal,best
 end
-function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz)
- local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz}
+function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz)
+ local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
+ if profile~=nil and (type(profile)~='string' or not THROW_SPEED[profile])then return projectile_reject(p,request,'invalid_profile')end
+ if mx~=nil or my~=nil or mz~=nil then
+  if not profile or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
+   mx*mx+my*my>.160000001 or math.abs(mz)>.65 then return projectile_reject(p,request,'invalid_motion')end
+ end
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
  if not vector(origin) or not vector(target)then return projectile_reject(p,request,'invalid_segment')end
  local length=distance(origin,target)
@@ -373,6 +405,7 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
  local trajectory=p.projectiles[id]
  if trajectory then
   if trajectory.done or trajectory.collision then return projectile_reject(p,request,'projectile_finished')end
+  if trajectory.profile~=profile then return projectile_reject(p,request,'profile_changed')end
   if segment~=trajectory.segment+1 or distance(origin,trajectory.endpoint)>.03 or t-trajectory.started>10 or trajectory.distance+length>64 then return projectile_reject(p,request,'trajectory_changed')end
  else
   if segment~=1 or p.projectile_count>=4096 then return projectile_reject(p,request,'projectile_capacity')end
@@ -384,8 +417,8 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
   local ok,view=pcall(function()return MineCome.GameplayMovementCombatView(run)end)
   if not ok or type(view)~='table' or view.entity~=p.player or view.id~=p.player_id or not vector(view.origin) or not vector(view.direction) or
    distance(origin,view.origin)>.6 or math.abs(view.direction.x^2+view.direction.y^2+view.direction.z^2-1)>.02 or
-   direction.x*view.direction.x+direction.y*view.direction.y+direction.z*view.direction.z<.97 then return projectile_reject(p,request,'launch_changed')end
-  trajectory={started=t,segment=0,distance=0};p.projectiles[id]=trajectory;p.projectile_count=p.projectile_count+1
+   not launch_matches(view.direction,direction,profile,origin,target,mx,my,mz)then return projectile_reject(p,request,'launch_changed')end
+  trajectory={started=t,segment=0,distance=0,profile=profile};p.projectiles[id]=trajectory;p.projectile_count=p.projectile_count+1
  end
  local ok,a,point,normal,actor_distance=projectile_actor(p,origin,target,direction,length)
  if not ok then return projectile_reject(p,request,'actors_unknown')end
@@ -403,16 +436,21 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
   local found=actor_token(p,current,ended)
   if not found then return projectile_reject(p,request,'actor_capacity')end
   current.token=found
-  trajectory.collision={time=ended,actor=current,point=point,normal=normal,origin=copy(origin),direction=direction,length=length}
+  if profile then projectile_close(p,id)
+  else trajectory.collision={time=ended,actor=current,point=point,normal=normal,origin=copy(origin),direction=direction,length=length}end
   return projectile_reply(p,request,'actor','',point,normal,current)
  end
  return projectile_reply(p,request,'clear','',target,{x=0,y=0,z=0})
 end
-function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,fraction)
- local request={sequence,'projectile_impact',id,segment,actor_token,fraction}
+function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,fraction,profile,mx,my,mz)
+ -- Never silently ignore launch data attached to a weapon impact. Include
+ -- the extra fields in duplicate detection even on a rejected request.
+ local request={sequence,'projectile_impact',id,segment,actor_token,fraction,profile,mx,my,mz}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local trajectory=p.projectiles[id];local collision=trajectory and trajectory.collision
  projectile_close(p,id) -- Consume before any native damage setter, including errors.
+ if trajectory and trajectory.profile then return projectile_reply(p,request,'rejected','trace_only')end
+ if profile~=nil or mx~=nil or my~=nil or mz~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
  if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not finite(fraction) or fraction<=0 or fraction>50 then return projectile_reply(p,request,'rejected','invalid_damage')end
  if not trajectory or trajectory.segment~=segment or not collision or collision.actor.token~=actor_token or t-collision.time>FRESH then return projectile_reply(p,request,'rejected','stale_impact')end
  local current=current_actor(collision.actor)

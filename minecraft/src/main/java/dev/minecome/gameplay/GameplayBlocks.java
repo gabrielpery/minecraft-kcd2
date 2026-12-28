@@ -168,7 +168,7 @@ public final class GameplayBlocks {
     private long endedAttackAt,finalStrikeAt;
     private long bedUses,bedSpawnRequest;
     private long finalStrikes,partialReleases;
-    private long equipmentUses,equipmentRefusals,pearlUses,pearlRefusals;
+    private long equipmentUses,equipmentRefusals,pearlUses,pearlRefusals,throwUses,throwRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
@@ -415,19 +415,29 @@ public final class GameplayBlocks {
         var stack=c.player.getMainHandStack();
         // EnderPearlItem.use (1.21.1+build.3, 0..137) owns cooldown,
         // sound, projectile creation, usage stat and Survival decrement.
-        boolean pearl=stack.isOf(Items.ENDER_PEARL);
-        if(stack.isEmpty()||!(pearl||stack.isOf(Items.ELYTRA)||
+        boolean pearl=stack.isOf(Items.ENDER_PEARL),throwable=GameplayThrows.usable(stack);
+        if(stack.isEmpty()||!(throwable||stack.isOf(Items.ELYTRA)||
                 stack.getItem() instanceof ArmorItem armor&&armor.getSlotType()!=EquipmentSlot.BODY))return false;
         equipmentPress=true;
         if(!allowed||c.interactionManager==null||!c.player.isAlive()||c.player.isSpectator()||c.player.isUsingItem()||
                 c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||
-                pearl&&(!GameplayProjectiles.readyForDraw(c)||
-                c.player.getItemCooldownManager().isCoolingDown(Items.ENDER_PEARL))){
-            if(pearl)pearlRefusals++;else equipmentRefusals++;
+                throwable&&(!GameplayProjectiles.readyForDraw(c)||
+                c.player.getItemCooldownManager().isCoolingDown(stack.getItem()))){
+            if(pearl)pearlRefusals++;else if(throwable)throwRefusals++;else equipmentRefusals++;
             return true;
+        }
+        if(throwable){
+            var v=c.player.getMovement();
+            boolean supported=GameplayThrows.supportedContents(stack);
+            if(!supported||!GameplayThrows.allowedMotion(c.player.isOnGround()?new Vec3d(v.x,0,v.z):v)){
+                c.player.sendMessage(Text.literal(supported?"Slow down before throwing.":"That splash potion is not supported."),true);
+                if(pearl)pearlRefusals++;else throwRefusals++;
+                return true;
+            }
         }
         var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
         if(pearl){if(result.isAccepted())pearlUses++;else pearlRefusals++;}
+        else if(throwable){if(result.isAccepted())throwUses++;else throwRefusals++;}
         else if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
         if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
         return true;
@@ -1910,6 +1920,7 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("throw_uses",throwUses);j.addProperty("throw_refusals",throwRefusals);
         j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
         j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);

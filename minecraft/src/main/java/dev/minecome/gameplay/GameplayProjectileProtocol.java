@@ -10,7 +10,20 @@ import static dev.minecome.gameplay.GameplayCombatProtocol.*;
 
 /** Immutable one-request/one-receipt trajectory transport, separate from eye-based melee. */
 public final class GameplayProjectileProtocol {
-    public record Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,int token,float damage){}
+    public record Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,
+                          int token,float damage,String profile,Point motion){
+        public Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,int token,float damage){
+            this(seq,utc,operation,projectile,segment,from,to,token,damage,null,null);
+        }
+        public Request {
+            if(profile!=null&&(!"trace".equals(operation)||token!=0||damage!=0||
+                    !("throw".equals(profile)||"experience".equals(profile)||"potion".equals(profile))))
+                throw new IllegalArgumentException("Invalid trace-only projectile");
+            if(motion!=null&&(profile==null||segment!=1||
+                    !(motion.x()*motion.x()+motion.y()*motion.y()<=.160000001&&Math.abs(motion.z())<=.65)))
+                throw new IllegalArgumentException("Invalid launch motion");
+        }
+    }
     public record Reply(long seq,long utc,long requestUtc,String operation,String projectile,int segment,String result,String reason,
                         int token,Point contact,Point normal,Actor actor,Double before,Double after){}
     private static final Set<String> ROOT=Set.of("schema","kind","run","world_id","target_pid","target_start_filetime","patch_run","patch_sha256","seq","utc_ms","request_utc_ms","reply");
@@ -19,6 +32,8 @@ public final class GameplayProjectileProtocol {
     public static JsonObject request(Request request,HudInputProtocol.Identity id,String world,GroundSurface surface){
         var j=identity(id,world,surface,"minecome_gameplay_projectiles_guest_v1");j.addProperty("seq",request.seq());j.addProperty("utc_ms",request.utc());
         var r=new JsonObject();r.addProperty("operation",request.operation());r.addProperty("projectile",request.projectile());r.addProperty("segment",request.segment());
+        if(request.profile()!=null)r.addProperty("profile",request.profile());
+        if(request.motion()!=null)r.add("motion",point(request.motion()));
         r.add("from",point(request.from()));r.add("to",point(request.to()));r.addProperty("actor_token",request.token());r.addProperty("damage_mc",request.damage());r.addProperty("damage_fraction",request.damage()/20d);j.add("request",r);return j;
     }
     public static Reply parse(String text,HudInputProtocol.Identity id,String world,GroundSurface surface){

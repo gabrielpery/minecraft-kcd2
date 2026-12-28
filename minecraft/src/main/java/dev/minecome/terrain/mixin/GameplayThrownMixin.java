@@ -3,6 +3,8 @@ package dev.minecome.terrain.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.minecome.gameplay.GameplayActorEntity;
+import dev.minecome.gameplay.GameplayThrows;
+import net.minecraft.entity.projectile.thrown.ThrownItemEntity;
 import dev.minecome.gameplay.GameplayProjectiles;
 import dev.minecome.hud.GameplaySession;
 import net.minecraft.entity.Entity;
@@ -24,29 +26,30 @@ import java.util.function.Predicate;
 abstract class GameplayThrownMixin {
     @Inject(method="tick",at=@At("HEAD"),cancellable=true)
     private void minecome$await(CallbackInfo callback){
-        if((Object)this instanceof EnderPearlEntity pearl&&GameplayProjectiles.beforeTick(pearl,false))
+        if((Object)this instanceof ThrownItemEntity item&&GameplayThrows.profile(item)!=null&&
+                GameplayProjectiles.beforeTick(item,false))
             callback.cancel();
     }
     @WrapOperation(method="tick",at=@At(value="INVOKE",
             target="Lnet/minecraft/entity/projectile/ProjectileUtil;getCollision(Lnet/minecraft/entity/Entity;Ljava/util/function/Predicate;)Lnet/minecraft/util/hit/HitResult;"))
     private HitResult minecome$contact(Entity entity,Predicate<Entity> filter,Operation<HitResult> original){
-        if(!(entity instanceof EnderPearlEntity pearl)||entity.getWorld().isClient||
-                !(pearl.getOwner() instanceof ServerPlayerEntity)||!GameplaySession.controlsPlayerTravel())
+        if(!(entity instanceof ThrownItemEntity item)||GameplayThrows.profile(item)==null||entity.getWorld().isClient||
+                !(item.getOwner() instanceof ServerPlayerEntity)||!GameplaySession.controlsPlayerTravel())
             return original.call(entity,filter);
         var movement=GameplaySession.commandMovement();
         if(movement==null||!movement.ready())return original.call(entity,filter);
         // Native actors are already covered by the swept host ray. An
         // approximate Minecraft proxy must never win an earlier contact.
         var vanilla=original.call(entity,filter.and(e->!(e instanceof GameplayActorEntity)));
-        return GameplayProjectiles.pearlHit(pearl,vanilla,movement.surface());
+        return GameplayProjectiles.thrownHit(item,vanilla,movement.surface());
     }
     @Inject(method="tick",at=@At("RETURN"))
     private void minecome$next(CallbackInfo callback){
-        if(!((Object)this instanceof EnderPearlEntity pearl))return;
-        if(!pearl.isRemoved()&&pearl.getOwner() instanceof ServerPlayerEntity owner&&GameplaySession.controlsPlayerTravel()){
+        if(!((Object)this instanceof ThrownItemEntity item)||GameplayThrows.profile(item)==null)return;
+        if(!item.isRemoved()&&item.getOwner() instanceof ServerPlayerEntity owner&&GameplaySession.controlsPlayerTravel()){
             var movement=GameplaySession.commandMovement();
-            if(movement==null||!movement.keepPearl(owner,pearl.getPos()))pearl.discard();
+            if(movement==null||!movement.keepThrow(owner,item.getPos(),item instanceof EnderPearlEntity))item.discard();
         }
-        GameplayProjectiles.afterTick(pearl,false);
+        GameplayProjectiles.afterTick(item,false);
     }
 }

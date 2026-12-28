@@ -543,6 +543,22 @@ server with a disposable save. On a fresh supported KCD2 world, add
 -Metres 96 -MeasureStarts` to check both cameras after landing and
 return. Run the circuit check separately.
 
+## Throwing items
+
+Right-click once with a snowball, egg, splash potion or bottle o' enchanting in
+the main hand. Aim at your feet to splash yourself or collect the XP nearby.
+The bottle arc differs from the snowball and egg arc. Walking contributes to
+the throw. Minecraft handles collision with its own blocks, creatures and the
+captured floor. A native scenery or actor hit stops the item. KCD2 characters
+receive no splash effects or weapon damage from these items.
+
+Use ordinary vanilla splash brews. Custom effects, lingering potions and the
+four trial effects (Wind Charged, Weaving, Oozing and Infested) are outside
+this path. Slow down before throwing while flying or falling quickly. A
+projectile that leaves loaded captured space expires. The isolated check
+`./scripts/Test-GameplayThrowing.ps1` uses actual Survival inventory, healing
+and XP, with a simulated host. Connected scenery still needs verification.
+
 ## Ender pearls
 
 Select an Ender pearl and right-click to throw. In a test world you can use

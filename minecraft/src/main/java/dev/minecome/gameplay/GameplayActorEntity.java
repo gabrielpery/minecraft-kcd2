@@ -72,6 +72,9 @@ public final class GameplayActorEntity extends LivingEntity {
     @Override public boolean isPushable(){return false;}
     @Override public boolean collidesWith(Entity other){return false;}
     @Override public boolean isAttackable(){return true;}
+    // PotionEntity.applySplashPotion checks this at byte 79. Local
+    // status effects must never alter a projected KCD actor.
+    @Override public boolean isAffectedBySplashPotions(){return false;}
     @Override public boolean canHit(){return isAlive();}
     @Override public Iterable<ItemStack> getArmorItems(){return List.of();}
     @Override public ItemStack getEquippedStack(EquipmentSlot slot){return ItemStack.EMPTY;}

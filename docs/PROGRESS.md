@@ -1,5 +1,13 @@
 # MineCome progress — 2026-12-28
 
+## Thrown items and close-range rendering
+
+Play now routes main-hand snowballs, eggs, regular splash potions and XP bottles through vanilla item use. Each outbound segment can stop at Minecraft geometry, captured ground or a closer KCD contact. These trace-only requests cannot authorize weapon damage, and projected native actors ignore splash effects. The server observes the actual movement added to the first segment. KCD checks the intrinsic aim and speed while raycasting the full segment. This also applies to pearls.
+
+Inspected Yarn 1.21.1+build.3 SnowballItem, EggItem, ExperienceBottleItem, ThrowablePotionItem, ProjectileEntity.setVelocity(Entity,FFFFF) 67..110, PotionEntity.applySplashPotion 79 and FlyingItemEntityRenderer.render 0..29. The renderer also checks the delayed position against the camera at 0.72 m. In the two-session pearl replay `gameplay-pearl-20261228-134448-878ce65fcd93442f9eb96a28456ca0df`, the first recorded mid-flight frame had 5,410 depth pixels. The earlier close-up had 186,985. Capture timing varies.
+
+Build and offline checks passed for world admission (87), projectiles and combat (444), blocks (149,701), movement (326), the PowerShell host (235), and both Lua combat tests. Two isolated `scripts/Test-GameplayThrowing.ps1` runs used a real Minecraft Survival client with a simulated KCD peer. Both produced four throws and 12 traces, including a walking snowball, verified stack decrements, healing from 12 to 16 and XP pickup (7 and 8). The final run `gameplay-throwing-20261228-134629-7709b84764864e75a9b3d9e9fe85ada4` recorded 27,312 depth pixels on the snowball. The trident save/reopen, crossbow and bow projectile checks passed. Connected native contacts and foreground presentation remain to be verified.
+
 ## Ender pearl travel
 
 Play uses EnderPearlItem.use and the vanilla EnderPearlEntity collision path. Minecraft owns the cooldown, decrement, damage, death and respawn. A landing requires a fresh world and a clear loaded player footprint on dry ground. Ground hits on top of construction can land there, while walls use the near side. Use /minecome back after a successful trip.

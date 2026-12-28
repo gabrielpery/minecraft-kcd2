@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','pearl','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','pearl','throwing','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -34,7 +34,7 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
-  if($Phase -ceq 'pearl'){$arguments.Combat=$true}
+  if($Phase -cin 'pearl','throwing'){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
@@ -64,7 +64,7 @@ function Invoke-MineComeGameplayScenario {
    $name=$image.stage;$meta=$image.metadata
    if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$currentPhase-$name.png" -or
       $image.world_file -cne "$currentPhase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
-      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or !$meta.world_block_pixels -or
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cne 'throwing') -or
       $image.hud_pixels -lt 1000 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.world_file)).Hash.ToLowerInvariant() -cne $image.world_sha256){

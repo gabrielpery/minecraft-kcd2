@@ -29,8 +29,9 @@ Invoke-MineComeGameplayScenario -Phase pearl -JavaHome $JavaHome -ReceiverPath $
  }
  $frame=$f.images[2]
  if($frame.metadata.projectile_render_count -ne 1 -or $frame.metadata.projectiles[0].type -cne 'minecraft:ender_pearl' -or
-    $frame.metadata.projectiles[0].owner -cne $f.player_id -or $frame.world_pixels -lt 1 -or $frame.world_depth_pixels -lt 1){
-  throw 'No player-owned pearl with colour and depth.'
+    $frame.metadata.projectiles[0].owner -cne $f.player_id -or $frame.world_pixels -lt 1 -or $frame.world_depth_pixels -lt 1 -or
+           $frame.world_depth_pixels -gt .08*$frame.width*$frame.height){
+  throw 'Expected a player-owned pearl with colour and depth outside the near-camera region.'
  }
  Write-Output 'PEARL_SURVIVAL_PASS throws=3 cooldown=1 ground=1 blocked=1 raised=1 health=10'
 } -Reopen {

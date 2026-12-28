@@ -16,6 +16,7 @@ final class GameplayThrowPeer {
     private final GameplayScenarioFixture.Setup setup;
     private final boolean wall;
     private final Map<String,Integer> segments=new HashMap<>();
+    private final Map<String,String> profiles=new HashMap<>();
     private long trace;
     GameplayThrowPeer(GameplayScenarioFixture.Setup setup,boolean wall){
         if(!GameplayMode.throwingScenario(System.getProperties())||
@@ -51,6 +52,23 @@ final class GameplayThrowPeer {
         if(!q.get("operation").getAsString().equals("trace")||q.get("damage_mc").getAsDouble()!=0||
                 q.get("actor_token").getAsInt()!=0||!shot.matches("[0-9a-f]{32}")||
                 segment!=segments.getOrDefault(shot,0)+1)throw new IOException("Unexpected attack or repeated segment");
+        String profile=q.get("profile").getAsString();
+        if(segment==1){
+            String launchType=setup.mode().equals("throwing")?switch(segments.size()){
+                case 0,1 -> "throw";
+                case 2 -> "potion";
+                case 3 -> "experience";
+                default -> throw new IOException("Unexpected extra projectile");
+            }:"throw";
+            if(!launchType.equals(profile))throw new IOException("Incorrect projectile launch type");
+            if(q.has("motion")){
+                var m=q.getAsJsonObject("motion");
+                double x=m.get("x").getAsDouble(),y=m.get("y").getAsDouble(),z=m.get("z").getAsDouble();
+                if(!(x*x+y*y<=.160000001&&Math.abs(z)<=.65))throw new IOException("Incorrect launch motion");
+            }
+            profiles.put(shot,launchType);
+        }else if(!profile.equals(profiles.get(shot))||q.has("motion"))
+            throw new IOException("Projectile profile changed after launch");
         boolean hit=wall&&next==2&&segment==2;
         var from=q.getAsJsonObject("from");var at=q.getAsJsonObject("to").deepCopy();
         var normal=new JsonObject();

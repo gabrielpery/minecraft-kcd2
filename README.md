@@ -102,6 +102,10 @@ checks facing and applies shield wear. [The shield check](docs/GAMEPLAY_SESSION.
 covers melee, arrows and breakage in an isolated Minecraft world. Live NPC
 shield testing is still pending.
 
+Right-click to [throw a snowball, egg, splash potion or XP bottle](docs/GAMEPLAY_SESSION.md#throwing-items).
+Minecraft handles healing, hatching and XP pickup. These throws can stop
+at a KCD2 character without dealing weapon damage.
+
 To throw a [trident](docs/PROGRESS.md#thrown-tridents), hold right-click
 for at least half a second and release. Collect it where it lands or use
 Loyalty to bring it back. Riptide is unavailable. Throws, damage, pickup

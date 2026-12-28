@@ -153,6 +153,32 @@ public final class GameplayCombatProtocolTests {
         for(String raw:List.of("true","\"1\"","1e999","null"))rejectProjectile(scene.toString().replace("\"z\":1","\"z\":"+raw),"Invalid native normal "+raw);
         var request=new GameplayProjectileProtocol.Request(3,NOW,"impact","d".repeat(32),2,new GameplayCombatProtocol.Point(1,2,3),new GameplayCombatProtocol.Point(2,3,4),1,7);
         var encoded=GameplayProjectileProtocol.request(request,ID,WORLD,SURFACE);check(encoded.getAsJsonObject("request").get("damage_fraction").getAsDouble()==.35,"Actual vanilla projectile damage normalization preserved");
+        var weapon=encoded.getAsJsonObject("request");
+        check(!weapon.has("profile")&&!weapon.has("motion"),"No throwable extension on weapons");
+        var m=new GameplayCombatProtocol.Point(.24,-.32,-.65);
+        for(String profile:List.of("throw","potion","experience")){
+            for(int segment:List.of(1,2)){
+                var t=new GameplayProjectileProtocol.Request(4,NOW,"trace",request.projectile(),segment,
+                        request.from(),request.to(),0,0,profile,segment==1?m:null);
+                var payload=GameplayProjectileProtocol.request(t,ID,WORLD,SURFACE).getAsJsonObject("request");
+                check(payload.get("profile").getAsString().equals(profile)&&payload.has("motion")== (segment==1)&&
+                        (segment!=1||payload.getAsJsonObject("motion").get("z").getAsDouble()==-.65),"Trace profile and initial motion");
+            }
+        }
+        for(String bad:List.of("impact","damage","actor","repeat","weapon","unknown","speed","height","nan")){
+            try{
+                new GameplayProjectileProtocol.Request(4,NOW,bad.equals("impact")?"impact":"trace",request.projectile(),
+                        bad.equals("repeat")?2:1,request.from(),request.to(),bad.equals("actor")?1:0,bad.equals("damage")?1:0,
+                        bad.equals("unknown")?"bad":bad.equals("weapon")?null:"throw",
+                        switch(bad){
+                            case "speed" -> new GameplayCombatProtocol.Point(.24,.321,0);
+                            case "height" -> new GameplayCombatProtocol.Point(.24,-.31,-.651);
+                            case "nan" -> new GameplayCombatProtocol.Point(Double.NaN,0,0);
+                            default -> m;
+                        });
+                throw new AssertionError("Accepted invalid throw "+bad);
+            }catch(IllegalArgumentException expected){checks++;}
+        }
         for(String bad:List.of("null","[]","{}",envelope+"{}"," ".repeat(8193)))rejectProjectile(bad,"Bounded projectile document");
     }
     private static GameplayProjectileProtocol.Reply projectile(String text){return GameplayProjectileProtocol.parse(text,ID,WORLD,SURFACE);}

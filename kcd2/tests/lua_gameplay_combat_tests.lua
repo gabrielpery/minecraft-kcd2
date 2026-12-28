@@ -241,6 +241,119 @@ require_true(MineCome.GameplayProjectileTrace(run,1,arrow,1,0/0,0,1.6,0,3,1.6),'
 entities={};start();for i=1,16 do require_true(trace(i,string.format('%032x',i),1,0,1),'bounded arrow admission failed')end
 trace(17,string.format('%032x',17),1,0,1);require_true(projectile_receipt('projectile_trace','rejected'):match('projectile_capacity'),'active projectile bound ignored');finish()
 require_true(next(MineCome._gameplay_combat.last.projectiles)==nil and MineCome._gameplay_combat.last.projectile_last==nil,'projectile refs retained after cleanup')
+do
+ -- Independently replay ProjectileEntity.setVelocity from pitch, including
+ -- the unchanged horizontal term rather than rotating the whole ray.
+ local function launch(pitch,speed,offset)
+  local h,z=math.cos(math.rad(pitch)),-math.sin(math.rad(pitch+offset))
+  local scale=speed/math.sqrt(h*h+z*z)
+  return h*scale,z*scale
+ end
+ local function first(profile,x,y,z,...)
+  return MineCome.GameplayProjectileTrace(run,1,arrow,1,0,0,1.6,x,y,1.6+z,profile,...)
+ end
+ local function refused(reason)
+  require_true(projectile_receipt('projectile_trace','rejected'):find('"reason":"'..reason..'"',1,true),'wrong throw rejection')
+ end
+ local function invalid(reason,...)
+  entities={};start();last_ray=nil
+  require_true(first(...),'missing launch refusal');refused(reason)
+  require_true(last_ray==nil,'invalid launch performed a native ray');finish()
+ end
+ local py,pz=launch(0,.5,-20)
+ for _,case in ipairs({{'throw',1.5,0},{'potion',.5,-20},{'experience',.7,-20}})do
+  local profile,speed,offset=case[1],case[2],case[3]
+  local y,z=launch(0,speed,offset)
+  -- A native contact is returned to the vanilla thrown entity. It must not
+  -- retain a collision for GameplayProjectileImpact or use a live flight slot.
+  a=npc(1,.9);entities={a};start();before=damage_calls
+  local rays=0;on_ray=function()rays=rays+1 end
+  require_true(first(profile,0,y,z),'throw failed');local receipt=projectile_receipt('projectile_trace','actor')
+  require_true(receipt:find('"actor_token":1',1,true) and not receipt:find('"profile"',1,true),'throw actor receipt changed')
+  local closed=MineCome._gameplay_combat.active.projectiles[arrow]
+  require_true(closed.done and not closed.collision,'throw retained a weapon grant')
+  require_true(first(profile,0,y,z) and logs[#logs]==receipt and rays==1,'duplicate retraced an actor')
+  require_true(not first(nil,0,y,z) and not first('other',0,y,z),'throw duplicate changed profile')
+  require_true(impact(2),'missing throw-impact refusal')
+  require_true(projectile_receipt('projectile_impact','rejected'):match('trace_only'),'throw granted weapon impact')
+  require_true(impact(2) and trace(3),'terminal throw replay failed');refused('projectile_finished')
+  require_true(a.health==100 and damage_calls==before and rays==1,'throw caused a native hit');on_ray=nil;finish()
+  invalid('launch_changed',profile,0,y*1.05,z*1.05)
+  invalid('launch_changed',profile,0,y*.95,z*.95)
+  if offset~=0 then
+   invalid('launch_changed',profile,0,speed,0) -- dry, unlobbed camera direction
+   for _,pitch in ipairs({-70,70})do
+    local h=math.cos(math.rad(pitch))
+    MineCome.GameplayMovementCombatView=function()
+     local view=view_get();view.direction={x=h*.6,y=h*.8,z=-math.sin(math.rad(pitch))};return view
+    end
+    local forward,up=launch(pitch,speed,offset)
+    entities={};start();first(profile,.6*forward,.8*forward,up);projectile_receipt('projectile_trace','clear');finish()
+    -- A naive 20-degree camera rotation diverges at steep pitch.
+    local wrong_h,wrong_z=launch(pitch+offset,speed,0)
+    invalid('launch_changed',profile,.6*wrong_h,.8*wrong_h,wrong_z)
+   end
+   MineCome.GameplayMovementCombatView=view_get
+  end
+ end
+ -- The lob angle cannot relax the existing arrow or ordinary throw gate.
+ invalid('launch_changed',nil,0,py,pz)
+ invalid('launch_changed','throw',0,py*3,pz*3)
+ for _,dot in ipairs({.969,.971})do
+  local result=dot<.97 and 'rejected' or 'clear'
+  for _,profile in ipairs({false,'throw','potion','experience'})do
+   local speed=profile=='potion' and .5 or profile=='experience' and .7 or 1.5
+   local forward,z=launch(0,speed,(profile=='potion' or profile=='experience')and -20 or 0)
+   entities={};start();first(profile or nil,speed*math.sqrt(1-dot*dot),forward*dot,z*dot)
+   projectile_receipt('projectile_trace',result);finish()
+  end
+ end
+ for _,bad in ipairs({'','Potion','arrow','throw ',false,12})do invalid('invalid_profile',bad,0,1.5,0)end
+ entities={};start();first('throw',.015,1.52,-.01);projectile_receipt('projectile_trace','clear');finish()
+ -- Motion is only a launch correction. Both the measured ray and continued
+ -- endpoint use the true displaced segment, even at the joint motion limits.
+ local mx,my,mz=.24,.32,-.65
+ local x,y,z=mx,py+my,pz+mz
+ entities={};start();first('potion',x,y,z,mx,my,mz);projectile_receipt('projectile_trace','clear')
+ require_true(math.abs(last_ray.x-x)+math.abs(last_ray.y-y)+math.abs(last_ray.z-z)<1e-8,'motion subtracted from physical ray')
+ require_true(first('potion',x,y,z,mx,my,mz) and not first('potion',x,y,z,mx,my,mz+.01),'changed motion duplicate')
+ MineCome.GameplayMovementCombatView=function()error('continued throw resampled launch')end
+ MineCome.GameplayProjectileTrace(run,2,arrow,2,x,y,1.6+z,x,y+.4,1.6+z-.05,'potion')
+ projectile_receipt('projectile_trace','clear');MineCome.GameplayMovementCombatView=view_get;finish()
+ local half=math.sqrt(x*x+y*y+z*z)*.5
+ ray_hits={{dist=half,pos={x=x*.5,y=y*.5,z=1.6+z*.5},normal={x=0,y=-1,z=0}}}
+ start();first('potion',x,y,z,mx,my,mz);projectile_receipt('projectile_trace','scenery');ray_hits={};finish()
+ invalid('launch_changed','potion',x,y,z) -- missing inherited motion
+ invalid('invalid_motion',nil,0,1.5,0,0,0,0)
+ invalid('invalid_motion','throw',0,1.5,0,.3,.3,0)
+ invalid('invalid_motion','throw',0,1.5,0,0,0,.6501)
+ invalid('invalid_motion','throw',0,1.5,0,0,0,-.6501)
+ invalid('invalid_motion','throw',0,1.5,0,0,0/0,0)
+ invalid('invalid_motion','throw',0,1.5,0,0,0)
+ invalid('invalid_motion','throw',0,1.5,0,nil,0,0)
+ entities={};start();first('throw',0,1.5,0,0,nil,0);refused('invalid_motion')
+ require_true(not first('throw',0,1.5,0,0,nil,.01),'changed duplicate hidden after absent field')
+ trace(2);refused('projectile_finished');finish()
+ for _,case in ipairs({{'throw','experience'},{'throw',nil},{nil,'throw'}})do
+  entities={};start();first(case[1],0,1.5,0);projectile_receipt('projectile_trace','clear')
+  require_true(not first(case[2],0,1.5,0),'duplicate gained or dropped a profile')
+  MineCome.GameplayProjectileTrace(run,2,arrow,2,0,1.5,1.6,0,3,1.6,case[2]);refused('profile_changed');finish()
+ end
+ entities={};start();first('throw',0,1.5,0)
+ MineCome.GameplayProjectileTrace(run,2,arrow,2,0,1.5,1.6,0,3,1.6,'throw',0,0,0);refused('invalid_motion');finish()
+ a=npc(1,2);entities={a};start();before=damage_calls;trace(1);projectile_receipt('projectile_trace','actor')
+ MineCome.GameplayProjectileImpact(run,2,arrow,1,1,.25,nil,0,0,0)
+ require_true(projectile_receipt('projectile_impact','rejected'):match('invalid_impact'),'impact accepted launch motion')
+ require_true(not impact(2) and impact(3) and damage_calls==before and a.health==100,'malformed impact retried as a weapon');finish()
+ entities={};start();MineCome.GameplayProjectileTrace(run,1,arrow,1,0,1,1.6,0,2.5,1.6,'throw');refused('launch_changed');finish()
+ entities={};start();on_ray=function()clock=clock+.101 end;first('throw',0,1.5,0);on_ray=nil;refused('trace_expired');finish()
+ a=npc(1,.9);entities={a};start();before=damage_calls
+ for i=1,20 do
+  MineCome.GameplayProjectileTrace(run,i,string.format('%032x',i),1,0,0,1.6,0,1.5,1.6,'throw')
+  projectile_receipt('projectile_trace','actor')
+ end
+ require_true(damage_calls==before and a.health==100,'repeated throws damaged a native actor');finish()
+end
 -- TNT prepares native exposure around a remote centre, then commits actual
 -- vanilla damage. Neither phase may consult the player's current melee eye.
 local explosion,owner=string.rep('b',32),string.rep('c',32)
@@ -358,4 +471,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, projectile and TNT blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon and thrown trajectories, TNT blast prepare/commit (simulated engine)')
