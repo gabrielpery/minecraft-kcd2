@@ -14,11 +14,20 @@ owns its blocks, inventory and interactions; KCD2 provides the host world. The
 architecture draws on [SkyCraft and EldenCraft](docs/research/MASHUPS.md), including
 capturing Minecraft's actual HUD and inventory pixels for display in the host renderer.
 
+**Experimental Windows prototype.** The public repository contains source,
+build scripts and development procedures. Running it requires your own
+installations of both games and the [development tools](docs/SETUP.md).
+See [what works today](#what-works-today) and the [full product target](docs/PRODUCT.md).
+
 **Double-click [`Play-MineCome.cmd`](Play-MineCome.cmd) to play** on the configured
 development machine. Leave the terminal open. Keep KCD2 in front with menus
 closed and release the keys and mouse buttons. Minecraft loads in the background
 and the bridge starts automatically. Start playing when **MineCome ready**
-appears above the hotbar. **F8 saves and stops the session.**
+appears above the hotbar. **F8 saves and stops the session.** Wait for the
+terminal to confirm the save before closing KCD2. Use the same launcher to resume.
+
+New worlds start in Creative. Press **/** and enter `gamemode survival` to
+switch modes. Use `/gamemode creative` to switch back.
 
 KCD2's health and stamina bars and equipped weapon and consumable icons hide
 while playing and return afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
@@ -49,16 +58,12 @@ different limit for one session, open PowerShell in this folder and run
 KCD2 FPS and increased the age of the camera view in our
 [courtyard test](docs/PROGRESS.md#minecraft-frame-rate-comparison).
 
-The [product target](docs/PRODUCT.md) includes Minecraft's Steve, hands and equipment,
-Survival health/hunger and combat with KCD2 NPCs, general building/mining, crafting,
-commands such as `/gamemode survival`, Creative flight and Elytra flight. These are
-required goals. Several core systems now work in the prototype; NPC combat,
-complete host collision and the wider Minecraft systems remain unfinished.
+## Combat, equipment and mobs
 
-The experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge)
-adds a primary-melee bridge: Minecraft calculates weapon damage, cooldown and
-durability for attacks against native NPC proxies. A connected automated KCD2
-check passes a real sword hit on a native NPC, inventory suppression, subsequent
+Play includes the experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
+Aim at a KCD2 NPC and left-click to attack. Minecraft calculates weapon
+damage, cooldown and durability. KCD2 controls the NPC's movement and AI.
+An automated two-game check passes a sword hit, inventory suppression, subsequent
 walking, continued HUD composition and cleanup. Standalone Minecraft checks also
 cover weapons, armor, cooldowns and block occlusion. A separate native hostile
 comparison verifies that the combat profile suppresses player target lock while
@@ -78,17 +83,8 @@ right-click the cow with an empty bucket. The animal and the milk
 survive a normal save and restart. For a Survival fight, try a
 [husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) for melee or a
 [pillager egg](docs/GAMEPLAY_SESSION.md#pillagers) for crossbow fire.
-
-[Hoppers](docs/GAMEPLAY_SESSION.md#hoppers) can feed a chest. Sneak
-while placing one on top, then release Sneak and put items in it.
-Redstone power pauses the transfer.
-
-[Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
-matching chests side by side for a 54-slot inventory. Clear both lids
-to open it. Breaking one side leaves the other half and its items in place.
-
-[Brewing stands](docs/GAMEPLAY_SESSION.md#brewing) now keep their
-bottles, fuel and progress between Play sessions.
+The animal, husk and pillager checks ran in isolated Minecraft saves.
+Minecraft mobs can miss obstacles that only exist in KCD2.
 
 **Swap hands with F.** Select a shield and press F to put it in the
 offhand, then switch to your weapon. Q drops one item from the selected
@@ -142,24 +138,26 @@ partial and full occlusion. KCD2 buildings and terrain remain unchanged.
 Native environmental explosion destruction is [optional and deferred](docs/research/TNT-SCENERY.md)
 so it does not delay the playable release.
 
-**Status: experimental development prototype.** Several bounded two-game tests
-work, but this is not yet a complete playable mod or a ready-to-install release.
-The public repository contains source, build scripts and development procedures.
+## Persistent worlds, travel and flight
 
-The separate [gameplay session](docs/GAMEPLAY_SESSION.md) preserves the Minecraft
-world, player state and construction between launches, with automatic activation
-and explicit stop/save. `-Movement` adds Minecraft-authoritative walking on captured
-terrain; `-Blocks` adds vanilla placement/mining for up to 64 owned stones. These
-paths have no demo walking cutoff or timed return. Actual-Minecraft checks pass
-walking, inventory suppression, placement on different faces, Survival mining and
-saved-world restoration. Sustained native HUD attachment and cleanup also pass;
-physical walking acceptance in these new profiles remains pending. Additional
-block placement now has the native verification described below.
+The [gameplay session](docs/GAMEPLAY_SESSION.md) preserves your Minecraft
+world, player state and construction between launches. Play combines
+`-Combat` and `-Explore`, including movement, world blocks, hands, flight and
+chat. The launcher selects these profiles for you. Walking continues without
+a timer or automatic return to spawn.
 
-The new [`-Explore` entry](docs/GAMEPLAY_SESSION.md#grow-captured-terrain-during-a-session)
+Developers can test smaller profiles separately. `-Movement` uses Minecraft
+walking on captured ground. `-Blocks` alone supports placement and mining of up
+to 64 stones. The single-patch `-WorldBlocks` profile supports 256 blocks.
+Play's expanding world supports 4,096. Isolated Minecraft checks cover
+walking, inventory suppression, different block faces, Survival mining and
+saved-world restoration. The two-game checks below describe which actions
+also ran in KCD2 and where the tests used scripted controls.
+
+The [`-Explore` profile](docs/GAMEPLAY_SESSION.md#grow-captured-terrain-during-a-session)
 adds on-demand 8×8 metre terrain tiles, keeps the original coordinate origin and
-saves admitted coverage for later launches. It includes walking and blocks and
-reuses the `-Blocks` native bundle. An automatic two-launch Minecraft check passes
+saves admitted coverage for later launches. Used alone, it includes walking
+and stone placement with the `-Blocks` native bundle. An automatic two-launch Minecraft check passes
 tile admission, walking beyond the old edge, building on the new terrain,
 inventory suppression and saved coverage/player/block restoration. That check
 uses synthetic tiles and scripted input. A separate live KCD2 check passes actual
@@ -167,16 +165,22 @@ terrain capture, shared-edge validation and cleanup. An automatic two-game check
 has flown 1,032 m from spawn and returned on real terrain, with a redstone lamp
 that unloaded and reappeared at its original location. Explore saves
 up to 32,768 connected tiles. Movement waits at unsampled edges and new tiles
-must pass collision and save checks. Full-map collision is still incomplete. The separate [`-Chat` profile](docs/GAMEPLAY_SESSION.md#type-minecraft-commands-from-kcd2)
+must pass collision and save checks. Full-map collision is still incomplete.
+
+The [`-Chat` profile](docs/GAMEPLAY_SESSION.md#type-minecraft-commands-from-kcd2)
 adds real Minecraft chat and command entry to walking/building and can be combined
 with `-Explore`. An automated two-launch Minecraft check passes typed mode/item
 commands, text editing, movement suppression and saved game mode/inventory.
 An automated live KCD2 check also typed and submitted `/gamemode survival` through
-the native bridge: vanilla confirmed the command and its hearts/hunger appeared.
-In Play, use [`/minecome where`, `/minecome ground X Z` and `/minecome back`](docs/GAMEPLAY_SESSION.md#travel-commands-in-play)
+the native bridge. Minecraft confirmed the command and displayed the hearts and hunger bars.
+
+In Play, stand still on dry ground and use
+[`/minecome where`, `/minecome ground X Z` and `/minecome back`](docs/GAMEPLAY_SESSION.md#travel-commands-in-play)
 to find your coordinates, land on captured terrain and return. Minecraft
-`/tp` and `/teleport` also work on clear, supported destinations. The
-two-game camera check for these commands is pending.
+`/tp` and `/teleport` also work on clear, loaded destinations with support
+underfoot. [Isolated Minecraft checks](docs/PROGRESS.md#travel-commands)
+verified safe landings, refusals, walking after a trip and reopening at the
+saved position. The two-game camera check for these commands is pending.
 
 The [`-Flight` profile](docs/GAMEPLAY_SESSION.md#creative-flight) adds vanilla
 Creative flight: double-Space toggles flying, Space/Shift rises/descends, WASD moves
@@ -184,17 +188,30 @@ and Ctrl sprints. Automated actual-Minecraft checks cover those controls, invent
 and chat suppression, landing and airborne save/reopen. An automated live KCD2
 check also passes native takeoff, ascent, hovering, inventory and landing with the
 HUD visible. Flight uses captured terrain and owned block collision.
-Play and Explore allow flight up to Minecraft Y316. The single-patch test
-profile retains its 18 m ceiling. Some KCD2 objects still lack collision. The WorldBlocks
-profile adds third-person Steve as described below.
+Play and `-Flight -Explore` allow flight up to Minecraft Y316. The single-patch
+test profile retains its 18 m ceiling. Some KCD2 objects still lack collision.
+
 [Elytra flight](docs/GAMEPLAY_SESSION.md#elytra-flight) now uses vanilla glide,
 mouse steering and right-click rocket boosting in the same Play profile. Automatic
 Minecraft checks cover flight, inventory hold, landing/damage and saved glide
 restoration. A coupled KCD2 check also passes gliding, the lowered camera, inventory
 hold/resume, continued HUD rendering and a saved glide. Captured-terrain and
-height limits still apply; native boosted landing and third-person glide visuals
-remain separate acceptance.
-Bounded labs remain available.
+height limits still apply. Rocket-assisted landings and third-person glide
+visuals still need KCD2 checks.
+
+## Building and survival
+
+[Hoppers](docs/GAMEPLAY_SESSION.md#hoppers) can feed a chest. Sneak
+while placing one on top, then release Sneak and put items in it.
+Redstone power pauses the transfer.
+
+[Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
+matching chests side by side for a 54-slot inventory. Clear both lids
+to open it. Breaking one side leaves the other half and its items in place.
+
+[Brewing stands](docs/GAMEPLAY_SESSION.md#brewing) keep their
+bottles, fuel and progress between Play sessions. Hoppers, chests and
+brewing stands have passed save and reload checks in isolated Minecraft worlds.
 
 **[Water buckets](docs/GAMEPLAY_SESSION.md#water-and-irrigation)** can fill
 a stone basin, irrigate farmland or waterlog a single slab, stair, fence,
@@ -206,7 +223,9 @@ W, surface with Space and dive with Shift.
 **[Lava and cobblestone](docs/GAMEPLAY_SESSION.md#lava-and-cobblestone)**
 work with Minecraft buckets. Pour into a stone basin, recover the source,
 or let a flow meet a waterlogged stair to generate cobblestone. A source
-touching water makes obsidian.
+touching water makes obsidian. [Isolated Minecraft checks](docs/PROGRESS.md#lava-and-renewable-cobblestone)
+cover lava flow, damage, cooling and save recovery. The lava rendering
+check in KCD2 is pending.
 
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
@@ -302,21 +321,21 @@ A connected KCD2 check also passes the death screen, acknowledged relocation and
 walking afterward, with native composition and scripted guest button input.
 See [death and respawn](docs/GAMEPLAY_SESSION.md#death-and-respawn) for scope and checks.
 
-KCD2's health/stamina bars still need session-scoped suppression so Minecraft's
-HUD is the gameplay display. The existing whole-HUD toggle needs further work to
-preserve dialogue/subtitles and restore the original state on exit; this is
-tracked [UI integration work](docs/GAMEPLAY_SESSION.md#native-healthstamina-hud).
-The next usability milestone pairs this with a simple Play runner for starting
-and resuming the sustained gameplay session without the timed test commands.
+## Player, camera and HUD
+
+Play enables [`-HideNativeVitals`](docs/GAMEPLAY_SESSION.md#native-healthstamina-hud).
+It hides KCD2's stats panel and both equipped-item squares while leaving
+the compass, dialogue, subtitles and prompts alone. The original visibility
+of each panel returns on stop or loss of contact with Minecraft. Separate
+diagnostic profiles keep KCD2's HUD unless they enable this option.
 
 The [`-Hands` profile](docs/GAMEPLAY_SESSION.md#minecraft-hands-and-held-items)
-includes those controls and adds Minecraft's actual first-person arm and held-item
+adds Minecraft's first-person arm and held-item
 rendering to the HUD stream. A real-Minecraft automated check captures empty hand,
 stone, sword, swing and inventory transitions with transparent world pixels and
 normal cleanup. An automated live KCD2 check also shows the arm and held stone,
 hides them in chat/inventory, and restores the stone after inventory closes.
-This profile uses the player's vanilla skin and item models; WorldBlocks adds
-Steve's full body. NPC combat remains separate work.
+This profile uses the player's vanilla skin and item models.
 
 The WorldBlocks renderer now also supports classic Steve's full body, armor and
 held items in its separate world/depth layer. Automated actual-Minecraft checks
@@ -349,6 +368,8 @@ The automatic [camera turn check](docs/GAMEPLAY_SESSION.md#camera-turn-check)
 measures delivery rate, view timing and block alignment on a disposable save.
 See [progress](docs/PROGRESS.md) for results and remaining limitations.
 See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering-and-perspective).
+
+## Block rendering and collision
 
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 building materials including planks, stripped wood, oriented logs and pillars,
@@ -396,16 +417,20 @@ restores the blocks. Hands and HUD remain visible. This uses reflected KCD2 DXIL
 projection data and matching depth resources; foliage and NPC scenes still need
 broader coverage.
 Play can keep **4,096 placed blocks** across the captured terrain in a save.
-The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers supported shapes
-and redstone. Lava and several containers still need
-integration. Turning and reloading at the 4,096-block limit passed in Minecraft.
+The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers
+supported shapes and redstone. Turning and reloading at the 4,096-block limit
+passed in Minecraft.
 Smaller builds have also been exercised during movement in KCD2.
 
-The new [repeat-session development profile](kcd2/MOVEMENT-LAB.md#repeat-sessions-in-one-kcd-process)
-is implemented and compiled, with automated cleanup/rearm checks passing.
-Two bounded sessions now work in the same KCD2 process, with live user confirmation.
-The first retired cleanly; the second exposed a controller completion-record timeout,
-so final retirement acceptance remains pending. This does not provide continuous free roaming.
+<details>
+<summary>Earlier fixed-area walking and terrain diagnostics</summary>
+
+These tests used separate saves, fixed routes and automatic returns. The
+[repeat-session development profile](kcd2/MOVEMENT-LAB.md#repeat-sessions-in-one-kcd-process)
+ran two bounded sessions in one KCD2 process. The first ended cleanly. The
+second reached a timeout while recording completion, so final cleanup for
+that test remains unconfirmed. On a return visit, Play can restart a
+completed KCD2 session and resume the saved Minecraft world.
 
 An optional [larger walking area](kcd2/MOVEMENT-LAB.md#larger-fixed-walking-area)
 captures 8×8 metres of terrain instead of 4×4. An automatic two-game check now
@@ -415,7 +440,7 @@ inventory and resumed walking on captured KCD terrain. Physical controls and
 HUD composition also pass a combined live check in this area. The starting stone
 now appears ahead of the initial camera view.
 
-A new [two-tile corridor lab](kcd2/MOVEMENT-LAB.md#two-tile-corridor)
+The [two-tile corridor lab](kcd2/MOVEMENT-LAB.md#two-tile-corridor)
 joins captured terrain into a 12×8 metre surface without changing the coordinate
 origin. An automatic two-game walking check now moves KCD's player and camera
 across the original patch edge and back from Minecraft server positions, then
@@ -434,8 +459,8 @@ The combined walking, aimed blocks and inventory profile now also accepts this
 corridor with `-CorridorWalking -RepeatSession`. Automatic real-Minecraft checks
 pass on flat and captured terrain: cross the old edge, return, place on top and
 side faces, break the blocks, use inventory and resume walking. All imported
-terrain cells stay unchanged. The repeat bundle is installed; combined corridor
-live check confirmed walking across the old edge and top placement, but stopped
+terrain cells stay unchanged. The combined corridor live check confirmed
+walking across the old edge and top placement, but stopped
 at the aiming cutoff with cleanup incomplete. That cleanup bug is now repaired
 and passes an automatic Minecraft regression: late placement, owned-block cleanup,
 continued HUD, inventory and later walking. The normal six-action block sequence
@@ -461,34 +486,53 @@ and on-demand terrain acquisition now have separate gameplay entries above.
 The separate jump diagnostic currently exposes a temporary KCD camera-height
 deviation during landing; it is not counted as a passing walking check.
 
+</details>
+
 ## What works today
+
+Two-game checks use the **official KCD2 1.5.5 development build**.
+Isolated Minecraft tests run the real client and integrated server with
+scripted inputs. They cannot verify physical KCD2 input or native rendering.
+The **retail 1.5.6 route remains blocked** by its loader and address-library
+requirements.
 
 | Capability | Verified scope |
 |---|---|
+| Automatic startup | The [first observed Play launch](docs/PROGRESS.md#play-controls-terrain-and-redstone) reached the hotbar, hand and crosshair without pressing F8. It saved when KCD2 lost focus. That run ended before the planned restart check. |
+| Native HUD | Automated Play checks verify hiding and restoring the stats and equipped-item panels while Minecraft's HUD stays active. |
+| NPC combat | Automated two-game checks cover sword, bow, crossbow and TNT damage to native NPCs. Incoming unarmed, sword, bow and crossbow attacks reduce Minecraft health in Survival. Shield tests use scripted attackers in isolated Minecraft. |
 | Minecraft stone in KCD2 | Actual Minecraft-derived stone appears and disappears in the official KCD2 development world after vanilla placement/breaking. |
 | Hotbar and Creative inventory | Minecraft's real UI is composited inside KCD2. Physical slot selection, inventory opening/closing, clicks, dragging and scrolling have passed live tests. |
 | Creative flight | Native KCD2 takeoff, ascent, hover, inventory and landing pass an automated live check with the HUD visible. Actual-Minecraft fixtures also verify descent, horizontal/sprint flight and airborne save/reopen. Play uses sampled ground and owned blocks with a Y316 ceiling. Single-patch tests retain the 18 m cap. See the separate Elytra path below. |
 | Elytra | Vanilla gliding, steering, rocket boosting, inventory hold, landing/damage and mid-glide save/reopen pass actual-Minecraft checks. Coupled KCD2 glide, camera, HUD and cleanup pass automatically. Flight remains bounded by captured collision and the existing height ceiling. |
 | First-person hands and held items | The `-Hands` profile renders the actual vanilla arm, selected item and swing animation in the transparent stream. Seven actual-Minecraft image checks pass. An automated live KCD2 check passes arm/held stone and chat/inventory hiding/restoration. |
 | Third-person Steve | WorldBlocks connects F5 to KCD2's acknowledged camera. Live checks pass Steve, back/front mouse look, inventory suppression, placement/mining and first-person return. Automated guest key events also drive six walking strides in each native view. Camera collision passes against controlled Minecraft walls; physical third-person walking keys and long sessions remain separate acceptance. |
-| Additional world blocks | `-WorldBlocks` renders actual opaque Minecraft block models. A two-launch Minecraft fixture passes dirt/planks/bricks/oriented-log placement, model pixels, inventory, saved-state restoration and mining. Automated live KCD2 checks pass dirt/bricks placement, reopening, inventory and aimed removal; no host depth occlusion or unrestricted block support. |
+| Additional world blocks | A two-launch Minecraft check covers dirt, planks, bricks and oriented logs. Automated live KCD2 checks cover dirt and brick placement, reopening, inventory and aimed removal. |
+| Native occlusion | A controlled opaque KCD2 object hides a Minecraft wall when placed in front of it. The wall reappears when the object moves behind it or is removed. Foliage, transparent materials and NPCs need broader testing. |
 | Camera and block controls together | KCD camera look works outside inventory and stays still inside it. Right-click/place and left-click/break work in one fixed nearby cell during a bounded live session. |
 | Minecraft aiming | After fixing KCD's default stone rotation, a live right-click places on the original block's top face and the next two clicks break both blocks, with matching Minecraft/KCD records and user confirmation. The standalone actual-Minecraft lab passes 28 targeting/control scenarios with synthetic host rays, including hotbar changes while an action finishes. |
 | Movement groundwork | In an automatic two-game test, KCD follows walking/jumping from the Minecraft HUD world over sampled KCD ground, then returns the player to the starting position. The same save completes its HUD/inventory sequence. This bounded scripted lab uses a standalone HUD receiver; the separate gameplay path removes its timed return. |
 
-The [physical HUD walking lab](kcd2/MOVEMENT-LAB.md#physical-walking-with-the-hud-in-kcd)
-now passes repeated movement with Minecraft's real HUD, normal return to the
+<details>
+<summary>Earlier physical walking tests, F8 activation and timing results</summary>
+
+In the [physical HUD walking lab](kcd2/MOVEMENT-LAB.md#physical-walking-with-the-hud-in-kcd),
+F8 starts a timed check. That lab uses a 200 ms playback buffer and
+automatically returns the player to the starting position. **Play starts
+automatically and F8 saves and stops it.** The lab's input windows and
+buffer timing apply only to the tests described here.
+
+The physical lab passes repeated movement with Minecraft's real HUD, normal return to the
 starting position and cleanup. An earlier live run passes all **156 source points
 and delayed KCD readbacks**. The user confirms it works, with a little delay remaining.
 Camera delivery stays fresh and the native finish restores the exact origin.
 
-The source-time buffer preserves Minecraft's actual server motion timing and
-intentionally adds 200 ms of playback delay. Parser warmup and fixed-schedule
-sampling are exercised together in the passed live runs. Further responsiveness
-work remains; the combined changes do not establish a single cause for timing changes.
-Boundary pauses require releasing controls before pressing again in an allowed
-direction. The default lab permits five seconds of input plus one second of settling.
-The new optional `-ExtendedWalking` mode passes **15 seconds of input** plus settling
+The buffer preserves Minecraft's server motion timing. The live runs used
+parser warmup and fixed-schedule sampling together, so their individual
+effects on responsiveness remain unclear. At a lab boundary, release controls
+before pressing again in an allowed direction. The default lab permits five
+seconds of input plus one second of settling.
+The optional `-ExtendedWalking` mode passes **15 seconds of input** plus settling
 inside the same 30-second HUD session, including repeated steps after the old cutoff.
 Walking and aimed blocks now also pass in one automated Minecraft fixture on flat
 ground and captured KCD terrain: walk, place/break on top and side faces, reopen
@@ -502,28 +546,24 @@ and server resume walking. The user reports **“all worked!”** The subsequent
 `SideFaceInventory` check also passes with 156 matched movement updates, side
 placement, both breaks, stationary inventory and walking afterward. Its first
 placement request expired before reaching vanilla placement; a later click succeeded.
-That intermittent input delay remains under investigation. Aiming ends before
-automatic restoration; this remains a bounded development lab, not a final playable build.
+That test left the intermittent input delay unresolved. Its aiming window
+ends before automatic restoration.
 
 The input-phase repair and a first-step downhill transition fix now pass together
 in KCD2. In the earlier short run, accepted keys reached Minecraft's movement
-bindings a median 0.11 ms after receipt; producer capture-to-receipt was median 16 ms. These are input
-stage measurements, not display latency. The 200 ms smoothing buffer remains.
+bindings a median 0.11 ms after receipt. Median capture-to-receipt time was
+16 ms. Neither measurement includes the time to display a frame.
 
-Live checks above use the **official KCD2 1.5.5 development build**. The native
-**retail 1.5.6 route remains blocked** by its verified address-library/loader
-prerequisites. A successful development-world test does not establish retail support.
+</details>
 
-Unrestricted block rendering, full host collision, cross-game survival/combat,
-Elytra and multiplayer remain unfinished. During Play, KCD2's native health/stamina
-bars and equipped weapon/consumable squares hide, while Minecraft health receives
-supported native NPC attacks. Sessions remain isolated, experimental single-player
-development worlds. Bounded labs keep their explicit time limits; the persistent
-gameplay path runs until stop or peer loss within its supported coverage.
+**Current limits.** Play runs in a separate single-player development world.
+Collision depends on sampled ground and supported Minecraft blocks. Some
+native obstacles, block types and combat effects remain unsupported.
 
-See [progress and evidence](docs/PROGRESS.md) for source/build/standalone/live
-verification, including earlier failures, and [known issues](docs/KNOWN_ISSUES.md)
-for current limitations. Evidence files, game assets and saves referenced there are
+See the [gameplay guide](docs/GAMEPLAY_SESSION.md) for current controls and
+limits, [progress and evidence](docs/PROGRESS.md) for verification, and
+[issue reports](docs/KNOWN_ISSUES.md) for earlier failures and open problems.
+Evidence files, game assets and saves referenced there are
 local test artifacts and are not included in a clone.
 
 ## Get the source
