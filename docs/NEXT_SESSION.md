@@ -24,7 +24,8 @@ Check these against the same route before claiming an in-game gain.
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world
 palette now covers redstone blocks, lamps, buttons, levers, dust,
-repeaters, [comparators](GAMEPLAY_SESSION.md#comparators) and
+repeaters, [comparators](GAMEPLAY_SESSION.md#comparators),
+[observers, droppers](GAMEPLAY_SESSION.md#observers-and-droppers) and
 [pistons](GAMEPLAY_SESSION.md#pistons). It also supports
 [waterlogged building shapes](GAMEPLAY_SESSION.md#water-and-irrigation),
 [swimming](PROGRESS.md#swimming-in-player-built-water),

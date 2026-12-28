@@ -660,6 +660,22 @@ and subtract modes. The direction, mode and analog output survive a restart.
 Run `./scripts/Test-GameplayComparator.ps1` to exercise the circuit,
 reopen it powered, then remove the stack and check that the lamp turns off.
 
+### Observers and droppers
+
+Place four blocks in a straight line. Start with a barrel to receive items,
+then a dropper, an observer and a second barrel to watch. The hole on the
+dropper should face the receiving barrel. The observer's face should look
+at the second barrel, with its red dot toward the dropper. For both middle
+blocks, look along the row toward the watched end during placement.
+
+Right-click the dropper and put a stack in one of its nine slots. Open the
+watched barrel, wait a moment and close it. Each change produces a short
+pulse. The receiving barrel should now have two items. All six orientations
+work with the vanilla signal rules. Dispensers are outside this check.
+
+Run `./scripts/Test-GameplayObserver.ps1` to exercise this in Survival,
+reload the same world and repeat the transfers with the remaining stack.
+
 ### Pistons
 
 Try `/give @s sticky_piston`, `/give @s stone` and

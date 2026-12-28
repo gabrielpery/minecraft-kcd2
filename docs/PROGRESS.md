@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Observers and droppers
+
+Play supports six observer and dropper directions and the dropper's
+vanilla nine-slot menu. Power changes may preserve an existing device.
+Changing its facing, substituting a dispenser or replacing its inventory
+entity fails validation. The pinned 1.21.1+build.3 sources inspected
+were `ObserverBlock`, `DispenserBlock`, `DropperBlock`, their block entities
+and `Generic3x3ContainerScreenHandler`.
+
+The build passed 149,701 block checks and 67 world checks.
+`scripts/Test-GameplayObserver.ps1` ran two Minecraft Survival launches in
+`gameplay-observer-20261228-130652-d4707c7c87d541f08fcf631c838afec7`.
+Opening and closing a watched barrel transferred one diamond per observer
+pulse. A six-item stack became four in the dropper and two in the receiving
+barrel. A command-free reload preserved those counts and repeated the
+cycle to finish with two and four. Both runs confirmed the menus, rendered
+four world blocks, found no loose diamonds and recorded two rising edges.
+This used the isolated guest. Live KCD2 presentation remains unverified.
+
 ## Camera delivery during movement requests
 
 While a standalone pose is in flight, the mapped worker can publish the

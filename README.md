@@ -46,7 +46,8 @@ the previous file transport, run `.\Play-MineCome.cmd -FileBridge` for
 
 Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
 with buttons, levers, power blocks, lamps, dust, repeaters,
-[comparators](docs/GAMEPLAY_SESSION.md#comparators) and
+[comparators](docs/GAMEPLAY_SESSION.md#comparators),
+[observers, droppers](docs/GAMEPLAY_SESSION.md#observers-and-droppers) and
 [pistons](docs/GAMEPLAY_SESSION.md#pistons). Buttons and levers can sit on sampled
 ground. Build a solid Minecraft foundation for dust, repeaters and
 comparators. Play saves hold up to 4,096 placed blocks.

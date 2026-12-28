@@ -143,6 +143,10 @@ final class GameplayBlocksLedger {
             return GameplayBlocksPalette.sameComparator(before,after)||!reopening&&GameplayBlocksPalette.comparatorCycle(before,after);
         if(GameplayBlocksPalette.repeaterState(before)||GameplayBlocksPalette.repeaterState(after))
             return GameplayBlocksPalette.sameRepeater(before,after)||GameplayBlocksPalette.repeaterCycle(before,after);
+        // Observer pulses preserve direction. Dropper triggers take the
+        // sameContainer path below because the inventory stays attached.
+        if(GameplayBlocksPalette.observerState(before)||GameplayBlocksPalette.observerState(after))
+            return GameplayBlocksPalette.sameObserver(before,after);
         if(GameplayBlocksPalette.wireState(before)||GameplayBlocksPalette.wireState(after))
             return GameplayBlocksPalette.wireState(before)&&GameplayBlocksPalette.wireState(after);
         if(GameplayBlocksPalette.switchState(before)||GameplayBlocksPalette.switchState(after))

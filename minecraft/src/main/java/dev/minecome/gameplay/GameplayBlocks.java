@@ -32,7 +32,10 @@ import net.minecraft.block.entity.SmokerBlockEntity;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.BrewingStandBlockEntity;
 import net.minecraft.screen.BrewingStandScreenHandler;
+import net.minecraft.block.entity.BlockEntityType;
+import net.minecraft.block.entity.DropperBlockEntity;
 import net.minecraft.block.entity.HopperBlockEntity;
+import net.minecraft.screen.Generic3x3ContainerScreenHandler;
 import net.minecraft.screen.HopperScreenHandler;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
@@ -177,7 +180,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,finalStrike;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,dropperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -631,6 +634,7 @@ public final class GameplayBlocks {
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
                     else if(GameplayBlocksPalette.hopperState(pending.expectedState()))hopperOpens++;
+                    else if(GameplayBlocksPalette.dropperState(pending.expectedState()))dropperOpens++;
                     else if(GameplayPortableStorage.enderChest(pending.expectedState()))enderChestOpens++;
                     else if(GameplayPortableStorage.shulker(pending.expectedState()))shulkerOpens++;
                     else if(GameplayChests.joined(pending.expectedState()))doubleChestOpens++;
@@ -1328,7 +1332,7 @@ public final class GameplayBlocks {
         return state.getBlock() instanceof BedBlock||state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(state.getBlock())||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.isOf(Blocks.DROPPER)||state.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(state.getBlock())||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -1403,6 +1407,14 @@ public final class GameplayBlocks {
         return entity instanceof HopperBlockEntity hopper&&!hopper.isRemoved()&&hopper.getWorld()==world&&
                 hopper.getPos().equals(pos)&&hopper.getCachedState().isOf(Blocks.HOPPER)&&hopper.size()==5;
     }
+    // Yarn 1.21.1+build.3 DropperBlock.createBlockEntity and
+    // DropperBlockEntity.<init> use DROPPER. Its dispenser superclass
+    // has the same menu, so a menu type alone cannot prove ownership.
+    private static boolean dropperEntity(World world,BlockPos pos,BlockEntity entity){
+        return entity instanceof DropperBlockEntity dropper&&dropper.getType()==BlockEntityType.DROPPER&&
+                !dropper.isRemoved()&&dropper.getWorld()==world&&dropper.getPos().equals(pos)&&
+                dropper.getCachedState().isOf(Blocks.DROPPER)&&dropper.size()==9;
+    }
     private boolean openedWorkstation(World world,ServerPlayerEntity player,Plan plan){
         var target=plan.selection().target();
         var handler=player.currentScreenHandler;
@@ -1442,6 +1454,16 @@ public final class GameplayBlocks {
         if(GameplayPortableStorage.supported(plan.expectedState()))
             return GameplayPortableInventory.menu(world,target,player,serverBlockEntities.get(cell(target)),handler);
         if(GameplayChests.supported(plan.expectedState()))return chestHandler(world,player,plan,handler);
+        if(GameplayBlocksPalette.dropperState(plan.expectedState())){
+            // DispenserBlockEntity.createScreenHandler (0..10) supplies
+            // this inventory to Generic3x3ContainerScreenHandler. Its
+            // constructor adds slots 0..8, then 36 player slots.
+            var entity=serverBlockEntities.get(cell(target));
+            if(!(handler instanceof Generic3x3ContainerScreenHandler)||handler.syncId<=0||handler.slots.size()!=45||
+                    !dropperEntity(world,target,entity)||entity!=world.getBlockEntity(target)||!handler.canUse(player))return false;
+            for(int slot=0;slot<9;slot++)if(handler.getSlot(slot).inventory!=entity)return false;
+            return true;
+        }
         boolean hopper=GameplayBlocksPalette.hopperState(plan.expectedState());
         if(hopper||GameplayBlocksPalette.brewingState(plan.expectedState())){
             // Yarn 1.21.1+build.3 HopperBlockEntity / BrewingStandBlockEntity
@@ -1616,6 +1638,7 @@ public final class GameplayBlocks {
         if(state.isOf(Blocks.COMPARATOR)&&!comparatorEntity(world,target,world.getBlockEntity(target)))
             throw new IllegalArgumentException("missing_vanilla_comparator");
         if(state.isOf(Blocks.HOPPER)&&!hopperEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_hopper");
+        if(state.isOf(Blocks.DROPPER)&&!dropperEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_dropper");
         if(GameplayPortableInventory.block(state.getBlock())&&
            !GameplayPortableInventory.entity(world,target,state,world.getBlockEntity(target)))
             throw new IllegalArgumentException("missing_vanilla_portable_storage");
@@ -1795,6 +1818,7 @@ public final class GameplayBlocks {
                 furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
                 state.isOf(Blocks.HOPPER)&&hopperEntity(world,position,entity)||
+                state.isOf(Blocks.DROPPER)&&dropperEntity(world,position,entity)||
                 state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
                 state.isOf(Blocks.ENCHANTING_TABLE)&&enchantingEntity(world,position,entity)))throw new IllegalStateException("Owned block entity missing");
         var previous=serverBlockEntities.putIfAbsent(cell,entity);
@@ -1857,7 +1881,7 @@ public final class GameplayBlocks {
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("bed_uses",bedUses);j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
-        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("ender_chest_opens",enderChestOpens);j.addProperty("shulker_opens",shulkerOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
+        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("dropper_opens",dropperOpens);j.addProperty("ender_chest_opens",enderChestOpens);j.addProperty("shulker_opens",shulkerOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
@@ -1916,7 +1940,7 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
-        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock() instanceof ChestBlock||
+        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock()==Blocks.DROPPER||item.getBlock() instanceof ChestBlock||
            GameplayPortableInventory.block(item.getBlock())){
             // Even a factory-fresh container can carry inventory metadata.
             // Compare against the registered stack, including its empty slots.
@@ -1945,6 +1969,14 @@ public final class GameplayBlocks {
         if((item.getBlock() instanceof net.minecraft.block.CropBlock||item.getBlock()==Blocks.FARMLAND)&&
                 stack.get(DataComponentTypes.BLOCK_STATE)!=null)
             throw new IllegalArgumentException("invalid_garden_override");
+        // ObserverBlock.getPlacementState and DispenserBlock.getPlacementState
+        // establish facing from the player. Do not manufacture power or
+        // a different facing through command-supplied block components.
+        if(item.getBlock()==Blocks.OBSERVER&&(!stack.isOf(Items.OBSERVER)||
+                stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null))
+            throw new IllegalArgumentException("invalid_observer_override");
+        if(item.getBlock()==Blocks.DROPPER&&!stack.isOf(Items.DROPPER))
+            throw new IllegalArgumentException("invalid_dropper_item");
         if(item.getBlock() instanceof net.minecraft.block.PistonBlock){
             if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_piston_override");
             if(!GameplayBlocksLedger.aboveFloor(surface,cell(selected.target())))

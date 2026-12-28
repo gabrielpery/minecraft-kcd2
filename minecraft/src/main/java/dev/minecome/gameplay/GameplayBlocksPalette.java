@@ -42,6 +42,13 @@ public final class GameplayBlocksPalette {
     private static final Set<String> FURNACE_STATES;
     private static final String HOPPER="minecraft:hopper";
     private static final Map<String,String> HOPPER_FACING;
+    private static final String OBSERVER="minecraft:observer",DROPPER="minecraft:dropper";
+    // Yarn 1.21.1+build.3 ObserverBlock.appendProperties (0..21) and
+    // scheduledTick (0..75) change POWERED without rotating the sensor.
+    private static final Map<String,String> OBSERVER_FACING=directionalStates(OBSERVER,"powered");
+    // DropperBlock inherits DispenserBlock.appendProperties (0..21) and
+    // neighborUpdate (0..113). DropperBlockEntity.<init> (0..9) uses DROPPER.
+    private static final Map<String,String> DROPPER_FACING=directionalStates(DROPPER,"triggered");
     private static final String BREWING="minecraft:brewing_stand";
     private static final Set<String> BREWING_STATES;
     private static final Set<String> BARREL_STATES;
@@ -294,6 +301,12 @@ public final class GameplayBlocksPalette {
         for(var suffix:dry)both.add(suffix.replace("waterlogged=false","waterlogged=true"));
         return Set.copyOf(both);
     }
+    private static Map<String,String> directionalStates(String id,String flag){
+        var states=new HashMap<String,String>();
+        for(String facing:List.of("north","south","east","west","up","down"))
+            for(boolean on:List.of(false,true))states.put(id+"[facing="+facing+","+flag+"="+on+"]",facing);
+        return Map.copyOf(states);
+    }
     private GameplayBlocksPalette(){}
     private static final Set<String> MATERIALS=materials();
     private static final Set<String> BLOCKS=blocks();
@@ -306,7 +319,7 @@ public final class GameplayBlocksPalette {
                 GameplayTreeParts.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
                 containerState(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
-                lampState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+                lampState(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -320,6 +333,14 @@ public final class GameplayBlocksPalette {
         return plateState(before)&&after!=null&&PLATES.get(before).equals(PLATES.get(after));
     }
     static boolean ladderState(String state){return state!=null&&LADDERS.contains(state);}
+    public static boolean observerState(String state){return state!=null&&OBSERVER_FACING.containsKey(state);}
+    public static boolean dropperState(String state){return state!=null&&DROPPER_FACING.containsKey(state);}
+    static boolean sameObserver(String before,String after){return sameFacing(OBSERVER_FACING,before,after);}
+    static boolean sameDropper(String before,String after){return sameFacing(DROPPER_FACING,before,after);}
+    private static boolean sameFacing(Map<String,String> states,String before,String after){
+        String facing=before==null?null:states.get(before);
+        return facing!=null&&after!=null&&facing.equals(states.get(after));
+    }
     static boolean hopperState(String state){return state!=null&&HOPPER_FACING.containsKey(state);}
     static boolean sameHopper(String before,String after){
         return hopperState(before)&&after!=null&&HOPPER_FACING.get(before).equals(HOPPER_FACING.get(after));
@@ -369,7 +390,9 @@ public final class GameplayBlocksPalette {
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
                 GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
-                samePlate(predicted,actual)||sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual));
+                samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
+                GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||
+                sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
@@ -395,14 +418,14 @@ public final class GameplayBlocksPalette {
         return barrelState(before)&&barrelState(after)&&before.substring(0,before.indexOf(",open=")).equals(after.substring(0,after.indexOf(",open=")));
     }
     public static boolean containerState(String state){
-        return furnaceState(state)||hopperState(state)||barrelState(state)||brewingState(state)||
+        return furnaceState(state)||hopperState(state)||dropperState(state)||barrelState(state)||brewingState(state)||
                 GameplayChests.supported(state)||GameplayPortableStorage.supported(state);
     }
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||comparatorState(state)||containerState(state)||GameplayBeds.supported(state);}
     public static boolean sameContainer(String before,String after){
         // Neither shulker animation nor Ender chest use changes the saved state.
-        return sameFurnace(before,after)||sameHopper(before,after)||sameBarrel(before,after)||
+        return sameFurnace(before,after)||sameHopper(before,after)||sameDropper(before,after)||sameBarrel(before,after)||
                 brewingState(before)&&brewingState(after)||GameplayPortableStorage.supported(before)&&before.equals(after);
     }
     private static Set<String> materials(){
@@ -415,7 +438,7 @@ public final class GameplayBlocksPalette {
         for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }

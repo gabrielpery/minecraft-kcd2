@@ -154,6 +154,7 @@ public final class GameplayBlocksTests {
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
         hopperOwnershipTests(root);
+        observerAndDropperTests(root);
         materialTests(root);
         floorCoverTests(root);
         cropTests(root);
@@ -960,6 +961,75 @@ public final class GameplayBlocksTests {
                 "[enabled=true]","[facing=east]","[enabled=true,facing=south,waterlogged=false]"))
             check(!GameplayBlocksPalette.supportsState(id+invalid),"Unsupported hopper state "+invalid);
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy branch cannot adopt hoppers");
+    }
+    private static void observerAndDropperTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("observer-dropper-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        record Device(boolean dropper,String side,String state){}
+        var devices=new ArrayList<Device>();
+        for(boolean dropper:List.of(false,true)){
+            String id=dropper?"minecraft:dropper":"minecraft:observer";
+            String flag=dropper?"triggered":"powered";
+            check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id)&&
+                    !GameplayBlocksPalette.materialIds().contains(id)&&!GameplayBlocksPalette.supportsState(id),
+                    "Only the bare item ID selects "+id);
+            for(String side:List.of("down","up","north","south","west","east"))for(boolean on:List.of(false,true)){
+                String state=id+"[facing="+side+","+flag+"="+on+"]";
+                check(GameplayBlocksPalette.supportsState(state)&&!GameplayBlocksPalette.supportsBlock(state)&&
+                        GameplayBlocksPalette.observerState(state)==!dropper&&GameplayBlocksPalette.dropperState(state)==dropper&&
+                        GameplayBlocksPalette.containerState(state)==dropper&&GameplayBlocksPalette.requiresBlockEntity(state)==dropper&&
+                        !GameplayBlocksPalette.circuitUse(state),"Only droppers require a container entity "+state);
+                int i=devices.size();
+                layout.put(new GameplayBlocksLedger.Cell(i%6-3,64,i/6-2),state);
+                devices.add(new Device(dropper,side,state));
+            }
+        }
+        for(var a:devices)for(var b:devices){
+            String before=a.state(),after=b.state();
+            boolean same=a.dropper()==b.dropper()&&a.side().equals(b.side());
+            check(GameplayBlocksPalette.sameObserver(before,after)==(same&&!a.dropper())&&
+                    GameplayBlocksPalette.sameDropper(before,after)==(same&&a.dropper())&&
+                    GameplayBlocksPalette.sameContainer(before,after)==(same&&a.dropper())&&
+                    GameplayBlocksPalette.samePlacementRequest(before,after)==before.equals(after)&&
+                    GameplayBlocksPalette.placementMatches(before,after)==same,
+                    "Only an observed signal change may differ from the original placement request");
+            check(GameplayBlocksLedger.canReconcileChange(before,after,false)==same&&
+                    GameplayBlocksLedger.canReconcileChange(before,after,true)==same,
+                    "Pulse and trigger changes preserve the same device and facing on both live updates and reopen");
+        }
+        for(var d:devices)for(String other:List.of("minecraft:stone","minecraft:redstone_lamp[lit=false]",
+                "minecraft:hopper[enabled=true,facing=down]","minecraft:barrel[facing=up,open=false]")){
+            for(boolean reopening:List.of(false,true))
+                check(!GameplayBlocksLedger.canReconcileChange(d.state(),other,reopening)&&
+                        !GameplayBlocksLedger.canReconcileChange(other,d.state(),reopening),
+                        "A signal cannot replace unrelated storage or construction");
+        }
+        check(!GameplayBlocksPalette.observerState(null)&&!GameplayBlocksPalette.dropperState(null)&&
+                !GameplayBlocksPalette.sameObserver(null,null)&&!GameplayBlocksPalette.sameDropper(null,null),
+                "Missing device states cannot match");
+        for(String invalid:List.of("minecraft:dispenser","minecraft:dispenser[facing=north,triggered=false]",
+                "other:observer","other:dropper","other:observer[facing=north,powered=false]","other:dropper[facing=up,triggered=true]",
+                "minecraft:observer[facing=up]","minecraft:observer[powered=true,facing=west]",
+                "minecraft:observer[facing=up,triggered=false]","minecraft:observer[facing=north,powered=0]",
+                "minecraft:observer[facing=diagonal,powered=false]","minecraft:observer[facing=up,powered=true,powered=false]",
+                "minecraft:dropper[triggered=false]","minecraft:dropper[triggered=false,facing=east]",
+                "minecraft:dropper[facing=down,powered=false]","minecraft:dropper[facing=west,triggered=True]",
+                "minecraft:dropper[facing=UP,triggered=true]","minecraft:dropper[facing=up,triggered=true,waterlogged=false]")){
+            check(!GameplayBlocksPalette.supportsBlock(invalid)&&!GameplayBlocksPalette.supportsState(invalid)&&
+                    !GameplayBlocksPalette.observerState(invalid)&&!GameplayBlocksPalette.dropperState(invalid)&&
+                    !GameplayBlocksPalette.containerState(invalid)&&!GameplayBlocksLedger.canReconcileChange(invalid,invalid,true),
+                    "Reject malformed or unsupported device "+invalid);
+            reject(()->ledger.persist(1,Map.of(layout.firstKey(),invalid)),"Malformed device cannot enter the ledger");
+        }
+        ledger.persist(1,layout);
+        check(layout.size()==24&&new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),
+                "All six directions and both signal levels survive reload for both devices");
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Stone-only saves reject redstone devices");
+        var forged=readSnapshot(ledger.path);
+        forged.getAsJsonArray("blocks").get(0).getAsJsonObject().addProperty("state","minecraft:dispenser[facing=up,triggered=true]");
+        write(ledger.path,forged);
+        reject(()->new GameplayBlocksLedger(save,SURFACE,true),"A dispenser cannot be imported as a dropper");
     }
     private static void brewingOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("brewing-instance/saves"),root);
