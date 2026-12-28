@@ -1,5 +1,30 @@
 # MineCome progress — 2026-12-28
 
+## Husk pursuit
+
+A plain husk egg now starts a vanilla Survival encounter. The collision
+surface already supported entity feet. Before this change, the same
+husk targeted the stationary player for ten seconds and closed zero
+metres. Its path had only one node.
+
+The named Minecraft 1.21.1 Yarn build 3 bytecode shows
+`MobNavigation.findPathTo(BlockPos,int)` scanning WorldChunk block
+states, `PathContext.getNodeType` consulting a shared cache, and
+`LandPathNodeMaker.getFeetY(BlockPos)` checking the block shape below.
+The hooks in `terrain/mixin/Ground{MobNavigation,PathContext,LandPath}Mixin`
+supply a search-local floor for the installed Play server world, apply
+the node override after the cache and retain fractional step heights.
+They don't place terrain blocks, change the path cache or drive the mob.
+
+`scripts/Test-GameplayPursuit.ps1` passed in a disposable Minecraft
+Survival save. Without movement input the husk followed a four-node
+route, closed 2.39 m and took health from 20 to 17. With `-Slope` a new
+husk descended 0.50 m, closed 2.39 m and caused the same damage. Both
+matched the attacking UUID to the client and server mob. The slope
+frame included 23,174 depth-bearing world pixels. The movement suite
+passed 218 checks and block tests passed 33,368. These are isolated
+Minecraft and logic checks. Live KCD2 pursuit remains unverified.
+
 ## Livestock
 
 Play now draws nearby Minecraft mobs using their registered renderers,

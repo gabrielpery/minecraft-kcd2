@@ -1932,6 +1932,20 @@ Riding, automatic populating of the KCD2 landscape and custom entity
 data on eggs are outside the current support. See the [Survival
 test](PROGRESS.md#livestock).
 
+## Husk pursuit
+
+Use a plain husk spawn egg on open ground to start a Survival fight.
+In a world with commands, `/give @s minecraft:husk_spawn_egg` supplies
+one. A husk can follow you across the terrain captured by Play and take
+health with a normal melee attack. Difficulty and game mode apply.
+A husk can still be present after you reopen the save. Choose Creative
+when you want to observe it without inviting an attack.
+
+Land searches use the ground currently available to Minecraft and real
+Minecraft obstacles. A KCD2 prop that isn't in the ground samples can
+still obstruct the view without blocking a mob. Egg use is deliberate.
+The bridge doesn't populate the countryside with hostile mobs.
+
 ## Dropped items and Survival pickup
 
 The WorldBlocks profile also supports crafting tables; see

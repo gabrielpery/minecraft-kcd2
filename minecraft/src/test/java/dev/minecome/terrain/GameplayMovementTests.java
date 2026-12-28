@@ -93,6 +93,24 @@ public final class GameplayMovementTests {
         motionFiles(root,binding);
         var surface=binding.surface();var gate=new GameplayBoundary(surface);
         var explore=GameplayTerrain.initial(surface);
+        for(GroundSurface ground:new GroundSurface[]{surface,explore}){
+            check(GameplayNavigation.supports(ground,0,63,0)&&GameplayNavigation.supports(ground,-4,63,3),
+                  "admitted land supplies a path floor at either edge");
+            check(!GameplayNavigation.supports(ground,0,64,0)&&!GameplayNavigation.supports(ground,0,62,0),
+                  "only the support node is classified as solid");
+            check(!GameplayNavigation.supports(ground,-5,63,0)&&!GameplayNavigation.supports(ground,4,63,0)
+                  &&GameplayNavigation.feet(ground,0,64,4,63)==63,"unknown columns retain vanilla navigation");
+            check(GameplayNavigation.feet(ground,0,64,0,63)==64&&GameplayNavigation.feet(ground,0,64,0,64.5)==64.5,
+                  "fractional ground cannot lower a real floor");
+        }
+        check(!GameplayNavigation.supports(null,0,63,0)&&GameplayNavigation.feet(null,0,64,0,63)==63,
+              "no Play installation leaves navigation alone");
+        for(double height:new double[]{64.499,64.5,64.875,-8.25,-8.5,-8.501}){
+            int node=(int)Math.floor(height+.5);
+            check(GameplayNavigation.feet(height,node,node-1)==height&&
+                  GameplayNavigation.feet(height,node+1,node)==node,"step search respects fractional floor "+height);
+        }
+        check(GameplayNavigation.feet(Double.NaN,0,-1)==-1,"unknown height supplies no floor");
         walkRelay(surface,explore,atRest,firstMove);
         var coast=new Vec3d(.32,-.28,-.11);
         check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast).equals(new Vec3d(0,-.28,-.11)),

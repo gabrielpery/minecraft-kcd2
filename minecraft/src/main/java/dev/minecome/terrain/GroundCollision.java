@@ -180,6 +180,11 @@ public final class GroundCollision {
         own.queries().incrementAndGet();
         return original.isEmpty()?slab:VoxelShapes.union(original,slab);
     }
+    /** Path queries must see the same terrain as physical server-side collision. */
+    static GroundSurface serverSurface(BlockView world) {
+        var own=server;
+        return own!=null&&own.world()==world?own.surface():null;
+    }
     public static boolean installed(BlockView world,boolean serverSide) {
         var own=serverSide?server:client;return own!=null && own.world()==world;
     }
