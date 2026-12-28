@@ -61,11 +61,11 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'Chat','Circuit','Combat','CombatCheck','CorridorWalking','Courtyard','CourtyardCheck','CraftingCheck',
         'CrossbowCheck','DelayHandoff','Doors','DropsCheck','Effects','ElytraCheck','EnchantingCheck',
         'Entrances','Explore','ExploreCapacity',
-        'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds',
+        'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds','Graze',
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
-        'LateCutoff','LaunchTestWorld','Lights','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
+        'LateCutoff','LaunchTestWorld','Lights','LocalOnly','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
         'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RequireMemoryHeadroom','Respawn','RespawnCheck',
-        'ScriptedWorld','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TridentCheck','WideWalking',
+        'ScriptedWorld','Skeleton','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TridentCheck','WideWalking',
         'WithoutMods','WorldBlocks'
     )
     $valueNames=@(
@@ -74,7 +74,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
         'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','PlayLaunch','PreloadProbe','ReceiverPath','ResumeBackupDirectory',
         'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
-        'SourceInstance','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
+        'SourceInstance','SurveyPatch','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
     )
     foreach($name in @($valueNames)+@($switchNames)){
         if($BoundParameters.Keys -notcontains $name){continue}

@@ -14,7 +14,7 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 
-/** Four synthetic eastward admissions. Only the scenario I/O thread touches the transport. */
+/** Four synthetic eastward or southeast admissions. Only the scenario I/O thread touches the transport. */
 final class GameplayTrailAdmission {
     private static final int COUNT=4;
     private final GameplayScenarioFixture.Setup setup;
@@ -31,8 +31,8 @@ final class GameplayTrailAdmission {
 
     void pump()throws IOException{
         if(complete())return;
-        if(!"trail".equals(setup.mode())||!Boolean.getBoolean("minecome.gameplayStandalone")||
-                !"trail".equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
+        if(!("trail".equals(setup.mode())||"bank".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
+                !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");
         // The scenario writer can start before GameplayWorld.open selects the game mode.
         if(!setup.movement().ready())return;
@@ -74,20 +74,22 @@ final class GameplayTrailAdmission {
 
     private void stage()throws IOException{
         verifyOwner();
-        int tx=acknowledged+1;
-        byte[] bytes=read(source.resolve("trail-"+tx+".json"),GroundPatch.MAX_BYTES);
+        int seq=acknowledged+1;
+        boolean diagonal=setup.mode().equals("bank");
+        int tx=diagonal?(seq+1)/2:seq,tz=diagonal?seq/2:0;
+        byte[] bytes=read(source.resolve("trail-"+seq+".json"),GroundPatch.MAX_BYTES);
         var patch=GroundPatch.parse(bytes,true);
-        // The immutable preview checks provenance, exact (8*tx,0,0) offset
+        // The immutable preview checks provenance, exact (8*tx,-8*tz,0) offset
         // and shared edge samples. Only the production reader installs tiles.
-        try{expected=expected.admit(tx,0,patch);}
-        catch(IllegalArgumentException invalid){throw new IOException("Invalid trail tile "+tx,invalid);}
+        try{expected=expected.admit(tx,tz,patch);}
+        catch(IllegalArgumentException invalid){throw new IOException("Invalid trail tile "+seq,invalid);}
         var id=setup.identity();
         var j=new JsonObject();
         j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_terrain_admission_v1");
         j.addProperty("run",id.run());j.addProperty("world_id",setup.save().id().toString());
         j.addProperty("patch_run",expected.run());j.addProperty("patch_sha256",expected.sha256());
         j.addProperty("target_pid",id.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(id.targetStart()));
-        j.addProperty("generation",tx);j.addProperty("tx",tx);j.addProperty("tz",0);j.addProperty("tile_sha256",patch.sha256());
+        j.addProperty("generation",seq);j.addProperty("tx",tx);j.addProperty("tz",tz);j.addProperty("tile_sha256",patch.sha256());
         expectedAck=j.deepCopy();expectedAck.addProperty("kind","minecome_gameplay_terrain_ack_v1");
         expectedAck.addProperty("status","admitted");expectedAck.addProperty("coverage_digest",expected.digest());
         j.addProperty("tile_json",new String(bytes,StandardCharsets.UTF_8));j.addProperty("utc_ms",System.currentTimeMillis());

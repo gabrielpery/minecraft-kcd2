@@ -552,6 +552,8 @@ a furnace. Minecraft saves your mining progress.
   bearing, Minecraft coordinates and the pickaxe tier needed.
 - Use `/minecome survey stone` for plain stone. Other filters are `coal`,
   `iron`, `copper`, `gold`, `lapis`, `redstone`, `diamond` and `emerald`.
+- Use `/minecome survey sand`, `/minecome survey red_sand` or
+  `/minecome survey gravel` for loose materials.
   The search includes placed ores. It checks loaded Minecraft blocks and
   never loads more terrain or changes the world.
 
@@ -561,6 +563,23 @@ and bring an iron pickaxe or better to collect redstone dust. Both normal
 and deepslate redstone ore can light up as you mine them. A partial swing
 can leave a glowing ore block in place. The generator places the normal
 variant. Both variants work for building and surveying.
+
+### Sand and gravel deposits
+
+In a Survival start, explore diagonally from spawn. The first candidate
+banks are about 23 metres from the start. The eastern pair can supply
+ordinary sand, the western pair red sand. Each successful site contains
+four sand blocks and two gravel blocks, enough sand for a TNT recipe.
+Walk on the ground as you approach. Flyovers, occupied sites and steep
+banks can delay or prevent generation. These sites share the existing
+quarter-build budget with mineral outcrops and pastures. Mining them
+does not free their location for another deposit. Reopening an ordinary
+Play world does not enable deposits.
+
+`scripts/Test-GameplayBank.ps1` walks across synthetic tiles, harvests
+sand and reopens that Survival save without commands.
+
+### Rare ore
 
 Diamond and emerald sites can start
 beyond 72 m. A steep slope, a nearby build, a player, an entity or unloaded

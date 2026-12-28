@@ -66,7 +66,7 @@ final class GameplayMinerals {
         retry=40;deferred++;return Map.of();
     }
 
-    private static boolean clear(ServerWorld world,ServerPlayerEntity player,Map<Cell,String> site,
+    static boolean clear(ServerWorld world,ServerPlayerEntity player,Map<Cell,String> site,
                                  GroundSurface surface,Map<Cell,String> owned){
         for(var cell:site.keySet()){
             var pos=cell.pos();
@@ -91,7 +91,7 @@ final class GameplayMinerals {
             throw new IllegalStateException("Invalid mineral state");
         return state;
     }
-    private static void install(ServerWorld world,Map<Cell,String> site){
+    static void install(ServerWorld world,Map<Cell,String> site){
         // Yarn 1.21.1+build.3 World.setBlockState(BlockPos, BlockState,
         // int) delegates to the four-argument overload. Use ordinary
         // updates on preflighted air and confirm the full mutation.

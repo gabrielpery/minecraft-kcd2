@@ -29,7 +29,10 @@ terminal to confirm the save before closing KCD2. Use the same launcher to resum
 Use [**Play-Survival.cmd**](Play-Survival.cmd) for a [separate Survival save](docs/GAMEPLAY_SESSION.md#survival-start)
 with starter supplies for crafting, trees, farming and a cobblestone
 generator. New Survival worlds also have [mineral outcrops](docs/GAMEPLAY_SESSION.md#finding-ore).
-Use `/minecome survey` to locate ore. Ordinary Play starts new worlds in Creative. To change mode
+Use `/minecome survey` to locate ore. Explore diagonally to find
+[sand and gravel](docs/GAMEPLAY_SESSION.md#sand-and-gravel-deposits).
+Use `/minecome survey gravel` to point to a loaded gravel block.
+Ordinary Play starts new worlds in Creative. To change mode
 within either save, use `/gamemode survival` or `/gamemode creative`.
 
 KCD2's health and stamina bars and equipped weapon and consumable icons hide

@@ -147,6 +147,7 @@ public final class GameplayBlocks {
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayMinerals minerals;
     private volatile GameplayWildlife wildlife;
+    private volatile GameplayDeposits deposits;
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
         if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, chest or piston");
@@ -1766,6 +1767,7 @@ public final class GameplayBlocks {
                     if(sites!=null){
                         minerals=new GameplayMinerals(sites,save.id());
                         wildlife=new GameplayWildlife(sites);
+                        deposits=new GameplayDeposits(sites);
                     }
                 }
                 serverInitialized=true;
@@ -1850,8 +1852,12 @@ public final class GameplayBlocks {
                         serverCells.putAll(generated);revision++;publishBuild();
                     }
                     if(surface instanceof GameplayTerrain terrain){
-                        var meadow=wildlife.tick(world,owner,terrain,serverCells,ledger.capacity,
-                                gravity==null?0:gravity.activeCount());
+                        int inFlight=gravity==null?0:gravity.activeCount();
+                        var bank=deposits.tick(world,owner,terrain,serverCells,ledger.capacity,inFlight);
+                        if(!bank.isEmpty()){
+                            serverCells.putAll(bank);revision++;publishBuild();
+                        }
+                        var meadow=wildlife.tick(world,owner,terrain,serverCells,ledger.capacity,inFlight);
                         if(!meadow.isEmpty()){
                             serverCells.putAll(meadow);revision++;publishBuild();
                         }
@@ -2027,6 +2033,9 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.addProperty("powered_tnt_placements",poweredPlacements);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("deposit_sites",deposits==null?0:deposits.visited());
+        j.addProperty("new_deposit_sites",deposits==null?0:deposits.generated());
+        j.addProperty("deposit_blocks",deposits==null?0:deposits.blocks());
         j.addProperty("pastures",wildlife==null?0:wildlife.visited());
         j.addProperty("herds_created",wildlife==null?0:wildlife.pairs());
         j.addProperty("cane_grown",caneGrown);j.addProperty("cane_refusals",caneRefusals);

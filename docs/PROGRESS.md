@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Gathering sand on foot
+
+Survival exploration can now supply sand, red sand and gravel from
+six-block deposits, on separate tiles from ore and livestock. The world
+retains a separate set of depletion markers. Old site indices load unchanged.
+Only owned and loaded cells appear in `/minecome survey sand`,
+`/minecome survey red_sand` and `/minecome survey gravel`.
+They do not replace ore in an unfiltered search.
+
+Two isolated sessions of `Test-GameplayBank.ps1` (16:09:35 UTC) walked
+17.36 m in real Minecraft across four new synthetic terrain tiles, generated
+a bank, hand-mined a sand block, collected the drop and reopened at the
+saved position with one sand item, five remaining bank blocks and all nine
+starting rocks. No commands or new generation on reload. The separate
+eastward trail still passed, including both sheep on reload. Layout tests
+passed 3,208 cases including depleted sites, invalid indices and slopes.
+A walk to a deposit on a live KCD2 landscape is pending.
+
+The Windows PowerShell handoff now retains the local chain test, grazing,
+skeleton and survey-patch options. All 920 checks passed under each shell.
+Play preflight and the session guard passed.
+
 ## Sand and gravel
 
 The falling block controller reserves space for anvils, sand, red sand

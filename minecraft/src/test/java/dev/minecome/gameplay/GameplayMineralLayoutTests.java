@@ -106,9 +106,66 @@ final class GameplayMineralLayoutTests {
         check(GameplayPasture.choose(new Tile(2,0,(x,z)->x%2==0?62:64),2,0,0,0,s->true)==null,"Cliff edges excluded");
     }
 
+    private static void deposits(){
+        var tag=new net.minecraft.nbt.NbtCompound();
+        tag.putUuid("owner",WORLD);tag.putInt("schema",1);tag.putIntArray("sites",new int[0]);
+        var old=GameplaySurvivalSites.read(tag,WORLD);
+        check(old.deposits()==0,"No implied deposits in an earlier world");
+        int first=GameplaySurvivalSites.depositIndex(2,2),second=GameplaySurvivalSites.depositIndex(-2,-2);
+        old.discover(first);old.discover(second);invalid(()->old.discover(first));
+        var saved=old.writeNbt(new net.minecraft.nbt.NbtCompound(),null);
+        var restored=GameplaySurvivalSites.read(saved,WORLD);
+        check(!restored.isDirty()&&restored.deposits()==2&&restored.discovered(first)&&restored.discovered(second)&&
+                restored.pastures()==0&&restored.size()==0&&Arrays.equals(saved.getIntArray("deposits"),new int[]{second,first}),
+                "Distinct sorted deposit markers round trip without ores or livestock");
+        int herd=GameplaySurvivalSites.pastureIndex(2,0),ore=GameplaySurvivalSites.index(0,0);
+        restored.populate(herd);restored.record(ore);
+        var copy=GameplaySurvivalSites.read(restored.writeNbt(new net.minecraft.nbt.NbtCompound(),null),WORLD);
+        check(copy.generated(ore)&&copy.populated(herd)&&copy.discovered(first)&&copy.discovered(second),"All site receipts survive");
+        invalid(()->restored.discover(ore));invalid(()->restored.discover(herd));
+        invalid(()->restored.populate(first));invalid(()->restored.record(first));
+        invalid(()->GameplaySurvivalSites.depositIndex(1028,2));
+        invalid(()->GameplaySurvivalSites.depositIndex(Integer.MIN_VALUE,-2));
+        for(int[] data:List.of(new int[]{ore},new int[]{herd},new int[]{first,first},new int[]{-1},new int[32769])){
+            saved.putIntArray("deposits",data);invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        }
+        saved.remove("deposits");invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        saved.putInt("schema",2);saved.putIntArray("deposits",new int[]{first});
+        invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        for(int x=-7;x<=7;x++)for(int z=-7;z<=7;z++){
+            String kind=GameplayDeposits.sand(x,z);
+            if(kind==null)continue;
+            check(GameplayPasture.kind(x,z)==null&&x%3!=0&&z%3!=0,"Leave pastures and outcrops alone");
+            var ground=new Tile(x,z,(a,b)->64.0);
+            for(int n=0;n<16;n++){
+                var site=GameplayDeposits.layout(ground,x,z,n);
+                check(site.size()==6&&Collections.frequency(site.values(),kind)==4&&
+                        Collections.frequency(site.values(),"minecraft:gravel")==2&&connected(site),
+                        "Each deposit fits one admitted tile and supplies a TNT recipe");
+            }
+        }
+        var flat=new Tile(2,2,(a,b)->64.0);
+        var bank=GameplayDeposits.layout(flat,2,2,0);
+        check("minecraft:sand".equals(bank.get(new Cell(14,64,14)))&&
+                "minecraft:red_sand".equals(GameplayDeposits.sand(-2,2)),"Directional materials");
+        check(GameplayDeposits.layout(flat,-2,2,0).isEmpty()&&
+                GameplayDeposits.layout(new Tile(2,2,(a,b)->a<16?60:64),2,2,0).isEmpty()&&
+                GameplayDeposits.layout(new Tile(2,2,(a,b)->Double.NaN),2,2,0).isEmpty(),
+                "No unknown tile or cliff placement");
+        var search=new HashMap<>(bank);
+        search.put(new Cell(18,64,14),"minecraft:red_sand");search.put(new Cell(19,64,14),IRON);
+        java.util.function.BiPredicate<Cell,String> loaded=(c,name)->true;
+        for(String kind:List.of("sand","red_sand","gravel")){
+            String text=GameplayMineralSurvey.find(search,14,64,14,kind,loaded);
+            check(text.toLowerCase(Locale.ROOT).startsWith(kind.replace('_',' ')+" ")&&text.endsWith("Use a shovel or your hand."),
+                    "Each loose material has a readable survey and tool hint");
+        }
+        check(GameplayMineralSurvey.find(search,14,64,14,null,loaded).startsWith("Iron ore"),"Default survey still selects ores");
+    }
+
     static int run(){
         checks=0;
-        savedSites();pastures();
+        savedSites();pastures();deposits();
         var search=Map.of(new Cell(0,64,0),STONE,new Cell(0,64,2),IRON,new Cell(0,64,-2),COAL,
                 new Cell(1,64,0),"minecraft:deepslate_iron_ore",new Cell(51,64,0),"minecraft:diamond_ore",
                 new Cell(-1,64,0),"minecraft:nether_quartz_ore");

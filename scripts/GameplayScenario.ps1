@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -45,12 +45,19 @@ function Invoke-MineComeGameplayScenario {
    }
   }
  }
- if($Phase -ceq 'trail'){
+ if($Phase -cin 'trail','bank'){
   # Four successive exploration admissions, each on its original 8 m lattice.
   for($i=1;$i -le 4;$i++){
    $tile=New-HudGroundMovementPatch ([Guid]::NewGuid().ToString('N')) -WideWalking
-   $tile.center.x+=8*$i
-   foreach($point in $tile.points){$point.x+=8*$i}
+   $dx=8*$i
+   $dy=0
+   if($Phase -ceq 'bank'){
+    $dx=8*[Math]::Ceiling($i/2.0)
+    $dy=-8*[Math]::Floor($i/2.0)
+   }
+   $tile.center.x+=$dx
+   $tile.center.y+=$dy
+   foreach($point in $tile.points){$point.x+=$dx;$point.y+=$dy}
    $tile|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath (Join-Path $directory "trail-$i.json") -Encoding utf8NoBOM
   }
  }
@@ -79,7 +86,7 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
-  if($Phase -ceq 'trail'){$arguments.Explore=$true}
+  if($Phase -cin 'trail','bank'){$arguments.Explore=$true}
   if($Phase -cin 'pearl','throwing' -or ($ChainHost -and $currentPhase -ceq 'chain')){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {

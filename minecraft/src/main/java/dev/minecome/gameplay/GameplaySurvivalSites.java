@@ -20,7 +20,7 @@ final class GameplaySurvivalSites extends PersistentState {
     private static final String NAME="minecome_mineral_sites";
     private static final int SIDE=GameplayTerrain.MAX_TILE_OFFSET*2+1;
     private final UUID owner;
-    private final Set<Integer> visited=new HashSet<>(),pastures=new HashSet<>();
+    private final Set<Integer> visited=new HashSet<>(),pastures=new HashSet<>(),deposits=new HashSet<>();
 
     private GameplaySurvivalSites(UUID owner){this.owner=owner;}
     // Yarn 1.21.1+build.3 PersistentStateManager.get caches by name,
@@ -45,7 +45,8 @@ final class GameplaySurvivalSites extends PersistentState {
     }
     static GameplaySurvivalSites read(NbtCompound tag,UUID owner){
         int schema=tag.getInt("schema");
-        if(!tag.contains("schema",NbtElement.INT_TYPE)||(schema!=1&&schema!=2)||
+        if(!tag.contains("schema",NbtElement.INT_TYPE)||(schema<1||schema>3)||
+                (schema<3?tag.contains("deposits"):!tag.contains("deposits",NbtElement.INT_ARRAY_TYPE))||
                 (schema==1?tag.contains("pastures"):!tag.contains("pastures",NbtElement.INT_ARRAY_TYPE))||
                 !tag.containsUuid("owner")||!owner.equals(tag.getUuid("owner"))||
                 !tag.contains("sites",NbtElement.INT_ARRAY_TYPE))throw new IllegalArgumentException("Unrecognized mineral site data");
@@ -56,13 +57,35 @@ final class GameplaySurvivalSites extends PersistentState {
             if(!valid(id)||!sites.visited.add(id))
                 throw new IllegalArgumentException("Invalid mineral site index");
         }
-        if(schema==2){
+        if(schema>=2){
             int[] herds=tag.getIntArray("pastures");
             if(herds.length>GameplayTerrain.MAX_TILES)throw new IllegalArgumentException("Excess pasture sites");
             for(int id:herds)if(!pasture(id)||!sites.pastures.add(id))
                 throw new IllegalArgumentException("Invalid pasture index");
         }
+        if(schema==3){
+            int[] banks=tag.getIntArray("deposits");
+            if(banks.length>GameplayTerrain.MAX_TILES)throw new IllegalArgumentException("Excess deposits");
+            for(int id:banks)if(!deposit(id)||!sites.deposits.add(id))
+                throw new IllegalArgumentException("Invalid deposit index");
+        }
         return sites;
+    }
+    private static boolean deposit(int id){
+        return id>=0&&id<SIDE*SIDE&&GameplayDeposits.sand(id/SIDE-GameplayTerrain.MAX_TILE_OFFSET,
+                id%SIDE-GameplayTerrain.MAX_TILE_OFFSET)!=null;
+    }
+    static int depositIndex(int tx,int tz){
+        int limit=GameplayTerrain.MAX_TILE_OFFSET;
+        if(GameplayDeposits.sand(tx,tz)==null)throw new IllegalArgumentException("Invalid deposit tile");
+        return (tx+limit)*SIDE+(tz+limit);
+    }
+    boolean discovered(int id){return deposits.contains(id);}
+    int deposits(){return deposits.size();}
+    void discover(int id){
+        if(!deposit(id)||deposits.size()>=GameplayTerrain.MAX_TILES||!deposits.add(id))
+            throw new IllegalStateException("Invalid deposit repetition");
+        markDirty();
     }
     private static boolean pasture(int id){
         return id>=0&&id<SIDE*SIDE&&GameplayPasture.kind(id/SIDE-GameplayTerrain.MAX_TILE_OFFSET,
@@ -98,8 +121,10 @@ final class GameplaySurvivalSites extends PersistentState {
         markDirty();
     }
     @Override public NbtCompound writeNbt(NbtCompound nbt,RegistryWrapper.WrapperLookup registries){
-        nbt.putInt("schema",pastures.isEmpty()?1:2);
-        if(!pastures.isEmpty())nbt.putIntArray("pastures",pastures.stream().mapToInt(Integer::intValue).sorted().toArray());
+        int schema=!deposits.isEmpty()?3:!pastures.isEmpty()?2:1;
+        nbt.putInt("schema",schema);
+        if(schema>=2)nbt.putIntArray("pastures",pastures.stream().mapToInt(Integer::intValue).sorted().toArray());
+        if(schema==3)nbt.putIntArray("deposits",deposits.stream().mapToInt(Integer::intValue).sorted().toArray());
         nbt.putUuid("owner",owner);
         nbt.putIntArray("sites",visited.stream().mapToInt(Integer::intValue).sorted().toArray());
         return nbt;
