@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## First camera sample on shallow ground
+
+On a walking start, the movement host can now attach a camera request to
+an accepted horizontal step of up to 32 cm total travel with up to 8 cm
+of elevation change. The request uses existing time credit with no extra
+sampling budget. KCD2 can defer that single reply until its verified feet
+and actual view catch up. Vertical-only corrections, jumps, overdue samples
+and other perspectives keep the ordinary path. Native position writes
+remain on the engine timer.
+
+The 53 native and Lua checks and 204 movement host checks passed. The
+`latency-20261228/startHill.py` timing replay compared `01907cb` with
+6.25 cm starts at 50 to 144 FPS. Of 9,216 schedules, 8,082 showed the
+step earlier and 1,134 tied. When eligible to pair, the mean elapsed time
+to the first changed camera sample was 5.62 ms versus 16.43 ms with
+immediate eye updates and 17.59 ms versus 29.37 ms with one frame of
+eye delay. This models receipt timing only, excluding game load, input
+latency and presentation. A two-game comparison is pending.
+
 ## Portable storage
 
 Play now supports 17 shulker box variants in six orientations and dry

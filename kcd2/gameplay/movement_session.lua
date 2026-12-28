@@ -737,11 +737,12 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
     -- timer. Apply a small fraction on this frame, within the confirmed path.
     started=t-.012
     -- A direct view in this same command would see the old camera. Only
-    -- the first short, level stride can defer one sample until the timer
+    -- a first level or shallow stride may defer one view until the timer
     -- has written and verified the first part of the confirmed segment.
     leading=p.view_channel and requested_mode==0 and not p.camera_owned and
      not p.extended_look and same_eye(eye_height,1.62) and not falling and not gliding and
-     math.abs(p.last_owned.z-target.z)<.0001 and distance(p.last_owned,target)>.005
+     not p.latest.falling and math.abs(p.last_owned.z-target.z)<=.08 and
+     (p.last_owned.x-target.x)^2+(p.last_owned.y-target.y)^2>.005^2
    else
     if not falling and not gliding and not p.latest.falling then
      duration,reserve=walk_duration(p,target,t,delta,duration)

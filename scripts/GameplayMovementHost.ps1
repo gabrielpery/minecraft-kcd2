@@ -959,7 +959,7 @@ function Get-GameplayMovementWorker {
                 $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
                 if($startView -and $stepCadence -and $sampleAt-$wire.LastViewAt -lt 20){$viewTiming.AdvancedTurnViews++}
                 if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                    # An ordinary level start can spend up to 10 ms of prior
+                    # A level or shallow walking start can spend up to 10 ms of prior
                     # dispatch slack to share its command with a fresh sample.
                     # Always observe motion, even when an older reply is due.
                     $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and

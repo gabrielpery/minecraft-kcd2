@@ -54,7 +54,7 @@ namespace MineCome.Probes
             lastX = x; lastY = y; lastZ = z;
             bool continuous = ordinary && previous >= 0 && source > previous && source - previous <= 100;
             previous = ordinary ? source : -1;
-            if (!continuous || Math.Abs(dz) >= .0001) {
+            if (!continuous || Math.Abs(dz) > .08 || (distance2 <= .000025 && Math.Abs(dz) >= .0001)) {
                 since = ordinary ? source : -1;
                 return false;
             }
@@ -62,7 +62,7 @@ namespace MineCome.Probes
                 if (since < 0) since = source;
                 return false;
             }
-            bool first = since >= 0 && source - since >= 100 && distance2 <= .32*.32;
+            bool first = since >= 0 && source - since >= 100 && distance2 + dz*dz <= .32*.32;
             since = -1;
             double elapsed = at - dispatched;
             return first && dispatched >= 0 && elapsed < Interval && elapsed + spare >= Interval;

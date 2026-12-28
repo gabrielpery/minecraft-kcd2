@@ -108,15 +108,22 @@ try{
     $cadence.Dispatched(60)
     Require (!$cadence.Pair(70,300,1.2,2,3,$true) -and !$cadence.Pair(71,350,1.2,2,3,$true) -and
         !$cadence.Pair(79,400,1.3,2,3,$true)) 'Dispatch slack was spent twice.'
-    foreach($kind in @('short','long','height','special','continuous','late','repeated','due','gap')){
+    foreach($height in @(2.9375,3.0625)){
+        $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+        $cadence.Dispatched(10);$cadence.Dispatched(40)
+        $null=$cadence.Pair(12,0,1,2,3,$true)
+        $null=$cadence.Pair(36,50,1,2,3,$true)
+        Require ($cadence.Pair(50,100,1.12,2,$height,$true)) 'A shallow first step lost its paired view.'
+    }
+    foreach($kind in @('short','long','height','vertical','diagonal','special','continuous','late','repeated','due','gap')){
         $cadence=[MineCome.Probes.GameplayStepCadence]::new()
         $cadence.Dispatched(100);$cadence.Dispatched(1000)
         $null=$cadence.Pair(992,0,1,2,3,$true)
         $null=$cadence.Pair(999,50,$(if($kind -eq 'continuous'){1.01}else{1}),2,3,$true)
         $dispatch=switch($kind){short{1009.999}due{1020}default{1014}}
         $step=switch($kind){late{99.99}repeated{50}gap{151}default{100}}
-        $x=if($kind -eq 'long'){1.321}else{1.15}
-        $z=if($kind -eq 'height'){3.01}else{3}
+        $x=switch($kind){long{1.321}vertical{1}diagonal{1.319}default{1.15}}
+        $z=switch($kind){height{3.081}vertical{3.0625}diagonal{3.0625}default{3}}
         Require (!$cadence.Pair($dispatch,$step,$x,2,$z,($kind -ne 'special'))) "Invalid stride advance for $kind"
     }
     $passed++

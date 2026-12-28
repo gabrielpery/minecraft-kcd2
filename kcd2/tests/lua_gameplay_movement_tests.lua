@@ -595,6 +595,23 @@ test('a retracted or superseded first step cannot publish an old request',functi
  eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
  f.write_error=true;f:fire('tick',.01);eq(#samples,1);f:finishPerspective()
 end)
+test('shallow walking starts share the first real view but a vertical correction never waits',function()
+ for _,z in ipairs({2.9375,3.0625})do
+  local f,samples=first_step()
+  eq(f:pose(4,150,1.098,2,z,0),true)
+  local ok,why=MineCome.GameplayMovementSample(A,2,true)
+  eq(ok,true);eq(why,'camera_pending');eq(#samples,1)
+  f:fire('tick',0);eq(#samples,2)
+  local x=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+  assert(x>1.005 and math.abs(x-f.position.x)<.00001)
+  assert((f.position.z-3)*(z-3)>0 and math.abs(f.position.z-3)<.0625)
+  f:finishPerspective()
+ end
+ local f,samples=first_step()
+ eq(f:pose(4,150,1,2,3.0625,0),true)
+ eq(MineCome.GameplayMovementSample(A,2,true),true);eq(#samples,2)
+ f:finishPerspective()
+end)
 test('no deferral for an already advanced camera, vertical movement or an unpaired request',function()
  for _,mode in ipairs({'moved','jump','no_aim','third'})do
   local f,samples=first_step()
