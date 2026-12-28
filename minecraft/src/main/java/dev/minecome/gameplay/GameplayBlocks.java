@@ -114,6 +114,7 @@ public final class GameplayBlocks {
     private final HashMap<BlockPos,VoxelShape> cameraShapes=new HashMap<>();
     private long cameraRevision=-1;
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
+    private final GameplayShieldUse shieldUse=new GameplayShieldUse();
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
@@ -191,7 +192,7 @@ public final class GameplayBlocks {
                 client.player==null||!client.player.isAlive()||client.world!=clientWorld||client.getServer()!=server||!client.isIntegratedServerRunning()||
                 oldPlayer.getWorld()!=clientWorld||client.player.getWorld()!=clientWorld||!oldPlayer.getUuid().equals(playerId)||!client.player.getUuid().equals(playerId)||
                 serverRespawns!=clientRespawns+1)throw new IllegalStateException("Block client respawn ownership changed");
-        foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
+        suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
     }
     public int ownedCount(){return owned.get().size();}
@@ -276,7 +277,9 @@ public final class GameplayBlocks {
             if(pending!=null&&now-pending.at()>(pending.action()==0&&!pending.creative()&&!breakCancelled?30_000_000_000L:2_000_000_000L))finish(client,"vanilla_rejected_or_cancelled",false);
         }
         foodUse.tick(client,actions&&pending==null);
-        rangedUse.tick(client,actions&&pending==null&&freshClientOwner(client));
+        boolean fresh=actions&&pending==null&&freshClientOwner(client);
+        rangedUse.tick(client,fresh);
+        shieldUse.tick(client,fresh);
         if(actions&&pending==null&&now-lastDispatch>=250_000_000L){if(left)queue(client,0);else if(right)queue(client,1);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event){
@@ -285,20 +288,28 @@ public final class GameplayBlocks {
         // Vanilla block use precedes food use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
         boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
-        if(!blockPress&&rocketUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
-        if(!blockPress&&foodUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
-        if(!blockPress&&rangedUse.event(client,event,actions&&pending==null&&!left&&freshClientOwner(client))){right=false;return;}
-        if(blockPress){foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();}
-        if(down&&event.code()==0){foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();}
+        if(down&&event.code()==0&&GameplayShieldUse.using(client))return;
+        if(!blockPress&&event.code()==1){
+            boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
+            if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
+                    rangedUse.event(client,event,allowed)||shieldUse.event(client,event,allowed)){
+                right=false;return;
+            }
+        }
+        if(blockPress){suspendItems(client);}
+        if(down&&event.code()==0){suspendItems(client);}
         if(event.code()==0)left=down;else right=down;
         if(down&&actions&&pending==null)queue(client,event.code());
         if(!down&&event.code()==0&&dispatched&&pending!=null&&pending.action()==0&&!pending.creative()&&client.interactionManager!=null){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}
     }
+    private void suspendItems(MinecraftClient client){
+        foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();shieldUse.suspend(client);
+    }
     public boolean hasPendingAction(){return pending!=null;}
-    public void suspend(MinecraftClient client){actions=false;left=false;right=false;foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();if(client.interactionManager!=null&&pending!=null&&pending.action()==0&&dispatched&&!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
-    /** Recheck input/owner authority before vanilla has an opportunity to continue a held meal. */
-    public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);}
-    public boolean interceptVanillaItemStop(MinecraftClient client,boolean authorityFresh){boolean allowed=authorityFresh&&actions&&pending==null&&freshClientOwner(client);return rangedUse.interceptVanillaStop(client,allowed)||foodUse.preserve(client,allowed);}
+    public void suspend(MinecraftClient client){actions=false;left=false;right=false;suspendItems(client);if(client.interactionManager!=null&&pending!=null&&pending.action()==0&&dispatched&&!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
+    /** Recheck ownership before vanilla continues an active item. */
+    public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);shieldUse.tick(client,allowed);}
+    public boolean interceptVanillaItemStop(MinecraftClient client,boolean authorityFresh){boolean allowed=authorityFresh&&actions&&pending==null&&freshClientOwner(client);return rangedUse.interceptVanillaStop(client,allowed)||shieldUse.preserve(client,allowed)||foodUse.preserve(client,allowed);}
     private boolean freshClientOwner(MinecraftClient client){
         if(closing||!ready()||!client.isOnThread()||client.world!=clientWorld||client.player!=clientPlayer||client.getServer()!=server||!client.isIntegratedServerRunning())return false;
         var observed=observation.get();long now=System.nanoTime();return observed!=null&&now>=observed.at()&&now-observed.at()<=250_000_000L;
@@ -947,7 +958,7 @@ public final class GameplayBlocks {
         if(anvils!=null)anvils.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
-        j.add("food_use",foodUse.evidence(client));
+        j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
         j.add("ranged_use",rangedUse.evidence());j.add("rocket_use",rocketUse.evidence());
         j.addProperty("world_blocks",worldBlocks);
         j.addProperty("pending",pending!=null);j.addProperty("snapshot_writes",files.writes());j.addProperty("persisted_revision",files.persistedRevision());j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!left&&!right);

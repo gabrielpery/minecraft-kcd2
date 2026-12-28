@@ -70,7 +70,13 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
-The combat profile also connects Minecraft bows: hold right-click to draw and
+**Shields** work in either hand. Hold right-click to guard and release to
+attack. You can carry a shield in the offhand alongside a sword. Minecraft
+checks facing and applies shield wear. [The shield check](docs/GAMEPLAY_SESSION.md#shields)
+covers melee, arrows and breakage in an isolated Minecraft world. Live NPC
+shield testing is still pending.
+
+To use a bow, hold right-click to draw and
 release to fire. Arrows test their actual flight segments against KCD2 scenery
 and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
 native NPC health. Minecraft retains charge, ammunition, durability, embedded

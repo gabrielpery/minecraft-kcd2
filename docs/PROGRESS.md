@@ -549,6 +549,22 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Shields
+
+The [shield controls](GAMEPLAY_SESSION.md#shields) support both hands,
+with a sword still visible in the main hand during an offhand guard.
+A real Minecraft Survival player blocked four of six scripted incoming
+hits through the combat bridge. Consecutive melee and arrow hits wore
+a shield by 9 points each. The offhand shield blocked an arrow, let a
+rear hit through, and a replacement with one durability left broke on
+a blocked arrow. The next frontal hit dealt damage. Health went from
+20 to 12 to 4. Inventory lowered the guard, no simultaneous attack
+escaped, and both hand captures and native-damage adapter cleanup passed.
+The host was simulated. A real KCD2 attacker has yet to test the shield.
+The previous bow and crossbow regression also passed.
+Evidence `gameplay-shield-20261228-055313-a9dfb34dd1f54af8b30a5dc6c6a10b60`
+and `gameplay-combat-20261228-055354-ddf1737df8cf4b8f83b86c3acdb8b623`.
+
 ## Drinks and status effects
 
 The [held-use controller](GAMEPLAY_SESSION.md#survival-food-and-regeneration)

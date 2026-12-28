@@ -34,7 +34,7 @@ import java.util.function.Consumer;
  */
 public final class GameplayCombatFixture {
     private record State(long at,int tick,UUID player,String mode,Vec3d position,float health,
-                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity){}
+                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity,String offhand,int offDamage,boolean blocking){}
     private record Shot(UUID id,UUID owner,double speed,boolean critical){}
     private record Sample(String stage,HudReadback.Completed frame){}
     private final GameplayCombat combat;private final GameplayBlocks blocks;private final GameplayMovement movement;
@@ -51,6 +51,9 @@ public final class GameplayCombatFixture {
     private double projectileHurt,projectileProtectedHurt;private boolean incomingProjectileVerified,projectileProtectionVerified;
     private boolean fistVerified,woodVerified,diamondVerified,cooldownVerified,durabilityVerified,inventoryVerified,inventoryAttackAttempted,occlusionVerified,incomingVerified,armorVerified,rendered;
     private float beforeHurt;private State finalState;
+    private final boolean shieldCheck;
+    private final JsonArray shieldHits=new JsonArray();
+    private boolean shieldInventory,shieldAttack,shieldBreak;
     private final boolean bowCheck=GameplayRangedUse.enabled();
     private final boolean crossbowCheck=Boolean.getBoolean("minecome.gameplayCrossbowFixture");
     private boolean crossbowLoaded,crossbowRetained,crossbowSecondClick,crossbowQuickCharge,crossbowMultishot;
@@ -64,7 +67,8 @@ public final class GameplayCombatFixture {
 
     public GameplayCombatFixture(String mode,GameplayCombat combat,GameplayBlocks blocks,GameplayMovement movement,
                                  GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!mode.equals("combat")||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))
+        shieldCheck=mode.equals("combat-shield");
+        if((!mode.equals("combat")&&!shieldCheck)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))
             throw new IllegalArgumentException("Explicit standalone WorldBlocks combat fixture required");
         this.combat=combat;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
         save.verifyOwnership();if(!save.newlyCreated()||Files.exists(this.directory.resolve("host-combat.json"))||Files.exists(this.directory.resolve("gameplay-combat-fixture.json")))throw new IOException("Combat fixture needs a fresh owned save and transport");
@@ -97,6 +101,7 @@ public final class GameplayCombatFixture {
             observe();var s=observation.get();if(s==null||now<s.at()||now-s.at()>500_000_000L)return;
             if(!s.player().equals(playerId))throw new IllegalStateException("Combat fixture player changed");ticks++;
             combat.tick(c,c.currentScreen==null,renderAim(),-1);
+            if(shieldCheck){shield(c,s,now);return;}
             switch(stage){
                 case 0->{send(c,"gamemode survival");send(c,"difficulty normal");send(c,"gamerule naturalRegeneration false");next(1,now);}
                 case 1->{if(!s.mode().equals("survival")||!s.held().equals("minecraft:air")||s.health()!=20||!ready(c))return;if(!delay(s,25))return;attack(c);actionTick=s.tick();next(2,now);}
@@ -208,6 +213,98 @@ public final class GameplayCombatFixture {
         if(!c.isOnThread()||c.world==null||c.player==null||c.getServer()==null||!c.isIntegratedServerRunning()||!c.options.getPerspective().isFirstPerson())throw new IllegalStateException("Owned first-person integrated client required");
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true);begun=stageAt=System.nanoTime();
     }
+    private static String shieldKind(long seq){return seq==2||seq==3||seq==5?"projectile":"melee";}
+    private void raise(MinecraftClient c){
+        blocks.tick(c,true);blocks.event(c,event(7,1));
+        if(!c.player.isUsingItem()||!c.player.getActiveItem().isOf(Items.SHIELD))
+            throw new IllegalStateException("Vanilla shield did not activate");
+    }
+    private void shieldResult(State s,int index,float health,int main,int off){
+        if(s.health()!=health||s.heldDamage()!=main||s.offDamage()!=off||shieldHits.size()+1!=index)
+            throw new IllegalStateException("Shield outcome "+index+" "+state(s));
+        var v=state(s);v.addProperty("seq",index);v.addProperty("facing_attacker",index!=4);
+        shieldHits.add(v);
+    }
+    /** A real integrated player receives the production melee and arrow damage
+     * sources. Only the host actor positions and input events are scripted. */
+    private void shield(MinecraftClient c,State s,long now){
+        if(s.health()!=c.player.getHealth()||s.blocking()!=c.player.isBlocking()||
+                s.using()!=c.player.isUsingItem()||s.heldDamage()!=c.player.getMainHandStack().getDamage()||
+                s.offDamage()!=c.player.getOffHandStack().getDamage()||
+                !s.held().equals(Registries.ITEM.getId(c.player.getMainHandStack().getItem()).toString())||
+                !s.offhand().equals(Registries.ITEM.getId(c.player.getOffHandStack().getItem()).toString()))return;
+        switch(stage){
+            case 0->{
+                send(c,"gamemode survival");send(c,"difficulty normal");send(c,"gamerule naturalRegeneration false");
+                send(c,"item replace entity @s hotbar.0 with minecraft:shield");
+                send(c,"item replace entity @s hotbar.1 with minecraft:diamond_sword");next(1,now);
+            }
+            case 1->{
+                if(!s.mode().equals("survival")||!s.held().equals("minecraft:shield")||s.health()!=20||
+                        !ready(c)||!delay(s,22))return;
+                raise(c);next(2,now);
+            }
+            case 2->{
+                if(!s.blocking()||!images.containsKey("shield-main"))return;
+                if(!combat.event(c,event(7,0))||!combat.event(c,event(8,0))||!c.player.isBlocking())
+                    throw new IllegalStateException("Attack escaped shield");
+                shieldAttack=true;requestedHurt=1;next(3,now);
+            }
+            case 3->{
+                if(hurtAck<1||s.heldDamage()==0||!s.blocking()||!delay(s,14))return;
+                shieldResult(s,1,20,9,0);requestedHurt=2;next(4,now);
+            }
+            case 4->{
+                if(hurtAck<2||s.heldDamage()<=9||!s.blocking())return;
+                shieldResult(s,2,20,18,0);key(c,'E');next(5,now);
+            }
+            case 5->{
+                if(c.currentScreen==null||s.using()||!delay(s,7))return;
+                shieldInventory=true;key(c,'E');blocks.event(c,event(8,1));
+                send(c,"item replace entity @s weapon.offhand with minecraft:shield");key(c,'2');next(6,now);
+            }
+            case 6->{
+                if(!s.held().equals("minecraft:diamond_sword")||!s.offhand().equals("minecraft:shield")||s.using()||!delay(s,10))return;
+                raise(c);next(7,now);
+            }
+            case 7->{
+                if(!s.blocking()||!images.containsKey("shield-off"))return;
+                requestedHurt=3;next(8,now);
+            }
+            case 8->{
+                if(hurtAck<3||s.offDamage()==0||!s.blocking()||!delay(s,13))return;
+                shieldResult(s,3,20,0,9);requestedHurt=4;next(9,now);
+            }
+            case 9->{
+                if(hurtAck<4||s.health()>=20||!s.blocking())return;
+                shieldResult(s,4,12,0,9);blocks.event(c,event(8,1));next(10,now);
+            }
+            case 10->{
+                if(s.using()||!delay(s,25))return;
+                send(c,"item replace entity @s weapon.offhand with minecraft:shield[damage=335]");next(11,now);
+            }
+            case 11->{
+                if(s.offDamage()!=335||!s.offhand().equals("minecraft:shield"))return;
+                raise(c);next(12,now);
+            }
+            case 12->{
+                if(!s.blocking()||!delay(s,5))return;
+                requestedHurt=5;next(13,now);
+            }
+            case 13->{
+                if(hurtAck<5||s.using()||!s.offhand().equals("minecraft:air")||!delay(s,15))return;
+                shieldResult(s,5,12,0,0);shieldBreak=true;blocks.event(c,event(8,1));
+                requestedHurt=6;next(14,now);
+            }
+            case 14->{
+                if(hurtAck<6||s.health()>=12||s.using()||!delay(s,7))return;
+                shieldResult(s,6,4,0,0);
+                if(!hits.isEmpty()||hitAck!=0||!ready(c))throw new IllegalStateException("Unexpected outgoing attack during guard");
+                finalState=s;complete(c,true,null);
+            }
+            default->throw new IllegalStateException("Unexpected shield stage");
+        }
+    }
     private boolean delay(State s,int duration){if(readyTick<0){readyTick=s.tick();return false;}return s.tick()-readyTick>=duration;}
     private boolean ready(MinecraftClient c){var e=combat.evidence(c);return e.get("ready").getAsBoolean()&&!e.get("pending").getAsBoolean();}
     private boolean acknowledged(MinecraftClient c,int n){return hits.size()>=n&&hitAck>=n&&ready(c);}
@@ -238,14 +335,15 @@ public final class GameplayCombatFixture {
     private void owner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Combat fixture owner changed");}
     private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Combat fixture server owner changed");
-        var held=p.getMainHandStack();var chest=p.getEquippedStack(EquipmentSlot.CHEST);observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getHealth(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),Registries.ITEM.getId(chest.getItem()).toString(),chest.getDamage(),p.getArmor(),chest.hasEnchantments(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size(),held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager())));
+        var held=p.getMainHandStack();var chest=p.getEquippedStack(EquipmentSlot.CHEST);observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getHealth(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),Registries.ITEM.getId(chest.getItem()).toString(),chest.getDamage(),p.getArmor(),chest.hasEnchantments(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size(),held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),
+                Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),p.getOffHandStack().getDamage(),p.isBlocking()));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,code,0,0,0);}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
     private void send(MinecraftClient c,String command){owner(c);c.getNetworkHandler().sendChatCommand(command);commands.add(command);}
     private void next(int value,long now){stage=value;stageAt=now;ticks=0;readyTick=-1;}
-    public String captureStage(){if(closing||finished)return null;String label=stage==11&&armorVerified&&ticks>=5?"combat":bowCheck&&stage==31&&bowFullRelease?"bow":null;return label!=null&&!queued.contains(label)&&!images.containsKey(label)?label:null;}
-    public void captured(HudReadback.Completed frame){if(closing||finished)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("combat_fixture_stage"))return;String label=meta.get("combat_fixture_stage").getAsString();if(!Set.of("combat","bow").contains(label)||label.equals("bow")&&(!bowCheck||meta.get("projectile_render_count").getAsInt()<1)||!queued.add(label))return;if(!samples.offer(new Sample(label,frame)))failure.compareAndSet(null,"Combat capture queue full");}
+    public String captureStage(){if(closing||finished)return null;String label=shieldCheck?(stage==2&&ticks>=10?"shield-main":stage==7&&ticks>=10?"shield-off":null):stage==11&&armorVerified&&ticks>=5?"combat":bowCheck&&stage==31&&bowFullRelease?"bow":null;return label!=null&&!queued.contains(label)&&!images.containsKey(label)?label:null;}
+    public void captured(HudReadback.Completed frame){if(closing||finished)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("combat_fixture_stage"))return;String label=meta.get("combat_fixture_stage").getAsString();if(!Set.of("combat","bow","shield-main","shield-off").contains(label)||label.equals("bow")&&(!bowCheck||meta.get("projectile_render_count").getAsInt()<1)||!queued.add(label))return;if(!samples.offer(new Sample(label,frame)))failure.compareAndSet(null,"Combat capture queue full");}
     private void validateImage(){var image=images.get("combat");var m=image.getAsJsonObject("metadata");if(!m.get("screen_kind").getAsString().equals("none")||m.get("frame_format").getAsInt()!=2||!m.has("world_camera")||image.get("hud_pixels").getAsLong()<1000)throw new IllegalStateException("Combat HUD pixels/world view missing");}
     private void validateBowImage(){var image=images.get("bow");var m=image.getAsJsonObject("metadata");if(image.get("world_pixels").getAsLong()<1||image.get("world_with_depth_pixels").getAsLong()<1||m.get("projectile_render_count").getAsInt()<1||m.get("rendered_world_blocks").getAsInt()!=0||m.get("dropped_item_render_count").getAsInt()!=0||m.get("player_pixels").getAsBoolean())throw new IllegalStateException("Isolated real arrow world/depth pixels missing");for(var entry:m.getAsJsonArray("projectiles")){var p=entry.getAsJsonObject();if(!p.get("owner").getAsString().equals(playerId.toString())||shots.stream().noneMatch(shot->shot.id().toString().equals(p.get("id").getAsString())))throw new IllegalStateException("Rendered projectile not an observed vanilla bow shot");}}
     private void writeSample(Sample sample)throws Exception{
@@ -274,9 +372,10 @@ public final class GameplayCombatFixture {
             // centre. Four same-direction hits would knock the player off it.
             var state=observation.get();if(state==null)throw new IOException("Incoming fixture actor lacks observed player position");
             var radial=new Vec3d(state.position().x,0,state.position().z);if(radial.lengthSquared()<.01)radial=new Vec3d(1,0,0);
+            if(shieldCheck)radial=requestedHurt==4?new Vec3d(-1,0,0):new Vec3d(1,0,0);
             var point=state.position().add(radial.normalize().multiply(2.2));incomingActor=GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(point.x,point.y,point.z),movement.surface());actorHurt=requestedHurt;
         }
-        var p=identity("minecome_gameplay_combat_host_v1",++sequence);var actors=new JsonArray();for(int token=1;token<=2;token++){var a=new JsonObject();a.addProperty("token",token);a.addProperty("x",token==1&&incomingActor!=null?incomingActor.x():movement.surface().centerX()+2.2);a.addProperty("y",token==1&&incomingActor!=null?incomingActor.y():movement.surface().centerY()-(token==1?0:1.1));a.addProperty("z",token==1&&incomingActor!=null?incomingActor.z():movement.surface().centerZ());a.addProperty("width",.8);a.addProperty("height",1.8);a.addProperty("health",health[token-1]);a.addProperty("max_health",100);a.addProperty("alive",health[token-1]>0);actors.add(a);}p.add("actors",actors);var hurts=new JsonArray();for(long seq=hurtAck+1;seq<=requestedHurt;seq++){var h=new JsonObject();h.addProperty("seq",seq);h.addProperty("attacker_token",1);h.addProperty("damage",8);h.addProperty("kind",seq>=3?"projectile":"melee");h.addProperty("source_utc_ms",hurtSources.computeIfAbsent(seq,ignored->System.currentTimeMillis()));hurts.add(h);}p.add("hurts",hurts);p.addProperty("hit_ack",hitAck);write("host-combat",p);hostWrites++;
+        var p=identity("minecome_gameplay_combat_host_v1",++sequence);var actors=new JsonArray();for(int token=1;token<=2;token++){var a=new JsonObject();a.addProperty("token",token);a.addProperty("x",token==1&&incomingActor!=null?incomingActor.x():movement.surface().centerX()+2.2);a.addProperty("y",token==1&&incomingActor!=null?incomingActor.y():movement.surface().centerY()-(token==1?0:1.1));a.addProperty("z",token==1&&incomingActor!=null?incomingActor.z():movement.surface().centerZ());a.addProperty("width",.8);a.addProperty("height",1.8);a.addProperty("health",health[token-1]);a.addProperty("max_health",100);a.addProperty("alive",health[token-1]>0);actors.add(a);}p.add("actors",actors);var hurts=new JsonArray();for(long seq=hurtAck+1;seq<=requestedHurt;seq++){var h=new JsonObject();h.addProperty("seq",seq);h.addProperty("attacker_token",1);h.addProperty("damage",8);h.addProperty("kind",shieldCheck?shieldKind(seq):seq>=3?"projectile":"melee");h.addProperty("source_utc_ms",hurtSources.computeIfAbsent(seq,ignored->System.currentTimeMillis()));hurts.add(h);}p.add("hurts",hurts);p.addProperty("hit_ack",hitAck);write("host-combat",p);hostWrites++;
         var view=new JsonObject();view.addProperty("schema",1);view.addProperty("source_kind","standalone_hud_physical_view_fixture");view.addProperty("run",identity.run());view.addProperty("patch_run",movement.surface().run());view.addProperty("patch_sha256",movement.surface().sha256());view.addProperty("target_pid",identity.targetPid());view.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));view.addProperty("seq",sequence);view.addProperty("utc_ms",System.currentTimeMillis());var f=forward;view.add("forward",vector(new Vec3d(f.x,-f.z,0)));view.add("up",vector(new Vec3d(0,0,1)));write("host-view",view);viewWrites++;Thread.sleep(25);
     }}catch(Exception e){if(!closing)failure.compareAndSet(null,e.toString());}}
     /** Synthetic contact replies exercise the production arrow tick/vanilla damage path. */
@@ -309,10 +408,19 @@ public final class GameplayCombatFixture {
     private static Vec3d readVector(JsonObject p){return new Vec3d(p.get("x").getAsDouble(),p.get("y").getAsDouble(),p.get("z").getAsDouble());}
     private void write(String name,JsonObject value)throws IOException,InterruptedException{var temp=directory.resolve(name+"-combat-fixture.tmp");Files.writeString(temp,value.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);HudFixtureCameraFiles.replace(temp,directory.resolve(name+".json"));}
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
-    private static JsonObject state(State s){var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("held",s.held());j.addProperty("held_damage",s.heldDamage());j.addProperty("chest",s.chest());j.addProperty("chest_damage",s.chestDamage());j.addProperty("armor",s.armor());j.addProperty("chest_enchanted",s.chestEnchanted());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));j.addProperty("arrows",s.arrows());j.addProperty("using",s.using());j.addProperty("use_ticks",s.useTicks());j.addProperty("charged",s.charged());j.addProperty("charged_count",s.chargedCount());j.addProperty("pull_ticks",s.pullTicks());return j;}
+    private static JsonObject state(State s){var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("held",s.held());j.addProperty("held_damage",s.heldDamage());j.addProperty("chest",s.chest());j.addProperty("chest_damage",s.chestDamage());j.addProperty("armor",s.armor());j.addProperty("chest_enchanted",s.chestEnchanted());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));j.addProperty("arrows",s.arrows());j.addProperty("using",s.using());j.addProperty("use_ticks",s.useTicks());j.addProperty("charged",s.charged());j.addProperty("charged_count",s.chargedCount());j.addProperty("pull_ticks",s.pullTicks());j.addProperty("offhand",s.offhand());j.addProperty("offhand_damage",s.offDamage());j.addProperty("blocking",s.blocking());return j;}
     private void complete(MinecraftClient c,boolean passed,String error){
         if(finished)return;finished=true;try{combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
-        var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_combat_fixture_v1");p.addProperty("mode","combat");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",true);p.addProperty("synthetic_host",true);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("position_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);p.addProperty("fist_damage_verified",fistVerified);p.addProperty("wooden_sword_verified",woodVerified);p.addProperty("diamond_sword_verified",diamondVerified);p.addProperty("cooldown_verified",cooldownVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("minecraft_block_occlusion_verified",occlusionVerified);p.addProperty("incoming_damage_verified",incomingVerified);p.addProperty("armor_verified",armorVerified);p.addProperty("render_pixels_verified",rendered);p.addProperty("barehand_damage",bareHit);p.addProperty("wooden_sword_damage",woodHit);p.addProperty("diamond_sword_damage",diamondHit);p.addProperty("rapid_diamond_damage",quickHit);p.addProperty("unarmored_hurt",bareHurt);p.addProperty("armored_hurt",armoredHurt);p.addProperty("incoming_projectile_verified",incomingProjectileVerified);p.addProperty("projectile_protection_verified",projectileProtectionVerified);p.addProperty("projectile_hurt",projectileHurt);p.addProperty("projectile_protected_hurt",projectileProtectedHurt);p.addProperty("host_writes",hostWrites);p.addProperty("scripted_view_writes",viewWrites);p.addProperty("last_stage",stage);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(var h:hits)a.add(h.deepCopy());p.add("hits",a);a=new JsonArray();if(images.containsKey("combat"))a.add(images.get("combat").deepCopy());p.add("images",a);p.add("final_state",state(finalState==null?observation.get():finalState));p.add("combat",combat.evidence(c));
+        var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_combat_fixture_v1");p.addProperty("mode",shieldCheck?"combat-shield":"combat");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",true);p.addProperty("synthetic_host",true);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("position_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);p.addProperty("fist_damage_verified",fistVerified);p.addProperty("wooden_sword_verified",woodVerified);p.addProperty("diamond_sword_verified",diamondVerified);p.addProperty("cooldown_verified",cooldownVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("minecraft_block_occlusion_verified",occlusionVerified);p.addProperty("incoming_damage_verified",incomingVerified);p.addProperty("armor_verified",armorVerified);p.addProperty("render_pixels_verified",rendered);p.addProperty("barehand_damage",bareHit);p.addProperty("wooden_sword_damage",woodHit);p.addProperty("diamond_sword_damage",diamondHit);p.addProperty("rapid_diamond_damage",quickHit);p.addProperty("unarmored_hurt",bareHurt);p.addProperty("armored_hurt",armoredHurt);p.addProperty("incoming_projectile_verified",incomingProjectileVerified);p.addProperty("projectile_protection_verified",projectileProtectionVerified);p.addProperty("projectile_hurt",projectileHurt);p.addProperty("projectile_protected_hurt",projectileProtectedHurt);p.addProperty("host_writes",hostWrites);p.addProperty("scripted_view_writes",viewWrites);p.addProperty("last_stage",stage);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(var h:hits)a.add(h.deepCopy());p.add("hits",a);a=new JsonArray();if(images.containsKey("combat"))a.add(images.get("combat").deepCopy());p.add("images",a);p.add("final_state",state(finalState==null?observation.get():finalState));p.add("combat",combat.evidence(c));
+        if(shieldCheck){
+            p.add("shield_hits",shieldHits.deepCopy());
+            p.addProperty("inventory_lowered_shield",shieldInventory);
+            p.addProperty("attack_suppressed",shieldAttack);
+            p.addProperty("shield_broke",shieldBreak);
+            var guards=new JsonArray();
+            for(String label:List.of("shield-main","shield-off"))if(images.containsKey(label))guards.add(images.get(label).deepCopy());
+            p.add("images",guards);
+        }
         if(bowCheck){var bow=new JsonObject();bow.addProperty("experimental_fixture_only",true);bow.addProperty("inventory_cancel_verified",bowInventoryCancel);bow.addProperty("authority_cancel_verified",bowAuthorityCancel);bow.addProperty("short_charge_verified",bowShortRelease);bow.addProperty("full_charge_verified",bowFullRelease);bow.addProperty("no_ammunition_verified",bowNoAmmo);bow.addProperty("projectile_render_pixels_verified",bowRendered);bow.addProperty("native_projectile_collision_verified",false);bow.addProperty("synthetic_projectile_contacts_verified",projectileCheck&&projectileScenery==(crossbowCheck?4:1)&&projectileImpacts==1&&projectileDamage>0);bow.addProperty("synthetic_projectile_scenery_hits",projectileScenery);bow.addProperty("synthetic_projectile_impacts",projectileImpacts);bow.addProperty("synthetic_projectile_damage",projectileDamage);bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(crossbowCheck){bow.addProperty("load_without_shot_verified",crossbowLoaded);bow.addProperty("charged_inventory_retention_verified",crossbowRetained);bow.addProperty("second_click_fire_verified",crossbowSecondClick);bow.addProperty("quick_charge_verified",crossbowQuickCharge);bow.addProperty("multishot_verified",crossbowMultishot);p.add("crossbow",bow);}else p.add("bow",bow);if(images.containsKey("bow"))p.getAsJsonArray("images").add(images.get("bow").deepCopy());}
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-combat-fixture.json"),p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);}catch(Exception e){p.addProperty("result","failed");p.addProperty("failure",e.toString());}completed.accept(p);
     }

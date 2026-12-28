@@ -2080,6 +2080,26 @@ Run the check with a fresh loaded tools world:
 & './scripts/Test-KcdTntCombat.ps1' -VerifyEvidenceDirectory $nativeCombatEvidence
 ```
 
+## Shields
+
+Put a shield in the hotbar or move it to the offhand slot in inventory.
+For offhand use, keep the main hand empty or hold a sword, tool or mace.
+Hold right-click while facing the attacker. Minecraft takes a few ticks
+to raise the shield. Release before attacking, mining or using another
+item. An interactive block under the crosshair takes priority on a fresh
+right-click. Opening inventory or losing the session releases the guard.
+
+Minecraft decides whether the incoming hit is blockable and how much
+durability it costs. Blocked hits use Minecraft's damage-blocked statistic.
+An arrow uses the attacker's sampled position for the direction check.
+This approximation can differ from the last part of a curved arrow flight.
+
+`& ./scripts/Test-GameplayShields.ps1` checks both hands, continuous
+guard after wear, suppression of attacks, release on inventory, a rear hit,
+breakage and damage after breaking. The test uses a real Minecraft player
+and scripted host attacks. `-VerifyEvidenceDirectory` checks the saved
+receipts, durability, health and image hashes without either game.
+
 ## NPC melee bridge
 
 `-Combat` adds the experimental NPC adapter to WorldBlocks. Aim and left-click
@@ -2093,7 +2113,7 @@ The outgoing bridge covers melee, bows, crossbow arrows and the TNT path above. 
 unarmed, sword, bow and crossbow attacks now reduce real Minecraft health; unarmed hits are also
 verified during inventory.
 The adapter reads attributed native hit records, normalizes native health loss
-to Minecraft's20-health scale and invokes vanilla damage. Minecraft applies
+to Minecraft's 20-health scale and invokes vanilla damage. Minecraft applies
 armor, hurt cooldowns, Creative immunity and its own knockback. Native health is
 temporarily maintained as a proxy, with its original health and owned protection
 restored on stop. Use `-Combat -Explore` for room to move under knockback.

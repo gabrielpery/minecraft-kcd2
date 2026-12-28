@@ -16,6 +16,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.stat.Stats;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
@@ -37,7 +38,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private record Accepted(long planId,int token,long sourceSeq,Vec3d point){}
     private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target){}
     private record Rejection(String reason,long planId,int token,long utc,long planAgeMs,long aimAgeMs,long hostAgeMs,long hostSequence,int proxies,Vec3d rayOrigin,Vec3d rayDirection,double obstruction,Box targetBox,boolean intersects){}
-    private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag){}
+    private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag,int blockedTenths){}
     private record NativeDamage(boolean accepted,String type,boolean projectileTag){}
     private final HudInputProtocol.Identity identity;private final GameplayWorld save;private volatile GroundSurface surface;private final Path hostFile,guestFile,temporary;private final boolean standalone;
     private final AtomicReference<Plan> intent=new AtomicReference<>();private final AtomicReference<Hit> outgoing=new AtomicReference<>();private final AtomicReference<String> failure=new AtomicReference<>();
@@ -93,6 +94,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(event.kind()==8){boolean consumed=leftConsumed;leftConsumed=false;return consumed;}
         if(!enabled||!ready()||c.player==null||c.world==null||c.interactionManager==null||c.currentScreen!=null||c.getOverlay()!=null||c.isPaused())return false;
         requireClient(c);
+        if(GameplayShieldUse.using(c)){leftConsumed=true;return true;}
         var selected=select(c.world,c.player,aim,blockingDistance);if(selected==null)return false;
         leftConsumed=true;
         if(intent.get()!=null||outgoing.get()!=null){rejected.incrementAndGet();return true;}
@@ -155,16 +157,21 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     }
     private void applyIncoming(MinecraftServer source,ServerPlayerEntity player){
         for(var entry=incoming.due(System.nanoTime());entry!=null;entry=incoming.due(System.nanoTime())){
+            int blocked=0;
             var hurt=entry.hurt();float before=player.getHealth();boolean applied=false;String result,damageType="not_applied";boolean projectileTag=false;
             if(incoming.oldLife(entry)){result="old_life";oldLifeHurts++;}
             else{
                 // The native hit already happened. Its captured attacker is valid
                 // until ACK even if it has since died or moved beyond current reach.
+                // Yarn 1.21.1 LivingEntity.damage awards the server stat in
+                // tenths. A vanilla rejection alone can also mean invulnerability.
+                int shieldBefore=player.getStatHandler().getStat(Stats.CUSTOM,Stats.DAMAGE_BLOCKED_BY_SHIELD);
                 var outcome=applyNativeDamage(source,player,actorProxy(entry.actor()),hurt);applied=outcome.accepted();damageType=outcome.type();projectileTag=outcome.projectileTag();
-                result=player.isCreative()?"creative":player.getHealth()<before?"damaged":applied?"absorbed":"vanilla_rejected";
+                blocked=Math.max(0,player.getStatHandler().getStat(Stats.CUSTOM,Stats.DAMAGE_BLOCKED_BY_SHIELD)-shieldBefore);
+                result=player.isCreative()?"creative":player.getHealth()<before?"damaged":blocked>0?"blocked":applied?"absorbed":"vanilla_rejected";
                 if(result.equals("creative"))creativeHurts++;
             }
-            float after=player.getHealth();playerDamage+=Math.max(0,before-after);recordHurt(entry,before,after,applied,result,serverRespawns,damageType,projectileTag);
+            float after=player.getHealth();playerDamage+=Math.max(0,before-after);recordHurt(entry,before,after,applied,result,serverRespawns,damageType,projectileTag,blocked);
             incoming.retire(entry,System.nanoTime());hurtAck=incoming.ack();hurts++;incomingPending=incoming.pending();
         }
     }
@@ -188,8 +195,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(!arrow.isRemoved()||server.getOverworld().getEntityById(arrow.getId())!=null)throw new IllegalStateException("Incoming arrow adapter cleanup failed");incomingArrowsRemoved++;
         }
     }
-    private void recordHurt(GameplayIncomingDamage.Entry entry,float before,float after,boolean accepted,String result,long life,String damageType,boolean projectileTag){
-        var values=new ArrayList<>(hurtReceipts);var hurt=entry.hurt();values.add(new HurtReceipt(hurt.seq(),hurt.attackerToken(),hurt.sourceUtc(),System.currentTimeMillis(),hurt.damage(),before,after,accepted,result,life,hurt.kind(),damageType,projectileTag));
+    private void recordHurt(GameplayIncomingDamage.Entry entry,float before,float after,boolean accepted,String result,long life,String damageType,boolean projectileTag,int blocked){
+        var values=new ArrayList<>(hurtReceipts);var hurt=entry.hurt();values.add(new HurtReceipt(hurt.seq(),hurt.attackerToken(),hurt.sourceUtc(),System.currentTimeMillis(),hurt.damage(),before,after,accepted,result,life,hurt.kind(),damageType,projectileTag,blocked));
         if(values.size()>64)values.removeFirst();hurtReceipts=List.copyOf(values);
     }
     private void closeIncoming(){incoming.close();incomingPending=0;}
@@ -266,7 +273,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 !oldPlayer.getUuid().equals(playerId)||!next.getUuid().equals(playerId)||oldPlayer.getServer()!=server||next.getServer()!=server||
                 oldPlayer.getWorld()!=server.getOverworld()||next.getWorld()!=server.getOverworld()||oldPlayer.networkHandler!=next.networkHandler||serverRespawns!=clientRespawns)
             throw new IllegalStateException("Combat server respawn ownership changed");
-        for(var entry:incoming.newLife(System.currentTimeMillis())){recordHurt(entry,next.getHealth(),next.getHealth(),false,"old_life",serverRespawns+1,"not_applied",false);oldLifeHurts++;hurts++;}
+        for(var entry:incoming.newLife(System.currentTimeMillis())){recordHurt(entry,next.getHealth(),next.getHealth(),false,"old_life",serverRespawns+1,"not_applied",false,0);oldLifeHurts++;hurts++;}
         hurtAck=incoming.ack();incomingPending=0;
         projectiles.respawn();intent.set(null);admitted=dispatched=0;serverPlayer=next;serverRespawns++;
     }
@@ -286,7 +293,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         j.add("blasts",blasts.evidence());
         j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0);
         j.addProperty("incoming_arrow_adapters_created",incomingArrowsCreated);j.addProperty("incoming_arrow_adapters_removed",incomingArrowsRemoved);j.addProperty("incoming_arrow_adapters_active",incomingArrowsActive);
-        var receipts=new JsonArray();for(var r:hurtReceipts){var v=new JsonObject();v.addProperty("seq",r.seq());v.addProperty("attacker_token",r.token());v.addProperty("source_utc_ms",r.sourceUtc());v.addProperty("applied_utc_ms",r.utc());v.addProperty("requested_damage",r.requested());v.addProperty("health_before",r.before());v.addProperty("health_after",r.after());v.addProperty("vanilla_accepted",r.accepted());v.addProperty("result",r.result());v.addProperty("life",r.life());v.addProperty("kind",r.kind());v.addProperty("damage_type",r.damageType());v.addProperty("projectile_tag",r.projectileTag());receipts.add(v);}j.add("incoming_receipts",receipts);
+        var receipts=new JsonArray();for(var r:hurtReceipts){var v=new JsonObject();v.addProperty("seq",r.seq());v.addProperty("attacker_token",r.token());v.addProperty("source_utc_ms",r.sourceUtc());v.addProperty("applied_utc_ms",r.utc());v.addProperty("requested_damage",r.requested());v.addProperty("health_before",r.before());v.addProperty("health_after",r.after());v.addProperty("vanilla_accepted",r.accepted());v.addProperty("result",r.result());v.addProperty("life",r.life());v.addProperty("kind",r.kind());v.addProperty("damage_type",r.damageType());v.addProperty("projectile_tag",r.projectileTag());v.addProperty("blocked_damage",r.blockedTenths()/10.0);receipts.add(v);}j.add("incoming_receipts",receipts);
         var r=lastRejection;if(r!=null){var d=new JsonObject();d.addProperty("reason",r.reason());d.addProperty("plan_id",r.planId());d.addProperty("token",r.token());d.addProperty("utc_ms",r.utc());d.addProperty("plan_age_ms",r.planAgeMs());d.addProperty("aim_age_ms",r.aimAgeMs());d.addProperty("host_age_ms",r.hostAgeMs());d.addProperty("host_sequence",r.hostSequence());d.addProperty("proxy_count",r.proxies());d.add("ray_origin",point(r.rayOrigin()));d.add("ray_direction",point(r.rayDirection()));d.addProperty("native_obstruction_distance",r.obstruction());d.addProperty("ray_intersects_target",r.intersects());
             if(r.targetBox()!=null){var b=r.targetBox();var bounds=new JsonObject();bounds.add("min",point(new Vec3d(b.minX,b.minY,b.minZ)));bounds.add("max",point(new Vec3d(b.maxX,b.maxY,b.maxZ)));d.add("target_box",bounds);}j.add("last_rejection",d);}
         if(failure.get()!=null)j.addProperty("failure",failure.get());return j;
