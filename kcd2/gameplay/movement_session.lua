@@ -103,8 +103,8 @@ local function normal(s,p)
 end
 -- A distant saved position can move the native feet and first-person camera
 -- one callback before GetHeadPos follows (run 8f93688573494cf1bcd02fea3f8afc2d).
--- Only bridge that exact old readback after the first verified write. Use
--- System's actual view, never the requested pose, and retire on convergence.
+-- Bridge that old readback only after a verified first write or command
+-- arrival. Use System's actual view and retire on convergence.
 local function settle_resume_head(s,p)
  local r=p and p.resume_head
  if not r then return end
@@ -639,31 +639,51 @@ local function walk_duration(p,target,t,delta,duration)
  local cadence=math.max(.05,delta)
  return math.min(SMOOTH,cadence*(1+.6*behind)+.4*(reserve+.001)),reserve
 end
+-- Both protocols use the same monotonic epoch. A terminal pose may skip
+-- the speed check exactly once, after its own origin has a native receipt.
+local relocation_origin={respawn='dead',arrive='depart'}
+local function relocation_complete(life)
+ return life.acked and relocation_origin[life.phase]~=nil
+end
+local function matches_frozen(v,frozen)
+ -- Equality of the coordinates on the wire, even at the origin where a
+ -- squared distance can round down to zero on the native float build.
+ return vector(v) and v.x==frozen.x and v.y==frozen.y and v.z==frozen.z
+end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
- local life=p.lifecycle;local from={x=from_x,y=from_y,z=from_z};local relocate=false;local new_death=false
+ local life=p.lifecycle;local from={x=from_x,y=from_y,z=from_z};local relocate=false;local new_epoch=false
  if p.stopping then return false,'stopping' end
  if eye_height~=nil and (not finite(eye_height) or eye_height<.35 or eye_height>1.7) then reason='eye_height_invalid'
  elseif gliding~=nil and type(gliding)~='boolean' then reason='gliding_mode_invalid'
  elseif falling~=nil and (type(falling)~='boolean' or falling and (gliding or not p.flight or not p.allow_perspective or lifecycle~=nil)) then reason='falling_mode_invalid'
  elseif gliding==true and (not p.flight or not finite(eye_height) or math.abs(eye_height-.4)>.0001) then reason='gliding_profile_invalid' end
  if reason then finish(p,reason);return false,reason end
- -- An explicit dead epoch must be applied/acknowledged before its single
- -- relocation. Ordinary poses retain their original speed/lease guards.
  if lifecycle~=nil then
-  if not p.allow_perspective or (lifecycle~='dead' and lifecycle~='respawn') or not finite(epoch) or epoch<1 or epoch>10000000 or epoch~=math.floor(epoch) then reason='lifecycle_invalid'
-  elseif lifecycle=='dead' then
-   new_death=not life or (life.phase=='respawn' and life.acked and epoch>life.epoch)
+  local origin=relocation_origin[lifecycle]
+  local travel=lifecycle=='depart' or lifecycle=='arrive'
+  if not p.allow_perspective or (not origin and lifecycle~='dead' and lifecycle~='depart') or
+     not finite(epoch) or epoch<1 or epoch>10000000 or epoch~=math.floor(epoch) then reason='lifecycle_invalid'
+  -- Minecraft checks alive/onGround. A departure here still needs a live
+  -- predecessor and cannot inherit the larger gliding velocity allowance.
+  elseif travel and (gliding or not p.latest or p.latest.gliding or p.latest.falling) then reason='travel_pose_invalid'
+  elseif not origin then
+   new_epoch=not life or (relocation_complete(life) and epoch>life.epoch)
    if from_x~=nil or from_y~=nil or from_z~=nil then reason='lifecycle_invalid'
-   elseif not new_death and (life.phase~='dead' or life.epoch~=epoch or distance(target,life.target)~=0) then reason='death_epoch_changed'
-   elseif new_death and epoch<=(p.respawn_epoch or 0) then reason='respawn_epoch_replayed' end
-  elseif not life or life.epoch~=epoch or not vector(from) or distance(from,life.from)~=0 then reason='respawn_identity_changed'
-  elseif life.phase=='dead' then
-   if not life.acked then reason='death_unacknowledged' else relocate=true end
-  elseif life.phase~='respawn' or distance(target,life.target)~=0 then reason='respawn_target_changed' end
+   elseif not new_epoch and (life.phase~=lifecycle or life.epoch~=epoch or not matches_frozen(target,life.target)) then
+    reason=travel and 'departure_epoch_changed' or 'death_epoch_changed'
+   elseif new_epoch and epoch<=(p.respawn_epoch or 0) then reason='respawn_epoch_replayed' end
+  elseif not life or life.epoch~=epoch or not matches_frozen(from,life.from) then
+   reason=travel and 'arrival_identity_changed' or 'respawn_identity_changed'
+  elseif life.phase==origin then
+   if not life.acked then reason=travel and 'departure_unacknowledged' or 'death_unacknowledged' else relocate=true end
+  elseif life.phase~=lifecycle then reason='lifecycle_pair_changed'
+  elseif not matches_frozen(target,life.target) then reason=travel and 'arrival_target_changed' or 'respawn_target_changed' end
  elseif epoch~=nil or from_x~=nil or from_y~=nil or from_z~=nil then reason='lifecycle_invalid'
- elseif life and (life.phase~='respawn' or not life.acked) then reason='respawn_unacknowledged' end
+ elseif life and not relocation_complete(life) then
+  reason=(life.phase=='depart' or life.phase=='arrive') and 'arrival_unacknowledged' or 'respawn_unacknowledged'
+ end
  if reason then finish(p,reason);return false,reason end
  if (p.allow_perspective and (not finite(requested_mode) or requested_mode<0 or requested_mode>2 or requested_mode~=math.floor(requested_mode))) or (not p.allow_perspective and requested_mode~=nil) then reason='perspective_request_invalid'
  elseif (p.allow_perspective and (not finite(camera_generation) or camera_generation<1 or camera_generation>10000000 or camera_generation~=math.floor(camera_generation) or p.latest and camera_generation<p.latest.camera_generation)) or (not p.allow_perspective and camera_generation~=nil) then reason='camera_geometry_generation_invalid'
@@ -682,8 +702,9 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  if reason then finish(p,reason);return false,reason end
  local continuing=lifecycle~=nil and life~=nil and life.phase==lifecycle and life.epoch==epoch
  local first=p.sequence==0 or relocate or (continuing and p.latest and p.latest.first)
- if new_death then p.respawn_epoch=epoch;p.lifecycle={phase='dead',epoch=epoch,from=copy(target),target=copy(target),created=t,acked=false}
- elseif relocate then p.lifecycle={phase='respawn',epoch=epoch,from=copy(from),target=copy(target),created=t,acked=false}
+ if new_epoch or relocate then
+  p.respawn_epoch=epoch
+  p.lifecycle={phase=lifecycle,epoch=epoch,from=copy(relocate and from or target),target=copy(target),created=t,acked=false}
  elseif lifecycle==nil then p.lifecycle=nil end
  -- A 20 Hz pose stream otherwise restarts a 100 ms segment halfway through
  -- every step. Follow the source cadence with a short cushion. Use at most
@@ -784,7 +805,8 @@ function MineCome_GameplayMovementTick(data)
  if not t or t<p.last_clock then reason='clock_regressed'
  elseif t>=p.deadline then reason='session_expired'
  elseif p.latest and t-p.latest.received>LEASE then reason='source_lease_expired'
- elseif p.lifecycle and p.lifecycle.phase=='respawn' and not p.lifecycle.acked and t-p.lifecycle.created>2 then reason='respawn_ack_expired'
+ elseif p.lifecycle and relocation_origin[p.lifecycle.phase] and not p.lifecycle.acked and t-p.lifecycle.created>2 then
+  reason=p.lifecycle.phase=='arrive' and 'arrival_ack_expired' or 'respawn_ack_expired'
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
@@ -806,11 +828,12 @@ function MineCome_GameplayMovementTick(data)
   local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
   local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
   local exact_lifecycle=f==1 and p.lifecycle and not p.lifecycle.acked
-  if distance(s.position,target)>(exact_lifecycle and 0 or 0.0001) then
+  if (exact_lifecycle and not matches_frozen(s.position,target)) or (not exact_lifecycle and distance(s.position,target)>.0001) then
    local ok,v=pcall(p.entity.SetWorldPos,p.entity,copy(target));local observed=snapshot()
    if not ok or v==false or observed.entity~=p.entity or observed.id~=p.id or distance(observed.position,target)>0.05 then return finish(p,'position_write_failed') end
    if p.allow_perspective and not p.camera_owned and p.requested_mode==0 and not posed_eye(p) then
-    if p.writes==0 and p.latest.first and distance(s.head_position,observed.position)>3 then
+    if p.latest.first and (p.writes==0 or (p.lifecycle and p.lifecycle.phase=='arrive' and not p.lifecycle.acked and not p.resume_head))
+       and distance(s.head_position,observed.position)>3 then
      p.resume_head={at=t,before=copy(s.head_position),offset=plus(s.camera,scale(s.position,-1))}
     elseif p.flight and p.segment.descend and observed.position.z<s.position.z then
      remember_drop(p,s,t)
@@ -824,7 +847,7 @@ function MineCome_GameplayMovementTick(data)
   if f==1 then p.applied=p.latest.seq end
   -- Publish only a completed segment and exact native readback, never a
   -- nearby interpolated position. Native numbers are already float32 here.
-  if f==1 and p.lifecycle and not p.lifecycle.acked and distance(snapshot().position,p.lifecycle.target)==0 then
+  if exact_lifecycle and matches_frozen(snapshot().position,p.lifecycle.target) then
    if not suppress_body(p,t) then return finish(p,'body_hide_failed') end
    if not emit(p,'lifecycle','applied',snapshot(),p.latest.seq) then return finish(p,'log_failed') end
    p.lifecycle.acked=true

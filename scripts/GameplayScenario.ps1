@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -14,7 +14,15 @@ function Invoke-MineComeGameplayScenario {
  $directory=Join-Path $root ('runtime/evidence/gameplay-'+$phase+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
  [void][IO.Directory]::CreateDirectory($directory)
  $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
- New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
+ $capture=New-HudGroundMovementPatch $run -WideWalking
+ if($Phase -ceq 'travel'){
+  # Raise one vertex away from spawn. The four-corner average of
+  # (-2,1) now gives an uneven column at Y=64.1175.
+  $vertex=@($capture.points|Where-Object {$_.x -eq 118 -and $_.y -eq 2038})
+  if($vertex.Count -ne 1){throw 'Missing travel fixture vertex.'}
+  $vertex[0].z=56.47
+ }
+ $capture|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
  $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
  $passed=$false;$failure=$null;$originalPhase=$Phase
  $runs=if($Reopen){2}else{1}

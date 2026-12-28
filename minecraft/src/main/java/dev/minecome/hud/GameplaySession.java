@@ -75,6 +75,8 @@ public final class GameplaySession {
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
     private volatile GameplayMovement movement;
+    public static boolean controlsPlayerTravel(){var s=active;return s!=null&&s.worldBlocksMode;}
+    public static GameplayMovement commandMovement(){var s=active;return s==null?null:s.movement;}
     public static void confirmedPlayerTeleport(net.minecraft.server.network.ServerPlayerEntity player){
         var session=active;
         var owner=session==null?null:session.movement;
@@ -273,7 +275,10 @@ public final class GameplaySession {
                     Long.parseUnsignedLong(required("minecome.hudStreamTargetStart")),Long.parseLong(required("minecome.hudStreamExpiresUtcMs")));
             var session=new GameplaySession(Path.of(required("minecome.root")),Path.of(required("minecome.hudStreamDirectory")),identity);
             active=session;
-            if(session.worldBlocksMode)GameplayRenderEntities.register();
+            if(session.worldBlocksMode){
+                GameplayRenderEntities.register();
+                dev.minecome.terrain.GameplayCommandTravel.register();
+            }
             // Fabric networking v1 4.3.1+d30f6a7919: ClientPlayNetworkHandlerMixin:52-54
             // and ClientPlayNetworkAddon:58 dispatch JOIN at onGameJoin RETURN,
             // before the first local travel tick and the later UI-ready test.

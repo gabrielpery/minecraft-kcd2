@@ -1,10 +1,8 @@
 package dev.minecome.hud;
 
-import dev.minecome.gameplay.GameplayChunks;
+import dev.minecome.gameplay.GameplayLanding;
 import dev.minecome.terrain.GroundSurface;
-import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 /** Fallback for a missing or unset checkpoint. Never changes an explicit spawn. */
@@ -36,20 +34,6 @@ final class GameplayRespawnSite {
         double floor=surface.groundForFeet(x,z,.3);
         if(!Double.isFinite(floor))return null;
         var destination=new Vec3d(x,floor+.05,z);
-        var box=player.getBoundingBox().offset(destination.subtract(player.getPos()));
-        var world=player.getServerWorld();
-        if(!world.getWorldBorder().contains(box)||box.minY<world.getBottomY()||box.maxY>world.getTopY())return null;
-        // Dismounting.findRespawnPos, pinned Yarn 1.21.1+build.3 (12,72,
-        // 168..206). The captured floor has collision but no vanilla block
-        // state. Apply the hazard checks to the entire standing footprint.
-        for(var pos:BlockPos.iterate(BlockPos.ofFloored(box.minX,floor-.01,box.minZ),
-                BlockPos.ofFloored(box.maxX,box.maxY,box.maxZ))){
-            if(!GameplayChunks.loaded(world,pos))return null;
-            var state=world.getBlockState(pos);
-            if(player.getType().isInvalidSpawn(state)||
-                    pos.getY()+1>box.minY&&state.isIn(BlockTags.INVALID_SPAWN_INSIDE))return null;
-        }
-        if(world.containsFluid(box)||!world.isSpaceEmpty(player,box))return null;
-        return destination;
+        return GameplayLanding.clear(player,destination,floor)?destination:null;
     }
 }

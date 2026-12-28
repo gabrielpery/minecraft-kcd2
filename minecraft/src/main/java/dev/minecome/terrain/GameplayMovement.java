@@ -30,7 +30,7 @@ public final class GameplayMovement {
     private final boolean worldBlocks=Boolean.getBoolean("minecome.gameplayWorldBlocks");
     private GameplayBoundary boundary;private final boolean fixture;
     private final GameplayTerrainAdmission growth;
-    private GameplayTerrainAdmission.Pending admission;
+    private volatile GameplayTerrainAdmission.Pending admission;
     private volatile GameplayTerrainAdmission.Pending serverAdmission;
     private GameplayTerrainAdmission.Pending afterReplacement; // integrated server only
     private boolean admissionSubmitted;private long admissionAt,admissions;
@@ -76,6 +76,14 @@ public final class GameplayMovement {
     private GameplayBoundary.Motion anchor;private String paused="starting";
     private Observation lastAlive;private volatile Observation deathAnchor;
     private volatile RespawnStep respawnStep;
+    private record TravelStep(long epoch,Observation origin,GameplayBoundary.Motion target,
+                              GameplayCameraCollision.Snapshot collision,long at){}
+    private volatile TravelStep travel;
+    private volatile long departureSent,arrivalSent,travelConfirmed,departureAck,arrivalAck;
+    private volatile long commandTravels,commandRefusals;
+    private volatile String lastRefusal;
+    private boolean ordinaryGroundSent;
+    private Vec3d previousTrip; // integrated server only, after arrival
     private volatile long lifecycleEpoch,serverRespawns,clientRespawns;
     private final AtomicLong deathAcknowledged=new AtomicLong(),respawnAcknowledged=new AtomicLong();
     private GameplayBlocks blocks;
@@ -84,8 +92,16 @@ public final class GameplayMovement {
     private boolean aerialResume(){
         return flight&&resume!=null&&(resume.gliding()||resume.flying()||resume.falling());
     }
-    /** Only the accepted teleport of this exact server player releases the join hold. */
+    /** The server has matched the vanilla teleport ID before this callback. */
     public void confirmedTeleport(ServerPlayerEntity player){
+        var trip=travel;
+        if(trip!=null){
+            var target=trip.target();
+            if(ready()&&server.isOnThread()&&player==serverPlayer&&player.getWorld()==serverWorld&&player.isAlive()&&
+                    !player.hasVehicle()&&player.squaredDistanceTo(target.x(),target.y(),target.z())<.0001)
+                travelConfirmed=trip.epoch();
+            return;
+        }
         if(closing||ready||aerialConfirmed||!teleported.get()||!aerialResume()||
                 player==null||player!=serverPlayer||server==null||!server.isOnThread())return;
         if(player.getWorld()==serverWorld&&player.isAlive()&&!player.hasVehicle()&&
@@ -169,9 +185,72 @@ public final class GameplayMovement {
         suspend(client);if(flight)GameplayGlideSafety.clear(oldPlayer);clientPlayer=client.player;if(flight)GameplayGlideSafety.install(client.player,committedSurface);clientRespawns=serverRespawns;paused="respawn_pending";
     }
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
+    Vec3d travelDestination(ColumnPos column)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        if(server==null||!server.isOnThread())throw new IllegalStateException("Travel destination requires the owning server");
+        if(column==null){
+            if(previousTrip==null)throw refuseCommand("No previous trip in this session.");
+            return previousTrip;
+        }
+        double x=column.x()+.5,z=column.z()+.5;
+        var ground=committedSurface;
+        if(!ground.containsFeet(x,z,.31))throw refuseCommand("Teleport destination is outside the captured area.");
+        return new Vec3d(x,ground.groundForFeet(x,z,.3),z);
+    }
+    /** Both worlds must admit the original pose before a discontinuity.
+     * The normal tick continues to observe vanilla at the new position.
+     * Only publish() selects the frozen host pose during the handshake. */
+    public boolean commandTeleport(ServerPlayerEntity player,net.minecraft.server.world.ServerWorld world,
+            Vec3d target,java.util.function.BooleanSupplier vanilla)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        if(server==null||!server.isOnThread())throw new IllegalStateException("Teleport outside the owning server");
+        if(!worldBlocks||blocks==null||!ready()||!teleported.get()||failure.get()!=null||
+                player!=serverPlayer||world!=serverWorld||player.getWorld()!=world||player.getServer()!=server||
+                server.getPlayerManager().getPlayer(playerId)!=player||!GroundCollision.matches(world,serverSurface,true))
+            throw refuseCommand("Teleport requires the active captured Overworld.");
+        if(deathAnchor!=null||respawnStep!=null||travel!=null||admission!=null||serverAdmission!=null||
+                serverSurface!=committedSurface||surface!=committedSurface||lifecycleEpoch>=10_000_000)
+            throw refuseCommand("Wait for the current world transition to finish.");
+        var origin=lastAlive;
+        if(!ordinaryGroundSent||origin==null||origin.player()!=player||!origin.grounded()||
+                origin.flying()||origin.falling()||origin.gliding()||distance(origin.motion(),motion(player))>.01)
+            throw refuseCommand("Stand still on the ground before teleporting.");
+        String reason=GameplayCommandTravel.refusal(player,committedSurface,blocks,target);
+        if(reason!=null)throw refuseCommand(reason);
+        var collision=collisionSnapshot();
+        if(!vanilla.getAsBoolean())return false;
+        travel=new TravelStep(++lifecycleEpoch,origin,motion(player),collision,System.nanoTime());
+        requestedStart.set(null);walkRelay.cancel();lastGrounded.set(null);
+        return true;
+    }
+    private com.mojang.brigadier.exceptions.CommandSyntaxException refuseCommand(String message){
+        lastRefusal=message;commandRefusals++;
+        return new com.mojang.brigadier.exceptions.SimpleCommandExceptionType(net.minecraft.text.Text.literal(message)).create();
+    }
+    public boolean travelPending(){return travel!=null;}
+    public long completedTravels(){return commandTravels;}
+    public long deniedTravels(){return commandRefusals;}
+    public record TravelReceipt(long epoch,Vec3d from,Vec3d target,boolean departed,boolean arrivalSent){}
+    public TravelReceipt expectedTravel(){
+        var trip=travel;
+        if(trip==null||departureSent!=trip.epoch()||arrivalAck==trip.epoch())return null;
+        return new TravelReceipt(trip.epoch(),nativeVector(trip.origin().motion()),nativeVector(trip.target()),
+                departureAck==trip.epoch(),arrivalSent==trip.epoch());
+    }
+    public void acknowledgeTravel(long epoch,boolean arrival,MinecraftClient client){
+        var trip=travel;
+        if(!client.isOnThread()||trip==null||trip.epoch()!=epoch||departureSent!=epoch)
+            throw new IllegalStateException("Unexpected teleport acknowledgment");
+        requireClient(client);
+        if(!arrival){departureAck=epoch;return;}
+        if(departureAck!=epoch||arrivalSent!=epoch||travelConfirmed!=epoch)
+            throw new IllegalStateException("Premature arrival acknowledgment");
+        var to=trip.target();
+        if(client.player.isAlive()&&client.player.squaredDistanceTo(to.x(),to.y(),to.z())<.04&&
+                dev.minecome.gameplay.GameplayChunks.loaded(client.world,BlockPos.ofFloored(to.x(),to.y(),to.z())))
+            arrivalAck=epoch;
+    }
     public boolean terrainTransition(){return admission!=null;}
     public void authority(MinecraftClient client,long now,boolean fresh){
-        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
+        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&travel==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
@@ -186,7 +265,7 @@ public final class GameplayMovement {
     public void beforeTick(MinecraftClient client,long now){
         walkRelay.cancel();
         if(closing)return;check();if(clientWorld==null)return;requireClient(client);
-        if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){paused=respawnStep!=null?"respawn_pending":"dead";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
+        if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null||travel!=null){paused=travel!=null?"teleport_pending":respawnStep!=null?"respawn_pending":"dead";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
         if(!ready()||!authority||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused()){suspend(client);return;}
         var view=views.current(System.currentTimeMillis(),now);var reading=readObservation();var observed=fresh(reading);
         if(view==null||observed==null){recordSourcePause(now,view==null,observed==null,reading);paused="source_stale";suspend(client);return;}
@@ -332,6 +411,7 @@ public final class GameplayMovement {
             if(now-setupAt>12_000_000_000L)throw new IllegalStateException("Gameplay attachment did not settle");return;
         }
         if(!GroundCollision.matches(client.world,surface,false)||!allAir(client.world))throw new IllegalStateException("Gameplay terrain ownership changed");
+        if(travel!=null){suspend(client);return;}
         if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null){
             suspend(client);
             if(growth!=null)admitTerrain(client,now);
@@ -356,7 +436,7 @@ public final class GameplayMovement {
         var request=requestedStart.get();
         var walk=request==null?walkRelay.pending():null;
         if((request==null&&walk==null)||!ready()||p==null||p!=serverPlayer||server==null||!server.isOnThread()||
-           deathAnchor!=null||respawnStep!=null||serverAdmission!=null||failure.get()!=null)return;
+           deathAnchor!=null||respawnStep!=null||travel!=null||serverAdmission!=null||failure.get()!=null)return;
         try{
             var previous=observation.get();
             long now=System.nanoTime(),utc=System.currentTimeMillis();
@@ -400,6 +480,16 @@ public final class GameplayMovement {
             if(playerId==null)return;var p=source.getPlayerManager().getPlayer(playerId);requireServer(source,p);
             if(!teleported.get())return;
             var m=motion(p);var o=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(o);
+            var trip=travel;
+            if(trip!=null){
+                if(!o.alive()||distance(trip.target(),m)>.2||o.at()-trip.at()>8_000_000_000L)
+                    throw new IllegalStateException("Teleport interrupted or acknowledgment deadline expired");
+                if(arrivalAck==trip.epoch()&&travelConfirmed==trip.epoch()&&o.grounded()){
+                    var start=trip.origin().motion();
+                    previousTrip=new Vec3d(start.x(),start.y(),start.z());
+                    lastAlive=o;commandTravels++;travel=null;
+                }
+            }
             if(!o.alive()&&deathAnchor==null){
                 if(respawnStep!=null)throw new IllegalStateException("Player died during respawn relocation");
                 var previous=lastAlive;
@@ -411,7 +501,7 @@ public final class GameplayMovement {
                 if(!o.alive()||System.nanoTime()-transition.at()>10_000_000_000L)throw new IllegalStateException("Respawn acknowledgment deadline");
                 if(respawnAcknowledged.get()==transition.epoch()&&clientRespawns==serverRespawns){respawnStep=null;deathAnchor=null;lastAlive=o;}
             }
-            if(o.alive()&&deathAnchor==null&&respawnStep==null)lastAlive=o;
+            if(o.alive()&&deathAnchor==null&&respawnStep==null&&travel==null)lastAlive=o;
             if(resumeFallRestored&&!resumeFallLanded){
                 resumeFallDistanceMax=Math.max(resumeFallDistanceMax,p.fallDistance);
                 if(o.grounded()){resumeFallLandingHealth=p.getHealth();resumeFallLandingAge=p.age;resumeFallLanded=true;}
@@ -429,7 +519,7 @@ public final class GameplayMovement {
     private void publish(Observation o,boolean early,boolean firstStep,GameplayCameraCollision.Snapshot collision){
         int perspective=worldBlocks?dev.minecome.hud.GameplaySession.requestedPerspective():0;
         boolean level=worldBlocks&&o.alive()&&o.grounded()&&!o.flying()&&!o.falling()&&!o.gliding()&&
-            deathAnchor==null&&respawnStep==null&&serverAdmission==null&&serverSurface==committedSurface;
+            deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
         if(!early&&walkRelay.repeated(level,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision))return;
         // The first accepted movement and an ordinary server sample can
         // share a millisecond. Keep measured microseconds in both paths.
@@ -441,7 +531,16 @@ public final class GameplayMovement {
         j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());
         j.addProperty("seq",++wireSequence);j.addProperty("utc_ms",o.utc());j.addProperty("source_ms",sourceMs);
         Observation camera=o;GameplayBoundary.Motion published=o.motion();var transition=respawnStep;var dead=deathAnchor;
-        if(transition!=null&&deathAcknowledged.get()==transition.epoch()){
+        var trip=travel;
+        boolean arrival=trip!=null&&departureAck==trip.epoch()&&travelConfirmed==trip.epoch();
+        if(trip!=null){
+            j.addProperty("lifecycle",arrival?"arrive":"depart");j.addProperty("respawn_epoch",trip.epoch());
+            if(arrival){
+                j.add("respawn_from",nativePosition(trip.origin().motion()));published=trip.target();
+            }else{
+                camera=trip.origin();published=camera.motion();collision=trip.collision();
+            }
+        }else if(transition!=null&&deathAcknowledged.get()==transition.epoch()){
             j.addProperty("lifecycle","respawn");j.addProperty("respawn_epoch",transition.epoch());j.add("respawn_from",nativePosition(transition.from()));published=transition.target();
         }else if(dead!=null){j.addProperty("lifecycle","dead");j.addProperty("respawn_epoch",lifecycleEpoch);published=dead.motion();camera=dead;}
         if(worldBlocks){
@@ -452,11 +551,15 @@ public final class GameplayMovement {
             j.addProperty("gliding",camera.gliding());j.addProperty("eyeHeight",camera.eyeHeight());
             // Grant a descending-only vertical envelope for ordinary gravity.
             // Leave every other packet, including death/respawn, unchanged.
-            if(camera.falling()&&dead==null&&transition==null&&worldBlocks)
+            if(camera.falling()&&dead==null&&transition==null&&trip==null&&worldBlocks)
                 j.addProperty("falling",true);
         }
         j.add("position",nativePosition(published));
         files.pose(j,firstStep,early&&level&&!firstStep);
+        ordinaryGroundSent=level;
+        if(trip!=null){
+            if(arrival)arrivalSent=trip.epoch();else departureSent=trip.epoch();
+        }
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep));
@@ -520,6 +623,7 @@ public final class GameplayMovement {
     /** Terrain only grows. Keep travelling on the preceding, durable coverage
      * until the next generation has been installed and persisted by both owners. */
     private void admitTerrain(MinecraftClient client,long now){
+        if(travel!=null)return;
         if(admission==null){
             var candidate=growth.pending();if(candidate==null)return;
             if(candidate.expected()!=surface||!(surface instanceof GameplayTerrain))throw new IllegalStateException("Terrain predecessor changed");
@@ -590,7 +694,7 @@ public final class GameplayMovement {
             try{
                 // Capture final abilities on their owning thread. A mode-change
                 // packet can precede the next periodic observation by one tick.
-                if(ready&&failure.get()==null&&deathAnchor==null&&respawnStep==null){
+                if(ready&&failure.get()==null&&deathAnchor==null&&respawnStep==null&&travel==null){
                     var p=server.getPlayerManager().getPlayer(playerId);requireServer(server,p);var m=motion(p);
                     var current=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(current);
                     var stable=lastGrounded.get();
@@ -641,6 +745,10 @@ public final class GameplayMovement {
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
+        j.addProperty("command_travels",commandTravels);j.addProperty("command_refusals",commandRefusals);
+        if(lastRefusal!=null)j.addProperty("last_travel_refusal",lastRefusal);
+        j.addProperty("travel_pending",travelPending());j.addProperty("travel_confirmed_epoch",travelConfirmed);
+        j.addProperty("departure_ack_epoch",departureAck);j.addProperty("arrival_ack_epoch",arrivalAck);
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);
         j.addProperty("respawn_epoch",lifecycleEpoch);j.addProperty("death_pending",deathPending());j.addProperty("respawn_pending",respawnPending());j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("death_acknowledged",deathAcknowledged.get());j.addProperty("respawn_acknowledged",respawnAcknowledged.get());
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());

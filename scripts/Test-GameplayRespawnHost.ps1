@@ -14,7 +14,7 @@ function Refuses([scriptblock]$Action){$threw=$false;try{& $Action|Out-Null}catc
 function Pose([string]$Phase='dead',[long]$Seq=1,[long]$Epoch=1,[double]$X=1){
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$identity.Run;world_id=$identity.WorldId;target_pid=$identity.Pid;target_start_filetime=$identity.Start;patch_run=$identity.PatchRun;patch_sha256=$identity.PatchHash;seq=$Seq;utc_ms=$now;source_ms=$Seq*50;position=[pscustomobject]@{x=$X;y=2.;z=3.};perspective_request=0;camera_collision=@{generation=1;complete=$true;origin=$identity.CameraOrigin;boxes=''}}
     if($Phase -cne 'alive'){$p.lifecycle=$Phase;$p.respawn_epoch=$Epoch}
-    if($Phase -ceq 'respawn'){$p.respawn_from=[pscustomobject]@{x=1.;y=2.;z=3.}}
+    if($Phase -cin 'respawn','arrive'){$p.respawn_from=[pscustomobject]@{x=1.;y=2.;z=3.}}
     return [pscustomobject]$p
 }
 function Write-Pose($P){[IO.File]::WriteAllText($path,($P|ConvertTo-Json -Depth 6 -Compress))}
@@ -24,26 +24,47 @@ function Dead-State{
     $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now;return $s
 }
 try{
-    foreach($phase in @('dead','respawn')){
+    foreach($phase in @('dead','respawn','depart','arrive')){
         $p=Pose $phase;Write-Pose $p
         $read=Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true
         Require ($read.lifecycle -ceq $phase -and $read.respawn_epoch -eq 1) 'Lifecycle fields changed.'
         Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now}
         Require ($null -eq (Read-GameplayMovementPose $path $identity $bounds 1 50 $now $true)) 'Replay renewed lifecycle.'
-        Require ($null -eq (Read-GameplayMovementPose $path $identity $bounds 0 -1 ($now+251) $true)) 'Stale death renewed lifecycle.'
+        Require ($null -eq (Read-GameplayMovementPose $path $identity $bounds 0 -1 ($now+251) $true)) 'Stale pose renewed lifecycle.'
     };$passed++
     foreach($epoch in @(0,-1,1.5,'1',$true,10000001)){$p=Pose;$p.respawn_epoch=$epoch;Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}};$passed++
     foreach($field in @('run','world_id','patch_run','patch_sha256','target_start_filetime')){
         $p=Pose 'respawn';$p.$field='wrong';Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}
     };$passed++
-    foreach($from in @(@{x=1.;y=2.;z=3.;extra=1},@{x='1';y=2.;z=3.},@{x=1e10;y=2.;z=3.},@{x=1.;z=3.},$null)){
-        $p=Pose 'respawn';$p.respawn_from=$from;Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}
+    foreach($phase in 'respawn','arrive'){
+        foreach($from in @(@{x=1.;y=2.;z=3.;extra=1},@{x='1';y=2.;z=3.},@{x=1e10;y=2.;z=3.},@{x=1.;z=3.},$null)){
+            $p=Pose $phase;$p.respawn_from=$from;Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}
+        }
     };$passed++
     $p=Pose 'respawn';$json=($p|ConvertTo-Json -Depth 6 -Compress).Replace('"respawn_from":{"x":1.0','"respawn_from":{"x":2,"x":1.0')
     Require ($json -match '"x":2,"x":1.0') 'Duplicate fixture did not mutate.'
     [IO.File]::WriteAllText($path,$json);Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true};$passed++
     $p=Pose 'respawn' 1 1 11;Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true};$passed++
     $p=Pose;$p.lifecycle='alive';Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true};$passed++
+    foreach($bad in @('Depart','arrive ','teleport',"depa$([char]0)rt","depart$([char]10)",$true,$null)){
+        $p=Pose 'depart';$p.lifecycle=$bad;Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}
+    };$passed++
+    foreach($fault in 'spurious_from','missing_from','missing_epoch','extra','falling','gliding','outside'){
+        $p=Pose 'arrive'
+        switch($fault){
+            spurious_from {$p.lifecycle='depart'}
+            missing_from {$p.PSObject.Properties.Remove('respawn_from')}
+            missing_epoch {$p.PSObject.Properties.Remove('respawn_epoch')}
+            extra {$p|Add-Member -NotePropertyName travel_epoch -NotePropertyValue 1}
+            falling {$p|Add-Member -NotePropertyName falling -NotePropertyValue $true}
+            gliding {
+                $p|Add-Member -NotePropertyName gliding -NotePropertyValue $true
+                $p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue .4
+            }
+            outside {$p.position.x=11.}
+        }
+        Write-Pose $p;Refuses {Read-GameplayMovementPose $path $identity $bounds 0 -1 $now $true}
+    };$passed++
 
     $s=New-GameplayRespawnHostState;Update-GameplayRespawnHostPose $s (Pose) $now
     Refuses {Update-GameplayRespawnHostPose $s (Pose 'alive' 2) $now}
@@ -106,6 +127,85 @@ try{
     Update-GameplayRespawnHostPose $s (Pose 'dead' 3 2 8) $now
     Require ($s.Epoch -eq 2 -and $s.Phase -ceq 'dead' -and -not $s.Acked) 'Skipped alive publication broke next death.';$passed++
 
+    # Exercise the real parser, Lua argument order, batch encoding and guest
+    # ACK on a trip with coalesced samples and a delayed first receipt.
+    $s=New-GameplayRespawnHostState
+    $origin=1.0000000000000002
+    foreach($phase in 'depart','arrive'){
+        $seq=if($phase -ceq 'depart'){1}else{4}
+        $p=Pose $phase $seq 1 $origin
+        $expected="'depart',1,nil,nil,nil,1.62,false)"
+        if($phase -ceq 'arrive'){
+            $p.position.x=-6.125;$p.respawn_from.x=$origin
+            $expected="'arrive',1,1.0000000000000002,2,3,1.62,false)"
+        }
+        Write-Pose $p
+        $read=Read-GameplayMovementPose $path $identity $bounds ($seq-1) (($seq-1)*50) $now $true
+        $command=ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true
+        Require ($command.EndsWith($expected)) 'Travel arguments shifted or rounded.'
+        $batch=@(ConvertTo-GameplayMovementRequests $identity.Run @($command,"MineCome.GameplayMovementSample('$($identity.Run)',1,true)"))
+        Require ($batch.Count -eq 1 -and [Uri]::UnescapeDataString($batch[0].PathAndQuery).Contains($command)) 'Travel pose was lost in a camera batch.'
+        Update-GameplayRespawnHostPose $s $read $now
+        $early=Receipt $s
+        $read.position.x+=1
+        Require ($s.Target.x -eq $p.position.x) 'A later mutation changed the frozen target.'
+        $p.seq+=2;Update-GameplayRespawnHostPose $s $p ($now+100)
+        $gap=Receipt $s;$gap.seq=$gap.pose_seq=$gap.applied_seq=$seq+1
+        Refuses {Accept-GameplayRespawnReceipt $s $gap $identity ($now+101)}
+        Refuses {Update-GameplayRespawnHostPose $s (Pose 'alive' ($seq+3)) ($now+101)}
+        $ack=Accept-GameplayRespawnReceipt $s $early $identity ($now+101)
+        Require ($ack.kind -ceq 'minecome_gameplay_respawn_ack_v1' -and $ack.lifecycle -ceq $phase -and $ack.respawn_epoch -eq 1 -and
+            $ack.from.x -eq $origin -and $ack.target.x -eq $p.position.x -and $ack.run -ceq $identity.Run -and $ack.target_pid -eq $identity.Pid) 'Travel ACK lost phase, identity or precision.'
+        Refuses {Accept-GameplayRespawnReceipt $s (Receipt $s) $identity ($now+102)}
+    };$passed++
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'dead' 7 1) $now}
+    Update-GameplayRespawnHostPose $s (Pose 'dead' 7 2) $now
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 8 2 8) $now}
+    Update-GameplayRespawnHostPose $s (Pose 'respawn' 8 2 8) $now
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'depart' 9 2) $now}
+    Update-GameplayRespawnHostPose $s (Pose 'depart' 9 3) $now
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now
+    Update-GameplayRespawnHostPose $s (Pose 'arrive' 10 3 7) $now
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now
+    Update-GameplayRespawnHostPose $s (Pose 'alive' 11 3 7) $now
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'depart' 12 3 7) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 12 3 7) $now}
+    Require ($s.Phase -ceq 'alive' -and $s.Epoch -eq 3) 'Mixed lifecycles lost their common epoch.';$passed++
+
+    $s=New-GameplayRespawnHostState
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 1 1 8) $now}
+    Update-GameplayRespawnHostPose $s (Pose 'depart') $now
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 2 1 8) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'depart' 2 1 1.1) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'depart' 2 2) $now}
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity $now
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'alive' 2) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'respawn' 2 1 8) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'dead' 2 2) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 1 1 8) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 2 2 8) $now}
+    $p=Pose 'arrive' 2 1 8;$p.respawn_from.x=$origin
+    Refuses {Update-GameplayRespawnHostPose $s $p $now}
+    Update-GameplayRespawnHostPose $s (Pose 'arrive' 2 1 8) $now
+    $p.seq=3;Refuses {Update-GameplayRespawnHostPose $s $p $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 3 1 8.1) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'depart' 3 2) $now}
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 3 1 8) ($now+2001)}
+    Require ($s.LastSequence -eq 2 -and !$s.Acked) 'Rejected pose changed the pending trip.';$passed++
+    foreach($field in 'run','event','result','lifecycle'){
+        $r=Receipt $s;$r.$field=$true;Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    }
+    $r=Receipt $s;$r.lifecycle='respawn';Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    $r=Receipt $s;$r.from=$r.target;Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    $r=Receipt $s;$r.player=$r.from;Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    $r=Receipt $s;$r.player=@($r.target);Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    $r=Receipt $s;$r.player=[pscustomobject]@{x=8.;y=2.;z=3.;extra=$true};Refuses {Accept-GameplayRespawnReceipt $s $r $identity $now}
+    Refuses {Accept-GameplayRespawnReceipt $s (Receipt $s) $identity ($now+2001)}
+    $null=Accept-GameplayRespawnReceipt $s (Receipt $s) $identity ($now+2000)
+    Refuses {Update-GameplayRespawnHostPose $s (Pose 'arrive' 3 1 9) ($now+2001)};$passed++
+
     $points=@(for($row=0;$row -lt 3;$row++){for($col=0;$col -lt 3;$col++){[pscustomobject]@{valid=$true;x=[double]$col;y=[double]$row;z=0.}}})
     $patchPath=Join-Path $directory 'patch.json';[IO.File]::WriteAllText($patchPath,(@{grid_size=3;spacing=1;points=$points}|ConvertTo-Json -Depth 5))
     $coverage=@(Get-GameplayRespawnCoverage ([pscustomobject]@{Path=$patchPath}))
@@ -113,6 +213,11 @@ try{
     Require (-not(Test-GameplayRespawnCoverage $coverage ([pscustomobject]@{x=.2;y=1.;z=0.}))) 'Partial footprint accepted.'
     [void]$coverage[0].Valid.Remove('1,1')
     Require (-not(Test-GameplayRespawnCoverage $coverage ([pscustomobject]@{x=1.;y=1.;z=0.}))) 'Unknown captured cell accepted.';$passed++
+    $terrain=[pscustomobject]@{Base=@{Data=@{center=@{x=0.;y=0.}}};Known=@{'0,0'=$true}}
+    $p=Pose 'arrive' 2 1 4
+    Require (-not(Test-GameplayTerrainPose $terrain $p)) 'Travel crossed an unacknowledged Explore tile.'
+    $terrain.Known['1,0']=$true
+    Require (Test-GameplayTerrainPose $terrain $p) 'Travel across an acknowledged Explore seam failed.';$passed++
     Write-Output "PASS $passed respawn host parser/state/receipt checks (simulated; no game/network)"
 }finally{
     # All created files are immediate children of this fresh unique temp folder.

@@ -514,6 +514,35 @@ It uses a scripted frontier request without moving the native player or connecti
 Minecraft. For subsequent connected tests see [Play verification](PROGRESS.md#play-controls-terrain-and-redstone).
 The scripted routes bypass the physical keyboard and mouse.
 
+## Travel commands in Play
+
+Open Minecraft chat with `/`. Stand still on dry ground. Commands use
+Minecraft coordinates, with Y as height. A block column at X=2, Z=-3
+has its centre at X=2.5, Z=-2.5.
+
+| Command | Effect |
+| --- | --- |
+| `/minecome where` | Print the current Minecraft position in chat. |
+| `/minecome ground 2 -3` | Land at the centre of that column at its captured terrain height. |
+| `/minecome ground ~2 ~` | Use Minecraft's relative column syntax to move two columns east. |
+| `/minecome back` | Return to the last completed departure in this session. Use it again to switch between the two places. |
+| `/tp @s 2.5 64 -2.5` | Travel to exactly those coordinates if the ground or a solid build supports your feet there. |
+| `/teleport @s ~1 ~ ~` | Move one metre east if the destination has the same floor height. |
+
+All moves require teleport permission. Use `ground` for uneven paths.
+Choose a clear, loaded column in terrain already captured during Play.
+An obstructed destination, an unsupported height, flight, a pending
+transition or leaving this Overworld can prevent a trip. A rejected trip
+keeps the existing position and return point. The native camera still
+owns the viewing direction. The saved position survives reopening, while
+the return point lasts for the current session.
+
+`Test-GameplayTravel.ps1` checks the Minecraft client and integrated
+server with a disposable save. On a fresh supported KCD2 world, add
+`-CommandTravel` to `Test-KcdExploration.ps1 -BundleDirectory $bundle
+-Metres 96 -MeasureStarts` to check both cameras after landing and
+return. Run the circuit check separately.
+
 ## Type Minecraft commands from KCD2
 
 `-Chat` includes walking and blocks and selects input protocol 6. It uses a

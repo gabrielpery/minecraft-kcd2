@@ -9,6 +9,7 @@ param(
  [Parameter(ParameterSetName='Live')][switch]$FileBridge,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
  [Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',
+ [Parameter(ParameterSetName='Live')][switch]$CommandTravel,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory
 )
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -19,6 +20,7 @@ if($PSVersionTable.PSVersion.Major -lt 7){
 }
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+if($CommandTravel -and $Circuit){throw 'CommandTravel and Circuit require separate exploration runs.'}
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
@@ -103,6 +105,10 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
  if($MeasureStarts){
     Set-Content -LiteralPath (Join-Path $Directory 'travel-timing.request') -Value $Run -Encoding utf8NoBOM -NoNewline
  }
+ if($CommandTravel){
+    if($Run -cnotmatch '\A[a-f0-9]{32}\z'){throw 'Invalid command travel run.'}
+    Set-Content -LiteralPath (Join-Path $Directory 'travel-command.request') -Value $Run -Encoding utf8NoBOM -NoNewline
+ }
  if($Circuit){
     $path=Join-Path $Directory 'travel-circuit.request'
     Set-Content -LiteralPath $path -Value $Run -Encoding utf8NoBOM -NoNewline
@@ -141,6 +147,63 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
     Start-Sleep -Milliseconds 240
  }
  $results|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory 'travel-view.json') -Encoding utf8NoBOM -NoClobber
+}
+
+function Assert-CommandTravelProof($Session,$Verification,$Ack){
+ $movement=$Session.movement
+ $trip=$Session.fixture.command_travel
+ if($Session.fixture.landing_verified -isnot [bool] -or !$Session.fixture.landing_verified -or
+    $movement.travel_pending -isnot [bool] -or $movement.travel_pending -or
+    !(Test-GameplayTerrainInteger $movement.command_refusals 0 0)){throw 'Command travel was refused, pending or airborne.'}
+ foreach($field in 'command_travels','travel_confirmed_epoch','departure_ack_epoch','arrival_ack_epoch'){
+    if(!(Test-GameplayTerrainInteger $movement.$field 2 2)){throw "Expected two completed travel legs in $field."}
+ }
+ $outbound=$trip.outbound;$inbound=$trip.inbound
+ $epoch=0
+ foreach($leg in $outbound,$inbound){
+    $epoch++
+    if($leg -isnot [pscustomobject] -or !(Test-GameplayTerrainInteger $leg.epoch $epoch $epoch) -or
+       !(Test-GameplayTerrainInteger $leg.elapsed_ms 1 7000) -or !(Test-GameplayTerrainInteger $leg.samples 3 ([int]::MaxValue)) -or
+       !(Test-GameplayTerrainNumber $leg.camera_error_m) -or $leg.camera_error_m -lt 0 -or $leg.camera_error_m -gt .20){
+        throw "Invalid command travel epoch, timing or camera confirmation on leg $epoch."
+    }
+ }
+ # The shared lifecycle file is replaced after each native readback. The
+ # last receipt must confirm the return trip against this exact capture.
+ if(!$Ack -or !(Test-GameplayTerrainInteger $Ack.schema 1 1) -or
+    $Ack.kind -isnot [string] -or !$Ack.kind.Equals('minecome_gameplay_respawn_ack_v1') -or
+    $Ack.lifecycle -isnot [string] -or !$Ack.lifecycle.Equals('arrive') -or
+    !(Test-GameplayTerrainInteger $Ack.respawn_epoch 2 2) -or !(Test-GameplayTerrainInteger $Ack.utc_ms 1 ([long]::MaxValue)) -or
+    !(Test-GameplayTerrainInteger $Ack.target_pid 1 ([int]::MaxValue)) -or $Ack.target_pid -ne $Verification.target_pid -or
+    $Ack.target_start_filetime -isnot [string] -or !$Ack.target_start_filetime.Equals($Verification.target_start_filetime) -or
+    $Ack.run -isnot [string] -or !$Ack.run.Equals($Session.run) -or
+    $Ack.world_id -isnot [string] -or !$Ack.world_id.Equals($Session.world_id) -or
+    $Ack.patch_run -isnot [string] -or !$Ack.patch_run.Equals($movement.patch_run) -or
+    $Ack.patch_sha256 -isnot [string] -or !$Ack.patch_sha256.Equals($movement.patch_sha256)){
+    throw 'Final command travel receipt differs from the native return, world or capture.'
+ }
+ Assert-GameplayTerrainFields $Ack @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run',
+    'patch_sha256','lifecycle','respawn_epoch','from','target','utc_ms')
+ foreach($point in $Ack.from,$Ack.target){Assert-GameplayTerrainFields $point @('x','y','z')}
+ $checkpoint=$movement.resume_checkpoint
+ foreach($point in $outbound,$inbound,$checkpoint,$Ack.from,$Ack.target){
+    foreach($axis in 'x','y','z'){
+        if(!(Test-GameplayTerrainNumber $point.$axis) -or [math]::Abs([double]$point.$axis) -ge 10000000){throw 'Invalid travel coordinate.'}
+    }
+ }
+ $radius=[math]::Sqrt($outbound.x*$outbound.x+$outbound.z*$outbound.z)
+ $dx=$inbound.x-$outbound.x;$dy=$inbound.y-$outbound.y;$dz=$inbound.z-$outbound.z
+ if($radius -lt 30 -or $radius -gt 38 -or $outbound.x -le 0 -or $dx*$dx+$dz*$dz -le 144){
+    throw 'The ground command did not reach a distinct captured column on the eastward route.'
+ }
+ $cx=$inbound.x-$checkpoint.x;$cy=$inbound.y-$checkpoint.y;$cz=$inbound.z-$checkpoint.z
+ if($cx*$cx+$cy*$cy+$cz*$cz -gt .02*.02){throw 'The return did not reach the saved movement checkpoint.'}
+ # Compare signed displacement to catch reversed or swapped axes. Guest
+ # +Z maps to native -Y and guest vertical +Y maps to native +Z.
+ $ex=$Ack.target.x-$Ack.from.x-$dx;$ey=$Ack.target.y-$Ack.from.y+$dz;$ez=$Ack.target.z-$Ack.from.z-$dy
+ $errorM=[math]::Sqrt($ex*$ex+$ey*$ey+$ez*$ez)
+ if($errorM -gt .02){throw 'Native command travel displacement differs from the Minecraft return.'}
+ Write-Output "KCD_COMMAND_TRAVEL outbound_ms=$($outbound.elapsed_ms) inbound_ms=$($inbound.elapsed_ms) outbound_m=$radius native_error_m=$errorM camera_out_m=$($outbound.camera_error_m) camera_back_m=$($inbound.camera_error_m)"
 }
 
 if($PSCmdlet.ParameterSetName -eq 'Verify'){
@@ -189,7 +252,24 @@ if($hostState.Failure -or !$hostState.ResourcesClosed -or $hostState.Terminal.ru
    $hostState.Terminal.result -cne 'explicit_stop' -or !$hostState.Terminal.timers_cancelled -or !$hostState.Terminal.camera_restored -or
    $hostState.Terrain.CoverageDigest -cne $m.terrain_digest -or !$hostState.Terrain.CleanupComplete -or
    $hostState.Terrain.TileCount -ne $m.terrain_tiles){throw 'KCD motion, terrain digest or cleanup differs.'}
-if($Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))){
+$hasCircuit=$Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))
+$commandRequest=Join-Path $saved 'travel-command.request'
+$hasCommands=Test-Path -LiteralPath $commandRequest
+if(($live -and $CommandTravel.IsPresent -ne $hasCommands) -or ($hasCommands -and $hasCircuit) -or
+   $hasCommands -ne ($null -ne $f.PSObject.Properties['command_travel']) -or
+   (!$hasCommands -and $m.PSObject.Properties['command_travels'] -and $m.command_travels -ne 0)){
+    throw 'Command travel request differs from the fixture or conflicts with the circuit route.'
+}
+if($hasCommands){
+    $commandRequest=Resolve-MineComeGameplayPath $commandRequest -InRuntime
+    if($s.run -isnot [string] -or $s.run -cnotmatch '\A[a-f0-9]{32}\z' -or
+       (Get-Item -LiteralPath $commandRequest).Length -ne 32 -or ![IO.File]::ReadAllText($commandRequest).Equals($s.run)){
+        throw 'Command travel request identity changed.'
+    }
+    $ackPath=Resolve-MineComeGameplayPath (Join-Path $saved 'respawn-ack.json') -InRuntime
+    $travelProof=Assert-CommandTravelProof $s $v (Read-GameplayTerrainJsonFile $ackPath 4096)
+}
+if($hasCircuit){
     $b=$s.blocks
     if($f.circuit.steps -ne 12 -or !$f.circuit.lamp -or !$f.circuit.source -or $f.circuit.lamp -eq $f.circuit.source -or
         $f.circuit.unloaded -ne $f.circuit.returned -or ($v.travel_metres -ge 512 -and !$f.circuit.unloaded) -or
@@ -274,4 +354,5 @@ if($extended){
 }
 if($s.audio.effects_enabled -and ($s.audio.sources_submitted.music -ne 0 -or $s.audio.terrain_step_requests -lt 1 -or $s.audio.inventory_cue_requests -lt 2 -or
     $s.audio.sources_submitted.player -lt 1 -or $s.audio.sources_submitted.master -lt 2)){throw 'Missing in-game audio source submissions.'}
+if($hasCommands){Write-Output $travelProof}
 Write-Output "KCD_EXPLORATION_PASS metres=$($m.server_walk) tiles=$($m.terrain_tiles) evidence=$saved"

@@ -339,7 +339,15 @@ try{
     Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 $pair $one 1010 1170)) 'Incorrect position accepted.'
     $one.position.z=3.
     $one|Add-Member -NotePropertyName lifecycle -NotePropertyValue dead
-    Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 $pair $one 1010 1170)) 'Lifecycle command accepted.'
+    $one|Add-Member -NotePropertyName respawn_epoch -NotePropertyValue 1
+    foreach($phase in 'dead','depart','respawn','arrive'){
+        $one.lifecycle=$phase
+        if($phase -ceq 'respawn'){$one|Add-Member -NotePropertyName respawn_from -NotePropertyValue ([pscustomobject]@{x=0.;y=2.;z=3.})}
+        # Use an exact matching body so only the lifecycle exclusion prevents
+        # the camera proof from standing in for a missing relocation receipt.
+        $pair[0]="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $one $true))"
+        Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 $pair $one 1010 1170)) "Camera proof acknowledged $phase."
+    }
     [IO.File]::Delete($reply)
     Require (!(Test-GameplayTimeoutReceipt $reply $r 4 7 @($sampleCall) $null 1010 1170)) 'Missing camera file accepted.'
     $passed+=10
@@ -804,6 +812,19 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         # not a fixed extra sleep while the complete receipt waits in the log.
         $Shared['FixtureSleepsAtFlush']=$Shared['FixtureSleeps'].Count
     }
+    if($WorldBlocks -and $Context.FixtureFault -like 'travel*' -and
+       $body -cmatch "GameplayMovementPose\('[a-f0-9]+',(\d+),\d+,(1|7),2,3,0,1,'(depart|arrive)',1,(nil,nil,nil|1,2,3),1\.62,false\)"){
+        # Simulate one native readback per phase from the transmitted command,
+        # independent of the host's current state or the generated pose file.
+        $n=[long]$Matches[1];$x=[int]$Matches[2];$phase=$Matches[3]
+        if(($phase -ceq 'depart') -ne ($Matches[4] -ceq 'nil,nil,nil')){throw 'Travel origin arguments shifted.'}
+        if($Shared.TryAdd("Native-$phase",$n)){
+            $target=@{x=$x;y=2;z=3}
+            $life=@{schema=1;run=$Identity.Run;event='lifecycle';result='applied';active=$true;seq=$n;pose_seq=$n;applied_seq=$n
+                lifecycle=$phase;respawn_epoch=1;from=@{x=1;y=2;z=3};target=$target;player=$target}
+            [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayMovement] '+($life|ConvertTo-Json -Depth 4 -Compress)+[Environment]::NewLine))
+        }
+    }
     $r=[ordered]@{schema=1;run=$Identity.Run;event='';result='';seq=0;active=$true;camera_basis_valid=$true;forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.}}
     if($body.Contains('GameplayMovementBegin')){
         $r.event='begin';$r.result='ready'
@@ -972,6 +993,17 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;seq=$script:fixtureSequence;utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();source_ms=$script:fixtureSequence*10;position=@{x=1.;y=2.;z=3.}}
     if($WorldBlocks){
         $p.perspective_request=$Context.FixturePerspective
+        if($Context.FixtureFault -like 'travel*' -and $p.seq -gt 1){
+            # The simulated guest advances only on the actual published ACK.
+            if([IO.File]::Exists($respawnFile)){
+                $ack=[IO.File]::ReadAllText($respawnFile)|ConvertFrom-Json
+                if($ack.run -cne $Identity.Run -or $ack.respawn_epoch -ne 1 -or $ack.from.x -ne 1){throw 'Travel ACK identity changed.'}
+                $p.position.x=7.
+                if($ack.lifecycle -ceq 'depart' -and $ack.target.x -eq 1){
+                    $p.lifecycle='arrive';$p.respawn_epoch=1;$p.respawn_from=@{x=1.;y=2.;z=3.}
+                }elseif($ack.lifecycle -cne 'arrive' -or $ack.target.x -ne 7){throw 'Travel target changed.'}
+            }else{$p.lifecycle='depart';$p.respawn_epoch=1}
+        }
         if($Context.FixtureFault -eq 'direct_stride' -and $viewSequence -ge 2){$p.position.x=1.125}
         $p.camera_collision=[ordered]@{generation=1;complete=$true;origin=@{x=0.;y=0.;z=-64.};boxes=('000004000000001004100010'*$Context.FixtureBoxCount)}
         if($Context.FixtureCameraFault -in @('incomplete','completeness')){$p.camera_collision.complete=$false;$p.camera_collision.boxes=''}
@@ -1015,6 +1047,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # Run the production worker in all three requested perspectives. Deliberately
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
+        @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
@@ -1057,6 +1090,14 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $boxCount=if($case.ContainsKey('Boxes')){[int]$case['Boxes']}else{1}
         $cameraFault=if($case.ContainsKey('CameraFault')){[string]$case['CameraFault']}else{''}
         $minimumPoses=if($boxCount -gt 32){[int][Math]::Ceiling($boxCount/32.0)+3}elseif($cameraFault){6}else{3}
+        if($case.Fault -like 'travel*'){
+            $minimumPoses=8
+            $ackFile=Join-Path $directory 'respawn-ack.json';[IO.File]::Delete($ackFile)
+            $cells=[Collections.Generic.HashSet[string]]::new([string[]]@('0,0','0,1','1,0','1,1'))
+            if($case.Fault -eq 'travel_gap'){[void]$cells.Remove('1,1')}
+            $tile=[pscustomobject]@{X=6.;Y=1.;Step=1.;Size=2;Valid=$cells}
+            $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
+        }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');CancelStride=$case.ContainsKey('CancelStride');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
@@ -1120,7 +1161,19 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }})
         Require ($geometry.Count -gt 0) 'WorldBlocks never dispatched camera geometry.'
         foreach($chunk in $geometry){Require ($chunk.Boxes.Length -le 768 -and $chunk.Boxes.Length%24 -eq 0) 'Camera dispatch split a box or exceeded32 boxes.'}
-        if($cameraFault -in @('mutate','completeness','regress')){
+        if($case.Fault -like 'travel*'){
+            $identity.PSObject.Properties.Remove('RespawnCoverage')
+            Require ($shared.ContainsKey('Native-depart') -and [IO.File]::Exists($ackFile)) "Departure was not acknowledged: $($s.Failure)"
+            $ack=[IO.File]::ReadAllText($ackFile)|ConvertFrom-Json
+            if($case.Fault -eq 'travel_gap'){
+                Require ($s.Failure -ceq 'Gameplay relocation leaves captured cells.' -and $ack.lifecycle -ceq 'depart' -and
+                    !($commands -match "'arrive'")) 'An arrival crossed an unknown cell.'
+            }else{
+                Require (!$s.Failure -and $shared.ContainsKey('Native-arrive') -and $ack.lifecycle -ceq 'arrive' -and
+                    $ack.target.x -eq 7 -and ($commands -match ',7,2,3,0,1,nil,nil,nil,nil,nil,1\.62,false\)').Count -gt 0) "Travel never resumed: $($s.Failure)"
+            }
+            [IO.File]::Delete($ackFile)
+        }elseif($cameraFault -in @('mutate','completeness','regress')){
             Require ($s.Failure -ceq 'Gameplay camera collision generation regressed or changed.') "Camera $cameraFault was admitted: $($s.Failure)"
             Require ($geometry.Count -eq 1) 'Changed/replayed camera generation was partially dispatched.'
         }elseif($case.Fault.StartsWith('cleanup_')){

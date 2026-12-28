@@ -14,6 +14,9 @@ public final class GameplayRespawnAcknowledgementTests {
     private static final Point FROM=new Point(10.5,20.25,30.75),TARGET=new Point(0,0,64.05);
     private static void check(boolean value,String description){checks++;if(!value)throw new AssertionError(description);}
     private static Action parse(String text,long epoch,long dead,long respawn,long now){return GameplayRespawnAcknowledgement.parse(text,ID,WORLD,PATCH,HASH,epoch,dead,respawn,FROM,TARGET,now);}
+    private static Action travel(JsonObject obj,long epoch,long sent,long done){
+        return GameplayRespawnAcknowledgement.parse(obj.toString(),ID,WORLD,PATCH,HASH,epoch,sent,done,FROM,TARGET,NOW,true);
+    }
     private static void reject(Runnable action,String description){try{action.run();throw new AssertionError(description);}catch(IllegalArgumentException expected){checks++;}}
     private static void reject(JsonObject value,String description){reject(()->parse(value.toString(),2,0,0,NOW),description);}
     public static void main(String[] args){
@@ -64,10 +67,23 @@ public final class GameplayRespawnAcknowledgementTests {
         reject(()->GameplayRespawnAcknowledgement.parse(respawn.toString(),ID,WORLD,PATCH,HASH,2,2,0,FROM,null,NOW),"Missing expected target rejected");
         reject(()->parse(dead.toString(),0,0,0,NOW),"No outstanding epoch rejected");
         reject(()->parse(dead.toString(),2,0,2,NOW),"Invalid acknowledgment state rejected");
+        var depart=receipt("depart",2,NOW);var arrive=receipt("arrive",2,NOW);
+        check(travel(depart,2,0,0)==Action.DEPART,"Admit departure");
+        check(travel(arrive,2,2,0)==Action.ARRIVE,"Admit matching destination");
+        check(travel(depart,2,2,0)==Action.IGNORE&&travel(arrive,2,2,2)==Action.IGNORE,"Travel duplicates");
+        check(travel(dead,3,0,0)==Action.IGNORE&&parse(arrive.toString(),3,0,0,NOW)==Action.IGNORE,"Old mixed epochs");
+        reject(()->travel(arrive,2,0,0),"Premature arrival");
+        reject(()->travel(receipt("dead",2,NOW),2,0,0),"Death used as departure");
+        reject(()->travel(respawn,2,2,0),"Respawn used as arrival");
+        reject(()->parse(depart.toString(),2,0,0,NOW),"Departure used as death");
+        reject(()->parse(arrive.toString(),2,2,0,NOW),"Arrival used as respawn");
+        reject(()->travel(receipt("depart",2,NOW-2001),2,0,0),"Stale departure");
+        arrive.add("target",point(FROM));
+        reject(()->travel(arrive,2,2,0),"Arrival target mismatch");
         System.out.println("GameplayRespawnAcknowledgementTests: "+checks+" checks passed; no games");
     }
     private static JsonObject receipt(String lifecycle,long epoch,long utc){
-        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_respawn_ack_v1");j.addProperty("run",ID.run());j.addProperty("world_id",WORLD);j.addProperty("target_pid",ID.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(ID.targetStart()));j.addProperty("patch_run",PATCH);j.addProperty("patch_sha256",HASH);j.addProperty("lifecycle",lifecycle);j.addProperty("respawn_epoch",epoch);j.add("from",point(FROM));j.add("target",point(lifecycle.equals("dead")?FROM:TARGET));j.addProperty("utc_ms",utc);return j;
+        var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_respawn_ack_v1");j.addProperty("run",ID.run());j.addProperty("world_id",WORLD);j.addProperty("target_pid",ID.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(ID.targetStart()));j.addProperty("patch_run",PATCH);j.addProperty("patch_sha256",HASH);j.addProperty("lifecycle",lifecycle);j.addProperty("respawn_epoch",epoch);j.add("from",point(FROM));j.add("target",point(lifecycle.equals("dead")||lifecycle.equals("depart")?FROM:TARGET));j.addProperty("utc_ms",utc);return j;
     }
     private static JsonObject point(Point p){var j=new JsonObject();j.addProperty("x",p.x());j.addProperty("y",p.y());j.addProperty("z",p.z());return j;}
 }

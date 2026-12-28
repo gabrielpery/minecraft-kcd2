@@ -173,6 +173,11 @@ with `-Explore`. An automated two-launch Minecraft check passes typed mode/item
 commands, text editing, movement suppression and saved game mode/inventory.
 An automated live KCD2 check also typed and submitted `/gamemode survival` through
 the native bridge: vanilla confirmed the command and its hearts/hunger appeared.
+In Play, use [`/minecome where`, `/minecome ground X Z` and `/minecome back`](docs/GAMEPLAY_SESSION.md#travel-commands-in-play)
+to find your coordinates, land on captured terrain and return. Minecraft
+`/tp` and `/teleport` also work on clear, supported destinations. The
+two-game camera check for these commands is pending.
+
 The [`-Flight` profile](docs/GAMEPLAY_SESSION.md#creative-flight) adds vanilla
 Creative flight: double-Space toggles flying, Space/Shift rises/descends, WASD moves
 and Ctrl sprints. Automated actual-Minecraft checks cover those controls, inventory

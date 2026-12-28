@@ -11,7 +11,9 @@ with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
 and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
 Use the disposable session test for activation, and a scripted 96 m route
-with 48 starts for timing. Keep the same heading for comparisons.
+with 48 starts for timing. Include `-CommandTravel` to check the new
+[travel commands](PROGRESS.md#travel-commands) after landing. Keep the
+same heading for comparisons.
 For the client alone, the [latest 48 starts](PROGRESS.md#walking-away-from-a-collision)
 measured 26 ms to the first changed server position at the median and
 48 ms at p95. The next live route reports `KCD_START_WAKE` and

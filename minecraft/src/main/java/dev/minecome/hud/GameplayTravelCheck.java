@@ -28,6 +28,54 @@ final class GameplayTravelCheck {
     private int groundedTicks;
     private boolean requestsRead;
     private GameplayCircuitCheck circuit;
+    private boolean checkCommands;
+    private final JsonObject commandTrips=new JsonObject();
+    private Vec3d groundTrip,returnTrip;
+    private long commandAt,lastViewTime;
+    private int commandEpoch,freshViews;
+    private double worstViewError;
+
+    private void sendTrip(MinecraftClient c,HudVanillaUiAdapter ui,GameplayMovement movement,String text)throws IOException{
+        movement.suspend(c);
+        ui.apply(c,edge(1,0xbf));ui.apply(c,edge(2,0xbf));
+        if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IOException("No command field on landing");
+        text.codePoints().forEach(cp->ui.apply(c,edge(9,cp)));
+        if(!ui.chatText(c).equals("/"+text))throw new IOException("Travel command field differs");
+        ui.apply(c,edge(10,13));ui.apply(c,edge(11,13));
+        if(c.currentScreen!=null)throw new IOException("Travel command did not submit");
+        commandAt=System.nanoTime();commandEpoch++;lastViewTime=0;freshViews=0;worstViewError=0;
+    }
+    private boolean commandRoundTrip(MinecraftClient c,HudVanillaUiAdapter ui,GameplayMovement movement,
+            GameplayAimReader.RenderSample sample,long now)throws IOException{
+        if(commandEpoch==0){
+            if(groundTrip==null||!c.player.isOnGround())throw new IOException("Missing route column or departure ground");
+            returnTrip=c.player.getPos();
+            sendTrip(c,ui,movement,"minecome ground "+(int)Math.floor(groundTrip.x)+" "+(int)Math.floor(groundTrip.z));
+            return false;
+        }
+        long elapsed=(now-commandAt)/1_000_000;
+        if(elapsed>7000||movement.deniedTravels()!=0||movement.completedTravels()>commandEpoch)
+            throw new IOException("Travel did not reach the native camera, leg "+commandEpoch+" at "+c.player.getPos());
+        if(movement.travelPending()||movement.completedTravels()!=commandEpoch||!c.player.isOnGround()||
+                sample==null||!sample.fresh()||sample.perspective()!=0||sample.aim().observedAtNanos()<commandAt||
+                sample.aim().capturedUtcMs()<=lastViewTime)return false;
+        Vec3d feet=c.player.getPos(),expected=commandEpoch==1?groundTrip:returnTrip;
+        if(!feet.isInRange(expected,.02))throw new IOException("Travel landing differs from captured column");
+        var camera=sample.view().origin();
+        double error=camera.subtract(feet).horizontalLength();
+        lastViewTime=sample.aim().capturedUtcMs();
+        if(!Double.isFinite(error)||error>.20){freshViews=0;worstViewError=0;return false;}
+        worstViewError=Math.max(worstViewError,error);
+        if(++freshViews<3)return false;
+        var j=new JsonObject();j.addProperty("epoch",commandEpoch);
+        j.addProperty("x",feet.x);j.addProperty("y",feet.y);j.addProperty("z",feet.z);
+        j.addProperty("camera_error_m",worstViewError);j.addProperty("elapsed_ms",elapsed);j.addProperty("samples",freshViews);
+        commandTrips.add(commandEpoch==1?"outbound":"inbound",j);
+        if(commandEpoch==2)return true;
+        sendTrip(c,ui,movement,"minecome back");
+        return false;
+    }
+
     private Vec3d origin,last,inventoryPosition;
     private int pulseCount=12;
     private final JsonArray pulseTimes=new JsonArray();
@@ -151,6 +199,8 @@ final class GameplayTravelCheck {
                     requestsRead=true;
                     if(requested("travel-circuit.request"))circuit=new GameplayCircuitCheck(directory,run);
                     if(requested("travel-timing.request"))pulseCount=48;
+                checkCommands=requested("travel-command.request");
+                if(checkCommands&&circuit!=null)throw new IOException("Choose a single building or command travel check");
                 }
                 if(circuit!=null&&!circuit.tick(c,ui,movement,blocks,sample))return null;
                 if(Math.abs(c.player.getPitch())>2||Math.abs(c.player.getYaw()+90)>48)return null;
@@ -182,6 +232,14 @@ final class GameplayTravelCheck {
             case 5,6 -> {
                 if(!c.player.getAbilities().flying)throw new IOException("Unexpected landing after "+maximum);
                 if(stalled>100)throw new IOException("Verified terrain stopped advancing at "+pos+" route "+stage);
+                if(checkCommands&&stage==5&&groundTrip==null&&distance>=32){
+                    double x=Math.floor(origin.x+(pos.x-origin.x)*32/distance)+.5;
+                    double z=Math.floor(origin.z+(pos.z-origin.z)*32/distance)+.5;
+                    if(!movement.committedSurface().containsFeet(x,z,.31))throw new IOException("Outbound column was not captured");
+                    double y=movement.committedSurface().groundForFeet(x,z,.3);
+                    if(!Double.isFinite(y))throw new IOException("Non-finite outbound column");
+                    groundTrip=new Vec3d(x,y,z);
+                }
                 // Let vanilla coast after the release before reversing direction.
                 if(stage==5&&distance>=metres||stage==6&&pos.x-origin.x<=9){
                     move(c,movement,0,false,false);next();
@@ -200,6 +258,7 @@ final class GameplayTravelCheck {
             case 7,9 -> {
                 if(stage==7&&ticks<40||movement.terrainTransition())return null;
                 if(stage==7){next();return null;}
+                if(checkCommands&&!commandRoundTrip(c,ui,movement,sample,now))return null;
                 if(distance>18||maximum<metres)throw new IOException("Return position outside route: "+pos);
                 var result=new JsonObject();
                 result.addProperty("kind","minecome_exploration_check_v1");result.addProperty("run",run);
@@ -212,6 +271,7 @@ final class GameplayTravelCheck {
                 result.addProperty("landing_verified",stage==9&&c.player.isOnGround()&&!c.player.getAbilities().flying);
                 result.addProperty("max_descent_step",maxDescent);
                 if(circuit!=null)result.add("circuit",circuit.proof(c,blocks));
+                if(checkCommands)result.add("command_travel",commandTrips);
                 result.add("walking_response",pulseTimes);
                 return result;
             }

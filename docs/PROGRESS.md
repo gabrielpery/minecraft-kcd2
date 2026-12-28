@@ -1,5 +1,37 @@
 # MineCome progress — 2026-12-28
 
+## Travel commands
+
+Play validates the current player and the destination on the server before
+letting Minecraft execute `/tp` or `/teleport`. See [travel commands](GAMEPLAY_SESSION.md#travel-commands-in-play)
+for checking a position, landing on uneven ground and returning. Unloaded
+destinations, other dimensions, flight and moving departures are outside
+this first version. Viewing direction continues to follow KCD2.
+
+The original position stays visible to the host until the matching
+departure receipt and vanilla teleport confirmation arrive. The second
+receipt must confirm the same player, world, epoch, origin and destination.
+Input resumes once both owners settle. The new pair shares the death
+sequence counter without authorizing a respawn. Normal speed and terrain
+checks still apply to other poses.
+
+* **Built and isolated.** Gradle check passed, including 182 receipt and
+  235 movement checks. The movement host passed 204 worker checks,
+  20 lifecycle checks and 33 terrain checks. Lua passed 90 simulations.
+  The two PowerShell versions each passed 823 bootstrap checks.
+* **Real Minecraft.** `Test-GameplayTravel.ps1`, run
+  `115928-cd2c144289a9472990633cf860b39938`, used the Survival chat field.
+  An occupied stone and an unvisited destination were refused in place.
+  Absolute and relative vanilla trips succeeded. The ground command reached
+  (-1.5, 64.1175, 1.5) and back returned to (1.5, 64, -1.5). After walking
+  east, a command-free second launch recovered (1.927, 64, -1.5), the
+  same stone, inventory and 20 health and food. This used fixture receipts.
+* **KCD2 pending.** The optional `-CommandTravel` exploration check samples
+  three distinct fresh first-person camera updates at each stop and
+  verifies the final native receipt against the saved checkpoint.
+  Old 96 m and 553 m checks still replay. Those recordings have no new
+  travel commands.
+
 ## Finishing world saves
 
 The disposable bed run ending `114554-7fded104c68b4fd08a70bb185d5b8efd`

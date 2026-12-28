@@ -108,7 +108,8 @@ final class GameplayRespawn implements AutoCloseable {
             movement.clientRespawn(client,old,step.epoch());blocks.clientRespawn(client,old);if(combat!=null)combat.clientRespawn(client,old);
             ownedClient=client.player;reboundEpoch=step.epoch();replaced=true;
         }
-        acknowledge();
+        if(movement.travelPending())acknowledgeTravel(client);
+        else acknowledge();
         if(step!=null){
             if(System.nanoTime()-step.at()>8_000_000_000L)throw new IllegalStateException("Gameplay respawn settlement deadline");
             if(reboundEpoch==step.epoch()&&!movement.respawnPending()){
@@ -127,7 +128,21 @@ final class GameplayRespawn implements AutoCloseable {
         }
         return replaced;
     }
-    boolean waiting(){return movement.deathPending()||movement.respawnPending()||transition!=null;}
+    boolean waiting(){return movement.travelPending()||movement.deathPending()||movement.respawnPending()||transition!=null;}
+    private void acknowledgeTravel(MinecraftClient client){
+        var step=movement.expectedTravel();
+        if(step==null||step.departed()&&!step.arrivalSent())return;
+        long epoch=step.epoch();
+        if(!movement.nativeRespawnRequired()){
+            movement.acknowledgeTravel(epoch,step.departed(),client);
+            return;
+        }
+        String text=ackText;if(text==null)return;
+        var action=GameplayRespawnAcknowledgement.parse(text,identity,save.id().toString(),movement.surface().run(),movement.surface().sha256(),
+                epoch,step.departed()?epoch:0,0,point(step.from()),point(step.target()),System.currentTimeMillis(),true);
+        if(action==GameplayRespawnAcknowledgement.Action.DEPART)movement.acknowledgeTravel(epoch,false,client);
+        else if(action==GameplayRespawnAcknowledgement.Action.ARRIVE)movement.acknowledgeTravel(epoch,true,client);
+    }
     private void acknowledge(){
         long epoch=movement.respawnEpoch();if(epoch<=0||respawnAckEpoch==epoch||(!movement.deathPending()&&!movement.respawnPending()))return;
         if(!movement.nativeRespawnRequired()){

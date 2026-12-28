@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -48,6 +48,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         GameplayScenarioFixture<?> scenario=switch(mode){
             case "swimming" -> new GameplaySwimmingFixture(setup);
             case "glazing" -> new GameplayGlazingFixture(setup);
+            case "travel","travel-reopen" -> new GameplayTravelFixture(setup);
             case "heat" -> new GameplayHeatFixture(setup);
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);

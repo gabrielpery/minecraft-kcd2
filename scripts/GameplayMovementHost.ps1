@@ -243,8 +243,10 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($WorldBlocks){$keys+=@('perspective_request','camera_collision')}
     if($WorldBlocks -and $p.PSObject.Properties['lifecycle']){
         $keys+=@('lifecycle','respawn_epoch')
-        if($p.lifecycle -cnotin @('dead','respawn') -or -not(Test-GameplayHostNumber $p.respawn_epoch) -or $p.respawn_epoch -lt 1 -or $p.respawn_epoch -gt 10000000 -or $p.respawn_epoch -ne [Math]::Floor($p.respawn_epoch)){throw 'Invalid gameplay lifecycle epoch.'}
-        if($p.lifecycle -ceq 'respawn'){
+        # The phase becomes a literal Lua argument. PowerShell comparison
+        # operators can treat embedded NULs as ignorable, so match the whole string.
+        if($p.lifecycle -cnotmatch '\A(?:dead|respawn|depart|arrive)\z' -or -not(Test-GameplayHostNumber $p.respawn_epoch) -or $p.respawn_epoch -lt 1 -or $p.respawn_epoch -gt 10000000 -or $p.respawn_epoch -ne [Math]::Floor($p.respawn_epoch)){throw 'Invalid gameplay lifecycle phase or epoch.'}
+        if($p.lifecycle -cin 'respawn','arrive'){
             $keys+=@('respawn_from')
             if($p.respawn_from -isnot [pscustomobject]){throw 'Invalid respawn previous target.'}
             foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $p.respawn_from.$axis) -or [Math]::Abs($p.respawn_from.$axis) -ge 10000000){throw 'Invalid respawn previous target.'}}
@@ -257,6 +259,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($p.PSObject.Properties['gliding']){if($p.gliding -isnot [bool]){throw 'Invalid gameplay gliding mode.'}}else{$p|Add-Member -NotePropertyName gliding -NotePropertyValue $false}
     if($p.PSObject.Properties['eyeHeight']){if($p.eyeHeight -lt .35 -or $p.eyeHeight -gt 1.7){throw 'Invalid gameplay eye height.'}}else{$p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue 1.62}
     if($p.gliding -and ((-not $Flight -and -not $WorldBlocks) -or [Math]::Abs($p.eyeHeight-.4) -gt .0001)){throw 'Gliding pose differs from the flight profile or vanilla eye height.'}
+    if($p.gliding -and $p.PSObject.Properties['lifecycle'] -and $p.lifecycle -cin 'depart','arrive'){throw 'Command travel cannot use a gliding pose.'}
     if($p.PSObject.Properties['falling'] -and (!$WorldBlocks -or $p.falling -isnot [bool] -or !$p.falling -or $p.gliding -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid falling pose or incompatible gameplay mode.'}
     if($WorldBlocks -and $p.perspective_request -notin @(0,1,2)){throw 'Invalid gameplay perspective request.'}
     if($WorldBlocks){
@@ -297,7 +300,7 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
     $life='nil,nil,nil,nil,nil'
     if($Pose.PSObject.Properties['lifecycle']){
         $from='nil,nil,nil'
-        if($Pose.lifecycle -ceq 'respawn'){
+        if($Pose.lifecycle -cin 'respawn','arrive'){
             $p=$Pose.respawn_from
             $from=[string]::Format($culture,'{0:R},{1:R},{2:R}',[double]$p.x,[double]$p.y,[double]$p.z)
         }
@@ -311,19 +314,20 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
         [object[]]@([double]$Pose.source_ms,[double]$p.x,[double]$p.y,[double]$p.z))
 }
 function New-GameplayRespawnHostState {
-    return [pscustomobject]@{Epoch=0L;Phase='alive';From=$null;Target=$null;FirstSequence=0L;LastSequence=0L;StartedUtc=0L;Acked=$false}
+    return [pscustomobject]@{Epoch=0L;Phase='alive';From=$null;Target=$null;FirstSequence=0L;LastSequence=0L;StartedUtc=0L;Acked=$false;PendingSequences=[Collections.Generic.HashSet[long]]::new()}
 }
 function Test-GameplayRespawnPoint($A,$B){
-    foreach($axis in @('x','y','z')){if($null -eq $A -or $null -eq $B -or -not(Test-GameplayHostNumber $A.$axis) -or -not(Test-GameplayHostNumber $B.$axis) -or $A.$axis -ne $B.$axis){return $false}}
+    foreach($axis in @('x','y','z')){if($null -eq $A -or $null -eq $B -or -not(Test-GameplayHostNumber $A.$axis) -or -not(Test-GameplayHostNumber $B.$axis) -or [double]$A.$axis -ne [double]$B.$axis){return $false}}
     return $true
 }
 function Test-GameplayRespawnNativePoint($Observed,$Requested){
     # KCD's Lua/native vector handoff rounds to float32. Accept only the exact
     # requested number or its exact float representation, never a distance
     # tolerance that could acknowledge another requested target.
+    if($Observed -isnot [pscustomobject] -or @($Observed.PSObject.Properties).Count -ne 3){return $false}
     foreach($axis in @('x','y','z')){
         if($null -eq $Observed -or $null -eq $Requested -or -not(Test-GameplayHostNumber $Observed.$axis) -or -not(Test-GameplayHostNumber $Requested.$axis) -or
-           ($Observed.$axis -ne $Requested.$axis -and $Observed.$axis -ne [double][single]$Requested.$axis)){return $false}
+           ([double]$Observed.$axis -ne [double]$Requested.$axis -and [double]$Observed.$axis -ne [double][single]$Requested.$axis)){return $false}
     }
     return $true
 }
@@ -362,27 +366,35 @@ function Test-GameplayRespawnCoverage($Coverage,$Position){
 function Update-GameplayRespawnHostPose($State,$Pose,[long]$Now){
     $phase=if($Pose.PSObject.Properties['lifecycle']){[string]$Pose.lifecycle}else{'alive'}
     if($phase -ceq 'alive'){
-        if($State.Phase -cne 'alive' -and ($State.Phase -cne 'respawn' -or -not $State.Acked)){throw 'Gameplay resumed before acknowledged respawn.'}
+        if($State.Phase -cne 'alive' -and ($State.Phase -cnotin 'respawn','arrive' -or -not $State.Acked)){throw 'Gameplay resumed before acknowledged relocation.'}
         $State.Phase='alive';return
     }
+    # Death and living command travel share one epoch counter, but only
+    # the matching second phase may relocate a frozen, acknowledged player.
+    if($Pose.seq -le $State.LastSequence){throw 'Gameplay lifecycle sequence replayed.'}
     $epoch=[long]$Pose.respawn_epoch
-    if($phase -ceq 'dead' -and ($State.Phase -ceq 'alive' -or ($State.Phase -ceq 'respawn' -and $State.Acked))){
-        if($epoch -le $State.Epoch){throw 'Gameplay death epoch replayed.'}
-        $State.Epoch=$epoch;$State.Phase='dead';$State.From=$Pose.position;$State.Target=$Pose.position;$State.FirstSequence=[long]$Pose.seq;$State.StartedUtc=$Now;$State.Acked=$false
-    }elseif($epoch -ne $State.Epoch){throw 'Gameplay respawn epoch differs.'}
-    elseif($phase -ceq 'respawn' -and $State.Phase -ceq 'dead'){
-        if(-not $State.Acked -or -not(Test-GameplayRespawnPoint $Pose.respawn_from $State.From)){throw 'Gameplay respawn lacks an acknowledged frozen origin.'}
-        $State.Phase='respawn';$State.Target=$Pose.position;$State.FirstSequence=[long]$Pose.seq;$State.StartedUtc=$Now;$State.Acked=$false
-    }elseif($phase -cne $State.Phase -or -not(Test-GameplayRespawnPoint $Pose.position $State.Target) -or ($phase -ceq 'respawn' -and -not(Test-GameplayRespawnPoint $Pose.respawn_from $State.From))){throw 'Gameplay lifecycle target changed or replayed.'}
+    if($phase -cin 'dead','depart' -and ($State.Phase -ceq 'alive' -or ($State.Phase -cin 'respawn','arrive' -and $State.Acked))){
+        if($epoch -le $State.Epoch){throw 'Gameplay lifecycle epoch replayed.'}
+        $State.Epoch=$epoch;$State.Phase=$phase;$State.From=$Pose.position.PSObject.Copy();$State.Target=$State.From;$State.FirstSequence=[long]$Pose.seq;$State.StartedUtc=$Now;$State.Acked=$false
+    }elseif($epoch -ne $State.Epoch){throw 'Gameplay lifecycle epoch differs.'}
+    elseif(($phase -ceq 'respawn' -and $State.Phase -ceq 'dead') -or ($phase -ceq 'arrive' -and $State.Phase -ceq 'depart')){
+        if(-not $State.Acked -or -not(Test-GameplayRespawnPoint $Pose.respawn_from $State.From)){throw 'Gameplay relocation lacks an acknowledged frozen origin.'}
+        $State.Phase=$phase;$State.Target=$Pose.position.PSObject.Copy();$State.FirstSequence=[long]$Pose.seq;$State.StartedUtc=$Now;$State.Acked=$false
+    }elseif($phase -cne $State.Phase -or -not(Test-GameplayRespawnPoint $Pose.position $State.Target) -or ($phase -cin 'respawn','arrive' -and -not(Test-GameplayRespawnPoint $Pose.respawn_from $State.From))){throw 'Gameplay lifecycle target changed or replayed.'}
+    if($State.Phase -cin 'respawn','arrive' -and -not $State.Acked -and $Now-$State.StartedUtc -gt 2000){throw 'Gameplay relocation acknowledgement expired.'}
     $State.LastSequence=[long]$Pose.seq
-    if($State.Phase -ceq 'respawn' -and -not $State.Acked -and $Now-$State.StartedUtc -gt 2000){throw 'Gameplay respawn acknowledgement expired.'}
+    # The producer coalesces poses. A receipt in a sequence gap is never
+    # evidence that this host actually dispatched the pose.
+    if(-not $State.Acked){[void]$State.PendingSequences.Add($State.LastSequence)}
 }
 function Accept-GameplayRespawnReceipt($State,$Receipt,$Identity,[long]$Now){
-    if($State.Phase -ceq 'alive' -or $State.Acked -or -not(Test-GameplayHostNumber $Receipt.schema) -or $Receipt.schema -ne 1 -or $Receipt.run -cne $Identity.Run -or $Receipt.event -cne 'lifecycle' -or $Receipt.result -cne 'applied' -or $Receipt.active -isnot [bool] -or -not $Receipt.active -or
-       $Receipt.lifecycle -cne $State.Phase -or -not(Test-GameplayHostNumber $Receipt.respawn_epoch) -or $Receipt.respawn_epoch -ne $State.Epoch -or -not(Test-GameplayHostNumber $Receipt.seq) -or $Receipt.seq -lt $State.FirstSequence -or $Receipt.seq -gt $State.LastSequence -or $Receipt.seq -ne [Math]::Floor($Receipt.seq) -or
+    if($State.Phase -ceq 'alive' -or $State.Acked -or -not(Test-GameplayHostNumber $Receipt.schema) -or $Receipt.schema -ne 1 -or
+       $Receipt.run -isnot [string] -or !$Receipt.run.Equals($Identity.Run) -or $Receipt.event -isnot [string] -or !$Receipt.event.Equals('lifecycle') -or $Receipt.result -isnot [string] -or !$Receipt.result.Equals('applied') -or $Receipt.active -isnot [bool] -or -not $Receipt.active -or
+       $Receipt.lifecycle -isnot [string] -or !$Receipt.lifecycle.Equals($State.Phase) -or -not(Test-GameplayHostNumber $Receipt.respawn_epoch) -or $Receipt.respawn_epoch -ne $State.Epoch -or -not(Test-GameplayHostNumber $Receipt.seq) -or $Receipt.seq -lt $State.FirstSequence -or $Receipt.seq -gt $State.LastSequence -or $Receipt.seq -ne [Math]::Floor($Receipt.seq) -or -not $State.PendingSequences.Contains([long]$Receipt.seq) -or
        -not(Test-GameplayHostNumber $Receipt.applied_seq) -or $Receipt.applied_seq -ne $Receipt.seq -or -not(Test-GameplayHostNumber $Receipt.pose_seq) -or $Receipt.pose_seq -ne $Receipt.seq -or
-       -not(Test-GameplayRespawnNativePoint $Receipt.from $State.From) -or -not(Test-GameplayRespawnNativePoint $Receipt.target $State.Target) -or ($State.Phase -ceq 'respawn' -and $Now-$State.StartedUtc -gt 2000)){throw 'Native gameplay lifecycle acknowledgement differs or replayed.'}
-    if(-not(Test-GameplayRespawnNativePoint $Receipt.player $State.Target)){throw 'Native respawn position was not verified.'}
+       -not(Test-GameplayRespawnNativePoint $Receipt.from $State.From) -or -not(Test-GameplayRespawnNativePoint $Receipt.target $State.Target) -or ($State.Phase -cin 'respawn','arrive' -and $Now-$State.StartedUtc -gt 2000)){throw 'Native gameplay lifecycle acknowledgement differs or replayed.'}
+    if(-not(Test-GameplayRespawnNativePoint $Receipt.player $State.Target)){throw 'Native relocation position was not verified.'}
+    $State.PendingSequences.Clear()
     $State.Acked=$true
     return [ordered]@{schema=1;kind='minecome_gameplay_respawn_ack_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;lifecycle=$State.Phase;respawn_epoch=$State.Epoch;from=$State.From;target=$State.Target;utc_ms=$Now}
 }
@@ -913,9 +925,17 @@ function Get-GameplayMovementWorker {
                 # pose or block snapshot that uses newly installed collision.
                 if($TerrainState){$command=Get-GameplayTerrainCommands $TerrainState $utc $pose;if($command){$parts.Add((RejectWrapper $command))}}
                 if($pose -and $TerrainState -and -not(Test-GameplayTerrainPose $TerrainState $pose)){throw 'Gameplay pose leaves acknowledged terrain.'}
-                if($pose -and $pose.PSObject.Properties['lifecycle'] -and $pose.lifecycle -ceq 'respawn' -and -not $TerrainState -and
-                   (-not $Identity.PSObject.Properties['RespawnCoverage'] -or -not(Test-GameplayRespawnCoverage $Identity.RespawnCoverage $pose.position))){throw 'Gameplay respawn leaves captured cells.'}
-                if($pose){Update-GameplayRespawnHostPose $respawnState $pose $utc}
+                if($pose -and $pose.PSObject.Properties['lifecycle']){
+                    if($pose.lifecycle -ceq 'depart'){
+                        # Lua's regular velocity check needs a dispatched
+                        # predecessor without an aerial speed allowance.
+                        if(!$recentPoses.Count){throw 'Command travel lacks a prior live pose.'}
+                        $previous=$recentPoses.ToArray()[-1]
+                        if($previous.gliding -or $previous.PSObject.Properties['falling']){throw 'Command travel follows an aerial pose.'}
+                    }
+                    if($pose.lifecycle -cin 'respawn','arrive' -and -not $TerrainState -and
+                       (-not $Identity.PSObject.Properties['RespawnCoverage'] -or -not(Test-GameplayRespawnCoverage $Identity.RespawnCoverage $pose.position))){throw 'Gameplay relocation leaves captured cells.'}
+                }
                 if($BlocksState){$command=Get-GameplayBlocksCommands $BlocksState $utc;if($command){$parts.Add((RejectWrapper $command))}}
                 if($combatCommand){$parts.Add((RejectWrapper $combatCommand))}
                 if($pose){
@@ -929,6 +949,9 @@ function Get-GameplayMovementWorker {
                     if($receiptFailure){throw $receiptFailure}
                     if($Token.IsCancellationRequested){break}
                 }
+                # An early receipt must only acknowledge a previous batch.
+                # Validate the next lifecycle transition before dispatch.
+                if($pose){Update-GameplayRespawnHostPose $respawnState $pose $utc}
                 # When a direct reply has already landed, include a due
                 # camera in this pose batch even if it only became due
                 # during preparation. Never wait on a camera to send a pose.

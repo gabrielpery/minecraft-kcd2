@@ -1123,4 +1123,150 @@ test('nearby setter readback cannot acknowledge a lifecycle target',function()
  eq(life_pose(2,100,1.04,'dead',1),true);f:fire('tick',.11)
  eq(lifecycle_count(f),0);assert(f.position.x~=1.04);f:finishPerspective()
 end)
+local function travel_fixture(mode)
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,mode or 0),true);f:fire('tick',.01);f:fire('tick',.01)
+ return f
+end
+test('command travel freezes the admitted departure and applies one timer-owned arrival per epoch',function()
+ for _,mode in ipairs({0,1,2})do
+  local f=travel_fixture(mode)
+  eq(life_pose(2,100,1.1,'depart',1,nil,mode),true);f:fire('tick',.04)
+  eq(lifecycle_count(f),0);assert(f.position.x>1 and f.position.x<1.1)
+  eq(life_pose(3,150,1.1,'depart',1,nil,mode),true);f:fire('tick',.07)
+  eq(lifecycle_count(f),1);eq(f.position.x,1.1);assert(f.logs[#f.logs]:find('"lifecycle":"depart"',1,true))
+  eq(life_pose(4,200,1.1,'depart',1,nil,mode),true);f:fire('tick',.01);eq(lifecycle_count(f),1)
+  local writes=f.writes
+  eq(life_pose(5,250,8,'arrive',1,1.1,mode),true);eq(life_pose(6,300,8,'arrive',1,1.1,mode),true)
+  eq(f.writes,writes);f.body_visible=true;f:fire('tick',.01)
+  eq(f.position.x,8);eq(f.writes,writes+1);eq(lifecycle_count(f),2);eq(f.body_visible,false)
+  local line=f.logs[#f.logs];assert(line:find('"lifecycle":"arrive"',1,true));assert(line:find('"respawn_epoch":1',1,true))
+  assert(line:find('"applied_seq":6',1,true));assert(line:find('"from":{"x":1.1',1,true));assert(line:find('"target":{"x":8',1,true))
+  eq(life_pose(7,350,8,'arrive',1,1.1,mode),true);f:fire('tick',.01);eq(lifecycle_count(f),2);eq(f.writes,writes+1)
+  eq(f:pose(8,400,8.2,2,3,mode),true);f:fire('tick',.11);eq(f.position.x,8.2)
+  f:finishPerspective()
+ end
+end)
+test('back-to-back travel and death share one epoch even across skipped ordinary poses',function()
+ local f=travel_fixture();local x=1
+ for epoch,phase in ipairs({'depart','depart','dead','depart','dead'})do
+  local target=9-x;local seq=2*epoch
+  eq(life_pose(seq,seq*100,x,phase,epoch),true);f:fire('tick',.11)
+  eq(life_pose(seq+1,seq*100+50,target,phase=='dead' and 'respawn' or 'arrive',epoch,x),true);f:fire('tick',.01)
+  eq(lifecycle_count(f),2*epoch);eq(f.writes,epoch);eq(f.position.x,target);x=target
+ end
+ f:finishPerspective()
+end)
+test('travel rejects unpaired, changed, replayed or premature poses without moving',function()
+ for _,case in ipairs({
+  {'arrive',1,1}, {'depart',1,1}, {'depart',0}, {'depart',1.5}, {'depart',1,nil,8},
+ })do
+  local f=travel_fixture()
+  eq(life_pose(2,100,case[4] or 1,case[1],case[2],case[3]),false)
+  eq(f.writes,0);eq(f:activeTimers(),0)
+ end
+ for _,case in ipairs({
+  {'depart','respawn',1,1,8}, {'dead','arrive',1,1,8}, {'dead','depart',2,nil,1},
+  {'depart','arrive',1,nil,8}, {'depart','arrive',1,1.00001,8}, {'depart','arrive',2,1,8},
+  {'depart','arrive',1,1,11}, {'depart','depart',1,nil,1.01}, {'depart','depart',2,nil,1},
+  {'depart','dead',1,nil,1}, {'depart',nil,nil,nil,1},
+ })do
+  local f=travel_fixture();eq(life_pose(2,100,1,case[1],1),true);f:fire('tick',.11)
+  eq(life_pose(3,200,case[5],case[2],case[3],case[4]),false)
+  eq(lifecycle_count(f),1);eq(f.writes,0);eq(f:activeTimers(),0)
+ end
+ for _,scenario in ipairs({'before_depart_ack','before_arrive_ack','new_epoch_too_soon','change_target','change_from',
+   'repeat_dead','stale_depart','stale_after_ordinary','stale_after_respawn','resume_speed'})do
+  local f=travel_fixture();local good
+  local death=scenario=='stale_after_respawn'
+  eq(life_pose(2,100,1,death and 'dead' or 'depart',3),true)
+  if scenario=='before_depart_ack' then good=life_pose(3,200,8,'arrive',3,1)
+  else
+   f:fire('tick',.11);eq(life_pose(3,200,8,death and 'respawn' or 'arrive',3,1),true)
+   if scenario=='before_arrive_ack' then good=f:pose(4,250,8,2,3,0)
+   elseif scenario=='new_epoch_too_soon' then good=life_pose(4,250,8,'depart',4)
+   else
+    f:fire('tick',.01)
+    if scenario=='change_target' then good=life_pose(4,250,8.01,'arrive',3,1)
+    elseif scenario=='change_from' then good=life_pose(4,250,8,'arrive',3,1.01)
+    elseif scenario=='repeat_dead' then good=life_pose(4,250,8,'dead',3)
+    elseif scenario=='stale_depart' then good=life_pose(4,250,8,'depart',2)
+    elseif scenario=='resume_speed' then good=f:pose(4,210,1,2,3,0)
+    else eq(f:pose(4,250,8,2,3,0),true);good=life_pose(5,300,8,'depart',3)end
+   end
+  end
+  eq(good,false);eq(f:activeTimers(),0);eq(f.writes,math.max(0,lifecycle_count(f)-1))
+ end
+end)
+test('travel requires a prior live pose and rejects airborne transitions and diagnostic profiles',function()
+ local f=perspective_fixture();f:beginPerspective(true);eq(life_pose(1,0,1,'depart',1),false);eq(f.writes,0)
+ f=fixture();f:begin();f:pose(1,0,1,2,3);eq(MineCome.GameplayMovementPose(A,2,100,1,2,3,nil,nil,'depart',1),false)
+ for _,phase in ipairs({'prior','depart','arrive'})do
+  for _,glide in ipairs({true,false})do
+   f=travel_fixture()
+   if phase=='arrive' then eq(life_pose(2,100,1,'depart',1),true);f:fire('tick',.11)end
+   local prior=phase=='prior';local from=phase=='arrive'
+   local accepted=MineCome.GameplayMovementPose(A,3,200,from and 8 or 1,2,3,0,1,
+    not prior and phase or nil,not prior and 1 or nil,from and 1 or nil,from and 2 or nil,from and 3 or nil,glide and .4 or 1.62,glide,not glide)
+   eq(accepted,prior)
+   if prior then eq(life_pose(4,250,1,'depart',1),false)end
+   eq(f:activeTimers(),0);eq(f.writes,0)
+  end
+ end
+end)
+test('an arrival still needs an exact origin, fresh pose, current geometry generation and live lease',function()
+ -- First departure is at zero. A tiny nonzero coordinate can have a
+ -- squared distance of zero on both float and double Lua builds.
+ local tiny=1e-200;if tiny==0 then tiny=1e-25 end
+ for _,case in ipairs({
+  {2,200,2,0,2,3,'sequence_replayed_or_invalid'},
+  {3,100,2,0,2,3,'source_time_invalid'},
+  {3,200,1,0,2,3,'camera_geometry_generation_invalid'},
+  {3,200,2,tiny,2,3,'arrival_identity_changed'},
+  {3,200,2,0,2.01,3,'arrival_identity_changed'},
+  {3,200,2,0,2,3.01,'arrival_identity_changed'},
+  {3,200,2,0,nil,3,'arrival_identity_changed'},
+  {3,200,2,0,2,3,'source_lease_expired'},
+ })do
+  local f=travel_fixture()
+  eq(MineCome.GameplayMovementPose(A,2,100,0,2,3,0,2,'depart',1),true);f:fire('tick',.11)
+  if case[7]=='source_lease_expired' then f.time=f.time+.4 end
+  eq(MineCome.GameplayMovementPose(A,case[1],case[2],8,2,3,0,case[3],'arrive',1,case[4],case[5],case[6]),false)
+  f:lastReason(case[7]);eq(lifecycle_count(f),1);eq(f.position.x,0);eq(f:activeTimers(),0)
+ end
+end)
+test('an aborted, failed or inexact arrival cannot emit an applied receipt',function()
+ for _,fault in ipairs({'end','dead','changed','stale','write','timeout'})do
+  local f=travel_fixture();eq(life_pose(2,100,1,'depart',1),true);f:fire('tick',.11)
+  eq(life_pose(3,200,8,'arrive',1,1),true)
+  if fault=='end' then f:finishPerspective();eq(f.writes,0)
+  elseif fault=='dead' then player.actor.IsDead=function()return true end;f:fire('tick',.01);f:lastReason('unsafe_player_state');eq(f.writes,0)
+  elseif fault=='changed' then
+   local draws=#f.body_draws;player.id=18;f:fire('tick',.01);f:finishPerspective()
+   f:lastReason('body_restore_failed:player_changed');eq(f.writes,0);eq(#f.body_draws,draws)
+  elseif fault=='stale' then f:fire('tick',.401);f:lastReason('source_lease_expired');eq(f.writes,0)
+  elseif fault=='write' then f.write_error=true;f:fire('tick',.01);f:lastReason('position_write_failed')
+  else
+   local setter=player.SetWorldPos;player.SetWorldPos=function(self,v)setter(self,v);f.position.x=f.position.x+.00002 end
+   for i=4,22 do f:fire('tick',.1);eq(life_pose(i,i*100,8,'arrive',1,1),true)end
+   f:fire('tick',.11);f:lastReason('arrival_ack_expired')
+  end
+  eq(f:activeTimers(),0);eq(lifecycle_count(f),1)
+ end
+end)
+test('distant command arrival tolerates only a brief previous head with the correct native camera',function()
+ for _,fault in ipairs({'none','expired','unrelated','camera'})do
+  local f=travel_fixture();eq(life_pose(2,100,1.1,'depart',1),true);f:fire('tick',.11)
+  local head=player.actor.GetHeadPos;local old=head();player.actor.GetHeadPos=function()return copy(old)end
+  eq(life_pose(3,200,8,'arrive',1,1.1),true);f:fire('tick',.01)
+  if fault=='unrelated' then old.y=old.y+1
+  elseif fault=='camera' then System.GetViewCameraPos=function()return copy(old)end end
+  f:fire('tick',fault=='expired' and .26 or .01)
+  if fault=='none' then
+   eq(MineCome.GameplayMovementCombatView(A).origin.x,8);player.actor.GetHeadPos=head;f:fire('tick',.01)
+   eq(MineCome._gameplay_movement.active.resume_head,nil);f:finishPerspective()
+  else f:lastReason(fault=='camera' and 'camera_unavailable' or 'head_camera_unavailable')end
+  eq(f:activeTimers(),0)
+ end
+end)
 print('PASS '..passed..' gameplay movement tests (simulated bindings)')
