@@ -253,7 +253,45 @@ sourceSets {
 }
 tasks.withType(JavaCompile).configureEach { options.release = 21 }
 
-// The Loom build process stays alive for the entire play session. Give G1
+// Resolve the same outputs and argument providers as Loom's runClient,
+// including its generated classpath argfile. Let the offline build exit
+// before the gameplay worker starts Java so Gradle needn't live with KCD2.
+// This path is only for our local, offline gameplay instance.
+if (project.hasProperty('minecomeGameplay')) {
+    def client = tasks.named('runClient')
+    tasks.register('prepareMineComeClient') {
+        String id = project.property('minecomeHudStreamRun').toString()
+        File instance = project.file(project.property('minecomeGameplayInstance')).canonicalFile
+        boolean offline = gradle.startParameter.offline
+        def file = project.layout.buildDirectory.file('loom-cache/argFiles/runClient').get().asFile
+        // A mapped TaskProvider would add runClient itself and start a
+        // second client. Take only its dependencies.
+        dependsOn { def task = client.get(); task.taskDependencies.getDependencies(task) }
+        doLast {
+            def run = client.get()
+            def userArgs = run.args.toList() + run.argumentProviders.collectMany { it.asArguments().toList() }
+            if (!offline || !(id ==~ /[a-f0-9]{32}/) ||
+                    run.mainClass.get() != 'net.fabricmc.devlaunchinjector.Main' ||
+                    userArgs != ['--username', 'MineComeLab'] || !run.jvmArgumentProviders.isEmpty()) {
+                throw new GradleException('Unexpected gameplay launch configuration.')
+            }
+            def args = run.jvmArguments.get() + run.allJvmArgs
+            if (!file.isFile() || args.count('@' + file.absolutePath) != 1) {
+                throw new GradleException('Loom did not prepare the expected classpath file.')
+            }
+            def plan = [instance: instance.path, vm: args, main: run.mainClass.get(), args: userArgs]
+            String json = groovy.json.JsonOutput.toJson(plan)
+            logger.lifecycle('MINECOME_CLIENT_' + id + '=' + json.getBytes('UTF-8').encodeBase64().toString())
+        }
+    }
+    gradle.taskGraph.whenReady { graph ->
+        if (graph.hasTask(':prepareMineComeClient') && graph.hasTask(':runClient')) {
+            throw new GradleException('Prepare and start the gameplay client separately.')
+        }
+    }
+}
+
+// Direct developer runs still keep the build process alive. Give G1
 // one chance to return build-time heap before it forks the client. This
 // runs in Gradle only, never in Minecraft, on a game tick or while playing.
 if (project.hasProperty('minecomeGameplay')) {

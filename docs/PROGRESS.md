@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-28
 
+## Gameplay launch memory
+
+The gameplay worker runs `prepareMineComeClient` offline in a
+single-use Gradle build. It resolves the pinned Loom client classpath
+and VM options and exits before Java starts in the owned instance.
+The worker checks the launch identity, keeps Java stdout and stderr,
+waits for the real client and reports its exit code. A task graph
+containing both preparation and `runClient` is rejected. Direct
+developer `runClient` invocations remain available.
+
+The old worker kept the wrapper and a warmed build daemon alive for
+the whole session. Together they used about 1 GiB of private memory
+during the isolated chest and mining tests. The new path had just
+the Minecraft JVM at resource and world readiness. A warm, unchanged
+source tree took 6.9 to 7.7 seconds to prepare in a fresh Gradle process.
+This trades some time against an already-running daemon on repeat starts.
+
+`scripts/Test-GameplayPersistence.ps1 -PreloadCheck` passed with a
+fresh world, safe cancellation preserving 20 save files and a normal
+reopen. `scripts/Test-GameplayClientLaunch.ps1` covers invalid plans.
+These are isolated Minecraft and launch checks. They do not establish
+foreground activation or measure KCD2 FPS.
+
 ## Chests
 
 The Play guest now accepts dry regular and trapped chests. Minecraft

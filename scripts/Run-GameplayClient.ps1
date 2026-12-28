@@ -19,7 +19,7 @@ if($Explore -or $Chat){$Blocks=$true};if($Blocks){$Movement=$true}
 $root=Split-Path -Parent $PSScriptRoot
 $env:JAVA_HOME=$JavaHome
 $env:GRADLE_USER_HOME=Join-Path $root 'minecraft/.gradle-user-home'
-$arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','runClient','--console=plain',
+$arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','--no-daemon','prepareMineComeClient','--console=plain',
  '-PminecomeGameplay',"-PminecomeGameplayInstance=$InstanceDirectory",
  "-PminecomeHudStreamDirectory=$(Join-Path $EvidenceDirectory 'capture')",
  "-PminecomeHudStreamRun=$Run","-PminecomeHudStreamTargetPid=$TargetPid",
@@ -120,7 +120,46 @@ if($Flight){$arguments+='-PminecomeGameplayFlight'}
 if($Hands){$arguments+='-PminecomeGameplayHands'};if($WorldBlocks){$arguments+='-PminecomeGameplayWorldBlocks'}
 if($Movement){if(-not $GroundPatchFile){throw 'Movement requires its persistent captured terrain file.'};$arguments+=@('-PminecomeGameplayMovement',"-PminecomeGameplayGroundFile=$GroundPatchFile")}
 $code=1
-try{& (Join-Path $root 'minecraft/gradlew.bat') @arguments; $code=$LASTEXITCODE}
+try{
+ . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+ . (Join-Path $PSScriptRoot 'GameplayClientLaunch.ps1')
+ $instance=Resolve-MineComeGameplayPath $InstanceDirectory
+ if(!$instance.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+    throw 'Gameplay instance must stay in the project.'
+ }
+ $timer=[Diagnostics.Stopwatch]::StartNew()
+ $prefix="MINECOME_CLIENT_$Run="
+ $payload=$null
+ & (Join-Path $root 'minecraft/gradlew.bat') @arguments | ForEach-Object {
+    if($_.StartsWith($prefix,[StringComparison]::Ordinal)){
+        if($null -ne $payload){throw 'Duplicate gameplay launch plan.'}
+        $payload=$_.Substring($prefix.Length)
+    }else{Write-Output $_}
+ }
+ if($LASTEXITCODE){throw "Offline client preparation exited with $LASTEXITCODE."}
+ $plan=ConvertFrom-MineComeClientPlan $payload $root $instance $Run (Join-Path $EvidenceDirectory 'capture') $TargetPid $TargetStart $Expires
+ $null=[IO.Directory]::CreateDirectory($instance)
+ $launch=[Diagnostics.ProcessStartInfo]::new((Join-Path $JavaHome 'bin/java.exe'))
+ $launch.UseShellExecute=$false
+ $launch.WorkingDirectory=$instance
+ $launch.CreateNoWindow=$true
+ $launch.RedirectStandardOutput=$true
+ $launch.RedirectStandardError=$true
+ $launch.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+ foreach($v in @($plan.vm)+@($plan.main)+@($plan.args)){$launch.ArgumentList.Add($v)}
+ Write-Output "GAMEPLAY_CLIENT_PREPARED elapsed_ms=$($timer.ElapsedMilliseconds)"
+ $process=[Diagnostics.Process]::Start($launch)
+ try{
+    # Drain both pipes concurrently without routing each Java log line
+    # through the PowerShell pipeline on every frame.
+    $outCopy=$process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
+    $errCopy=$process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
+    $process.WaitForExit()
+    $null=$outCopy.GetAwaiter().GetResult()
+    $null=$errCopy.GetAwaiter().GetResult()
+    $code=$process.ExitCode
+ }finally{$process.Dispose()}
+}
 finally{[ordered]@{run=$Run;exit_code=$code;ended_utc=[DateTime]::UtcNow.ToString('o')}|
  ConvertTo-Json|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'client-exit.json') -Encoding utf8NoBOM}
 exit $code

@@ -4,6 +4,13 @@ This development path reuses one Minecraft world and keeps the HUD session alive
 until explicit stop or loss of its peer. It has a separate protocol/profile from
 the bounded movement labs. It is not yet the complete [product](PRODUCT.md).
 
+The launcher prepares the Fabric client offline, then releases the
+build tools before starting Minecraft. This uses the same local player
+and classpath as the development client. A repeat launch still checks
+the sources and compiles any changes. In the evidence folder,
+`client.log` records `GAMEPLAY_CLIENT_PREPARED` and the elapsed
+preparation time. See [launch memory](PROGRESS.md#gameplay-launch-memory).
+
 The default save is
 `runtime/gameplay/instance/saves/MineCome-Gameplay`. Its ownership marker holds a
 stable world UUID. A new world starts in Creative, Normal difficulty, with commands
