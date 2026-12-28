@@ -574,6 +574,24 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Double-height doors
+
+Play implements door placement, power and opening either half on all 20
+materials. The KCD2 terrain supplies support to the lower panel only. Both
+cells must be available, collision-free and inside the admitted area.
+Checkpoints require a matched pair with identical facing, hinge and power.
+
+`scripts/Test-GameplayDoors.ps1` passed in isolated Minecraft. It checked
+1,280 registered states, a low ceiling refusal with the stone preserved,
+opposite hinge choices, opening an oak door from the top, powering an iron
+door, and saving both open. On the command-free restart it removed power,
+closed the oak door from below, and broke the iron and oak doors from
+opposite halves. Ten frames covered both stages. Cleanup left zero owned
+positions and no world pixels. Tests rejected incomplete saves and checked
+door reservations against falling anvils. All six Minecraft anvil cases
+also passed, including a real fall and landing. The new controls still need
+live KCD2 coverage.
+
 ## Fence gates and trapdoors
 
 Implemented and compiled dry gate and trapdoor placement and use for Play.

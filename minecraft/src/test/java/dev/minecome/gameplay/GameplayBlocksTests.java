@@ -141,6 +141,7 @@ public final class GameplayBlocksTests {
         renderChunkTests();
         repeaterTests();
         hingeTests();
+        doorTests(root);
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
@@ -152,7 +153,7 @@ public final class GameplayBlocksTests {
         String trap="minecraft:copper_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged=false]";
         String iron=trap.replace("copper","iron"),power=iron.replace("open=false,powered=false","open=true,powered=true");
         var palette=GameplayBlocksPalette.blockIds();
-        check(GameplayHinges.IDS.size()==31&&palette.containsAll(GameplayHinges.IDS),"All woods, iron and copper registered");
+        check(GameplayHinges.IDS.size()==51&&palette.containsAll(GameplayHinges.IDS),"All woods, iron and copper registered");
         check(GameplayHinges.toggled(gate,open)&&GameplayHinges.toggled(open,gate)&&GameplayHinges.toggled(gate,reversed)&&
                 !GameplayHinges.toggled(reversed,gate)&&!GameplayHinges.toggled(gate,open.replace("north","east")),
                 "Opening a gate from behind flips facing on its axis, never on close");
@@ -180,6 +181,41 @@ public final class GameplayBlocksTests {
                 trap.replace("open=false","open=False"),gate.replace("north","up"),gate.replace("oak","iron"),
                 gate.replace("in_wall=false,",""),gate.replace("powered=false","open=false,powered=false")))
             check(!GameplayBlocksPalette.supportsState(bad),"Noncanonical opening "+bad);
+    }
+    private static void doorTests(Path root)throws Exception{
+        String oak="minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]";
+        String open=oak.replace("open=false","open=true");
+        String upper=oak.replace("lower","upper");
+        String copper=oak.replace("oak","copper");
+        String iron=oak.replace("oak","iron");
+        check(GameplayHinges.lower(oak)&&GameplayHinges.cells(oak)==2&&GameplayHinges.cells(upper)==2&&
+                GameplayHinges.cells("minecraft:iron_trapdoor")==1&&GameplayHinges.cells("minecraft:stone")==1,
+                "One placement reserves both door panels");
+        check(GameplayHinges.mate(oak).equals(upper)&&GameplayHinges.mate(upper).equals(oak)&&
+                GameplayHinges.mate("minecraft:iron_trapdoor")==null,"Exact counterpart preserves hinge and orientation");
+        check(!GameplayBlocks.hasBuildingRoom(4096,4095,0,2)&&GameplayBlocks.hasBuildingRoom(4096,4094,0,2)&&
+                !GameplayBlocks.hasBuildingRoom(4096,4094,1,2)&&!GameplayBlocks.hasBuildingRoom(4096,4094,0,3),
+                "Door and falling anvil cannot claim each other's reserved slots");
+        check(GameplayHinges.toggled(oak,open)&&!GameplayHinges.toggled(oak,open.replace("left","right"))&&
+                !GameplayHinges.toggled(oak,open.replace("east","west"))&&!GameplayHinges.toggled(oak,open.replace("lower","upper"))&&
+                !GameplayHinges.manual(iron)&&GameplayHinges.manual(copper),"Door clicks change only OPEN on hand-operated panels");
+        check(GameplayHinges.reconcile(copper,copper.replace("copper","exposed_copper"))&&
+                !GameplayHinges.reconcile(copper,copper.replace("copper","waxed_copper"))&&
+                GameplayHinges.placement(iron,iron.replace("open=false,powered=false","open=true,powered=true")),
+                "Door power and age transitions preserve block identity");
+        var save=GameplayWorld.prepare(root.resolve("door-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var bottom=new GameplayBlocksLedger.Cell(2,64,0);var top=new GameplayBlocksLedger.Cell(2,65,0);
+        reject(()->ledger.persist(1,Map.of(bottom,oak)),"A lower panel alone cannot be saved");
+        reject(()->ledger.persist(1,Map.of(top,upper)),"An upper panel alone cannot be saved");
+        for(var wrong:List.of(oak,"minecraft:stone",upper.replace("left","right"),upper.replace("open=false","open=true"),
+                upper.replace("east","west"),upper.replace("oak","birch")))
+            reject(()->ledger.persist(1,Map.of(bottom,oak,top,wrong)),"Mismatched door panels rejected");
+        var pair=Map.of(bottom,oak,top,upper);
+        ledger.persist(1,pair);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(pair),"Both panels reopen together");
+        Files.writeString(ledger.path,Files.readString(ledger.path).replace("half=upper","half=lower"));
+        reject(()->new GameplayBlocksLedger(save,SURFACE,true),"A corrupt second panel cannot be adopted on reopen");
     }
     private static void slotSyncTests(){
         for(long elapsed:List.of(0L,50_000_000L,99_999_999L)){

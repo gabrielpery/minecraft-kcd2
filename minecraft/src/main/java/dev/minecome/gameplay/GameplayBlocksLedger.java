@@ -53,6 +53,7 @@ final class GameplayBlocksLedger {
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
                 if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowed(surface,c)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
+            if(!validPairs(cells))throw new IOException("Unpaired saved door");
             initialStates=Map.copyOf(cells);initial=Set.copyOf(cells.keySet());persistedRevision=initialRevision;
         }catch(RuntimeException error){throw new IOException("Invalid persistent block ledger",error);}
     }
@@ -103,6 +104,17 @@ final class GameplayBlocksLedger {
             return GameplayBlocksPalette.sameContainer(before,after);
         return true;
     }
+    /** In Yarn 1.21.1 DoorBlock.onPlaced and getStateForNeighborUpdate,
+     * both cells share all properties except the double-block half. */
+    static boolean validPairs(Map<Cell,String> cells){
+        for(var entry:cells.entrySet()){
+            String name=entry.getValue(),mate=GameplayHinges.mate(name);
+            if(mate==null)continue;
+            var pos=entry.getKey().pos();
+            if(!mate.equals(cells.get(new Cell(GameplayHinges.lower(name)?pos.up():pos.down()))))return false;
+        }
+        return true;
+    }
     static JsonArray blocks(Set<Cell> cells){return blocks(stones(cells));}
     static Map<Cell,String> stones(Set<Cell> cells){
         var states=new HashMap<Cell,String>();
@@ -128,7 +140,7 @@ final class GameplayBlocksLedger {
         persist(revision,stones(cells));
     }
     JsonArray persist(long revision,Map<Cell,String> cells)throws IOException,InterruptedException {
-        if(revision<=persistedRevision||cells.size()>capacity||cells.entrySet().stream().anyMatch(e->!allowed(surface,e.getKey())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
+        if(revision<=persistedRevision||cells.size()>capacity||!validPairs(cells)||cells.entrySet().stream().anyMatch(e->!allowed(surface,e.getKey())||!supports(e.getValue())))throw new IOException("Unbounded, unsupported or regressed block checkpoint");
         save.verifyOwnership();if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>maxBytes||!Files.readString(path,StandardCharsets.UTF_8).equals(previous))throw new IOException("Block ledger changed outside session");
         JsonArray entries=blocks(cells);
         String next=json(revision,entries).toString();

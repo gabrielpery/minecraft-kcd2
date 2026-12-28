@@ -348,6 +348,10 @@ public final class GameplaySession {
     }
     private boolean owns(MinecraftClient client){return ready&&!stopping&&client.world==world&&client.player==player&&client.getServer()==server&&client.isIntegratedServerRunning();}
     public static boolean preserveBlockBreaking(){var s=active;var client=MinecraftClient.getInstance();return s!=null&&s.blocks!=null&&s.owns(client)&&s.blocks.needsVanillaBreakPreserved(client);}
+    public static boolean doorFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
+        var s=active;var blocks=s==null?null:s.blocks;
+        return blocks!=null&&blocks.doorFloor(state,world,pos);
+    }
     public static boolean buttonFloor(net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.buttonFloor(world,pos);

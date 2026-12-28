@@ -1,6 +1,6 @@
 # Two isolated Creative launches. Recheck their receipts and captured pixels without starting another client.
 [CmdletBinding(DefaultParameterSetName='Launch')]
-param([switch]$Repeaters,[switch]$Entrances,[Parameter(ParameterSetName='Launch')][string]$JavaHome='C:/Program Files/Java/jdk-24',
+param([switch]$Repeaters,[switch]$Entrances,[switch]$Doors,[Parameter(ParameterSetName='Launch')][string]$JavaHome='C:/Program Files/Java/jdk-24',
       [Parameter(ParameterSetName='Launch')][string]$ReceiverPath,
       [Parameter(ParameterSetName='Verify',Mandatory)][string]$VerifyEvidenceDirectory)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -12,14 +12,14 @@ if($PSVersionTable.PSVersion.Major -lt 7){
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 function Read-RedstoneFile([string]$Path){Get-Content -LiteralPath $Path -Raw|ConvertFrom-Json -Depth 36}
 function Get-RedstoneHash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
-if($Repeaters -and $Entrances){throw 'Choose a single redstone check.'}
+if(($Repeaters -and ($Entrances -or $Doors)) -or ($Doors -and $Entrances)){throw 'Choose a single redstone check.'}
 $verify=$PSCmdlet.ParameterSetName -eq 'Verify'
 if($verify){
  $directory=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path
 }else{
  . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
  $run=[guid]::NewGuid().ToString('N')
- $prefix=if($Entrances){'gameplay-gates-'}else{'gameplay-redstone-'}
+ $prefix=if($Doors){'gameplay-doors-'}elseif($Entrances){'gameplay-gates-'}else{'gameplay-redstone-'}
  $directory=Join-Path (Split-Path -Parent $PSScriptRoot) ('runtime/evidence/'+$prefix+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
  [void][IO.Directory]::CreateDirectory($directory)
  New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|
@@ -105,6 +105,25 @@ if($Entrances){
  $expected.wood_shut=$expected.wood_closed
  $expected.gate_shut=$expected.gate_closed
 }
+if($Doors){
+ $phases='redstone-doors','redstone-doors-resume'
+ $shut='minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]'
+ $open=$shut.Replace('open=false','open=true')
+ $iron=$shut.Replace('oak','iron').Replace('left','right')
+ $raised=$iron.Replace('false','true')
+ $expected=@{
+  blocked=@($air,$air,$air,$base,$air)
+  oak_shut=@($air,$air,$shut,$shut.Replace('lower','upper'),$air)
+  oak_open=@($air,$air,$open,$open.Replace('lower','upper'),$air)
+  iron_shut=@($iron,$iron.Replace('lower','upper'),$open,$open.Replace('lower','upper'),$air)
+  iron_open=@($raised,$raised.Replace('lower','upper'),$open,$open.Replace('lower','upper'),$power)
+  cleared=@($air)*5
+ }
+ $expected.resumed=$expected.iron_open
+ $expected.unpowered=$expected.iron_shut
+ $expected.iron_removed=$expected.oak_open
+ $expected.oak_closed=$expected.oak_shut
+}
 $proofs=@()
 foreach($phase in $phases){
  $d=Join-Path $directory $phase
@@ -131,15 +150,38 @@ foreach($phase in $phases){
  }
  # Historical saved results predate the 64 repeater states. New launches
  # must always prove the full installed registry.
- $registry=($verify -and !$Repeaters -and !$Entrances -and $f.registry_states_verified -eq 1635) -or
+ $registry=($verify -and !$Repeaters -and !$Entrances -and !$Doors -and $f.registry_states_verified -eq 1635) -or
     ($f.registry_states_verified -eq 1699 -and $f.registry_repeater_states_verified -eq 64)
  if($f.kind -cne 'minecome_gameplay_redstone_fixture_v1' -or $f.mode -cne $phase -or $f.result -cne 'passed' -or
     $f.failure -or $f.world_id -cne $s.world_id -or -not $f.actual_minecraft -or -not $f.standalone_scripted -or
     $f.native_input_verified -or $f.live_kcd_verified -or $f.direct_command_api_used -or $f.position_writes_used -or
     $f.registry_buttons_verified -ne 13 -or $f.registry_lever_states_verified -ne 24 -or
     $f.registry_wire_states_verified -ne 1296 -or !$registry -or
-    -not $f.power_verified -or (!$Repeaters -and !$Entrances -and !$f.gap_verified) -or -not $f.render_pixels_verified){throw "Invalid $phase scope or redstone proof."}
- if($Entrances){
+    -not $f.power_verified -or (!$Repeaters -and !$Entrances -and !$Doors -and !$f.gap_verified) -or -not $f.render_pixels_verified){throw "Invalid $phase scope or redstone proof."}
+ if($Doors){
+  $first=$phase -ceq $phases[0]
+  if($f.registry_door_states_verified -ne 1280 -or !$f.collision_verified -or $f.headroom_refused -ne $first -or
+     $b.door_toggles -ne 1 -or $b.rejections -ne [int]$first -or $b.cancellations){
+   throw "Unexpected door registry, collision, headroom or interaction in $phase."
+  }
+  if($first){
+   $names=@('blocked','oak_shut','oak_open','iron_shut','iron_open')
+   $items=@('stone','oak_door','iron_door','redstone_block')|ForEach-Object {"/item replace entity @s hotbar.0 with minecraft:$_"}
+   if($f.resume_verified -or $b.owned_count -ne 5 -or $b.ground_places -ne 4 -or $b.places -ne 5 -or $b.breaks -ne 2 -or
+      ($f.submitted_commands -join '|') -cne ($items -join '|') -or
+      $f.images[1].world_sha256 -ceq $f.images[2].world_sha256 -or $f.images[3].world_sha256 -ceq $f.images[4].world_sha256){
+    throw 'Expected protected headroom, a manual upper-half toggle and powered iron door.'
+   }
+  }else{
+   $names=@('resumed','unpowered','iron_removed','oak_closed','cleared')
+   if(!$f.resume_verified -or !$m.resume_position_restored -or $s.world_id -cne $proofs[0].world_id -or
+      $f.player_id -cne $proofs[0].player_id -or $s.run -ceq $proofs[0].run -or $b.owned_count -or $b.places -or
+      $b.breaks -ne 3 -or @($f.submitted_commands).Count -or $f.images[4].world_pixels -or
+      $f.images[2].world_sha256 -ceq $f.images[3].world_sha256){
+    throw 'Expected command-free reopen, a lower-half toggle and complete removal from either half.'
+   }
+  }
+ }elseif($Entrances){
   if($f.registry_access_states_verified -ne 992 -or $f.registry_waterlogged_refused -ne 640 -or !$f.collision_verified -or
      $b.gate_toggles -ne 1 -or $b.trapdoor_toggles -ne 1 -or $b.rejections -or $b.cancellations){
    throw "Unexpected gate or trapdoor coverage, collision or interaction in $phase."
@@ -206,10 +248,16 @@ foreach($phase in $phases){
  }
  for($i=0;$i -lt $names.Count;$i++){
   $name=$names[$i];$states=$expected[$name];$image=$f.images[$i];$step=$f.steps[$i];$meta=$image.metadata
-  if($states.Count -eq 5){$states=$states+@($air,$air,$air)}
+  if(!$Doors -and $states.Count -eq 5){$states=$states+@($air,$air,$air)}
   $count=@($states|Where-Object {$_ -cne $air}).Count
-  $isPowered=if($Entrances){$states[0] -ceq $raised}else{$states[0] -ceq $lit}
-  $remotePowered=!$Entrances -and $states[5] -ceq $lit
+  $isPowered=if($Entrances -or $Doors){$states[0] -ceq $raised}else{$states[0] -ceq $lit}
+  $remotePowered=$states.Count -gt 5 -and $states[5] -ceq $lit
+  if($Doors -and $count){
+   $target=$meta.outline_position
+   $y=if($name -cin 'unpowered','iron_removed','oak_closed'){64}else{65}
+   $z=if($name -cin 'iron_shut','iron_open','resumed','unpowered'){1}else{-2}
+   if($target.x -ne 2 -or $target.y -ne $y -or $target.z -ne $z){throw "Wrong door half under the crosshair for $name."}
+  }
   if(($step.states -join '|') -cne ($states -join '|') -or $step.powered -ne $isPowered -or $step.remote_powered -ne $remotePowered -or
      $meta.world_id -cne $s.world_id -or $meta.world_blocks_fixture_stage -cne $name -or
      $meta.rendered_world_blocks -ne $count -or $meta.world_block_outline -ne ($count -gt 0) -or
@@ -232,6 +280,12 @@ foreach($phase in $phases){
   $record.registry_access_states_verified=$f.registry_access_states_verified
   $record.registry_waterlogged_refused=$f.registry_waterlogged_refused
  }
+ if($Doors){
+  $record.door_toggles=$b.door_toggles
+  $record.collision_verified=$f.collision_verified
+  $record.headroom_refused=$f.headroom_refused
+  $record.registry_door_states_verified=$f.registry_door_states_verified
+ }
  $proofs+=$record
 }
 if(-not $verify){
@@ -239,5 +293,6 @@ if(-not $verify){
   scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;launches=$proofs}|
   ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
-if($Entrances){Write-Output "GAMEPLAY_GATES_PASS evidence=$directory"}
+if($Doors){Write-Output "GAMEPLAY_DOORS_PASS evidence=$directory"}
+elseif($Entrances){Write-Output "GAMEPLAY_GATES_PASS evidence=$directory"}
 else{Write-Output "GAMEPLAY_REDSTONE_PASS evidence=$directory"}

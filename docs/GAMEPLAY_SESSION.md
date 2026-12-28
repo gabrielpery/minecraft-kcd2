@@ -645,6 +645,13 @@ neighbors change; the renderer, selection outline and saved ledger follow those
 states. Their collision rises 1.5 blocks, including the portion above the visible
 model. Leads and native NPC interaction with these blocks remain unsupported.
 
+Place a full-height door on captured ground or a solid Minecraft support.
+Leave two clear cells and two free slots in your construction budget.
+Minecraft chooses the hinge from where you click and nearby blocks. Either
+panel can open a wooden or copper door. Power either half to operate an iron
+door. Breaking either panel removes both. Use `scripts/Test-GameplayDoors.ps1`
+for the isolated placement, power and save recovery check.
+
 Wooden fence gates fit into adjacent walls and open in the direction of use.
 Place dry trapdoors on the upper or lower half of a block face. Right-click to
 open wooden gates and wood or copper trapdoors. Sneak with a block in hand

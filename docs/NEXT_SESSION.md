@@ -64,7 +64,8 @@ The full turn and reload passed in isolated Minecraft. The KCD2 courtyard
 check stays at 60 blocks. Use the fixed 256-cell fixture for shader replay.
 
 [Gates and trapdoors](PROGRESS.md#fence-gates-and-trapdoors) passed a
-two-launch Minecraft test. The next related feature is two-cell doors.
+two-launch Minecraft test. [Two-cell doors](PROGRESS.md#double-height-doors)
+also passed placement and command-free reload in Minecraft.
 
 ## Performance checkpoint
 

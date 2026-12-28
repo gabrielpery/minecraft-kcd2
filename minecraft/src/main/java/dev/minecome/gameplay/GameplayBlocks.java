@@ -10,6 +10,8 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
 import net.minecraft.block.FenceGateBlock;
+import net.minecraft.block.DoorBlock;
+import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.block.TrapdoorBlock;
 import net.minecraft.block.WallMountedBlock;
 import net.minecraft.block.enums.BlockFace;
@@ -82,7 +84,7 @@ public final class GameplayBlocks {
         public boolean fresh(long utc,long now){return capturedUtcMs>0&&utc>=capturedUtcMs-50&&utc-capturedUtcMs<=300&&now>=observedAtNanos&&now-observedAtNanos<=300_000_000L;}
     }
     private record Selection(BlockPos target,BlockHitResult hit,boolean ground){}
-    private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,long at){}
+    private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,BlockPos doorMate,long at){}
     private record Intent(Plan plan,long dispatchedAt,boolean sendingTnt){
         Intent(Plan plan,long dispatchedAt){this(plan,dispatchedAt,false);}
     }
@@ -110,7 +112,10 @@ public final class GameplayBlocks {
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayBuildIndex build;
-    private void publishBuild(){build=new GameplayBuildIndex(serverCells);}
+    private void publishBuild(){
+        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door");
+        build=new GameplayBuildIndex(serverCells);
+    }
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
     // checks the loaded ring and exact coordinates. false returns null on
     // a miss (bytecode 43-54), without substituting the empty chunk.
@@ -138,7 +143,7 @@ public final class GameplayBlocks {
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
-    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles;
+    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
     private long lastPlacementHintAt,earlyActions;
     private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
@@ -359,6 +364,8 @@ public final class GameplayBlocks {
     static String placementHint(String reason){
         if(reason==null)return null;
         return switch(reason){
+            case "door_headroom_blocked" -> "A door needs two clear blocks of height.";
+            case "door_requires_support" -> "Place a door on solid ground or a Minecraft block.";
             case "block_capacity" -> "Build limit reached. Break a block to free a space.";
             case "unsupported_block_item" -> "MineCome cannot place this block yet.";
             case "unsupported_placement_state" -> "Try a different orientation or support.";
@@ -390,7 +397,8 @@ public final class GameplayBlocks {
             var snapshot=build.states;
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
             int reserved=anvils==null?0:anvils.visible().size();
-            if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,false)){
+            boolean placingDoor=client.player.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock() instanceof DoorBlock;
+            if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
             var expected=action==1?placementState(client.player,selected):action==BLOCK_USE?state(client.world,selected.target()):"minecraft:air";
@@ -400,7 +408,8 @@ public final class GameplayBlocks {
                 lastResult="button_already_pressed";return;
             }
             int slot=client.player.getInventory().selectedSlot;var stack=client.player.getInventory().getStack(slot);
-            pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,now);
+            pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,
+                    doorMate(selected.target(),snapshot.get(cell(selected.target()))),now);
             var request=new Intent(pending,0);
             dispatched=false;breakCancelled=false;intent.set(request);lastResult="awaiting_server";
             if(worldBlocks)requestAdmission(client,request);
@@ -421,7 +430,8 @@ public final class GameplayBlocks {
         if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
             // A saved falling anvil can enter simulation between the render
             // thread's queue check and this authoritative observation.
-            if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),false))return false;
+            if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),
+                    GameplayHinges.cells(plan.expectedState())))return false;
             reservedPlacement=plan.id();
         }
         return true;
@@ -471,13 +481,15 @@ public final class GameplayBlocks {
             String actual=state(client.world,pending.selection().target());
             boolean exact=pending.action()==1||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
-            if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))){
+            if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
+                    doorConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
                 else if(pending.action()==BLOCK_USE){
                     if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
                     else if(GameplayBlocksPalette.repeaterState(pending.expectedState()))repeaterAdjustments++;
+                    else if(GameplayHinges.door(pending.expectedState()))doorToggles++;
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
@@ -630,11 +642,11 @@ public final class GameplayBlocks {
                 // nearest grid base. Only direct ground hits use this branch.
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
-                if(full||anvil(candidate)||candidate.getBlock() instanceof FenceGateBlock||
+                if(full||anvil(candidate)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
                         candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
-                    double height=candidate.isOf(Blocks.GRINDSTONE)?
+                    double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock?
                             surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
                     int y=GameplayBlocksLedger.surfaceBaseY(height);
                     target=target.withY(y);
@@ -693,15 +705,22 @@ public final class GameplayBlocks {
         return GameplayBlocksPalette.anvilState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
     }
     static boolean hasBuildingRoom(int capacity,int owned,int falling,boolean reserved){
-        return owned+(long)falling+(reserved?1:0)<capacity;
+        return hasBuildingRoom(capacity,owned,falling,reserved?2:1);
+    }
+    static boolean hasBuildingRoom(int capacity,int owned,int falling,int required){
+        return required>0&&owned+(long)falling+required<=capacity;
     }
     boolean canResumeAnvil(int falling){
         var request=intent.get();
         boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
-        return hasBuildingRoom(ledger.capacity,serverCells.size(),falling,reserved);
+        int held=reserved?GameplayHinges.cells(request.plan().expectedState()):0;
+        return hasBuildingRoom(ledger.capacity,serverCells.size(),falling,held+1);
     }
     boolean anvilDestination(BlockPos pos){
         var c=cell(pos);
+        var request=intent.get();
+        if(request!=null&&request.plan().action()==1&&GameplayHinges.lower(request.plan().expectedState())&&
+                placementAt(request.plan(),pos)!=null)return false;
         return canResumeAnvil(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
     }
     void landedAnvil(BlockPos pos,BlockState state){
@@ -722,6 +741,29 @@ public final class GameplayBlocks {
                 GameplayBlocksLedger.allowed(grid,cell(pos))&&GameplayChunks.loaded(world,pos)&&world.getBlockState(pos).isAir()&&
                 pos.getY()==GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
     }
+    /** Only the lower half may stand on virtual ground. Upper halves
+     * always need their real matching lower, including during a reload. */
+    public boolean doorFloor(BlockState state,WorldView world,BlockPos pos){
+        boolean host=world instanceof ServerWorld;
+        if(!worldBlocks||closing||failure.get()!=null||!(state.getBlock() instanceof DoorBlock)||
+                state.get(DoorBlock.HALF)!=DoubleBlockHalf.LOWER||
+                (host?server==null||!server.isOnThread()||world!=serverWorld:
+                    !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
+        var grid=surface;
+        if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
+                !GameplayBlocksLedger.allowed(grid,cell(pos.up()))||!GameplayChunks.loaded(world,pos)||
+                pos.getY()!=GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !world.getBlockState(pos.down()).isAir())return false;
+        var here=world.getBlockState(pos);
+        if(here.isAir()){
+            var player=host?serverPlayer:clientPlayer;
+            return player instanceof PlayerEntity owner&&owner.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock()==state.getBlock();
+        }
+        if(!here.isOf(state.getBlock())||here.get(DoorBlock.HALF)!=DoubleBlockHalf.LOWER)return false;
+        if(GameplayHinges.lower(build.states.get(cell(pos))))return true;
+        var p=intent.get();
+        return p!=null&&p.plan().action()==1&&GameplayHinges.lower(placementAt(p.plan(),pos));
+    }
     /** The sampled KCD floor has collision, but its Minecraft support cell
      * is AIR. Never supply side or ceiling support, or override a real block. */
     public boolean buttonFloor(WorldView world,BlockPos pos){
@@ -738,7 +780,8 @@ public final class GameplayBlocks {
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
-        return state.getBlock() instanceof FenceGateBlock||
+        return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
+            state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
             mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
@@ -794,6 +837,22 @@ public final class GameplayBlocks {
         return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
                 container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
+    private static BlockPos doorMate(BlockPos pos,String before){
+        if(!GameplayHinges.door(before))return null;
+        return GameplayHinges.lower(before)?pos.up():pos.down();
+    }
+    private static String placementAt(Plan plan,BlockPos position){
+        var target=plan.selection().target();
+        if(target.equals(position))return plan.expectedState();
+        return GameplayHinges.lower(plan.expectedState())&&target.up().equals(position)?GameplayHinges.mate(plan.expectedState()):null;
+    }
+    private static boolean doorConfirmed(World world,Plan plan,String actual){
+        var target=plan.selection().target();
+        if(plan.doorMate()!=null&&plan.action()==0)return world.getBlockState(plan.doorMate()).isAir();
+        if(!GameplayHinges.door(actual))return true;
+        var mate=GameplayHinges.lower(actual)?target.up():target.down();
+        return GameplayHinges.mate(actual).equals(state(world,mate));
+    }
     private static boolean useTargetMatches(Plan plan,String actual){
         return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual)||
                 GameplayBlocksPalette.sameRepeater(plan.expectedState(),actual);
@@ -847,6 +906,12 @@ public final class GameplayBlocks {
         if(action==1){if(!world.getBlockState(target).isAir()&&(!cells.contains(cell(target))||!supported(world.getBlockState(target))))throw new IllegalArgumentException("occupied_target");}
         else if(!cells.contains(cell(target))||!supported(world.getBlockState(target)))throw new IllegalArgumentException("unowned_target");
         var state=world.getBlockState(target);
+        if(action!=1&&state.getBlock() instanceof DoorBlock){
+            var actual=stateName(state);
+            var other=doorMate(target,actual);
+            if(other==null||!cells.contains(cell(other))||!GameplayHinges.mate(actual).equals(state(world,other)))
+                throw new IllegalArgumentException("incomplete_door");
+        }
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
         if(state.isOf(Blocks.ENCHANTING_TABLE)&&!enchantingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_enchanting_table");
@@ -877,12 +942,20 @@ public final class GameplayBlocks {
                             reason=admitted?"admitted":"server_selection_or_stack_changed";
                         }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
                     }
-                    else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
+                    else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&doorConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
                         if(plan.action()==BLOCK_USE){
                             if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
-                            if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();publishBuild();
+                            var target=plan.selection().target();
+                            if(plan.action()==1){
+                                serverCells.put(cell(target),targetState);
+                                if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
+                            }else{
+                                serverCells.remove(cell(target));serverBlockEntities.remove(cell(target));
+                                if(plan.doorMate()!=null)serverCells.remove(cell(plan.doorMate()));
+                            }
+                            revision++;confirmed=plan.id();publishBuild();
                         }
                     }
                 }
@@ -951,7 +1024,9 @@ public final class GameplayBlocks {
     }
     public boolean terrainCellAllowed(BlockView world,BlockPos position,boolean serverSide){
         if(world.getBlockState(position).isAir())return true;if(!supported(world.getBlockState(position)))return false;
-        var c=cell(position);if(build.states.containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&GameplayBlocksPalette.placementMatches(p.plan().expectedState(),state(world,position));
+        if(build.states.containsKey(cell(position)))return true;
+        var p=intent.get();
+        return p!=null&&p.plan().action()==1&&GameplayBlocksPalette.placementMatches(placementAt(p.plan(),position),state(world,position));
     }
     public double groundForFeet(BlockView world,double x,double y,double z,double half){
         double result=surface.groundForFeet(x,z,half);
@@ -1007,6 +1082,7 @@ public final class GameplayBlocks {
         j.addProperty("lever_toggles",leverToggles);
         j.addProperty("wire_toggles",wireToggles);
         j.addProperty("repeater_adjustments",repeaterAdjustments);
+        j.addProperty("door_toggles",doorToggles);
         j.addProperty("gate_toggles",gateToggles);
         j.addProperty("trapdoor_toggles",trapdoorToggles);
         j.addProperty("early_actions",earlyActions);
@@ -1045,6 +1121,23 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
+        if(item.getBlock() instanceof DoorBlock){
+            // Yarn 1.21.1+build.3 TallBlockItem.place (0..57) clears the
+            // upper cell before BlockItem.place. Never replace a different
+            // object there or allow a state component to split the pair.
+            var base=selected.target();var above=base.up();var world=player.getWorld();
+            var cells=build.states;
+            if(!GameplayBlocksLedger.allowed(surface,cell(above))||!GameplayChunks.loaded(world,above))
+                throw new IllegalArgumentException("outside_build_coverage_or_reach");
+            if(!world.getBlockState(above).isAir()||cells.containsKey(cell(above)))
+                throw new IllegalArgumentException("door_headroom_blocked");
+            if(!world.getBlockState(base).isAir()||cells.containsKey(cell(base)))
+                throw new IllegalArgumentException("occupied_target");
+            if(!selected.ground()&&(!cells.containsKey(cell(base.down()))||
+                    !world.getBlockState(base.down()).isSideSolidFullSquare(world,base.down(),Direction.UP)))
+                throw new IllegalArgumentException("door_requires_support");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_door_override");
+        }
         // Yarn 1.21.1+build.3 Items registers REDSTONE as an AliasedBlockItem
         // for REDSTONE_WIRE. Keep the vanilla stack and placement packet.
         boolean gate=item.getBlock()==Blocks.REPEATER;
@@ -1063,6 +1156,13 @@ public final class GameplayBlocks {
         if(!context.canPlace())throw new IllegalArgumentException("occupied_target");
         var state=item.getBlock().getPlacementState(context);
         if(state==null||!state.canPlaceAt(player.getWorld(),context.getBlockPos())||!player.getWorld().canPlace(state,context.getBlockPos(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");
+        if(state.getBlock() instanceof DoorBlock){
+            // DoorBlock.onPlaced (0..23) writes a copy with only HALF
+            // changed. Check collisions with both panels before dispatch.
+            if(state.get(DoorBlock.HALF)!=DoubleBlockHalf.LOWER||
+                    !player.getWorld().canPlace(state.with(DoorBlock.HALF,DoubleBlockHalf.UPPER),selected.target().up(),ShapeContext.of(player)))
+                throw new IllegalArgumentException("door_headroom_blocked");
+        }
         // Pinned BlockItem.placeFromNbt applies BLOCK_STATE after ordinary
         // placement (runtime/evidence/world-blocks-source-20261106/BlockItem.txt).
         // Predict that same vanilla override, including command-created log axes.
