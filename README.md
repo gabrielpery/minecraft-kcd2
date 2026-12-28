@@ -201,6 +201,10 @@ W, surface with Space and dive with Shift.
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
 
+**[Oak and birch trees](docs/GAMEPLAY_SESSION.md#trees)** grow from
+saplings planted on Minecraft dirt. Harvest the logs and craft planks
+in your inventory.
+
 **[Farming](docs/GAMEPLAY_SESSION.md#farming)** works on Minecraft dirt you
 place. Till it with a hoe and plant wheat, beetroot, carrots or potatoes.
 Bone meal speeds growth. To eat a carrot or potato, aim away from the tilled plot.

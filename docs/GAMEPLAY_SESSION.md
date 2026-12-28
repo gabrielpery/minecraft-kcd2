@@ -734,7 +734,7 @@ block may sit above uneven ground because placement remains grid-aligned.
 Clear glass blocks and dry glass panes let you see through the window.
 Panes join other panes, iron bars and compatible solids. Removing a neighbor
 updates the shape and collision. See [the window check](PROGRESS.md#windows-and-bars).
-Stained and tinted glass and leaves remain excluded. See [water and irrigation](#water-and-irrigation) for waterlogged shapes.
+Stained and tinted glass remain excluded. See [water and irrigation](#water-and-irrigation) for waterlogged shapes.
 Play tracks **4,096 placed blocks per save** across all captured terrain.
 When the build is full, mine one of its blocks before placing another.
 Leaving the area unloads the blocks and keeps their places reserved.
@@ -2146,6 +2146,25 @@ Aim at a placed Minecraft block and right-click with the tool in your main hand.
 Minecraft applies the item costs and durability. These actions work on
 your Minecraft construction. They leave KCD2 trees and terrain intact.
 Run `scripts/Test-GameplayBlockTools.ps1` to check a Survival save and reopen.
+
+## Trees
+
+Place a dirt block, plant an oak or birch sapling on top, then give it
+light and space. Wait for growth or use bone meal. A single application
+can be consumed without visibly changing the plant. Harvest wood with
+an axe, pick up the log and put it in the inventory grid for four planks.
+
+Keep a five-by-five footprint clear around the trunk, with eight blocks
+of height above the dirt. The sapling needs to be inside captured terrain
+with enough free build capacity for the tree. A large branching oak needs
+a wider clearing. If a selected tree cannot fit, Minecraft restores the
+sapling and can try again. Oak and birch leaves placed by hand keep their
+persistence. Generated leaves can decay normally when separated from logs.
+
+`./scripts/Test-GameplayOrchard.ps1` grows a birch with bone meal and
+chops a log. A second launch collects the saved drop and crafts planks.
+Use `-Oak` to exercise natural growth with accelerated random ticks in the
+disposable first launch.
 
 ## Farming
 

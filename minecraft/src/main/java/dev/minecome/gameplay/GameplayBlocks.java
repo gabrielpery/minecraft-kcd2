@@ -434,6 +434,8 @@ public final class GameplayBlocks {
             case "solid_bucket_face_required" -> "Use a solid face or a dry slab, stair, wall, pane, bar or fence.";
             case "water_source_required" -> "Collect water from a source, not a current.";
             case "clear_water_cell_required" -> "Pour water into clear space above the ground.";
+            case "sapling_requires_dirt" -> "Plant saplings on a Minecraft dirt block.";
+            case "tree_space_required" -> "Leave clear space above and around the sapling.";
             case "door_headroom_blocked" -> "A door needs two clear blocks of height.";
             case "door_requires_support" -> "Place a door on solid ground or a Minecraft block.";
             case "block_capacity" -> "Build limit reached. Break a block to free a space.";
@@ -498,7 +500,7 @@ public final class GameplayBlocks {
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
-            if(action==1||bucket(action)||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
+            if(action==1||action==ITEM_USE||bucket(action)||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
         }
     }
     /** The same read-only preflight is used by the server tick and by an
@@ -514,7 +516,7 @@ public final class GameplayBlocks {
             if(!plan.edit().equals(GameplayBlockTools.use(blockTool(player),targetState)))return false;
             admittedEdit=plan;
         }
-        if(plan.action()==ITEM_USE&&GameplayCrops.crop(plan.expectedState())&&mealPlan!=plan.id()){
+        if(plan.action()==ITEM_USE&&(GameplayCrops.crop(plan.expectedState())||GameplayTreeParts.growable(plan.expectedState()))&&mealPlan!=plan.id()){
             mealPlan=plan.id();
             mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
         }
@@ -902,6 +904,39 @@ public final class GameplayBlocks {
         revision++;publishBuild();bucketDone=plan.id();
     }
 
+    private int treesGrown,treeCells,treeRefusals;
+    public boolean growTree(ServerWorld world,BlockPos root,net.minecraft.world.gen.feature.ConfiguredFeature<?,?> feature,
+                            java.util.function.BooleanSupplier generate){
+        if(world!=serverWorld)return generate.getAsBoolean();
+        if(!worldUpdatesReady(world)||currentPiston!=null)return false;
+        var sapling=serverCells.get(cell(root));
+        var room=GameplayTrees.selected(world,feature,sapling);
+        var request=intent.get();
+        boolean usingMeal=request!=null&&request.plan().action()==ITEM_USE&&request.plan().selection().target().equals(root)&&
+                GameplayTreeParts.growable(request.plan().expectedState());
+        int held=anvils==null?0:anvils.activeCount();
+        if(request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement)
+            held+=GameplayHinges.cells(request.plan().expectedState());
+        // SaplingGenerator already lifted the root. Permit a natural tick
+        // or the approved bone meal action, never a competing edit.
+        if(room==null||!room.fits(ledger.capacity,serverCells.size(),held)||
+                (!usingMeal&&reservedForAction(root))||!world.getBlockState(root).isAir()||
+                !GameplayTrees.clear(world,root,surface,room,serverCells,this::reservedForAction)){
+            treeRefusals++;return false;
+        }
+        if(!generate.getAsBoolean())return false;
+        try{
+            var actual=GameplayTrees.grown(world,root,room,sapling);
+            serverCells.putAll(actual);treesGrown++;treeCells+=actual.size();
+            revision++;publishBuild();
+        }catch(RuntimeException error){
+            // The structure has already been placed. Never ask vanilla
+            // to recreate the sapling inside a successfully grown log.
+            failure.compareAndSet(null,"Tree ownership: "+error);
+        }
+        return true;
+    }
+
     private final Set<BlockPos> pistonRefresh=new HashSet<>();
     private GameplayPistons.Move currentPiston;
     private int extensions,retractions,blocksPushed,pistonRefusals;
@@ -1045,6 +1080,14 @@ public final class GameplayBlocks {
             throw new IllegalArgumentException("farm_use_unavailable");
         var pos=hit.getBlockPos();
         if(player.getMainHandStack().isOf(Items.BONE_MEAL)){
+            if(GameplayTreeParts.growable(stateName(state))){
+                var owners=world.isClient?build.states:serverCells;
+                int held=anvils==null?0:world.isClient?anvils.visible().size():anvils.activeCount();
+                var room=GameplayTreeRoom.small(stateName(state));
+                if(!room.fits(ledger.capacity,owners.size(),held))throw new IllegalArgumentException("block_capacity");
+                if(!GameplayTrees.clear(world,pos,surface,room,owners,p->false))throw new IllegalArgumentException("tree_space_required");
+                return;
+            }
             if(!GameplayCrops.canGrow(stateName(state))||!GameplayChunks.loaded(world,pos.down())||
                     !world.getBlockState(pos.down()).isOf(Blocks.FARMLAND))
                 throw new IllegalArgumentException("growing_crop_required");
@@ -1354,7 +1397,7 @@ public final class GameplayBlocks {
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.edit()!=null)return plan.edit().after().equals(actual);
-        if(plan.action()==ITEM_USE)return GameplayCrops.useResult(plan.expectedState(),actual);
+        if(plan.action()==ITEM_USE)return GameplayCrops.useResult(plan.expectedState(),actual)||GameplayTreeParts.useResult(plan.expectedState(),actual);
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
         if(GameplayHinges.supported(plan.expectedState()))
             return GameplayHinges.toggled(plan.expectedState(),actual);
@@ -1672,6 +1715,7 @@ public final class GameplayBlocks {
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);
         j.addProperty("tillings",tillings);j.addProperty("fertilizations",fertilizations);
+        j.addProperty("trees_grown",treesGrown);j.addProperty("tree_cells",treeCells);j.addProperty("tree_refusals",treeRefusals);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
         j.add("ranged_use",rangedUse.evidence());j.add("rocket_use",rocketUse.evidence());
         j.addProperty("world_blocks",worldBlocks);
@@ -1708,6 +1752,13 @@ public final class GameplayBlocks {
                 if(!Objects.equals(stack.get(type),defaults.get(type)))
                     throw new IllegalArgumentException("invalid_container_override");
         }
+        if(item.getBlock() instanceof net.minecraft.block.SaplingBlock){
+            if(selected.ground()||!GameplayTrees.soil(player.getWorld(),selected.target(),build.states))
+                throw new IllegalArgumentException("sapling_requires_dirt");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_sapling_override");
+        }
+        if(item.getBlock() instanceof net.minecraft.block.LeavesBlock&&stack.get(DataComponentTypes.BLOCK_STATE)!=null)
+            throw new IllegalArgumentException("invalid_leaves_override");
         if(item.getBlock() instanceof net.minecraft.block.CropBlock){
             var below=selected.target().down();
             if(selected.ground()||!build.states.containsKey(cell(below))||!GameplayChunks.loaded(player.getWorld(),below)||

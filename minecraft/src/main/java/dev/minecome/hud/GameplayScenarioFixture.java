@@ -29,19 +29,25 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     record Sample<S>(long at,int tick,S state){}
     private record Shot(String name,HudReadback.Completed frame){}
 
-    static boolean supports(String mode){return mode.equals("swimming");}
+    static boolean supports(String mode){
+        return switch(mode){
+            case "swimming","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            default -> false;
+        };
+    }
     static GameplayScenarioFixture<?> create(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completion)throws IOException{
         if(!supports(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
                 !Boolean.getBoolean("minecome.gameplayStandalone"))throw new IllegalArgumentException("Standalone scenario required");
         var path=directory.toRealPath();
         save.verifyOwnership();
-        if(!save.newlyCreated()||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
+        if(save.newlyCreated()==mode.endsWith("-reopen")||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
                 Files.exists(path.resolve("gameplay-scenario-fixture.json"),LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("A fresh disposable save and evidence folder are required");
+            throw new IOException("Disposable scenario save and evidence folder differ");
         var setup=new Setup(mode,blocks,movement,save,identity,path,completion);
         GameplayScenarioFixture<?> scenario=switch(mode){
             case "swimming" -> new GameplaySwimmingFixture(setup);
+            case "orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> new GameplayOrchardFixture(setup);
             default -> throw new IllegalArgumentException("Unknown scenario");
         };
         var worker=new Thread(scenario::writeLoop,"MineComeScenario-"+mode);
@@ -145,6 +151,18 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         for(int key:codes)if(held.add(key))movement.event(c,event(1,key),now);
     }
     final void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
+    // Existing inspected HandledScreen coordinates, the same input path
+    // as GameplayCraftingFixture.click. No direct slot or recipe writes.
+    final void click(MinecraftClient c,int id,int button){
+        if(!(c.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> screen)||
+                screen.getScreenHandler()!=c.player.currentScreenHandler)throw new IllegalStateException("Unowned scenario screen");
+        var slot=screen.getScreenHandler().getSlot(id);
+        var origin=(dev.minecome.hud.mixin.HudHandledScreenAccessor)screen;
+        float x=(origin.minecome$originX()+slot.x+8f)/screen.width,y=(origin.minecome$originY()+slot.y+8f)/screen.height;
+        if(!(x>0&&x<1&&y>0&&y<1))throw new IllegalStateException("Slot center outside screen");
+        for(int kind=4;kind<=5;kind++)
+            ui.apply(c,new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,button,x,y,0));
+    }
     final void command(MinecraftClient c,String text){
         hold(c);movement.suspend(c);key(c,0xbf);
         if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("No chat screen");

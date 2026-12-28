@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Oak and birch trees
+
+Oak and birch saplings now grow into harvestable trees on player-placed
+dirt. Minecraft chooses the feature, shape and drops. The integration checks
+the loaded area, clearance and remaining build capacity before generation,
+then records the resulting logs and leaves together. This applies to random
+ticks as well as bone meal. Player-placed leaves keep their persistence.
+
+In the isolated Survival client, `Test-GameplayOrchard.ps1` grew a birch
+with three bone meal (7 logs and 54 leaf blocks). The `-Oak` run grew
+6 logs and 56 leaf blocks without bone meal using an accelerated random
+tick rate in a disposable world. Each run mined one log, closed with the
+drop still on the ground, reopened the save, picked it up and crafted four
+matching planks with an empty cursor and grid afterward. The tests covered
+ordinary trees. The larger branching oak has a separate clearance check
+and still needs a generated example. Neither run measured KCD2 rendering.
+
 ## Swimming in player-built water
 
 The movement boundary now distinguishes a vertical swim stroke from a ground

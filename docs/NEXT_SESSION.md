@@ -23,7 +23,9 @@ unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world
 palette now covers redstone blocks, lamps, buttons, levers, dust,
 repeaters, [comparators](GAMEPLAY_SESSION.md#comparators) and
 [pistons](GAMEPLAY_SESSION.md#pistons). It also supports
-[waterlogged building shapes](GAMEPLAY_SESSION.md#water-and-irrigation). Read the
+[waterlogged building shapes](GAMEPLAY_SESSION.md#water-and-irrigation),
+[swimming](PROGRESS.md#swimming-in-player-built-water) and
+[oak and birch trees](GAMEPLAY_SESSION.md#trees). Read the
 [Play checkpoint](PROGRESS.md#play-controls-terrain-and-redstone) before
 repeating any diagnostics. Use `Test-KcdExploration.ps1` and
 `Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended

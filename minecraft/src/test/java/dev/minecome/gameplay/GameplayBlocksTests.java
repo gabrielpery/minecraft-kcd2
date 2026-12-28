@@ -54,6 +54,27 @@ public final class GameplayBlocksTests {
     }
     public static void main(String[] args)throws Exception{
         if(Arrays.equals(args,new String[]{"benchmark"})){cameraBenchmark();return;}
+        checks+=GameplayTreePartsTests.run();
+        check(GameplayTreeRoom.small("minecraft:birch_sapling[stage=0]")==GameplayTreeRoom.BIRCH&&
+                GameplayTreeRoom.small("minecraft:oak_sapling[stage=1]")==GameplayTreeRoom.OAK&&
+                GameplayTreeRoom.small("minecraft:dirt")==null,"Only supported saplings select a crown");
+        for(var tree:GameplayTreeRoom.values()){
+            check(tree.fits(tree.reserve+4,3,2)&&!tree.fits(tree.reserve+3,3,2)&&
+                    !tree.fits(4096,Integer.MAX_VALUE,1),"Tree reserve includes root credit and pending edits");
+            check(tree.first(0,0)==0&&tree.first(1,0)==tree.lowest&&tree.first(-1,1)==tree.lowest,
+                    "Crown and trunk columns are distinct");
+        }
+        for(var species:List.of("oak","birch")){
+            String sapling="minecraft:"+species+"_sapling[stage=0]";
+            String leaves="minecraft:"+species+"_leaves[distance=1,persistent=false,waterlogged=false]";
+            check(GameplayBlocksPalette.supportsState(sapling)&&GameplayBlocksPalette.supportsState(leaves)&&
+                    GameplayBlocksLedger.canReconcileChange(sapling,sapling.replace("=0","=1"),false)&&
+                    !GameplayBlocksLedger.canReconcileChange(sapling,GameplayTreeParts.log(sapling),false),"Require growth receipt");
+            check(GameplayBlocksLedger.canReconcileChange(leaves,leaves.replace("=1","=7"),false)&&
+                    !GameplayBlocksLedger.canReconcileChange(leaves,leaves.replace("waterlogged=false","waterlogged=true"),false)&&
+                    !GameplayBlocksLedger.canReconcileChange(leaves,leaves.replace("persistent=false","persistent=true"),true),
+                    "Leaf distance never changes ownership, moisture or persistence");
+        }
         Path root=Files.createTempDirectory("minecome-gameplay-blocks-").toRealPath();
         var save=GameplayWorld.prepare(root.resolve("instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE);
