@@ -2259,8 +2259,10 @@ An empty bucket collects only a source. Flowing lava occupies build cells
 and stops at the edge of captured ground. Lava keeps its own heat and
 damage. Random ignition of nearby blocks is disabled in Play.
 
-To build a renewable cobblestone generator, use eight solid blocks, a
-stone stair, water and lava. This is the view from above with north at
+To build a renewable cobblestone generator with the Survival supplies,
+use eight dirt blocks, one oak stair, water and lava. Craft the stair at a
+crafting table using six oak planks in a staircase shape. Bring a wooden
+pickaxe or better. This is the view from above with north at
 the top. Each character is one cell. Leave the corners open.
 
 ```text
@@ -2271,7 +2273,7 @@ the top. Each character is one cell. Leave the corners open.
  #
 ```
 
-1. Place the stone rim marked `#` on level ground. At `S`, put a bottom
+1. Place the dirt rim marked `#` on level ground. At `S`, put a bottom
    stair facing north so its high side faces the middle. You can put
    the stair down before closing the rim.
 2. Waterlog the stair with a water bucket. The middle cell `.` should

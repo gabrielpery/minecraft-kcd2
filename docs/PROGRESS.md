@@ -1,5 +1,15 @@
 # MineCome progress — 2026-12-28
 
+## Early Survival cobblestone
+
+The [renewable generator](GAMEPLAY_SESSION.md#lava-and-cobblestone) now has an early-game
+recipe using eight dirt blocks, a waterlogged oak stair and lava. In
+isolated Minecraft, `Test-GameplayGenerator.ps1` verified every placed
+cell, both wooden pickaxe uses, regeneration after mining, cobblestone
+loot and the final obsidian reaction. The fixture supplies the finished
+materials and tools. This was a real client and integrated server run,
+without live KCD2. Evidence prefix `gameplay-generator-20261228-142403`.
+
 ## Mineral outcrops and survey
 
 Fresh Survival worlds opt into ore generation. Each admitted region can
