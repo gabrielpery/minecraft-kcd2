@@ -3,6 +3,13 @@
 #include "stream_channel.hpp"
 
 namespace minecome::hud::input {
+// The render thread can publish view axes before it samples the keys.
+// If the worker already drained that wake, queued input needs one of its own.
+// Compare producer counts (not the worker's read index); never wait or map here.
+inline void wake_after_input(HANDLE ready,std::uint64_t before,std::uint64_t after) noexcept {
+    if(ready&&before!=after)SetEvent(ready);
+}
+
 struct Status {
     Ack ack;
     std::uint64_t sequence=0,observed=0;

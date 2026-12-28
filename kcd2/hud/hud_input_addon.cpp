@@ -340,7 +340,7 @@ struct Service {
     std::atomic<std::uint64_t> worker_copies{0};
     // A coalescing wake only. The worker still owns all mapping I/O and
     // validates the same original timestamps and channel identities.
-    st::Handle view_ready{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
+    st::Handle work_ready{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
 #endif
     std::wstring config;
     std::atomic<bool> compatible{false}, terminal{false}, busy_request_preserves_lease{false};
@@ -917,8 +917,8 @@ struct Service {
 #endif
                 }
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-                if(view_ready && input_created && inputs.status().state==1){
-                    const HANDLE events[]={stop.value,view_ready.value,frame_ready.value};
+                if(work_ready && input_created && inputs.status().state==1){
+                    const HANDLE events[]={stop.value,work_ready.value,frame_ready.value};
                     const auto wake=WaitForMultipleObjects(frame_ready&&!skip_frame_wait?3:2,events,FALSE,5);
                     skip_frame_wait=false;
                     frame_woke=wake==WAIT_OBJECT_0+2;
@@ -1708,7 +1708,15 @@ struct InputFrame {
     bool composed=false;
     std::uint32_t composition_stage=0;
     ~InputFrame() {
-        try {capture_keyboard(runtime,state,composed,composition_stage);}
+        try {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+            const auto before=state.forwarded_events;
+#endif
+            capture_keyboard(runtime,state,composed,composition_stage);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+            ui::wake_after_input(service->work_ready.value,before,state.forwarded_events);
+#endif
+        }
         catch(...) {
             close_keyboard(runtime,ui::CloseCause::callback_exception);
 #ifdef MINECOME_HUD_LIVE_MOUSE
@@ -2051,7 +2059,7 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
     // supply draw axes. The original game-thread pose and aim remain separate.
     if(h.orientation_echo){
         input_signals.load()->publish_view({s.captured_unix_ms,warp->target_forward,warp->target_up});
-        if(service->view_ready)SetEvent(service->view_ready.value);
+        if(service->work_ready)SetEvent(service->work_ready.value);
     }
     runtime->set_uniform_value_float(state.depth_projection,s.ratio[0],s.ratio[1],s.far_metres,s.reversed?1.0f:0.0f);
     runtime->set_uniform_value_float(state.depth_nearest,s.nearest[0],s.nearest[1],s.nearest[2],s.nearest[3]);

@@ -456,7 +456,7 @@ function Get-GameplayMovementWorker {
         $hud=@{Begin=$null;Terminal=$null};$hudStarted=$false
         $recentPoses=[Collections.Generic.Queue[object]]::new(12)
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
-        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null
+        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false
                 LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
@@ -602,13 +602,14 @@ function Get-GameplayMovementWorker {
             if($AfterViewDispatch -and (!$ViewCall -or $requests.Count -ne 1 -or !$requests[0].Command.Contains($ViewCall))){throw 'View publication requires a standalone camera prefetch.'}
             foreach($request in $requests){
                 Assert-MineComeProbeContext $Context
-                # A split pose batch or the process check may have outlived
-                # the session. Never send the remaining camera batch then.
-                # Explicit cleanup calls have no ViewCall and still run.
-                if($ViewCall -and $directFile -and !$viewTiming.LogReplies){
-                    if($Token.IsCancellationRequested){return}
+                # Gate both the camera batch and any stride sent while its
+                # timer is pending. Explicit cleanup must still run on stop.
+                if($stage -eq 'running' -and $directFile -and !$viewTiming.LogReplies -and ($ViewCall -or $pendingViewRequest)){
+                    if($Token.IsCancellationRequested){$wire.DispatchCancelled=$true;return}
                     if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs -or
                        $stopwatch.Elapsed.TotalMilliseconds -ge $limit){throw 'Gameplay host identity expired.'}
+                    if($pendingViewRequest -and !$pendingViewRequest.Receipt -and
+                       $stopwatch.Elapsed.TotalMilliseconds -ge $pendingViewRequest.DeadlineAt){throw 'Native gameplay camera acknowledgement expired.'}
                 }
                 $wire.RequestCount++
                 $wire.MaxRequestPathLength=[Math]::Max($wire.MaxRequestPathLength,$request.PathAndQuery.Length)
@@ -849,7 +850,7 @@ function Get-GameplayMovementWorker {
                 if(-not $hud.Begin){throw 'No native stats visibility acknowledgement.'}
             }
             $stage='running';Publish
-            while(-not $Token.IsCancellationRequested){
+            :movementPass while(-not $Token.IsCancellationRequested){
                 $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$elapsed=$stopwatch.Elapsed.TotalMilliseconds
                 if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 # A prefetched view often arrived while the previous movement
@@ -917,10 +918,10 @@ function Get-GameplayMovementWorker {
                 if($pose){
                     $parts.Add((RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $WorldBlocks)))
                 }
-                # Parsing a new pose, terrain, and combat snapshots can take
-                # long enough for the prefetched camera to arrive. Check for
-                # new log bytes before another synchronous tools request.
-                if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and $log.Length -ne $cursor.LastLength){
+                # A prefetched log line or direct timer reply can arrive while
+                # validating a stride. Check before another synchronous request.
+                if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and
+                   ($log.Length -ne $cursor.LastLength -or ($directFile -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies))){
                     $receiptFailure=Accept-MovementReceipts @(Receipts)
                     if($receiptFailure){throw $receiptFailure}
                     if($Token.IsCancellationRequested){break}
@@ -943,7 +944,7 @@ function Get-GameplayMovementWorker {
                 if($parts.Count){
                     if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y,$startView)}
                     Send $parts.ToArray() $viewCall
-                    if($startView -and $null -eq $wire.RequestedUtc -and $Token.IsCancellationRequested){break}
+                    if($wire.DispatchCancelled){break}
                     if($pose){
                         if($recentPoses.Count -eq 12){$null=$recentPoses.Dequeue()}
                         $recentPoses.Enqueue($pose)
@@ -1026,6 +1027,13 @@ function Get-GameplayMovementWorker {
                     # on the next engine tick. Do not block it behind a log
                     # delimiter unless the direct reply really is late.
                     $directWait=$directFile -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies
+                    # The camera HTTP call has finished, but Lua can still be
+                    # waiting for the next game timer. Leave time for a normal
+                    # request, keeping the same pending camera and deadline.
+                    # Re-enter all pose, terrain and damage checks. A missed
+                    # hint adds no wait and never replaces the receipt poll.
+                    if($directWait -and $poseSignal -and $until-$stopwatch.Elapsed.TotalMilliseconds -ge 165 -and
+                       $poseSignal.TryTake()){continue movementPass}
                     $flushInterval=if($directWait){24}elseif($quickPoll){6}else{15}
                     if(-not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds-$pendingViewRequest.LastFlushAt -ge $flushInterval){
                         Send "System.LogAlways('[MineComeGameplayViewFlush] $run')"

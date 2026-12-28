@@ -289,6 +289,32 @@ struct Guest {
         std::memcpy(bytes+128,header.data(),128);check(ReleaseMutex(mutex.value)!=FALSE,"guest unlock");
     }
 };
+// Force the worker to consume the orientation hint before the end-of-frame
+// keyboard sample. The real auto-reset event must wake again without polling.
+void sampled_input_wake() {
+    ui::Mailbox queue;
+    st::Handle ready(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    const auto take=[&]{return WaitForSingleObject(ready.value,0);};
+    ui::Event event;
+    check(ready&&SetEvent(ready.value)&&take()==WAIT_OBJECT_0&&!queue.pop(event),
+        "orientation wake consumed before key capture");
+    ui::wake_after_input(ready.value,9,9);
+    check(take()==WAIT_TIMEOUT,"empty frame leaves the input worker idle");
+    const auto now=st::utc_ms();
+    check(queue.push({now,ui::Kind::key_down,0x57})&&queue.push({now,ui::Kind::key_up,0x57}),
+        "sampled W tap is in the render mailbox");
+    ui::wake_after_input(ready.value,9,11);
+    check(take()==WAIT_OBJECT_0&&take()==WAIT_TIMEOUT,"one immediate wake per captured input frame");
+    check(queue.pop(event)&&event.kind==ui::Kind::key_down&&event.code==0x57&&event.captured==now&&
+            queue.pop(event)&&event.kind==ui::Kind::key_up&&event.code==0x57&&event.captured==now&&!queue.pop(event),
+        "one wake preserves a complete ordered tap");
+    check(SetEvent(ready.value)&&queue.push({now,ui::Kind::key_down,0x44}),"orientation still pending");
+    ui::wake_after_input(ready.value,11,12);
+    check(take()==WAIT_OBJECT_0&&queue.pop(event)&&event.code==0x44&&take()==WAIT_TIMEOUT,
+        "pending orientation and input hints coalesce");
+    ui::wake_after_input(nullptr,12,13);
+}
+
 // Exercise the Play handoff through the real v6 Win32 mapping and wake
 // event. Simulate frame inputs here without reading the desktop or posting
 // keys to any window. A loading-screen press must never reach the guest.
@@ -442,4 +468,4 @@ void channels() {
 
 }
 }
-int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();play_activation();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}
+int main() {try{contract();background_receipts();offscreen_receipts();pointer_receipts();channels();sampled_input_wake();play_activation();std::cout<<"HUD_INPUT_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<"HUD_INPUT_TESTS FAIL "<<checks<<" "<<e.what()<<'\n';return 1;}}

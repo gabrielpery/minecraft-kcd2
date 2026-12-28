@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 namespace MineCome.Probes
 {
     // The validated snapshot remains authoritative. One per-run event lets a
-    // first stride interrupt the idle wait. A confirmed continuing stride
+    // first stride interrupt an idle or camera wait. A confirmed continuing stride
     // can also signal early in a mapped camera interval. No ordinary tick,
     // camera, position or identity is taken from this notification.
     public sealed class GameplayPoseSignal : IDisposable
@@ -34,6 +34,13 @@ namespace MineCome.Probes
             int which = WaitHandle.WaitAny(waits, milliseconds);
             if (which == 1) wakes++;
             else if (which == WaitHandle.WaitTimeout) timeouts++;
+        }
+        // Probe between camera receipt polls. A miss is not an idle timeout.
+        public bool TryTake()
+        {
+            if (WaitHandle.WaitAny(waits, 0) != 1) return false;
+            wakes++;
+            return true;
         }
         public object Counters() => new { wakes, timeouts };
         public void Dispose() => ready.Dispose();

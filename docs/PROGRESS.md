@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-28
 
+## Input delivery during camera waits
+
+The native Play add-on now wakes the input worker once after a frame
+queues events. If the camera wake has already been consumed, input no
+longer depends on the worker's next 5 ms poll. Empty frames do not
+produce another wake. A test with the render mailbox and real Windows
+event consumed the camera wake first and then delivered an ordered W tap.
+All 475 native input checks and 53 CTest targets passed.
+
+A committed stride can now interrupt a pending direct camera wait with
+at least 165 ms remaining. The movement host keeps the same camera
+request and deadline, rechecks cancellation and checks an arriving reply
+before dispatch. Urgent combat still takes priority. All 179 host checks
+passed. File and mapped fixtures withheld the reply until the new stride
+was sent. Cancellation during the process check suppressed that send.
+The loopback tools connection checks passed.
+
+The installed, unarmed `hud-play-input-20261228` development bundle
+matches the Release build. Play preflight selected automatic activation
+with the Minecraft cap at 60. The fresh-world check still requires
+12 GiB available RAM and 21 GiB free commit. These results don't
+measure physical input delay or confirm a two-game startup.
+
 ## Hoppers
 
 Play accepts the ten combinations of outlet direction and enabled state

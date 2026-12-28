@@ -119,12 +119,16 @@ try{
             Refuses {[MineCome.Probes.GameplayPoseSignal]::new('invalid',$cts.Token.WaitHandle)}
             $writer=[Threading.EventWaitHandle]::OpenExisting($name)
             [void]$writer.Set();[void]$writer.Set();$wake.Wait(25);$wake.Wait(1)
+            Require (!$wake.TryTake()) 'Empty camera poll manufactured a stride.'
+            [void]$writer.Set();[void]$writer.Set()
+            Require ($wake.TryTake() -and !$wake.TryTake()) 'Camera wait did not consume one coalesced stride.'
             $cts.Cancel();[void]$writer.Set();$wake.Wait(25)
+            Require (!$wake.TryTake()) 'Camera wait consumed a stride after cancellation.'
             $counts=$wake.Counters()
-            Require ($counts.wakes -eq 1 -and $counts.timeouts -eq 1) 'First stride must coalesce and give cancellation priority.'
+            Require ($counts.wakes -eq 2 -and $counts.timeouts -eq 1) 'Stride probes changed idle timeout or cancellation accounting.'
         }finally{if($writer){$writer.Dispose()};$wake.Dispose();$cts.Dispose()}
         Refuses {[Threading.EventWaitHandle]::OpenExisting($name)}
-        $passed+=4
+        $passed+=7
     }
     $tracker.Add(100020,100025,100028,0)
     $partial=$tracker.Run()
@@ -506,6 +510,10 @@ function Assert-MineComeProbeContext($Context){
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct_cancel' -and $request.Command -match "GameplayMovementSample\('[a-f0-9]+',3,true\)"){
         $Shared['FixtureCancel'].Cancel()
     }
+    if($WorldBlocks -and $Context.CancelStride -and $pendingViewRequest -and $request.Command.Contains('GameplayMovementPose(')){
+        $Shared['CancelledStride']=$request.Command
+        $Shared['FixtureCancel'].Cancel()
+    }
     if($WorldBlocks -and $Context.FixtureFault -eq 'projectile_wait' -and $request.Command.Contains('GameplayProjectileTrace')){
         $Shared['FixtureProjectileGuard']=[pscustomobject]@{Sequence=$pendingViewRequest.Sequence;DeadlineAt=$pendingViewRequest.DeadlineAt;RequestedUtcMs=$pendingViewRequest.RequestedUtcMs}
     }
@@ -518,6 +526,21 @@ function Assert-MineComeProbeContext($Context){
 }
 $script:originalPublish=${function:Publish-GameplayMovementView}
 $script:originalPoseRead=${function:Read-GameplayMovementPose}
+$script:originalViewRead=${function:Read-GameplayViewReply}
+$script:strideRequest=$null
+function Read-GameplayViewReply {
+    if($Context.FixtureFault -eq 'direct_stride' -and $pendingViewRequest -and
+       $pendingViewRequest.Sequence -eq 2 -and !$script:strideRequest){
+        # The pose was committed at the end of the HTTP exchange. Signal
+        # after the original camera wait starts, with only sample 1 visible.
+        $script:strideRequest=$pendingViewRequest
+        $script:strideDeadline=$pendingViewRequest.DeadlineAt
+        $script:strideSequence=$script:fixtureSequence
+        $writer=[Threading.EventWaitHandle]::OpenExisting('Local\MineComeFirstStride_'+$Identity.Run)
+        try{[void]$writer.Set()}finally{$writer.Dispose()}
+    }
+    & $script:originalViewRead @args
+}
 $script:queuedView=''
 function Read-GameplayMovementPose {
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $viewTiming.DirectReplies){
@@ -603,6 +626,17 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($TimeoutMilliseconds -ne 150 -or $AfterDispatch -or !$body.Contains('GameplayMovementPose(') -or
            ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){throw 'Unpaired pose request contract differs.'}
         $Shared['UnpairedCommand']=$body
+        if($Context.FixtureFault -eq 'direct_stride' -and $script:strideRequest -and !$Shared.ContainsKey('StrideCommand')){
+            if(![object]::ReferenceEquals($pendingViewRequest,$script:strideRequest) -or $pendingViewRequest.Receipt -or
+               $pendingViewRequest.DeadlineAt -ne $script:strideDeadline -or
+               $pendingViewRequest.RequestedUtcMs -ne $Shared['FixtureSamples']['2'].RequestedUtc -or
+               !$body.Contains("GameplayMovementPose('$($Identity.Run)',$script:strideSequence,")){
+                throw 'Stride changed the outstanding camera or bypassed the committed pose.'
+            }
+            $Shared['StrideCommand']=$body
+            # This timer only answers once the signalled stride has been sent.
+            [IO.File]::WriteAllText($directFile,$script:strideReply)
+        }
         if($Context.FailUnpaired -and $Shared.ContainsKey('ForcedUnpaired')){throw [TimeoutException]::new('simulated unpaired pose timeout')}
     }
     if($TimeoutMilliseconds -ne 150){
@@ -712,12 +746,14 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_memory','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
+        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_memory','direct_stride','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
            ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
             $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
             if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
             $directReply=Join-Path $Identity.CameraDirectory 'camera-reply.xml'
-            if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 4){
+            if($Context.FixtureFault -eq 'direct_stride' -and $r.seq -eq 2){
+                $script:strideReply='<Data sample="'+$encoded+'" />'
+            }elseif($Context.FixtureFault -eq 'direct' -and $r.seq -eq 4){
                 # First-stride camera reply written by a later native timer.
                 # The previous XML must not be accepted for this sequence.
                 $Shared['FixtureTimerSample']=$true
@@ -809,6 +845,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;seq=$script:fixtureSequence;utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();source_ms=$script:fixtureSequence*10;position=@{x=1.;y=2.;z=3.}}
     if($WorldBlocks){
         $p.perspective_request=$Context.FixturePerspective
+        if($Context.FixtureFault -eq 'direct_stride' -and $viewSequence -ge 2){$p.position.x=1.125}
         $p.camera_collision=[ordered]@{generation=1;complete=$true;origin=@{x=0.;y=0.;z=-64.};boxes=('000004000000001004100010'*$Context.FixtureBoxCount)}
         if($Context.FixtureCameraFault -in @('incomplete','completeness')){$p.camera_collision.complete=$false;$p.camera_collision.boxes=''}
         if($Context.FixtureCameraFault -eq 'regress'){$p.camera_collision.generation=2}
@@ -855,6 +892,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='direct_failed_http'},
+        @{Perspective=0;Fault='direct_stride'},@{Perspective=0;Fault='direct_stride';Memory=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;CancelStride=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
         @{Perspective=0;Fault='direct_memory';Memory=$true;FailUnpaired=$true},
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
@@ -873,7 +912,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
-        if($case.Fault -in @('direct','direct_memory','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
+        if($case.Fault -in @('direct','direct_memory','direct_stride','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             [IO.File]::Delete($reply)
             $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
         }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
@@ -892,7 +931,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $cameraFault=if($case.ContainsKey('CameraFault')){[string]$case['CameraFault']}else{''}
         $minimumPoses=if($boxCount -gt 32){[int][Math]::Ceiling($boxCount/32.0)+3}elseif($cameraFault){6}else{3}
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');CancelStride=$case.ContainsKey('CancelStride');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
@@ -1026,6 +1065,17 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             }else{
                 Require ($s.ViewTiming.DirectReplies -eq 1 -and !$s.ViewTiming.PreparedReplies -and $s.ViewTiming.LogReplies -ge 2) 'Fallback reused an old direct reply.'
             }
+        }elseif($context.CancelStride){
+            Require (!$s.Failure -and $shared.ContainsKey('CancelledStride') -and $commands -cnotcontains $shared['CancelledStride'] -and
+                $s.ViewCount -eq 1 -and $s.LastDisplacements[-1].X -eq 1 -and $s.Terminal.result -ceq 'explicit_stop') 'Cancellation at the stride process check leaked a pose or camera, or suppressed cleanup.'
+        }elseif($case.Fault -eq 'direct_stride'){
+            $sample=@($s.ViewTiming.Samples|Where-Object Sequence -eq 2)
+            Require (!$s.Failure -and $s.ViewCount -ge 3 -and $shared.ContainsKey('StrideCommand') -and
+                $shared['StrideCommand'].Contains(',1.125,2,3,') -and $s.ViewTiming.PoseWake.wakes -eq 1 -and
+                @($commands|Where-Object {$_ -ceq $shared['StrideCommand']}).Count -eq 1 -and
+                @($commands|Where-Object {$_.Contains("GameplayMovementSample('$($identity.Run)',2,true)")}).Count -eq 1 -and
+                $sample.Count -eq 1 -and $sample[0].Published -and $sample[0].AimPublished -and
+                $sample[0].RequestedUtcMs -eq $shared['FixtureSamples']['2'].RequestedUtc) "Stride stalled or replaced a delayed direct camera, mapped=$($case.ContainsKey('Memory')) failure=$($s.Failure)"
         }elseif($case.Fault -eq 'receipt_delay'){
             Require (-not $s.Failure -and $s.ViewCount -eq 1 -and $s.LastView.seq -ge 2) 'Late receipt did not exercise the original250ms publication limit.'
             $aim=Get-Content -LiteralPath $aimFile -Raw|ConvertFrom-Json;$view=Get-Content -LiteralPath $viewFile -Raw|ConvertFrom-Json
