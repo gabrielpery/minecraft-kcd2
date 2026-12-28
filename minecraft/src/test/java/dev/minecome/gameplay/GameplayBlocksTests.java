@@ -183,6 +183,9 @@ public final class GameplayBlocksTests {
         pistonTests(root);
         tntOwnershipTests();
         nearestSurfaceTests();
+        int layoutChecks=GameplayMineralLayoutTests.run();
+        System.out.println("GameplayMineralLayoutTests: "+layoutChecks+" checks passed");
+        checks+=layoutChecks;
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
     }
     private static void pistonTests(Path root)throws Exception{

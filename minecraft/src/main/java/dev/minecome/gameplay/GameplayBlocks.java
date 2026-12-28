@@ -145,6 +145,7 @@ public final class GameplayBlocks {
     }
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
+    private volatile GameplayMinerals minerals;
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
         if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, chest or piston");
@@ -248,6 +249,13 @@ public final class GameplayBlocks {
                 serverRespawns!=clientRespawns+1)throw new IllegalStateException("Block client respawn ownership changed");
         suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;finalStrike=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
+    }
+    public String survey(ServerPlayerEntity player,String kind){
+        if(server==null||!server.isOnThread()||serverPlayer!=player||player.getWorld()!=serverWorld||!ready())
+            throw new IllegalStateException("Survey requires the owning server");
+        var world=player.getServerWorld();
+        return GameplayMineralSurvey.find(serverCells,player.getX(),player.getY(),player.getZ(),kind,(c,name)->
+                GameplayChunks.loaded(world,c.pos())&&name.equals(state(world,c.pos())));
     }
     public int ownedCount(){return build.states.size();}
     public Set<BlockPos> ownedBlocks(){
@@ -1683,7 +1691,9 @@ public final class GameplayBlocks {
             if(server==null)server=source;if(server!=source)throw new IllegalStateException("Block server changed");
             var world=source.getOverworld();if(serverWorld==null)serverWorld=world;if(serverWorld!=world)throw new IllegalStateException("Block world changed");
             if(!serverInitialized){
-                reconcile(world,true,null);serverInitialized=true;
+                reconcile(world,true,null);
+                if(worldBlocks)minerals=GameplayMinerals.open(world,save);
+                serverInitialized=true;
             }
             save.onServerTick(source);
             var request=intent.get();long planId=0;boolean admitted=false;String reason="no_request",targetState="unknown";
@@ -1752,6 +1762,16 @@ public final class GameplayBlocks {
             if(request!=null&&request.sendingPlacement()&&request.plan().chestChange()!=null&&
                     request.plan().expectedState().equals(targetState))joining=request.plan().chestChange();
             reconcile(world,false,joining);
+            if(minerals!=null&&ready()&&serverPlayer instanceof ServerPlayerEntity owner&&request==null&&currentPiston==null&&intent.get()==null){
+                var movement=dev.minecome.hud.GameplaySession.commandMovement();
+                if(movement!=null&&movement.ready()&&surface==movement.surface()){
+                    var generated=minerals.grow(world,owner,surface,serverCells,
+                            ledger.capacity,anvils==null?0:anvils.activeCount());
+                    if(!generated.isEmpty()){
+                        serverCells.putAll(generated);revision++;publishBuild();
+                    }
+                }
+            }
             refreshPistons(world);
             if(anvils!=null)anvils.observe();
             tnt.observe(source);
@@ -1921,6 +1941,10 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
+        j.addProperty("mineral_sites",minerals==null?0:minerals.visited());
+        j.addProperty("new_mineral_sites",minerals==null?0:minerals.generated());
+        j.addProperty("mineral_blocks",minerals==null?0:minerals.blocks());
+        j.addProperty("mineral_attempts_deferred",minerals==null?0:minerals.deferred());
         j.addProperty("throw_uses",throwUses);j.addProperty("throw_refusals",throwRefusals);
         j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);

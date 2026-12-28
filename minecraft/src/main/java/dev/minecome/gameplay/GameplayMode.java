@@ -16,7 +16,7 @@ public final class GameplayMode {
         if(!Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))||
                 !Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))||
                 Boolean.parseBoolean(properties.getProperty("minecome.gameplayScriptedWorld","false"))||
-                !(standalone?Set.of("supplies","supplies-reopen").contains(fixture):fixture.isEmpty()))
+                !(standalone?Set.of("supplies","supplies-reopen","supplies-return","supplies-survey").contains(fixture):fixture.isEmpty()))
             throw new IllegalArgumentException("Survival start requires Play or its isolated supplies check");
         return true;
     }

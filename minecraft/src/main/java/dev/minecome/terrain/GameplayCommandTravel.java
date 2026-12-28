@@ -1,6 +1,7 @@
 package dev.minecome.terrain;
 
 import dev.minecome.gameplay.GameplayBlocks;
+import dev.minecome.gameplay.GameplayMineralSurvey;
 import dev.minecome.gameplay.GameplayLanding;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.Vec3d;
@@ -31,7 +32,11 @@ public final class GameplayCommandTravel {
     public static void register(){
         CommandRegistrationCallback.EVENT.register((dispatcher,registry,environment)->{
             if(!environment.integrated)return;
+            var query=literal("survey").executes(ctx->survey(ctx.getSource(),null));
+            for(String kind:GameplayMineralSurvey.KINDS)
+                query.then(literal(kind).executes(ctx->survey(ctx.getSource(),kind)));
             dispatcher.register(literal("minecome")
+                .then(query)
                 .then(literal("where").executes(ctx->{
                     var source=ctx.getSource();var player=source.getPlayerOrThrow();
                     String pos=coordinates(player.getPos());
@@ -44,6 +49,14 @@ public final class GameplayCommandTravel {
                 .then(literal("back").requires(source->source.hasPermissionLevel(2))
                     .executes(ctx->jump(ctx.getSource(),null))));
         });
+    }
+    private static int survey(ServerCommandSource source,String kind)throws CommandSyntaxException{
+        var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();
+        if(owner==null||!owner.ready()||source.getWorld()!=player.getServerWorld())
+            throw new SimpleCommandExceptionType(Text.literal("Wait for the captured Overworld.")).create();
+        String answer=owner.survey(player,kind);
+        source.sendFeedback(()->Text.literal(answer),false);
+        return 1;
     }
     private static String coordinates(Vec3d pos){
         return String.format(Locale.ROOT,"%.3f %.5f %.3f",pos.x,pos.y,pos.z);

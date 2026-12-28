@@ -10,6 +10,9 @@ distances at 12 chunks. Keep the Play save out of replay tests.
 [one-time supplies](GAMEPLAY_SESSION.md#survival-start). Both launchers
 passed preflight. A fresh Survival start, crafting table, reload and
 wooden pickaxe passed in the isolated guest without chat commands.
+[Outcrops](GAMEPLAY_SESSION.md#finding-ore) are opt-in through the new
+Survival save. The test also mined stone, picked up cobblestone and
+verified a second reload. Use `/minecome survey iron` in chat.
 
 Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the

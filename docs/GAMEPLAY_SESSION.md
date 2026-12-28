@@ -538,7 +538,31 @@ on KCD2's landscape. The ground itself supplies support and collision.
 
 Minecraft saves the current mode, inventory and construction. Changing
 mode, dying and reopening a save do not grant another set of supplies.
-Use `./scripts/Test-GameplaySupplies.ps1` for an isolated two-launch check.
+Use `./scripts/Test-GameplaySupplies.ps1` for an isolated three-launch check.
+
+## Finding ore
+
+New Survival saves can generate small outcrops on clear, loaded terrain.
+The starting formation has stone, coal and iron. Mine three stone blocks
+with a wooden pickaxe, then use the cobblestone in the top row of a
+pickaxe recipe. A stone pickaxe harvests iron ore. Smelt the raw iron in
+a furnace. Minecraft saves your mining progress.
+
+- `/minecome survey` reports the nearest ore within 48 metres, a compass
+  bearing, Minecraft coordinates and the pickaxe tier needed.
+- Use `/minecome survey stone` for plain stone. Other filters are `coal`,
+  `iron`, `copper`, `gold`, `lapis`, `diamond` and `emerald`.
+  The search includes placed ores. It checks loaded Minecraft blocks and
+  never loads more terrain or changes the world.
+
+Explore on foot. The bridge tries one formation per 24 m region. Copper,
+gold and lapis appear farther out. Diamond and emerald sites can start
+beyond 72 m. A steep slope, a nearby build, a player, an entity or unloaded
+terrain can prevent generation. The placement checks do not detect every
+native tree or prop. Deposits share the construction budget. New ones
+stop when adding a nine-block formation would exceed one quarter of that
+budget, leaving the rest for building. Mined sites stay depleted. Older
+worlds keep their existing landscape.
 
 ## Travel commands in Play
 

@@ -1,5 +1,31 @@
 # MineCome progress — 2026-12-28
 
+## Mineral outcrops and survey
+
+Fresh Survival worlds opt into ore generation. Each admitted region can
+supply one small cluster on safe terrain. Generation requires grounded
+movement, loaded air, clearance from entities and construction, and
+available capacity. Minecraft's server places ordinary blocks in the
+owned build and records depleted sites with the world's UUID. The survey
+command checks the actual loaded state. Inspected Yarn 1.21.1+build.3
+PersistentStateManager.get, readNbt 107..130, PersistentState.writeNbt,
+World.setBlockState and the existing Fabric command registration.
+
+Java passed 96 world, 326 movement and 151,990 block checks, including
+2,289 mineral layout, survey and persistence checks. The three-launch
+Survival run `gameplay-supplies-20261228-140456-acc31e60179d496d812d064e9c147cf1` confirmed nine
+mineral blocks, command-free crafting through the pickaxe, one mined
+stone, one cobblestone collected, one wear and no regeneration on return.
+
+The first centered layout could not fit the captured slope. Shifting it
+along a tile edge gave three choices on each of four prior spawn
+captures. `scripts/Test-GameplaySurvey.ps1` passed on both a synthetic
+slope and a replay of the recorded starting grid
+(`gameplay-supplies-survey-20261228-141255-5db914e42f85476a9d1e1dabfda445c3`). The client drew nine
+blocks and correctly reported coal, iron, stone and missing diamonds in
+chat. These are isolated client and server results. Live composition
+and exploration through multiple remote deposits remain to be checked.
+
 ## Survival start
 
 [Play-Survival.cmd](../Play-Survival.cmd) selects a separate persistent

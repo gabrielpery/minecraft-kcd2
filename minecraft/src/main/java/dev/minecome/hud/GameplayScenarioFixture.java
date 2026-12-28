@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -41,7 +41,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
                 !Boolean.getBoolean("minecome.gameplayStandalone"))throw new IllegalArgumentException("Standalone scenario required");
         var path=directory.toRealPath();
         save.verifyOwnership();
-        if(save.newlyCreated()==mode.endsWith("-reopen")||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
+        if(save.newlyCreated()==(mode.endsWith("-reopen")||mode.equals("supplies-return"))||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
                 Files.exists(path.resolve("gameplay-scenario-fixture.json"),LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Disposable scenario save and evidence folder differ");
         var setup=new Setup(mode,blocks,movement,save,identity,path,completion);
@@ -53,7 +53,8 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "observer","observer-reopen" -> new GameplayObserverFixture(setup);
             case "pearl","pearl-reopen" -> new GameplayPearlFixture(setup);
             case "throwing" -> new GameplayThrowingFixture(setup);
-            case "supplies","supplies-reopen" -> new GameplaySuppliesFixture(setup);
+            case "supplies-survey" -> new GameplaySurveyFixture(setup);
+            case "supplies","supplies-reopen","supplies-return" -> new GameplaySuppliesFixture(setup);
             case "heat" -> new GameplayHeatFixture(setup);
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);

@@ -3,11 +3,12 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','pearl','throwing','supplies','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
-  [string[]]$ResumeStages,[string[]]$ResumeCommands=@(),[scriptblock]$Reopen
+  [string[]]$ResumeStages,[string[]]$ResumeCommands=@(),[scriptblock]$Reopen,
+  [string[]]$ReturnStages,[scriptblock]$ReturnCheck,[string]$SurveyPatch
  )
  $root=Split-Path -Parent $PSScriptRoot
  $run=[guid]::NewGuid().ToString('N')
@@ -15,6 +16,34 @@ function Invoke-MineComeGameplayScenario {
  [void][IO.Directory]::CreateDirectory($directory)
  $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
  $capture=New-HudGroundMovementPatch $run -WideWalking
+ if($Phase -ceq 'supplies-survey'){
+  if($SurveyPatch){
+   $source=Get-Item -LiteralPath $SurveyPatch -ErrorAction Stop
+   if($source.PSIsContainer -or $source.Length -gt 65536){throw 'Expected a wide KCD2 ground capture.'}
+   $raw=[IO.File]::ReadAllBytes($source.FullName)
+   $prior=[Text.Encoding]::UTF8.GetString($raw)|ConvertFrom-Json -Depth 16
+   if($prior.schema -ne 1 -or $prior.grid_size -ne 9 -or $prior.spacing -ne 1 -or $prior.points.Count -ne 81 -or
+      $prior.provenance.kind -cne 'live_kcd_ground_patch' -or $prior.run -cnotmatch '^[0-9a-f]{32}$'){
+    throw 'Expected a recorded 9 by 9 ground capture.'
+   }
+   # Preserve relative slope and normals. All IDs and the anchor belong
+   # to the disposable test. Never present a replay as a live session.
+   $capture.provenance.replayed_sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant()
+   foreach($p in $capture.points){
+    $q=$prior.points[$p.index-1]
+    if($q.index -ne $p.index -or !$q.valid -or $q.result -cne 'hit' -or
+       [math]::Abs($q.x-$prior.center.x-($p.x-$capture.center.x)) -gt .001 -or
+       [math]::Abs($q.y-$prior.center.y-($p.y-$capture.center.y)) -gt .001){throw 'Invalid recorded ground sample.'}
+    $p.z=$capture.center.z+($q.z-$prior.center.z)
+    $p.nx=$q.nx;$p.ny=$q.ny;$p.nz=$q.nz
+   }
+  }else{
+   foreach($p in $capture.points){
+    $p.z=$capture.center.z-.1*($p.x-$capture.center.x)-.16*($p.y-$capture.center.y)
+    $p.nx=.0983;$p.ny=.1572;$p.nz=.9827
+   }
+  }
+ }
  if($Phase -ceq 'travel'){
   # Raise one vertex away from spawn. The four-corner average of
   # (-2,1) now gives an uneven column at Y=64.1175.
@@ -25,12 +54,17 @@ function Invoke-MineComeGameplayScenario {
  $capture|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
  $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
  $passed=$false;$failure=$null;$originalPhase=$Phase
- $runs=if($Reopen){2}else{1}
+ if($ReturnCheck -and (!$Reopen -or !$ReturnStages -or $Phase -cne 'supplies')){throw 'Invalid final scenario phase.'}
+ $runs=if($ReturnCheck){3}elseif($Reopen){2}else{1}
  try{
  for($round=0;$round -lt $runs;$round++){
   $currentPhase=$originalPhase;$expectedStages=$Stages;$expectedCommands=$Commands
   if($round){
-   $currentPhase="$originalPhase-reopen";$expectedStages=$ResumeStages;$expectedCommands=$ResumeCommands
+   if($round -eq 2){
+     $currentPhase="$originalPhase-return";$expectedStages=$ReturnStages;$expectedCommands=@()
+    }else{
+     $currentPhase="$originalPhase-reopen";$expectedStages=$ResumeStages;$expectedCommands=$ResumeCommands
+    }
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
@@ -74,7 +108,8 @@ function Invoke-MineComeGameplayScenario {
   if($round){
    if($first.world_id -cne $s.world_id -or $first.fixture.player_id -cne $f.player_id -or
       !$m.resume_position_restored -or $m.first_attachment){throw 'World, player or resumed position changed.'}
-   & $Reopen $s $f $checks $b $folder $first
+   if($round -eq 2){& $ReturnCheck $s $f $checks $b $folder $first}
+    else{& $Reopen $s $f $checks $b $folder $first}
   }else{
    & $Verify $s $f $checks $b $folder
    $first=$s

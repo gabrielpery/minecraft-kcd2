@@ -186,6 +186,13 @@ public final class GameplayMovement {
         suspend(client);if(flight)GameplayGlideSafety.clear(oldPlayer);clientPlayer=client.player;if(flight)GameplayGlideSafety.install(client.player,committedSurface);clientRespawns=serverRespawns;paused="respawn_pending";
     }
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
+    String survey(ServerPlayerEntity player,String kind)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        if(server==null||!server.isOnThread()||serverPlayer!=player||player.getWorld()!=serverWorld||
+                !player.isAlive()||blocks==null||!blocks.ready()||travel!=null||deathAnchor!=null||respawnStep!=null)
+            throw new com.mojang.brigadier.exceptions.SimpleCommandExceptionType(
+                    net.minecraft.text.Text.literal("Wait for your world to be ready.")).create();
+        return blocks.survey(player,kind);
+    }
     Vec3d travelDestination(ColumnPos column)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
         if(server==null||!server.isOnThread())throw new IllegalStateException("Travel destination requires the owning server");
         if(column==null){

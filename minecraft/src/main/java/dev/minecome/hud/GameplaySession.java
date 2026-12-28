@@ -685,7 +685,7 @@ public final class GameplaySession {
                         fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"movement_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                     });
                 }
-                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&(fixtureMode.equals("create")||fixtureMode.equals("supplies")));
+                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&(fixtureMode.equals("create")||fixtureMode.equals("supplies")||fixtureMode.equals("supplies-survey")));
                 return;
             }
             if(!ready){
