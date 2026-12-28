@@ -6,6 +6,11 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-frame-20261228`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Play-Survival.cmd](../Play-Survival.cmd) starts a separate world with
+[one-time supplies](GAMEPLAY_SESSION.md#survival-start). Both launchers
+passed preflight. A fresh Survival start, crafting table, reload and
+wooden pickaxe passed in the isolated guest without chat commands.
+
 Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)

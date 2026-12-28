@@ -8,8 +8,8 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
- [switch]$TridentCheck,[switch]$NativeTridentCheck,
- [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','cooling','heat','travel','travel-reopen','portable','portable-reopen','observer','observer-reopen','pearl','pearl-reopen','throwing','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
+ [switch]$TridentCheck,[switch]$NativeTridentCheck,[switch]$Survival,
+ [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','cooling','heat','travel','travel-reopen','portable','portable-reopen','observer','observer-reopen','pearl','pearl-reopen','throwing','supplies','supplies-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
  [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck)
 $ErrorActionPreference='Stop'
 if($NativeTridentCheck){
@@ -27,6 +27,17 @@ if($IncomingCombatCheck){$Combat=$true}
 if($Combat -or $FixturePhase -in 'combat','combat-shield'){$Combat=$true;$WorldBlocks=$true};if($WorldBlocks){$Hands=$true};if($Hands){$Flight=$true};if($Flight){$Chat=$true}
 if($Explore -or $Chat){$Blocks=$true};if($Blocks){$Movement=$true}
 $root=Split-Path -Parent $PSScriptRoot
+$supplies=$FixturePhase -cin 'supplies','supplies-reopen'
+$survivalStart=$Survival -or $supplies
+if($survivalStart){
+ if(!$WorldBlocks -or $ScriptedWorld -or ($supplies -and ($Connected -or $PlayLaunch)) -or
+    (!$supplies -and (!$Connected -or $FixturePhase)) -or
+    ($PSBoundParameters.Keys | Where-Object {$_ -like '*Check' -and $PSBoundParameters[$_]})){
+  throw 'Survival requires connected WorldBlocks or the standalone supplies fixture.'
+ }
+ . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+ $InstanceDirectory=Resolve-MineComeSurvivalInstance $InstanceDirectory
+}
 $env:JAVA_HOME=$JavaHome
 $env:GRADLE_USER_HOME=Join-Path $root 'minecraft/.gradle-user-home'
 $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','--no-daemon','prepareMineComeClient','--console=plain',
@@ -35,6 +46,7 @@ $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','--no-daemon','prepa
  "-PminecomeHudStreamRun=$Run","-PminecomeHudStreamTargetPid=$TargetPid",
  "-PminecomeHudStreamTargetStart=$TargetStart","-PminecomeHudStreamExpiresUtcMs=$Expires")
 if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
+if($survivalStart){$arguments+='-PminecomeGameplaySurvival'}
 # Interactive standalone launches need the Minecraft window. Scripted fixtures
 # and attached guests have their own stop channel and don't need desktop focus.
 if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
@@ -154,6 +166,9 @@ try{
  if($LASTEXITCODE){throw "Offline client preparation exited with $LASTEXITCODE."}
  $isolatedPhase=if(!$Connected){$FixturePhase}
  $plan=ConvertFrom-MineComeClientPlan $payload $root $instance $Run (Join-Path $EvidenceDirectory 'capture') $TargetPid $TargetStart $Expires -StandaloneFixture $isolatedPhase
+ if(($plan.vm -ccontains '-Dminecome.gameplaySurvival=true') -ne $survivalStart){
+    throw 'Resolved Survival startup differs from the requested session.'
+ }
  if(($plan.vm -ccontains '-Dminecome.gameplayTridentFixture=true') -ne [bool]$TridentCheck -or
     ($plan.vm -ccontains '-Dminecome.gameplayTridentCheck=true') -ne [bool]$NativeTridentCheck){
     throw 'Resolved trident fixture differs from the requested session.'

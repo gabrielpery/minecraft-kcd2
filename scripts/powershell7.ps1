@@ -65,7 +65,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
         'LateCutoff','LaunchTestWorld','Lights','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
         'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RequireMemoryHeadroom','Respawn','RespawnCheck',
-        'ScriptedWorld','StorageCheck','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TridentCheck','WideWalking',
+        'ScriptedWorld','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TridentCheck','WideWalking',
         'WithoutMods','WorldBlocks'
     )
     $valueNames=@(

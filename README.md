@@ -26,8 +26,10 @@ and the bridge starts automatically. Start playing when **MineCome ready**
 appears above the hotbar. **F8 saves and stops the session.** Wait for the
 terminal to confirm the save before closing KCD2. Use the same launcher to resume.
 
-New worlds start in Creative. Press **/** and enter `gamemode survival` to
-switch modes. Use `/gamemode creative` to switch back.
+Use [**Play-Survival.cmd**](Play-Survival.cmd) for a [separate Survival save](docs/GAMEPLAY_SESSION.md#survival-start)
+with starter supplies for crafting, trees, farming and a cobblestone
+generator. Ordinary Play starts new worlds in Creative. To change mode
+within either save, use `/gamemode survival` or `/gamemode creative`.
 
 KCD2's health and stamina bars and equipped weapon and consumable icons hide
 while playing and return afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)

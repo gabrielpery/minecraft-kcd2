@@ -30,6 +30,7 @@ public final class GameplayWorld {
     private final UUID id;
     private final boolean newlyCreated;
     private boolean opened;
+    private volatile boolean freshSurvival,supplied;
 
     private GameplayWorld(Path savesDirectory,Path directory,UUID id,boolean newlyCreated){
         this.savesDirectory=savesDirectory;this.directory=directory;this.id=id;this.newlyCreated=newlyCreated;
@@ -39,6 +40,11 @@ public final class GameplayWorld {
     public Path directory(){return directory;}
     /** True only for this reservation; never a request to reset an existing world. */
     public boolean newlyCreated(){return newlyCreated;}
+    public boolean survivalStart(){return freshSurvival;}
+    public boolean suppliesDelivered(){return supplied;}
+    void onServerTick(net.minecraft.server.MinecraftServer server)throws IOException{
+        if(freshSurvival&&!supplied)supplied=GameplayStarterSupplies.supply(server,this);
+    }
 
     /** Refuses unrelated or incomplete saves. The caller provides its isolated instance's saves directory. */
     public static GameplayWorld prepare(Path savesDirectory,Path projectRoot)throws IOException{
@@ -95,10 +101,13 @@ public final class GameplayWorld {
                 throw new IOException("Reserved new world acquired unexpected saved data");
             GameRules rules=new GameRules();
             // A random superflat slime can kill the stationary Survival test
-            // player before the persistence witness. Only that disposable
+            // player before a persistence or crafting check. Only a disposable
             // world changes this rule, before its first server tick.
             if(isolatedPersistenceCheck)rules.get(GameRules.DO_MOB_SPAWNING).set(false,null);
-            LevelInfo info=new LevelInfo(SAVE_NAME,GameMode.CREATIVE,false,Difficulty.NORMAL,true,rules,DataConfiguration.SAFE_MODE);
+            // Only this branch creates a level. Existing game mode, contents,
+            // rules and player choices are always read by the loader below.
+            freshSurvival=GameplayMode.survivalStart(System.getProperties());
+            LevelInfo info=new LevelInfo(SAVE_NAME,freshSurvival?GameMode.SURVIVAL:GameMode.CREATIVE,false,Difficulty.NORMAL,true,rules,DataConfiguration.SAFE_MODE);
             opened=true;
             // Inspected Yarn 1.21.1+build.3 IntegratedServerLoader.createAndStart: creates
             // a LevelStorage session, loads vanilla datapacks and starts the integrated server.

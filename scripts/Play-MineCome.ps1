@@ -3,7 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('trosecko','kutnohorsko','klaster')][string]$Level='trosecko',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge,[switch]$RequireMemoryHeadroom)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge,[switch]$RequireMemoryHeadroom,[switch]$Survival)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $playExit=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -14,10 +14,15 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+if($Survival -and $CourtyardCheck){throw 'CourtyardCheck uses a prepared fixture and cannot start a Survival world.'}
 if($CourtyardCheck){Assert-GameplayCourtyardDuration $SmokeSeconds}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/play/instance'}
-$InstanceDirectory=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+if($Survival){
+ $InstanceDirectory=Resolve-MineComeSurvivalInstance $InstanceDirectory
+}else{
+ if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/play/instance'}
+ $InstanceDirectory=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+}
 $worldIdentityPath=Join-Path $InstanceDirectory 'minecome-play-world.json'
 if(Test-Path -LiteralPath $worldIdentityPath){
  $worldIdentity=Read-MineComeGameplayJson $worldIdentityPath
@@ -60,7 +65,7 @@ $memory=Get-MineComePlayMemory ($null -ne $game)
 $interactive=$SmokeSeconds -eq 0 -and -not $CourtyardCheck
 $gameplaySounds=$interactive -and -not $MuteMinecraft
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;survival_start=[bool]$Survival;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -76,6 +81,7 @@ try{
  }
  Assert-MineComeGameplayNoArms $plan.ToolsBin
 Write-Host 'MineCome: preparing your saved Minecraft world inside KCD2.'
+if($Survival){Write-Host 'New worlds start in Survival. Existing worlds keep their saved game mode.'}
 if($MinecraftFps -eq 0){Write-Host 'Minecraft is uncapped for this session. This can slow KCD2 and increase camera delay.'}
 else{Write-Host "Minecraft is limited to $MinecraftFps FPS for this session."}
 Write-Host 'This uses the separate KCD2 development world; retail saves are not loaded.'
@@ -157,7 +163,7 @@ while($true){
   Start-Sleep -Milliseconds 500
  }
  if($ready){break}
- if(Get-PlayGame){throw 'KCD2 did not produce a fresh ready-player pose within four minutes. Finish any launcher/loading prompt and run Play-MineCome again.'}
+ if(Get-PlayGame){throw 'KCD2 did not produce a fresh ready-player pose within four minutes. Finish any launcher/loading prompt and run the same launcher again.'}
 }
 if($RequireMemoryHeadroom){
  $available=Get-MineComePlayMemory $true
@@ -184,7 +190,7 @@ if(-not(Test-Path -LiteralPath $worldIdentityPath)){
  Write-MineComeGameplayJson $worldIdentityPath ([ordered]@{schema=1;kind='minecome_play_world_v1';level=$Level})
 }
 $savedDirectory=$null
-& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -FileBridge:$FileBridge | ForEach-Object {
+& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -FileBridge:$FileBridge -Survival:$Survival | ForEach-Object {
  if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$savedDirectory=Resolve-MineComeGameplayPath $Matches[1] -InRuntime}
  Write-Output $_
 }
@@ -194,7 +200,8 @@ $playReceipt=[ordered]@{schema=1;kind='minecome_play_saved_v1';run=$verification
 if($interactive){$playReceipt['activation']=if($preloadUntil){'parallel'}else{'sequential'}}
 if(-not(Test-MineComePlaySavedProcess $verification ([pscustomobject]$playReceipt) $context $verification.run $InstanceDirectory)){throw 'The completed session save identity did not match this launcher.'}
 Write-MineComeGameplayJson (Join-Path $savedDirectory 'play-launch.json') $playReceipt
-Write-Host 'MineCome saved and stopped. Run Play-MineCome.cmd again to reopen this same world.'
+if($Survival){Write-Host 'MineCome saved and stopped. Run Play-Survival.cmd again with the same options to reopen this world.'}
+else{Write-Host 'MineCome saved and stopped. Run Play-MineCome.cmd again to reopen this same world.'}
 Write-Host 'The completed KCD2 development session can now be closed normally.'
 }finally{
  if($playLocked){$playMutex.ReleaseMutex()}

@@ -13,7 +13,7 @@ preparation time. See [launch memory](PROGRESS.md#gameplay-launch-memory).
 
 The default save is
 `runtime/gameplay/instance/saves/MineCome-Gameplay`. Its ownership marker holds a
-stable world UUID. A new world starts in Creative, Normal difficulty, with commands
+stable world UUID. By default a new world starts in Creative, Normal difficulty, with commands
 enabled and vanilla superflat ground. Reopening uses Minecraft's ordinary loader
 and preserves its player state, inventory, game mode and game rules. An existing
 unmarked or incomplete save is refused rather than adopted or reset.
@@ -124,7 +124,7 @@ position. Normal camera checks resume as soon as the head catches up.
 | Double Space in Creative | Toggle flight; Space up, Shift down |
 | F8 | Save and stop MineCome |
 
-New saves start in Creative with commands enabled. Use `/gamemode survival` or
+New saves start in Creative by default. [Survival start](#survival-start) uses a separate world. Both allow commands. Use `/gamemode survival` or
 `/gamemode creative` in chat. The launcher includes Minecraft blocks, hands/Steve,
 crafting, food, storage barrels, bows, crossbow arrows, thrown tridents and the current NPC combat adapter. Existing coverage,
 collision, palette and ranged-enemy limitations still apply; this remains a
@@ -513,6 +513,32 @@ validation, admission-file publication and native timer cleanup in 693ms:
 It uses a scripted frontier request without moving the native player or connecting
 Minecraft. For subsequent connected tests see [Play verification](PROGRESS.md#play-controls-terrain-and-redstone).
 The scripted routes bypass the physical keyboard and mouse.
+
+## Survival start
+
+Double-click **Play-Survival.cmd** in the project folder. It uses the same
+automatic start and F8 save controls as ordinary Play. The separate save is
+`runtime/gameplay/survival/instance/saves/MineCome-Gameplay`. When switching
+between launchers, finish saving and close the previous KCD2 test world
+normally. Each launcher can restart its own completed session.
+
+On a fresh Survival save, the hotbar starts with four oak logs, 12 dirt,
+two oak saplings, eight bone meal, eight bread, four torches and a water
+bucket. Open **E** for a second water bucket, a lava bucket, four wheat
+seeds and two carrots. These resources give you a way to gather materials
+on KCD2's landscape. The ground itself supplies support and collision.
+
+1. Craft one log into four planks. Fill the inventory grid with the planks
+   to craft a table. Place the table and right-click it.
+2. Make eight planks from two logs. Use two planks for sticks. For a
+   wooden pickaxe, place three planks along the top and two sticks down
+   the middle below them.
+3. Plant saplings on dirt with room to grow. Keep a dirt area for farming.
+   Use the buckets to [generate cobblestone](#lava-and-cobblestone).
+
+Minecraft saves the current mode, inventory and construction. Changing
+mode, dying and reopening a save do not grant another set of supplies.
+Use `./scripts/Test-GameplaySupplies.ps1` for an isolated two-launch check.
 
 ## Travel commands in Play
 

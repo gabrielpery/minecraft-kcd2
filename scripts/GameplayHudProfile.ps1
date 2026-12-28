@@ -8,6 +8,23 @@ function Resolve-MineComeGameplayPath([string]$Path,[switch]$InRuntime){
     if($InRuntime -and -not $full.StartsWith((Join-Path $script:mcGameplayRoot 'runtime')+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Gameplay staging/receipts must stay in workspace runtime.'}
     return $full
 }
+function Resolve-MineComeSurvivalInstance([string]$InstanceDirectory){
+    if(!$InstanceDirectory){$InstanceDirectory=Join-Path $script:mcGameplayRoot 'runtime/gameplay/survival/instance'}
+    $full=(Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $play=Join-Path $script:mcGameplayRoot 'runtime/gameplay/play/instance'
+    if($full -ieq (Join-Path $script:mcGameplayRoot 'runtime') -or (Test-Path -LiteralPath $full -PathType Leaf)){
+        throw 'Use an instance directory inside runtime for Survival.'
+    }
+    # Windows also accepts a trailing dot or space on individual components.
+    # Reject ambiguous names and links before opening any save or identity file.
+    if($full.Substring($script:mcGameplayRoot.Length) -match '[. ]([\\/]|$)|:' -or
+       $full.Equals($play,[StringComparison]::OrdinalIgnoreCase) -or
+       $full.StartsWith($play+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'Survival requires its own instance outside the normal Play save. Omit -InstanceDirectory to use the separate Survival world.'
+    }
+    $null=Resolve-MineComeGameplayPath (Join-Path $full 'saves/MineCome-Gameplay') -InRuntime
+    return $full
+}
 function Get-MineComeGameplayHash([string]$Path){$null=Resolve-MineComeGameplayPath $Path;return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function Read-MineComeGameplayJson([string]$Path){$null=Resolve-MineComeGameplayPath $Path;if((Get-Item -LiteralPath $Path).Length -gt 1MB){throw "Oversized gameplay metadata: $Path"};return (Get-Content -LiteralPath $Path -Raw|ConvertFrom-Json)}
 function Write-MineComeGameplayJson([string]$Path,$Value,[switch]$Compact){

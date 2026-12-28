@@ -84,6 +84,25 @@ public final class GameplayWorldTests {
         }
         thrown.setProperty("minecome.gameplayFixture","combat");
         check(!GameplayMode.throwingScenario(thrown),"Throw peer unavailable to the combat fixture");
+        var starter=new java.util.Properties();
+        check(!GameplayMode.survivalStart(starter),"Survival start is opt-in");
+        starter.setProperty("minecome.gameplaySurvival","true");
+        reject(()->GameplayMode.requireExclusive(starter),"No supplies outside gameplay");
+        starter.setProperty("minecome.gameplay","true");
+        reject(()->GameplayMode.requireExclusive(starter),"No supplies without owned construction");
+        starter.setProperty("minecome.gameplayWorldBlocks","true");
+        check(GameplayMode.survivalStart(starter),"Connected Survival start");
+        starter.setProperty("minecome.gameplayScriptedWorld","true");
+        reject(()->GameplayMode.requireExclusive(starter),"No supplies on a scripted travel copy");
+        starter.remove("minecome.gameplayScriptedWorld");
+        starter.setProperty("minecome.gameplayFixture","supplies");
+        reject(()->GameplayMode.requireExclusive(starter),"No supplies fixture in primary gameplay");
+        starter.setProperty("minecome.gameplayStandalone","true");
+        check(GameplayMode.survivalStart(starter),"Supplies fixture");
+        starter.setProperty("minecome.gameplayFixture","supplies-reopen");
+        check(GameplayMode.survivalStart(starter),"Supplies reload");
+        starter.setProperty("minecome.gameplayFixture","create");
+        reject(()->GameplayMode.requireExclusive(starter),"Preserve other diagnostics");
         Path root=Files.createTempDirectory("minecome-gameplay-world-").toRealPath();
         Path saves=root.resolve("instance/saves");
         var fresh=GameplayWorld.prepare(saves,root);
@@ -99,7 +118,7 @@ public final class GameplayWorldTests {
         byte[] playerState={1,2,9,10,11,12};Files.write(player,playerState);
         byte[] marker=Files.readAllBytes(fresh.directory().resolve(GameplayWorld.MARKER_NAME));
         var reopened=GameplayWorld.prepare(saves,root);
-        check(!reopened.newlyCreated(),"Second launch reopens");
+        check(!reopened.newlyCreated()&&!reopened.survivalStart()&&!reopened.suppliesDelivered(),"Reopen without new supplies");
         check(reopened.id().equals(fresh.id()),"Stable UUID across reopen");
         check(Arrays.equals(level,Files.readAllBytes(reopened.directory().resolve("level.dat"))),"World state preserved");
         check(Arrays.equals(playerState,Files.readAllBytes(player)),"Player inventory/mode data untouched");

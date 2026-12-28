@@ -55,6 +55,8 @@ loom {
                     vmArgs "-Dminecome.playLaunch=${project.property('minecomePlayLaunch')}"
                 if (project.hasProperty('minecomeGameplaySounds'))
                     vmArgs '-Dminecome.gameplaySounds=true'
+                if (project.hasProperty('minecomeGameplaySurvival'))
+                    vmArgs '-Dminecome.gameplaySurvival=true'
                 if (project.hasProperty('minecomeGameplayFixture'))
                     vmArgs "-Dminecome.gameplayFixture=${project.property('minecomeGameplayFixture')}"
                 if (project.hasProperty('minecomeGameplayCombat'))

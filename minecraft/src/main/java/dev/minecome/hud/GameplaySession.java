@@ -685,7 +685,7 @@ public final class GameplaySession {
                         fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"movement_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                     });
                 }
-                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&fixtureMode.equals("create"));
+                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&(fixtureMode.equals("create")||fixtureMode.equals("supplies")));
                 return;
             }
             if(!ready){
@@ -1378,7 +1378,8 @@ public final class GameplaySession {
     private JsonObject evidence(MinecraftClient client){
         var e=new JsonObject();e.addProperty("schema",1);e.addProperty("kind","minecome_gameplay_session_v1");e.addProperty("run",identity.run());
         e.addProperty("standalone",standalone);e.addProperty("persistent_world",true);e.addProperty("save",GameplayWorld.SAVE_NAME);
-        if(save!=null){e.addProperty("world_id",save.id().toString());e.addProperty("new_world",save.newlyCreated());}
+        if(save!=null){e.addProperty("world_id",save.id().toString());e.addProperty("new_world",save.newlyCreated());
+            e.addProperty("survival_start",save.survivalStart());e.addProperty("starter_supplies",save.suppliesDelivered());}
         e.add("capture_to_client_dispatch",inputTiming.json());
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);

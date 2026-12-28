@@ -9,6 +9,17 @@ public final class GameplayMode {
     public static final long MAX_LEASE_MS=86_400_000L;
     private GameplayMode(){}
     public static boolean enabled(){return Boolean.getBoolean("minecome.gameplay");}
+    public static boolean survivalStart(Properties properties){
+        if(!Boolean.parseBoolean(properties.getProperty("minecome.gameplaySurvival","false")))return false;
+        boolean standalone=Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"));
+        String fixture=properties.getProperty("minecome.gameplayFixture","");
+        if(!Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))||
+                !Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))||
+                Boolean.parseBoolean(properties.getProperty("minecome.gameplayScriptedWorld","false"))||
+                !(standalone?Set.of("supplies","supplies-reopen").contains(fixture):fixture.isEmpty()))
+            throw new IllegalArgumentException("Survival start requires Play or its isolated supplies check");
+        return true;
+    }
     public static boolean bowFixtureEnabled(Properties properties){return Boolean.parseBoolean(properties.getProperty("minecome.gameplayBowFixture","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&
@@ -26,6 +37,7 @@ public final class GameplayMode {
     public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&!Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"));}
     public static void requireExclusive(Properties properties){
+        survivalStart(properties);
         if(!Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false")))return;
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayBowFixture","false"))&&!bowFixtureEnabled(properties))
             throw new IllegalArgumentException("Experimental bow input requires the standalone WorldBlocks combat fixture");

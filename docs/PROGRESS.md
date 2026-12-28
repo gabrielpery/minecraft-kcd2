@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-28
 
+## Survival start
+
+[Play-Survival.cmd](../Play-Survival.cmd) selects a separate persistent
+instance. The fresh-world path selects Survival in vanilla LevelInfo and
+the first owned server ticks provision an empty local inventory once.
+The existing-world path never selects a mode or grants supplies. Inspected
+Yarn 1.21.1+build.3 IntegratedServerLoader, LevelInfo, ServerPlayerEntity
+and PlayerInventory.insertStack(int, ItemStack), including addStack at 42.
+
+The launcher path and alias tests passed, including Windows PowerShell 5.1
+to PowerShell 7 handoff. Java passed 96 world, 326 movement, 149,701 block
+and 182 respawn checks. `scripts/Test-GameplaySupplies.ps1` used real
+Minecraft twice in `gameplay-supplies-20261228-135516-ee1951e7742d440db042fba545dc8249`.
+Twelve ordinary UI clicks produced a table from one log and the player
+placed it. Reload kept three logs, the table and the other supplies. A
+further 24 clicks produced a wooden pickaxe in slot 8 with one log,
+three planks and two sticks left. Neither run sent a command. As with
+the persistence fixture, only the disposable test disables random mob
+spawns. KCD2 startup in this mode still needs connected verification.
+
 ## Thrown items and close-range rendering
 
 Play now routes main-hand snowballs, eggs, regular splash potions and XP bottles through vanilla item use. Each outbound segment can stop at Minecraft geometry, captured ground or a closer KCD contact. These trace-only requests cannot authorize weapon damage, and projected native actors ignore splash effects. The server observes the actual movement added to the first segment. KCD checks the intrinsic aim and speed while raycasting the full segment. This also applies to pearls.

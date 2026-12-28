@@ -1685,6 +1685,7 @@ public final class GameplayBlocks {
             if(!serverInitialized){
                 reconcile(world,true,null);serverInitialized=true;
             }
+            save.onServerTick(source);
             var request=intent.get();long planId=0;boolean admitted=false;String reason="no_request",targetState="unknown";
             if(playerId!=null){var player=source.getPlayerManager().getPlayer(playerId);if(player==null||player.getWorld()!=world)throw new IllegalStateException("Block player changed");
                 if(serverPlayer==null)serverPlayer=player;if(serverPlayer!=player)throw new IllegalStateException("Block player identity changed");
