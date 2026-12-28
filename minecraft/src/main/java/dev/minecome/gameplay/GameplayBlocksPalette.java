@@ -395,7 +395,8 @@ public final class GameplayBlocksPalette {
      * still agree with the exact state observed on the server. */
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
-                GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
+                GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.grassChange(predicted,actual)||
+                GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
                 samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
                 GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||
                 sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual)||sameRedstoneOre(predicted,actual));

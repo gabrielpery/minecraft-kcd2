@@ -179,6 +179,7 @@ public final class GameplayBlocksTests {
         hingeTests();
         doorTests(root);
         checks+=GameplayBedsTests.run();
+        checks+=GameplayGrazingTests.run();
         bedTests(root);
         pistonTests(root);
         tntOwnershipTests();tntMotionTests();

@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Shearing and grazing in Survival
+
+New sheep sites can supply an eight-block grass bed. Existing saves
+keep their pastures. The server checks available block capacity, open
+space and ground before installation. Failed spawns roll back the
+animals and turf. The ledger admits vanilla changes between owned grass
+and dirt. Inspected Yarn 1.21.1+build.3 `EatGrassGoal.tick` offsets
+91..168 and `SpreadableBlock.randomTick` offsets 3..17 and 89..144.
+
+`Test-GameplayTrail.ps1 -Graze` passed across three isolated Minecraft
+launches with synthetic terrain (`gameplay-trail-20261228-151004`).
+The initial 12.73 m walk and reload preserved two sheep and all eight
+pasture blocks with no commands. The third launch equipped shears via
+chat and exercised the normal use action. One wool dropped and the tool
+lost one durability. The same sheep regrew its coat after 20 scripted
+goal ticks, leaving seven grass blocks and one dirt block. This tests
+the vanilla meal and regrowth. Natural AI timing and live KCD2 remain
+unverified. The block suite passed 153,001 checks.
+
 ## A visible border on the current mining target
 
 The separate Minecraft world layer now draws a bright stroke inside a

@@ -1777,7 +1777,13 @@ public final class GameplayBlocks {
                     if(!generated.isEmpty()){
                         serverCells.putAll(generated);revision++;publishBuild();
                     }
-                    if(surface instanceof GameplayTerrain terrain)wildlife.tick(world,owner,terrain);
+                    if(surface instanceof GameplayTerrain terrain){
+                        var meadow=wildlife.tick(world,owner,terrain,serverCells,ledger.capacity,
+                                anvils==null?0:anvils.activeCount());
+                        if(!meadow.isEmpty()){
+                            serverCells.putAll(meadow);revision++;publishBuild();
+                        }
+                    }
                 }
             }
             refreshPistons(world);
@@ -1951,6 +1957,7 @@ public final class GameplayBlocks {
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
         j.addProperty("pastures",wildlife==null?0:wildlife.visited());
         j.addProperty("herds_created",wildlife==null?0:wildlife.pairs());
+        j.addProperty("pasture_blocks_created",wildlife==null?0:wildlife.grassPlaced());
         j.addProperty("mineral_sites",minerals==null?0:minerals.visited());
         j.addProperty("new_mineral_sites",minerals==null?0:minerals.generated());
         j.addProperty("mineral_blocks",minerals==null?0:minerals.blocks());

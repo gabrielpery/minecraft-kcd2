@@ -47,7 +47,7 @@ final class GameplayBlockTools {
     }
     static Change use(Tool tool,String state){
         if(tool==null||!GameplayBlocksPalette.supportsState(state))return null;
-        if(tool==Tool.SHOVEL)return GameplayCrops.DIRT.equals(state)||GameplayCrops.COARSE.equals(state)
+        if(tool==Tool.SHOVEL)return GameplayCrops.DIRT.equals(state)||GameplayCrops.COARSE.equals(state)||GameplayCrops.GRASS.equals(state)
                 ?new Change(Kind.PATH,GameplayCrops.PATH):null;
         int i=state.indexOf('[');
         String id=i<0?state:state.substring(0,i);

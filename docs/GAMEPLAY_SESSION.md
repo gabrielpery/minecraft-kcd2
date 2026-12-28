@@ -2168,6 +2168,21 @@ crowded areas and respects `doMobSpawning`. Each pasture generates once.
 Animals can wander, breed or die. KCD2 props outside the ground samples
 can still overlap them.
 
+A new sheep pasture on suitable level terrain can include a small raised
+bed of eight grass blocks. Use shears on an adult sheep, collect the wool
+and leave some grass. When the sheep eats, its coat grows back. Grass
+can spread to adjacent dirt under Minecraft's normal light and cover
+rules. The ledger tracks both changes and saves the blocks. You can dig
+the grass, make paths or hoe it. Bone meal on grass is unavailable.
+Older pastures stay as they were, and steep sites may have sheep without turf.
+
+Run `scripts/Test-GameplayTrail.ps1 -Graze` for an isolated three-launch
+check. The first walk and reopen use no commands. The optional last
+launch equips shears via chat and starts Minecraft's grazing goal after
+a normal shearing interaction. It checks the visible coat, wool drop,
+durability, grass and server-side sheep identity. This isolates grazing
+from random AI timing.
+
 Spawn eggs also work in Play.
 
 Select a plain cow, mooshroom, sheep, pig, chicken, rabbit or goat egg.

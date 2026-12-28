@@ -8,7 +8,7 @@ function Invoke-MineComeGameplayScenario {
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
   [string[]]$ResumeStages,[string[]]$ResumeCommands=@(),[scriptblock]$Reopen,
-  [string[]]$ReturnStages,[scriptblock]$ReturnCheck,[string]$SurveyPatch,[switch]$ChainHost
+  [string[]]$ReturnStages,[scriptblock]$ReturnCheck,[string[]]$ReturnCommands=@(),[string]$SurveyPatch,[switch]$ChainHost
  )
  $root=Split-Path -Parent $PSScriptRoot
  $run=[guid]::NewGuid().ToString('N')
@@ -64,14 +64,15 @@ function Invoke-MineComeGameplayScenario {
  $capture|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
  $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
  $passed=$false;$failure=$null;$originalPhase=$Phase
- if($ReturnCheck -and (!$Reopen -or !$ReturnStages -or $Phase -cne 'supplies')){throw 'Invalid final scenario phase.'}
+ if($ReturnCheck -and (!$Reopen -or !$ReturnStages -or $Phase -cnotin 'supplies','trail')){throw 'Invalid final scenario phase.'}
  $runs=if($ReturnCheck){3}elseif($Reopen){2}else{1}
  try{
  for($round=0;$round -lt $runs;$round++){
   $currentPhase=$originalPhase;$expectedStages=$Stages;$expectedCommands=$Commands
   if($round){
    if($round -eq 2){
-     $currentPhase="$originalPhase-return";$expectedStages=$ReturnStages;$expectedCommands=@()
+     $currentPhase=if($originalPhase -ceq 'trail'){'trail-graze'}else{"$originalPhase-return"}
+     $expectedStages=$ReturnStages;$expectedCommands=$ReturnCommands
     }else{
      $currentPhase="$originalPhase-reopen";$expectedStages=$ResumeStages;$expectedCommands=$ResumeCommands
     }

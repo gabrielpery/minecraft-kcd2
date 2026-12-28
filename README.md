@@ -81,9 +81,10 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
-[Livestock](docs/GAMEPLAY_SESSION.md#livestock) can now join your
-Minecraft world. Pick a cow spawn egg, right-click clear ground, then
-right-click the cow with an empty bucket. The animal and the milk
+[Livestock](docs/GAMEPLAY_SESSION.md#livestock) can appear as you walk
+in a Survival start. Look east of spawn for sheep, shear them and leave
+grass for regrowth. You can also use a cow spawn egg on clear ground,
+then right-click the cow with an empty bucket. The animal and the milk
 survive a normal save and restart. For a Survival fight, try a
 [husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) for melee or a
 [pillager egg](docs/GAMEPLAY_SESSION.md#pillagers) for crossbow fire.
