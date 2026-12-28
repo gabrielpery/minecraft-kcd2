@@ -51,9 +51,18 @@ public final class GameplayMovement {
     private final GameplayInputTiming inputTiming=new GameplayInputTiming(),serverStartTiming=new GameplayInputTiming();
     private long inputAt,inputDispatched,startAt;
     private final GameplayInputTiming dispatchTiming=new GameplayInputTiming(),sampleTiming=new GameplayInputTiming();
-    private record StartRequest(long captureUtc,long at,GameplayBoundary.Motion from){}
+    record StartRequest(long captureUtc,long at,GameplayBoundary.Motion from){
+        boolean live(long utc,long now){
+            return utc>=captureUtc&&utc-captureUtc<=200&&now>=at&&now-at<=150_000_000L;
+        }
+        boolean stationary(GameplayBoundary.Motion client,GameplayBoundary.Motion server){
+            return client.ground()&&server.ground()&&distance(from,client)<.001&&
+                distance(from,server)<.001&&Math.hypot(client.vx(),client.vz())<.001;
+        }
+    }
     private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
     private volatile long earlyStarts,acceptedUtc;
+    private long startRequests,retiredStarts,stalledStarts;
     private long lastPublishedMicros=-1,wireSequence;
     private final GameplayWalkRelay walkRelay=new GameplayWalkRelay();
     private final boolean acceptedSteps;
@@ -98,7 +107,8 @@ public final class GameplayMovement {
     }
     public void blockController(GameplayBlocks controller){if(clientWorld!=null||serverInstalled.get())throw new IllegalStateException("Block controller must precede world load");blocks=controller;}
     public GameplayMovement(Path root,GameplayWorld save,Path groundFile,boolean fixture,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException{
-        acceptedSteps=!fixture||(worldBlocks&&System.getProperty("minecome.gameplayFixture","").startsWith("walking"));
+        String profile=System.getProperty("minecome.gameplayFixture","");
+        acceptedSteps=!fixture||(worldBlocks&&(profile.startsWith("walking")||profile.equals("shape-walking")));
         this.save=save;this.fixture=fixture;this.identity=identity;keys=new GameplayMovementKeys(flight);binding=GameplayTerrainBinding.open(save,groundFile,fixture,Boolean.getBoolean("minecome.gameplayBlocks"),Boolean.getBoolean("minecome.gameplayExplore"),flight);surface=binding.currentSurface();serverSurface=committedSurface=surface;resume=binding.resume();
         boundary=new GameplayBoundary(surface,flight);views=new HudMovementViewReader(evidenceDirectory.resolve("host-view.json"),root.resolve("runtime/evidence"),identity,surface.run(),surface.sha256(),fixture);
         files=new GameplayMotionFiles(root,evidenceDirectory,binding,identity.run());views.startGameplay();files.start();
@@ -161,7 +171,7 @@ public final class GameplayMovement {
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
     public boolean terrainTransition(){return admission!=null;}
     public void authority(MinecraftClient client,long now,boolean fresh){
-        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
+        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
@@ -216,16 +226,31 @@ public final class GameplayMovement {
             boundaryPauses++;paused="terrain_frontier";frontierBlocked=true;inputAt=0;
             release(client);stopFlightDrift(client);return;
         }
-        if(inputAt!=0&&controls==requested&&(controls.forward()!=0||controls.side()!=0)){
-            long sampled=System.currentTimeMillis();
+        boolean pressed=inputAt!=0&&controls==requested&&(controls.forward()!=0||controls.side()!=0);
+        var earlier=requestedStart.get();
+        long sampled=pressed||earlier!=null?System.currentTimeMillis():0;
+        if(earlier!=null){
+            // A collision can leave a start unclaimed. The packet fast path
+            // expires before the 500 ms diagnostic window. Never let that
+            // window suppress a held turn or attach the next key to the wall.
+            boolean stalled=earlier.stationary(motion,observed.motion());
+            if((!earlier.live(sampled,now)||pressed&&stalled&&inputAt>earlier.captureUtc())&&
+                    requestedStart.compareAndSet(earlier,null)){
+                retiredStarts++;
+                if(stalled&&startAt==earlier.captureUtc()){startAt=0;stalledStarts++;}
+            }
+        }
+        if(pressed){
             inputTiming.add(inputAt,sampled);
             dispatchTiming.add(inputAt,inputDispatched);sampleTiming.add(inputDispatched,sampled);
             // A start from rest can also be timed through the first changed
             // integrated-server position. Ignore a turn during existing travel.
             if(!gliding&&Math.hypot(motion.vx(),motion.vz())<.001&&distance(motion,observed.motion())<.001&&startAt==0){
                 startAt=inputAt;startFrom=motion;
-                if(acceptedSteps&&flight&&observed.grounded()&&motion.ground()&&!jump&&!flying&&admission==null)
-                    requestedStart.set(new StartRequest(inputAt,now,motion));
+                if(acceptedSteps&&flight&&observed.grounded()&&motion.ground()&&!jump&&!flying&&admission==null){
+                    var request=new StartRequest(inputAt,now,motion);
+                    if(request.live(sampled,now)){requestedStart.set(request);startRequests++;}
+                }
             }
         }
         if(acceptedSteps&&worldBlocks&&flight&&controls==requested&&(forward!=0||side!=0)&&
@@ -342,7 +367,7 @@ public final class GameplayMovement {
             var m=motion(p);
             if(!serverSurface.containsFeet(m.x(),m.z(),.31))return;
             if(request!=null){
-                if(utc<request.captureUtc()||utc-request.captureUtc()>200||now<request.at()||now-request.at()>150_000_000L||
+                if(!request.live(utc,now)||
                    !startDisplacement(request.from(),previous.motion(),m))return;
             }else if(!walk.admits(now,serverSurface,previous.motion(),m)||!grounded(m,(BlockView)serverWorld)||
                     blocks==null||!blocks.ready()||blocks.cameraActionPending())return;
@@ -612,7 +637,8 @@ public final class GameplayMovement {
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
         j.add("capture_to_dispatch",dispatchTiming.json());j.add("dispatch_to_direction_tick",sampleTiming.json());
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
-        j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
+        j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);
+        j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);

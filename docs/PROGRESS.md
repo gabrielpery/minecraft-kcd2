@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Walking away from a collision
+
+The first-step request used to live for the whole 500 ms measurement window,
+even after its packet deadline had passed. Pressing against a fence could
+therefore keep the next key or a change of heading off the early path.
+The client now retires an expired request using the same 150 ms monotonic
+and 200 ms capture limits as the packet check. It discards a blocked timing
+sample only with matching stationary feet. The server must still accept
+the actual movement. No displacement, synthetic key or extra hold is added.
+
+**Measured in isolated Minecraft.** `Test-GameplayShapeWalking.ps1` compares
+three W-to-S reversals and a held-W turn after about 250 ms of fence contact.
+Before the change none of the four published at packet return. Afterward
+all three reversals published at first step and the turn used the continuing
+stride path. The fixture maximum fell from 343 to 51 ms in part because it
+no longer charges blocked W time to S. This is not a measured display gain.
+The separate 48-start `Test-GameplayMovement.ps1 -WorldBlocks -MeasureStarts`
+run measured 26 ms median, 48 ms p95 and 50 ms maximum to server movement,
+with all 48 packet publications. Local evidence from 28 December includes
+shape runs 110646 and 110813 and movement run 110952. The 235 movement
+and 906 HUD checks passed. A new coupled route remains outstanding.
+
 ## Bed checkpoints
 
 Play supports all sixteen colours. Placement reserves two supported spaces.

@@ -26,6 +26,21 @@ try{
   $f.position_writes_used -or $f.velocity_writes_used -or $f.block_state_writes_used -or $session.kcd_movement_connected -or
   $f.world_id -cne $session.world_id -or -not $session.new_world -or -not $session.world_blocks_enabled){throw 'Shape walking scope/identity differs.'}
  if(!$Plates){
+  $trials=$f.fence_departures
+  if(($trials.action -join '|') -cne 'reverse|reverse|reverse|turn' -or $m.server_stalled_starts -lt 4 -or
+     $m.server_stalled_starts -gt $m.server_start_retired){throw 'Missing blocked-step recovery sequence.'}
+  $early=0
+  foreach($trial in $trials){
+   $turn=$trial.action -ceq 'turn'
+   if($trial.blocked_ms -lt 235 -or $trial.dx -lt .02 -or $trial.dx -gt .32 -or
+      $trial.server_start_requests -ne [int](!$turn) -or $trial.server_start_publications -gt [int](!$turn)){
+    throw "Unexpected fence departure $(ConvertTo-Json $trial -Compress)"
+   }
+   # A server tick can win the race with packet return. Check activation
+   # every time and require actual early delivery on at least one reversal.
+   if(!$turn -and $trial.blocked_ms -lt 500 -and $trial.server_start_publications -eq 1){$early++}
+  }
+  if(!$early){throw 'No reverse after blocked walking used the first-step path.'}
   foreach($field in @('slab_walking_verified','stair_walking_verified','inventory_suppression_verified','descent_verified','fence_blocking_verified','fence_jump_blocked_verified')){
    if($f.$field -isnot [bool] -or -not $f.$field){throw "Missing actual movement proof: $field"}
   }

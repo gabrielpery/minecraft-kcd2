@@ -17,6 +17,15 @@ public final class GameplayMovementTests {
     public static void main(String[] args)throws Exception{
         var atRest=new GameplayBoundary.Motion(0,64,0,0,0,0,true);
         var firstMove=new GameplayBoundary.Motion(.098,64,0,.05,0,0,true);
+        var start=new GameplayMovement.StartRequest(1000,1_000_000_000L,atRest);
+        check(start.live(1000,1_000_000_000L)&&start.live(1200,1_150_000_000L),"first-step deadlines inclusive");
+        check(!start.live(999,1_000_000_000L)&&!start.live(1000,999_999_999L),"reject a future step");
+        check(!start.live(1201,1_150_000_000L)&&!start.live(1200,1_150_000_001L),"both clocks bound a start");
+        check(!start.live(1250,1_250_000_000L)&&start.stationary(atRest,atRest),"discard expired stationary fence attempt");
+        check(!start.stationary(firstMove,atRest)&&!start.stationary(atRest,firstMove),"preserve movement in flight");
+        check(!start.stationary(new GameplayBoundary.Motion(0,64,0,.01,0,0,true),atRest),"client velocity is movement");
+        check(!start.stationary(new GameplayBoundary.Motion(0,64,0,0,0,0,false),atRest),"airborne step is not a stall");
+        check(!start.stationary(atRest,new GameplayBoundary.Motion(0,64,.01,0,0,0,true)),"different server location");
         check(GameplayMovement.startDisplacement(atRest,atRest,firstMove),"accepted stride can publish at packet return");
         check(!GameplayMovement.startDisplacement(atRest,firstMove,firstMove),"tick already owns the new position");
         check(!GameplayMovement.startDisplacement(atRest,atRest,atRest),"stationary turn is not a stride");

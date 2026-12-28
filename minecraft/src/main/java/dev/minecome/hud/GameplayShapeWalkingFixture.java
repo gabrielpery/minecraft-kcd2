@@ -73,10 +73,60 @@ public final class GameplayShapeWalkingFixture {
             case 6->{keys(c,c.player.getX()>.2&&ticks%6==1?new int[]{'S'}:new int[0]);if(c.player.getX()<=.2&&settled(c,s)){requireHeight(c,s,ground,"ground after descent");descentVerified=true;point("descended_to_ground",c,s);yaw=90;next(7,now);}}
             case 7->{if(Math.abs(MathHelper.wrapDegrees(s.yaw()-90))>.2)return;keys(c,ticks%6==1?new int[]{'W'}:new int[0]);if(ticks>=48){if(c.player.getX()< -1.15||s.position().x< -1.15||c.player.getX()>-1.0||s.position().x>-1.0)throw new IllegalStateException("Fence did not stop normal walking at its actual narrow collision shape");requireHeight(c,s,ground,"fence stop");fenceVerified=true;point("stopped_by_fence",c,s);keys(c);jumpPeak=ground;next(8,now);}}
             case 8->{keys(c,ticks<=2?new int[]{0x20}:ticks<=20?new int[]{'W'}:new int[0]);jumpPeak=Math.max(jumpPeak,Math.min(c.player.getY(),s.position().y));if(c.player.getX()<-1.15||s.position().x<-1.15)throw new IllegalStateException("Ordinary jump crossed the 1.5-block fence");
-                if(ticks>=32&&settled(c,s)){if(jumpPeak<ground+.7)throw new IllegalStateException("Fence check did not actually jump");requireHeight(c,s,ground,"fence landing");jumpVerified=true;point("fence_jump_blocked_and_landed",c,s);complete(c,true,null);}}
+                if(ticks>=32&&settled(c,s)){if(jumpPeak<ground+.7)throw new IllegalStateException("Fence check did not actually jump");requireHeight(c,s,ground,"fence landing");jumpVerified=true;point("fence_jump_blocked_and_landed",c,s);next(9,now);}}
+            case 9,10,11,12->fenceRecovery(c,s,now);
             default->throw new IllegalStateException("Unknown shape-walking stage");
         }
     }catch(Exception e){complete(c,false,e.toString());}}
+    // Run into the actual fence, then ask for movement in the other
+    // direction while the original 500 ms timing window is still open.
+    // The final turn uses the same held W throughout, with no new edge.
+    private final JsonArray departures=new JsonArray();
+    private long pressedAt,reverseAt;
+    private double atFence;
+    private JsonObject beforeReverse;
+    private void fenceRecovery(MinecraftClient c,State s,long now){
+        boolean turn=departures.size()==3;
+        switch(stage){
+            case 9 -> {
+                if(ticks<14||!settled(c,s)||Math.abs(MathHelper.wrapDegrees(s.yaw()-90))>.2)return;
+                if(s.position().x< -1.15||s.position().x> -1.0)throw new IllegalStateException("Lost fence contact");
+                atFence=s.position().x;keys(c,'W');pressedAt=now;next(10,now);
+            }
+            case 10 -> {
+                if(!turn)keys(c);
+                if(now-pressedAt<235_000_000L)return;
+                if(Math.abs(atFence-s.position().x)>.001||Math.abs(atFence-c.player.getX())>.001)
+                    throw new IllegalStateException("Expected stationary contact while pressing into the fence");
+                beforeReverse=movement.evidence(c);reverseAt=now;
+                if(turn)yaw=-90;else keys(c,'S');
+                next(11,now);
+            }
+            case 11 -> {
+                if(!turn||c.player.getX()-atFence>.02)keys(c);
+                if(s.at()<=reverseAt||s.position().x-atFence<.02||c.player.getX()-atFence<.02)return;
+                keys(c);
+                var after=movement.evidence(c);
+                var p=new JsonObject();
+                p.addProperty("action",turn?"turn":"reverse");
+                p.addProperty("blocked_ms",(reverseAt-pressedAt)/1_000_000);
+                p.addProperty("observed_ms",(s.at()-reverseAt)/1_000_000);
+                p.addProperty("dx",s.position().x-atFence);
+                for(var k:List.of("server_start_requests","server_start_publications","server_walk_publications"))
+                    p.addProperty(k,after.get(k).getAsLong()-beforeReverse.get(k).getAsLong());
+                departures.add(p);
+                if(turn)complete(c,true,null);
+                else next(12,now);
+            }
+            case 12 -> {
+                if(ticks<9)return;
+                keys(c,'W');
+                if(ticks>=16&&settled(c,s)&&s.position().x<=-1.0){
+                    keys(c);next(9,now);
+                }
+            }
+        }
+    }
     private void walkPlates(MinecraftClient c,State s,long now){
         if(Math.abs(MathHelper.wrapDegrees(s.yaw()+90))>.2)return;
         switch(stage){
@@ -246,7 +296,7 @@ public final class GameplayShapeWalkingFixture {
     private void command(MinecraftClient c,String command){keys(c);movement.suspend(c);key(c,0xbf);if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("Shape walking chat absent");command.codePoints().forEach(cp->ui.apply(c,event(9,cp)));if(!ui.chatText(c).equals("/"+command))throw new IllegalStateException("Shape walking chat differs");ui.apply(c,event(10,13));ui.apply(c,event(11,13));if(c.currentScreen!=null)throw new IllegalStateException("Command did not submit");commands.add("/"+command);}
     private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{keys(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_shape_walking_fixture_v1");j.addProperty("mode",ladder?"shape-walking-ladder":plates?"shape-walking-plates":"shape-walking");
         if(ladder){j.addProperty("climb_verified",climbVerified);j.addProperty("sneak_hold_verified",holdVerified);}
-        j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("velocity_writes_used",false);j.addProperty("block_state_writes_used",false);j.addProperty("slab_walking_verified",slabVerified);j.addProperty("stair_walking_verified",stairVerified);j.addProperty("inventory_suppression_verified",inventoryVerified);j.addProperty("descent_verified",descentVerified);j.addProperty("fence_blocking_verified",fenceVerified);j.addProperty("fence_jump_blocked_verified",jumpVerified);j.addProperty("jump_peak_y",jumpPeak);j.addProperty("ground_y",ground);j.addProperty("stage",stage);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();points.forEach(a::add);j.add("positions",a);a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);j.add("movement",movement.evidence(c));j.add("blocks",blocks.evidence(c));result=j;pendingResult.set(j.deepCopy());}
+        j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("velocity_writes_used",false);j.addProperty("block_state_writes_used",false);j.addProperty("slab_walking_verified",slabVerified);j.addProperty("stair_walking_verified",stairVerified);j.addProperty("inventory_suppression_verified",inventoryVerified);j.addProperty("descent_verified",descentVerified);j.addProperty("fence_blocking_verified",fenceVerified);j.addProperty("fence_jump_blocked_verified",jumpVerified);j.add("fence_departures",departures);j.addProperty("jump_peak_y",jumpPeak);j.addProperty("ground_y",ground);j.addProperty("stage",stage);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();points.forEach(a::add);j.add("positions",a);a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);j.add("movement",movement.evidence(c));j.add("blocks",blocks.evidence(c));result=j;pendingResult.set(j.deepCopy());}
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private void writeLoop(){long seq=0;try{while(!closing){var proof=pendingResult.getAndSet(null);if(proof!=null){Files.writeString(directory.resolve("gameplay-shape-walking-fixture.json"),proof.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);written=true;}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("source_kind","standalone_hud_physical_view_fixture");j.addProperty("run",identity.run());j.addProperty("patch_run",movement.surface().run());j.addProperty("patch_sha256",movement.surface().sha256());j.addProperty("target_pid",identity.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));j.addProperty("seq",++seq);j.addProperty("utc_ms",System.currentTimeMillis());double a=Math.toRadians(yaw);j.add("forward",json(new Vec3d(-Math.sin(a),-Math.cos(a),0)));j.add("up",json(new Vec3d(0,0,1)));Path temp=directory.resolve("host-view-fixture.tmp");Files.writeString(temp,j.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);if(HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json")))viewWrites++;Thread.sleep(25);}}catch(Exception e){failure.compareAndSet(null,e.toString());}}
     public void close(){if(closing)return;closing=true;var c=MinecraftClient.getInstance();if(c.isOnThread()&&c.player==player){keys(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}}

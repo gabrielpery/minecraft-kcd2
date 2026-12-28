@@ -12,9 +12,9 @@ with neutral controls. F8 saves and stops Play. See the
 and [input delivery checks](PROGRESS.md#input-delivery-during-camera-waits).
 Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Keep the same heading for comparisons.
-For the client alone, the [independent timer](PROGRESS.md#guest-walking-latency)
-measured 25 ms to the first changed position at the median and 49 ms
-at p95. The next live route reports `KCD_START_WAKE` and
+For the client alone, the [latest 48 starts](PROGRESS.md#walking-away-from-a-collision)
+measured 26 ms to the first changed server position at the median and
+48 ms at p95. The next live route reports `KCD_START_WAKE` and
 `KCD_WALK_WAKE` for [continuing strides](PROGRESS.md#walking-after-a-camera-request) with the
 [worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).
 Check these against the same route before claiming an in-game gain.
