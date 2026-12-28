@@ -680,8 +680,10 @@ woods and all eight waxed and unwaxed copper stages.
 On captured ground, a short shape that would be buried is placed in the next
 grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.
-Fluids, waterlogged blocks, glass, leaves, other containers and many blocks
-requiring transparency or additional behavior integration remain excluded.
+Clear glass blocks and dry glass panes let you see through the window.
+Panes join other panes, iron bars and compatible solids. Removing a neighbor
+updates the shape and collision. See [the window check](PROGRESS.md#windows-and-bars).
+Stained and tinted glass, fluids, waterlogged blocks and leaves remain excluded.
 Play tracks **4,096 placed blocks per save** across all captured terrain.
 When the build is full, mine one of its blocks before placing another.
 Leaving the area unloads the blocks and keeps their places reserved.

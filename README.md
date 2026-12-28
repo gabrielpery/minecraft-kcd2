@@ -304,7 +304,8 @@ The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) ad
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests,
-dry slabs and stairs, fences, gates, doors, trapdoors, ladders, walls, torches, lanterns,
+clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
+doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, redstone blocks, lamps
 and redstone dust. Right-click a wooden gate, wooden
 or copper door, or wooden or copper trapdoor to toggle it. Iron panels

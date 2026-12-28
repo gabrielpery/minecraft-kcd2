@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-28
 
+## Windows and bars
+
+Play now accepts plain clear glass and every dry directional state of
+glass panes and iron bars. Minecraft supplies the cutout models, outline
+and collision. The ledger accepts connection changes and rejects a glass
+pane becoming a different material.
+
+The block and wire tests and `scripts/Test-GameplayShapes.ps1 -Windows`
+passed. In actual Minecraft the fixture placed glass in front of stone,
+connected a pane and iron bars, then reloaded with no setup commands.
+Mining the bars disconnected the pane. The same view sampled 1,536 glass
+pixels and 4,890 pixels of stone behind it. Removing the backing left
+4,890 clear pixels and the same glass coverage. Both launches closed
+normally with zero rejected actions. This verifies the Minecraft layer.
+The KCD2 composition and native scenery behind a window need live coverage.
+
 ## Gameplay launch memory
 
 The gameplay worker runs `prepareMineComeClient` offline in a

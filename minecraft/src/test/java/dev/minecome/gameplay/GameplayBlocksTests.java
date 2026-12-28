@@ -889,7 +889,7 @@ public final class GameplayBlocksTests {
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",
                 "minecraft:red_concrete","minecraft:blue_wool","minecraft:oak_log[axis=x]","minecraft:oak_log[axis=y]","minecraft:oak_log[axis=z]"))
             check(GameplayBlocksPalette.supportsState(state),"Supported canonical world block state: "+state);
-        for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:glass","minecraft:grass_block",
+        for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:tinted_glass","minecraft:grass_block",
                 "minecraft:oak_stairs[facing=north]","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:oak_log[axis=X]",
                 "minecraft:oak_log[axis=x,axis=y]","minecraft:dirt[snowy=false]","minecraft:crafting_table[facing=north]",
                 "minecraft:chest[facing=up,type=single,waterlogged=false]","minecraft:chest[facing=north,type=full,waterlogged=false]",
@@ -914,6 +914,26 @@ public final class GameplayBlocksTests {
             check(!GameplayBlocksPalette.supportsState(invalid),"Malformed, noncanonical or wet shape rejected: "+invalid);
         check(GameplayBlocksPalette.supportsBlock("minecraft:oak_slab")&&GameplayBlocksPalette.supportsBlock("minecraft:brick_stairs")&&
             !GameplayBlocksPalette.supportsBlock("minecraft:oak_slab[type=bottom,waterlogged=false]"),"Shape item policy uses bare registry IDs");
+        check(GameplayBlocksPalette.supportsBlock("minecraft:glass")&&GameplayBlocksPalette.supportsState("minecraft:glass")&&
+                !GameplayBlocksPalette.supportsState("minecraft:glass[waterlogged=false]"),"Plain glass has no properties");
+        for(var id:List.of("minecraft:glass_pane","minecraft:iron_bars")){
+            check(GameplayBlocksPalette.blockIds().contains(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                    !GameplayBlocksPalette.supportsState(id),"Window items need state on the ledger");
+            var disconnected=id+"[east=false,north=false,south=false,waterlogged=false,west=false]";
+            for(int flag=0;flag<16;flag++){
+                String part=id+"[east="+((flag&1)!=0)+",north="+((flag&2)!=0)+",south="+((flag&4)!=0)+
+                        ",waterlogged=false,west="+((flag&8)!=0)+"]";
+                check(GameplayBlocksPalette.supportsState(part)&&
+                        !GameplayBlocksPalette.supportsState(part.replace("waterlogged=false","waterlogged=true"))&&
+                        !GameplayBlocksPalette.supportsState(part.replace("north=","west="))&&
+                        GameplayBlocksLedger.canReconcileChange(disconnected,part,false)&&
+                        (flag==0)==GameplayBlocksLedger.canReconcileChange(disconnected,part,true)&&
+                        !GameplayBlocksLedger.canReconcileChange("minecraft:glass",part,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(part,"minecraft:stone",false)&&
+                        !GameplayBlocksLedger.canReconcileChange(part,part.replace(id,id.endsWith("bars")?"minecraft:glass_pane":"minecraft:iron_bars"),false),
+                        "Dry connection bits cannot adopt another block: "+part);
+            }
+        }
         var fence="minecraft:oak_fence[east=false,north=true,south=false,waterlogged=false,west=true]";
         var wall="minecraft:cobblestone_wall[east=none,north=low,south=tall,up=false,waterlogged=false,west=none]";
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry","bamboo","crimson","warped","nether_brick")){
@@ -939,7 +959,7 @@ public final class GameplayBlocksTests {
                 fence.replace("east=false,north=true","north=true,east=false"),wall.replace("up=false,waterlogged=false","waterlogged=false,up=false"),
                 fence.replace("north=true","north=true,north=false"),wall.replace("up=false","up=false,up=true"),
                 fence.replace("west=true]","west=true,extra=false]"),wall.replace("up=false","up=False"),
-                fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","iron_bars")))
+                fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","red_stained_glass_pane")))
             check(!GameplayBlocksPalette.supportsState(invalid),"Wet, incomplete, noncanonical or foreign connected shape rejected: "+invalid);
         check(!GameplayBlocksPalette.supportsBlock(fence)&&!GameplayBlocksPalette.supportsBlock(wall)&&
             !GameplayBlocksPalette.supportsBlock("minecraft:nether_brick_fence_gate"),"Connected items require real bare registry IDs");

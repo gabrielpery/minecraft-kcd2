@@ -25,11 +25,15 @@ public final class GameplayShapesFixture {
             LADDER="minecraft:ladder[facing=west,waterlogged=false]",
             SOUL_WALL="minecraft:soul_wall_torch[facing=west]",
             LANTERN="minecraft:lantern[hanging=false,waterlogged=false]";
+    private static final String GLASS="minecraft:glass",
+            PANE="minecraft:glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]",
+            LINKED_PANE="minecraft:glass_pane[east=false,north=false,south=true,waterlogged=false,west=false]",
+            BARS="minecraft:iron_bars[east=false,north=true,south=true,waterlogged=false,west=false]";
     private static final Vec3d EAST=new Vec3d(1,0,0),NORTH=new Vec3d(0,0,-1);
-    private record State(long at,Vec3d position,float yaw,int selected,String item,List<String> states,List<Double> collisionVolumes,List<Double> support,List<Integer> luminance){}
+    private record State(long at,Vec3d position,float yaw,int selected,String item,List<String> states,List<Double> collisionVolumes,List<Double> support,List<Integer> luminance,String slotZero){}
     private record Step(String name,int button,String item,Vec3d target,boolean terrain,Vec3d facing,List<String> states,int focus){}
     private record Sample(String stage,HudReadback.Completed frame,GameplayWorldRenderer.View view,BlockPos focus,List<Box> shapes){}
-    private final boolean lights;
+    private final boolean lights,windows;
     private final String mode;private final GameplayBlocks blocks;private final GameplayMovement movement;private final GameplayWorld save;
     private final HudInputProtocol.Identity identity;private final Path directory,witness;private final Consumer<JsonObject> completed;private final JsonObject expected;
     private final AtomicReference<State> observed=new AtomicReference<>();private final AtomicBoolean observing=new AtomicBoolean();private final AtomicReference<String> failure=new AtomicReference<>();
@@ -42,15 +46,16 @@ public final class GameplayShapesFixture {
 
     public GameplayShapesFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         lights=mode.equals("shapes-lights")||mode.equals("shapes-lights-resume");
-        if((!lights&&!Set.of("shapes","shapes-resume").contains(mode))||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone shape fixture required");
-        this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;this.directory=directory.toRealPath();witness=save.directory().resolve(lights?"minecome-shapes-lights-fixture.json":WITNESS);save.verifyOwnership();
+        windows=mode.equals("shapes-windows")||mode.equals("shapes-windows-resume");
+        if((!windows&&!lights&&!Set.of("shapes","shapes-resume").contains(mode))||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Explicit standalone shape fixture required");
+        this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;this.directory=directory.toRealPath();witness=save.directory().resolve(windows?"minecome-shapes-windows-fixture.json":lights?"minecome-shapes-lights-fixture.json":WITNESS);save.verifyOwnership();
         if(Files.exists(this.directory.resolve("host-view.json"))||Files.exists(this.directory.resolve("gameplay-shapes-fixture.json")))throw new IOException("Shape fixture output exists");
         if(!mode.endsWith("-resume")){if(!save.newlyCreated()||Files.exists(witness,LinkOption.NOFOLLOW_LINKS))throw new IOException("New shape fixture save required");expected=null;}
         else{if(save.newlyCreated()||Files.isSymbolicLink(witness)||!Files.isRegularFile(witness)||Files.size(witness)>16384)throw new IOException("Owned shape witness required");expected=JsonParser.parseString(Files.readString(witness)).getAsJsonObject();if(expected.get("schema").getAsInt()!=1||!expected.get("world_id").getAsString().equals(save.id().toString()))throw new IOException("Shape witness identity differs");}
         var worker=new Thread(this::writeLoop,"MineComeShapesFixture");worker.setDaemon(true);worker.start();
     }
     public void beforeTick(MinecraftClient c){if(closing||finished||begun==0||result!=null)return;try{requireOwner(c);movement.authority(c,System.nanoTime(),true);refreshAim(c);}catch(Exception e){complete(c,false,e.toString());}}
-    private int focus(){return stage==0?(lights&&expected!=null?3:0):steps.get(index).focus();}
+    private int focus(){return stage==0?(expected==null?0:lights?3:windows?1:0):steps.get(index).focus();}
     private Vec3d viewTarget(MinecraftClient c){
         var pos=cells.get(focus());
         if(lights){
@@ -72,7 +77,7 @@ public final class GameplayShapesFixture {
         if(now-begun>55_000_000_000L||now-stageAt>8_000_000_000L)throw new IllegalStateException("Shape fixture deadline stage="+stage+" step="+index+" controller="+blocks.evidence(c));
         observe();var s=observed.get();if(s==null||now-s.at()>500_000_000L)return;ticks++;refreshAim(c);
         switch(stage){
-            case 0->{var want=expected==null?states(AIR,AIR,AIR,AIR):savedStates();requireStates(c,s,want);if(expected!=null){if(!playerId.toString().equals(expected.get("player_id").getAsString())||!movement.evidence(c).get("resume_position_restored").getAsBoolean()||s.position().distanceTo(vector(expected.getAsJsonObject("position")))>.04)throw new IllegalStateException("Saved shape/player restoration differs");resumeVerified=true;}
+            case 0->{var want=expected==null?states(AIR,AIR,AIR,AIR):savedStates();requireStates(c,s,want);if(expected!=null){if(windows)requireWindowItem(c,s,"iron_bars");if(!playerId.toString().equals(expected.get("player_id").getAsString())||!movement.evidence(c).get("resume_position_restored").getAsBoolean()||s.position().distanceTo(vector(expected.getAsJsonObject("position")))>.04)throw new IllegalStateException("Saved shape/player restoration differs");resumeVerified=true;}
                 if(images.containsKey(expected==null?"empty":"resumed")){prepare(c);next(1,now);}}
             case 1->{var step=steps.get(index);if(step.item()!=null&&(s.selected()!=0||c.player.getInventory().selectedSlot!=0||!s.item().equals("minecraft:"+step.item())||!Registries.ITEM.getId(c.player.getMainHandStack().getItem()).toString().equals(s.item())))return;
                 float yaw=step.facing().equals(NORTH)?180:-90;if(Math.abs(MathHelper.wrapDegrees(s.yaw()-yaw))>.2||Math.abs(MathHelper.wrapDegrees(c.player.getYaw()-yaw))>.2)return;
@@ -85,7 +90,8 @@ public final class GameplayShapesFixture {
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||!c.isIntegratedServerRunning()||c.getServer()==null)throw new IllegalStateException("Owned integrated client required");save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,true);
         int y=(int)Math.floor(movement.surface().heightAt(2.5,.5));double hill=movement.surface().heightAt(-1.5,2.5);if(Math.abs(hill-(y+.6))>1e-6)throw new IllegalStateException("Fractional shape terrain fixture missing");cells.addAll(List.of(new BlockPos(2,y,0),new BlockPos(1,y,0),new BlockPos(2,y,-1),new BlockPos(2,y,-2),new BlockPos(-2,y+1,2)));
-        if(lights)lightSteps(y,hill);
+        if(windows)windowSteps(y,hill);
+        else if(lights)lightSteps(y,hill);
         else if(expected==null){
             steps.add(new Step("raised_slab",1,"oak_slab",new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
             steps.add(new Step("raised_mined",0,null,new Vec3d(-1.5,y+1.5,2.5),false,EAST,states(AIR,AIR,AIR,AIR),4));
@@ -119,10 +125,30 @@ public final class GameplayShapesFixture {
             steps.add(new Step("lantern",1,"lantern",new Vec3d(2.5,y,-1.5),true,EAST,savedStates(),3));
         }else steps.add(new Step("cleared",0,null,new Vec3d(2.5,y+.25,-1.5),false,EAST,empty,3));
     }
+    private void windowSteps(int y,double hill){
+        var empty=states(AIR,AIR,AIR,AIR);
+        var glazed=states(STONE,GLASS,AIR,AIR);
+        var isolated=states(STONE,GLASS,AIR,PANE);
+        if(expected==null){
+            steps.add(new Step("raised_slab",1,"oak_slab",new Vec3d(-1.5,hill,2.5),true,EAST,states(AIR,AIR,AIR,AIR,slab("bottom")),4));
+            steps.add(new Step("raised_mined",0,null,new Vec3d(-1.5,y+1.5,2.5),false,EAST,empty,4));
+            steps.add(new Step("backing",1,"stone",new Vec3d(2.5,y,.5),true,EAST,states(STONE,AIR,AIR,AIR),0));
+            steps.add(new Step("window",1,"glass",new Vec3d(2,y+.5,.5),false,EAST,glazed,1));
+            steps.add(new Step("pane",1,"glass_pane",new Vec3d(2.5,y,-1.5),true,EAST,isolated,3));
+            steps.add(new Step("bars",1,"iron_bars",new Vec3d(2.5,y,-.5),true,EAST,savedStates(),2));
+        }else{
+            steps.add(new Step("disconnected",0,null,new Vec3d(2.5,y+.5,-.5),false,EAST,isolated,3));
+            steps.add(new Step("pane_mined",0,null,new Vec3d(2.5,y+.5,-1.5),false,EAST,glazed,1));
+            // The backing is visible through the glass but the glass still
+            // intercepts a click. Aim at the exposed top of the stone.
+            steps.add(new Step("glass_only",0,null,new Vec3d(2.5,y+1,.5),false,EAST,states(AIR,GLASS,AIR,AIR),1));
+            steps.add(new Step("cleared",0,null,new Vec3d(1.5,y+.5,.5),false,EAST,empty,1));
+        }
+    }
     private static String slab(String type){return "minecraft:oak_slab[type="+type+",waterlogged=false]";}
     private static String stair(String facing,String shape){return "minecraft:oak_stairs[facing="+facing+",half=bottom,shape="+shape+",waterlogged=false]";}
     private static List<String> states(String... states){var result=new ArrayList<>(List.of(states));if(result.size()==4)result.add(AIR);return List.copyOf(result);}
-    private List<String> savedStates(){return lights?states(AIR,AIR,AIR,LANTERN):states(slab("double"),slab("top"),stair("north","straight"),AIR);}
+    private List<String> savedStates(){return windows?states(STONE,GLASS,BARS,LINKED_PANE):lights?states(AIR,AIR,AIR,LANTERN):states(slab("double"),slab("top"),stair("north","straight"),AIR);}
     private void prepare(MinecraftClient c){var s=steps.get(index);hostForward=s.facing();if(s.item()!=null){command(c,"item replace entity @s hotbar.0 with minecraft:"+s.item());key(c,'1');}}
     private void refreshAim(MinecraftClient c){if(stage==0)return;var step=steps.get(index);var eye=c.player.getEyePos();var delta=step.target().subtract(eye);double distance=delta.length();if(distance<=0||distance>4.5)throw new IllegalStateException("Shape action outside reach");blocks.aim(step.focus()==4?heightfieldAim(eye,delta.normalize()):new GameplayBlocks.Aim(System.currentTimeMillis(),System.nanoTime(),eye,delta.normalize(),4.5,true,step.terrain()?distance:-1,step.terrain()));}
     /** Synthetic host terrain obstruction comes from the fixture's actual heightfield.
@@ -132,13 +158,37 @@ public final class GameplayShapesFixture {
     }
     private void requireStates(MinecraftClient c,State s,List<String> want){int count=0;for(int i=0;i<cells.size();i++){if(!want.get(i).equals(s.states().get(i))||!want.get(i).equals(GameplayBlocks.stateName(c.world.getBlockState(cells.get(i)))))throw new IllegalStateException("Shape state differs step="+index+" expected="+want+" actual="+s.states()+" controller="+blocks.evidence(c));if(!want.get(i).equals(AIR))count++;}if(blocks.ownedBlocks().size()!=count)throw new IllegalStateException("Shape ownership count differs");}
     private static double volume(List<Box> boxes){double n=0;for(var b:boxes)n+=(b.maxX-b.minX)*(b.maxY-b.minY)*(b.maxZ-b.minZ);return n;}
-    private static double expectedVolume(String state){return state.equals(AIR)?0:state.contains("type=double")?1:state.contains("slab")?.5:state.contains("outer_")?.625:.75;}
+    private static double expectedVolume(String state){
+        // Yarn 1.21.1+build.3 PaneBlock.<init> and connectsTo: a 2x2
+        // centre column with 2x7 arms to solid faces and other panes.
+        return switch(state){
+            case AIR->0;
+            case STONE,GLASS->1;
+            case PANE->4.0/256;
+            case LINKED_PANE->18.0/256;
+            case BARS->32.0/256;
+            default->state.contains("type=double")?1:state.contains("slab")?.5:state.contains("outer_")?.625:.75;
+        };
+    }
+    private static String slotZero(net.minecraft.entity.player.PlayerEntity player){
+        var stack=player.getInventory().getStack(0);
+        return Registries.ITEM.getId(stack.getItem())+"*"+stack.getCount();
+    }
+    private static void requireWindowItem(MinecraftClient c,State s,String item){
+        if(!("minecraft:"+item+"*1").equals(s.slotZero())||!s.slotZero().equals(slotZero(c.player)))
+            throw new IllegalStateException("Window fixture hotbar slot changed: "+s.slotZero());
+    }
     private static Vec3d supportPoint(BlockPos p,String state){double x=.5,z=.5;if(state.contains("stairs")){if(state.contains("facing=north"))z=.75;else if(state.contains("facing=east"))x=.25;else if(state.contains("facing=south"))z=.25;else if(state.contains("facing=west"))x=.75;}return new Vec3d(p.getX()+x,p.getY()+(state.contains("type=bottom")||state.contains("stairs")?.5:1),p.getZ()+z);}
     private void verifyShapes(MinecraftClient c,State s){
         if(lights){verifyLights(c,s);return;}
         var proof=new JsonObject();proof.addProperty("stage",steps.get(index).name());var a=new JsonArray();for(int i=0;i<cells.size();i++){String state=s.states().get(i);var p=cells.get(i);var actual=c.world.getBlockState(p);double volume=volume(actual.getCollisionShape(c.world,p,ShapeContext.of(c.player)).getBoundingBoxes());if(Math.abs(volume-expectedVolume(state))>1e-8||Math.abs(volume-s.collisionVolumes().get(i))>1e-8)throw new IllegalStateException("Partial collision shape differs: "+state);
         if(!state.equals(AIR)){var point=supportPoint(p,state);double support=blocks.groundForFeet(c.world,point.x,point.y,point.z,.1);if(Math.abs(support-point.y)>1e-6||Math.abs(s.support().get(i)-point.y)>1e-6)throw new IllegalStateException("Owned shape support is not actual tread height: "+state+" client="+support+" server="+s.support().get(i));}
         var item=new JsonObject();item.addProperty("state",state);item.addProperty("collision_volume",volume);item.addProperty("server_collision_volume",s.collisionVolumes().get(i));item.addProperty("support_y",s.support().get(i));a.add(item);}proof.add("cells",a);
+        if(windows){
+            var item=steps.get(index).item();
+            requireWindowItem(c,s,item!=null?item:expected==null?"oak_slab":"iron_bars");
+            proof.addProperty("slot_zero",s.slotZero());
+        }
         if(steps.get(index).name().equals("raised_slab")){var p=cells.get(4);double height=movement.surface().heightAt(p.getX()+.5,p.getZ()+.5);if(p.getY()!=(int)Math.floor(height)+1||!c.world.getBlockState(p.down()).isAir()||renderAim()==null||renderAim().obstructionDistance()!=-1)throw new IllegalStateException("Slab was not lifted above fractional host ground");proof.addProperty("host_ground_y",height);proof.addProperty("placed_y",p.getY());proof.addProperty("visible_top_y",p.getY()+.5);proof.addProperty("heightfield_aim_checked",true);raisedVerified=true;}
         if(steps.get(index).name().equals("raised_mined")){if(!raisedVerified||!s.states().get(4).equals(AIR))throw new IllegalStateException("Raised slab mining absent");raisedMineVerified=true;}shapeChecks.add(proof);}
     private void verifyLights(MinecraftClient c,State s){
@@ -175,7 +225,7 @@ public final class GameplayShapesFixture {
         if(step.name().equals("raised_mined"))raisedMineVerified=raisedVerified&&s.states().get(4).equals(AIR);
         shapeChecks.add(proof);
     }
-    private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Shape fixture server owner changed");var states=new ArrayList<String>();var volumes=new ArrayList<Double>();var support=new ArrayList<Double>();var luminance=new ArrayList<Integer>();for(var cell:cells){var b=server.getOverworld().getBlockState(cell);String state=GameplayBlocks.stateName(b);states.add(state);if(lights)luminance.add(b.getLuminance());volumes.add(volume(b.getCollisionShape(server.getOverworld(),cell,ShapeContext.of(p)).getBoundingBoxes()));var q=supportPoint(cell,state);support.add(blocks.groundForFeet(server.getOverworld(),q.x,q.y,q.z,.1));}observed.set(new State(System.nanoTime(),p.getPos(),p.getYaw(),p.getInventory().selectedSlot,Registries.ITEM.getId(p.getMainHandStack().getItem()).toString(),List.copyOf(states),List.copyOf(volumes),List.copyOf(support),List.copyOf(luminance)));}catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
+    private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Shape fixture server owner changed");var states=new ArrayList<String>();var volumes=new ArrayList<Double>();var support=new ArrayList<Double>();var luminance=new ArrayList<Integer>();for(var cell:cells){var b=server.getOverworld().getBlockState(cell);String state=GameplayBlocks.stateName(b);states.add(state);if(lights)luminance.add(b.getLuminance());volumes.add(volume(b.getCollisionShape(server.getOverworld(),cell,ShapeContext.of(p)).getBoundingBoxes()));var q=supportPoint(cell,state);support.add(blocks.groundForFeet(server.getOverworld(),q.x,q.y,q.z,.1));}observed.set(new State(System.nanoTime(),p.getPos(),p.getYaw(),p.getInventory().selectedSlot,Registries.ITEM.getId(p.getMainHandStack().getItem()).toString(),List.copyOf(states),List.copyOf(volumes),List.copyOf(support),List.copyOf(luminance),windows?slotZero(p):null));}catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private void requireOwner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Shape fixture owner changed");}
     private void next(int value,long now){stage=value;stageAt=now;ticks=0;}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
@@ -184,15 +234,31 @@ public final class GameplayShapesFixture {
     private List<String> names(){var names=new ArrayList<String>();names.add(expected==null?"empty":"resumed");steps.forEach(s->names.add(s.name()));return names;}
     public String captureStage(){if(closing||finished||result!=null||begun==0||ticks<12)return null;String name=stage==0?(expected==null?"empty":"resumed"):stage==3?steps.get(index).name():null;return name==null||queued.contains(name)||images.containsKey(name)?null:name;}
     public void captured(HudReadback.Completed frame){if(closing||finished||result!=null)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("world_blocks_fixture_stage"))return;String name=meta.get("world_blocks_fixture_stage").getAsString();if(!names().contains(name)||!queued.add(name))return;var c=MinecraftClient.getInstance();var shapes=new ArrayList<Box>();for(var cell:blocks.ownedBlocks())for(var box:c.world.getBlockState(cell).getOutlineShape(c.world,cell,ShapeContext.of(c.player)).getBoundingBoxes())shapes.add(box.offset(cell));if(!samples.offer(new Sample(name,frame,view(),cells.get(focus()),List.copyOf(shapes))))failure.compareAndSet(null,"Shape image queue full");}
-    private void validateImages(){for(String name:names()){var p=images.get(name);if(p==null)throw new IllegalStateException("Missing shape image "+name);var meta=p.getAsJsonObject("metadata");int count=lights?switch(name){
+    private static boolean glazingView(String stage){
+        return switch(stage){case "window","pane_mined","glass_only","resumed"->true;default->false;};
+    }
+    private int windowCount(String name){
+        if(name.equals("empty"))return 0;
+        var states=name.equals("resumed")?savedStates():steps.stream()
+                .filter(step->step.name().equals(name)).findFirst().orElseThrow().states();
+        return (int)states.stream().filter(s->!AIR.equals(s)).count();
+    }
+    private void validateImages(){for(String name:names()){var p=images.get(name);if(p==null)throw new IllegalStateException("Missing shape image "+name);var meta=p.getAsJsonObject("metadata");int count=windows?windowCount(name):lights?switch(name){
             case "empty","cleared","raised_mined","backing_mined"->0;
             case "ladder","wall_torch"->2;
             default->1;
         }:name.equals("empty")||name.equals("cleared")||name.equals("raised_mined")?0:name.equals("bottom_slab")||name.equals("double_slab")||name.equals("mined_top")||name.equals("raised_slab")?1:name.equals("top_slab")||name.equals("mined_stair")?2:name.equals("corner_stair")?4:3;
         if(meta.get("rendered_world_blocks").getAsInt()!=count||meta.get("screen").getAsInt()!=0||!meta.get("hand_pass_rendered").getAsBoolean()||meta.get("world_block_outline").getAsBoolean()!=(count>0))throw new IllegalStateException("Shape render/hover metadata differs: "+name);
-        if(lights){
+        if(lights||windows){
             if(count>0&&p.get("focus_depth_pixels").getAsLong()<40)
-                throw new IllegalStateException("Light model absent from focus cell: "+name);
+                throw new IllegalStateException("Model absent from focus cell: "+name);
+            if(windows&&glazingView(name)){
+                int rays=p.get("window_rays").getAsInt(),face=p.get("glass_pixels").getAsInt();
+                int visible=p.get(name.equals("glass_only")?"clear_pixels":"backing_pixels").getAsInt();
+                if(rays<100||face<20||visible*3<rays)
+                    throw new IllegalStateException("Missing glass or see-through pixels: "+name+
+                            " rays="+rays+" glass="+face+" through="+visible);
+            }
             continue;
         }
         if(count>0&&(p.get("occupied_samples").getAsLong()<50||p.get("occupied_mismatches").getAsLong()>p.get("occupied_samples").getAsLong()*.02))throw new IllegalStateException("Actual partial geometry pixels absent: "+name);
@@ -202,8 +268,8 @@ public final class GameplayShapesFixture {
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
     private void writeSample(Sample sample)throws Exception{var f=sample.frame();var rgba=HudPixels.straightTopLeft(f.bottomUp(),f.width(),f.height());var png=HudPixels.png(rgba,f.width(),f.height());Path file=directory.resolve("shapes-"+sample.stage()+".png");Files.write(file,png,StandardOpenOption.CREATE_NEW);var p=new JsonObject();p.addProperty("stage",sample.stage());p.addProperty("file",file.getFileName().toString());p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.add("metadata",JsonParser.parseString(f.metadata()));
-        if(lights){
-            p.addProperty("focus_depth_pixels",focusDepthPixels(sample,p.getAsJsonObject("metadata")));
+        if(lights||windows){
+            p.addProperty("focus_depth_pixels",focusDepthPixels(sample,p.getAsJsonObject("metadata"),p));
             images.put(sample.stage(),p);return;
         }
         long occupied=0,empty=0,badOccupied=0,badEmpty=0;var v=sample.view();var right=v.forward().crossProduct(v.up()).normalize();double focal=f.height()/(2*Math.tan(v.verticalFovRadians()/2));var cube=new Box(sample.focus()).contract(.04);
@@ -214,7 +280,7 @@ public final class GameplayShapesFixture {
     }
     /** Invert GameplayWorldRenderer's perspective depth inside the target cell.
      * An opaque wall behind a missing ladder or torch must not pass the check. */
-    private static int focusDepthPixels(Sample sample,JsonObject meta){
+    private int focusDepthPixels(Sample sample,JsonObject meta,JsonObject proof){
         if(meta.get("rendered_world_blocks").getAsInt()==0)return 0;
         var f=sample.frame();byte[] layers=f.layersBottomUp();
         HudLayerPixels.require(layers,f.width(),f.height());int plane=HudPixels.byteSize(f.width(),f.height());
@@ -225,17 +291,39 @@ public final class GameplayShapesFixture {
         double focal=f.height()/(2*Math.tan(v.verticalFovRadians()/2));
         boolean attached=sample.stage().equals("ladder")||sample.stage().equals("wall_torch");
         var region=new Box(sample.focus()).expand(.003);
-        int pixels=0;
+        boolean window=windows&&glazingView(sample.stage());
+        var interior=new Box(sample.focus()).contract(.08);
+        int pixels=0,rays=0,glass=0,backing=0,clear=0;
         for(int y=f.height()/4;y<3*f.height()/4;y+=2)for(int x=f.width()/4;x<3*f.width()/4;x+=2){
             int offset=(y*f.width()+x)*4;
-            if((layers[plane+offset+3]&255)<200)continue;
+            int alpha=layers[plane+offset+3]&255;
+            if(!window&&alpha<200)continue;
+            var direction=v.forward().add(right.multiply((x+.5-f.width()/2.0)/focal))
+                    .add(v.up().multiply((y+.5-f.height()/2.0)/focal));
+            // Only sample rays crossing the interior of the glass and
+            // reaching the inset stone face, never pixels alongside it.
+            boolean through=false;
+            double rearX=sample.focus().getX()+1;
+            if(window&&direction.x>0){
+                var rear=v.origin().add(direction.multiply((rearX-v.origin().x)/direction.x));
+                through=rear.y>interior.minY&&rear.y<interior.maxY&&rear.z>interior.minZ&&rear.z<interior.maxZ&&
+                        interior.raycast(v.origin(),rear).isPresent();
+                if(through){rays++;if(alpha<9)clear++;}
+            }
+            if(alpha<200)continue;
             float z=data.getFloat(plane*2+offset);
             if(!(z>0&&z<1))continue;
             double distance=near*far/(far-z*(far-near));
-            var direction=v.forward().add(right.multiply((x+.5-f.width()/2.0)/focal))
-                    .add(v.up().multiply((y+.5-f.height()/2.0)/focal));
             var hit=v.origin().add(direction.multiply(distance));
             if(region.contains(hit)&&(!attached||hit.x<sample.focus().getX()+.99))pixels++;
+            if(through){
+                if(Math.abs(hit.x-rearX)<.003)backing++;
+                else if(region.contains(hit)&&hit.x<rearX-.01)glass++;
+            }
+        }
+        if(window){
+            proof.addProperty("window_rays",rays);proof.addProperty("glass_pixels",glass);
+            proof.addProperty("backing_pixels",backing);proof.addProperty("clear_pixels",clear);
         }
         return pixels;
     }

@@ -19,10 +19,11 @@ public final class GameplayBlocksPalette {
     private static final Set<String> SLABS;
     private static final Set<String> STAIRS;
     private static final Set<String> FENCES;
+    private static final Set<String> PANES=Set.of("minecraft:glass_pane","minecraft:iron_bars");
     private static final Set<String> WALLS;
     private static final Set<String> SLAB_SUFFIXES=Set.of("[type=bottom,waterlogged=false]","[type=top,waterlogged=false]","[type=double,waterlogged=false]");
     private static final Set<String> STAIR_SUFFIXES;
-    private static final Set<String> FENCE_SUFFIXES;
+    private static final Set<String> CONNECTION_SUFFIXES;
     private static final Set<String> WALL_SUFFIXES;
     private static final Set<String> FURNACE_IDS=Set.of("minecraft:furnace","minecraft:blast_furnace","minecraft:smoker");
     private static final Set<String> FURNACE_STATES;
@@ -56,6 +57,7 @@ public final class GameplayBlocksPalette {
         // in data/minecraft/tags/block/enchantment_power_provider.json.
         plain.add("minecraft:enchanting_table");
         plain.add("minecraft:bookshelf");
+        plain.add("minecraft:glass");
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped"))plain.add("minecraft:"+wood+"_planks");
         for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
@@ -92,19 +94,22 @@ public final class GameplayBlocksPalette {
         for(var material:List.of("cobblestone","mossy_cobblestone","brick","granite","diorite","andesite",
                 "stone_brick","mossy_stone_brick","sandstone","red_sandstone"))walls.add("minecraft:"+material+"_wall");
         WALLS=Set.copyOf(walls);
+        // Yarn 1.21.1+build.3 PaneBlock extends HorizontalConnectingBlock.
+        // Panes and iron bars have the same four dry direction flags as
+        // fences, but Minecraft supplies their own collision and cutout model.
         // Pinned FenceBlock/WallBlock appendProperties, WallShape names and
         // neighbor updates inspected in runtime/evidence/connected-shapes-source-20261106.
         // stateName uses alphabetical ordering; all vanilla dry connections,
         // including wall post changes, must survive neighbor updates and saves.
-        var fenceSuffixes=new HashSet<String>();var wallSuffixes=new HashSet<String>();
+        var connectionSuffixes=new HashSet<String>();var wallSuffixes=new HashSet<String>();
         for(var east:List.of(false,true))for(var north:List.of(false,true))
             for(var south:List.of(false,true))for(var west:List.of(false,true))
-                fenceSuffixes.add("[east="+east+",north="+north+",south="+south+",waterlogged=false,west="+west+"]");
+                connectionSuffixes.add("[east="+east+",north="+north+",south="+south+",waterlogged=false,west="+west+"]");
         for(var east:List.of("none","low","tall"))for(var north:List.of("none","low","tall"))
             for(var south:List.of("none","low","tall"))for(var up:List.of(false,true))
                 for(var west:List.of("none","low","tall"))
                     wallSuffixes.add("[east="+east+",north="+north+",south="+south+",up="+up+",waterlogged=false,west="+west+"]");
-        FENCE_SUFFIXES=Set.copyOf(fenceSuffixes);WALL_SUFFIXES=Set.copyOf(wallSuffixes);
+        CONNECTION_SUFFIXES=Set.copyOf(connectionSuffixes);WALL_SUFFIXES=Set.copyOf(wallSuffixes);
         // Pinned AbstractFurnaceBlock appends only horizontal FACING and LIT;
         // its block entity changes LIT while retaining orientation and inventory.
         // Source: runtime/evidence/furnace-source-20261108/.
@@ -184,7 +189,7 @@ public final class GameplayBlocksPalette {
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(GameplayChests.ITEMS.contains(id)||GameplayLights.ITEMS.contains(id)||id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||BREWING.equals(id)||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
+    public static boolean supportsBlock(String id){return id!=null&&(GameplayChests.ITEMS.contains(id)||GameplayLights.ITEMS.contains(id)||id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||BREWING.equals(id)||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||PANES.contains(id)||WALLS.contains(id));}
     public static boolean supportsState(String state){
         if(state==null)return false;if(PLAIN.contains(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         for(var value:List.of("x","y","z")){
@@ -194,7 +199,7 @@ public final class GameplayBlocksPalette {
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return SLABS.contains(block)&&SLAB_SUFFIXES.contains(suffix)||STAIRS.contains(block)&&STAIR_SUFFIXES.contains(suffix)||
-                FENCES.contains(block)&&FENCE_SUFFIXES.contains(suffix)||WALLS.contains(block)&&WALL_SUFFIXES.contains(suffix);}
+                (FENCES.contains(block)||PANES.contains(block))&&CONNECTION_SUFFIXES.contains(suffix)||WALLS.contains(block)&&WALL_SUFFIXES.contains(suffix);}
         return false;
     }
     static boolean ladderState(String state){return state!=null&&LADDERS.contains(state);}
@@ -234,6 +239,13 @@ public final class GameplayBlocksPalette {
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
                 GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
+    /** Used on already validated states to distinguish shape changes from substitutions. */
+    static String windowKind(String state){
+        if("minecraft:glass".equals(state))return state;
+        if(state.startsWith("minecraft:glass_pane["))return "minecraft:glass_pane";
+        if(state.startsWith("minecraft:iron_bars["))return "minecraft:iron_bars";
+        return null;
+    }
     static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
     public static boolean anvilState(String state){return state!=null&&ANVIL_WEAR.containsKey(state);}
     public static boolean anvilWear(String before,String after){
@@ -253,5 +265,5 @@ public final class GameplayBlocksPalette {
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after)||brewingState(before)&&brewingState(after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add(BREWING);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.addAll(GameplayChests.ITEMS);all.addAll(GameplayLights.ITEMS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(PANES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add(BREWING);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.addAll(GameplayChests.ITEMS);all.addAll(GameplayLights.ITEMS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }
