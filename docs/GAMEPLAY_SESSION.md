@@ -1829,6 +1829,20 @@ the connected check in an already loaded development world with its own
 temporary Minecraft save. Aiming and clicks are scripted in the guest.
 Use `-VerifyEvidenceDirectory` to check either set of saved results.
 
+## Hoppers
+
+Hold Sneak while placing a hopper on top of a chest so the chest stays
+closed. Release Sneak and right-click the hopper to open its five slots.
+Items placed in the hopper should travel into the chest below. Placing
+against the side of a container points the hopper into that container.
+A powered hopper stops transferring. Remove the redstone power source to
+start it again.
+
+Minecraft owns the transfer, inventory, cooldown and saved items.
+Play tracks the outlet and powered state. The
+[automated Survival check](PROGRESS.md#hoppers) covers a hopper pointing
+down into a single chest.
+
 ## Chests
 
 Right-click a regular or trapped chest to open its 27 slots. To make
@@ -1899,8 +1913,8 @@ is open.
 All six barrel orientations and the open/closed model states use Minecraft's
 normal block renderer. Minecraft's block entity owns the contents; MineCome does
 not recreate or refill it when reopening a save. Survival mining uses the real
-tool and drops both the barrel and its remaining contents. Shulker boxes, hoppers
-and storage automation remain separate work.
+tool and drops both the barrel and its remaining contents. [Hoppers](#hoppers) can move items automatically.
+Shulker boxes remain separate work.
 
 `Test-GameplayStorage.ps1` automatically places a barrel, deposits and retrieves
 items through the real screen, closes/reopens it, saves, restarts the same world,

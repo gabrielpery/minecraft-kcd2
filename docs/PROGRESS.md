@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Hoppers
+
+Play accepts the ten combinations of outlet direction and enabled state
+from Yarn 1.21.1 build 3 `HopperBlock`. Power changes preserve the
+inventory and outlet. The server checks the original block entity, reach
+and the first five `HopperScreenHandler` slot owners. Minecraft handles
+transfer through `HopperBlockEntity.serverTick` and its normal save data.
+
+`scripts/Test-GameplayHoppers.ps1` passed both isolated Survival launches.
+The player placed a chest and a downward hopper, powered it and deposited
+seven diamonds through the vanilla screen. All seven remained there for
+23 server ticks. After the power source was mined, the server reported
+six in the hopper and one in the chest, then zero and seven. The same
+save reopened with those final counts in both menus. No interaction was
+rejected. The block tests passed 33,481 checks. Side outlets have logic
+coverage. Live KCD2 placement and native pointer input remain unverified.
+
 ## Husk pursuit
 
 A plain husk egg now starts a vanilla Survival encounter. The collision

@@ -76,6 +76,10 @@ right-click the cow with an empty bucket. The animal and the milk
 survive a normal save and restart. For a Survival fight, try a
 [husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) on open ground.
 
+[Hoppers](docs/GAMEPLAY_SESSION.md#hoppers) can feed a chest. Sneak
+while placing one on top, then release Sneak and put items in it.
+Redstone power pauses the transfer.
+
 [Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
 matching chests side by side for a 54-slot inventory. Clear both lids
 to open it. Breaking one side leaves the other half and its items in place.

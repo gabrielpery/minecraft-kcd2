@@ -39,7 +39,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
@@ -168,6 +168,11 @@ final class HudVanillaUiAdapter {
         if(current instanceof AnvilScreen anvil && (anvil.getScreenHandler()!=client.player.currentScreenHandler ||
                 anvil.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Anvil screen handler ownership changed");
+        // Yarn 1.21.1+build.3 HopperScreenHandler adds the hopper's five
+        // slots before the normal player inventory and hotbar.
+        if(current instanceof HopperScreen hopper&&(hopper.getScreenHandler()!=client.player.currentScreenHandler||
+                hopper.getScreenHandler().syncId<=0||hopper.getScreenHandler().slots.size()!=41))
+            throw new IllegalStateException("Hopper screen handler ownership changed");
         // Yarn 1.21.1+build.3 BrewingStandScreenHandler constructs
         // five stand slots and the normal 36 player inventory slots.
         if(current instanceof BrewingStandScreen stand&&(stand.getScreenHandler()!=client.player.currentScreenHandler||

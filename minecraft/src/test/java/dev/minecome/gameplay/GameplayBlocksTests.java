@@ -131,6 +131,7 @@ public final class GameplayBlocksTests {
         ladderOwnershipTests(root);
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
+        hopperOwnershipTests(root);
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -400,6 +401,47 @@ public final class GameplayBlocksTests {
                 check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
             }
         }
+    }
+    private static void hopperOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("hopper-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        final String id="minecraft:hopper";
+        check(GameplayBlocksPalette.blockIds().contains(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                !GameplayBlocksPalette.supportsState(id),"Hopper item and block states are distinct");
+        var cell=new GameplayBlocksLedger.Cell(0,64,0);
+        int revision=0;
+        var directions=List.of("north","south","east","west","down");
+        for(String direction:directions){
+            String open=id+"[enabled=true,facing="+direction+"]";
+            String locked=open.replace("true","false");
+            for(String state:List.of(open,locked)){
+                check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.hopperState(state)&&
+                        GameplayBlocksPalette.requiresBlockEntity(state)&&GameplayBlocksPalette.containerState(state),
+                      "Each orientation owns a five-slot inventory");
+                ledger.persist(++revision,Map.of(cell,state));
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(cell,state)),
+                      "Hopper outlet and lock state persist");
+            }
+            check(GameplayBlocksPalette.placementMatches(open,locked)&&!GameplayBlocksPalette.samePlacementRequest(open,locked),
+                  "The first power update may follow placement, never override a click");
+            for(boolean reopening:List.of(false,true)){
+                check(GameplayBlocksLedger.canReconcileChange(locked,open,reopening)&&
+                        GameplayBlocksLedger.canReconcileChange(open,locked,reopening),"Redstone unlocks the same inventory");
+                for(String other:directions)if(!other.equals(direction)){
+                    String redirected=locked.replace(direction,other);
+                    check(!GameplayBlocksPalette.placementMatches(open,redirected)&&
+                            !GameplayBlocksLedger.canReconcileChange(open,redirected,reopening),
+                          "Outlet rotation cannot be an activation change");
+                }
+                for(String other:List.of("minecraft:stone","minecraft:barrel[facing=up,open=true]","minecraft:redstone_block"))
+                    check(!GameplayBlocksLedger.canReconcileChange(open,other,reopening)&&
+                            !GameplayBlocksLedger.canReconcileChange(other,locked,reopening),"Transfers cannot replace a cell");
+            }
+        }
+        for(String invalid:List.of("[enabled=false,facing=up]","[facing=down,enabled=true]","[enabled=0,facing=down]",
+                "[enabled=true]","[facing=east]","[enabled=true,facing=south,waterlogged=false]"))
+            check(!GameplayBlocksPalette.supportsState(id+invalid),"Unsupported hopper state "+invalid);
+        reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy branch cannot adopt hoppers");
     }
     private static void brewingOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("brewing-instance/saves"),root);

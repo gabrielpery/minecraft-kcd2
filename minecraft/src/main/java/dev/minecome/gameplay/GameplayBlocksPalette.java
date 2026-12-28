@@ -27,6 +27,8 @@ public final class GameplayBlocksPalette {
     private static final Set<String> WALL_SUFFIXES;
     private static final Set<String> FURNACE_IDS=Set.of("minecraft:furnace","minecraft:blast_furnace","minecraft:smoker");
     private static final Set<String> FURNACE_STATES;
+    private static final String HOPPER="minecraft:hopper";
+    private static final Map<String,String> HOPPER_FACING;
     private static final String BREWING="minecraft:brewing_stand";
     private static final Set<String> BREWING_STATES;
     private static final Set<String> BARREL_STATES;
@@ -123,6 +125,13 @@ public final class GameplayBlocksPalette {
         for(int bits=0;bits<8;bits++)stands.add(BREWING+"[has_bottle_0="+((bits&1)!=0)+
                 ",has_bottle_1="+((bits&2)!=0)+",has_bottle_2="+((bits&4)!=0)+"]");
         BREWING_STATES=Set.copyOf(stands);
+        // Yarn 1.21.1+build.3 HopperBlock.getPlacementState directs a
+        // vertical click down and a side click into the clicked face.
+        // onBlockAdded and neighborUpdate can change ENABLED immediately.
+        var hoppers=new HashMap<String,String>();
+        for(var facing:List.of("north","south","east","west","down"))for(boolean enabled:List.of(true,false))
+            hoppers.put(HOPPER+"[enabled="+enabled+",facing="+facing+"]",facing);
+        HOPPER_FACING=Map.copyOf(hoppers);
         // Pinned BarrelBlock uses all six FACING directions and OPEN. Its
         // viewer manager changes only OPEN; rendering is the ordinary MODEL
         // path, and the actual 27-slot block entity owns inventory and drops.
@@ -189,9 +198,9 @@ public final class GameplayBlocksPalette {
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(GameplayChests.ITEMS.contains(id)||GameplayLights.ITEMS.contains(id)||id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||BREWING.equals(id)||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||PANES.contains(id)||WALLS.contains(id));}
+    public static boolean supportsBlock(String id){return id!=null&&(GameplayChests.ITEMS.contains(id)||GameplayLights.ITEMS.contains(id)||id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||HOPPER.equals(id)||BREWING.equals(id)||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||PANES.contains(id)||WALLS.contains(id));}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         for(var value:List.of("x","y","z")){
             var suffix="[axis="+value+"]";
             if(state.endsWith(suffix)&&AXIS.contains(state.substring(0,state.length()-suffix.length())))return true;
@@ -203,6 +212,10 @@ public final class GameplayBlocksPalette {
         return false;
     }
     static boolean ladderState(String state){return state!=null&&LADDERS.contains(state);}
+    static boolean hopperState(String state){return state!=null&&HOPPER_FACING.containsKey(state);}
+    static boolean sameHopper(String before,String after){
+        return hopperState(before)&&after!=null&&HOPPER_FACING.get(before).equals(HOPPER_FACING.get(after));
+    }
     static boolean brewingState(String state){return state!=null&&BREWING_STATES.contains(state);}
     public static boolean furnaceState(String state){return state!=null&&FURNACE_STATES.contains(state);}
     public static boolean barrelState(String state){return state!=null&&BARREL_STATES.contains(state);}
@@ -237,7 +250,7 @@ public final class GameplayBlocksPalette {
      * still agree with the exact state observed on the server. */
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
-                GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
+                sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
@@ -261,9 +274,9 @@ public final class GameplayBlocksPalette {
     public static boolean sameBarrel(String before,String after){
         return barrelState(before)&&barrelState(after)&&before.substring(0,before.indexOf(",open=")).equals(after.substring(0,after.indexOf(",open=")));
     }
-    public static boolean containerState(String state){return furnaceState(state)||barrelState(state)||brewingState(state)||GameplayChests.supported(state);}
+    public static boolean containerState(String state){return furnaceState(state)||hopperState(state)||barrelState(state)||brewingState(state)||GameplayChests.supported(state);}
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
-    public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after)||brewingState(before)&&brewingState(after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(PANES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add(BREWING);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.addAll(GameplayChests.ITEMS);all.addAll(GameplayLights.ITEMS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameHopper(before,after)||sameBarrel(before,after)||brewingState(before)&&brewingState(after);}
+    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(PANES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.add(BREWING);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.addAll(GameplayChests.ITEMS);all.addAll(GameplayLights.ITEMS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add(HOPPER);all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }
