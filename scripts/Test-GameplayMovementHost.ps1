@@ -6,7 +6,21 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
 if(-not ('MineCome.Tests.DelayedGameplayLog' -as [type])){Add-Type -TypeDefinition @'
 using System;using System.IO;using System.Threading.Tasks;using System.Collections.Concurrent;
+using System.IO.MemoryMappedFiles;using System.Threading;using System.Text;
 namespace MineCome.Tests { public static class DelayedGameplayLog {
+ public static void Pose(string run, string json, int sequence) {
+     string name = @"Local\MineComeMotionV1_" + run;
+     using var mutex = Mutex.OpenExisting(name + "_lock");
+     using var file = MemoryMappedFile.OpenExisting(name);
+     using var view = file.CreateViewAccessor();
+     if (!mutex.WaitOne(30)) throw new TimeoutException("Pose fixture lock.");
+     try {
+         byte[] bytes = Encoding.UTF8.GetBytes(json);
+         view.WriteArray(16,bytes,0,bytes.Length);
+         view.Write(8,bytes.Length);
+         view.Write(4,sequence);
+     } finally { mutex.ReleaseMutex(); }
+ }
  static readonly ConcurrentBag<Task> jobs=new ConcurrentBag<Task>();
  public static void Append(string path,string text,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.AppendAllText(path,text);}));}
  public static void Replace(string path,string text,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.WriteAllText(path,text);}));}
@@ -21,7 +35,7 @@ $identity=[pscustomobject]@{Run='a'*32;WorldId='11111111-1111-4111-8111-11111111
 $bounds=[pscustomobject]@{MinX=-10.;MaxX=10.;MinY=-10.;MaxY=10.;MinZ=-10.;MaxZ=10.}
 $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$identity.Run;world_id=$identity.WorldId;target_pid=$identity.Pid;target_start_filetime=$identity.Start;patch_run=$identity.PatchRun;patch_sha256=$identity.PatchHash;seq=1;utc_ms=$now;source_ms=0;position=@{x=1.;y=2.;z=3.}}
-$passed=0;$pipeline=$null;$runspace=$null;$cancel=$null;$cadenceAverage=$null;$bufferedAverage=$null
+$passed=0;$pipeline=$null;$runspace=$null;$cancel=$null;$cadenceAverage=$null;$bufferedAverage=$null;$exchange=$null
 function Require([bool]$Condition,[string]$Message){if(-not $Condition){throw $Message}}
 function Write-Pose($Value){$Value|ConvertTo-Json -Depth 6 -Compress|Set-Content -LiteralPath $poseFile -Encoding utf8NoBOM}
 function Copy-Pose{$copy=@{};foreach($key in $valid.Keys){$copy[$key]=$valid[$key]};return $copy}
@@ -83,10 +97,13 @@ try{
     Require (!$tracker.Walk(20,42000) -and !$tracker.Walk(40020,100001)) 'An incomplete window was reported as a full walk.'
     $tracker.AddPose(100,102,104, 5,3)
     $tracker.AddPose(150,153,154, 5,3)
-    $tracker.AddPose(200,204,209, 5.004,3.12)
+    $tracker.AddPose(200,204,209, 5.004,3.12,$true)
     $tracker.AddPose(250,251,258, 5.14,3.12)
     $tracker.AddPose(300,299,301, 5.14,3.12)
     $timingPose=$tracker.Pose()
+    Require ($timingPose.first_steps.Count -eq 1 -and $timingPose.first_steps[0].paired -and
+        $timingPose.first_steps[0].captured -eq 200 -and $timingPose.first_steps[0].read -eq 204 -and
+        $timingPose.first_steps[0].batch -eq 209) 'Initial pose timeline changed.'
     Require ($timingPose.capture_to_validated_ms.invalid -eq 1 -and $timingPose.capture_to_validated_ms.count -eq 4 -and
         $timingPose.capture_to_batch_ms.count -eq 5 -and $timingPose.capture_to_batch_ms.p50 -eq 4 -and
         $timingPose.first_step_to_batch_ms.count -eq 1 -and $timingPose.first_step_to_batch_ms.max -eq 9) 'Pose timing counted repeated movement, a duplicate or clock skew incorrectly.'
@@ -485,6 +502,9 @@ function Read-GameplayMovementPose {
         }
         $Shared['FixtureEarlyPair']=$true
     }
+    if($Exchange -and $Exchange.Counters().published -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses){
+        $Shared['FixtureCancel'].Cancel()
+    }
     $pose=& $script:originalPoseRead @args
     # A cold first pose read can outlast the 50 ms clock skew allowance.
     # The next feed can legitimately be newer than the loop start.
@@ -648,7 +668,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
+        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_memory','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
            ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
             $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
             if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
@@ -681,7 +701,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     if($delayHttp){$Shared['FixtureBeforeSend']=[IO.File]::Exists($ViewFile)}
     if($AfterDispatch){
         $mockHttp=[Threading.Tasks.TaskCompletionSource[bool]]::new()
-        if($Context.FixtureFault -notin @('direct','direct_failed_http') -or $r.seq -gt 3){$mockHttp.SetResult($true)}
+        if($Context.FixtureFault -notin @('direct','direct_memory','direct_failed_http') -or $r.seq -gt 3){$mockHttp.SetResult($true)}
         $partial=$Context.FixtureFault -eq 'direct' -and $r.seq -eq 3
         if($partial){
             # Fail the second private write after staging aim. Only this
@@ -696,7 +716,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $null=& $AfterDispatch $mockHttp.Task
         if($partial -and ($staged.Prepared -or $staged.Aim -or $staged.View -or
             [IO.File]::Exists($aimTemp) -or [IO.File]::Exists($temp))){throw 'Partial camera pair survived a failed write.'}
-        if($Context.FixtureFault -in @('direct','direct_failed_http') -and $r.seq -eq 2){
+        if($Exchange -and $Context.FixtureFault -in @('direct_memory','direct_failed_http') -and $r.seq -eq 2){
+            if(!$staged.Prepared -or $staged.Prepared.Sequence -ne 2 -or !$staged.Prepared.AimBytes.Length -or
+               !$staged.Prepared.ViewBytes.Length -or $staged.Aim -or $staged.View){throw 'Missing in-flight memory pair.'}
+        }elseif($Context.FixtureFault -in @('direct','direct_failed_http') -and $r.seq -eq 2){
             if(!$staged.Prepared -or $staged.Prepared.Sequence -ne 2 -or !$staged.Aim.Length -or !$staged.View.Length){throw 'Missing in-flight camera preparation.'}
             foreach($private in $staged.Aim,$staged.View){
                 try{[void][IO.File]::ReadAllBytes($private.Name);throw 'Private camera bytes were readable during HTTP.'}
@@ -706,7 +729,14 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($mockHttp.Task.IsCompleted -and $staged.Prepared){throw 'A completed request should take the normal read path.'}
         $null=$mockHttp.TrySetResult($true)
     }
-    if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_failed_http','direct_fallback') -and $r.event -eq 'view' -and $r.seq -eq 2){
+    if($Exchange -and $Context.FixtureFault -in @('direct_memory','direct_failed_http') -and $r.event -eq 'view' -and $r.seq -eq 2){
+        if([IO.File]::Exists($aimFile) -or [IO.File]::Exists($ViewFile) -or $Exchange.Counters().published -ne 1 -or
+           (Read-GameplayAimSnapshot $aimFile -LiveRun $Identity.Run).seq -ne 1){
+            throw 'Memory staging exposed an unacknowledged sample.'
+        }
+        $Shared['FixtureStaged']=$true
+        if($Context.FixtureFault -eq 'direct_failed_http'){throw 'simulated camera HTTP failure'}
+    }elseif($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_failed_http','direct_fallback') -and $r.event -eq 'view' -and $r.seq -eq 2){
         if(!$staged.Aim -or !$staged.View -or (!$staged.Prepared -and ($staged.Aim.Length -or $staged.View.Length)) -or
            (Read-GameplayAimSnapshot $aimFile).seq -ne 1 -or (Read-GameplayAimSnapshot $ViewFile).seq -ne 1){
             throw 'Camera staging exposed an unacknowledged sample.'
@@ -743,7 +773,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             }
         }
     }
-    [IO.File]::WriteAllText($PoseFile,($p|ConvertTo-Json -Depth 5 -Compress))
+    if($Exchange){
+        [MineCome.Tests.DelayedGameplayLog]::Pose($Identity.Run,($p|ConvertTo-Json -Depth 5 -Compress),$script:fixtureSequence)
+    }else{[IO.File]::WriteAllText($PoseFile,($p|ConvertTo-Json -Depth 5 -Compress))}
 }
 '@
     [IO.File]::WriteAllText((Join-Path $directory 'scripts/GameplayMovementHost.ps1'),$mock.Replace('__HELPER__',$helper))
@@ -775,6 +807,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='direct_failed_http'},
+        @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
+        @{Perspective=1;Fault='direct_failed_http';Memory=$true},
         @{Perspective=1;Fault='direct_timeout'},@{Perspective=1;Fault='direct_mismatch'},@{Perspective=1;Fault='direct_repeat'},
         @{Perspective=1;Fault='direct_pose_expiry'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
@@ -788,7 +822,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
-        if($case.Fault -in @('direct','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
+        if($case.Fault -in @('direct','direct_memory','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             [IO.File]::Delete($reply)
             $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
         }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
@@ -802,6 +836,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $cancel=[Threading.CancellationTokenSource]::new();$runspace=[RunspaceFactory]::CreateRunspace();$runspace.Open()
         $shared['FixtureCancel']=$cancel
         $pipeline=[PowerShell]::Create();$pipeline.Runspace=$runspace
+        $exchange=if($case.ContainsKey('Memory')){[MineCome.Probes.GameplayExchange]::new($identity.Run)}
         $boxCount=if($case.ContainsKey('Boxes')){[int]$case['Boxes']}else{1}
         $cameraFault=if($case.ContainsKey('CameraFault')){[string]$case['CameraFault']}else{''}
         $minimumPoses=if($boxCount -gt 32){[int][Math]::Ceiling($boxCount/32.0)+3}elseif($cameraFault){6}else{3}
@@ -810,7 +845,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
-        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($false).AddArgument($true).AddArgument($combatState)
+        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($false).AddArgument($true).AddArgument($combatState).AddArgument($false).AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
             if($shared.ContainsKey('Snapshot')){$s=$shared['Snapshot'];if($s.Stopped -or ($s.ViewCount -ge $minimumViews -and $s.PoseCount -ge $minimumPoses) -or ($case.Fault -eq 'receipt_delay' -and $s.LastView -and $s.LastView.seq -ge 2) -or ($case.Fault -eq 'prefetch_slow' -and $s.LastView)){break}}
@@ -828,6 +863,20 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
         $commands=@($shared['FixtureCommands'].ToArray())
+        if($exchange){
+            $stats=$s.ViewTiming.Exchange
+            Require ($stats.received -ge 1 -and $stats.published -ge 1 -and
+                !$stats.busy -and !$stats.stale -and ![IO.File]::Exists($poseFile)) "Memory exchange failed ($($case.Fault)): $($s.Failure)"
+            $last=Read-GameplayAimSnapshot $aimFile
+            $captured=ConvertFrom-Json -InputObject ([MineCome.Probes.GameplayExchange]::InspectAim($identity.Run))
+            Require ($stats.published -eq $last.seq -and $last.seq -eq $captured.seq -and
+                $captured.utc_ms -eq $last.utc_ms) 'Final camera archive differs from accepted pair.'
+            if($case.Fault -eq 'direct_memory'){
+                Require ($shared.ContainsKey('FixtureStaged') -and $s.ViewTiming.PreparedReplies -gt 0 -and
+                    $s.ViewTiming.DirectReplies -ge 3 -and !$s.ViewTiming.LogReplies) 'Memory fixture never exercised early validated pairs.'
+            }
+            $exchange.Dispose();$exchange=$null
+        }
         if($case.Fault -like 'begin_*'){
             Require ($s.Failure -ceq 'Native gameplay body suppression was not acknowledged.' -and
                 $s.Terminal.body_restore_dispatched -and $s.PoseCount -eq 0 -and $s.ViewCount -eq 0 -and
@@ -931,7 +980,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require (-not [IO.File]::Exists($viewFile) -and [IO.File]::Exists($aimFile)) 'Slow prefetch did not retain the earlier fresh aim while rejecting the expired legacy view.'
             $aim=Get-Content -LiteralPath $aimFile -Raw|ConvertFrom-Json;$first=$shared['FixtureSamples']['1'];$firstTiming=@($s.ViewTiming.Samples|Where-Object Sequence -eq 1)[0]
             Require ($aim.seq -eq 1 -and $aim.utc_ms -eq $first.RequestedUtc -and $firstTiming.AimPublished -and $firstTiming.AimPublicationUtcMs-$aim.utc_ms -le 250 -and -not $firstTiming.Published) 'Early aim publication renewed its original timestamp or exceeded expiry.'
-        }elseif($case.Fault -and $case.Fault -notin @('buffered_view','dispatch_delay','sample_cadence','pipeline','assembly','projectile_wait')){
+        }elseif($case.Fault -and $case.Fault -notin @('buffered_view','dispatch_delay','sample_cadence','pipeline','assembly','projectile_wait','direct_memory')){
             $expected=switch($case.Fault){'perspective' {'Native gameplay perspective missing.'};'perspective_cleanup' {'Native gameplay perspective missing.'};'fov' {'World block camera FOV unavailable.'};'sequence' {'Native gameplay view acknowledgement differs.'}}
             Require ($s.Failure -ceq $expected -and -not [IO.File]::Exists($aimFile)) "Malformed native $($case.Fault) was published: $($s.Failure)"
         }else{
@@ -1026,6 +1075,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
 }finally{
     [MineCome.Tests.DelayedGameplayLog]::Drain()
     if($cancel){$cancel.Cancel()};if($pipeline){$pipeline.Dispose()};if($runspace){$runspace.Dispose()};if($cancel){$cancel.Dispose()}
+    if($exchange){$exchange.Dispose()}
     $resolved=[IO.Path]::GetFullPath($directory);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
     if($resolved.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('minecome-gameplay-host-test-')){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }

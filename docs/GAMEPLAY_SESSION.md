@@ -57,6 +57,16 @@ the second game. It checks available RAM and remaining commit headroom, which
 includes Windows' paging allowance. The warning is advisory. Play doesn't close
 other applications or change Windows memory settings.
 
+Ordinary Play exchanges the latest confirmed server position and paired
+camera/aim snapshots in run-specific Windows shared memory. If the host
+cannot create the mappings, it selects files before launching Minecraft.
+For comparison, run `.\Play-MineCome.cmd -FileBridge` for one session.
+The transport stays fixed until exit. Both paths validate the same run,
+process, terrain, sequence, age and movement limits. Loss of a live mapping
+cannot revive an old file. Shared sessions still save the final snapshots
+and the normal terrain checkpoint. Neither a camera sample nor a key
+press can create a player position.
+
 Attached Minecraft guests and scripted checks now start with a hidden window.
 An ordinary standalone Minecraft session stays visible and interactive. The
 launcher does not select a desktop monitor or isolate Windows input. KCD2
@@ -205,6 +215,34 @@ cleanup passed. Receipt:
 `runtime/evidence/gameplay-kcd-20261105-171621-b063422fa5d64d6fa67539bff318d787/verification.json`.
 No input events were recorded, so inventory-control acceptance in this new profile
 is still pending. This does not establish Minecraft-driven movement.
+
+### Check automatic Play and movement timing
+
+Run `./scripts/Test-PlayMineComeAutomatic.ps1` for a read-only preflight.
+Add `-LaunchTestWorld` to exercise the actual CMD launcher in a fresh
+development world. It needs the Play renderer installed, no running KCD2,
+14 GiB available RAM and 21 GiB free commit. Keep KCD2 in front with no
+controls held. The test creates a disposable Minecraft world, observes
+automatic activation and the ready cue, then requests a normal save after
+16 seconds of active input ownership. No F8, scripted input or desktop
+capture is involved. The verifier checks native composition and the number
+of frames drawing the cue. It cannot prove what the player saw on screen.
+
+To check a restart, add `-FirstEvidenceDirectory` with the first
+`gameplay-kcd-...` directory. This requires the earlier automatic proof
+and the same disposable instance. `-KeepTestWorld` leaves that KCD2
+process open for a scripted route after saving.
+
+In an owned, fresh development test world, run
+`./scripts/Test-KcdExploration.ps1 -BundleDirectory <installed-bundle> -Metres 96 -MeasureStarts`.
+This uses 48 scripted starts at different phases of the 20 Hz simulation,
+then checks walking, the inventory, flight and landing. Add `-FileBridge`
+for a comparison. The test separates first guest movement, guest receipt
+of the moved KCD2 camera and the next frame that observes that camera.
+The UTC breakdown counts only unambiguous matches to a host position.
+The JVM intervals use a monotonic clock. Neither measures the physical
+keyboard or display. `./scripts/Test-GameplayExchange.ps1` checks the two
+Windows transports and the production Java consumers without opening a game.
 
 ## Connect sustained walking and the HUD
 
@@ -1117,7 +1155,9 @@ Pillar mode also copies three guest images during the pan, near both
 extremes and during a faster crossing. Each adds about 11 MB of local
 evidence. This extra copying is excluded from the standard wall benchmark.
 
-The sweep reader opens one version of `gameplay-aim.json` at a time with
+The sweep reader copies one complete aim under the camera mutex without
+consuming the guest's notification. In file mode it opens one version of
+`gameplay-aim.json` at a time with
 Windows delete sharing so the host can replace it while the test reads.
 Only transient open conflicts get a bounded retry. A missing, invalid
 or expired sample cannot be replaced with cached aim. Run
@@ -1125,13 +1165,14 @@ or expired sample cannot be replaced with cached aim. Run
 the direct camera channel and the log fallback without either game.
 
 After one confirmed direct sample, the worker can prepare a pair of
-camera messages while waiting for HTTP. Both temporary files are written
-and flushed with exclusive handles. A file notification is only a hint.
+camera messages while waiting for HTTP. The pair remains private in
+memory or in two exclusively held temporary files. A file notification
+from KCD2 is only a hint.
 The worker still requires a successful response, drains the log for
 rejections, checks the session and sequence and uses the original dispatch
-timestamp. It checks freshness again before each atomic rename, first
-aim and then movement. A failed preparation discards both temporary
-files. A missed notification or incomplete XML uses the normal read path.
+timestamp. It checks freshness again before committing the pair or
+renaming each file. A failed preparation discards the private data.
+A missed notification or incomplete XML uses the normal read path.
 The count of prepared replies is a subset of direct replies.
 
 Replay the saved run with

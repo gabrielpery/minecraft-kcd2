@@ -60,9 +60,9 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'AimedBlocks','AnvilCheck','AnvilKeyboardCheck','Automatic','Blocks','BowCheck','Capacity','CapacityFrames',
         'Chat','Circuit','Combat','CombatCheck','CorridorWalking','Courtyard','CourtyardCheck','CraftingCheck',
         'CrossbowCheck','DelayHandoff','DropsCheck','Effects','ElytraCheck','EnchantingCheck','Explore',
-        'ExtendedWalking','ExtensionWalking','FacingSeed','Flight','FurnaceCheck','GameplaySounds',
+        'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds',
         'GrindstoneCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
-        'LateCutoff','LaunchTestWorld','MeasureStarts','Movement','MuteMinecraft','Persistence',
+        'LateCutoff','LaunchTestWorld','MeasureStarts','MemoryBridge','Movement','MuteMinecraft','Persistence',
         'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RespawnCheck',
         'ScriptedWorld','StorageCheck','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','WideWalking',
         'WithoutMods','WorldBlocks'

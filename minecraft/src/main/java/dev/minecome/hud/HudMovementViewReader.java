@@ -110,13 +110,14 @@ public final class HudMovementViewReader implements AutoCloseable {
     }
     private void run(boolean notify){
         byte[] previous=null;long sequence=0,lastUtc=0,readFailedAt=-1;
-        try(var service=notify?openWatch():null){
+        try(var channel=notify&&!fixture?GameplayExchange.connect(identity.run(),GameplayExchange.Lane.VIEW):null;
+            var service=notify&&channel==null?openWatch():null){
             while(!closing){
                 long poll=System.nanoTime();if(lastPollNs!=0)maxPollGapNs=Math.max(maxPollGapNs,poll-lastPollNs);lastPollNs=poll;
                 byte[] bytes=null;
                 try{
                     stage("reading");readAttempts++;
-                    bytes=fileReader.read(file);readFailedAt=-1;
+                    bytes=channel!=null?channel.readCamera():fileReader.read(file);readFailedAt=-1;
                     lastReadNs=System.nanoTime();lastReadUtcMs=System.currentTimeMillis();lastReadDurationNs=lastReadNs-poll;
                     maxReadDurationNs=Math.max(maxReadDurationNs,lastReadDurationNs);
                 }catch(FileSystemException e){
@@ -143,7 +144,10 @@ public final class HudMovementViewReader implements AutoCloseable {
                         lastAccepted=accepted;sample=accepted;
                     }
                 }
-                stage("waiting");awaitChange(service,readFailedAt>=0);
+                stage("waiting");
+                if(channel!=null){
+                    if(channel.awaitCamera((int)FALLBACK_MS))notificationWakes++;
+                }else awaitChange(service,readFailedAt>=0);
             }
         }catch(InterruptedException e){if(!closing){Thread.currentThread().interrupt();failure="Camera reader interrupted";}}
         catch(Exception e){failure=e.toString();}

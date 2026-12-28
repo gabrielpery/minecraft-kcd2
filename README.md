@@ -31,6 +31,10 @@ the inventory when a screen is open. Minecraft sound
 effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
 silence the guest for one session. The launcher leaves KCD2 audio alone.
 
+Play uses shared memory for movement and camera updates. To compare with
+the previous file transport, run `.\Play-MineCome.cmd -FileBridge` for
+[one session](docs/GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing).
+
 Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
 with buttons, levers, power blocks, lamps, dust and repeaters. Buttons and
 levers can sit on sampled ground. Use solid Minecraft blocks under dust and

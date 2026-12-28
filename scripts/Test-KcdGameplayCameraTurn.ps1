@@ -71,7 +71,7 @@ $sweep={
     $path=Join-Path $Directory 'gameplay-aim.json'
     $stop=Join-Path $Directory 'gameplay-stopping.json'
     function Read-SweepView {
-        $view=Read-GameplayAimSnapshot $path
+        $view=Read-GameplayAimSnapshot $path -LiveRun $Run
         $age=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$view.utc_ms
         if($view.run -cne $Run -or $view.kind -cne 'minecome_gameplay_aim_v3' -or $view.world_id -cne $World -or
            $view.target_pid -ne $Target -or $view.target_start_filetime -ne $Started.ToFileTimeUtc() -or

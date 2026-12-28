@@ -164,8 +164,39 @@ Changing format, dimensions or immutable identity cannot renew or reconnect it.
 
 ### Gameplay pose and camera snapshots
 
-The sustained host worker exchanges bounded, atomically published JSON files
-alongside the image stream. `gameplay-pose.json` keeps schema 1 and kind
+The host and guest exchange bounded UTF-8 JSON snapshots alongside the
+image stream. WorldBlocks uses two local Windows mappings in a normal
+session. `-FileBridge` selects atomic file replacement before launch.
+A run never switches transport while connected. Both modes leave final
+JSON snapshots in the session directory.
+
+The host creates both mappings, one mutex per mapping and separate
+auto-reset events for the camera consumers. Each name ends with the
+32 lowercase hexadecimal run ID. The mutex appends `_lock` to that name.
+All offsets and capacities below are in bytes.
+
+| Mapping prefix | Magic | Payload at 16 | Payload at 4112 |
+| --- | --- | --- | --- |
+| `Local\MineComeMotionV1_` | MCP1 | guest pose, up to 20480 | part of pose space |
+| `Local\MineComeCameraV1_` | MCC1 | host aim, up to 4096 | host view, up to 4096 |
+
+The 16-byte header holds four little-endian 32-bit words in order. They
+are the ASCII magic, committed generation, first payload length and second
+payload length (zero for motion). Generation zero means empty. The writer
+holds its mutex while copying bytes and lengths and increments generation
+last. Readers hold the same mutex only long enough to validate the header
+and copy new bytes. Generations cannot go backwards or exceed 10,000,000.
+Repeated generations never extend a lease. A new generation may replace
+unread samples. Identity and age come from the JSON.
+
+After committing both camera payloads the host signals the camera name
+with suffixes `_aim` and `_view`. Each reader also polls after a bounded
+wait. A new stride wakes the host via `Local\MineComeFirstStride_<run>`
+after a successful commit. A newer unsent pose inherits a pending wake
+without inheriting any older coordinates or time. Events only prompt a
+read. They never grant input, movement or camera authority.
+
+`gameplay-pose.json` keeps schema 1 and kind
 `minecome_gameplay_pose_v1`: `run`, `world_id`, `target_pid`, string
 `target_start_filetime`, `patch_run`, `patch_sha256`, `seq`, `utc_ms`, `source_ms`
 and native-coordinate feet `position`. WorldBlocks additionally **requires**

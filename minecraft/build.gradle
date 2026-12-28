@@ -21,6 +21,8 @@ loom {
                     vmArgs '-Dminecome.gameplayStandalone=true'
                 if (project.hasProperty('minecomeGameplayHiddenStart'))
                     vmArgs '-Dminecome.gameplayHiddenStart=true'
+                if (project.hasProperty('minecomeGameplayExchange'))
+                    vmArgs '-Dminecome.gameplayExchange=true'
                 if (project.hasProperty('minecomePlayLaunch'))
                     vmArgs "-Dminecome.playLaunch=${project.property('minecomePlayLaunch')}"
                 if (project.hasProperty('minecomeGameplaySounds'))
@@ -552,3 +554,19 @@ tasks.register('gameplayAudioTest', JavaExec) {
     mainClass = 'dev.minecome.hud.GameplayAudioTests'
 }
 check.dependsOn gameplayAudioTest
+
+// The parent test owns the per-run Win32 objects and file comparison.
+tasks.register('gameplayExchangeTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.minecome.hud.GameplayExchangeTests'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    systemProperty 'minecome.gameplayExchange', 'true'
+    doFirst {
+        def run = project.property('minecomeExchangeTestRun')
+        def handoff = project.property('minecomeExchangeHandoff')
+        if (!(run ==~ /[0-9a-f]{32}/) || !(handoff ==~ /[0-9a-f]{32}/) || run == handoff)
+            throw new GradleException('Run scripts/Test-GameplayExchange.ps1')
+        args run, new File(project.rootDir.parentFile, "runtime/evidence/exchange-${run}").absolutePath, handoff
+    }
+}

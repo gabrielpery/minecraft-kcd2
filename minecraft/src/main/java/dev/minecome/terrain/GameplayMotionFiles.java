@@ -1,6 +1,7 @@
 package dev.minecome.terrain;
 
 import com.google.gson.JsonObject;
+import dev.minecome.hud.GameplayExchange;
 import com.sun.jna.Platform;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinNT;
@@ -15,9 +16,17 @@ final class GameplayMotionFiles {
     private final Path directory,pose;
     private final String runId;
     private final int poseLimit=Boolean.getBoolean("minecome.gameplayWorldBlocks")?20480:4096;
-    private volatile String firstStride;
+    // Carry an unsent first-stride wake across coalescing, but never carry
+    // coordinates, sequence or capture time from the superseded observation.
+    record Pending(String value,boolean wake){
+        static Pending combine(Pending older,Pending newer){
+            if(newer==null)return older;
+            return older==null||!older.wake||newer.wake?newer:new Pending(newer.value,true);
+        }
+    }
     private final GameplayTerrainBinding binding;
-    private final AtomicReference<String> latest=new AtomicReference<>(),ready=new AtomicReference<>();
+    private final AtomicReference<Pending> latest=new AtomicReference<>();
+    private final AtomicReference<String> ready=new AtomicReference<>();
     private volatile boolean closing,finished;
     private volatile String failure;
     private volatile GameplayTerrainBinding.Position checkpoint;
@@ -34,10 +43,7 @@ final class GameplayMotionFiles {
     void pose(JsonObject json,boolean first){
         String text=json.toString();
         if(text.length()>poseLimit)throw new IllegalArgumentException("Pose bound");
-        // The same immutable reference must reach disk. If coalesced away,
-        // the ordinary 20 Hz sample still follows the existing polling path.
-        if(first)firstStride=text;
-        latest.set(text);
+        latest.accumulateAndGet(new Pending(text,first),Pending::combine);
         LockSupport.unpark(worker);
     }
     void ready(JsonObject json){if(ready.compareAndSet(null,json.toString()))LockSupport.unpark(worker);}
@@ -61,7 +67,7 @@ final class GameplayMotionFiles {
         }
     }
     // Open at readiness, after the host activity has already produced a
-    // valid camera. A wake is only a hint to re-read the atomic file. The
+    // valid camera. A wake is only a hint to re-read the snapshot. The
     // worker never shares coordinates or creates a Windows object itself.
     private WinNT.HANDLE openFirstStride(){
         if(!Platform.isWindows())return null;
@@ -70,7 +76,8 @@ final class GameplayMotionFiles {
     }
     private void run(){
         WinNT.HANDLE wake=null;
-        try{
+        try(var channel=GameplayExchange.connect(runId,GameplayExchange.Lane.POSE)){
+            String published=null;
             while(true){
                 // Observe close before draining so a close during I/O gets one final pass.
                 boolean last=closing,retry=false;
@@ -80,17 +87,29 @@ final class GameplayMotionFiles {
                     if(!write(directory.resolve("gameplay-movement-ready.json"),signal))
                         retry=ready.compareAndSet(null,signal);
                 }
-                String value=latest.getAndSet(null);
-                if(value!=null){
-                    if(write(pose,value)){
+                Pending pending=latest.getAndSet(null);
+                if(pending!=null){
+                    String value=pending.value();
+                    if(channel!=null?channel.writePose(value):write(pose,value)){
+                        if(channel!=null)published=value;
                         writes++;
-                        if(wake!=null&&value==firstStride){
+                        if(pending.wake()&&wake==null)wake=openFirstStride();
+                        if(pending.wake()&&wake!=null){
                             try{Kernel32.INSTANCE.SetEvent(wake);}
                             catch(RuntimeException|LinkageError ignored){ /* Bounded polling remains active. */ }
                         }
-                    }else retry|=latest.compareAndSet(null,value);
+                    }else{
+                        // If a newer observation is already available, send
+                        // it immediately. Only a retry of the same bytes waits.
+                        retry|=latest.updateAndGet(newer->Pending.combine(pending,newer))==pending;
+                    }
                 }
-                if(last){if(checkpoint!=null)binding.checkpoint(checkpoint);break;}
+                if(last){
+                    if(retry)throw new IOException("Last gameplay pose could not be committed");
+                    if(checkpoint!=null)binding.checkpoint(checkpoint);
+                    if(published!=null&&!write(pose,published))throw new IOException("Last gameplay pose could not be archived");
+                    break;
+                }
                 // A signal between the empty check and park leaves a permit. Bursts
                 // coalesce without queuing wakes or making game threads wait for I/O.
                 if(!closing&&(retry||(latest.get()==null&&ready.get()==null)))

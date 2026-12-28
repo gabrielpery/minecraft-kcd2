@@ -31,7 +31,7 @@ final class GameplayTravelCheck {
     private Vec3d origin,last,inventoryPosition;
     private int pulseCount=12;
     private final JsonArray pulseTimes=new JsonArray();
-    private long pulseDue,pressedAt,clientAt,readbackAt,readbackSeen,requestedUtc,receivedUtc;
+    private long pulseDue,pressedAt,pressedUtc,clientAt,readbackAt,readbackSeen,requestedUtc,receivedUtc;
     private int pulseTick,pulseDirection;
     private double restX,restCameraX;
     private static final int SPACE=32,SPRINT=17;
@@ -82,7 +82,7 @@ final class GameplayTravelCheck {
             if(now<pulseDue||!c.player.isOnGround())return;
             pulseDirection=(pulseTimes.size()&1)==0?1:-1;
             restX=c.player.getX();restCameraX=sample.view().origin().x;
-            pressedAt=now;pulseTick=ticks;
+            pressedAt=now;pressedUtc=System.currentTimeMillis();pulseTick=ticks;
             move(c,movement,pulseDirection>0?'W':'S',false,false);
             return;
         }
@@ -103,8 +103,10 @@ final class GameplayTravelCheck {
             if(clientAt==0||readbackAt==0)throw new IOException("Missing walking response, pulse "+pulseTimes.size()+
                 " client="+(clientAt>0)+" KCD="+(readbackAt>0));
             var sample=new JsonObject();
+            sample.addProperty("press_utc_ms",pressedUtc);
             sample.addProperty("guest_us",(clientAt-pressedAt)/1000);
             sample.addProperty("camera_return_us",(readbackAt-pressedAt)/1000);
+            sample.addProperty("aim_received_us",(readbackSeen-pressedAt)/1000);
             sample.addProperty("aim_wait_for_frame_us",(readbackAt-readbackSeen)/1000);
             sample.addProperty("sample_request_utc_ms",requestedUtc);
             sample.addProperty("sample_age_ms",receivedUtc-requestedUtc);

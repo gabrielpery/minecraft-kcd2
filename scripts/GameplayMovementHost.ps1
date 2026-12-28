@@ -64,19 +64,25 @@ namespace MineCome.Probes {
             rows[count++ % rows.Length]=(request,response,aim,view);
         }
         readonly Histogram validated=new(), prepared=new(), starting=new();
+        // Bound cross-clock diagnostics to the first minute of a 48-start
+        // test. Only UTC timestamps and the scheduling decision are kept.
+        readonly System.Collections.Generic.List<object> starts=new(64);
         long stillSince;
         double lastX, lastY;
         bool havePosition;
         // Timestamp real server observations, not duplicate polling passes.
         // Keep these separate from the time spent in KCD and camera readback.
-        public void AddPose(long captured,long read,long batch,double x,double y) {
+        public void AddPose(long captured,long read,long batch,double x,double y,bool paired=false) {
             validated.Add(read-captured);
             prepared.Add(batch-captured);
             // The two KCD horizontal axes. Label just the first displacement
             // after at least 100 ms stationary, including any new direction.
             double dx=x-lastX, dy=y-lastY;
             if (havePosition && dx*dx+dy*dy>0.000025) {
-                if (stillSince!=0 && captured-stillSince>=100) starting.Add(batch-captured);
+                if (stillSince!=0 && captured-stillSince>=100) {
+                    starting.Add(batch-captured);
+                    if (starts.Count<64) starts.Add(new {captured,read,batch,paired});
+                }
                 stillSince=0;
             } else if (stillSince==0) stillSince=captured;
             havePosition=true;
@@ -84,7 +90,7 @@ namespace MineCome.Probes {
         }
         public object Pose() => new {
             capture_to_validated_ms=validated.Result(), capture_to_batch_ms=prepared.Result(),
-            first_step_to_batch_ms=starting.Result()
+            first_step_to_batch_ms=starting.Result(), first_steps=starts.ToArray()
         };
         public object Run() => all.Result();
         public object Walk(long start, long end) {
@@ -173,7 +179,13 @@ function Publish-GameplayMovementView([string]$Temporary,[string]$Destination,[V
         }
     }
 }
-function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$RetryMilliseconds=35){
+function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$RetryMilliseconds=35,[string]$LiveRun=''){
+    # Live test observers open a read-only view. No input events or
+    # notifications are consumed. File sessions use the original parser.
+    if($LiveRun -and ![IO.File]::Exists($Path)){
+        try{return [MineCome.Probes.GameplayExchange]::InspectAim($LiveRun) | ConvertFrom-Json -Depth 6}
+        catch [IO.FileNotFoundException]{} # No live mapping in file mode.
+    }
     # The writer renames a completed sibling over the old snapshot. Pin one
     # generation for the whole read while still allowing the rename on Windows.
     $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -200,14 +212,20 @@ function Read-GameplayAimSnapshot([string]$Path,[ValidateRange(1,100)][int]$Retr
     # substitute an earlier result or change the publisher's own timestamp.
     return [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -Depth 6
 }
+if(-not ('MineCome.Probes.GameplayExchange' -as [type])){
+    Add-Type -Path (Join-Path $PSScriptRoot 'GameplayExchange.cs')
+}
 if(-not ('MineCome.Probes.GameplayPoseFields' -as [type])){
     Add-Type -Path (Join-Path $PSScriptRoot 'GameplayBridgeFiles.cs')
 }
-function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null){
+function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSequence,[double]$LastSource,[long]$Now,[bool]$WorldBlocks=$false,[bool]$Flight=$false,$LastValidated=$null,$Exchange=$null){
     try{
         $maximum=if($WorldBlocks){20480}else{4096}
         $prior=if($LastValidated){$LastValidated['Json']}
-        $json=[MineCome.Probes.GameplayPoseFields]::Snapshot($Path,$maximum,$prior)
+        if($Exchange){
+            $json=$Exchange.ReadPose()
+            if($null -eq $json){return}
+        }else{$json=[MineCome.Probes.GameplayPoseFields]::Snapshot($Path,$maximum,$prior)}
         # The camera usually polls faster than the 20 Hz pose producer.
         # Only skip an exact repeat of the last validated AND sent pose.
         # The worker owns this memo for one immutable identity/bounds pair.
@@ -426,7 +444,7 @@ function Wait-GameplayMovementTick([Threading.WaitHandle]$Cancellation,[int]$Mil
 }
 function Get-GameplayMovementWorker {
     return {
-        param($Context,$Identity,$Bounds,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,[long]$LogOffset,$Shared,$Token,[string]$ProjectRoot,$BlocksState,$TerrainState,[bool]$Flight=$false,[bool]$WorldBlocks=$false,$CombatState=$null,[bool]$HideNativeVitals=$false)
+        param($Context,$Identity,$Bounds,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,[long]$LogOffset,$Shared,$Token,[string]$ProjectRoot,$BlocksState,$TerrainState,[bool]$Flight=$false,[bool]$WorldBlocks=$false,$CombatState=$null,[bool]$HideNativeVitals=$false,$Exchange=$null)
         $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
         . (Join-Path $ProjectRoot 'scripts/GameplayMovementHost.ps1')
         $run=$Identity.Run;$stopwatch=[Diagnostics.Stopwatch]::StartNew();$limit=$ExpiresUtcMs-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -476,8 +494,10 @@ function Get-GameplayMovementWorker {
         }
         function Start-CameraStaging($ResponseTask){
             if($staged.Aim -or $staged.View){throw 'Overlapping camera publications.'}
-            $staged.Aim=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-            $staged.View=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            if(!$Exchange){
+                $staged.Aim=[IO.File]::Open($aimTemp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                $staged.View=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            }
             # SaveXML often finishes several milliseconds before HTTP. Use
             # that time for parsing, encoding and private writes. Missed notifications,
             # partial writes and stale sequences take the normal read path.
@@ -491,10 +511,17 @@ function Get-GameplayMovementWorker {
                             ParseMs=$stopwatch.Elapsed.TotalMilliseconds-$earlyAt}
                         # Both handles remain exclusive. A failed response,
                         # rejection or expired sample must never rename either.
-                        $staged.Aim.Write((Get-CameraAimBytes $early $draft))
-                        $staged.View.Write((Get-CameraViewBytes $draft))
-                        $staged.Aim.Flush($false)
-                        $staged.View.Flush($false)
+                        if($Exchange){
+                            # Private until both HTTP and the movement log
+                            # have accepted this exact direct reply.
+                            $draft.AimBytes=Get-CameraAimBytes $early $draft
+                            $draft.ViewBytes=Get-CameraViewBytes $draft
+                        }else{
+                            $staged.Aim.Write((Get-CameraAimBytes $early $draft))
+                            $staged.View.Write((Get-CameraViewBytes $draft))
+                            $staged.Aim.Flush($false)
+                            $staged.View.Flush($false)
+                        }
                         $staged.Prepared=$draft
                     }
                 }catch{Clear-CameraStaging} # Discard any partially written pair.
@@ -755,10 +782,21 @@ function Get-GameplayMovementWorker {
                 if($query.Timing['Direct']){$viewTiming.DirectReplies++}else{$viewTiming.LogReplies++}
                 if($query.Timing['Prepared']){$viewTiming.PreparedReplies++}
                 elseif($staged.Prepared){Clear-CameraStaging} # The log or a different reply won.
-                if($WorldBlocks){$query.AimPublicationUtcMs=Publish-Aim $r $query}
+                if($Exchange){
+                    if($query.Timing['Prepared']){
+                        $aimBytes=$staged.Prepared.AimBytes
+                        $viewBytes=$staged.Prepared.ViewBytes
+                    }else{
+                        $aimBytes=Get-CameraAimBytes $r $query
+                        $viewBytes=Get-CameraViewBytes $query
+                    }
+                    $written=$Exchange.Publish($aimBytes,$viewBytes,$query.RequestedUtcMs)
+                    $query.AimPublicationUtcMs=$written
+                    $query.ViewPublicationUtcMs=$written
+                }elseif($WorldBlocks){$query.AimPublicationUtcMs=Publish-Aim $r $query}
                 # Pair walking with aim before the next pose pass. A direct
                 # publication is attempted only once, even on expiry.
-                if($query.Timing['Direct']){Publish-AcceptedView $query}
+                if(!$Exchange -and $query.Timing['Direct']){Publish-AcceptedView $query}
                 # A late/expired response or transition to the log can leave
                 # unused handles. Discard these before another query starts.
                 if($staged.Aim -or $staged.View -or $staged.Prepared){Clear-CameraStaging}
@@ -814,7 +852,7 @@ function Get-GameplayMovementWorker {
                     if($Token.IsCancellationRequested){break}
                     if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 }
-                $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight $lastValidated
+                $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight $lastValidated $Exchange
                 # On first use, pose validation can span a whole client tick.
                 # Compare subsequent files with the clock at their own read,
                 # preserving every producer timestamp and the skew limit.
@@ -891,7 +929,7 @@ function Get-GameplayMovementWorker {
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){
-                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y)}
+                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y,$startView)}
                     Send $parts.ToArray() $viewCall
                     if($startView -and $null -eq $wire.RequestedUtc -and $Token.IsCancellationRequested){break}
                     if($pose){
@@ -923,7 +961,7 @@ function Get-GameplayMovementWorker {
                         # Only buffered log replies benefit from a standalone
                         # prefetch overlapping publication. Direct replies
                         # already published both files and can batch with poses.
-                        if(!$accepted.Timing['Direct']){
+                        if(!$Exchange -and !$accepted.Timing['Direct']){
                             $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                             if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$wire.LastViewAt -ge $viewInterval){
                                 $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0;$wire.Timing=New-ViewTiming
@@ -1099,12 +1137,17 @@ function Get-GameplayMovementWorker {
                     }catch{$viewTiming.Walk=$null}
                 }
             }
+            if($Exchange){
+                $viewTiming.Exchange=$Exchange.Counters()
+                try{$Exchange.SaveLast($aimFile,$ViewFile)}catch{if(!$failure){$failure='Camera archive failed: '+$_.Exception.Message}}
+            }
             $stage='stopped';Publish $true
         }
     }
 }
 function Start-GameplayMovementHost {
-    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,$Bounds,[switch]$Blocks,[switch]$Explore,[string]$TerrainCacheFile,[switch]$Flight,[switch]$WorldBlocks,[switch]$Combat,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,[switch]$HideNativeVitals)
+    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,$Bounds,[switch]$Blocks,[switch]$Explore,[string]$TerrainCacheFile,[switch]$Flight,[switch]$WorldBlocks,[switch]$Combat,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,[switch]$HideNativeVitals,$Exchange=$null)
+    if($Exchange -and (!$WorldBlocks -or $Exchange.Run -cne $Run)){throw 'Gameplay exchange run differs.'}
     if($Combat){$WorldBlocks=$true}
     if($Flight -or $WorldBlocks){$Blocks=$true}
     if($InitialTerrainRadius -gt 0 -and -not $Explore){throw 'Initial terrain capture requires Explore and its owned terrain cache.'}
@@ -1143,7 +1186,7 @@ function Start-GameplayMovementHost {
     $cancellation=[Threading.CancellationTokenSource]::new();$runspace=[RunspaceFactory]::CreateRunspace();$pipeline=[PowerShell]::Create()
     try{
         $runspace.Open();$pipeline.Runspace=$runspace
-        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($Context).AddArgument($identity).AddArgument($Bounds).AddArgument($PoseFile).AddArgument($ViewFile).AddArgument($ExpiresUtcMs).AddArgument((Get-Item -LiteralPath $Context.GameLog).Length).AddArgument($shared).AddArgument($cancellation.Token).AddArgument($root).AddArgument($blocksState).AddArgument($terrainState).AddArgument([bool]$Flight).AddArgument([bool]$WorldBlocks).AddArgument($combatState).AddArgument([bool]$HideNativeVitals)
+        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($Context).AddArgument($identity).AddArgument($Bounds).AddArgument($PoseFile).AddArgument($ViewFile).AddArgument($ExpiresUtcMs).AddArgument((Get-Item -LiteralPath $Context.GameLog).Length).AddArgument($shared).AddArgument($cancellation.Token).AddArgument($root).AddArgument($blocksState).AddArgument($terrainState).AddArgument([bool]$Flight).AddArgument([bool]$WorldBlocks).AddArgument($combatState).AddArgument([bool]$HideNativeVitals).AddArgument($Exchange)
         $async=$pipeline.BeginInvoke()
         return [pscustomobject]@{Runspace=$runspace;PowerShell=$pipeline;Async=$async;Shared=$shared;Cancellation=$cancellation;Probe=$probe;Final=$null;Disposed=$false;Bounds=$Bounds;Identity=$identity}
     }catch{$cancellation.Cancel();$pipeline.Dispose();$runspace.Dispose();$cancellation.Dispose();throw}

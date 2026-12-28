@@ -192,6 +192,9 @@ public final class GameplaySession {
         Path requested=Path.of(System.getProperty("minecome.gameplayStopFile",parent.resolve("session.stop").toString())).toAbsolutePath().normalize();
         if(!requested.getParent().equals(parent))throw new IOException("Gameplay stop file must be in this session directory");
         stopFile=requested;
+        if(Boolean.getBoolean("minecome.gameplayExchange")&&(standalone||!worldBlocksMode||
+                !Boolean.getBoolean("minecome.gameplayHiddenStart")||!fixtureMode.isEmpty()))
+            throw new IllegalArgumentException("The memory bridge requires a connected WorldBlocks client");
         String launch=System.getProperty("minecome.playLaunch","");
         if(!launch.isEmpty()){
             boolean testPreload=standalone&&(fixtureMode.equals("create")||fixtureMode.equals("resume"));
@@ -1143,6 +1146,7 @@ public final class GameplaySession {
         e.add("capture_to_client_dispatch",inputTiming.json());
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
+        e.addProperty("memory_bridge",Boolean.getBoolean("minecome.gameplayExchange"));
         e.addProperty("startup_hint_frames",startupHintFrames);
         e.addProperty("startup_ready_frames",startupReadyFrames);
         if(inputArmedSeen)e.addProperty("activation_delay_ms",(controlsAt-readyAt)/1_000_000L);

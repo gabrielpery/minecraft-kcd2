@@ -3,6 +3,7 @@ package dev.minecome.gameplay;
 import com.google.gson.*;
 import com.google.gson.stream.*;
 import dev.minecome.hud.HudInputProtocol;
+import dev.minecome.hud.GameplayExchange;
 import dev.minecome.hud.GameplayWorldRenderer;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.util.math.Vec3d;
@@ -41,13 +42,14 @@ public final class GameplayAimReader implements AutoCloseable {
         long sequence=0,utc=0,failedAt=0;
         byte[] previous=null;
         var source=new HudCameraFile();
-        try(var changes=file.getFileSystem().newWatchService()){
+        try(var channel=worldBlocks?GameplayExchange.connect(identity.run(),GameplayExchange.Lane.AIM):null;
+            var changes=channel==null?file.getFileSystem().newWatchService():null){
             changeWatch=changes;
-            file.getParent().register(changes,StandardWatchEventKinds.ENTRY_CREATE,StandardWatchEventKinds.ENTRY_MODIFY);
+            if(changes!=null)file.getParent().register(changes,StandardWatchEventKinds.ENTRY_CREATE,StandardWatchEventKinds.ENTRY_MODIFY);
             while(!closing){
                 byte[] bytes=null;
                 try{
-                    bytes=source.read(file);
+                    bytes=channel!=null?channel.readCamera():source.read(file);
                     failedAt=0;
                 }catch(FileSystemException e){
                     // Atomic replacement can briefly deny read sharing on Windows.
@@ -72,6 +74,7 @@ public final class GameplayAimReader implements AutoCloseable {
                         renderSample=new RenderSample(aim,new GameplayWorldRenderer.View(cameraOrigin,cameraDirection,up,number(value,"vertical_fov")),schema==3?value.get("perspective").getAsInt():0,schema);
                     }else latest=aim;
                 }
+                if(channel!=null){channel.awaitCamera(10);continue;}
                 // Atomic host replacement normally wakes this worker immediately.
                 // Notifications only schedule a read: the original bounded parser,
                 // identity checks and UTC remain authoritative. Keep the previous

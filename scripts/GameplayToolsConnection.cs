@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace MineCome.Probes
 {
-    // The ordinary file remains authoritative. One per-run event lets a
+    // The validated snapshot remains authoritative. One per-run event lets a
     // newly accepted first stride interrupt the idle wait. No event is needed
     // for the regular 20 Hz stream, which shares requests with the camera.
     public sealed class GameplayPoseSignal : IDisposable

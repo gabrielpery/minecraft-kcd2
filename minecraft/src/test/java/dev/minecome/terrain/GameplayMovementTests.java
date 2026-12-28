@@ -190,9 +190,35 @@ public final class GameplayMovementTests {
         reject(()->GameplayTerrainBinding.open(world,patchFile,true),"foreign saved binding refused");
         System.out.println("GameplayMovementTests: "+checks+" checks passed; no games");
     }
+    /** Called by Test-GameplayExchange.ps1 with a second, empty live mapping. */
+    public static void mappedWriter(Path evidence,String run)throws Exception{
+        var directory=Files.createDirectory(evidence.resolve("handoff"));
+        var worker=new GameplayMotionFiles(evidence.getParent().getParent().getParent(),directory,null,run);
+        var row=new JsonObject();row.addProperty("run",run);
+        worker.ready(row);
+        // Deterministic burst before the writer starts. The single next
+        // commit must contain the newer observation and the earlier wake.
+        row.addProperty("seq",1);worker.pose(row,true);
+        row.addProperty("seq",2);worker.pose(row,false);
+        worker.start();
+        long deadline=System.nanoTime()+3_000_000_000L;
+        while(!worker.finished()&&!Files.exists(directory.resolve("gameplay-movement-ready.json"))&&System.nanoTime()<deadline)
+            Thread.sleep(1);
+        worker.close(null);
+        while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(1);
+        check(worker.finished()&&worker.failure()==null&&worker.writes()==1,"coalesced pose: "+worker.failure());
+        check(Files.readString(directory.resolve("gameplay-pose.json")).equals(row.toString()),"archive equals committed pending pose");
+    }
     private static void motionFiles(Path root,GameplayTerrainBinding binding)throws Exception{
         Path out=Files.createDirectories(root.resolve("runtime/evidence/motion"));
         Path pose=out.resolve("gameplay-pose.json"),ready=out.resolve("gameplay-movement-ready.json");
+        var first=new GameplayMotionFiles.Pending("stride",true);
+        var ordinary=new GameplayMotionFiles.Pending("tick",false);
+        var overlap=GameplayMotionFiles.Pending.combine(first,ordinary);
+        check(overlap.wake()&&overlap.value().equals("tick"),"coalescing keeps the wake and only the new position");
+        check(GameplayMotionFiles.Pending.combine(ordinary,first)==first,"a first step replaces an idle update");
+        check(GameplayMotionFiles.Pending.combine(overlap,null)==overlap,"failed commit retries identical data");
+        check(GameplayMotionFiles.Pending.combine(null,ordinary)==ordinary,"a committed wake does not carry to a new tick");
         var worker=new GameplayMotionFiles(root,out,binding,"a".repeat(32));
         var sample=new JsonObject();sample.addProperty("ready",true);
         String signal=sample.toString();

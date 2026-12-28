@@ -1,14 +1,21 @@
-# Resume checkpoint — 27 December 2026
+# Resume checkpoint — 28 December 2026
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-wheel-20261227`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-auto-20261227`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+Play starts automatically when both games are ready and KCD2 has focus
+with neutral controls. F8 saves and stops Play. See the
+[automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
+and [movement timing log](PROGRESS.md#camera-and-walking-handoff).
+Use the disposable session test for activation, and a scripted 96 m route
+with 48 starts for timing. Keep the same heading for comparisons.
+
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world
-palette now covers redstone blocks, lamps, buttons, levers and dust. Read the
+palette now covers redstone blocks, lamps, buttons, levers, dust and repeaters. Read the
 [Play checkpoint](PROGRESS.md#play-controls-terrain-and-redstone) before
 repeating any diagnostics. Use `Test-KcdExploration.ps1` and
 `Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended

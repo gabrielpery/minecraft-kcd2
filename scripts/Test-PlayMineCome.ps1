@@ -87,6 +87,10 @@ function Read-PlaySession([string]$Path){
      $s.startup_ready_frames -lt 1 -or $s.startup_ready_frames -gt $s.startup_hint_frames -or
      $arms.Count -ne 1 -or $arms[0].schema -ne 1 -or $arms[0].host_state -ne 1 -or $arms[0].guest_state -ne 1 -or
      $arms[0].events_sent -ne 0 -or $closed[0].events_sent -ne 0){throw 'Unattended activation, ready cue or uninterrupted observation missing.'}
+  if($v.memory_bridge -isnot [bool] -or $s.memory_bridge -isnot [bool] -or $v.memory_bridge -ne $s.memory_bridge -or
+     ($v.memory_bridge -and ($h.ViewTiming.Exchange.received -lt $h.PoseCount -or $h.ViewTiming.Exchange.published -lt 1))){
+   throw 'Host/guest snapshot transport differs.'
+  }
   Assert-PlayTrue $s.started_hidden 'hidden Play startup'
   Assert-PlayTrue $s.owned_window_hidden 'guest stayed hidden'
   $release=[IO.File]::ReadAllText((Join-Path $directory 'play-world.ready'))
@@ -101,6 +105,7 @@ function Read-PlaySession([string]$Path){
 function Add-PlayActivationProof($Entry){
  $s=$Entry.Session
  $Entry.Proof['activation']=$Entry.Launch.activation
+ $Entry.Proof['memory_bridge']=$s.memory_bridge
  $Entry.Proof['activation_delay_ms']=$s.activation_delay_ms
  $Entry.Proof['ready_frames']=$s.startup_ready_frames
  $Entry.Proof['input_events_applied']=$s.input_events_applied

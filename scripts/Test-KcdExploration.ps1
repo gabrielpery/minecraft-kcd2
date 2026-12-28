@@ -6,6 +6,7 @@ param(
  [Parameter(ParameterSetName='Live')][switch]$Effects,
  [Parameter(ParameterSetName='Live')][switch]$Circuit,
  [Parameter(ParameterSetName='Live')][switch]$MeasureStarts,
+ [Parameter(ParameterSetName='Live')][switch]$FileBridge,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
  [Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory
@@ -64,7 +65,7 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
             $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Invoke-MineComeProbeConsole $Probe $turn|Out-Null
             Start-Sleep -Milliseconds 190
-            $pose=Read-GameplayAimSnapshot (Join-Path $Directory 'gameplay-aim.json')
+            $pose=Read-GameplayAimSnapshot (Join-Path $Directory 'gameplay-aim.json') -LiveRun $Run
             if($pose.run -cne $Run -or $pose.perspective -ne 0){throw 'Circuit camera identity differs.'}
             if($pose.utc_ms -le $stamp){continue}
             $errorAngle=$wanted-[math]::Atan2(-$pose.direction.x,$pose.direction.y)
@@ -119,7 +120,7 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
             '#player.actor:PlayerSetViewAngles({{x=math.rad({0}),y=0,z=math.rad({1:R})}})',$pitch,$commandYaw)
         Invoke-MineComeProbeConsole $Probe $turn|Out-Null
         Start-Sleep -Milliseconds 240
-        $v=Read-GameplayAimSnapshot $aim
+        $v=Read-GameplayAimSnapshot $aim -LiveRun $Run
         if($v.schema -ne 3 -or $v.run -cne $Run -or $v.world_id -cne $guest.world_id -or $v.perspective -ne 0){throw 'Travel camera identity changed.'}
         $passed=$v.utc_ms -gt $sent -and $(if($pitch -lt 0){
             $v.direction.z -lt -.99999 -and $v.camera_direction.z -lt -.99999 -and $v.known -and $v.terrain_hit -and $v.distance -gt 0
@@ -149,7 +150,7 @@ if($PSCmdlet.ParameterSetName -eq 'Verify'){
  $instance=Join-Path $root ('runtime/gameplay/travel-'+[guid]::NewGuid().ToString('N'))
  $saved=$null
  & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $instance `
-    -JavaHome $JavaHome -WorldBlocks -Explore -ScriptedWorld -TravelMetres $Metres -GameplaySounds:$Effects | ForEach-Object {
+    -JavaHome $JavaHome -WorldBlocks -Explore -ScriptedWorld -TravelMetres $Metres -GameplaySounds:$Effects -FileBridge:$FileBridge | ForEach-Object {
     if($_ -match '^GAMEPLAY_READY run=([a-f0-9]{32}) stop_file=(.+)$'){
         $id=$Matches[1];$dir=Split-Path -Parent $Matches[2]
         Test-MineComeTravelView $probe $dir $id
@@ -204,12 +205,57 @@ if(($live -and $MeasureStarts.IsPresent -ne $extended) -or
 }
 $responseCount=if($extended){48}else{12}
 if($f.walking_response.Count -ne $responseCount -or @($f.walking_response|Where-Object {$_.guest_us -lt 1 -or $_.camera_return_us -lt $_.guest_us}).Count){throw 'Walking timing evidence differs.'}
+$timeline=$live -or $null -ne $v.PSObject.Properties['memory_bridge']
+if($timeline){
+    if($v.memory_bridge -isnot [bool] -or $s.memory_bridge -isnot [bool] -or $s.memory_bridge -ne $v.memory_bridge -or
+       ($live -and $FileBridge -and $v.memory_bridge) -or
+       ($v.memory_bridge -and ($hostState.ViewTiming.Exchange.received -lt $hostState.PoseCount -or $hostState.ViewTiming.Exchange.published -lt 1))){
+        throw 'Walking snapshot transport differs.'
+    }
+    $previous=0
+    foreach($row in $f.walking_response){
+        # Only compare monotonic values within one JVM. The UTC join below
+        # is informative because a Windows clock step can skew it.
+        if($row.aim_received_us -lt 1 -or $row.aim_wait_for_frame_us -lt 0 -or $row.press_utc_ms -le $previous -or
+           $row.sample_request_utc_ms -lt $row.press_utc_ms-50 -or $row.sample_age_ms -lt -50 -or
+           ($row.camera_return_us-$row.aim_received_us-$row.aim_wait_for_frame_us) -notin 0,1){
+            throw 'Walking response clocks do not describe one received camera.'
+        }
+        $previous=$row.press_utc_ms
+    }
+}
 if($extended){
-    foreach($field in 'guest_us','camera_return_us'){
+    $fields=@('guest_us','camera_return_us')
+    if($timeline){$fields+=@('aim_received_us','aim_wait_for_frame_us')}
+    foreach($field in $fields){
         $values=@($f.walking_response.$field | Sort-Object)
         $median=($values[23]+$values[24])/2000.0
         $p95=$values[45]/1000.0
         Write-Output "KCD_START_TIMING sample=$field count=48 median_ms=$median p95_ms=$p95"
+    }
+    if($timeline){
+        # Join only a unique step after each edge and before its own
+        # returned camera. Missing/ambiguous samples must remain unpaired.
+        $joined=@(foreach($row in $f.walking_response){
+            $match=@($hostState.ViewTiming.Pose.first_steps|Where-Object {
+                $_.captured -ge $row.press_utc_ms -and $_.read -ge $_.captured -and
+                $_.batch -ge $_.read -and $_.batch -le $row.sample_request_utc_ms
+            })
+            if($match.Count -ne 1){continue}
+            $p=$match[0]
+            [pscustomobject]@{server=$p.captured-$row.press_utc_ms;host=$p.batch-$p.captured;
+                next_camera=$row.sample_request_utc_ms-$p.batch;paired=$p.paired;sample_age=$row.sample_age_ms}
+        })
+        $count=$joined.Count
+        if($count){
+            Write-Output "KCD_START_MATCHES transport=$(if($v.memory_bridge){'memory'}else{'files'}) count=$count paired=$(@($joined|Where-Object paired).Count) deferred=$($hostState.Terminal.deferred_step_views) same_tick=$($hostState.Terminal.same_tick_step_views)"
+            foreach($field in 'server','host','next_camera','sample_age'){
+                $values=@($joined.$field|Sort-Object)
+                $median=($values[[int][math]::Floor(($count-1)/2)]+$values[[int][math]::Floor($count/2)])/2.0
+                $p95=$values[[int][math]::Ceiling($count*.95)-1]
+                Write-Output "KCD_START_SLICE sample=$field count=$count median_ms=$median p95_ms=$p95"
+            }
+        }
     }
 }
 if($s.audio.effects_enabled -and ($s.audio.sources_submitted.music -ne 0 -or $s.audio.terrain_step_requests -lt 1 -or $s.audio.inventory_cue_requests -lt 2 -or

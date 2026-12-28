@@ -1,4 +1,39 @@
-# MineCome progress — 2026-12-27
+# MineCome progress — 2026-12-28
+
+## Camera and walking handoff
+
+Play and connected WorldBlocks sessions can send the confirmed player
+position and paired camera/aim updates through [two local Windows
+mappings](../protocol/HUD_STREAM.md#gameplay-pose-and-camera-snapshots).
+The original file path remains available with `-FileBridge`. Both
+validate the same snapshots. When a normal tick overtakes an unsent
+first step, the newest coordinates retain the wake-up. On a short,
+level first step, the game timer can now take the pending camera sample
+after checking the actor's new position. If the camera still trails
+the actor, the next sample retains the original request time.
+
+- **Built and tested in isolation.** Java checks, 52 native tests and
+  154 PowerShell host checks passed. The host test covers a failed
+  response after the private camera pair was prepared. The next camera
+  never became readable. The guest and host tests also checked coalescing,
+  expiry, recovery, mismatched identity and the final on-disk snapshots.
+- **Windows process comparison.** In one alternating 256-trial run per
+  transport, a synthetic pose and paired reply took 2.646 ms median and
+  3.325 ms p95 through files, versus 0.045 ms and 0.076 ms through shared
+  memory. This excludes the game engines, physical input and display.
+  Evidence `exchange-f6b99352651c4c31867efa046b8dcdc0`.
+- **Real Minecraft.** The standalone file-backed movement check walked
+  1.506 m, saved, reopened the same world and walked 1.291 m. Both
+  launches ended normally. The separate Play save and backup matched all
+  27 baseline hashes. Evidence
+  `gameplay-movement-20261228-010937-894f8b74f3444a9687c649f669fe563a`.
+- **Two-game verification.** [The automatic launch and route
+  checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
+  are separate from these results. Before the new transfer path, 48
+  scripted starts took 35.82 ms median to guest movement and 85.37 ms
+  median to observe a changed KCD2 camera, with 133.30 ms p95 for the
+  latter. Evidence
+  `gameplay-kcd-20261227-202452-3ffe40f1f1184f76add6788703ca434e`.
 
 ## Play controls, terrain and redstone
 

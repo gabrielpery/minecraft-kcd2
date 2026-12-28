@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
  [ValidatePattern('^[1-9][0-9]{0,9}-[1-9][0-9]{0,18}$')][string]$PlayLaunch,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
- [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,
+ [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','blocks','blocks-resume','blocks-survival','food','food-resume','drops','drops-resume','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','respawn','respawn-resume','combat','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','shape-walking','player')][string]$FixturePhase='',
@@ -28,6 +28,10 @@ if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
 # Interactive standalone launches need the Minecraft window. Scripted fixtures
 # and attached guests have their own stop channel and don't need desktop focus.
 if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
+if($MemoryBridge){
+ if(!$Connected -or !$WorldBlocks -or $FixturePhase){throw 'The memory bridge requires a connected world.'}
+ $arguments+='-PminecomeGameplayExchange'
+}
 if($PlayLaunch){
     $testPreload=!$Connected -and $FixturePhase -in 'create','resume'
     if(!$testPreload -and (!$Connected -or !$WorldBlocks -or !$Explore -or !$Combat -or $ScriptedWorld -or $FixturePhase)){
