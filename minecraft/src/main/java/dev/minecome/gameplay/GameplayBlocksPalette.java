@@ -51,6 +51,9 @@ public final class GameplayBlocksPalette {
     private static final String LEVER="minecraft:lever";
     private static final Set<String> SWITCH_IDS;
     private static final Map<String,String> SWITCH_TOGGLES;
+    private static final String COMPARATOR="minecraft:comparator";
+    private record Compare(String facing,String mode){}
+    private static final Map<String,Compare> COMPARATORS;
     private static final String REPEATER="minecraft:repeater";
     private record Gate(String facing,int delay){}
     private static final Map<String,Gate> REPEATERS;
@@ -268,6 +271,15 @@ public final class GameplayBlocksPalette {
                 gates.put(REPEATER+"[delay="+delay+",facing="+facing+",locked="+locked+",powered="+powered+"]",gate);
         }
         REPEATERS=Map.copyOf(gates);
+        // Yarn 1.21.1+build.3 ComparatorBlock.appendProperties (0..27)
+        // and onUse (0..90). Analog output belongs to the block entity.
+        var comparators=new HashMap<String,Compare>();
+        for(var facing:List.of("north","south","east","west"))for(var mode:List.of("compare","subtract")){
+            var setting=new Compare(facing,mode);
+            for(boolean power:List.of(false,true))
+                comparators.put(COMPARATOR+"[facing="+facing+",mode="+mode+",powered="+power+"]",setting);
+        }
+        COMPARATORS=Map.copyOf(comparators);
     }
     private static String wire(String east,String north,int power,String south,String west){
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
@@ -279,7 +291,7 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -306,6 +318,15 @@ public final class GameplayBlocksPalette {
     public static boolean buttonState(String state){return switchState(state)&&!state.startsWith(LEVER+"[");}
     static boolean leverState(String state){return switchState(state)&&state.startsWith(LEVER+"[");}
     static boolean switchToggle(String before,String after){return before!=null&&after!=null&&after.equals(SWITCH_TOGGLES.get(before));}
+    static boolean comparatorState(String state){return state!=null&&COMPARATORS.containsKey(state);}
+    static boolean sameComparator(String a,String b){
+        return comparatorState(a)&&b!=null&&COMPARATORS.get(a).equals(COMPARATORS.get(b));
+    }
+    static boolean comparatorCycle(String before,String after){
+        var a=before==null?null:COMPARATORS.get(before);
+        var b=after==null?null:COMPARATORS.get(after);
+        return a!=null&&b!=null&&a.facing().equals(b.facing())&&!a.mode().equals(b.mode());
+    }
     static boolean repeaterState(String state){return state!=null&&REPEATERS.containsKey(state);}
     static boolean sameRepeater(String before,String after){
         var gate=before==null?null:REPEATERS.get(before);
@@ -323,7 +344,7 @@ public final class GameplayBlocksPalette {
         var b=after==null?null:REPEATERS.get(after);
         return a!=null&&b!=null&&a.facing().equals(b.facing())&&b.delay()==a.delay()%4+1;
     }
-    static boolean circuitUse(String state){return GameplayHinges.manual(state)||switchState(state)||wireState(state)||repeaterState(state);}
+    static boolean circuitUse(String state){return GameplayHinges.manual(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state);}
     static boolean wireState(String state){return state!=null&&WIRE_STATES.contains(state);}
     static boolean wireShapeEditable(String state){return state!=null&&WIRE_TOGGLES.containsKey(state);}
     static boolean wireToggle(String before,String after){return before!=null&&after!=null&&after.equals(WIRE_TOGGLES.get(before));}
@@ -333,7 +354,7 @@ public final class GameplayBlocksPalette {
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
                 GameplayCrops.grown(predicted,actual)||GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
-                samePlate(predicted,actual)||sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
+                samePlate(predicted,actual)||sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
@@ -359,7 +380,7 @@ public final class GameplayBlocksPalette {
     }
     public static boolean containerState(String state){return furnaceState(state)||hopperState(state)||barrelState(state)||brewingState(state)||GameplayChests.supported(state);}
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
-    static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
+    static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||comparatorState(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameHopper(before,after)||sameBarrel(before,after)||brewingState(before)&&brewingState(after);}
     private static Set<String> materials(){
         var ids=new HashSet<>(PLAIN);
@@ -370,7 +391,7 @@ public final class GameplayBlocksPalette {
         var ids=new TreeSet<>(MATERIALS);
         for(var group:List.of(GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }

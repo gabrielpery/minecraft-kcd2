@@ -36,9 +36,11 @@ the previous file transport, run `.\Play-MineCome.cmd -FileBridge` for
 [one session](docs/GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing).
 
 Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
-with buttons, levers, power blocks, lamps, dust and repeaters. Buttons and
-levers can sit on sampled ground. Use solid Minecraft blocks under dust and
-repeaters. Play saves hold up to 4,096 placed blocks.
+with buttons, levers, power blocks, lamps, dust, repeaters,
+[comparators](docs/GAMEPLAY_SESSION.md#comparators) and
+[pistons](docs/GAMEPLAY_SESSION.md#pistons). Buttons and levers can sit on sampled
+ground. Build a solid Minecraft foundation for dust, repeaters and
+comparators. Play saves hold up to 4,096 placed blocks.
 
 Play limits background Minecraft rendering to 60 FPS by default. To try a
 different limit for one session, open PowerShell in this folder and run
@@ -334,7 +336,7 @@ grindstones, stonecutters, smithing tables, furnaces, blast furnaces, smokers, b
 clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, pressure plates, carpets, redstone blocks, lamps,
-repeaters and redstone dust. Right-click a wooden gate, wooden
+repeaters, comparators and redstone dust. Right-click a wooden gate, wooden
 or copper door, or wooden or copper trapdoor to toggle it. Iron panels
 need redstone. A full-height door uses two cells. Place dust on solid Minecraft supports. See
 [redstone and supported surfaces](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).

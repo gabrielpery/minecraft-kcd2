@@ -120,7 +120,7 @@ public final class GameplayBlocks {
     // Server thread only. Cache immutable state traits, never a position,
     // chunk or shape. The supporting face is still checked on every tick.
     private record StateInfo(String name,boolean supported,boolean requiresBlockEntity,
-                             boolean wire,boolean repeater){}
+                             boolean wire,boolean signalGate){}
     private final java.util.IdentityHashMap<BlockState,StateInfo> stateNames=new java.util.IdentityHashMap<>();
     private StateInfo serverInfo(BlockState state){
         var info=stateNames.get(state);
@@ -128,7 +128,7 @@ public final class GameplayBlocks {
         String name=stateName(state);
         info=new StateInfo(name,worldBlocks?GameplayBlocksPalette.supportsState(name):state.isOf(Blocks.STONE),
                 GameplayBlocksPalette.requiresBlockEntity(name),
-                state.isOf(Blocks.REDSTONE_WIRE),state.isOf(Blocks.REPEATER));
+                state.isOf(Blocks.REDSTONE_WIRE),signalGate(state));
         // Leave room for the occasional air/candidate state at full capacity.
         if(stateNames.size()>=2*ledger.capacity)stateNames.clear();
         stateNames.put(state,info);
@@ -171,7 +171,7 @@ public final class GameplayBlocks {
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
-    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles,doorToggles;
+    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
     private long lastPlacementHintAt,earlyActions;
     private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
@@ -437,6 +437,7 @@ public final class GameplayBlocks {
             case "unsupported_block_item" -> "MineCome cannot place this block yet.";
             case "unsupported_placement_state" -> "Try a different orientation or support.";
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
+            case "comparator_requires_owned_support" -> "Place the comparator on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
             case "light_requires_support" -> "Use the ground or a solid face for this light.";
             case "chest_lid_blocked" -> "Clear the space above the chest.";
@@ -565,7 +566,8 @@ public final class GameplayBlocks {
         if(observed!=null&&observed.confirmed()==pending.id()){
             String actual=state(client.world,pending.selection().target());
             boolean exact=bucket(pending.action())||pending.action()==1||pending.action()==ITEM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
-                    GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
+                    GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayBlocksPalette.comparatorState(pending.expectedState())||
+                    GameplayHinges.manual(pending.expectedState());
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
@@ -587,6 +589,7 @@ public final class GameplayBlocks {
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
                     else if(GameplayBlocksPalette.repeaterState(pending.expectedState()))repeaterAdjustments++;
+                    else if(GameplayBlocksPalette.comparatorState(pending.expectedState()))comparatorToggles++;
                     else if(GameplayHinges.door(pending.expectedState()))doorToggles++;
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
@@ -716,10 +719,11 @@ public final class GameplayBlocks {
             // RedstoneWireBlock.onUse may PASS even on a cross that stays
             // connected. ClientPlayerInteractionManager.interactBlockInternal
             // would then use the held item without an admitted placement.
-            // RepeaterBlock.onUse (0..39) returns PASS without build rights.
+            // Yarn 1.21.1+build.3 RepeaterBlock.onUse (0..39) and
+            // ComparatorBlock.onUse (0..15) return PASS without build rights.
             // Do not let that fall through to an unadmitted item placement.
-            if(action==BLOCK_USE&&hitState.isOf(Blocks.REPEATER)&&!player.getAbilities().allowModifyWorld)
-                throw new IllegalArgumentException("repeater_use_unavailable");
+            if(action==BLOCK_USE&&signalGate(hitState)&&!player.getAbilities().allowModifyWorld)
+                throw new IllegalArgumentException(hitState.isOf(Blocks.COMPARATOR)?"comparator_use_unavailable":"repeater_use_unavailable");
             if(action==BLOCK_USE&&hitState.isOf(Blocks.REDSTONE_WIRE)&&
                     (!player.getMainHandStack().isEmpty()||!player.getAbilities().allowModifyWorld||
                             !GameplayBlocksPalette.wireShapeEditable(stateName(hitState))))
@@ -1160,11 +1164,12 @@ public final class GameplayBlocks {
         return state.isAir()||(cover==null?mountedSwitch(state.getBlock()):state.isOf(cover))&&build.states.containsKey(cell(pos));
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
+    private static boolean signalGate(BlockState state){return state.isOf(Blocks.REPEATER)||state.isOf(Blocks.COMPARATOR);}
     private static boolean interactiveBlock(BlockState state){
         return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -1225,6 +1230,14 @@ public final class GameplayBlocks {
     private static boolean brewingEntity(World world,BlockPos pos,BlockEntity entity){
         return entity instanceof BrewingStandBlockEntity stand&&!stand.isRemoved()&&stand.getWorld()==world&&
                 stand.getPos().equals(pos)&&stand.getCachedState().isOf(Blocks.BREWING_STAND)&&stand.size()==5;
+    }
+    // Yarn 1.21.1+build.3 ComparatorBlock.getOutputLevel (0..27) reads
+    // ComparatorBlockEntity.getOutputSignal. Its readNbt (0..16) loads
+    // the integer without a range check. Keep the vanilla entity intact.
+    private static boolean comparatorEntity(World world,BlockPos pos,BlockEntity entity){
+        return entity instanceof net.minecraft.block.entity.ComparatorBlockEntity gate&&!gate.isRemoved()&&
+            gate.getWorld()==world&&gate.getPos().equals(pos)&&gate.getCachedState().isOf(Blocks.COMPARATOR)&&
+            gate.getOutputSignal()>=0&&gate.getOutputSignal()<=15;
     }
     private static boolean hopperEntity(World world,BlockPos pos,BlockEntity entity){
         return entity instanceof HopperBlockEntity hopper&&!hopper.isRemoved()&&hopper.getWorld()==world&&
@@ -1306,7 +1319,7 @@ public final class GameplayBlocks {
     }
     private static boolean useTargetMatches(Plan plan,String actual){
         return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual)||
-                GameplayBlocksPalette.sameRepeater(plan.expectedState(),actual);
+                GameplayBlocksPalette.sameRepeater(plan.expectedState(),actual)||GameplayBlocksPalette.sameComparator(plan.expectedState(),actual);
     }
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
@@ -1315,6 +1328,8 @@ public final class GameplayBlocks {
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
         if(GameplayHinges.supported(plan.expectedState()))
             return GameplayHinges.toggled(plan.expectedState(),actual);
+        if(GameplayBlocksPalette.comparatorState(plan.expectedState()))
+            return GameplayBlocksPalette.comparatorCycle(plan.expectedState(),actual);
         if(GameplayBlocksPalette.repeaterState(plan.expectedState()))
             return GameplayBlocksPalette.repeaterCycle(plan.expectedState(),actual);
         if(GameplayBlocksPalette.wireState(plan.expectedState()))
@@ -1374,6 +1389,8 @@ public final class GameplayBlocks {
                 throw new IllegalArgumentException("incomplete_door");
         }
         if(state.isOf(Blocks.BREWING_STAND)&&!brewingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_brewing_stand");
+        if(state.isOf(Blocks.COMPARATOR)&&!comparatorEntity(world,target,world.getBlockEntity(target)))
+            throw new IllegalArgumentException("missing_vanilla_comparator");
         if(state.isOf(Blocks.HOPPER)&&!hopperEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_hopper");
         if(state.getBlock() instanceof ChestBlock){
             if(!chestEntity(world,target,state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_chest");
@@ -1519,7 +1536,7 @@ public final class GameplayBlocks {
                 }
                 if(changed&&!edited&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,reopening||returned))
                     throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
-                if((info.repeater||info.wire)&&!circuitSupport(world,position,serverCells,info.repeater))
+                if((info.signalGate||info.wire)&&!circuitSupport(world,position,serverCells,info.signalGate))
                     throw new IllegalStateException("Owned circuit component lost its confirmed support");
                 if(info.requiresBlockEntity)retainBlockEntity(world,c);
                 if(changed){serverCells.put(c,value);reconciled=true;}
@@ -1531,6 +1548,7 @@ public final class GameplayBlocks {
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
         if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
                 furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
+                state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
                 state.isOf(Blocks.HOPPER)&&hopperEntity(world,position,entity)||
                 state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
                 state.isOf(Blocks.ENCHANTING_TABLE)&&enchantingEntity(world,position,entity)))throw new IllegalStateException("Owned block entity missing");
@@ -1603,6 +1621,7 @@ public final class GameplayBlocks {
         j.addProperty("lever_toggles",leverToggles);
         j.addProperty("wire_toggles",wireToggles);
         j.addProperty("repeater_adjustments",repeaterAdjustments);
+        j.addProperty("comparator_toggles",comparatorToggles);
         j.addProperty("door_toggles",doorToggles);
         j.addProperty("gate_toggles",gateToggles);
         j.addProperty("trapdoor_toggles",trapdoorToggles);
@@ -1635,9 +1654,9 @@ public final class GameplayBlocks {
     }
     private static boolean finite(Vec3d v){return Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     private boolean supported(BlockState state){return worldBlocks?GameplayBlocksPalette.supportsState(stateName(state)):state.isOf(Blocks.STONE);}
-    /** RedstoneWireBlock.canRunOnTop checks the full top face. The repeater
-     * uses AbstractRedstoneGateBlock.canPlaceAt/Above (Yarn 1.21.1+build.3)
-     * for its rigid top. Both need a real, loaded and owned foundation. */
+    /** RedstoneWireBlock.canRunOnTop checks the full top face. Both
+     * repeaters and comparators use AbstractRedstoneGateBlock.canPlaceAt
+     * (Yarn 1.21.1+build.3) for their rigid top. Require a real foundation. */
     private static boolean circuitSupport(World world,BlockPos component,Map<GameplayBlocksLedger.Cell,String> cells,boolean gate){
         var support=component.down();
         if(!GameplayChunks.loaded(world,support)||!cells.containsKey(cell(support)))return false;
@@ -1694,14 +1713,15 @@ public final class GameplayBlocks {
         }
         // Yarn 1.21.1+build.3 Items registers REDSTONE as an AliasedBlockItem
         // for REDSTONE_WIRE. Keep the vanilla stack and placement packet.
-        boolean gate=item.getBlock()==Blocks.REPEATER;
+        boolean comparator=item.getBlock()==Blocks.COMPARATOR;
+        boolean gate=item.getBlock()==Blocks.REPEATER||comparator;
         if(gate||item.getBlock()==Blocks.REDSTONE_WIRE){
             var world=player.getWorld();var target=selected.target();var confirmed=build.states;
-            if(!stack.isOf(gate?Items.REPEATER:Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
+            if(!stack.isOf(comparator?Items.COMPARATOR:gate?Items.REPEATER:Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
                     !circuitSupport(world,target,confirmed,gate)||!state(world,target.down()).equals(confirmed.get(cell(target.down()))))
-                throw new IllegalArgumentException(gate?"repeater_requires_owned_support":"wire_requires_owned_solid_support");
-            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)
-                throw new IllegalArgumentException(gate?"invalid_repeater_override":"invalid_wire_override");
+                throw new IllegalArgumentException(comparator?"comparator_requires_owned_support":gate?"repeater_requires_owned_support":"wire_requires_owned_solid_support");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null||comparator&&stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null)
+                throw new IllegalArgumentException(comparator?"invalid_comparator_override":gate?"invalid_repeater_override":"invalid_wire_override");
         }
         // Pinned ItemPlacementContext/BlockItem placement: replacement, half,
         // facing, stair neighbors and collision stay under vanilla control.

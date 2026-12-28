@@ -151,6 +151,7 @@ public final class GameplayBlocksTests {
         renderStateTests();
         renderChunkTests();
         repeaterTests();
+        comparatorTests();
         hingeTests();
         doorTests(root);
         pistonTests(root);
@@ -340,6 +341,34 @@ public final class GameplayBlocksTests {
         check(animation.snapshot(owned,world).get(near)==stone&&lookups[0]==6,
             "Settled cells render normally without block entity reads");
     }
+    private static void comparatorTests(){
+        var states=new HashSet<String>();
+        check(GameplayBlocksPalette.supportsBlock("minecraft:comparator"),"Comparator item");
+        for(String facing:List.of("north","east","south","west"))for(String mode:List.of("compare","subtract"))
+            for(boolean power:new boolean[]{false,true}){
+                String state="minecraft:comparator[facing="+facing+",mode="+mode+",powered="+power+"]";
+                check(states.add(state)&&GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.circuitUse(state)&&
+                    GameplayBlocksPalette.requiresBlockEntity(state)&&!GameplayBlocksPalette.containerState(state),
+                    "Comparator has a signal entity and no inventory");
+            }
+        for(String a:states)for(String b:states){
+            boolean sameSetting=a.substring(0,a.indexOf(",powered")).equals(b.substring(0,b.indexOf(",powered")));
+            boolean sameFacing=a.substring(0,a.indexOf(",mode")).equals(b.substring(0,b.indexOf(",mode")));
+            check(GameplayBlocksPalette.samePlacementRequest(a,b)==a.equals(b)&&
+                GameplayBlocksPalette.placementMatches(a,b)==sameSetting,"Power may change between admission and confirmation");
+            check(GameplayBlocksPalette.comparatorCycle(a,b)==(sameFacing&&!sameSetting),"Comparator click must change mode only");
+            check(GameplayBlocksLedger.canReconcileChange(a,b,true)==sameSetting&&
+                GameplayBlocksLedger.canReconcileChange(a,b,false)==sameFacing,"Comparator direction must persist and mode must reopen");
+        }
+        for(String bad:List.of("minecraft:comparator","minecraft:comparator[facing=up,mode=compare,powered=false]",
+            "minecraft:comparator[facing=east,mode=default,powered=true]","minecraft:comparator[facing=east,mode=subtract,powered=0]",
+            "minecraft:comparator[mode=subtract,facing=west,powered=true]","minecraft:comparator[facing=west,mode=subtract,powered=true,signal=3]"))
+            check(!GameplayBlocksPalette.supportsState(bad)&&!GameplayBlocksPalette.comparatorState(bad),"Invalid comparator state "+bad);
+        for(String state:states)for(String other:List.of("minecraft:stone","minecraft:repeater[delay=1,facing=west,locked=false,powered=true]"))
+            check(!GameplayBlocksLedger.canReconcileChange(state,other,false)&&!GameplayBlocksLedger.canReconcileChange(other,state,false)&&
+                !GameplayBlocksPalette.comparatorCycle(state,other),"Foreign component replaced comparator");
+    }
+
     private static void repeaterTests(){
         var gates=new HashSet<String>();
         check(GameplayBlocksPalette.blockIds().contains("minecraft:repeater")&&

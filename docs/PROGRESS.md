@@ -1,5 +1,16 @@
 # MineCome progress — 2026-12-28
 
+## Comparators
+
+- Play supports all 16 comparator states. It checks placement support, direction,
+  mode changes and the actual comparator block entity, including its saved output.
+- The two-launch Minecraft test built a hopper, comparator and lamp over three
+  supports. One stack of 64 diamonds in the hopper produced output 3. The
+  comparator switched to subtract mode and the lamp stayed lit after reload.
+  Taking back all 64 diamonds reduced output to 0 and turned the lamp off.
+- `Test-GameplayComparator.ps1` exercised the real Minecraft client and integrated
+  server in an isolated save. The circuit has yet to be checked inside KCD2.
+
 ## Camera and movement waits
 
 A private Windows high-resolution timer now wakes the movement host for

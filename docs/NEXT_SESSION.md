@@ -21,7 +21,8 @@ Check these against the same route before claiming an in-game gain.
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world
 palette now covers redstone blocks, lamps, buttons, levers, dust,
-repeaters and [pistons](GAMEPLAY_SESSION.md#pistons). Read the
+repeaters, [comparators](GAMEPLAY_SESSION.md#comparators) and
+[pistons](GAMEPLAY_SESSION.md#pistons). Read the
 [Play checkpoint](PROGRESS.md#play-controls-terrain-and-redstone) before
 repeating any diagnostics. Use `Test-KcdExploration.ps1` and
 `Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended
