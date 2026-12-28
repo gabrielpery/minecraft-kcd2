@@ -6,6 +6,7 @@ import net.minecraft.fluid.FlowableFluid;
 import net.minecraft.fluid.Fluid;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.fluid.WaterFluid;
+import net.minecraft.fluid.LavaFluid;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.world.BlockView;
@@ -24,30 +25,33 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class GroundWaterMixin {
     @Inject(method="onScheduledTick",at=@At("HEAD"),cancellable=true)
     private void minecome$holdWhileOpening(World level,BlockPos pos,FluidState state,CallbackInfo ci){
-        if((Object)this instanceof WaterFluid&&GameplaySession.deferWorldUpdates(level)){
-            level.scheduleFluidTick(pos,state.getFluid(),5);
+        if(((Object)this instanceof WaterFluid||(Object)this instanceof LavaFluid)&&GameplaySession.deferWorldUpdates(level)){
+            level.scheduleFluidTick(pos,state.getFluid(),state.getFluid().getTickRate(level));
             ci.cancel();
         }
     }
 
     @Inject(method="canFill",at=@At("HEAD"),cancellable=true)
     private void minecome$waterSpace(BlockView level,BlockPos pos,BlockState state,Fluid fluid,CallbackInfoReturnable<Boolean> cir){
-        if(!((Object)this instanceof WaterFluid))return;
+        boolean lava=(Object)this instanceof LavaFluid;
+        if(!lava&&!((Object)this instanceof WaterFluid))return;
         var controller=GameplaySession.worldController();
-        if(controller!=null&&!controller.waterSpace(level,pos,state))cir.setReturnValue(false);
+        if(controller!=null&&!controller.fluidSpace(level,pos,state,lava))cir.setReturnValue(false);
     }
 
     @Inject(method="flow",at=@At("HEAD"),cancellable=true)
     private void minecome$beforeFlow(WorldAccess level,BlockPos pos,BlockState state,Direction direction,FluidState next,CallbackInfo ci){
-        if(!((Object)this instanceof WaterFluid))return;
+        boolean lava=(Object)this instanceof LavaFluid;
+        if(!lava&&!((Object)this instanceof WaterFluid))return;
         var controller=GameplaySession.worldController();
-        if(controller!=null&&!controller.waterFlow(level,pos,state,direction))ci.cancel();
+        if(controller!=null&&!controller.fluidFlow(level,pos,state,direction,lava))ci.cancel();
     }
 
     @Inject(method="flow",at=@At("RETURN"))
     private void minecome$afterFlow(WorldAccess level,BlockPos pos,BlockState state,Direction direction,FluidState next,CallbackInfo ci){
-        if(!((Object)this instanceof WaterFluid))return;
+        boolean lava=(Object)this instanceof LavaFluid;
+        if(!lava&&!((Object)this instanceof WaterFluid))return;
         var controller=GameplaySession.worldController();
-        if(controller!=null)controller.waterAdded(level,pos,direction);
+        if(controller!=null)controller.fluidAdded(level,pos,direction,lava,next.getBlockState());
     }
 }

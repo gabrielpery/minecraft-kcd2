@@ -2099,6 +2099,44 @@ remain separate. Each original visibility state is restored on stop or peer loss
 The automatic Play checks verify hiding, restoration and continued composition;
 see the current evidence in [PROGRESS.md](PROGRESS.md).
 
+## Lava and cobblestone
+
+Use a lava bucket on clear ground or the inside face of a solid basin.
+An empty bucket collects only a source. Flowing lava occupies build cells
+and stops at the edge of captured ground. Lava keeps its own heat and
+damage. Random ignition of nearby blocks is disabled in Play.
+
+To build a renewable cobblestone generator, use eight solid blocks, a
+stone stair, water and lava. This is the view from above with north at
+the top. Each character is one cell. Leave the corners open.
+
+```text
+ #
+#L#
+#.#
+#S#
+ #
+```
+
+1. Place the stone rim marked `#` on level ground. At `S`, put a bottom
+   stair facing north so its high side faces the middle. You can put
+   the stair down before closing the rim.
+2. Waterlog the stair with a water bucket. The middle cell `.` should
+   stay dry. If water spreads into it, collect the water and turn the stair.
+3. Pour a lava source at `L`. Wait for the flow to turn into cobblestone
+   in the middle. Mine that block and leave the source in place. Minecraft
+   will refill the middle on a later fluid tick.
+
+A lava **source** next to water yields obsidian. Use a diamond or netherite
+pickaxe to harvest it. When lava flows straight down onto water it makes
+stone in the lower cell.
+
+`Test-GameplayLava.ps1` checks saving and scooping. `Test-GameplayGenerator.ps1`
+builds the generator and mines both outputs. `Test-GameplayCooling.ps1`
+checks a source that cools later and the downward reaction.
+`Test-GameplayHeat.ps1` checks actual contact damage, burning and Fire
+Resistance in a channel built on the captured floor.
+
 ## Water and irrigation
 
 Hold a water bucket and right-click clear ground or the inner face of
@@ -2118,7 +2156,8 @@ before moving a wet block.
 
 Flowing water uses the same build budget as placed blocks. It spreads
 into clear space above the sampled floor and stops at the captured edge.
-Water cannot yet be collected from KCD2 rivers. Lava is unsupported.
+Water cannot yet be collected from KCD2 rivers. For lava reactions see
+[lava and cobblestone](#lava-and-cobblestone).
 
 - `scripts/Test-GameplayWater.ps1` fills, saves, reopens and drains the basin.
   Add `-Waterlogged` to fill and drain a bottom slab, then mine it under water.

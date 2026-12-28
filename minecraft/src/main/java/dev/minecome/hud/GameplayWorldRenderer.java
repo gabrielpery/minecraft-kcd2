@@ -258,6 +258,7 @@ public final class GameplayWorldRenderer {
                                   Vec3d[] planes,GameplayBlockPass<BlockState> pass,GameplayTranslucentRenderer translucent,
                                   boolean side,float tickDelta){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
+        RenderLayer lavaLayer=null;
         var random=Random.create();int rendered=0;
         for(int i=pass.next(0);i<pass.size();i=pass.next(i+1)){
             var entry=pass.entry(i);
@@ -269,13 +270,24 @@ public final class GameplayWorldRenderer {
             // state. No tick or packet processing between the panel's layers.
             if(state==null)continue;
             // Yarn 1.21.1+build.3 FluidBlock.getRenderType returns INVISIBLE.
-            // A waterlogged shape needs both its model and
-            // the exposed faces of the fluid in the final translucent pass.
-            if(!state.getFluidState().isEmpty()){
+            // RenderLayers.getFluidLayer (0..25) and method_23681 (0..22)
+            // put source and flowing lava on the solid layer. Both the main
+            // view and the side panels need its depth before transparency.
+            var fluid=state.getFluidState();
+            if(!fluid.isEmpty()){
                 if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)){
                     pass.culled++;
                     continue;
                 }
+                if(state.isOf(Blocks.LAVA)){
+                    if(lavaLayer==null)lavaLayer=RenderLayers.getFluidLayer(fluid);
+                    if(translucent.renderFluid(client,origin,matrices.peek(),vertices.getBuffer(lavaLayer),pos,state,fluid)){
+                        pass.first(i);rendered++;
+                    }
+                    continue;
+                }
+                // A waterlogged shape needs its model as well as any
+                // exposed faces of the water in the final translucent pass.
                 translucent.queueWater(i);
                 if(state.isOf(Blocks.WATER))continue;
             }
@@ -333,6 +345,10 @@ public final class GameplayWorldRenderer {
                 rendered++;
             } finally {matrices.pop();}
         }
+        // Immediate.draw(layer) (0..24) flushes only a pending buffer.
+        // Resolve lava depth before the main pass can blend an entity.
+        // Side panels already flush all their buffers at this point.
+        if(!side&&lavaLayer!=null)vertices.draw(lavaLayer);
         return rendered;
     }
 

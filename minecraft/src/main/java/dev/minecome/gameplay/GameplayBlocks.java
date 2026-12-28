@@ -86,9 +86,12 @@ public final class GameplayBlocks {
     private static final int TNT_IGNITE=3;
     private static final int ITEM_USE=4,POUR=5,SCOOP=6;
     private Plan servingBucket;
-    private volatile long bucketDone,waterFlows;
-    private boolean waterChanged;
-    private long waterPours,waterPickups;
+    private volatile long bucketDone,waterFlows,lavaFlows,cooledLava;
+    private boolean fluidChanged;
+    private long waterPours,waterPickups,lavaPours,lavaPickups;
+    // Existing, owned cells only. Consumed by the same server tick's
+    // ledger reconciliation. Newly flowing cells are accounted at flow return.
+    private final Map<GameplayBlocksLedger.Cell,String> cooled=new HashMap<>();
     private long tillings,fertilizations,logsStripped,pathsMade,copperWaxed,copperUnwaxed,copperScraped;
     private Plan admittedEdit; // server thread only, same lifetime as an admitted use
     // Only the server records the pre-dispatch bone meal counter.
@@ -108,7 +111,9 @@ public final class GameplayBlocks {
         }
         public boolean fresh(long utc,long now){return capturedUtcMs>0&&utc>=capturedUtcMs-50&&utc-capturedUtcMs<=300&&now>=observedAtNanos&&now-observedAtNanos<=300_000_000L;}
     }
-    private record Selection(BlockPos target,BlockHitResult hit,boolean ground){}
+    private record Selection(BlockPos target,BlockHitResult hit,boolean ground,boolean lava){
+        Selection(BlockPos target,BlockHitResult hit,boolean ground){this(target,hit,ground,false);}
+    }
     private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,
                         GameplayBlockTools.Change edit,BlockPos breakMate,GameplayChests.Change chestChange,long at){}
     private record Intent(Plan plan,long dispatchedAt,boolean sendingPlacement){
@@ -441,8 +446,8 @@ public final class GameplayBlocks {
         if(reason==null)return null;
         return switch(reason){
             case "solid_bucket_face_required" -> "Use a solid face or a dry slab, stair, wall, pane, bar or fence.";
-            case "water_source_required" -> "Collect water from a source, not a current.";
-            case "clear_water_cell_required" -> "Pour water into clear space above the ground.";
+            case "water_source_required" -> "Collect water or lava from a source block.";
+            case "clear_water_cell_required" -> "Pour into clear space above the ground.";
             case "sapling_requires_dirt" -> "Plant saplings on a Minecraft dirt block.";
             case "tree_space_required" -> "Leave clear space above and around the sapling.";
             case "bed_too_far" -> "Move closer to set your respawn point.";
@@ -597,8 +602,8 @@ public final class GameplayBlocks {
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
-                else if(pending.action()==POUR)waterPours++;
-                else if(pending.action()==SCOOP)waterPickups++;
+                else if(pending.action()==POUR){if(pending.selection().lava())lavaPours++;else waterPours++;}
+                else if(pending.action()==SCOOP){if(pending.selection().lava())lavaPickups++;else waterPickups++;}
                 else if(pending.action()==ITEM_USE){
                     if(pending.edit()!=null){
                         switch(pending.edit().kind()){
@@ -864,7 +869,7 @@ public final class GameplayBlocks {
     private static boolean bucket(int action){return action==POUR||action==SCOOP;}
     private static int bucketAction(PlayerEntity player){
         var stack=player.getMainHandStack();
-        return stack.isOf(Items.WATER_BUCKET)?POUR:stack.isOf(Items.BUCKET)?SCOOP:0;
+        return stack.isOf(Items.WATER_BUCKET)||stack.isOf(Items.LAVA_BUCKET)?POUR:stack.isOf(Items.BUCKET)?SCOOP:0;
     }
     // Yarn 1.21.1+build.3 ClientPlayerInteractionManager.breakBlock (122..142)
     // and ServerPlayerInteractionManager.tryBreakBlock (119..130) via
@@ -873,6 +878,7 @@ public final class GameplayBlocks {
     private static String fluidResult(World world,Selection selected,int action){
         var state=world.getBlockState(selected.target());
         if(bucket(action)){
+            if(selected.lava())return action==POUR?GameplayLava.SOURCE:"minecraft:air";
             if(state.contains(Properties.WATERLOGGED))
                 return stateName(state.with(Properties.WATERLOGGED,action==POUR));
             return action==POUR?GameplayWater.SOURCE:"minecraft:air";
@@ -892,14 +898,16 @@ public final class GameplayBlocks {
         var support=world.getBlockState(anchor);
         if(action==SCOOP){
             validateTarget(world,player,anchor,SCOOP,owned);
-            if(!(support.isOf(Blocks.WATER)||GameplayWater.wet(stateName(support)))||!support.getFluidState().isStill())
+            boolean lava=support.isOf(Blocks.LAVA);
+            if(!(lava||support.isOf(Blocks.WATER)||GameplayWater.wet(stateName(support)))||!support.getFluidState().isStill())
                 throw new IllegalArgumentException("water_source_required");
-            return new Selection(anchor.toImmutable(),hit,false);
+            return new Selection(anchor.toImmutable(),hit,false,lava);
         }
         // BucketItem.use (261..292) prefers the hit FluidFillable for
         // water. Require its exact supported outcome up front, since
         // BucketItem.placeFluid may retry a failed pour on an adjacent cell.
-        if(!ground&&support.getBlock() instanceof net.minecraft.block.FluidFillable fillable){
+        boolean lava=player.getMainHandStack().isOf(Items.LAVA_BUCKET);
+        if(!lava&&!ground&&support.getBlock() instanceof net.minecraft.block.FluidFillable fillable){
             validateTarget(world,player,anchor,POUR,owned);
             if(!support.contains(Properties.WATERLOGGED)||!GameplayBlocksLedger.aboveFloor(surface,cell(anchor))||
                     !fillable.canFillWithFluid(player,world,anchor,support,net.minecraft.fluid.Fluids.WATER)||
@@ -913,7 +921,7 @@ public final class GameplayBlocks {
         if(!GameplayBlocksLedger.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
                 !player.canInteractWithBlockAt(dest,0)||!world.getBlockState(dest).isAir()||owned.contains(cell(dest)))
             throw new IllegalArgumentException("clear_water_cell_required");
-        return new Selection(dest.toImmutable(),hit,ground);
+        return new Selection(dest.toImmutable(),hit,ground,lava);
     }
 
     // Never let the hidden client's camera choose a cell. Both the sending
@@ -946,12 +954,13 @@ public final class GameplayBlocks {
         if(plan==null||!accepted)return;
         var target=plan.selection().target();
         String actual=state(world,target);
-        if(!plan.expectedState().equals(actual)){
+        if(!expectedStateMatches(plan,actual)){
             failure.compareAndSet(null,"Vanilla bucket changed a different cell");
             return;
         }
         if(!"minecraft:air".equals(actual))serverCells.put(cell(target),actual);
         else serverCells.remove(cell(target));
+        if(plan.action()==POUR&&plan.selection().lava()&&GameplayLava.solidifies(GameplayLava.SOURCE,actual))cooledLava++;
         revision++;publishBuild();bucketDone=plan.id();
     }
 
@@ -1049,12 +1058,13 @@ public final class GameplayBlocks {
         return worldBlocks&&level==serverWorld&&server!=null&&server.isOnThread()&&serverInitialized&&
                 !closing&&!serverClosed&&failure.get()==null;
     }
-    public boolean waterSpace(BlockView level,BlockPos pos,BlockState existing){
+    public boolean fluidSpace(BlockView level,BlockPos pos,BlockState existing,boolean lava){
         if(level!=serverWorld)return true;
         if(!worldUpdatesReady((World)level)||!GameplayChunks.loaded((World)level,pos))return false;
         var c=cell(pos);
         if(!GameplayBlocksLedger.aboveFloor(surface,c))return false;
         if(existing.isOf(Blocks.WATER))return GameplayWater.state(serverCells.get(c));
+        if(existing.isOf(Blocks.LAVA))return lava&&GameplayLava.state(serverCells.get(c));
         if(!existing.isAir()||serverCells.containsKey(c))return false;
         var pending=intent.get();
         if(pending!=null){
@@ -1064,17 +1074,40 @@ public final class GameplayBlocks {
         }
         return canResumeAnvil(anvils==null?0:anvils.activeCount());
     }
-    public boolean waterFlow(WorldAccess level,BlockPos pos,BlockState existing,Direction direction){
-        if(level!=serverWorld)return true;
-        return waterSpace(level,pos,existing)&&GameplayWater.carrier(serverCells.get(cell(pos.offset(direction.getOpposite()))));
+    private boolean ownsFlowOrigin(BlockPos pos,Direction direction,boolean lava){
+        var source=serverCells.get(cell(pos.offset(direction.getOpposite())));
+        return lava?GameplayLava.state(source):GameplayWater.carrier(source);
     }
-    public void waterAdded(WorldAccess level,BlockPos pos,Direction direction){
-        if(level!=serverWorld||!worldUpdatesReady((World)level))return;
+    public boolean fluidFlow(WorldAccess level,BlockPos pos,BlockState existing,Direction direction,boolean lava){
+        if(level!=serverWorld)return true;
+        if(lava&&existing.isOf(Blocks.WATER)&&direction!=Direction.DOWN)return false;
+        return fluidSpace(level,pos,existing,lava)&&ownsFlowOrigin(pos,direction,lava);
+    }
+    public void fluidAdded(WorldAccess level,BlockPos pos,Direction direction,boolean lava,BlockState incoming){
+        if(level!=serverWorld||!worldUpdatesReady((World)level)||!ownsFlowOrigin(pos,direction,lava))return;
         var actual=level.getBlockState(pos);
-        if(!actual.isOf(Blocks.WATER)||!GameplayWater.carrier(serverCells.get(cell(pos.offset(direction.getOpposite())))))return;
-        // Record new cells immediately for the remaining directions in
-        // this tick. Publish one immutable build for the complete wave.
-        if(serverCells.putIfAbsent(cell(pos),stateName(actual))==null){waterChanged=true;waterFlows++;}
+        // A new lava flow may have hardened inside FluidBlock.onBlockAdded,
+        // before FlowableFluid.flow even returns to the caller.
+        var name=stateName(actual);
+        boolean changed=lava&&!actual.isOf(Blocks.LAVA)&&GameplayLava.solidifies(stateName(incoming),name);
+        if(!changed&&!actual.isOf(lava?Blocks.LAVA:Blocks.WATER))return;
+        if(serverCells.putIfAbsent(cell(pos),name)==null){
+            fluidChanged=true;
+            if(lava)lavaFlows++;else waterFlows++;
+            if(changed)cooledLava++;
+        }
+    }
+    /** Only accept a solid replacing existing liquid when the vanilla
+     * reaction just ran at the exact owned position. A loaded save or
+     * independent block edit cannot claim this allowance. */
+    public void fluidSolidified(WorldAccess level,BlockPos pos,BlockState before){
+        if(level!=serverWorld||!worldUpdatesReady((World)level))return;
+        var c=cell(pos);
+        String tracked=serverCells.get(c);
+        if(tracked==null)return;
+        String result=state(level,pos);
+        if(GameplayLava.solidifies(tracked,result)&&GameplayLava.solidifies(stateName(before),result))
+            cooled.put(c,result);
     }
 
     private static GameplayBlockTools.Tool blockTool(PlayerEntity player){
@@ -1501,6 +1534,7 @@ public final class GameplayBlocks {
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.edit()!=null)return plan.edit().after().equals(actual);
         if(plan.action()==ITEM_USE)return GameplayCrops.useResult(plan.expectedState(),actual)||GameplayTreeParts.useResult(plan.expectedState(),actual);
+        if(plan.action()==POUR&&plan.selection().lava()&&GameplayLava.solidifies(GameplayLava.SOURCE,actual))return true;
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
         if(GameplayHinges.supported(plan.expectedState()))
             return GameplayHinges.toggled(plan.expectedState(),actual);
@@ -1695,7 +1729,7 @@ public final class GameplayBlocks {
         // transition once. Never reuse it on reload or chunk return.
         if(admittedEdit!=null&&(reopening||System.nanoTime()-admittedEdit.at()>2_000_000_000L))
             admittedEdit=null;
-        boolean reconciled=waterChanged;waterChanged=false;
+        boolean reconciled=fluidChanged;fluidChanged=false;
         for(var group:build.chunks){
             var chunk=loadedChunk(world,group);
             for(var entry:group.entries()){
@@ -1730,6 +1764,10 @@ public final class GameplayBlocks {
                     edited=!returned&&admittedEdit.expectedState().equals(entry.getValue())&&admittedEdit.edit().after().equals(value);
                     admittedEdit=null;
                 }
+                if(changed&&!cooled.isEmpty()&&!reopening&&!returned&&value.equals(cooled.get(c))&&
+                        GameplayLava.solidifies(entry.getValue(),value)){
+                    edited=true;cooledLava++;
+                }
                 if(changed&&!edited&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,reopening||returned))
                     throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
                 if((info.signalGate||info.wire)&&!circuitSupport(world,position,serverCells,info.signalGate))
@@ -1738,6 +1776,7 @@ public final class GameplayBlocks {
                 if(changed){serverCells.put(c,value);reconciled=true;}
             }
         }
+        if(!cooled.isEmpty())cooled.clear();
         if(reconciled){revision++;publishBuild();}
     }
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
@@ -1834,6 +1873,8 @@ public final class GameplayBlocks {
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
         j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);
         j.addProperty("water_flows",waterFlows);
+        j.addProperty("lava_pours",lavaPours);j.addProperty("lava_pickups",lavaPickups);
+        j.addProperty("lava_flows",lavaFlows);j.addProperty("fluid_solids",cooledLava);
         j.addProperty("logs_stripped",logsStripped);j.addProperty("paths_made",pathsMade);
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);
@@ -1845,7 +1886,7 @@ public final class GameplayBlocks {
         j.addProperty("pending",pending!=null);j.addProperty("snapshot_writes",files.writes());j.addProperty("persisted_revision",files.persistedRevision());j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!left&&!right);
         j.addProperty("minecraft_blocks_removed_on_stop",0);j.addProperty("failure",failure.get()!=null?failure.get():files.failure());return j;}
     private void requireClient(MinecraftClient c){if(!c.isOnThread()||c.world!=clientWorld||c.player!=clientPlayer||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Block client owner changed");}
-    private static boolean same(Selection a,Selection b){return a.target().equals(b.target())&&a.hit().getBlockPos().equals(b.hit().getBlockPos())&&a.hit().getSide()==b.hit().getSide()&&a.ground()==b.ground()&&a.hit().getPos().squaredDistanceTo(b.hit().getPos())<1e-8;}
+    private static boolean same(Selection a,Selection b){return a.target().equals(b.target())&&a.hit().getBlockPos().equals(b.hit().getBlockPos())&&a.hit().getSide()==b.hit().getSide()&&a.ground()==b.ground()&&a.lava()==b.lava()&&a.hit().getPos().squaredDistanceTo(b.hit().getPos())<1e-8;}
     private static boolean sameStack(PlayerEntity p,Plan plan){return p.getInventory().selectedSlot==plan.slot()&&requestedStackMatches(p,plan);}
     private static boolean requestedStackMatches(PlayerEntity p,Plan plan){
         var stack=p.getInventory().getStack(plan.slot());

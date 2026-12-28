@@ -61,7 +61,7 @@ final class GameplayBlocksLedger {
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
     private static boolean allowedState(GroundSurface surface,Cell c,String state){
-        return GameplayWater.carrier(state)||GameplayPistonParts.supported(state)||GameplayBeds.supported(state)?aboveFloor(surface,c):allowed(surface,c);
+        return GameplayWater.carrier(state)||GameplayLava.state(state)||GameplayPistonParts.supported(state)||GameplayBeds.supported(state)?aboveFloor(surface,c):allowed(surface,c);
     }
     /** A liquid or moving block can enter a new column only when
      * its destination is inside coverage and above the host floor. */
@@ -117,6 +117,8 @@ final class GameplayBlocksLedger {
                 return GameplayBlocksPalette.copperChange(before,after,reopening);
             return !reopening&&GameplayWater.neighbor(before,after);
         }
+        if(GameplayLava.state(before)||GameplayLava.state(after))
+            return GameplayLava.state(before)&&GameplayLava.state(after);
         if(GameplayWater.state(before)||GameplayWater.state(after))
             return GameplayWater.state(before)&&GameplayWater.state(after);
         if(GameplayCrops.supported(before)||GameplayCrops.supported(after))

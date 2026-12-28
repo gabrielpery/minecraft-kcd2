@@ -24,7 +24,7 @@ final class GameplayBedAccess {
                 part.getCachedState()==state&&part.getColor()==bed.getColor();
     }
 
-static void checkUse(PlayerEntity player,BlockPos clicked,String state){
+    static void checkUse(PlayerEntity player,BlockPos clicked,String state){
         var mate=GameplayBeds.other(clicked,state);
         var p=player.getPos();
         if(!GameplayBeds.inReach(clicked,p.x,p.y,p.z)&&!GameplayBeds.inReach(mate,p.x,p.y,p.z))

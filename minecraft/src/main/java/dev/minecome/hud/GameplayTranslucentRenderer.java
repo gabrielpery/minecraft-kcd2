@@ -2,29 +2,51 @@ package dev.minecome.hud;
 
 import java.util.BitSet;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.RenderLayer;
-import net.minecraft.util.math.random.Random;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.util.math.MatrixStack;
+import net.minecraft.fluid.FluidState;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.math.random.Random;
 
-/** One panel's glass and water cells, indexed into the same immutable snapshot as the models.
+/** Glass and water queue plus the shared vertex adapter for opaque and translucent fluids.
  * Inspected Yarn 1.21.1+build.3 BlockRenderManager.renderFluid (0..11) delegates
  * to FluidRenderer.render, which samples the world for heights, tint and hidden
  * faces and may return without emitting anything (339..369).
  */
 final class GameplayTranslucentRenderer implements VertexConsumer {
-    private final BitSet models=new BitSet();
-    private final Random random=Random.create();
-    private final BitSet pending=new BitSet();
+    private Random random;
+    // Two bits per snapshot index keep model-before-water order for panes.
+    // A dry glass model never needs a second fluid state lookup.
+    private BitSet pending;
     private VertexConsumer target;
     private MatrixStack.Entry view;
     private double sectionX,sectionY,sectionZ;
     private boolean emitted;
 
-    void queueWater(int index){pending.set(index);}
-    void queueModel(int index){pending.set(index);models.set(index);}
+    private void queue(int bit){
+        if(pending==null)pending=new BitSet();
+        pending.set(bit);
+    }
+    void queueWater(int index){queue(2*index+1);}
+    void queueModel(int index){queue(2*index);}
+
+    // FluidRenderer.render (0..43) selects the real lava sprites or tinted
+    // water. The vertices already include pos & 15 on each axis (641..669).
+    // Only add the section base, including for negative coordinates.
+    boolean renderFluid(MinecraftClient client,Vec3d origin,MatrixStack.Entry rotation,VertexConsumer buffer,
+                        BlockPos pos,BlockState state,FluidState fluid){
+        target=buffer;view=rotation;
+        sectionX=(pos.getX()&~15)-origin.x;
+        sectionY=(pos.getY()&~15)-origin.y;
+        sectionZ=(pos.getZ()&~15)-origin.z;
+        emitted=false;
+        client.getBlockRenderManager().renderFluid(pos,client.world,this,state,fluid);
+        return emitted;
+    }
 
     // Flush once per panel after opaque models and entities, before changing
     // the viewport. Yarn 1.21.1+build.3 RenderLayers.method_23681 assigns both
@@ -32,39 +54,37 @@ final class GameplayTranslucentRenderer implements VertexConsumer {
     // (method_23685, 2442..2835). VertexConsumerProvider.Immediate
     // draw (9..47) sorts that layer's quads with the panel's BY_DISTANCE sorter.
     int draw(MinecraftClient client,Vec3d origin,MatrixStack matrices,GameplayBlockPass<BlockState> pass){
+        if(pending==null)return 0;
         int first=pending.nextSetBit(0);
         if(first<0)return 0;
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var layer=RenderLayer.getTranslucent();
-        target=vertices.getBuffer(layer);
-        view=matrices.peek();
+        var buffer=vertices.getBuffer(layer);
+        var rotation=matrices.peek();
         int drawn=0;
-        for(int i=first;i>=0;i=pending.nextSetBit(i+1)){
+        for(int bit=first;bit>=0;bit=pending.nextSetBit(bit+1)){
+            int i=bit>>>1;
             var cell=pass.entry(i);
             var pos=cell.getKey();
             var state=cell.getValue();
-            if(models.get(i)){
+            if((bit&1)==0){
+                if(random==null)random=Random.create();
                 matrices.push();
                 try{
                     matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
-                    client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,target,true,random);
+                    client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,buffer,true,random);
                     pass.first(i);drawn++;
                 }finally{matrices.pop();}
-                if(state.getFluidState().isEmpty())continue;
+                continue;
             }
-            // FluidRenderer.render (641..669) already includes pos & 15 on
-            // every axis. Add only the section base, including below zero.
-            sectionX=(pos.getX()&~15)-origin.x;
-            sectionY=(pos.getY()&~15)-origin.y;
-            sectionZ=(pos.getZ()&~15)-origin.z;
-            emitted=false;
-            client.getBlockRenderManager().renderFluid(pos,client.world,this,state,state.getFluidState());
             // A waterlogged cell already contributed a model. Count each
             // occupied cell once per panel, including plain fluid cells.
-            if(emitted&&state.isOf(net.minecraft.block.Blocks.WATER)){pass.first(i);drawn++;}
+            if(renderFluid(client,origin,rotation,buffer,pos,state,state.getFluidState())&&state.isOf(Blocks.WATER)){
+                pass.first(i);drawn++;
+            }
         }
         vertices.draw(layer);
-        pending.clear();models.clear();
+        pending.clear();
         return drawn;
     }
 

@@ -1,5 +1,42 @@
 # MineCome progress — 2026-12-28
 
+## Lava and renewable cobblestone
+
+Play tracks all 16 lava states above the captured floor, checks the source
+and destination on both game threads and renders the solid fluid layer
+before transparent blocks. The bridge accepts hardening of an existing
+cell only after the corresponding vanilla reaction. Waterlogging stays
+water-only. Lava keeps contact damage. The owned session suppresses random
+lava ignition because the bridge cannot track spreading fires.
+
+**Build.** Gradle `check --continue` passed, including 147,703 block checks.
+Both PowerShell hosts passed 816 bootstrap checks. Play preflight passed.
+
+**Real Minecraft tests on isolated worlds, 28 December.**
+
+- **Buckets.** The Survival basin had 0, 5,579, 5,579 and 0 orange pixels
+  with world depth before pouring, after pouring, on reopening without
+  commands and after scooping. Both bucket exchanges and the player health
+  checks passed (`gameplay-lava-20261228-112154`).
+- **Generator.** The [eight-block rim](GAMEPLAY_SESSION.md#lava-and-cobblestone)
+  produced two cobblestone blocks, two vanilla mining stats, two points of
+  pickaxe wear and one obsidian block when the source was moved to the
+  output (`gameplay-generator-20261228-112545`).
+- **Cooling.** A previously stable source turned to obsidian next to water.
+  Mining with a diamond pick freed the cell. Lava descending into water
+  produced stone. The enclosed test ended with nine owned blocks, two
+  confirmed solidifications and zero unintended flows
+  (`gameplay-cooling-20261228-113024`).
+- **Heat.** Flow reached the player at level 4 and inflicted four damage.
+  Fire Resistance held health at 16 for 67 more ticks. Four flow cells
+  stayed above the floor. The filled channel had 12,598 orange pixels with
+  depth (`gameplay-heat-20261228-113247`).
+- Waterlogged slab persistence and underwater mining, plus the stained
+  glass and depth check, passed with the shared renderer.
+
+These checks exercise the real Minecraft guest. KCD2 composition and
+natural basalt generation have not yet been checked with lava.
+
 ## Camera and key delivery
 
 The active Play worker drains waiting keys and commits them with the current

@@ -569,6 +569,40 @@ public final class GameplayBlocksTests {
         }
     }
     private static void waterTests(Path root)throws Exception{
+        check(!GameplayBlocksPalette.supportsBlock("minecraft:lava"),"Only a bucket can place lava");
+        var pool=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        for(int i=0;i<16;i++){
+            var lava="minecraft:lava[level="+i+"]";
+            check(GameplayLava.state(lava)&&GameplayBlocksPalette.supportsState(lava)&&
+                    !GameplayBlocksPalette.requiresBlockEntity(lava),"Valid vanilla lava level");
+            check(!GameplayWater.state(lava)&&!GameplayWater.carrier(lava),"Lava cannot irrigate or waterlog");
+            check(GameplayLava.solidifies(lava,"minecraft:obsidian")== (i==0)&&
+                    GameplayLava.solidifies(lava,"minecraft:cobblestone")== (i!=0),"Exact horizontal lava conversion");
+            check(GameplayLava.solidifies(lava,"minecraft:basalt[axis=y]")&&
+                    !GameplayLava.solidifies(lava,"minecraft:basalt[axis=x]"),"Only vertical basalt is natural");
+            check(!GameplayLava.solidifies(lava,"minecraft:stone")&&
+                    GameplayLava.solidifies("minecraft:water[level="+i+"]","minecraft:stone"),"Stone replaces water below lava");
+            for(boolean load:List.of(false,true)){
+                for(int j=0;j<16;j++)
+                    check(GameplayBlocksLedger.canReconcileChange(lava,"minecraft:lava[level="+j+"]",load),
+                            "Lava flow retains ownership");
+                for(var other:List.of(GameplayWater.SOURCE,"minecraft:stone","minecraft:obsidian","minecraft:cobblestone",
+                        "minecraft:basalt[axis=y]","minecraft:dirt"))
+                    check(!GameplayBlocksLedger.canReconcileChange(lava,other,load)&&
+                            !GameplayBlocksLedger.canReconcileChange(other,lava,load),"Conversions require vanilla confirmation");
+            }
+            pool.put(new GameplayBlocksLedger.Cell(i/4-2,64,i%4-2),lava);
+        }
+        for(String bad:List.of("minecraft:lava","minecraft:lava[level=-1]","minecraft:lava[level=02]",
+                "minecraft:flowing_lava[level=0]","minecraft:lava_bucket","minecraft:lava[level=1,falling=true]"))
+            check(!GameplayBlocksPalette.supportsState(bad)&&!GameplayLava.solidifies(bad,"minecraft:cobblestone"),
+                    "Malformed lava state rejected");
+        var hotSave=GameplayWorld.prepare(root.resolve("lava-instance/saves"),root);
+        var hotLedger=new GameplayBlocksLedger(hotSave,SURFACE,true);
+        hotLedger.persist(1,pool);
+        check(new GameplayBlocksLedger(hotSave,SURFACE,true).initialStates.equals(pool),"Lava levels round trip");
+        reject(()->hotLedger.persist(2,Map.of(new GameplayBlocksLedger.Cell(0,63,0),GameplayLava.SOURCE)),
+                "Lava cannot consume captured ground");
         check(!GameplayBlocksPalette.supportsBlock("minecraft:water"),"Only the bucket can pour water");
         var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
         for(int i=0;i<16;i++){
@@ -589,7 +623,7 @@ public final class GameplayBlocksTests {
         }
         for(String state:List.of("minecraft:water","minecraft:water[level=16]","minecraft:water[level=-1]",
                 "minecraft:flowing_water[level=1]","minecraft:water[level=01]","minecraft:water[level=0,falling=true]",
-                "minecraft:lava[level=0]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=True]"))
+                "minecraft:lava[level=16]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=True]"))
             check(!GameplayBlocksPalette.supportsState(state),"Reject malformed or unsupported water "+state);
         for(int x:List.of(-5,-4,3,4))for(int y:List.of(55,63,64,65,80,81))
             check(GameplayBlocksLedger.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(x,y,0))==

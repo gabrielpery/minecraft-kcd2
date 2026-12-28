@@ -198,6 +198,11 @@ the source. Mining the waterlogged block leaves the water behind.
 In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
 W, surface with Space and dive with Shift.
 
+**[Lava and cobblestone](docs/GAMEPLAY_SESSION.md#lava-and-cobblestone)**
+work with Minecraft buckets. Pour into a stone basin, recover the source,
+or let a flow meet a waterlogged stair to generate cobblestone. A source
+touching water makes obsidian.
+
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
 
