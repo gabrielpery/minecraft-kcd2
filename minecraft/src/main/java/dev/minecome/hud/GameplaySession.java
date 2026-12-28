@@ -903,6 +903,7 @@ public final class GameplaySession {
         else if(s.depthFixture!=null){view=s.depthFixture.view();ray=s.depthFixture.renderAim();}
         else if(s.connectedFixture!=null){view=s.connectedFixture.view();ray=s.connectedFixture.renderAim();}
         else if(s.redstoneFixture!=null){view=s.redstoneFixture.view();ray=s.redstoneFixture.renderAim();}
+        else if(s.movementFixture!=null&&s.standalone){view=s.movementFixture.view();ray=null;}
         else if(s.shapeWalkingFixture!=null){view=s.shapeWalkingFixture.view();ray=s.shapeWalkingFixture.renderAim();}
         else if(s.shapesFixture!=null){view=s.shapesFixture.view();ray=s.shapesFixture.renderAim();}
         else if(s.worldBlocksFixture!=null){view=s.worldBlocksFixture.view();ray=s.worldBlocksFixture.renderAim();}

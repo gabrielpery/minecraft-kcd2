@@ -207,8 +207,10 @@ public final class GameplayBlocks {
         if(!ready()||client.world!=clientWorld||client.player!=clientPlayer||!client.isOnThread())return Map.of();
         return rendered.snapshot(owned.get(),client.world.getChunkManager());
     }
-    /** Called by the pose publisher on END_SERVER_TICK, after observe reconciles
-     * confirmed ownership. Never read a client world or predict placement here. */
+    /** The client-only pending field is not safe to read from the server. */
+    public boolean cameraActionPending(){return intent.get()!=null;}
+    /** The pose publisher reads this after block reconciliation and on accepted
+     * movement. Re-read every nearby shape, including during the early pass. */
     public GameplayCameraCollision.Snapshot cameraCollision(MinecraftServer source,ServerPlayerEntity player){
         if(source==null||!source.isOnThread())throw new IllegalStateException("Camera collision requires server thread");
         if(!worldBlocks||closing||serverClosed||!serverInitialized||source!=server||source.getOverworld()!=serverWorld||

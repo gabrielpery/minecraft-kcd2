@@ -54,6 +54,23 @@ movement with each returned camera independently. The earlier 48 starts
 above took another 50.50 ms median after the guest moved, with 82.56 ms
 p95. A new connected run is still needed to measure the change.
 
+**Confirmed walking between server ticks.** Play can forward a small level
+step as soon as Minecraft accepts the position packet. The server reads its
+own player and rechecks camera collision. It skips an identical end-of-tick
+publication once, and continues observing the world, health, terrain and
+checkpoints on every tick. A different perspective, eye height, position,
+surface or nearby collision shape gets a fresh publication.
+
+**Two standalone Minecraft launches passed** using
+[`Test-GameplayMovement.ps1 -WorldBlocks`](GAMEPLAY_SESSION.md#automatic-sustained-movement-check).
+The eight-second walk included ten reversals. All 150 early follow-up
+positions matched the subsequent end-of-tick sample. The mean time between
+those server observations was 37.89 ms. After the save was reopened all
+five follow-ups matched, averaging 8.62 ms. The lead varies with the phase
+between client and server ticks and excludes transport, camera and display
+latency. Both runs had zero source pauses. Evidence
+`gameplay-movement-20261228-054420-cc31ae7f0d1b4461a8a46239b5b3b637`.
+
 ## Play controls, terrain and redstone
 
 [Play controls](GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)

@@ -1601,6 +1601,13 @@ for the measured distance and limits.
 & './scripts/Test-GameplayMovement.ps1'
 ```
 
+Add `-WorldBlocks` for a second profile that includes eight seconds of
+continuous walking and automatic reversals after the late step. It checks
+the accepted server positions against the ordinary end-of-tick samples,
+reports their average time difference and verifies camera collision on
+both launches. This measures when the server can send the step. Use the
+[connected route](#check-automatic-play-and-movement-timing) to include KCD2.
+
 The walking and reopen phases passed using one separate owned test instance and
 the same explicit flat terrain fixture. The script launches actual Minecraft twice.
 The first launch scripts early movement, inventory

@@ -2,6 +2,7 @@ package dev.minecome.terrain;
 
 import com.google.gson.*;
 import dev.minecome.gameplay.GameplayWorld;
+import dev.minecome.gameplay.GameplayCameraCollision;
 import net.minecraft.util.math.Vec3d;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +93,7 @@ public final class GameplayMovementTests {
         motionFiles(root,binding);
         var surface=binding.surface();var gate=new GameplayBoundary(surface);
         var explore=GameplayTerrain.initial(surface);
+        walkRelay(surface,explore,atRest,firstMove);
         var coast=new Vec3d(.32,-.28,-.11);
         check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast).equals(new Vec3d(0,-.28,-.11)),
             "falling after Creative flight cannot coast beyond a missing tile, and keeps its strafe");
@@ -208,6 +210,47 @@ public final class GameplayMovementTests {
         while(!worker.finished()&&System.nanoTime()<deadline)Thread.sleep(1);
         check(worker.finished()&&worker.failure()==null&&worker.writes()==1,"coalesced pose: "+worker.failure());
         check(Files.readString(directory.resolve("gameplay-pose.json")).equals(row.toString()),"archive equals committed pending pose");
+    }
+    private static void walkRelay(GroundSurface surface,GroundSurface other,GameplayBoundary.Motion origin,GameplayBoundary.Motion moved){
+        var r=new GameplayWalkRelay();
+        long t=900_000_000L;
+        r.open(t,surface,origin);var first=r.pending();
+        check(first.admits(t+10,surface,origin,moved),"authorized level step");
+        check(!first.admits(t-1,surface,origin,moved)&&!first.admits(t+75_000_001,surface,origin,moved),"expired or reversed permit");
+        check(!first.admits(t,other,origin,moved)&&!first.admits(t,surface,moved,moved),"stale surface or movement");
+        for(var bad:new GameplayBoundary.Motion[]{
+            new GameplayBoundary.Motion(.15,64.125,0,0,0,0,true),
+            new GameplayBoundary.Motion(.15,64,0,0,0,0,false),
+            new GameplayBoundary.Motion(.5,64,0,0,0,0,true),origin})
+            check(!first.admits(t,surface,origin,bad),"height change, air, teleport or stationary");
+        r.cancel();check(!r.claim(first)&&!r.claim(null),"canceled input cannot race a publication");
+        r.open(t,surface,origin);var second=r.pending();r.open(t,surface,origin);var third=r.pending();
+        check(!r.claim(second)&&r.claim(third)&&!r.claim(third),"one packet per client tick, even with identical values");
+        var owner=new Object();var shape=new GameplayCameraCollision.Snapshot(1,true,"");
+        var unavailable=new GameplayCameraCollision.Snapshot(2,false,"");
+        var revised=new GameplayCameraCollision.Snapshot(3,true,"");
+        var changed=new GameplayCameraCollision.Snapshot(1,true,"000000000000001000100010");
+        check(!r.available(t,shape),"no early camera from an uninitialized world");
+        r.published(unavailable);
+        check(!r.available(t,unavailable),"incomplete geometry");
+        r.published(shape);
+        check(r.available(t,shape)&&!r.available(t,changed)&&!r.available(t,revised),"only previously complete camera shapes");
+        var sent=new GameplayWalkRelay.Sent(t,owner,surface,moved,1.62F,0,shape,false);
+        r.forwarded(sent);
+        check(!r.available(t+40_000_000L,shape),"at most one follow-up per server interval");
+        check(r.repeated(true,t+7_000_000L,owner,surface,moved,1.62F,0,shape),"identical same-tick sample");
+        check(!r.repeated(true,t+57_000_000L,owner,surface,moved,1.62F,0,shape),"stationary heartbeat renewed");
+        check(!r.available(t+12_000_000L,shape)&&r.available(t+25_000_000L,shape),"reject bunched packets");
+        for(int i=0;i<11;i++){
+            r.forwarded(sent);
+            check(!r.repeated(i!=0,i==1?t-1:i==2?t+60_000_000L:t,i==3?new Object():owner,i==4?other:surface,
+                i==5?origin:i==6?new GameplayBoundary.Motion(moved.x(),moved.y(),moved.z(),0,0,0,false):moved,
+                i==7?1.28F:1.62F,i==8?1:0,i==9?changed:i==10?revised:shape),"changed end sample must publish "+i);
+            check(!r.repeated(true,t,owner,surface,moved,1.62F,0,shape),"mismatch consumed the only comparison "+i);
+        }
+        var evidence=new JsonObject();r.evidence(evidence);
+        check(evidence.get("server_walk_matches").getAsLong()==1&&evidence.get("server_walk_mean_lead_ms").getAsDouble()==7,
+                "lead time measured only for matching accepted movement");
     }
     private static void motionFiles(Path root,GameplayTerrainBinding binding)throws Exception{
         Path out=Files.createDirectories(root.resolve("runtime/evidence/motion"));

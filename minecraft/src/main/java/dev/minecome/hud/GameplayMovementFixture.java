@@ -25,6 +25,8 @@ public final class GameplayMovementFixture {
     private final AtomicReference<JsonObject> pendingResult=new AtomicReference<>(),pendingWitness=new AtomicReference<>();
     private volatile boolean closing,written;
     private volatile float yaw=-90;
+    private final boolean sustained=Boolean.getBoolean("minecome.gameplayWorldBlocks");
+    private int direction='S',turns;
     private volatile long viewWrites;
     private Object world,player,server;
     private HudVanillaUiAdapter ui;
@@ -105,6 +107,17 @@ public final class GameplayMovementFixture {
                 }
             }
             int desired=seconds>=1&&seconds<1.35?'W':seconds>=4.5&&seconds<5.3?'W':seconds>=8&&seconds<8.2?'S':seconds>=21&&seconds<21.2?'W':0;
+            if(sustained&&seconds>=23.5&&seconds<33.5){
+                double x=proof.getAsJsonObject("server_position").get("x").getAsDouble();
+                if(seconds<31.5){
+                    // Cross the centre repeatedly without lifting the current
+                    // key until a confirmed server position reaches an end.
+                    if((direction=='S'&&x< -1.2)||(direction=='W'&&x>1.2)){
+                        direction=direction=='S'?'W':'S';turns++;
+                    }
+                    desired=direction;
+                }else desired=x<.7?'W':x>1.8?'S':0;
+            }
             movement.authority(client,now,true);setKey(client,desired);
             if(seconds>=10&&!afterInventoryVerified){
                 if(afterEarly==null||distance(afterEarly,proof.getAsJsonObject("server_position"))<.15)
@@ -120,6 +133,7 @@ public final class GameplayMovementFixture {
                 if(beforeLate==null||distance(beforeLate,afterLate)<.15)throw new IllegalStateException("No server movement beyond the old15second cutoff");lateVerified=true;
             }
             if(seconds>=35){
+                if(sustained&&turns<5)throw new IllegalStateException("Too few sustained walking reversals");
                 if(!earlyVerified||!lateVerified||!inventoryVerified||!afterInventoryVerified||idleTicks<20||distance(initial,proof.getAsJsonObject("server_position"))<.15
                         ||proof.get("client_walk").getAsDouble()<.15||proof.get("server_walk").getAsDouble()<.15||proof.get("server_queries").getAsLong()==0)
                     throw new IllegalStateException("Sustained walking proof incomplete");
@@ -128,6 +142,14 @@ public final class GameplayMovementFixture {
         }catch(Exception e){complete(client,false,e.toString());}
     }
 
+    GameplayWorldRenderer.View view(){
+        var client=MinecraftClient.getInstance();
+        if(begun==0||finished||client.player==null||client.player!=player)return null;
+        double angle=Math.toRadians(yaw);
+        return new GameplayWorldRenderer.View(client.player.getEyePos(),
+                new net.minecraft.util.math.Vec3d(-Math.sin(angle),0,Math.cos(angle)),
+                new net.minecraft.util.math.Vec3d(0,1,0),Math.toRadians(70));
+    }
     private void begin(MinecraftClient client)throws IOException{
         if(!client.isOnThread()||client.player==null||client.world==null||client.getServer()==null||!client.isIntegratedServerRunning())
             throw new IllegalStateException("Movement fixture requires the owning integrated client");
@@ -192,7 +214,7 @@ public final class GameplayMovementFixture {
         p.addProperty("game_mode",gameMode);if(abilities!=null)p.add("abilities",abilities.deepCopy());
         p.addProperty("early_step_verified",earlyVerified);p.addProperty("late_step_verified",lateVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);
         p.addProperty("walking_after_inventory_verified",afterInventoryVerified);
-        p.addProperty("resume_verified",resumeVerified);p.addProperty("idle_hotbar_ticks",idleTicks);p.addProperty("inventory_ticks",inventoryTicks);p.addProperty("scripted_view_writes",viewWrites);
+        p.addProperty("sustained_reversals",turns);p.addProperty("resume_verified",resumeVerified);p.addProperty("idle_hotbar_ticks",idleTicks);p.addProperty("inventory_ticks",inventoryTicks);p.addProperty("scripted_view_writes",viewWrites);
         JsonObject motion=movement.evidence(client);p.add("movement",motion);if(initial!=null)p.add("initial_position",initial.deepCopy());
         if(afterEarly!=null)p.add("after_early",afterEarly);if(beforeLate!=null)p.add("before_late",beforeLate);if(afterLate!=null)p.add("after_late",afterLate);
         if(passed&&expected==null){

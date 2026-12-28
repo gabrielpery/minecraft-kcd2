@@ -1,6 +1,6 @@
 # Two actual Minecraft launches; scripted standalone controls, no KCD or native-input claim.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$WorldBlocks)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -24,6 +24,7 @@ try{
  foreach($phase in @('walking','walking-resume')){
   if((Get-FileHash -LiteralPath $patchFile).Hash.ToLowerInvariant() -cne $patchHash){throw 'Terrain bytes changed between launches.'}
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;Movement=$true;GroundPatchFile=$patchFile}
+  if($WorldBlocks){$arguments.WorldBlocks=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
@@ -63,6 +64,18 @@ try{
    $pose.world_id -cne $session.world_id -or $pose.patch_run -cne $run -or $pose.patch_sha256 -cne $patchHash -or $pose.seq -le 0){throw 'Latest-pose identity proof failed.'}
   $mapped=[pscustomobject]@{x=120+[double]$movement.server_position.x;y=2040-[double]$movement.server_position.z;z=56+[double]$movement.server_position.y-64}
   if((Get-GameplayPositionDistance $pose.position $mapped) -gt .04){throw 'Host pose does not match the authoritative Minecraft position transform.'}
+  if($WorldBlocks){
+   if(($phase -ceq 'walking' -and ($fixture.sustained_reversals -lt 5 -or $movement.server_walk_matches -lt 70)) -or
+      -not $session.world_blocks_enabled -or $session.blocks.failure -or $session.blocks.pending -or
+      -not $session.blocks.cleanup_complete -or $session.blocks.owned_count -ne 0 -or
+      -not $pose.camera_collision.complete -or $pose.camera_collision.boxes -cne '' -or
+      $movement.server_walk_publications -lt 1 -or $movement.server_walk_matches -lt 1 -or
+      $movement.server_walk_matches -gt $movement.server_walk_publications -or
+      $movement.server_walk_mean_lead_ms -lt 0 -or $movement.server_walk_mean_lead_ms -ge 60){
+    throw "Missing accepted level steps or mismatched camera collision in $phase."
+   }
+   Write-Output "WALK_PACKETS phase=$phase starts=$($movement.server_start_publications) sent=$($movement.server_walk_publications) matched=$($movement.server_walk_matches) mean_lead_ms=$($movement.server_walk_mean_lead_ms)"
+  }
   $proofs.Add([pscustomobject]@{phase=$phase;directory=$result[0].EvidenceDirectory;session_sha256=(Get-FileHash -LiteralPath $sessionFile).Hash.ToLowerInvariant();session=$session;pose=$pose})
  }
  $passed=$true
