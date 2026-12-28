@@ -12,14 +12,21 @@ passed preflight. A fresh Survival start, crafting table, reload and
 wooden pickaxe passed in the isolated guest without chat commands.
 [Outcrops](GAMEPLAY_SESSION.md#finding-ore) are opt-in through the new
 Survival save. The test also mined stone, picked up cobblestone and
-verified a second reload. Use `/minecome survey iron` in chat.
+verified a second reload. Use `/minecome survey iron` in chat. Diagonal routes have
+[sand and gravel](PROGRESS.md#gathering-sand-on-foot) and eastward
+pastures can supply wool. Recheck the [target border](PROGRESS.md#a-visible-border-on-the-current-mining-target)
+and [bursting charges](PROGRESS.md#tnt-bursts-at-terrain-boundaries) in the
+composed KCD2 view when memory allows. Minecraft alone passed the
+missing-target, reload, ten-charge, redstone and creeper checks.
 
 Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
 and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
 Use the disposable session test for activation, and a scripted 96 m route
-with 48 starts for timing. Include `-CommandTravel` to check the new
+with 48 starts for timing. Record `KCD_WALK_VIEWS` alongside
+[the camera request schedule](PROGRESS.md#joining-a-walking-update-and-a-camera-request).
+Include `-CommandTravel` to check the new
 [travel commands](PROGRESS.md#travel-commands) after landing. Keep the
 same heading for comparisons.
 For the client alone, the [latest 48 starts](PROGRESS.md#walking-over-slopes-and-quick-reversals)

@@ -474,7 +474,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
-        $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L
+        $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -990,13 +990,16 @@ function Get-GameplayMovementWorker {
                 if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
                     # A level or shallow walking start can spend up to 10 ms of prior
                     # dispatch slack to share its command with a fresh sample.
+                    # Straight walking may use up to 3 ms beyond that reserve.
                     # Always observe motion, even when an older reply is due.
                     $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and
                         [Math]::Abs($pose.eyeHeight-1.62) -lt .0001 -and
                         !$pose.PSObject.Properties['lifecycle'] -and !$pose.PSObject.Properties['falling']
                     if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary,($parts.Count -eq 1)) -and
                        !$pendingViewRequest -and !$startView){
-                        $startView=$true;$viewTiming.AdvancedStepViews++
+                        $startView=$true
+                        if($stepCadence.JoinedWalk){$viewTiming.JoinedWalkViews++}
+                        else{$viewTiming.AdvancedStepViews++}
                     }
                 }elseif(!$startView -and $stepCadence -and !$pendingViewRequest -and !$parts.Count -and
                     $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $sampleAt-$wire.LastViewAt -ge $stepCadence.FollowInterval){

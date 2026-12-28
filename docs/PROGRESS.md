@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Joining a walking update and a camera request
+
+On the December 27 route, 95 poses went out within 3 ms before a
+separate camera request. The host can now advance that request by up
+to 3 ms to join a continuing, near-straight walk. It never holds a
+movement update. Only earlier late requests can fund the advance.
+A full 10 ms remains available for the first stride. Reversals,
+compound commands, pending receipts, invalid timing and steep height
+changes cannot use this path. The route prints `KCD_WALK_VIEWS`.
+
+All 231 host contract checks passed. A separate scheduling replay used
+the last 64 camera timings each from the 20:24:52 and 02:05:05 UTC
+runs. Across 600 simulated walking phases per recording, the new code
+could join 14,208 of 14,644 and 15,228 of 15,312 timing opportunities.
+The average advance at eligible joins was 1.58 ms. A stress simulation
+of 1,228,800 dispatches stayed inside the long-run 50 Hz budget. These
+are scheduling checks. A new connected route is needed for an actual
+camera or FPS comparison.
+
 ## Gathering sand on foot
 
 Survival exploration can now supply sand, red sand and gravel from

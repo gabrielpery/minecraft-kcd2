@@ -158,6 +158,62 @@ try{
         Require (!$cadence.Pair($dispatch,$step,$x,2,$z,($kind -ne 'special'))) "Invalid stride advance for $kind"
     }
     $passed++
+    # Adjacent straight strides may spend only prior surplus. Check
+    # the boundary in both directions and preserve the full start reserve.
+    foreach($case in 'straight','slope','earliest','later','short_credit','too_early','due','turn','reverse','compound','long','gap','rise','duplicate','special','stationary'){
+        $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+        $cadence.Dispatched(0)
+        $credit=if($case -eq 'short_credit'){31.9}else{33}
+        $cadence.Dispatched($credit)
+        $null=$cadence.Pair(0,50,0,0,1,$true)
+        $last=if($case -eq 'stationary'){0}else{.20}
+        $null=$cadence.Pair(15,100,$last,0,1,$true)
+        $x=switch($case){turn{.20}reverse{0}long{.54}default{.4}}
+        $y=if($case -eq 'turn'){.20}else{0}
+        $z=switch($case){slope{1.0625}rise{1.125}default{1}}
+        $source=switch($case){duplicate{100}gap{201}default{150}}
+        $elapsed=switch($case){earliest{17}too_early{16.999}due{20}later{19.8}default{18}}
+        $at=$credit+$elapsed
+        $actual=$cadence.Pair($at,$source,$x,$y,$z,($case -ne 'special'),($case -ne 'compound'))
+        $eligible=$case -in 'straight','slope','earliest','later'
+        Require ($actual -eq $eligible -and $cadence.JoinedWalk -eq $eligible -and
+            $cadence.FollowInterval -eq 20) "Early walking view admission: $case"
+        if($eligible){
+            $cadence.Dispatched($at)
+            $null=$cadence.Pair(($at+1),200,$x,$y,$z,$true)
+            $null=$cadence.Pair(($at+2),250,$x,$y,$z,$true)
+            Require ($cadence.Pair(($at+10),300,($x+.12),$y,$z,$true) -and !$cadence.JoinedWalk -and
+                $cadence.FollowInterval -eq 10) 'Walking spent first-step credit or allowed an interval below 10 ms.'
+        }
+    }
+    $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+    $cadence.Dispatched(0);$cadence.Dispatched(33)
+    $null=$cadence.Pair(1,0,0,0,1,$true)
+    $null=$cadence.Pair(15,50,.15,0,1,$true)
+    Require ($cadence.Pair(50,100,.3,0,1,$true) -and $cadence.JoinedWalk) 'Missing first 17 ms walk pair.'
+    $cadence.Dispatched(50)
+    Require (!$cadence.Pair(69.999,150,.45,0,1,$true)) 'Walking reused spent surplus.'
+    $passed+=22
+    $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+    $cadence.Dispatched(0)
+    $at=0.0;$x=0.0;$paired=0;$starts=0
+    for($i=1;$i -le 4096;$i++){
+        if(($i%21) -lt 16){$x+=.21}
+        $offset=17+($i%13)*.25
+        $pair=$cadence.Pair(($at+$offset),($i*50),$x,1.0,3.0,$true)
+        if($pair){
+            if($cadence.JoinedWalk){$paired++}else{$starts++}
+            $gap=$offset
+        }else{$gap=$cadence.FollowInterval}
+        if($gap -lt 10 -or ($cadence.JoinedWalk -and $gap -lt 17)){
+            throw 'A joined camera was dispatched before its allowed interval.'
+        }
+        $at+=$gap+($i%7)*.5
+        if($at+.000001 -lt $i*20){throw 'Walking overspent camera dispatch time.'}
+        $cadence.Dispatched($at)
+    }
+    Require ($paired -gt 1000 -and $starts -gt 100) 'Continuous walking blocked first-step pairing.'
+    $passed++
     $cadence=[MineCome.Probes.GameplayStepCadence]::new()
     $cadence.Dispatched(0)
     Require ($cadence.AfterView(11,1,0,0) -eq 20) 'A first camera cannot establish a turn.'

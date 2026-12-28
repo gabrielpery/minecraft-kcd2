@@ -16,7 +16,11 @@ namespace MineCome.Probes
     // This worker-local hint never acknowledges, holds or predicts a pose.
     public sealed class GameplayStepCadence
     {
-        const double Interval = 20, MaxAdvance = 10;
+        const double Interval = 20, MaxAdvance = 10, WalkAdvance = 3;
+        // Keep the full first-step allowance. Only a surplus from earlier
+        // late dispatches may join a continuing step to an imminent view.
+        double priorDx, priorDy, priorLength2;
+        public bool JoinedWalk { get; private set; }
         double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
 
         // An accepted step can arrive before its view has earned enough
@@ -48,7 +52,7 @@ namespace MineCome.Probes
         public void Dispatched(double at)
         {
             if (dispatched >= 0)
-                spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance);
+                spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance + WalkAdvance);
             dispatched = at;
             FollowInterval = Interval;
         }
@@ -56,11 +60,17 @@ namespace MineCome.Probes
         public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true)
         {
             FollowInterval = Interval;
+            JoinedWalk = false;
             double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
             double distance2 = dx*dx + dy*dy;
             lastX = x; lastY = y; lastZ = z;
             bool continuous = ordinary && previous >= 0 && source > previous && source - previous <= 100;
             previous = ordinary ? source : -1;
+            bool stride = continuous && distance2 > .000025 && Math.Abs(dz) <= .08 &&
+                          distance2 + dz*dz <= .32*.32;
+            double dot = priorDx*dx + priorDy*dy;
+            bool along = stride && priorLength2 > 0 && dot > 0 && dot*dot >= .92*.92*priorLength2*distance2;
+            priorDx = dx; priorDy = dy; priorLength2 = stride ? distance2 : 0;
             if (!continuous || Math.Abs(dz) > .08 || (distance2 <= .000025 && Math.Abs(dz) >= .0001)) {
                 since = ordinary ? source : -1;
                 return false;
@@ -72,8 +82,15 @@ namespace MineCome.Probes
             bool first = since >= 0 && source - since >= 100 && distance2 + dz*dz <= .32*.32;
             since = -1;
             double elapsed = at - dispatched;
-            if (!first || !solo || dispatched < 0 || !(elapsed >= 0 && elapsed < Interval)) return false;
-            FollowInterval = Interval - spare;
+            if (!solo || dispatched < 0 || !(elapsed >= 0 && elapsed < Interval)) return false;
+            if (!first) {
+                // Never wait for a camera or form a pair on a reversal.
+                // The caller still forbids pending replies and other work.
+                JoinedWalk = along && elapsed >= Interval - WalkAdvance &&
+                             spare >= MaxAdvance + (Interval - elapsed);
+                return JoinedWalk;
+            }
+            FollowInterval = Interval - Math.Min(spare, MaxAdvance);
             return elapsed >= FollowInterval;
         }
     }
