@@ -15,7 +15,39 @@ public final class GameplayWorldTests {
     private static void reject(Action action,String message)throws Exception{
         try{action.run();throw new AssertionError(message);}catch(IOException|IllegalArgumentException expected){checks++;}
     }
+    private static void shutdownQueue(){
+        // The failing path runs thenRunAsync on an already completed
+        // future. The retry is available immediately in the same FIFO.
+        var queue=new java.util.ArrayDeque<Runnable>();
+        var saved=new java.util.ArrayList<String>();
+        var future=java.util.concurrent.CompletableFuture.completedFuture(null);
+        boolean[] referenced={true};
+        Runnable task=new Runnable(){
+            @Override public void run(){
+                if(referenced[0])future.thenRunAsync(this,queue::add);
+                else saved.add("held");
+            }
+        };
+        var empty=new GameplaySaveBatch(queue.size());
+        queue.add(task);queue.add(()->saved.add("ready"));
+        check(!empty.allowPoll(),"Work submitted after an empty snapshot waits for its turn");
+        for(int turn=0;turn<8;turn++){
+            var pass=new GameplaySaveBatch(queue.size());
+            int calls=0;
+            while(pass.allowPoll()){
+                check(++calls<=2,"Immediate retries cannot starve the outer server pump");
+                queue.remove().run();
+            }
+            check(!pass.allowPoll()&&queue.size()==1,"Still referenced task stays on the original queue");
+            check(saved.equals(java.util.List.of("ready")),"No premature or duplicate writes");
+        }
+        referenced[0]=false;
+        var last=new GameplaySaveBatch(queue.size());
+        while(last.allowPoll())queue.remove().run();
+        check(queue.isEmpty()&&saved.equals(java.util.List.of("ready","held")),"Both chunks saved after reference release");
+    }
     public static void main(String[] args)throws Exception{
+        shutdownQueue();
         var profile=new java.util.Properties();profile.setProperty("minecome.gameplay","true");
         check(!GameplayMode.bowFixtureEnabled(profile),"Ordinary gameplay cannot draw experimental bows");GameplayMode.requireExclusive(profile);
         profile.setProperty("minecome.gameplayBowFixture","true");reject(()->GameplayMode.requireExclusive(profile),"Bow gate requires standalone combat fixture");

@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Finishing world saves
+
+The disposable bed run ending `114554-7fded104c68b4fd08a70bb185d5b8efd`
+finished three real deaths and respawns, then stalled at “Saving worlds”.
+Two JVM thread samples at 53 and 107 seconds showed the server inside
+`unloadChunks` processing immediate retries. The harness timed out and
+that specific disposable JVM was stopped. Its save is excluded from proof.
+
+The Play integrated server now processes a snapshot of the pending unload
+queue on each shutdown pass. A chunk waiting on a live reference can retry
+on the next pass, after the server has had a chance to run pending tasks.
+Minecraft still owns all saving, reference checks and the final queue drain.
+The limit is inactive during normal ticks and in other worlds.
+
+* Built and isolated. The completed-future regression in `gameplayWorldTest`
+  queues the same retry for eight passes. Other chunks save immediately.
+  The deferred chunk saves exactly once after release.
+* Real Minecraft. `Test-GameplayBed.ps1 -Respawn` passed on two fresh
+  runs at 11:50 and 11:52 UTC. The final build saved all dimensions at
+  11:53:07 and exited normally. The thread race itself is intermittent.
+  These runs used separate worlds without KCD2.
+
 ## Lava and renewable cobblestone
 
 Play tracks all 16 lava states above the captured floor, checks the source
