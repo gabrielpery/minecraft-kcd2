@@ -23,8 +23,8 @@ public final class GameplayBlocksPalette {
     private static final Set<String> CARPETS,PLATE_ITEMS;
     private static final Map<String,String> PLATES;
     private static final Set<String> HORIZONTAL_SUFFIXES=Set.of("[facing=north]","[facing=south]","[facing=east]","[facing=west]");
-    private record Copper(String form,int weather,boolean waxed){}
-    private static final Map<String,Copper> COPPER;
+    record Copper(String form,int weather,boolean waxed){}
+    static final Map<String,Copper> COPPER;
     private static final Set<String> PLAIN;
     private static final Set<String> AXIS;
     private static final Set<String> SLABS;

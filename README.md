@@ -189,6 +189,9 @@ height limits still apply; native boosted landing and third-person glide visuals
 remain separate acceptance.
 Bounded labs remain available.
 
+**[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
+strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
+
 **[Farming](docs/GAMEPLAY_SESSION.md#farming)** works on Minecraft dirt you
 place. Till it with a hoe and plant wheat, beetroot, carrots or potatoes.
 Bone meal speeds growth. To eat a carrot or potato, aim away from the tilled plot.

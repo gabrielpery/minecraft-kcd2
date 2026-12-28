@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-28
 
+## Block tools
+
+The Play block controller accepts a tool transformation on an owned cell
+after checking the selected item, current state, hit and reach. It permits
+one exact result through the ledger. The client waits for agreement with
+the integrated server. An offhand shield takes priority over stripping
+unless the player sneaks.
+
+**Isolated Survival.** In `gameplay-tools-20261228-083818-bd60a00fb92e43ee850d5bed3aed9abb`
+a sideways oak log kept its Z axis through stripping. Honeycomb waxed
+oxidized copper. Two axe uses removed the wax then one oxidation stage,
+and a second honeycomb protected the result. A shovel made a path. All
+three cells survived reload. The hoe tilled the path, and mining the
+stripped log produced one matching item. Durability and stacks matched.
+This save used disabled random ticks for reproducible oxidation.
+The separate garden test still passed seed, harvest and replant checks.
+The Java suite passed and the final 34,986 block assertions cover all
+63 strip orientations, copper forms, paths and shield priority.
+Physical input and KCD2 presentation remain to be checked.
+
 ## Stonecutters and ranged mobs
 
 - **Source and build.** Added all four stonecutter facings and the actual

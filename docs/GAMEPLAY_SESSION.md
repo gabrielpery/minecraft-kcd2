@@ -2052,6 +2052,21 @@ remain separate. Each original visibility state is restored on stop or peer loss
 The automatic Play checks verify hiding, restoration and continued composition;
 see the current evidence in [PROGRESS.md](PROGRESS.md).
 
+## Using tools on your build
+
+Aim at a placed Minecraft block and right-click with the tool in your main hand.
+
+- Use an axe on a log, wood, stem, hyphae or bamboo block to strip it.
+  You keep the original axis. Sneak to use the axe with an offhand shield.
+- Use honeycomb to wax solid copper, including cut copper stairs and slabs.
+  An axe removes wax first. Each further use removes one oxidation stage.
+- Use a shovel on dirt or coarse dirt to make a path. Leave the space above
+  clear. A hoe tills a path into farmland, and solid cover turns it into dirt.
+
+Minecraft applies the item costs and durability. These actions work on
+your Minecraft construction. They leave KCD2 trees and terrain intact.
+Run `scripts/Test-GameplayBlockTools.ps1` to check a Survival save and reopen.
+
 ## Farming
 
 Place a Minecraft dirt block, leave the space above clear and right-click it

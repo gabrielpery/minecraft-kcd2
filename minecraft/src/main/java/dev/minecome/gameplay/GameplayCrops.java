@@ -8,8 +8,8 @@ import java.util.Set;
  * observations. Yarn 1.21.1+build.3 CropBlock.AGE, BeetrootsBlock.AGE,
  * FarmlandBlock.MOISTURE and HoeItem.TILLING_ACTIONS. */
 final class GameplayCrops {
-    static final String DIRT="minecraft:dirt",COARSE="minecraft:coarse_dirt",SOIL="minecraft:farmland";
-    static final Set<String> IDS=Set.of(SOIL,"minecraft:wheat","minecraft:beetroots","minecraft:carrots","minecraft:potatoes");
+    static final String DIRT="minecraft:dirt",COARSE="minecraft:coarse_dirt",SOIL="minecraft:farmland",PATH="minecraft:dirt_path";
+    static final Set<String> IDS=Set.of(SOIL,PATH,"minecraft:wheat","minecraft:beetroots","minecraft:carrots","minecraft:potatoes");
     private record Stage(String crop,int age,int limit){}
     private static final Map<String,Stage> STATES;
     private static final Set<String> FIELDS;
@@ -18,7 +18,7 @@ final class GameplayCrops {
         var fields=new java.util.HashSet<String>();
         for(int moisture=0;moisture<8;moisture++)fields.add(SOIL+"[moisture="+moisture+"]");
         for(String id:IDS){
-            if(id.equals(SOIL))continue;
+            if(id.equals(SOIL)||id.equals(PATH))continue;
             int limit=id.equals("minecraft:beetroots")?3:7;
             for(int age=0;age<=limit;age++)stages.put(id+"[age="+age+"]",new Stage(id,age,limit));
         }
@@ -27,8 +27,8 @@ final class GameplayCrops {
     private GameplayCrops(){}
     static boolean soil(String state){return state!=null&&FIELDS.contains(state);}
     static boolean crop(String state){return state!=null&&STATES.containsKey(state);}
-    static boolean supported(String state){return soil(state)||crop(state);}
-    static boolean tillable(String state){return DIRT.equals(state)||COARSE.equals(state);}
+    static boolean supported(String state){return soil(state)||crop(state)||PATH.equals(state);}
+    static boolean tillable(String state){return DIRT.equals(state)||COARSE.equals(state)||PATH.equals(state);}
     static boolean canGrow(String state){
         var stage=state==null?null:STATES.get(state);
         return stage!=null&&stage.age()<stage.limit();
@@ -39,7 +39,7 @@ final class GameplayCrops {
         return from!=null&&to!=null&&from.crop().equals(to.crop())&&to.age()>from.age();
     }
     static boolean tended(String before,String after){
-        if(DIRT.equals(before))return soil(after);
+        if(DIRT.equals(before)||PATH.equals(before))return soil(after);
         if(COARSE.equals(before))return DIRT.equals(after);
         return grown(before,after);
     }
@@ -53,6 +53,8 @@ final class GameplayCrops {
     static boolean reconcile(String before,String after,boolean reopening){
         // Rain, drying and trampling can happen while loaded, before or
         // after the first ledger observation, independent of player input.
+        // Yarn DirtPathBlock.scheduledTick restores dirt under a solid cover.
+        if(PATH.equals(before)&&DIRT.equals(after))return true;
         if(soil(before))return soil(after)||DIRT.equals(after);
         return grown(before,after)||!reopening&&tended(before,after);
     }

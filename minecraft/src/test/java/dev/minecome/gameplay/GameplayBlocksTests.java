@@ -136,6 +136,7 @@ public final class GameplayBlocksTests {
         materialTests(root);
         floorCoverTests(root);
         cropTests(root);
+        blockToolTests();
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -406,6 +407,67 @@ public final class GameplayBlocksTests {
             }
         }
     }
+    private static void blockToolTests(){
+        for(boolean shield:List.of(false,true))for(boolean sneaking:List.of(false,true))
+            check(GameplayBlockTools.axeTakesPriority(shield,sneaking)==(sneaking||!shield),
+                    "Offhand shield suppresses the axe unless sneaking");
+        var axe=GameplayBlockTools.Tool.AXE;
+        var wax=GameplayBlockTools.Tool.HONEYCOMB;
+        var shovel=GameplayBlockTools.Tool.SHOVEL;
+        int stripped=0;
+        for(var id:GameplayBlocksPalette.blockIds()){
+            for(String axis:List.of("x","y","z")){
+                String before=id+"[axis="+axis+"]";
+                var edit=GameplayBlockTools.use(axe,before);
+                if(edit==null)continue;
+                stripped++;
+                check(edit.kind()==GameplayBlockTools.Kind.STRIP&&
+                        edit.after().equals(before.replace("minecraft:","minecraft:stripped_"))&&
+                        GameplayBlocksPalette.supportsState(edit.after())&&GameplayBlockTools.use(axe,edit.after())==null,
+                        "Log treatment must preserve axis and be irreversible "+before);
+            }
+        }
+        check(stripped==63,"21 vanilla bark, stem and bamboo forms on three axes");
+        for(String original:List.of("minecraft:dirt","minecraft:coarse_dirt")){
+            var edit=GameplayBlockTools.use(shovel,original);
+            check(edit!=null&&edit.kind()==GameplayBlockTools.Kind.PATH&&GameplayCrops.PATH.equals(edit.after())&&
+                    GameplayCrops.tillable(edit.after())&&GameplayCrops.tended(edit.after(),"minecraft:farmland[moisture=0]"),
+                    "Shovel path can be tilled");
+            check(!GameplayBlocksLedger.canReconcileChange(original,edit.after(),false)&&
+                    !GameplayBlocksLedger.canReconcileChange(original,edit.after(),true)&&
+                    GameplayBlocksLedger.canReconcileChange(edit.after(),GameplayCrops.DIRT,true),
+                    "Shovel needs an admitted edit, but vanilla can cover a path");
+        }
+        for(String id:GameplayBlocksPalette.COPPER.keySet()){
+            var f=GameplayBlocksPalette.COPPER.get(id);
+            String properties=f.form().endsWith("_stairs")?"[facing=east,half=top,shape=inner_right,waterlogged=false]":
+                    f.form().endsWith("_slab")?"[type=double,waterlogged=false]":"";
+            String state=id+properties;
+            var edit=GameplayBlockTools.use(f.waxed()?axe:wax,state);
+            check(edit!=null&&edit.after().endsWith(properties)&&
+                    !GameplayBlocksLedger.canReconcileChange(state,edit.after(),false)&&
+                    !GameplayBlocksLedger.canReconcileChange(state,edit.after(),true)&&
+                    state.equals(GameplayBlockTools.use(f.waxed()?wax:axe,edit.after()).after()),
+                    "Round-trip wax must preserve copper shape and require tool use: "+state);
+            if(f.waxed()){
+                check(GameplayBlockTools.use(wax,state)==null,"Already waxed");
+                continue;
+            }
+            var scraped=GameplayBlockTools.use(axe,state);
+            if(f.weather()==0)check(scraped==null,"Fresh copper cannot be scraped");
+            else{
+                String next=scraped.after();
+                var to=GameplayBlocksPalette.COPPER.get(next.substring(0,next.length()-properties.length()));
+                check(next.endsWith(properties)&&f.form().equals(to.form())&&!to.waxed()&&f.weather()==to.weather()+1,
+                        "Only one weathering stage can be removed at a time");
+            }
+        }
+        for(var item:GameplayBlockTools.Tool.values())for(String state:List.of("minecraft:stone","minecraft:oak_log",
+                "minecraft:oak_log[axis=q]","minecraft:dirt_path","minecraft:cut_copper_stairs[facing=up]",
+                "minecraft:copper_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged=false]"))
+            check(GameplayBlockTools.use(item,state)==null,"Reject unrelated, malformed and interactive targets");
+    }
+
     private static void cropTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("crop-instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE,true);
