@@ -1,5 +1,23 @@
 # MineCome progress — 2026-12-28
 
+## Offhand and dropping items
+
+Play accepts F for a vanilla hand swap, Q for one item and Ctrl+Q for the
+stack. The [input rules](../protocol/HUD_INPUT.md#gameplay-profile-6-perspective-request)
+keep these separate from inventory and chat. In real Survival Minecraft,
+`scripts/Test-GameplayItemKeys.ps1` passed a slot change and F in one
+batch, the reverse exchange and a slot change and Q in one batch.
+The pickaxe and shield kept 17 and 21 damage. Client and server agreed
+on five stones, then four, then zero left in hand and five on the ground.
+The single drop rendered with depth. Empty Q and both inventory keys
+caused no extra action. The mining, pickup and reopen check also passed.
+
+The Play add-on was rebuilt and installed unarmed in the tools build.
+All 53 native tests passed. The actual launcher preflight selects the
+new profile. Windows PowerShell now preserves the door, entrance and
+large-build test switches in the handoff to PowerShell 7. Physical F/Q
+and the new install in KCD2 still need a combined check.
+
 ## Camera and walking handoff
 
 Play and connected WorldBlocks sessions can send the confirmed player

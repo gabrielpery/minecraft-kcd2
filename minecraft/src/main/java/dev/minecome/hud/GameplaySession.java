@@ -152,6 +152,7 @@ public final class GameplaySession {
     private Object world,player,server;
     private boolean opening,ready,stopping,writerFinished,shutdownRequested,frameTransparent,sessionReportWritten;
     private long readyAt,stopAt,writerAt,inputEvents;
+    private final GameplayItemKeys itemKeys=new GameplayItemKeys();
     private final GameplayInputTiming inputTiming=new GameplayInputTiming();
     private long uiWarmupAt; private int uiWarmupFrames; private boolean uiWarmupComplete;
     private int captureId,lastReadbackId;
@@ -342,7 +343,7 @@ public final class GameplaySession {
         if(respawn==null||client.world==null||client.player==null)return true;
         if(respawn.awaitingCallback(client))return false;
         if(respawn.beforeTick(client)){
-            if(ui!=null)ui=ui.respawned(client);player=client.player;
+            if(ui!=null)ui=ui.respawned(client);player=client.player;itemKeys.reset();
         }
         return true;
     }
@@ -406,6 +407,11 @@ public final class GameplaySession {
         var s=active;var client=MinecraftClient.getInstance();
         if(s==null||s.standalone||!s.worldBlocksMode||!client.isOnThread()||!s.owns(client)||client.currentScreen!=null)return false;
         s.desiredPerspective=(s.desiredPerspective+1)%3;return true;
+    }
+    static void itemAction(MinecraftClient client,int key){
+        var s=active;
+        if(s==null||!s.worldBlocksMode||!client.isOnThread()||s.blocks==null||!s.owns(client)||s.movement==null)return;
+        s.itemKeys.press(client,key,s.movement.controlHeld(),s.blockAuthorityFresh()&&s.blocks.itemKeyReady(client));
     }
     public static int requestedPerspective(){var s=active;return s==null?0:s.desiredPerspective;}
     public static boolean transparentFrame(){var s=active;return s!=null&&s.frameTransparent&&s.owns(MinecraftClient.getInstance());}
@@ -1193,6 +1199,7 @@ public final class GameplaySession {
             e.addProperty("terrain_depth_render_frames",terrainDepthFrames);
             e.add("world_render_work",GameplayRenderEntities.evidence());
         }
+        if(worldBlocksMode)e.add("item_keys",itemKeys.evidence());
         if(ui!=null&&chatMode){e.add("chat_input",ui.chatDiagnostics());e.add("hotbar_scroll",ui.hotbarDiagnostics());}
         e.addProperty("normal_shutdown_requested",stopping);e.addProperty("controls_released",gate.heldKeyCount()==0&&gate.heldButtonCount()==0);
         e.addProperty("producer_finished",output!=null&&output.isFinished());e.addProperty("producer_failure",output==null?null:output.failure());

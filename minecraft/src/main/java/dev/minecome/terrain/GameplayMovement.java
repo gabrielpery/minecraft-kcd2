@@ -107,6 +107,7 @@ public final class GameplayMovement {
     /** Additive collision may already have the next page. Spawn and support
      * decisions still require terrain confirmed on disk and on both owners. */
     public GroundSurface committedSurface(){return committedSurface;}
+    public boolean controlHeld(){return authority&&flight&&keys.down(0x11,System.nanoTime());}
     public boolean ready(){return ready&&!closing;}
     public long respawnEpoch(){return lifecycleEpoch;}
     public boolean deathPending(){return deathAnchor!=null&&respawnStep==null;}

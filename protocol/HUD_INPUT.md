@@ -131,6 +131,16 @@ screen 0. Inventory/chat and screen transitions suppress it. A held F5 does not
 repeat, open chat, alter the selected slot or shift the movement-key mapping.
 The existing full-keyboard lease remains unchanged.
 
+F and Q (VK 0x46 and 0x51) use paired kinds 1/2 in this profile only.
+They require format 2, matching world pixels and acknowledgement, and the
+world mouse lease. Alt and simultaneous F+Q suppress the request. Ctrl
+travels on the existing movement channel, before Q. The current, leased
+Ctrl state chooses a whole stack. Without it, Q drops one. Text entry
+uses its normal editor channel. Inventory, a busy hand or an outstanding
+block action cannot send a hand command. The client syncs its selected
+slot through the interaction manager before asking vanilla to swap hands
+or drop the selected item. There is no item ID or quantity on the wire.
+
 For profile 6, kind 6 with code 1 is a world hotbar scroll. Both pointer
 coordinates must be zero and the signed detent count must be nonzero in
 −16…16. Inventory uses the existing code 0 pointer scroll. Screen changes

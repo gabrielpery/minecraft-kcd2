@@ -109,6 +109,8 @@ position. Normal camera checks resume as soon as the head catches up.
 | WASD, mouse, Space | Move, look, jump |
 | Left / right mouse | Mine or attack / place or use |
 | 1–9, wheel | Select a hotbar slot in the world. An open inventory keeps its own scroll controls. |
+| F | Swap the selected stack with your offhand. Use it to equip a shield. |
+| Q, Ctrl+Q | Drop one item or the entire selected stack into the world. |
 | E | Open or close inventory |
 | T or / | Chat and Minecraft commands |
 | F5 | Change perspective |

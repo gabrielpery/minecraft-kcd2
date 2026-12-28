@@ -70,6 +70,11 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+**Swap hands with F.** Select a shield and press F to put it in the
+offhand, then switch to your weapon. Q drops one item from the selected
+slot. Hold Ctrl and press Q to drop the stack. These shortcuts work
+while playing with the inventory and chat closed.
+
 **Wear armour or Elytra** by selecting it in your hotbar and right-clicking
 once. The previous piece returns to your hand. Aim away from workstations
 or sneak to avoid opening them.

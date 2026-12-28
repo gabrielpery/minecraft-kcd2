@@ -1558,6 +1558,13 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         if(chat_owned)continue;
         if(ui::world_one_shot(keys[i])&&(peer->ack.screen!=0||!down))continue;
         if(ui::perspective_key(keys[i])&&!ui::perspective_allowed(state.format,peer->ack.screen))continue;
+        if(ui::item_key(keys[i])){
+            // Do not let a swap/drop chord discard the wrong hand. Require
+            // both the composed and acknowledged world after a screen change.
+            const bool alt=chat_keys[0x12]||chat_keys[0xa4]||chat_keys[0xa5];
+            const bool both=(chat_keys['F']||taps.ui['F'])&&(chat_keys['Q']||taps.ui['Q']);
+            if(!ui::item_allowed(state.format,movement_ready,alt,both))continue;
+        }
         if(!down&&!(state.chat_world_held&(1u<<i)))continue;
         if(state.transition&&down)continue;
 #else

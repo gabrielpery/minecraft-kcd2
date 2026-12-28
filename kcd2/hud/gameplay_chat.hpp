@@ -62,15 +62,15 @@ constexpr bool screen_transition_complete(std::uint32_t expected,std::uint32_t a
 }
 // Keep world UI controls before movement controls. Chat openers are identified
 // by their virtual keys, never by an index range that would swallow F5.
-inline constexpr std::size_t gameplay_ui_key_count=14;
+inline constexpr std::size_t gameplay_ui_key_count=16;
 // MovementGate releases on a missed observation, then independently
 // requires two neutral observations of each movement key. Only UI controls
 // share the pointer's all-neutral barrier in the Play profile.
 constexpr std::uint32_t recovery_ui_keys(std::uint32_t held) noexcept {
     return held&((1u<<gameplay_ui_key_count)-1u);
 }
-inline constexpr std::array<std::uint32_t,21> gameplay_capture_keys{
-    0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x45,0x1b,0x54,0xbf,0x74,
+inline constexpr std::array<std::uint32_t,23> gameplay_capture_keys{
+    0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x45,0x1b,0x54,0xbf,'F','Q',0x74,
     0x57,0x41,0x53,0x44,0x20,0x10,0x11};
 // ReShade input_windows.cpp reports accumulated WHEEL_DELTA notches.
 constexpr int hotbar_scroll(bool world_ready,int delta) noexcept {
@@ -78,7 +78,11 @@ constexpr int hotbar_scroll(bool world_ready,int delta) noexcept {
 }
 constexpr bool chat_opener(std::uint32_t key) noexcept {return key==0x54||key==0xbf;}
 constexpr bool perspective_key(std::uint32_t key) noexcept {return key==0x74;}
-constexpr bool world_one_shot(std::uint32_t key) noexcept {return chat_opener(key)||perspective_key(key);}
+constexpr bool item_key(std::uint32_t key) noexcept {return key=='F'||key=='Q';}
+constexpr bool item_allowed(std::uint32_t format,bool world_ready,bool alt,bool chord) noexcept {
+    return format==2&&world_ready&&!alt&&!chord;
+}
+constexpr bool world_one_shot(std::uint32_t key) noexcept {return chat_opener(key)||perspective_key(key)||item_key(key);}
 constexpr bool perspective_allowed(std::uint32_t format,std::uint32_t screen) noexcept {return format==2&&screen==0;}
 template<class Sink> bool release_ui_keys(std::uint32_t &mask,Sink sink) {
     for(std::size_t i=0;i<gameplay_ui_key_count;++i)if(mask&(1u<<i)){
@@ -151,8 +155,14 @@ public:
                 if(complete){for(unsigned key=0;key<256;++key)if(tapped(key))taps.ui[key]=1;}
                 else for(auto key:gameplay_capture_keys)if(tapped(key))taps.ui[key]=1;
             }
-            if(world&&world_&&steady)for(std::size_t i=0;i<5;++i)
-                if(tapped(gameplay_capture_keys[gameplay_ui_key_count+i]))taps.movement|=1u<<i;
+            if(world&&world_&&steady){
+                // Steady sneak/sprint modifiers also work with a short F/Q.
+                // Never infer whether a transient Ctrl preceded a drop.
+                if(tapped('Q'))taps.ui['Q']=1;
+                if(tapped('F'))taps.ui['F']=1;
+                for(std::size_t i=0;i<5;++i)
+                    if(tapped(gameplay_capture_keys[gameplay_ui_key_count+i]))taps.movement|=1u<<i;
+            }
         }
         previous_down_=down;previous_released_=released;ready_=ready;world_=world;
         return taps;

@@ -350,6 +350,9 @@ public final class GameplayBlocks {
         equipmentPress=false;
         foodUse.suspend(client);rangedUse.suspend(client);rocketUse.suspend();shieldUse.suspend(client);
     }
+    public boolean itemKeyReady(MinecraftClient client){
+        return worldBlocks&&actions&&pending==null&&!left&&!right&&!equipmentPress&&freshClientOwner(client);
+    }
     public boolean hasPendingAction(){return pending!=null;}
     public void suspend(MinecraftClient client){actions=false;left=false;right=false;suspendItems(client);if(client.interactionManager!=null&&pending!=null&&pending.action()==0&&dispatched&&!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
     /** Recheck ownership before vanilla continues an active item. */

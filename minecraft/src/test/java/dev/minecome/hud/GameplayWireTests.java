@@ -759,6 +759,19 @@ public final class GameplayWireTests {
         rejects(()->gate.apply(new HudInputProtocol.Event(12,1000,2,0x74,0,0,0),1000));
         gate.apply(new HudInputProtocol.Event(12,1000,1,0x74,0,0,0),1000);
         gate.releaseAll();check(gate.heldKeyCount()==0&&gate.sequence()==12);
+        for(int hand:new int[]{'F','Q'}){
+            var hands=new HudInputGate(true,true,true);
+            var down=new HudInputProtocol.Event(1,1000,1,hand,0,0,0);
+            rejects(()->hands.apply(down,1251));
+            rejects(()->hands.apply(new HudInputProtocol.Event(1,1000,1,hand,0,0,1),1000));
+            for(var old:new HudInputGate[]{new HudInputGate(),new HudInputGate(true),new HudInputGate(true,true)})
+                rejects(()->old.apply(down,1000));
+            hands.apply(down,1000);check(hands.heldKeyCount()==1);
+            rejects(()->hands.apply(new HudInputProtocol.Event(2,1000,1,hand,0,0,0),1000));
+            hands.apply(new HudInputProtocol.Event(2,1000,2,hand,0,0,0),1000);
+            rejects(()->hands.apply(new HudInputProtocol.Event(3,1000,2,hand,0,0,0),1000));
+            check(hands.heldKeyCount()==0&&hands.sequence()==2);
+        }
         for(var legacy:new HudInputGate[]{new HudInputGate(),new HudInputGate(true),new HudInputGate(true,true)})
             rejects(()->legacy.apply(new HudInputProtocol.Event(1,1000,1,0x74,0,0,0),1000));
         rejects(()->new HudInputReader(id,true,true,false,true));

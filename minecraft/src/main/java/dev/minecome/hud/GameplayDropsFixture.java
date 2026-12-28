@@ -27,10 +27,11 @@ import java.util.function.Consumer;
 public final class GameplayDropsFixture {
     private static final String WITNESS="minecome-drops-fixture.json";
     private record Drop(UUID id,String item,int count,Vec3d position,boolean grounded){}
-    private record State(long at,int tick,UUID player,String mode,Vec3d position,int selected,int stone,int cobble,int tools,int damage,int pickups,String block,List<Drop> drops){}
+    private record State(long at,int tick,UUID player,String mode,Vec3d position,int selected,int stone,int cobble,int tools,int damage,int pickups,String block,List<Drop> drops,Hands hands){}
     private record Sample(String stage,HudReadback.Completed frame){}
     private final String mode;
-    private final boolean nativeMode;
+    private final boolean nativeMode,itemKeys;
+    private final JsonArray keySamples=new JsonArray();
     private final long created=System.nanoTime();
     private final GameplayBlocks blocks;
     private final GameplayMovement movement;
@@ -64,7 +65,8 @@ public final class GameplayDropsFixture {
     public GameplayDropsFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
                                 HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         nativeMode=mode.equals("drops-native");
-        if(!Set.of("drops","drops-resume","drops-native").contains(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
+        itemKeys=mode.equals("drops-keys");
+        if(!Set.of("drops","drops-resume","drops-native","drops-keys").contains(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
                 (nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayDropsCheck"):!Boolean.getBoolean("minecome.gameplayStandalone")))
             throw new IllegalArgumentException("Explicit WorldBlocks drops fixture required");
         this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
@@ -115,16 +117,99 @@ public final class GameplayDropsFixture {
             if(!s.player().equals(playerId))throw new IllegalStateException("Drops observed player differs");
             ticks++;refreshAim(c);
             if(expected!=null){resume(c,s,now);return;}
-            create(c,s,now);
+            if(itemKeys)checkItemKeys(c,s,now);else create(c,s,now);
         }catch(Exception e){complete(c,false,e.toString());}
     }
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||c.getServer()==null||!c.isIntegratedServerRunning()||!c.options.getPerspective().isFirstPerson())throw new IllegalStateException("Owned first-person integrated client required");
-        save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true);
+        save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,itemKeys);
         initial=c.player.getPos();double x=2.5,z=.5;
         if(nativeMode){var direction=nativeSample.view().forward();var flat=new Vec3d(direction.x,0,direction.z);if(flat.lengthSquared()<.1)throw new IllegalStateException("Native view too vertical for bounded pickup walk");forward=flat.normalize();var target=initial.add(forward.multiply(2.5));x=Math.floor(target.x)+.5;z=Math.floor(target.z)+.5;}
         if(!movement.surface().containsFeet(x,z,.3))throw new IllegalStateException("Drop target lacks captured terrain");
         base=BlockPos.ofFloored(x,movement.surface().heightAt(x,z),z);begun=stageAt=System.nanoTime();
+    }
+    // Read each inventory on its owning thread. Durability distinguishes
+    // a true swap from reconstructing fresh stacks with the right item IDs.
+    private record Hands(String main,int wear,String off,int offWear,int shields){}
+    private static Hands hands(PlayerEntity player){
+        var a=player.getMainHandStack();var b=player.getOffHandStack();
+        return new Hands(Registries.ITEM.getId(a.getItem()).toString(),a.getDamage(),
+                Registries.ITEM.getId(b.getItem()).toString(),b.getDamage(),count(player,Items.SHIELD));
+    }
+    private boolean itemState(MinecraftClient c,State s,int slot,int remaining,boolean swapped){
+        var main=slot==0?(remaining==0?"air":"stone"):swapped?"shield":"iron_pickaxe";
+        var expectedHands=new Hands("minecraft:"+main,slot==0?0:swapped?21:17,
+                swapped?"minecraft:iron_pickaxe":"minecraft:shield",swapped?17:21,1);
+        if(!s.mode().equals("survival")||c.player.isCreative()||s.selected()!=slot||c.player.getInventory().selectedSlot!=slot||
+                s.stone()!=remaining||count(c.player,Items.STONE)!=remaining||s.tools()!=1||count(c.player,Items.IRON_PICKAXE)!=1||
+                s.damage()!=17||damage(c.player)!=17||!s.hands().equals(expectedHands)||!hands(c.player).equals(expectedHands))return false;
+        var visible=clientDrops(c);
+        if(visible.size()!=s.drops().size())return false;
+        int total=remaining;
+        for(var drop:s.drops()){
+            if(!drop.item().equals("minecraft:stone")||drop.count()<1||visible.stream().noneMatch(entity->
+                    entity.getUuid().equals(drop.id())&&entity.getStack().isOf(Items.STONE)&&entity.getStack().getCount()==drop.count()))return false;
+            total+=drop.count();
+        }
+        return total==5;
+    }
+    private void sampleKey(String name,State s){
+        var j=state(s);var h=s.hands();
+        j.addProperty("name",name);j.addProperty("tick",s.tick());j.addProperty("slot",s.selected());
+        j.addProperty("main",h.main());j.addProperty("wear",h.wear());j.addProperty("off",h.off());j.addProperty("off_wear",h.offWear());
+        j.addProperty("shields",h.shields());j.addProperty("world_stone",s.drops().stream().mapToInt(Drop::count).sum());
+        keySamples.add(j);
+    }
+    private void checkItemKeys(MinecraftClient c,State s,long now){
+        if(s.at()<=stageAt)return;
+        if(ticks>100)throw new IllegalStateException("Item key stage "+stage+" stalled: "+s+" client="+hands(c.player));
+        switch(stage){
+            case 0->{
+                if(ticks<6)return;
+                if(!s.mode().equals("creative")||s.stone()!=0||s.tools()!=0||s.hands().shields()!=0||!s.drops().isEmpty()||!blocks.ownedBlocks().isEmpty())
+                    throw new IllegalStateException("Expected a fresh item-key fixture world");
+                send(c,"gamemode survival");
+                send(c,"item replace entity @s hotbar.0 with minecraft:stone 5");
+                send(c,"item replace entity @s hotbar.1 with minecraft:iron_pickaxe[damage=17]");
+                send(c,"item replace entity @s weapon.offhand with minecraft:shield[damage=21]");
+                next(1,now);
+            }
+            case 1->{if(itemState(c,s,0,5,false)){key(c,'E');next(2,now);}}
+            case 2->{
+                if(!HudVanillaUiAdapter.inventory(c.currentScreen))throw new IllegalStateException("No Survival inventory");
+                key(c,'F');key(c,'Q');atTick=s.tick();next(3,now);
+            }
+            case 3->{
+                if(s.tick()-atTick<5)return;
+                if(!HudVanillaUiAdapter.inventory(c.currentScreen)||!itemState(c,s,0,5,false))
+                    throw new IllegalStateException("World actions leaked through inventory");
+                sampleKey("inventory",s);key(c,'E');next(4,now);
+            }
+            // Adjacent events deliberately leave no intervening tick to
+            // update the server's selected slot before the action.
+            case 4->{if(ticks>=3&&c.currentScreen==null){key(c,'2');key(c,'F');next(5,now);}}
+            case 5->{if(itemState(c,s,1,5,true)){sampleKey("swapped",s);key(c,'F');next(6,now);}}
+            case 6->{if(itemState(c,s,1,5,false)){sampleKey("returned",s);key(c,'1');key(c,'Q');next(7,now);}}
+            case 7->{
+                if(!itemState(c,s,0,4,false))return;
+                var d=s.drops().getFirst();dropId=d.id();dropPosition=d.position();realDrop=true;
+                if(!images.containsKey("dropped"))return;
+                validateImage("dropped",true);rendered=true;sampleKey("single",s);
+                setKey(c,0x11);try{key(c,'Q');}finally{setKey(c,0);}
+                atTick=s.tick();next(8,now);
+            }
+            case 8->{
+                if(s.tick()-atTick<4||!itemState(c,s,0,0,false))return;
+                sampleKey("stack",s);
+                // An empty drop must not replay against the next slot.
+                key(c,'Q');key(c,'2');atTick=s.tick();next(9,now);
+            }
+            case 9->{
+                if(s.tick()-atTick<5||!itemState(c,s,1,0,false))return;
+                sampleKey("settled",s);durable=true;complete(c,true,null);
+            }
+            default->throw new IllegalStateException("Unknown item-key stage");
+        }
     }
     private void create(MinecraftClient c,State s,long now)throws IOException{
         switch(stage){
@@ -217,7 +302,7 @@ public final class GameplayDropsFixture {
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);var w=server.getOverworld();
         if(!server.isOnThread()||p==null||p.getWorld()!=w||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Drops fixture server owner changed");
         var drops=new ArrayList<Drop>();for(var e:w.getEntitiesByClass(ItemEntity.class,box(),e->!e.isRemoved()&&!e.getStack().isEmpty()))drops.add(new Drop(e.getUuid(),Registries.ITEM.getId(e.getStack().getItem()).toString(),e.getStack().getCount(),e.getPos(),e.isOnGround()));
-        observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getInventory().selectedSlot,count(p,Items.STONE),count(p,Items.COBBLESTONE),count(p,Items.IRON_PICKAXE),damage(p),p.getStatHandler().getStat(Stats.PICKED_UP,Items.COBBLESTONE),GameplayBlocks.stateName(w.getBlockState(base)),List.copyOf(drops)));
+        observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getInventory().selectedSlot,count(p,Items.STONE),count(p,Items.COBBLESTONE),count(p,Items.IRON_PICKAXE),damage(p),p.getStatHandler().getStat(Stats.PICKED_UP,Items.COBBLESTONE),GameplayBlocks.stateName(w.getBlockState(base)),List.copyOf(drops),itemKeys?hands(p):null));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private static int count(PlayerEntity p,net.minecraft.item.Item item){int count=0;for(int i=0;i<p.getInventory().size();i++){var stack=p.getInventory().getStack(i);if(stack.isOf(item))count+=stack.getCount();}return count;}
     private static int damage(PlayerEntity p){for(int i=0;i<p.getInventory().size();i++){var stack=p.getInventory().getStack(i);if(stack.isOf(Items.IRON_PICKAXE))return stack.getDamage();}return -1;}
@@ -236,7 +321,8 @@ public final class GameplayDropsFixture {
     private void next(int value,long now){stage=value;stageAt=now;ticks=0;}
     public String captureStage(){
         if(closing||finished||begun==0||ticks<12||nativeMode&&(nativeSample==null||!nativeSample.fresh()))return null;
-        String name=expected!=null?"resumed":stage==0?"empty":stage==5&&grounded?"dropped":stage==7?"picked_up":null;
+        String name=itemKeys?(stage==7&&realDrop?"dropped":null):
+                expected!=null?"resumed":stage==0?"empty":stage==5&&grounded?"dropped":stage==7?"picked_up":null;
         return name==null||queued.contains(name)||images.containsKey(name)?null:name;
     }
     public void captured(HudReadback.Completed frame){
@@ -249,7 +335,7 @@ public final class GameplayDropsFixture {
         if(meta.get("frame_format").getAsInt()!=2||meta.get("rendered_world_blocks").getAsInt()!=0||meta.get("dropped_item_render_count").getAsInt()!=(hasDrop?1:0)||
                 !image.get("depth_finite_unit_range").getAsBoolean())throw new IllegalStateException("Drop world layer metadata differs: "+image);
         long pixels=image.get("world_pixels").getAsLong();if(hasDrop){
-            var rendered=meta.getAsJsonArray("dropped_items");if(rendered.size()!=1||!rendered.get(0).getAsJsonObject().get("id").getAsString().equals(dropId.toString())||!rendered.get(0).getAsJsonObject().get("item").getAsString().equals("minecraft:cobblestone")||rendered.get(0).getAsJsonObject().get("count").getAsInt()!=1)throw new IllegalStateException("Rendered item is not the server's mined entity");
+            var rendered=meta.getAsJsonArray("dropped_items");if(rendered.size()!=1||!rendered.get(0).getAsJsonObject().get("id").getAsString().equals(dropId.toString())||!rendered.get(0).getAsJsonObject().get("item").getAsString().equals(itemKeys?"minecraft:stone":"minecraft:cobblestone")||rendered.get(0).getAsJsonObject().get("count").getAsInt()!=1)throw new IllegalStateException("Rendered item differs from the server entity");
             if(pixels<100||image.get("world_with_depth_pixels").getAsLong()<pixels*.9)throw new IllegalStateException("Actual dropped-item model lacks visible same-frame depth pixels: "+image);
         }else if(pixels!=0)throw new IllegalStateException("Empty world retained dropped-item pixels: "+image);
     }
@@ -268,6 +354,7 @@ public final class GameplayDropsFixture {
         p.addProperty("survival_placement_verified",placed);p.addProperty("survival_mining_verified",mined);p.addProperty("real_drop_verified",realDrop);p.addProperty("drop_ground_collision_verified",grounded);p.addProperty("render_pixels_verified",rendered);p.addProperty("walking_pickup_verified",picked);p.addProperty("walking_pulses",walkPulses);p.addProperty("durability_verified",durable);p.addProperty("resume_verified",resumed);p.addProperty("grounded_drop_observations",groundTicks);p.addProperty("drop_id",dropId==null?null:dropId.toString());p.addProperty("scripted_view_writes",viewWrites);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);p.addProperty("last_stage",stage);
         p.addProperty("native_drop_started_utc_ms",nativeDropStartedUtc);p.addProperty("native_drop_completed_utc_ms",nativeDropCompletedUtc);
         p.addProperty("terrain_item_recoveries",dev.minecome.terrain.GroundCollision.itemRecoveries(true));
+        if(itemKeys)p.add("item_keys",keySamples);
         var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(String name:List.of("empty","dropped","picked_up","resumed"))if(images.containsKey(name))a.add(images.get(name).deepCopy());p.add("images",a);var s=observation.get();if(s!=null)p.add("final_state",state(s));p.add("blocks",blocks.evidence(c));p.add("movement",movement.evidence(c));
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-drops-fixture.json"),p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);}catch(Exception e){p.addProperty("result","failed");p.addProperty("failure",e.toString());}completed.accept(p);
     }

@@ -93,6 +93,10 @@ final class HudVanillaUiAdapter {
             if(event.kind()==4){pointer.press(event.code());pointer.releaseScreen();}
             return; // No slot hotkeys or stale clicks during the keyboard handoff.
         }
+        if(event.kind()<=2&&GameplayItemKeys.handles(event.code())){
+            if(event.kind()==1&&commandsAllowed&&screen==null)GameplaySession.itemAction(client,event.code());
+            return;
+        }
         if(event.kind()<=2){
             int glfw=event.code()==0x1b?256:event.code()==0x74?294:event.code();
             if(screen==ownedChat && ownedChat!=null){if(event.kind()==2)keys.remove(glfw);return;}

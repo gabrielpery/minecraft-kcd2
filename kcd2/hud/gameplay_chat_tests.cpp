@@ -66,6 +66,7 @@ void contract(){
         check(!ui::valid_key('T',old)&&!ui::valid_key(0xbf,old),"old opener allowlists remain frozen");
         check(!ui::valid_key(0x10,old)&&!ui::valid_key(0x11,old),"old flight modifier allowlists remain frozen");
         check(!ui::valid_key(0x74,old),"old profiles cannot switch perspective");
+        check(!ui::valid_key('F',old)&&!ui::valid_key('Q',old),"old profiles cannot swap or drop");
     }
     check(ui::valid_key('T',profile)&&ui::valid_key(0xbf,profile),"explicit chat openers");
     check(ui::valid_key(0x10,profile)&&ui::valid_key(0x11,profile),"input6 flight modifiers");
@@ -129,6 +130,20 @@ void perspective_controls(){
     for(unsigned key=0;key<256;++key)check(ui::chat_opener(key)==(key=='T'||key==0xbf),"explicit chat key allowlist");
     for(unsigned format=0;format<4;++format)for(unsigned screen=0;screen<4;++screen)
         check(ui::perspective_allowed(format,screen)==(format==2&&screen==0),"perspective requires WorldBlocks without inventory/chat");
+    for(unsigned key:{0x46u,0x51u}){
+        check(ui::world_one_shot(key)&&ui::item_key(key)&&!ui::chat_opener(key),"item actions are world-only pulses");
+        for(auto kind:{ui::Kind::key_down,ui::Kind::key_up}){
+            check(ui::valid_event({1000,kind,key},1000,ui::Profile::gameplay_chat),"valid hand action");
+            check(!ui::valid_event({1000,kind,key},1251,ui::Profile::gameplay_chat),"reject expired hand action");
+            check(!ui::valid_event({1000,kind,key,0,0,1},1000,ui::Profile::gameplay_chat),"no hand count in key field");
+        }
+        unsigned count=0;
+        for(std::size_t i=0;i<ui::gameplay_ui_key_count;++i)if(ui::gameplay_capture_keys[i]==key)++count;
+        check(count==1,"each item key appears once in the UI partition");
+    }
+    for(unsigned format=0;format<4;++format)for(bool ready:{false,true})
+        for(bool alt:{false,true})for(bool both:{false,true})
+            check(ui::item_allowed(format,ready,alt,both)==(format==2&&ready&&!alt&&!both),"block unsafe item actions");
     const auto perspective_bit=1u<<(ui::gameplay_ui_key_count-1);
     check((perspective_bit>>ui::gameplay_ui_key_count)==0,"F5 never becomes movement");
     for(std::size_t i=0;i<ui::flight_movement_keys.size();++i){
@@ -146,7 +161,7 @@ void unicode(){
 void released_taps(){
     ui::ReleasedTapGate gate;ui::ChatKeyboard keyboard;ui::ChatKeyState down{},released{};
     check(!gate.update(true,down,released).ui['T'],"first sample only establishes baseline");
-    for(unsigned key:{static_cast<unsigned>('T'),0xbfu,0x74u,static_cast<unsigned>('2'),static_cast<unsigned>('A'),8u,13u,27u}){
+    for(unsigned key:{static_cast<unsigned>('T'),0xbfu,0x74u,0x46u,0x51u,static_cast<unsigned>('2'),static_cast<unsigned>('A'),8u,13u,27u}){
         released={};gate.update(true,down,released);released[key]=1;
         auto taps=gate.update(true,down,released).ui;
         check(taps[key]!=0,"fresh release between up samples recovers one short tap");
@@ -173,6 +188,16 @@ void released_taps(){
         released={};released['V']=1;
         check(!gate.update(true,down,released).ui['V'],"modifier uncertainty requires a new clean observation");
     }
+    for(unsigned key:{0x46u,0x51u}){
+        ui::ReleasedTapGate items;down={};released={};
+        items.update(true,down,released,true,false);
+        down[0x11]=1;released[key]=1;
+        check(!items.update(true,down,released,true,false).ui[key],"ambiguous Ctrl chord cannot drop or swap");
+        released={};items.update(true,down,released,true,false);
+        released[key]=1;
+        check(items.update(true,down,released,true,false).ui[key],"steady modifier key pulse in world");
+        check(!items.update(true,down,released,true,false).ui[key],"item pulse cannot repeat");
+    }
     down={};released={};gate.update(true,down,released);gate.update(true,down,released);
     down['W']=0x80;gate.update(false,down,released);down['W']=0;released['W']=1;
     check(!gate.update(true,down,released).ui['W'],"held release across disabled interval never becomes a pulse");
@@ -188,13 +213,13 @@ void world_keys(){
     const ui::GameplayKeySample unfocused(source,false,true);
     check(!source.reads&&!unfocused.held&&!unfocused.complete,"background cannot read gameplay keys");
     const ui::GameplayKeySample idle(source,true,false);
-    check(source.reads==58&&!idle.complete,"normal world uses only 29 key pairs");
+    check(source.reads==62&&!idle.complete,"normal world uses only 31 key pairs");
     for(unsigned key=0;key<256;++key)for(unsigned variant=0;variant<2;++variant){
         source={};
         (variant?source.up:source.down)[key]=1;
         const ui::GameplayKeySample world(source,true,false);
         const bool opener=key=='T'||key=='E'||key==0xbf;
-        check(world.complete==opener&&source.reads==(opener?512u:58u),"observe opener on either edge without double sampling");
+        check(world.complete==opener&&source.reads==(opener?512u:62u),"observe opener on either edge without double sampling");
         source.reads=0;
         const ui::GameplayKeySample full(source,true,true);
         check(full.complete&&source.reads==512&&world.held==full.held,"compact and full masks match");
