@@ -473,7 +473,7 @@ function Get-GameplayMovementWorker {
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
-        $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L
+        $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
         $viewTiming.AdvancedTurnViews=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
@@ -687,7 +687,24 @@ function Get-GameplayMovementWorker {
                     # Keep the same validated single-flight connection, but
                     # never apply camera timeout recovery to a pose alone.
                     $viewTiming.UnpairedPoseRequests++
-                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
+                    if($Exchange -and $pendingViewRequest -and !$pendingViewRequest.Receipt -and $staged.Signal){
+                        # A previous, successful camera GET can still be waiting
+                        # for its Lua timer when an independent stride is sent.
+                        # Only that earlier camera may publish during this GET.
+                        $staged.Signal.Arm()
+                        $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection -AfterDispatch {
+                            param($responseTask)
+                            if(!$staged.Signal.Arrived($responseTask) -or $Token.IsCancellationRequested -or
+                               $stopwatch.Elapsed.TotalMilliseconds -ge $limit -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs){return}
+                            $earlyRows=@(Receipts -QuietLogOnly $true)
+                            if(!$earlyRows.Count -or $Token.IsCancellationRequested){return}
+                            $earlyFailure=Accept-MovementReceipts $earlyRows
+                            if($earlyFailure){throw $earlyFailure}
+                            if($pendingViewRequest.ViewPublicationUtcMs){$viewTiming.ViewsDuringPose++}
+                        }
+                    }else{
+                        $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
+                    }
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
@@ -697,10 +714,13 @@ function Get-GameplayMovementWorker {
                 }
             }
         }
-        function Receipts {
+        function Receipts([bool]$QuietLogOnly=$false) {
             $readAt=$stopwatch.Elapsed.TotalMilliseconds
             $pendingViewTiming=$wire.Timing
             $length=$log.Length
+            # Leave all log work (including a partial line) to the normal
+            # worker, which owns lifecycle, rejection and terminal handling.
+            if($QuietLogOnly -and $length -ne $cursor.Position){return}
             if($length -lt $cursor.LastLength -or $length-$cursor.Position -gt 2MB){throw 'Gameplay game-log identity/unread bound changed.'}
             if($pendingViewTiming){
                 $pendingViewTiming.ReceiptReadCalls++

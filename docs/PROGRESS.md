@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Camera delivery during movement requests
+
+While a standalone pose is in flight, the mapped worker can publish the
+previous camera's delayed timer reply. That sample's own HTTP request
+must already have passed. Its original sequence, timestamp, deadline,
+cancellation and validation still apply. A pending log line keeps priority
+over the camera. The pose still needs a successful answer of its own.
+`ViewTiming.ViewsDuringPose` counts these publications.
+
+The standalone direct-stride fixture first reproduced one visible pair
+instead of two before the pose reply. After the change both pairs were
+visible, and injecting a rejection instead left only the first pair.
+All 205 host checks, loopback HTTP and Java/Windows exchange checks
+passed. The previous 3,258-sample route already prepared 3,245 replies
+during camera HTTP. This targets a specific delay, with its frequency
+and impact on a new two-game route still to measure.
+
 ## First camera sample on shallow ground
 
 On a walking start, the movement host can now attach a camera request to

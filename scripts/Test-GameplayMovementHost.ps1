@@ -765,7 +765,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
     if($GameplayConnection -and !$body.Contains('GameplayMovementSample(')){
-        if($TimeoutMilliseconds -ne 150 -or $AfterDispatch -or !$body.Contains('GameplayMovementPose(') -or
+        if($TimeoutMilliseconds -ne 150 -or ($AfterDispatch -and (!$Exchange -or !$pendingViewRequest -or $pendingViewRequest.Receipt)) -or !$body.Contains('GameplayMovementPose(') -or
            ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){throw 'Unpaired pose request contract differs.'}
         $Shared['UnpairedCommand']=$body
         if($Context.FixtureFault -eq 'direct_stride' -and $script:strideRequest -and !$Shared.ContainsKey('StrideCommand')){
@@ -777,7 +777,20 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             }
             $Shared['StrideCommand']=$body
             # This timer only answers once the signalled stride has been sent.
+            if($Context.StrideLog){
+                $rejection=@{schema=1;run=$Identity.Run;event='rejected';result='fixture_stride'}
+                [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayMovement] '+($rejection|ConvertTo-Json -Compress)+[Environment]::NewLine))
+            }
             [IO.File]::WriteAllText($directFile,$script:strideReply)
+            if($Exchange){
+                # Only sample 2's earlier HTTP exchange has succeeded. The
+                # stride's own response stays pending until after this check.
+                $delayed=[Threading.Tasks.TaskCompletionSource[bool]]::new()
+                if($AfterDispatch){$null=& $AfterDispatch $delayed.Task}
+                $Shared['StrideEarly']=$Exchange.Counters().published
+                $delayed.SetResult($true)
+                $AfterDispatch=$null
+            }
         }
         if($Context.FailUnpaired -and $Shared.ContainsKey('ForcedUnpaired')){throw [TimeoutException]::new('simulated unpaired pose timeout')}
     }
@@ -1061,6 +1074,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='direct_failed_http'},
         @{Perspective=0;Fault='direct_stride'},@{Perspective=0;Fault='direct_stride';Memory=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;CancelStride=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;StrideLog=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
         @{Perspective=0;Fault='direct_memory';Memory=$true;FailUnpaired=$true},
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
@@ -1106,7 +1120,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');CancelStride=$case.ContainsKey('CancelStride');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
@@ -1123,6 +1137,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $injected=$case.Fault -eq 'direct_failed_http' -and !$pipeline.Streams.Error.Count -and
             $shared['Snapshot'].Failure -ceq 'simulated camera HTTP failure'
         if($context.FailUnpaired -and !$pipeline.Streams.Error.Count -and $shared['Snapshot'].Failure -ceq 'simulated unpaired pose timeout'){$injected=$true}
+        if($context.StrideLog -and !$pipeline.Streams.Error.Count -and $shared['Snapshot'].Failure -ceq 'Native gameplay request rejected: fixture_stride'){$injected=$true}
         if($shared.ContainsKey('ExpectedTimeout') -and !$pipeline.Streams.Error.Count -and
            $case.Fault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){$injected=$true}
         Require (!$pipeline.HadErrors -or $injected) ("WorldBlocks worker errors ($($case.Perspective), $($case.Fault), $cameraFault): "+($pipeline.Streams.Error|Out-String)+$shared['Snapshot'].Failure)
@@ -1255,8 +1270,15 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }elseif($context.CancelStride){
             Require (!$s.Failure -and $shared.ContainsKey('CancelledStride') -and $commands -cnotcontains $shared['CancelledStride'] -and
                 $s.ViewCount -eq 1 -and $s.LastDisplacements[-1].X -eq 1 -and $s.Terminal.result -ceq 'explicit_stop') 'Cancellation at the stride process check leaked a pose or camera, or suppressed cleanup.'
+        }elseif($context.StrideLog){
+            Require ($s.Failure -ceq 'Native gameplay request rejected: fixture_stride' -and
+                $shared['StrideEarly'] -eq 1 -and $s.ViewTiming.Exchange.published -eq 1 -and
+                !$s.ViewTiming.ViewsDuringPose) "Rejection did not take precedence over the pending camera: $($s.Failure)"
         }elseif($case.Fault -eq 'direct_stride'){
             $sample=@($s.ViewTiming.Samples|Where-Object Sequence -eq 2)
+            if($case.ContainsKey('Memory')){
+                Require ($shared['StrideEarly'] -eq 2 -and $s.ViewTiming.ViewsDuringPose -eq 1) "Before stride HTTP completed expected two pairs, saw $($shared['StrideEarly']) failure=$($s.Failure)"
+            }
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and $shared.ContainsKey('StrideCommand') -and
                 $shared['StrideCommand'].Contains(',1.125,2,3,') -and $s.ViewTiming.PoseWake.wakes -eq 1 -and
                 @($commands|Where-Object {$_ -ceq $shared['StrideCommand']}).Count -eq 1 -and
