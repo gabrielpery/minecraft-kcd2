@@ -133,6 +133,7 @@ public final class GameplayBlocksTests {
         brewingOwnershipTests(root);
         hopperOwnershipTests(root);
         materialTests(root);
+        floorCoverTests(root);
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -402,6 +403,50 @@ public final class GameplayBlocksTests {
                 check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
             }
         }
+    }
+    private static void floorCoverTests(Path root)throws Exception{
+        var ids=GameplayBlocksPalette.blockIds();
+        var plates=ids.stream().filter(id->id.endsWith("_pressure_plate")).toList();
+        var carpets=ids.stream().filter(id->id.endsWith("_carpet")).toList();
+        check(plates.size()==15&&carpets.size()==16,"All fifteen plates and sixteen carpet colours");
+        var save=GameplayWorld.prepare(root.resolve("floor-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var cell=new GameplayBlocksLedger.Cell(0,64,0);
+        int revision=0;
+        for(String id:plates){
+            boolean weighted=id.contains("weighted");
+            String rest=id+(weighted?"[power=0]":"[powered=false]");
+            check(!GameplayBlocksPalette.supportsState(id)&&GameplayBlocksPalette.plateState(rest)&&
+                !GameplayBlocksPalette.circuitUse(rest),"Plate requires a power state and responds to entities, never a click");
+            for(int strength=0;strength<(weighted?16:2);strength++){
+                String name=id+(weighted?"[power="+strength+"]":"[powered="+(strength==1)+"]");
+                check(GameplayBlocksPalette.supportsState(name)&&GameplayBlocksPalette.placementMatches(rest,name)&&
+                    GameplayBlocksPalette.samePlacementRequest(rest,name)==(strength==0),"Placement may trigger natural plate power");
+                for(boolean reopening:List.of(false,true)){
+                    check(GameplayBlocksLedger.canReconcileChange(rest,name,reopening)&&
+                        GameplayBlocksLedger.canReconcileChange(name,rest,reopening),"Power update keeps plate identity");
+                    check(!GameplayBlocksLedger.canReconcileChange(name,"minecraft:redstone_lamp[lit=true]",reopening)&&
+                        !GameplayBlocksLedger.canReconcileChange("minecraft:blue_carpet",name,reopening),"Plate does not replace a neighbour");
+                }
+                ledger.persist(++revision,Map.of(cell,name));
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(cell,name)),"All plate strengths persist");
+            }
+        }
+        for(String invalid:List.of("light_weighted_pressure_plate[power=-1]","heavy_weighted_pressure_plate[power=16]",
+                "oak_pressure_plate[power=0]","gold_pressure_plate[powered=false]","stone_pressure_plate[powered=1]",
+                "light_weighted_pressure_plate[powered=true]","blue_carpet[powered=true]"))
+            check(!GameplayBlocksPalette.supportsState("minecraft:"+invalid),"Malformed floor cover "+invalid);
+        for(String carpet:carpets){
+            check(GameplayBlocksPalette.supportsState(carpet)&&GameplayBlocksPalette.carpetState(carpet)&&
+                !GameplayBlocksLedger.canReconcileChange(carpet,"minecraft:white_wool",false),"Carpet keeps its identity");
+        }
+        check(!GameplayBlocksLedger.canReconcileChange("minecraft:oak_pressure_plate[powered=true]",
+            "minecraft:stone_pressure_plate[powered=false]",false),"Switching materials cannot look like a plate release");
+        for(double ground:new double[]{-6.75,-1.981,0,1.03125,64,64.6,64.019,64.0201}){
+            int y=GameplayBlocksLedger.plateBaseY(ground);
+            check(y+1.0/32>ground&&y-ground<1,"Even the pressed plate stays exposed");
+        }
+        reject(()->GameplayBlocksLedger.plateBaseY(Double.NaN),"Unknown plate floor");
     }
     private static void materialTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.materialIds();

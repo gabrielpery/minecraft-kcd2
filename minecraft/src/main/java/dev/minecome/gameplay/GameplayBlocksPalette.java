@@ -20,6 +20,8 @@ public final class GameplayBlocksPalette {
     private static final List<String> WOODS=List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry");
     private static final Set<String> AXIS_SUFFIXES=Set.of("[axis=x]","[axis=y]","[axis=z]");
     private static final Set<String> GLAZED;
+    private static final Set<String> CARPETS,PLATE_ITEMS;
+    private static final Map<String,String> PLATES;
     private static final Set<String> HORIZONTAL_SUFFIXES=Set.of("[facing=north]","[facing=south]","[facing=east]","[facing=west]");
     private record Copper(String form,int weather,boolean waxed){}
     private static final Map<String,Copper> COPPER;
@@ -87,13 +89,28 @@ public final class GameplayBlocksPalette {
             plain.add("minecraft:"+ore+"_ore");plain.add("minecraft:deepslate_"+ore+"_ore");
         }
         for(String coral:List.of("tube","brain","bubble","fire","horn"))plain.add("minecraft:dead_"+coral+"_coral_block");
-        var glazed=new HashSet<String>();
+        var glazed=new HashSet<String>();var carpets=new HashSet<String>();
         for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
                 "light_gray","cyan","purple","blue","brown","green","red","black")){
             plain.add("minecraft:"+color+"_wool");plain.add("minecraft:"+color+"_concrete");
+            carpets.add("minecraft:"+color+"_carpet");
             plain.add("minecraft:"+color+"_terracotta");glazed.add("minecraft:"+color+"_glazed_terracotta");
         }
-        GLAZED=Set.copyOf(glazed);
+        GLAZED=Set.copyOf(glazed);CARPETS=Set.copyOf(carpets);
+        // Yarn 1.21.1+build.3 PressurePlateBlock uses POWERED.
+        // WeightedPressurePlateBlock uses the full 0..15 POWER range.
+        var plates=new HashMap<String,String>();
+        var types=new ArrayList<>(WOODS);
+        types.addAll(List.of("bamboo","crimson","warped","polished_blackstone","stone"));
+        for(String type:types){
+            String id="minecraft:"+type+"_pressure_plate";
+            for(boolean powered:List.of(false,true))plates.put(id+"[powered="+powered+"]",id);
+        }
+        for(String type:List.of("light","heavy")){
+            String id="minecraft:"+type+"_weighted_pressure_plate";
+            for(int power=0;power<=15;power++)plates.put(id+"[power="+power+"]",id);
+        }
+        PLATES=Map.copyOf(plates);PLATE_ITEMS=Set.copyOf(plates.values());
         var axis=new HashSet<String>();
         for(var wood:WOODS)for(String finish:List.of("","stripped_"))for(String cut:List.of("_log","_wood"))
             axis.add("minecraft:"+finish+wood+cut);
@@ -258,13 +275,18 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
                 SLABS.contains(block)&&SLAB_SUFFIXES.contains(suffix)||STAIRS.contains(block)&&STAIR_SUFFIXES.contains(suffix)||
                 (FENCES.contains(block)||PANES.contains(block))&&CONNECTION_SUFFIXES.contains(suffix)||WALLS.contains(block)&&WALL_SUFFIXES.contains(suffix);}
         return false;
+    }
+    static boolean carpetState(String state){return state!=null&&CARPETS.contains(state);}
+    static boolean plateState(String state){return state!=null&&PLATES.containsKey(state);}
+    static boolean samePlate(String before,String after){
+        return plateState(before)&&after!=null&&PLATES.get(before).equals(PLATES.get(after));
     }
     static boolean ladderState(String state){return state!=null&&LADDERS.contains(state);}
     static boolean hopperState(String state){return state!=null&&HOPPER_FACING.containsKey(state);}
@@ -305,7 +327,7 @@ public final class GameplayBlocksPalette {
      * still agree with the exact state observed on the server. */
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
-                sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
+                samePlate(predicted,actual)||sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
@@ -340,7 +362,7 @@ public final class GameplayBlocksPalette {
     }
     private static Set<String> blocks(){
         var ids=new TreeSet<>(MATERIALS);
-        for(var group:List.of(GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
+        for(var group:List.of(CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of(BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
                 "minecraft:grindstone","minecraft:barrel","minecraft:tnt"));

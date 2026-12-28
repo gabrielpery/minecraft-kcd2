@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Pressure plates and carpet
+
+Play now accepts 13 regular plates, both weighted plates and 16 carpet
+colours. A floor can be an owned support or an exposed sample in the
+installed world. Yarn 1.21.1 build 3 `AbstractPressurePlateBlock` and
+`CarpetBlock` call `canPlaceAt` to check support, including during
+neighbour changes. The hook supplies only the missing floor when the
+cell below is air. Minecraft owns activation, power and release timing.
+
+`Test-GameplayShapeWalking.ps1 -Plates` passed in isolated Minecraft.
+Six placements produced two lamps, one stone and one light weighted
+plate, and a blue runner. Client and server measured Y 64.0625 on the
+carpet, powered both lamps at X 2.38 and released them after backing
+away. No placements were rejected. Both redstone regression launches,
+the full Java check (including 34,418 block checks) and launcher
+preflight passed. Thin surfaces can sit above uneven ground. The
+position measurements are from Minecraft, with live KCD2 still pending.
+
+The guest also suspends the new-player movement tutorial while Play
+uses external controls. It restores the previous option on teardown.
+The HUD capture retained normal recipe notifications.
+
 ## Building materials
 
 There are now 60 dry slab families, 56 stair families and 25 wall

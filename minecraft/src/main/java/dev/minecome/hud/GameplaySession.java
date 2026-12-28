@@ -168,6 +168,7 @@ public final class GameplaySession {
     private String stopReason="not_stopped",failure;
     private JsonObject fixtureResult;
     private int[] priorBlend;
+    private net.minecraft.client.tutorial.TutorialStep oldTutorial;
     private Boolean oldPause,oldHidden,oldFullscreen,oldVsync;
     private Integer oldScale,oldFps;
     private GraphicsMode oldGraphics;
@@ -364,6 +365,10 @@ public final class GameplaySession {
     public static boolean buttonFloor(net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.buttonFloor(world,pos);
+    }
+    public static boolean coverFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
+        var s=active;var blocks=s==null?null:s.blocks;
+        return blocks!=null&&blocks.coverFloor(state,world,pos);
     }
     public static boolean lightFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
@@ -581,7 +586,7 @@ public final class GameplaySession {
                         if(fixtureMode.equals("player"))playerFixture=new GameplayPlayerFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"player_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("connected"))connectedFixture=new GameplayConnectedBlocksFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"connected_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("redstone"))redstoneFixture=new GameplayRedstoneFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"redstone_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
-                        if((fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")))shapeWalkingFixture=new GameplayShapeWalkingFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"shape_walking_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
+                        if((fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates")))shapeWalkingFixture=new GameplayShapeWalkingFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"shape_walking_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.equals("depth"))depthFixture=new GameplayDepthFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"depth_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("shapes"))shapesFixture=new GameplayShapesFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"shapes_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.startsWith("world-blocks"))worldBlocksFixture=new GameplayWorldBlocksFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"world_blocks_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());}); if(fixtureMode.equals("hands"))handsFixture=new GameplayHandsFixture(fixtureMode,movement,save,wire,directory.getParent(),proof->{
@@ -604,7 +609,7 @@ public final class GameplaySession {
                 if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
                 if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -837,6 +842,11 @@ public final class GameplaySession {
         oldFullscreen=client.options.getFullscreen().getValue();oldScale=client.options.getGuiScale().getValue();
         oldFps=client.options.getMaxFps().getValue();oldVsync=client.options.getEnableVsync().getValue();
         oldWidth=client.getWindow().getWidth();oldHeight=client.getWindow().getHeight();
+        // Yarn 1.21.1+build.3 TutorialManager.createHandler reads this
+        // option on world join. Its native-window movement tutorial cannot
+        // observe the external controls and can obscure Play indefinitely.
+        oldTutorial=client.options.tutorialStep;
+        client.options.tutorialStep=net.minecraft.client.tutorial.TutorialStep.NONE;
         client.options.pauseOnLostFocus=false;client.options.hudHidden=false;client.options.getGraphicsMode().setValue(GraphicsMode.FAST);
         client.options.getFullscreen().setValue(false);client.getWindow().setWindowedSize(layout.width(),layout.height());
         client.options.getGuiScale().setValue(layout.guiScale());client.options.getEnableVsync().setValue(false);
@@ -845,6 +855,7 @@ public final class GameplaySession {
     private void restore(MinecraftClient client){
         if(oldPause==null)return;
         restoreOwnedWindow(client);
+        if(oldTutorial!=null){client.options.tutorialStep=oldTutorial;oldTutorial=null;}
         GameplayPerspective.select(client,oldPerspective);client.options.pauseOnLostFocus=oldPause;client.options.hudHidden=oldHidden;client.options.getGraphicsMode().setValue(oldGraphics);
         client.options.getGuiScale().setValue(oldScale);client.options.getEnableVsync().setValue(oldVsync);client.options.getMaxFps().setValue(oldFps);
         if(windowHideVerified){

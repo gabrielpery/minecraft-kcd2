@@ -317,8 +317,8 @@ crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests, hoppers,
 clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
-buttons, levers, redstone blocks, lamps
-and redstone dust. Right-click a wooden gate, wooden
+buttons, levers, pressure plates, carpets, redstone blocks, lamps,
+repeaters and redstone dust. Right-click a wooden gate, wooden
 or copper door, or wooden or copper trapdoor to toggle it. Iron panels
 need redstone. A full-height door uses two cells. Place dust on solid Minecraft supports. See
 [redstone and supported surfaces](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).

@@ -9,6 +9,8 @@ import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.AbstractPressurePlateBlock;
+import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.block.LadderBlock;
 import net.minecraft.block.LanternBlock;
 import net.minecraft.state.property.Properties;
@@ -690,10 +692,10 @@ public final class GameplayBlocks {
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
             boolean light=lightItem(item.getBlock());
-            if(light||mountedSwitch(item.getBlock())){
+            if(light||mountedSwitch(item.getBlock())||floorCover(item.getBlock())){
                 if(!GameplayBlocksLedger.allowed(surface,cell(target)))throw new IllegalArgumentException("outside_build_coverage_or_reach");
                 double base=surface.heightAt(target.getX()+.5,target.getZ()+.5);
-                int y=light?GameplayBlocksLedger.surfaceBaseY(base):GameplayBlocksLedger.buttonBaseY(base);
+                int y=light?GameplayBlocksLedger.surfaceBaseY(base):floorComponentY(item.getBlock(),base);
                 target=target.withY(y);
                 groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
             }
@@ -722,7 +724,7 @@ public final class GameplayBlocks {
                 // the floored cell. Keep vanilla half/facing and obstruction
                 // rules; use the next grid cell only for a buried candidate.
                 double ground=Math.max(point.y,surface.heightAt(point.x,point.z));
-                if(!light&&!mountedSwitch(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
+                if(!light&&!mountedSwitch(item.getBlock())&&!floorCover(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
                     target=target.up();
                     if(target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05)throw new IllegalArgumentException("terrain_covers_placement");
                     groundHit=new BlockHitResult(new Vec3d(point.x,target.getY(),point.z),Direction.UP,target,false);
@@ -858,16 +860,29 @@ public final class GameplayBlocks {
     /** The sampled KCD floor has collision, but its Minecraft support cell
      * is AIR. Never supply side or ceiling support, or override a real block. */
     public boolean buttonFloor(WorldView world,BlockPos pos){
+        return componentFloor(world,pos,null);
+    }
+    private static boolean floorCover(Block block){
+        return block instanceof AbstractPressurePlateBlock||block instanceof DyedCarpetBlock;
+    }
+    private static int floorComponentY(Block block,double height){
+        return block instanceof AbstractPressurePlateBlock?GameplayBlocksLedger.plateBaseY(height):
+                GameplayBlocksLedger.buttonBaseY(height);
+    }
+    public boolean coverFloor(BlockState state,WorldView world,BlockPos pos){
+        return floorCover(state.getBlock())&&componentFloor(world,pos,state.getBlock());
+    }
+    private boolean componentFloor(WorldView world,BlockPos pos,Block cover){
         boolean host=world instanceof net.minecraft.server.world.ServerWorld;
         if(!worldBlocks||closing||failure.get()!=null||
                 (host?server==null||!server.isOnThread()||world!=serverWorld:
                         !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
         var grid=surface;
         if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
-                !GameplayChunks.loaded(world,pos)||pos.getY()!=GameplayBlocksLedger.buttonBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !GameplayChunks.loaded(world,pos)||pos.getY()!=floorComponentY(cover,grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
                 !world.getBlockState(pos.down()).isAir())return false;
         var state=world.getBlockState(pos);
-        return state.isAir()||mountedSwitch(state.getBlock())&&build.states.containsKey(cell(pos));
+        return state.isAir()||(cover==null?mountedSwitch(state.getBlock()):state.isOf(cover))&&build.states.containsKey(cell(pos));
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
@@ -1394,12 +1409,21 @@ public final class GameplayBlocks {
         if(component!=null){
             var overridden=component.applyToState(state);
             // Overrides must not bypass vanilla support selection or power updates.
-            if((mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP)||
+            if((mountedSwitch(state.getBlock())||floorCover(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP)||
                     state.getBlock() instanceof FenceGateBlock||state.getBlock() instanceof TrapdoorBlock)&&overridden!=state)
                 throw new IllegalArgumentException("invalid_power_override");
             state=overridden;
         }
         if(!context.getBlockPos().equals(selected.target())||state==null||!supported(state))throw new IllegalArgumentException("unsupported_placement_state");
+        if(floorCover(state.getBlock())){
+            // A click on the host floor uses only the current sampled column.
+            // An ordinary block placement must be supported by owned geometry.
+            BlockPos below=selected.target().down();
+            if(selected.ground()?!coverFloor(state,player.getWorld(),selected.target()):
+                    !build.states.containsKey(cell(below))||!GameplayChunks.loaded(player.getWorld(),below)||
+                            player.getWorld().getBlockState(below).isAir()||!state.canPlaceAt(player.getWorld(),selected.target()))
+                throw new IllegalArgumentException("unowned_floor_support");
+        }
         if(mountedSwitch(state.getBlock())){
             var support=switch(state.get(WallMountedBlock.FACE)){
                 case FLOOR -> selected.target().down();

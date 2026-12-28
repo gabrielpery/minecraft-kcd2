@@ -570,7 +570,17 @@ This proves that command path; it is not a human typing-speed or flight check.
 ### Redstone and supported surfaces
 
 The Play palette includes redstone blocks, redstone lamps, all thirteen vanilla
-button types, levers, repeaters and redstone dust. On sampled slopes Explore snaps the
+button types, levers, repeaters, redstone dust and all fifteen pressure plates.
+Put a lamp next to a plate, then walk onto the plate and step off. Stone
+and wood use an on/off state. The gold and iron plates produce variable
+power. You can also place all sixteen dyed carpets. Plates and carpets
+can sit on sampled floors or on suitable Minecraft blocks. For a flush
+fit, use a level foundation. Thin surfaces can float above a steep slope.
+
+Run `./scripts/Test-GameplayShapeWalking.ps1 -Plates` to check both
+plate types, lamps and carpet height in an isolated Minecraft world.
+
+On sampled slopes Explore snaps the
 bottom of a full cube to the nearest grid level so that most of its side
 stays exposed. This can leave a small gap or overlap on uneven ground.
 Use a solid Minecraft block for a wall

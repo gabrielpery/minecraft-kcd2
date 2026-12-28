@@ -80,6 +80,12 @@ final class GameplayBlocksLedger {
             throw new IllegalArgumentException("Invalid button terrain height");
         return (int)Math.ceil(ground-.05);
     }
+    // A pressed plate is only 1/32 block tall, thinner than a button.
+    static int plateBaseY(double ground){
+        if(!Double.isFinite(ground)||ground<Integer.MIN_VALUE||ground>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("Invalid pressure plate terrain height");
+        return (int)Math.ceil(ground-.02);
+    }
     /** Reconcile a changed, occupied cell. AIR always releases ownership in the caller.
      * Ordinary live block updates include neighbor shapes. Reopening a save admits
      * only a container or power toggle, or one vanilla wear step on the same anvil. */
@@ -92,6 +98,9 @@ final class GameplayBlocksLedger {
         if(GameplayChests.supported(before)||GameplayChests.supported(after))
             return !reopening&&GameplayChests.canSplit(before,after);
         if(GameplayLights.supported(before)||GameplayLights.supported(after))return GameplayLights.powerChange(before,after);
+        if(GameplayBlocksPalette.plateState(before)||GameplayBlocksPalette.plateState(after))
+            return GameplayBlocksPalette.samePlate(before,after);
+        if(GameplayBlocksPalette.carpetState(before)||GameplayBlocksPalette.carpetState(after))return false;
         if(GameplayBlocksPalette.ladderState(before)||GameplayBlocksPalette.ladderState(after))return false;
         if(GameplayHinges.supported(before)||GameplayHinges.supported(after))return GameplayHinges.reconcile(before,after);
         // Hinges above own their separate copper door and trapdoor states.
