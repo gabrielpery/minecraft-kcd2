@@ -70,6 +70,10 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+[Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
+matching chests side by side for a 54-slot inventory. Clear both lids
+to open it. Breaking one side leaves the other half and its items in place.
+
 [Brewing stands](docs/GAMEPLAY_SESSION.md#brewing) now keep their
 bottles, fuel and progress between Play sessions.
 
@@ -299,7 +303,7 @@ See [player rendering and perspective](docs/GAMEPLAY_SESSION.md#player-rendering
 The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) adds
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
-grindstones, smithing tables, furnaces, blast furnaces, smokers, barrels,
+grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests,
 dry slabs and stairs, fences, gates, doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, redstone blocks, lamps
 and redstone dust. Right-click a wooden gate, wooden

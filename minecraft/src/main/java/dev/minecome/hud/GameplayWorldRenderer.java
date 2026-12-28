@@ -11,6 +11,8 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
+import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.block.ChestBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
 import net.minecraft.client.render.OverlayTexture;
@@ -252,7 +254,9 @@ public final class GameplayWorldRenderer {
             // and draws all panels synchronously on this client thread. The
             // snapshot already checked both the loaded chunk and the exact
             // state. No tick, packet processing or deferred drawing in between.
-            if(state==null||state.getRenderType()!=BlockRenderType.MODEL)continue;
+            if(state==null)continue;
+            boolean chest=state.getBlock() instanceof ChestBlock;
+            if(!chest&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
             if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
@@ -263,6 +267,17 @@ public final class GameplayWorldRenderer {
             matrices.push();
             try {
                 matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
+                if(chest){
+                    // Yarn 1.21.1+build.3 ChestBlock.getRenderType returns
+                    // ENTITYBLOCK_ANIMATED. Only the actual client entity
+                    // renderer supplies the wood, latch and moving lid.
+                    if(client.world.getBlockEntity(pos) instanceof ChestBlockEntity box&&
+                            drawEntity(client,box,state,origin,matrices,tickDelta)){
+                        pass.first(i);
+                        rendered++;
+                    }
+                    continue;
+                }
                 client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
                     vertices.getBuffer(RenderLayers.getBlockLayer(state)),true,random);
                 boolean first=pass.first(i);
@@ -281,12 +296,16 @@ public final class GameplayWorldRenderer {
     // for distance checks, as the hidden client camera can be elsewhere.
     private static boolean drawBook(MinecraftClient client,BlockPos pos,BlockState state,Vec3d origin,
                                     MatrixStack matrices,float tickDelta){
-        if(!(client.world.getBlockEntity(pos) instanceof EnchantingTableBlockEntity table)||
-                table.isRemoved()||table.getWorld()!=client.world||table.getCachedState()!=state)return false;
-        var renderer=client.getBlockEntityRenderDispatcher().get(table);
-        if(renderer==null||!renderer.isInRenderDistance(table,origin))return false;
-        renderer.render(table,tickDelta,matrices,client.getBufferBuilders().getEntityVertexConsumers(),
-                WorldRenderer.getLightmapCoordinates(client.world,pos),OverlayTexture.DEFAULT_UV);
+        return client.world.getBlockEntity(pos) instanceof EnchantingTableBlockEntity table&&
+                drawEntity(client,table,state,origin,matrices,tickDelta);
+    }
+    private static <T extends net.minecraft.block.entity.BlockEntity> boolean drawEntity(
+            MinecraftClient client,T entity,BlockState state,Vec3d origin,MatrixStack matrices,float tickDelta){
+        if(entity.isRemoved()||entity.getWorld()!=client.world||entity.getCachedState()!=state)return false;
+        var renderer=client.getBlockEntityRenderDispatcher().get(entity);
+        if(renderer==null||!renderer.isInRenderDistance(entity,origin))return false;
+        renderer.render(entity,tickDelta,matrices,client.getBufferBuilders().getEntityVertexConsumers(),
+                WorldRenderer.getLightmapCoordinates(client.world,entity.getPos()),OverlayTexture.DEFAULT_UV);
         return true;
     }
 

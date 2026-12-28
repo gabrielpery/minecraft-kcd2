@@ -131,6 +131,7 @@ public final class GameplayBlocksTests {
         ladderOwnershipTests(root);
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
+        chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
@@ -350,6 +351,55 @@ public final class GameplayBlocksTests {
         var unknown=new GameplayBlocks.Aim(1,1,eye,direction,4.5,false,-1,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,unknown,3),"Unknown native obstruction cannot become a ground placement");
         check(!GameplayBlocks.terrainPrecedesBlock(1,ground,Double.NaN),"Invalid Minecraft distance cannot prefer terrain");
+    }
+    private static void chestOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("chest-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var a=new GameplayBlocksLedger.Cell(0,64,0);
+        long revision=0;
+        for(String id:List.of("minecraft:chest","minecraft:trapped_chest")){
+            check(GameplayBlocksPalette.blockIds().contains(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                    !GameplayBlocksPalette.supportsState(id),"Chest item has explicit saved state");
+            for(String facing:List.of("north","south","east","west")){
+                var single=id+"[facing="+facing+",type=single,waterlogged=false]";
+                var left=single.replace("single","left");
+                var right=single.replace("single","right");
+                var b=switch(facing){
+                    case "north"->new GameplayBlocksLedger.Cell(1,64,0);
+                    case "east"->new GameplayBlocksLedger.Cell(0,64,1);
+                    case "south"->new GameplayBlocksLedger.Cell(-1,64,0);
+                    default->new GameplayBlocksLedger.Cell(0,64,-1);
+                };
+                for(var name:List.of(single,left,right)){
+                    check(GameplayBlocksPalette.requiresBlockEntity(name)&&GameplayBlocksPalette.supportsState(name)&&
+                            GameplayBlocksLedger.canReconcileChange(name,name,true),"Container identity: "+name);
+                    check(!GameplayBlocksPalette.supportsState(name.replace("false","true"))&&
+                            !GameplayBlocksLedger.canReconcileChange(name,"minecraft:barrel[facing=north,open=false]",false),
+                            "No water or substitution");
+                }
+                check(GameplayChests.change(a.pos(),left,true).equals(new GameplayChests.Change(b.pos(),single,right))&&
+                        GameplayChests.change(b.pos(),right,false).equals(new GameplayChests.Change(a.pos(),left,single))&&
+                        GameplayChests.change(a.pos(),single,true)==null,"Join and split preserve the correct partner");
+                var joining=GameplayChests.change(a.pos(),left,true);
+                check(joining.matches(b.pos(),single,right)&&!joining.matches(a.pos(),single,right)&&
+                        !joining.matches(b.pos(),left,right)&&!joining.matches(b.pos(),single,left),
+                        "Only the exact pending partner can defer reconciliation while joining");
+                check(!GameplayBlocksLedger.canReconcileChange(left,right,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(single,left,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(right,single,true)&&
+                        GameplayBlocksLedger.canReconcileChange(right,single,false),"Only live splits may reconcile outside a confirmed join");
+                final long next=++revision;
+                reject(()->ledger.persist(next,Map.of(a,left)),"An orphan chest half cannot persist");
+                reject(()->ledger.persist(next,Map.of(a,left,b,single)),"Both halves must agree");
+                reject(()->ledger.persist(next,Map.of(a,left,b,right.replace(id,id.endsWith(":chest")?"minecraft:trapped_chest":"minecraft:chest"))),
+                        "Regular and trapped cannot pair");
+                ledger.persist(next,Map.of(a,left,b,right));
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(a,left,b,right)),
+                        "A double chest survives reload in either direction");
+                ledger.persist(++revision,Map.of(b,single));
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
+            }
+        }
     }
     private static void brewingOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("brewing-instance/saves"),root);
@@ -842,7 +892,8 @@ public final class GameplayBlocksTests {
         for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:glass","minecraft:grass_block",
                 "minecraft:oak_stairs[facing=north]","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:oak_log[axis=X]",
                 "minecraft:oak_log[axis=x,axis=y]","minecraft:dirt[snowy=false]","minecraft:crafting_table[facing=north]",
-                "minecraft:chest[facing=north,type=single,waterlogged=false]","minecraft:stone ","stone","foreign:stone"))
+                "minecraft:chest[facing=up,type=single,waterlogged=false]","minecraft:chest[facing=north,type=full,waterlogged=false]",
+                "minecraft:chest[facing=north,type=single,waterlogged=true]","minecraft:stone ","stone","foreign:stone"))
             check(!GameplayBlocksPalette.supportsState(state),"Unsupported or noncanonical world state rejected: "+state);
         check(GameplayBlocksPalette.supportsBlock("minecraft:oak_log")&&!GameplayBlocksPalette.supportsBlock("minecraft:oak_log[axis=x]"),"Block item policy distinguishes registry ID from placed state");
         for(var type:List.of("bottom","top","double"))for(var material:List.of("oak","brick"))

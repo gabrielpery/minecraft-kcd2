@@ -40,7 +40,8 @@ final class HudVanillaUiAdapter {
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
         screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
-        screen instanceof GenericContainerScreen container && container.getScreenHandler().getRows()==3;}
+        screen instanceof GenericContainerScreen container &&
+                (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
     static boolean transition(Screen screen){return screen instanceof DownloadingTerrainScreen;}
@@ -177,12 +178,14 @@ final class HudVanillaUiAdapter {
         // Inspected runtime/evidence/furnace-source-20261108/FurnaceScreen.txt.
         if(current instanceof AbstractFurnaceScreen<?> furnace && (furnace.getScreenHandler()!=client.player.currentScreenHandler || furnace.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Furnace screen handler ownership changed");
-        // BarrelBlockEntity.createScreenHandler uses the vanilla 9x3 handler.
-        // Source: runtime/evidence/barrel-source-20261117/. Slot packets, cursor
-        // contents and close behavior remain owned by this exact live handler.
-        if(current instanceof GenericContainerScreen container && (container.getScreenHandler()!=client.player.currentScreenHandler ||
-                container.getScreenHandler().syncId<=0 || container.getScreenHandler().getRows()!=3))
-            throw new IllegalStateException("Storage screen handler ownership changed");
+        // Yarn 1.21.1+build.3 BarrelBlockEntity and ChestBlock use the
+        // vanilla 9x3 or 9x6 handler. Its inventory precedes the player's.
+        if(current instanceof GenericContainerScreen container){
+            var h=container.getScreenHandler();int rows=h.getRows();
+            if(h!=client.player.currentScreenHandler||h.syncId<=0||(rows!=3&&rows!=6)||
+                    h.getInventory().size()!=rows*9||h.slots.size()!=rows*9+36)
+                throw new IllegalStateException("Storage screen handler ownership changed");
+        }
         if(ownedChat!=null&&current!=ownedChat){releaseChatKeys();ownedChat=null;}
         anvilName.synchronize(current);
         if(current!=null)closedInventory=false;

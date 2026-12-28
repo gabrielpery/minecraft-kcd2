@@ -15,6 +15,9 @@ import net.minecraft.state.property.Properties;
 import dev.minecome.terrain.mixin.GameplayTorchInvoker;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.DoorBlock;
+import net.minecraft.block.ChestBlock;
+import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.inventory.DoubleInventory;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.block.TrapdoorBlock;
 import net.minecraft.block.WallMountedBlock;
@@ -90,8 +93,9 @@ public final class GameplayBlocks {
         public boolean fresh(long utc,long now){return capturedUtcMs>0&&utc>=capturedUtcMs-50&&utc-capturedUtcMs<=300&&now>=observedAtNanos&&now-observedAtNanos<=300_000_000L;}
     }
     private record Selection(BlockPos target,BlockHitResult hit,boolean ground){}
-    private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,BlockPos doorMate,long at){}
-    private record Intent(Plan plan,long dispatchedAt,boolean sendingTnt){
+    private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,
+                        BlockPos doorMate,GameplayChests.Change chestChange,long at){}
+    private record Intent(Plan plan,long dispatchedAt,boolean sendingPlacement){
         Intent(Plan plan,long dispatchedAt){this(plan,dispatchedAt,false);}
     }
     private record Observation(long at,long utc,long planId,boolean admitted,String reason,String targetState,long confirmed,Map<GameplayBlocksLedger.Cell,String> cells){}
@@ -119,7 +123,7 @@ public final class GameplayBlocks {
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
-        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door");
+        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door or chest");
         build=new GameplayBuildIndex(serverCells);
     }
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
@@ -135,6 +139,7 @@ public final class GameplayBlocks {
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
     private final GameplayShieldUse shieldUse=new GameplayShieldUse();
     private boolean equipmentPress;
+    private long confirmedBreakAt;
     private long equipmentUses,equipmentRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
@@ -147,7 +152,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -188,7 +193,7 @@ public final class GameplayBlocks {
         var request=intent.get();
         if(!onlyTnt||request==null)return false;
         var plan=request.plan();
-        return pendingTntPlacement(request.sendingTnt(),request.dispatchedAt(),plan.action(),plan.expectedState(),plan.selection().target(),position);
+        return pendingTntPlacement(request.sendingPlacement(),request.dispatchedAt(),plan.action(),plan.expectedState(),plan.selection().target(),position);
     }
     static boolean pendingTntPlacement(boolean sending,long dispatchedAt,int action,String expected,BlockPos target,BlockPos position){
         return (sending||dispatchedAt>0)&&action==1&&target.equals(position)&&GameplayBlocksPalette.tntState(expected);
@@ -307,7 +312,15 @@ public final class GameplayBlocks {
         boolean fresh=actions&&pending==null&&freshClientOwner(client);
         rangedUse.tick(client,fresh);
         shieldUse.tick(client,fresh);
-        if(actions&&pending==null&&now-lastDispatch>=250_000_000L){if(left)queue(client,0);else if(right)queue(client,1);}
+        if(actions&&pending==null&&now-lastDispatch>=250_000_000L){
+            if(left){
+                // A long Survival break can finish after the repeat interval.
+                // Never mine through it in the confirmation tick using the
+                // pre-break ray. A new press still dispatches immediately.
+                if(!worldBlocks||aim!=null&&aim.observedAtNanos()>confirmedBreakAt&&
+                        hoveredBlock(client,aim)!=null)queue(client,0);
+            }else if(right)queue(client,1);
+        }
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event){
         if(event.kind()!=7&&event.kind()!=8)throw new IllegalArgumentException("Expected world button edge");if(event.code()<0||event.code()>1)throw new IllegalArgumentException("World button");
@@ -381,6 +394,8 @@ public final class GameplayBlocks {
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
             case "light_requires_support" -> "Use the ground or a solid face for this light.";
+            case "chest_lid_blocked" -> "Clear the space above the chest.";
+            case "chest_partner_unavailable" -> "Wait for the other chest to load.";
             case "ladder_requires_support" -> "Attach a ladder to the side of a solid block.";
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
@@ -392,7 +407,7 @@ public final class GameplayBlocks {
     }
     private void placementRejected(MinecraftClient client,String reason){
         if(!worldBlocks||client.currentScreen!=null||client.player==null||
-                !(client.player.getMainHandStack().getItem() instanceof BlockItem))return;
+                !("chest_lid_blocked".equals(reason)||client.player.getMainHandStack().getItem() instanceof BlockItem))return;
         var message=placementHint(reason);
         if(message==null)return;
         long now=System.nanoTime();
@@ -407,6 +422,8 @@ public final class GameplayBlocks {
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
             var snapshot=build.states;
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
+            if(action==BLOCK_USE&&!chestLidClear(client.world,selected.target()))
+                throw new IllegalArgumentException("chest_lid_blocked");
             int reserved=anvils==null?0:anvils.visible().size();
             boolean placingDoor=client.player.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock() instanceof DoorBlock;
             if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
@@ -420,13 +437,14 @@ public final class GameplayBlocks {
             }
             int slot=client.player.getInventory().selectedSlot;var stack=client.player.getInventory().getStack(slot);
             pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,
-                    doorMate(selected.target(),snapshot.get(cell(selected.target()))),now);
+                    doorMate(selected.target(),snapshot.get(cell(selected.target()))),
+                    action==0||action==1?GameplayChests.change(selected.target(),action==0?snapshot.get(cell(selected.target())):expected,action==1):null,now);
             var request=new Intent(pending,0);
             dispatched=false;breakCancelled=false;intent.set(request);lastResult="awaiting_server";
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
-            if(action==1)placementRejected(client,lastResult);
+            if(action==1||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
         }
     }
     /** The same read-only preflight is used by the server tick and by an
@@ -435,7 +453,7 @@ public final class GameplayBlocks {
     private boolean admits(World world,ServerPlayerEntity player,Plan plan,String targetState){
         if(!sameStack(player,plan))return false;
         var selected=select(world,player,plan.aim(),plan.action(),serverCells.keySet());
-        if(!same(selected,plan.selection())||
+        if(!same(selected,plan.selection())||!chestChangeReady(world,plan)||
            (plan.action()==1&&!GameplayBlocksPalette.samePlacementRequest(plan.expectedState(),placementState(player,selected)))||
            (plan.action()==BLOCK_USE&&!useTargetMatches(plan,targetState)))return false;
         if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
@@ -493,7 +511,7 @@ public final class GameplayBlocks {
             boolean exact=pending.action()==1||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
-                    doorConfirmed(client.world,pending,actual)){
+                    pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
                 else if(pending.action()==BLOCK_USE){
                     if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
@@ -505,6 +523,8 @@ public final class GameplayBlocks {
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
+                    else if(GameplayChests.joined(pending.expectedState()))doubleChestOpens++;
+                    else if(GameplayChests.supported(pending.expectedState()))chestOpens++;
                     else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
                     else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
@@ -512,7 +532,7 @@ public final class GameplayBlocks {
                     else if(pending.expectedState().equals("minecraft:smithing_table"))smithingOpens++;
                     else craftingOpens++;
                 }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
-                else{breaks++;if(!pending.creative())survivalBreaks++;}
+                else{breaks++;confirmedBreakAt=now;if(!pending.creative())survivalBreaks++;}
                 // A held Survival break can take many seconds by design.
                 if(pending.action()!=0||pending.creative())queueToConfirmation.elapsed(pending.at(),now);
                 if(worldBlocks&&renderChange(pending))waitingForFrame=pending;
@@ -548,7 +568,7 @@ public final class GameplayBlocks {
         try{
             var p=pending;if(!p.aim().fresh(System.currentTimeMillis(),now))throw new IllegalArgumentException("aim_expired_before_dispatch");
             var selected=select(client.world,client.player,p.aim(),p.action(),build.states.keySet());
-            if(!same(selected,p.selection())||!sameStack(client.player,p)||
+            if(!same(selected,p.selection())||!sameStack(client.player,p)||!chestChangeReady(client.world,p)||
                 (p.action()==1&&!GameplayBlocksPalette.samePlacementRequest(p.expectedState(),placementState(client.player,selected)))||
                 (p.action()==BLOCK_USE&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
             // Pinned CraftingTableBlock/AbstractFurnaceBlock/BarrelBlock.onUse return SUCCESS
@@ -561,20 +581,23 @@ public final class GameplayBlocks {
             // and runtime/evidence/barrel-source-20261117/.
             // interactBlock sends before returning (Yarn 1.21.1, runtime/evidence/
             // crafting-source-20261108/ClientPlayerInteractionManager.txt:544-560,651-679).
-            // Protect only this TNT cell from automatic priming while the packet
-            // is in flight. Zero dispatchedAt still forbids ledger confirmation.
-            if(p.action()==1&&GameplayBlocksPalette.tntState(p.expectedState())){
+            // Protect this TNT cell from automatic priming or the exact partner
+            // of a joining chest from premature reconciliation during send.
+            // A zero dispatchedAt still forbids ledger confirmation.
+            boolean tntPlacement=p.action()==1&&GameplayBlocksPalette.tntState(p.expectedState());
+            String sendCancelled=tntPlacement?"tnt_placement_cancelled":"chest_placement_cancelled";
+            if(tntPlacement||p.action()==1&&p.chestChange()!=null){
                 var before=intent.get();
                 sending=new Intent(p,0,true);
                 if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
-                    throw new IllegalArgumentException("tnt_placement_cancelled");
+                    throw new IllegalArgumentException(sendCancelled);
             }
             boolean accepted=p.action()!=0?client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit()).isAccepted():client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
             if(!accepted){finish(client,"vanilla_dispatch_rejected",false);return;}
             dispatchedAt=System.nanoTime();
             var sent=new Intent(p,dispatchedAt);
             if(sending==null)intent.set(sent);
-            else if(!intent.compareAndSet(sending,sent)){finish(client,"tnt_placement_cancelled",false);return;}
+            else if(!intent.compareAndSet(sending,sent)){finish(client,sendCancelled,false);return;}
             dispatched=true;queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
         finally{if(sending!=null)intent.compareAndSet(sending,null);}
@@ -657,7 +680,7 @@ public final class GameplayBlocks {
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
                 if(full||anvil(candidate)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
-                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.SMITHING_TABLE)){
+                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.BREWING_STAND)||candidate.getBlock() instanceof ChestBlock||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock?
@@ -823,7 +846,7 @@ public final class GameplayBlocks {
         return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -842,6 +865,44 @@ public final class GameplayBlocks {
         return state.isOf(Blocks.FURNACE)&&handler instanceof FurnaceScreenHandler ||
                state.isOf(Blocks.BLAST_FURNACE)&&handler instanceof BlastFurnaceScreenHandler ||
                state.isOf(Blocks.SMOKER)&&handler instanceof SmokerScreenHandler;
+    }
+    // Yarn 1.21.1+build.3 ChestBlock.getFacing (0..35) points at
+    // the other half. getInventory(...,false) rejects a blocked lid on
+    // either side, including the normal obstruction and cat checks.
+    private static boolean chestLidClear(World world,BlockPos target){
+        var state=world.getBlockState(target);
+        return !(state.getBlock() instanceof ChestBlock chest)||
+                ChestBlock.getInventory(chest,state,world,target,false)!=null;
+    }
+    private static boolean chestEntity(World world,BlockPos pos,BlockState state,BlockEntity entity){
+        return entity instanceof ChestBlockEntity chest&&!chest.isRemoved()&&chest.getWorld()==world&&
+                chest.getPos().equals(pos)&&chest.getCachedState().getBlock()==state.getBlock()&&chest.size()==27;
+    }
+    private boolean chestChangeReady(World world,Plan plan){
+        if(plan.action()==BLOCK_USE)return chestLidClear(world,plan.selection().target());
+        var change=plan.chestChange();
+        if(change==null)return true;
+        var pos=change.pos();
+        return GameplayChunks.loaded(world,pos)&&change.before().equals(build.states.get(cell(pos)))&&
+                change.before().equals(state(world,pos))&&chestEntity(world,pos,world.getBlockState(pos),world.getBlockEntity(pos));
+    }
+    private boolean chestHandler(World world,ServerPlayerEntity player,Plan plan,ScreenHandler handler){
+        if(!(handler instanceof GenericContainerScreenHandler menu)||menu.syncId<=0||!menu.canUse(player))return false;
+        var target=plan.selection().target();
+        var inventory=menu.getInventory();
+        var entity=serverBlockEntities.get(cell(target));
+        if(!(entity instanceof ChestBlockEntity chest)||entity!=world.getBlockEntity(target)||
+                !chestEntity(world,target,world.getBlockState(target),entity))return false;
+        var part=GameplayChests.part(plan.expectedState());
+        if(!part.joined())return menu.getRows()==3&&inventory==chest;
+        var other=part.neighbor(target);
+        var mate=serverBlockEntities.get(cell(other));
+        // Vanilla creates a new DoubleInventory wrapper when a pair opens.
+        // Check both original halves rather than comparing wrapper identity.
+        return menu.getRows()==6&&inventory instanceof DoubleInventory pair&&pair.size()==54&&
+                GameplayChunks.loaded(world,other)&&mate instanceof ChestBlockEntity neighbor&&mate!=entity&&
+                mate==world.getBlockEntity(other)&&chestEntity(world,other,world.getBlockState(other),mate)&&
+                part.mate().equals(state(world,other))&&pair.isPart(chest)&&pair.isPart(neighbor);
     }
     private static boolean brewingEntity(World world,BlockPos pos,BlockEntity entity){
         return entity instanceof BrewingStandBlockEntity stand&&!stand.isRemoved()&&stand.getWorld()==world&&
@@ -877,6 +938,7 @@ public final class GameplayBlocks {
             return handler instanceof EnchantmentScreenHandler enchanting&&enchanting.syncId>0&&
                     enchantingEntity(world,target,entity)&&entity==world.getBlockEntity(target)&&enchanting.canUse(player);
         }
+        if(GameplayChests.supported(plan.expectedState()))return chestHandler(world,player,plan,handler);
         if(GameplayBlocksPalette.brewingState(plan.expectedState())){
             // Inspected Yarn 1.21.1+build.3 BrewingStandBlock.onUse,
             // BrewingStandBlockEntity.createScreenHandler and
@@ -902,8 +964,10 @@ public final class GameplayBlocks {
         if(target.equals(position))return plan.expectedState();
         return GameplayHinges.lower(plan.expectedState())&&target.up().equals(position)?GameplayHinges.mate(plan.expectedState()):null;
     }
-    private static boolean doorConfirmed(World world,Plan plan,String actual){
+    private static boolean pairedCellsConfirmed(World world,Plan plan,String actual){
         var target=plan.selection().target();
+        var change=plan.chestChange();
+        if(change!=null&&(!GameplayChunks.loaded(world,change.pos())||!change.after().equals(state(world,change.pos()))))return false;
         if(plan.doorMate()!=null&&plan.action()==0)return world.getBlockState(plan.doorMate()).isAir();
         if(!GameplayHinges.door(actual))return true;
         var mate=GameplayHinges.lower(actual)?target.up():target.down();
@@ -969,6 +1033,17 @@ public final class GameplayBlocks {
                 throw new IllegalArgumentException("incomplete_door");
         }
         if(state.isOf(Blocks.BREWING_STAND)&&!brewingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_brewing_stand");
+        if(state.getBlock() instanceof ChestBlock){
+            if(!chestEntity(world,target,state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_chest");
+            var part=GameplayChests.part(stateName(state));
+            if(part==null)throw new IllegalArgumentException("unsupported_chest_state");
+            if(part.joined()){
+                var other=part.neighbor(target);
+                if(!cells.contains(cell(other))||!GameplayChunks.loaded(world,other)||!part.mate().equals(state(world,other))||
+                        !chestEntity(world,other,world.getBlockState(other),world.getBlockEntity(other)))
+                    throw new IllegalArgumentException("chest_partner_unavailable");
+            }
+        }
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
         if(state.isOf(Blocks.ENCHANTING_TABLE)&&!enchantingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_enchanting_table");
@@ -982,7 +1057,7 @@ public final class GameplayBlocks {
             if(server==null)server=source;if(server!=source)throw new IllegalStateException("Block server changed");
             var world=source.getOverworld();if(serverWorld==null)serverWorld=world;if(serverWorld!=world)throw new IllegalStateException("Block world changed");
             if(!serverInitialized){
-                reconcile(world,true);serverInitialized=true;
+                reconcile(world,true,null);serverInitialized=true;
             }
             var request=intent.get();long planId=0;boolean admitted=false;String reason="no_request",targetState="unknown";
             if(playerId!=null){var player=source.getPlayerManager().getPlayer(playerId);if(player==null||player.getWorld()!=world)throw new IllegalStateException("Block player changed");
@@ -999,7 +1074,7 @@ public final class GameplayBlocks {
                             reason=admitted?"admitted":"server_selection_or_stack_changed";
                         }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
                     }
-                    else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&doorConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
+                    else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&pairedCellsConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
                         if(plan.action()==BLOCK_USE){
                             if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
@@ -1012,6 +1087,10 @@ public final class GameplayBlocks {
                                 serverCells.remove(cell(target));serverBlockEntities.remove(cell(target));
                                 if(plan.doorMate()!=null)serverCells.remove(cell(plan.doorMate()));
                             }
+                            // A joined chest still owns two independent inventories.
+                            // Publish both actual states as a single ledger revision.
+                            var change=plan.chestChange();
+                            if(change!=null)serverCells.put(cell(change.pos()),state(world,change.pos()));
                             revision++;confirmed=plan.id();publishBuild();
                         }
                     }
@@ -1019,7 +1098,13 @@ public final class GameplayBlocks {
             }
             // Vanilla remains authoritative even if another allowed action (for
             // example a command) removes or changes an already-owned block.
-            reconcile(world,false);
+            // The server can receive interactBlock before the client exits
+            // that call. The neighbor already joined, but the new half has no
+            // ownership until dispatch succeeds and both halves are confirmed.
+            GameplayChests.Change joining=null;
+            if(request!=null&&request.sendingPlacement()&&request.plan().chestChange()!=null&&
+                    request.plan().expectedState().equals(targetState))joining=request.plan().chestChange();
+            reconcile(world,false,joining);
             if(anvils!=null)anvils.observe();
             tnt.observe(source);
             // All server mutations above replace the immutable ownership map.
@@ -1039,7 +1124,7 @@ public final class GameplayBlocks {
         var manager=world.getChunkManager();
         return manager.isChunkLoaded(group.x(),group.z())?manager.getWorldChunk(group.x(),group.z()):null;
     }
-    private void reconcile(ServerWorld world,boolean reopening){
+    private void reconcile(ServerWorld world,boolean reopening,GameplayChests.Change joining){
         boolean reconciled=false;
         for(var group:build.chunks){
             var chunk=loadedChunk(world,group);
@@ -1059,6 +1144,10 @@ public final class GameplayBlocks {
                 }
                 if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
                 boolean changed=!value.equals(entry.getValue());
+                if(changed&&joining!=null&&joining.matches(position,entry.getValue(),value)){
+                    retainBlockEntity(world,c);
+                    continue;
+                }
                 if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,reopening||returned))
                     throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
                 if((info.repeater||info.wire)&&!circuitSupport(world,position,serverCells,info.repeater))
@@ -1071,7 +1160,8 @@ public final class GameplayBlocks {
     }
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
-        if(!(furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
+        if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
+                furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.BARREL)&&entity instanceof BarrelBlockEntity||
                 state.isOf(Blocks.ENCHANTING_TABLE)&&enchantingEntity(world,position,entity)))throw new IllegalStateException("Owned block entity missing");
         var previous=serverBlockEntities.putIfAbsent(cell,entity);
@@ -1131,7 +1221,7 @@ public final class GameplayBlocks {
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
-        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("barrel_opens",barrelOpens);
+        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
@@ -1179,14 +1269,14 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
-        if(item.getBlock()==Blocks.BREWING_STAND){
-            // Even a factory-fresh brewing stand has container metadata.
+        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock() instanceof ChestBlock){
+            // Even a factory-fresh container can carry inventory metadata.
             // Compare against the registered stack, including its empty slots.
             var defaults=stack.getDefaultComponents();
             for(var type:List.of(DataComponentTypes.BLOCK_STATE,DataComponentTypes.BLOCK_ENTITY_DATA,
-                    DataComponentTypes.LOCK,DataComponentTypes.CONTAINER))
+                    DataComponentTypes.LOCK,DataComponentTypes.CONTAINER,DataComponentTypes.CONTAINER_LOOT))
                 if(!Objects.equals(stack.get(type),defaults.get(type)))
-                    throw new IllegalArgumentException("invalid_brewing_stand_override");
+                    throw new IllegalArgumentException("invalid_container_override");
         }
         if(item.getBlock()==Blocks.LADDER){
             if(selected.ground())throw new IllegalArgumentException("ladder_requires_support");

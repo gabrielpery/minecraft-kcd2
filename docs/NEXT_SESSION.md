@@ -67,6 +67,10 @@ check stays at 60 blocks. Use the fixed 256-cell fixture for shader replay.
 two-launch Minecraft test. [Two-cell doors](PROGRESS.md#double-height-doors)
 also passed placement and command-free reload in Minecraft.
 
+[Chests](PROGRESS.md#chests) and [brewing](PROGRESS.md#brewing-stands)
+passed two-launch Survival storage checks on isolated saves. See
+`scripts/Test-GameplayChests.ps1` and `scripts/Test-GameplayBrewing.ps1`.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

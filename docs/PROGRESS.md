@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Chests
+
+The Play guest now accepts dry regular and trapped chests. Minecraft
+renders the actual block entities, including their lids. A double chest
+requires matching, owned halves with the expected facing and partner,
+both on placement and on reload. MineCome confirms both changes together
+and checks the identity and size of the open inventory. Mining one side
+preserves the other chest. A held attack waits for a fresh target after
+a completed break.
+
+The Java build, launcher preflight and two actual Minecraft Survival
+runs of `scripts/Test-GameplayChests.ps1` passed. Each run used two
+processes. A plank above the far lid prevented opening the near side.
+After mining the plank, four inventory clicks put seven diamonds and
+16 cobblestone into opposite halves. Reopening required no commands.
+Mining the diamond side dropped one chest and seven diamonds. The
+remaining three-row menu held all 16 cobblestone. Checks require the
+server to observe those drops and track items after pickup. The fixture
+also verified the rendered layers and movement suppression in the menu.
+KCD2 input, trapped chest signals and trapped chest rendering remain
+untested in this check.
+
 ## Brewing stands
 
 Play admits the eight bottle configurations, checks the original stand

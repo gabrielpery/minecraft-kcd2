@@ -1820,6 +1820,25 @@ the connected check in an already loaded development world with its own
 temporary Minecraft save. Aiming and clicks are scripted in the guest.
 Use `-VerifyEvidenceDirectory` to check either set of saved results.
 
+## Chests
+
+Right-click a regular or trapped chest to open its 27 slots. To make
+a double chest, place a matching chest alongside the first, facing
+the same way. The two halves share one 54-slot screen. Sneak with
+a block selected to place it against a chest. Clear obstructions above
+both lids before opening. Press **E** or **Escape** to close.
+
+In Survival, an axe mines a chest and releases its own items. The
+other half stays in place with its own inventory. The Minecraft save
+stores the two inventories, and Minecraft renders the animated lids.
+Only dry placements are supported. Trapped chest power output still
+needs a separate circuit check.
+
+`scripts/Test-GameplayChests.ps1` starts two disposable Minecraft
+sessions. It covers a blocked lid, loading both halves, saving,
+reopening, mining one side and using the surviving chest. See
+[the verification results](PROGRESS.md#chests).
+
 ## Brewing
 
 Place a brewing stand and right-click it. Put blaze powder in the fuel
@@ -1871,8 +1890,8 @@ is open.
 All six barrel orientations and the open/closed model states use Minecraft's
 normal block renderer. Minecraft's block entity owns the contents; MineCome does
 not recreate or refill it when reopening a save. Survival mining uses the real
-tool and drops both the barrel and its remaining contents. Chests, double chests,
-shulker boxes, hoppers and other storage automation remain separate work.
+tool and drops both the barrel and its remaining contents. Shulker boxes, hoppers
+and storage automation remain separate work.
 
 `Test-GameplayStorage.ps1` automatically places a barrel, deposits and retrieves
 items through the real screen, closes/reopens it, saves, restarts the same world,

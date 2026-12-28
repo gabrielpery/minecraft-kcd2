@@ -53,7 +53,7 @@ final class GameplayBlocksLedger {
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
                 if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowed(surface,c)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
-            if(!validPairs(cells))throw new IOException("Unpaired saved door");
+            if(!validPairs(cells))throw new IOException("Unpaired saved door or chest");
             initialStates=Map.copyOf(cells);initial=Set.copyOf(cells.keySet());persistedRevision=initialRevision;
         }catch(RuntimeException error){throw new IOException("Invalid persistent block ledger",error);}
     }
@@ -86,6 +86,8 @@ final class GameplayBlocksLedger {
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        if(GameplayChests.supported(before)||GameplayChests.supported(after))
+            return !reopening&&GameplayChests.canSplit(before,after);
         if(GameplayLights.supported(before)||GameplayLights.supported(after))return GameplayLights.powerChange(before,after);
         if(GameplayBlocksPalette.ladderState(before)||GameplayBlocksPalette.ladderState(after))return false;
         if(GameplayHinges.supported(before)||GameplayHinges.supported(after))return GameplayHinges.reconcile(before,after);
@@ -111,6 +113,8 @@ final class GameplayBlocksLedger {
     static boolean validPairs(Map<Cell,String> cells){
         for(var entry:cells.entrySet()){
             String name=entry.getValue(),mate=GameplayHinges.mate(name);
+            var chest=GameplayChests.part(name);
+            if(chest!=null&&chest.joined()&&!chest.mate().equals(cells.get(new Cell(chest.neighbor(entry.getKey().pos())))))return false;
             if(mate==null)continue;
             var pos=entry.getKey().pos();
             if(!mate.equals(cells.get(new Cell(GameplayHinges.lower(name)?pos.up():pos.down()))))return false;
