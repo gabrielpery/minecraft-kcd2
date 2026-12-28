@@ -1,5 +1,20 @@
 # MineCome progress — 2026-12-28
 
+## Torches and lanterns
+
+Play uses the wall or floor state selected by Minecraft's torch item.
+Captured ground can support standing lights. An attached or hanging
+light requires a suitable Minecraft surface. The offline tests cover
+24 states, including lit and unlit redstone torches and dry lanterns.
+
+`scripts/Test-GameplayShapes.ps1 -Lights` passed with real Minecraft.
+A torch on ground at Y 64.6 placed at Y 65. The ladder and wall soul
+torch each had depth samples in front of their backing stone. Removing
+that stone also released the torch. A lantern remained after a restart
+and could be mined. The original slab and stair check also passed.
+Hanging lights and redstone torch behavior still need gameplay coverage.
+KCD2 lighting and visual acceptance are separate.
+
 ## Climbing
 
 Play accepts all four dry ladder orientations and verifies the actual

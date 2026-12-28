@@ -129,6 +129,7 @@ public final class GameplayBlocksTests {
         smithingOwnershipTests(root);
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
+        lightOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
@@ -348,6 +349,45 @@ public final class GameplayBlocksTests {
         var unknown=new GameplayBlocks.Aim(1,1,eye,direction,4.5,false,-1,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,unknown,3),"Unknown native obstruction cannot become a ground placement");
         check(!GameplayBlocks.terrainPrecedesBlock(1,ground,Double.NaN),"Invalid Minecraft distance cannot prefer terrain");
+    }
+    private static void lightOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("light-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var states=new HashSet<String>();
+        for(String type:List.of("minecraft:","minecraft:soul_")){
+            states.add(type+"torch");
+            states.add(type+"lantern[hanging=true,waterlogged=false]");
+            states.add(type+"lantern[hanging=false,waterlogged=false]");
+            for(String dir:List.of("east","west","north","south"))states.add(type+"wall_torch[facing="+dir+"]");
+        }
+        for(String dir:List.of("","wall_torch[facing=east,","wall_torch[facing=west,","wall_torch[facing=south,","wall_torch[facing=north,")){
+            String prefix="minecraft:redstone_"+(dir.isEmpty()?"torch[":dir);
+            String off=prefix+"lit=false]",on=prefix+"lit=true]";
+            states.add(off);states.add(on);
+            check(GameplayBlocksPalette.placementMatches(on,off)&&GameplayBlocksLedger.canReconcileChange(off,on,true),
+                    "Reopening may observe a redstone torch power transition");
+        }
+        check(states.size()==24&&GameplayBlocksPalette.blockIds().containsAll(GameplayLights.ITEMS),"All light variants are in the build palette");
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        int i=0;
+        for(String name:states){
+            check(GameplayBlocksPalette.supportsState(name)&&GameplayBlocksLedger.canReconcileChange(name,name,true),
+                    "Supported light: "+name);
+            layout.put(new GameplayBlocksLedger.Cell(i%5-2,64,i/5-2),name);i++;
+            for(String other:states){
+                boolean same=name.equals(other)||name.replace("lit=false","lit=true").equals(other.replace("lit=false","lit=true"));
+                check(GameplayBlocksLedger.canReconcileChange(name,other,false)==same&&GameplayBlocksPalette.placementMatches(name,other)==same,
+                        "Only the power bit of a redstone torch may change");
+            }
+        }
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Standing, wall and hanging lights reload");
+        for(String bad:List.of("minecraft:wall_torch","minecraft:wall_torch[facing=up]","minecraft:torch[lit=false]",
+                "minecraft:soul_lantern[hanging=false,waterlogged=true]","minecraft:lantern[hanging=true]",
+                "minecraft:redstone_wall_torch[facing=north]","minecraft:redstone_torch[lit=1]")){
+            check(!GameplayBlocksPalette.supportsState(bad),"Reject invalid light: "+bad);
+            reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(1,64,0),bad)),"Reject invalid light in a save");
+        }
     }
     private static void ladderOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("ladder-instance/saves"),root);

@@ -22,8 +22,12 @@ public abstract class GroundGrindstoneMixin {
     private void minecome$virtualFloor(CallbackInfoReturnable<Direction[]> cir){
         var context=(ItemPlacementContext)(Object)this;
         if(!context.canReplaceExisting()||context.getSide()!=Direction.UP)return;
-        if(context.getStack().isOf(Items.GRINDSTONE)){
-            if(!GameplaySession.grindstoneFloor(context))return;
+        // Torches and lanterns also use this order on a replaceable
+        // virtual ground cell. Give a direct ground hit floor priority.
+        var stack=context.getStack();
+        if(stack.isOf(Items.GRINDSTONE)||stack.isOf(Items.TORCH)||stack.isOf(Items.SOUL_TORCH)||
+                stack.isOf(Items.REDSTONE_TORCH)||stack.isOf(Items.LANTERN)||stack.isOf(Items.SOUL_LANTERN)){
+            if(!GameplaySession.directGroundHit(context))return;
         }else if(!(context.getStack().getItem() instanceof BlockItem item)||
                 !(item.getBlock() instanceof ButtonBlock||context.getStack().isOf(Items.LEVER))||
                 !GameplaySession.buttonFloor(context.getWorld(),context.getBlockPos()))return;

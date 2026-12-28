@@ -654,6 +654,11 @@ panel can open a wooden or copper door. Power either half to operate an iron
 door. Breaking either panel removes both. Use `scripts/Test-GameplayDoors.ps1`
 for the isolated placement, power and save recovery check.
 
+Place a normal, soul or redstone torch on the ground or a supported
+block face. Lanterns and soul lanterns stand on the ground or a block
+and can hang below a block. These lights use Minecraft block states.
+They do not cast light on KCD2 scenery.
+
 Attach a ladder to the solid side of a block you placed. Walk into the
 ladder to climb, hold Shift to stay at the current height and let go of
 both to slide down. The current terrain supports dry ladders.

@@ -86,6 +86,7 @@ final class GameplayBlocksLedger {
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        if(GameplayLights.supported(before)||GameplayLights.supported(after))return GameplayLights.powerChange(before,after);
         if(GameplayBlocksPalette.ladderState(before)||GameplayBlocksPalette.ladderState(after))return false;
         if(GameplayHinges.supported(before)||GameplayHinges.supported(after))return GameplayHinges.reconcile(before,after);
         if(GameplayBlocksPalette.repeaterState(before)||GameplayBlocksPalette.repeaterState(after))

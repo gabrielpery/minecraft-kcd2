@@ -10,6 +10,9 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
 import net.minecraft.block.LadderBlock;
+import net.minecraft.block.LanternBlock;
+import net.minecraft.state.property.Properties;
+import dev.minecome.terrain.mixin.GameplayTorchInvoker;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.enums.DoubleBlockHalf;
@@ -375,6 +378,7 @@ public final class GameplayBlocks {
             case "unsupported_placement_state" -> "Try a different orientation or support.";
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
+            case "light_requires_support" -> "Use the ground or a solid face for this light.";
             case "ladder_requires_support" -> "Attach a ladder to the side of a solid block.";
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
@@ -631,9 +635,11 @@ public final class GameplayBlocks {
         var target=BlockPos.ofFloored(point);
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
-            if(mountedSwitch(item.getBlock())){
+            boolean light=lightItem(item.getBlock());
+            if(light||mountedSwitch(item.getBlock())){
                 if(!GameplayBlocksLedger.allowed(surface,cell(target)))throw new IllegalArgumentException("outside_build_coverage_or_reach");
-                int y=GameplayBlocksLedger.buttonBaseY(surface.heightAt(target.getX()+.5,target.getZ()+.5));
+                double base=surface.heightAt(target.getX()+.5,target.getZ()+.5);
+                int y=light?GameplayBlocksLedger.surfaceBaseY(base):GameplayBlocksLedger.buttonBaseY(base);
                 target=target.withY(y);
                 groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
             }
@@ -662,7 +668,7 @@ public final class GameplayBlocks {
                 // the floored cell. Keep vanilla half/facing and obstruction
                 // rules; use the next grid cell only for a buried candidate.
                 double ground=Math.max(point.y,surface.heightAt(point.x,point.z));
-                if(!mountedSwitch(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
+                if(!light&&!mountedSwitch(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
                     target=target.up();
                     if(target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05)throw new IllegalArgumentException("terrain_covers_placement");
                     groundHit=new BlockHitResult(new Vec3d(point.x,target.getY(),point.z),Direction.UP,target,false);
@@ -734,9 +740,9 @@ public final class GameplayBlocks {
         publishBuild();
     }
     /** Captured cells contain AIR. Emulate the clicked top only for this
-     * player's grindstone on the active collision grid. Real block faces
+     * player's item on the active collision grid. Real block faces
      * already receive vanilla placement priority and bypass this path. */
-    public boolean grindstoneFloor(ItemPlacementContext context){
+    public boolean directGroundHit(ItemPlacementContext context){
         var world=context.getWorld();var player=context.getPlayer();var pos=context.getBlockPos();
         var grid=surface;boolean host=world instanceof net.minecraft.server.world.ServerWorld;
         if(!worldBlocks||closing||failure.get()!=null||player==null||context.getHand()!=Hand.MAIN_HAND||
@@ -745,6 +751,32 @@ public final class GameplayBlocks {
         return dev.minecome.terrain.GroundCollision.supports(world,grid,host)&&
                 GameplayBlocksLedger.allowed(grid,cell(pos))&&GameplayChunks.loaded(world,pos)&&world.getBlockState(pos).isAir()&&
                 pos.getY()==GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
+    }
+    private static boolean lightItem(Block block){
+        return block==Blocks.TORCH||block==Blocks.SOUL_TORCH||block==Blocks.REDSTONE_TORCH||block instanceof LanternBlock;
+    }
+    private static boolean standingLight(BlockState state){
+        return lightItem(state.getBlock())&&(!(state.getBlock() instanceof LanternBlock)||!state.get(LanternBlock.HANGING));
+    }
+    /** A virtual floor supports only an upright torch or a standing lantern.
+     * Leave real support, ceilings and walls to the vanilla neighbor checks. */
+    public boolean lightFloor(BlockState state,WorldView world,BlockPos pos){
+        var grid=surface;boolean host=world instanceof ServerWorld;
+        if(!worldBlocks||closing||failure.get()!=null||!standingLight(state)||
+                (host?server==null||!server.isOnThread()||world!=serverWorld:
+                    !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
+        if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
+                !GameplayChunks.loaded(world,pos)||pos.getY()!=GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !world.getBlockState(pos.down()).isAir())return false;
+        var here=world.getBlockState(pos);
+        if(here.isAir()){
+            var player=host?serverPlayer:clientPlayer;
+            return player instanceof PlayerEntity owner&&owner.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock()==state.getBlock();
+        }
+        if(!here.isOf(state.getBlock())||!standingLight(here))return false;
+        if(GameplayLights.supported(build.states.get(cell(pos))))return true;
+        var p=intent.get();
+        return p!=null&&p.plan().action()==1&&GameplayLights.supported(placementAt(p.plan(),pos));
     }
     /** Only the lower half may stand on virtual ground. Upper halves
      * always need their real matching lower, including during a reload. */
@@ -1163,8 +1195,26 @@ public final class GameplayBlocks {
         // See runtime/evidence/block-shapes-source-20261106.
         var context=new ItemPlacementContext(player,Hand.MAIN_HAND,stack,selected.hit());
         if(!context.canPlace())throw new IllegalArgumentException("occupied_target");
-        var state=item.getBlock().getPlacementState(context);
+        boolean light=lightItem(item.getBlock());
+        if(light&&stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_light_override");
+        var state=light&&item instanceof GameplayTorchInvoker torch?torch.minecome$torchState(context):item.getBlock().getPlacementState(context);
+        if(light&&state==null)throw new IllegalArgumentException("light_requires_support");
         if(state==null||!state.canPlaceAt(player.getWorld(),context.getBlockPos())||!player.getWorld().canPlace(state,context.getBlockPos(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");
+        if(light){
+            // Yarn WallTorchBlock, WallRedstoneTorchBlock and LanternBlock
+            // attach in different directions. Validate the winning state.
+            var target=selected.target();
+            if(selected.ground()){
+                if(!lightFloor(state,player.getWorld(),target))throw new IllegalArgumentException("light_requires_support");
+            }else{
+                var support=state.contains(Properties.HORIZONTAL_FACING)?
+                        target.offset(state.get(Properties.HORIZONTAL_FACING).getOpposite()):
+                        standingLight(state)?target.down():target.up();
+                var owner=build.states.get(cell(support));
+                if(owner==null||!GameplayChunks.loaded(player.getWorld(),support)||!owner.equals(state(player.getWorld(),support)))
+                    throw new IllegalArgumentException("light_requires_support");
+            }
+        }
         if(state.isOf(Blocks.LADDER)){
             // Inspected LadderBlock.canPlaceAt and getPlacementState in
             // Yarn 1.21.1+build.3. A side other than the one clicked can

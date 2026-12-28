@@ -357,9 +357,13 @@ public final class GameplaySession {
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.buttonFloor(world,pos);
     }
-    public static boolean grindstoneFloor(net.minecraft.item.ItemPlacementContext context){
+    public static boolean lightFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
-        return blocks!=null&&blocks.grindstoneFloor(context);
+        return blocks!=null&&blocks.lightFloor(state,world,pos);
+    }
+    public static boolean directGroundHit(net.minecraft.item.ItemPlacementContext context){
+        var s=active;var blocks=s==null?null:s.blocks;
+        return blocks!=null&&blocks.directGroundHit(context);
     }
     public static dev.minecome.gameplay.GameplayAnvilGravity anvils(){
         var s=active;
