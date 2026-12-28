@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-28
 
+## Portable storage
+
+Play now supports 17 shulker box variants in six orientations and dry
+Ender chests in four orientations. Shulker boxes use the actual handler,
+renderer, animated lid test and mined item component. Ender chests use
+the player's inventory and verify its active chest and menu on the
+server. Nonstandard block-entity overrides, nested boxes and extra filled
+slots are rejected before placement.
+
+The block suite passed 148,291 assertions. In real Minecraft Survival,
+`Test-GameplayPortable.ps1` deposited seven diamonds, refused nesting and
+mined a filled cyan box. The second launch placed the recovered box
+elsewhere and retrieved all 16 emeralds from its last slot. Another Ender
+chest held the original seven diamonds. Stacking an undyed box above the
+cyan box blocked the lower lid. Nine HUD and world captures matched the
+expected screen types and block counts. The save and controls shut down
+cleanly on both launches. The existing single and double chest regression
+also passed across save and reopen. Evidence in
+`gameplay-portable-20261228-124410-2802951b248a4a5bb21ec0a55f1bf158` and
+`gameplay-chests-20261228-124523-eb7499d7e88748298dfd4543ca3dac67`.
+
+The isolated checks exclude KCD2 input and final composition. See
+[storage controls](GAMEPLAY_SESSION.md#shulker-boxes-and-ender-chests).
+
 ## Thrown tridents
 
 Play sends main-hand trident charges and releases through Minecraft. The

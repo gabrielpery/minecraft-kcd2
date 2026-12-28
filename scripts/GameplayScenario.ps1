@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','cooling','heat','travel','portable','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -48,10 +48,11 @@ function Invoke-MineComeGameplayScenario {
      !$f.actual_minecraft -or !$f.standalone_scripted -or $f.native_input_verified -or $f.live_kcd_verified -or $f.position_writes_used -or
      $f.direct_command_api_used -or $f.direct_world_inventory_entity_writes -or $f.world_id -cne $s.world_id -or
      $s.kcd_movement_connected -or $s.host_command_typing_verified){throw "Scenario verification scope differs in $currentPhase."}
+  $blockedLids=if($currentPhase -ceq 'portable-reopen'){1}else{0}
   if($m.failure -or !$m.cleanup_complete -or !$m.controls_released -or !$m.terrain_cells_valid -or
      $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
      $b.failure -or $b.pending -or !$b.cleanup_complete -or !$b.controls_released -or
-     $b.rejections -ne 0 -or $b.cancellations -ne 0 -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
+     $b.rejections -ne $blockedLids -or $b.cancellations -ne 0 -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
      $b.persisted_revision -ne $b.revision -or
      $b.food_use.starts -ne 0 -or $b.food_use.server_consumptions -ne 0 -or !$b.food_use.controls_released -or $b.food_use.server_using_item){
    throw "Scenario controller, terrain or cleanup differs in $currentPhase."

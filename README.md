@@ -101,6 +101,11 @@ checks facing and applies shield wear. [The shield check](docs/GAMEPLAY_SESSION.
 covers melee, arrows and breakage in an isolated Minecraft world. Live NPC
 shield testing is still pending.
 
+To throw a [trident](docs/PROGRESS.md#thrown-tridents), hold right-click
+for at least half a second and release. Collect it where it lands or use
+Loyalty to bring it back. Riptide is unavailable. Throws, damage, pickup
+and a save during flight passed in Minecraft with simulated host contacts.
+
 To use a bow, hold right-click to draw and
 release to fire. Arrows test their actual flight segments against KCD2 scenery
 and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
@@ -208,6 +213,11 @@ Redstone power pauses the transfer.
 [Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
 matching chests side by side for a 54-slot inventory. Clear both lids
 to open it. Breaking one side leaves the other half and its items in place.
+
+[Shulker boxes and Ender chests](docs/GAMEPLAY_SESSION.md#shulker-boxes-and-ender-chests)
+each hold 27 stacks. Mine a filled shulker box to carry its contents.
+Place Ender chests in different locations to access the same personal
+inventory. Both passed isolated Survival checks across two launches.
 
 [Brewing stands](docs/GAMEPLAY_SESSION.md#brewing) keep their
 bottles, fuel and progress between Play sessions. Hoppers, chests and

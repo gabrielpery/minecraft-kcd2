@@ -177,7 +177,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,finalStrike;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -631,6 +631,8 @@ public final class GameplayBlocks {
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
                     else if(GameplayBlocksPalette.hopperState(pending.expectedState()))hopperOpens++;
+                    else if(GameplayPortableStorage.enderChest(pending.expectedState()))enderChestOpens++;
+                    else if(GameplayPortableStorage.shulker(pending.expectedState()))shulkerOpens++;
                     else if(GameplayChests.joined(pending.expectedState()))doubleChestOpens++;
                     else if(GameplayChests.supported(pending.expectedState()))chestOpens++;
                     else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
@@ -832,7 +834,7 @@ public final class GameplayBlocks {
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
                 if(full||anvil(candidate)||candidate.getBlock() instanceof BedBlock||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
-                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||candidate.isOf(Blocks.SMITHING_TABLE)){
+                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(candidate.getBlock())||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof BedBlock?
@@ -1326,7 +1328,7 @@ public final class GameplayBlocks {
         return state.getBlock() instanceof BedBlock||state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(state.getBlock())||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -1351,6 +1353,7 @@ public final class GameplayBlocks {
     // either side, including the normal obstruction and cat checks.
     private static boolean chestLidClear(World world,BlockPos target){
         var state=world.getBlockState(target);
+        if(GameplayPortableInventory.block(state.getBlock()))return GameplayPortableInventory.lid(world,target,state);
         return !(state.getBlock() instanceof ChestBlock chest)||
                 ChestBlock.getInventory(chest,state,world,target,false)!=null;
     }
@@ -1436,6 +1439,8 @@ public final class GameplayBlocks {
             return handler instanceof EnchantmentScreenHandler enchanting&&enchanting.syncId>0&&
                     enchantingEntity(world,target,entity)&&entity==world.getBlockEntity(target)&&enchanting.canUse(player);
         }
+        if(GameplayPortableStorage.supported(plan.expectedState()))
+            return GameplayPortableInventory.menu(world,target,player,serverBlockEntities.get(cell(target)),handler);
         if(GameplayChests.supported(plan.expectedState()))return chestHandler(world,player,plan,handler);
         boolean hopper=GameplayBlocksPalette.hopperState(plan.expectedState());
         if(hopper||GameplayBlocksPalette.brewingState(plan.expectedState())){
@@ -1611,6 +1616,9 @@ public final class GameplayBlocks {
         if(state.isOf(Blocks.COMPARATOR)&&!comparatorEntity(world,target,world.getBlockEntity(target)))
             throw new IllegalArgumentException("missing_vanilla_comparator");
         if(state.isOf(Blocks.HOPPER)&&!hopperEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_hopper");
+        if(GameplayPortableInventory.block(state.getBlock())&&
+           !GameplayPortableInventory.entity(world,target,state,world.getBlockEntity(target)))
+            throw new IllegalArgumentException("missing_vanilla_portable_storage");
         if(state.getBlock() instanceof ChestBlock){
             if(!chestEntity(world,target,state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_chest");
             var part=GameplayChests.part(stateName(state));
@@ -1782,6 +1790,7 @@ public final class GameplayBlocks {
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
         if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
+                GameplayPortableInventory.entity(world,position,state,entity)||
                 GameplayBedAccess.entity(world,position,state,entity)||
                 furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
@@ -1848,7 +1857,7 @@ public final class GameplayBlocks {
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("bed_uses",bedUses);j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
-        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
+        j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("ender_chest_opens",enderChestOpens);j.addProperty("shulker_opens",shulkerOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
@@ -1907,13 +1916,17 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
-        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock() instanceof ChestBlock){
+        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock() instanceof ChestBlock||
+           GameplayPortableInventory.block(item.getBlock())){
             // Even a factory-fresh container can carry inventory metadata.
             // Compare against the registered stack, including its empty slots.
             var defaults=stack.getDefaultComponents();
             for(var type:List.of(DataComponentTypes.BLOCK_STATE,DataComponentTypes.BLOCK_ENTITY_DATA,
                     DataComponentTypes.LOCK,DataComponentTypes.CONTAINER,DataComponentTypes.CONTAINER_LOOT))
-                if(!Objects.equals(stack.get(type),defaults.get(type)))
+                if(type==DataComponentTypes.CONTAINER&&item.getBlock() instanceof net.minecraft.block.ShulkerBoxBlock){
+                    if(!GameplayPortableInventory.regularBoxContents(stack))
+                        throw new IllegalArgumentException("invalid_shulker_contents");
+                }else if(!Objects.equals(stack.get(type),defaults.get(type)))
                     throw new IllegalArgumentException("invalid_container_override");
         }
         if(item.getBlock() instanceof net.minecraft.block.SaplingBlock){

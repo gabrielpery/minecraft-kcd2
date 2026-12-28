@@ -160,6 +160,7 @@ public final class GameplayBlocksTests {
         blockToolTests();
         waterTests(root);
         chestOwnershipTests(root);
+        portableStorageTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
         miningTimingTests();
@@ -567,6 +568,70 @@ public final class GameplayBlocksTests {
                 check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
             }
         }
+    }
+    private static void portableStorageTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("portable-storage-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        var ids=new TreeSet<>(Set.of("minecraft:ender_chest","minecraft:shulker_box"));
+        for(String color:List.of("black","blue","brown","cyan","gray","green","light_blue","light_gray",
+                "lime","magenta","orange","pink","purple","red","white","yellow"))
+            ids.add("minecraft:"+color+"_shulker_box");
+        check(ids.equals(GameplayPortableStorage.ITEMS)&&GameplayBlocksPalette.blockIds().containsAll(ids),
+                "Ender chest, plain box and sixteen dyed shulkers are selectable");
+        for(String id:ids){
+            boolean ender=id.equals("minecraft:ender_chest");
+            check(GameplayBlocksPalette.supportsBlock(id)&&!GameplayBlocksPalette.materialIds().contains(id)&&
+                    GameplayPortableStorage.shulkerItem(id)==!ender&&!GameplayBlocksPalette.supportsState(id),
+                    "Inventory item requires a separate oriented state "+id);
+            for(String side:List.of("up","down","north","east","south","west")){
+                String state=id+"[facing="+side+(ender?",waterlogged=false]":"]");
+                if(ender&&(side.equals("up")||side.equals("down"))){
+                    check(!GameplayBlocksPalette.supportsState(state)&&!GameplayPortableStorage.enderChest(state),
+                            "An Ender chest must face horizontally");
+                    continue;
+                }
+                check(GameplayPortableStorage.supported(state)&&GameplayPortableStorage.enderChest(state)==ender&&
+                        GameplayPortableStorage.shulker(state)==!ender&&!GameplayPortableStorage.shulkerItem(state)&&
+                        !GameplayBlocksPalette.supportsBlock(state)&&!GameplayChests.supported(state)&&!GameplayWater.carrier(state),
+                        "Classify single dry storage separately from item IDs and joining chests "+state);
+                check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.containerState(state)&&
+                        GameplayBlocksPalette.requiresBlockEntity(state)&&GameplayBlocksPalette.sameContainer(state,state)&&
+                        GameplayBlocksLedger.canReconcileChange(state,state,true),"Persist exact storage state "+state);
+                String rotated=state.replace("facing="+side,side.equals("north")?"facing=south":"facing=north");
+                String other=ender?"minecraft:chest[facing="+side+",type=single,waterlogged=false]":
+                        (id.equals("minecraft:shulker_box")?"minecraft:purple_shulker_box":"minecraft:shulker_box")+"[facing="+side+"]";
+                for(String replacement:List.of(rotated,other,"minecraft:stone")){
+                    check(!GameplayBlocksPalette.sameContainer(state,replacement)&&
+                            !GameplayBlocksPalette.placementMatches(state,replacement)&&
+                            !GameplayBlocksLedger.canReconcileChange(state,replacement,false)&&
+                            !GameplayBlocksLedger.canReconcileChange(state,replacement,true),
+                            "Rotation, colour and container substitutions must be explicit "+state);
+                }
+                int i=layout.size();
+                layout.put(new GameplayBlocksLedger.Cell(i%8-4,64+i/64,i/8%8-4),state);
+            }
+        }
+        check(layout.size()==106,"Four Ender chest orientations and six for each of seventeen shulkers");
+        check(!GameplayPortableStorage.supported(null)&&!GameplayPortableStorage.enderChest(null)&&
+                !GameplayPortableStorage.shulker(null)&&!GameplayPortableStorage.shulkerItem(null),
+                "Missing storage state or item ID is never selectable");
+        for(String invalid:List.of("minecraft:ender_chest[facing=north]","minecraft:ender_chest[facing=south,waterlogged=true]",
+                "minecraft:ender_chest[facing=east,type=single,waterlogged=false]","minecraft:ender_chest[waterlogged=false,facing=west]",
+                "minecraft:ender_chest[facing=north,waterlogged=False]","minecraft:shulker_box[facing=up,waterlogged=false]",
+                "minecraft:shulker_box[facing=down,waterlogged=true]","minecraft:shulker_box[facing=north,facing=north]",
+                "minecraft:shulker_box[facing=diagonal]","minecraft:shulker_box[facing=UP]","minecraft:shulker_box[facing=up ]",
+                "minecraft:shulker_box[facing=up,open=true]","minecraft:shulker_box[]","minecraft:light_grey_shulker_box",
+                "minecraft:light_grey_shulker_box[facing=up]","other:red_shulker_box","other:red_shulker_box[facing=west]")){
+            check(!GameplayPortableStorage.supported(invalid)&&!GameplayPortableStorage.shulkerItem(invalid)&&
+                    !GameplayBlocksPalette.supportsBlock(invalid)&&!GameplayBlocksPalette.supportsState(invalid)&&
+                    !GameplayBlocksPalette.containerState(invalid)&&!GameplayBlocksPalette.requiresBlockEntity(invalid),
+                    "Reject malformed storage "+invalid);
+            reject(()->ledger.persist(1,Map.of(layout.firstKey(),invalid)),"Invalid storage cannot enter the save");
+        }
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),
+                "All portable storage states survive a single save and reopen");
     }
     private static void waterTests(Path root)throws Exception{
         check(!GameplayBlocksPalette.supportsBlock("minecraft:lava"),"Only a bucket can place lava");

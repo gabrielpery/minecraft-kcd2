@@ -39,7 +39,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof ShulkerBoxScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
@@ -188,7 +188,14 @@ final class HudVanillaUiAdapter {
         // Inspected runtime/evidence/furnace-source-20261108/FurnaceScreen.txt.
         if(current instanceof AbstractFurnaceScreen<?> furnace && (furnace.getScreenHandler()!=client.player.currentScreenHandler || furnace.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Furnace screen handler ownership changed");
-        // Yarn 1.21.1+build.3 BarrelBlockEntity and ChestBlock use the
+        // ShulkerBoxScreen owns its own handler type, with 27 box slots
+        // followed by the 36 player slots. Keep it in ordinary pointer mode.
+        if(current instanceof ShulkerBoxScreen shulker){
+            var menu=shulker.getScreenHandler();
+            if(menu!=client.player.currentScreenHandler||menu.syncId<=0||menu.slots.size()!=63)
+                throw new IllegalStateException("Shulker box screen ownership changed");
+        }
+        // Yarn 1.21.1+build.3 BarrelBlockEntity, Ender chest and ChestBlock use the
         // vanilla 9x3 or 9x6 handler. Its inventory precedes the player's.
         if(current instanceof GenericContainerScreen container){
             var h=container.getScreenHandler();int rows=h.getRows();

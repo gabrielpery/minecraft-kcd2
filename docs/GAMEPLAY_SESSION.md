@@ -1949,6 +1949,26 @@ Play tracks the outlet and powered state. The
 [automated Survival check](PROGRESS.md#hoppers) covers a hopper pointing
 down into a single chest.
 
+## Shulker boxes and Ender chests
+
+Place a shulker box or Ender chest on captured ground or against a block.
+Right-click to open it, move items with the mouse and press E to close.
+Leave the lid clear. A shulker box opens away from the face you placed it
+against. Sneak while placing another block on the container.
+
+- A shulker box holds 27 stacks. Fill it, close it, mine it, collect the
+  dropped item and place it elsewhere. The contents travel with the item.
+  Each of the 16 dyed colours and the undyed box is supported. A shulker
+  box cannot go inside another shulker box.
+- An Ender chest accesses 27 slots belonging to your Minecraft player.
+  Any other Ender chest in the same Play save opens the same inventory.
+  Use a Silk Touch pickaxe to collect the chest itself. Place dry chests
+  with open space above.
+
+`scripts/Test-GameplayPortable.ps1` checks both storage types in Survival
+across two launches using an isolated save. The second launch checks item
+counts and slot contents without supplying more items.
+
 ## Chests
 
 Right-click a regular or trapped chest to open its 27 slots. To make

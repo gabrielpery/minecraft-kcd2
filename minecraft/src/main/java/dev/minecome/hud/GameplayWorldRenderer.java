@@ -12,6 +12,9 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.block.entity.EnderChestBlockEntity;
+import net.minecraft.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.block.entity.BedBlockEntity;
 import net.minecraft.block.entity.PistonBlockEntity;
 import net.minecraft.block.ChestBlock;
@@ -292,11 +295,13 @@ public final class GameplayWorldRenderer {
                 if(state.isOf(Blocks.WATER))continue;
             }
             boolean chest=state.getBlock() instanceof ChestBlock,bed=state.getBlock() instanceof BedBlock;
+                boolean ender=state.isOf(Blocks.ENDER_CHEST),shulker=state.getBlock() instanceof ShulkerBoxBlock;
+                boolean entityModel=chest||bed||ender||shulker;
             boolean moving=state.isOf(Blocks.MOVING_PISTON);
-            if(!chest&&!bed&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
+            if(!entityModel&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
-            if(side&&!moving&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
+            if(side&&!moving&&!shulker&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
                     pass.cubes.computeIfAbsent(state,key->fitsCube(client,key,random))){
                 pass.culled++;
                 continue;
@@ -325,12 +330,15 @@ public final class GameplayWorldRenderer {
                     }
                     continue;
                 }
-                if(chest||bed){
+                if(entityModel){
                     // Yarn 1.21.1+build.3 BedBlockEntityRenderer.render
                     // selects the colored head or foot from the world state.
-                    // ChestBlock likewise delegates to its entity renderer.
+                    // ChestBlockEntityRenderer also draws Ender chests.
+                    // ShulkerBoxBlockEntityRenderer uses the real box colour,
+                    // orientation and lid animation, including its extended lid.
                     var entity=client.world.getBlockEntity(pos);
-                    if((chest&&entity instanceof ChestBlockEntity||bed&&entity instanceof BedBlockEntity)&&
+                    if((chest&&entity instanceof ChestBlockEntity||bed&&entity instanceof BedBlockEntity||
+                        ender&&entity instanceof EnderChestBlockEntity||shulker&&entity instanceof ShulkerBoxBlockEntity)&&
                             drawEntity(client,entity,state,origin,matrices,tickDelta)){
                         pass.first(i);
                         rendered++;
