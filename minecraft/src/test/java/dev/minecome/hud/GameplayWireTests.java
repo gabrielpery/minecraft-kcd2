@@ -246,6 +246,24 @@ public final class GameplayWireTests {
         for(var corner:java.util.List.of(new Vec3d(-.035,.95,5.5),new Vec3d(.5,1.25,5.5))){
             check(table.stream().anyMatch(t->java.util.Arrays.stream(t.planes()).allMatch(n->n.dotProduct(corner)>0)));
         }
+        // The destination can be outside the visible part of a panel while
+        // its incoming payload or head rod is inside. Check both ends of
+        // each axis without a running game or a mutable client block entity.
+        var sweep=new GameplayBlockViews.Planner();
+        var target=new BlockPos(0,0,6);
+        for(var direction:net.minecraft.util.math.Direction.values())for(boolean moving:new boolean[]{true,false}){
+            var pad=GameplayBlockViews.Pad.piston(direction.getAxis(),moving);
+            var axis=Vec3d.of(direction.getVector());
+            double reach=moving?1:.25;
+            var endpoint=Vec3d.ofCenter(target).add(axis.multiply(.499+reach));
+            var clipped=Vec3d.ofCenter(target).add(axis.multiply(.5+reach*.5));
+            var plane=new Vec3d[]{axis};
+            check(!GameplayBlockViews.visible(plane,target,clipped,true));
+            check(GameplayBlockViews.visible(plane,target,clipped,true,pad));
+            sweep.prepareGeometry(java.util.List.of(target),p->false,p->pad);
+            check(sweep.project(view).stream().anyMatch(t->t.face().column()==2&&
+                java.util.Arrays.stream(t.planes()).allMatch(n->n.dotProduct(endpoint)>0)));
+        }
         var near=GameplayBlockViews.pack(view,java.util.List.of(net.minecraft.util.math.BlockPos.ORIGIN));
         check(near.size()==5);
         for(var t:near)check(t.left()==0&&t.bottom()==0&&t.right()==1024&&t.top()==1024);

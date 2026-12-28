@@ -279,7 +279,7 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayWater.state(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -370,7 +370,7 @@ public final class GameplayBlocksPalette {
         var ids=new TreeSet<>(MATERIALS);
         for(var group:List.of(GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of(BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }

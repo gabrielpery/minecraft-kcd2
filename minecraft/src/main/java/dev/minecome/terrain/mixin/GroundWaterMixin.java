@@ -24,7 +24,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class GroundWaterMixin {
     @Inject(method="onScheduledTick",at=@At("HEAD"),cancellable=true)
     private void minecome$holdWhileOpening(World level,BlockPos pos,FluidState state,CallbackInfo ci){
-        if((Object)this instanceof WaterFluid&&GameplaySession.deferWater(level)){
+        if((Object)this instanceof WaterFluid&&GameplaySession.deferWorldUpdates(level)){
             level.scheduleFluidTick(pos,state.getFluid(),5);
             ci.cancel();
         }
@@ -33,21 +33,21 @@ public abstract class GroundWaterMixin {
     @Inject(method="canFill",at=@At("HEAD"),cancellable=true)
     private void minecome$waterSpace(BlockView level,BlockPos pos,BlockState state,Fluid fluid,CallbackInfoReturnable<Boolean> cir){
         if(!((Object)this instanceof WaterFluid))return;
-        var controller=GameplaySession.waterController();
+        var controller=GameplaySession.worldController();
         if(controller!=null&&!controller.waterSpace(level,pos,state))cir.setReturnValue(false);
     }
 
     @Inject(method="flow",at=@At("HEAD"),cancellable=true)
     private void minecome$beforeFlow(WorldAccess level,BlockPos pos,BlockState state,Direction direction,FluidState next,CallbackInfo ci){
         if(!((Object)this instanceof WaterFluid))return;
-        var controller=GameplaySession.waterController();
+        var controller=GameplaySession.worldController();
         if(controller!=null&&!controller.waterFlow(level,pos,state,direction))ci.cancel();
     }
 
     @Inject(method="flow",at=@At("RETURN"))
     private void minecome$afterFlow(WorldAccess level,BlockPos pos,BlockState state,Direction direction,FluidState next,CallbackInfo ci){
         if(!((Object)this instanceof WaterFluid))return;
-        var controller=GameplaySession.waterController();
+        var controller=GameplaySession.worldController();
         if(controller!=null)controller.waterAdded(level,pos,direction);
     }
 }

@@ -605,7 +605,7 @@ a repeater on the middle one and a lamp on the last one. The repeater
 sends power away from you. Right-click it to cycle through the four delays.
 Powering a second repeater pointing into its side locks its current output.
 Removing the side signal lets the first repeater follow its input again.
-Comparators and pistons remain unsupported. TNT keeps its separate ignition rules.
+TNT keeps its separate ignition rules. Comparators are not supported yet.
 
 `./scripts/Test-GameplayRedstone.ps1` uses an isolated actual Minecraft
 world and reopens it. It verifies the installed state space, lamp and
@@ -614,6 +614,24 @@ Add `-Repeaters` for the two-repeater circuit, locked save and recovery,
 and the bare-ground rejection. Both tests run hidden without KCD2 or
 physical input. For an offline check of a captured run use
 `-VerifyEvidenceDirectory <folder>` with the same mode.
+
+### Pistons
+
+Try `/give @s sticky_piston`, `/give @s stone` and
+`/give @s redstone_block`. Place the piston facing you and put stone
+on its front. Put the redstone block on top of the base. Break the
+power block to pull the stone back. A regular piston leaves it out.
+Leave space for the moving blocks and room for the head in your build.
+
+Minecraft computes the move, including its twelve-block limit. The
+bridge accepts owned building materials with clear destinations above
+the captured floor. It rejects a push that would destroy a component,
+move a container or leave the captured terrain. The base and head of an
+extended piston are saved as a pair. A temporary moving block cannot be
+placed from the hotbar.
+
+`./scripts/Test-GameplayPiston.ps1` runs a disposable push and pull test
+with a restart, a two-block line and a blocked extension at the edge.
 
 ### Other supported blocks
 

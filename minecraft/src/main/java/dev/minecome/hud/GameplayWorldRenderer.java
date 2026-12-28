@@ -12,6 +12,7 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.block.entity.PistonBlockEntity;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
@@ -273,10 +274,11 @@ public final class GameplayWorldRenderer {
                 continue;
             }
             boolean chest=state.getBlock() instanceof ChestBlock;
-            if(!chest&&state.getRenderType()!=BlockRenderType.MODEL)continue;
+            boolean moving=state.isOf(Blocks.MOVING_PISTON);
+            if(!chest&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
-            if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
+            if(side&&!moving&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
                     pass.cubes.computeIfAbsent(state,key->fitsCube(client,key,random))){
                 pass.culled++;
                 continue;
@@ -284,6 +286,19 @@ public final class GameplayWorldRenderer {
             matrices.push();
             try {
                 matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
+                if(moving){
+                    // Yarn 1.21.1+build.3 PistonBlockEntityRenderer.render
+                    // (13..343) supplies the payload, moving head and retracting
+                    // base at the vanilla tick interpolation. It disables its
+                    // brightness cache before returning. Restore our outer pass.
+                    if(client.world.getBlockEntity(pos) instanceof PistonBlockEntity piston&&
+                            drawEntity(client,piston,state,origin,matrices,tickDelta)){
+                        if(pass.size()>1)BlockModelRenderer.enableBrightnessCache();
+                        pass.first(i);
+                        rendered++;
+                    }
+                    continue;
+                }
                 if(chest){
                     // Yarn 1.21.1+build.3 ChestBlock.getRenderType returns
                     // ENTITYBLOCK_ANIMATED. Only the actual client entity

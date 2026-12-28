@@ -25,14 +25,14 @@ public abstract class GameplayBucketMixin {
             "Lnet/minecraft/item/BucketItem;raycast(Lnet/minecraft/world/World;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/world/RaycastContext$FluidHandling;)Lnet/minecraft/util/hit/BlockHitResult;"))
     private BlockHitResult minecome$bucketAim(World world,PlayerEntity player,RaycastContext.FluidHandling handling,
                                                Operation<BlockHitResult> vanilla){
-        var controller=GameplaySession.waterController();
+        var controller=GameplaySession.worldController();
         var hit=controller==null?null:controller.bucketAim(world,player,handling);
         return hit!=null?hit:vanilla.call(world,player,handling);
     }
 
     @Inject(method="use",at=@At("RETURN"))
     private void minecome$bucketResult(World world,PlayerEntity player,Hand hand,CallbackInfoReturnable<TypedActionResult<ItemStack>> result){
-        var controller=GameplaySession.waterController();
+        var controller=GameplaySession.worldController();
         if(controller!=null&&!world.isClient&&hand==Hand.MAIN_HAND)
             controller.bucketResult(world,player,result.getReturnValue().getResult().isAccepted());
     }

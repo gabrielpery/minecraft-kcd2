@@ -153,10 +153,53 @@ public final class GameplayBlocksTests {
         repeaterTests();
         hingeTests();
         doorTests(root);
+        pistonTests(root);
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
     }
+    private static void pistonTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("piston-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var base=new GameplayBlocksLedger.Cell(0,65,0);
+        reject(()->ledger.persist(1,Map.of(new GameplayBlocksLedger.Cell(0,63,0),
+            "minecraft:piston[extended=false,facing=up]")),"No piston below the sampled floor");
+        int rev=0;
+        check(!GameplayBlocksPalette.supportsBlock("minecraft:piston_head")&&
+            !GameplayBlocksPalette.supportsBlock("minecraft:moving_piston"),"Only the base has a placeable item");
+        for(String name:List.of("piston","sticky_piston")){
+            var id="minecraft:"+name;
+            check(GameplayBlocksPalette.supportsBlock(id),"Piston base missing");
+            for(var dir:net.minecraft.util.math.Direction.values()){
+                var cell=new GameplayBlocksLedger.Cell(base.pos().offset(dir));
+                String kind=name.equals("piston")?"normal":"sticky";
+                String folded=id+"[extended=false,facing="+dir.asString()+"]";
+                String active=folded.replace("false","true");
+                String head="minecraft:piston_head[facing="+dir.asString()+",short=false,type="+kind+"]";
+                check(GameplayBlocksPalette.supportsState(folded)&&GameplayPistonParts.link(folded)==null&&
+                    GameplayBlocksPalette.supportsState(active)&&GameplayBlocksPalette.supportsState(head)&&
+                    !GameplayBlocksPalette.supportsState(head.replace("short=false","short=true"))&&
+                    !GameplayBlocksPalette.supportsState(head.replace("piston_head","moving_piston"))&&
+                    !GameplayBlocksPalette.supportsState("minecraft:moving_piston[facing="+dir.asString()+",type="+kind+"]"),
+                    "Only permanent piston states can be saved");
+                check(!GameplayBlocksLedger.canReconcileChange(folded,active,false)&&
+                    !GameplayBlocksLedger.canReconcileChange(active,folded,true)&&
+                    !GameplayBlocksPalette.placementMatches(folded,active),"Only an admitted movement can displace cells");
+                int next=++rev;
+                reject(()->ledger.persist(next,Map.of(base,active)),"Missing piston head");
+                reject(()->ledger.persist(next,Map.of(cell,head)),"Missing piston base");
+                reject(()->ledger.persist(next,Map.of(base,folded,cell,head)),"Head on retracted base");
+                String other=head.replace(kind,kind.equals("normal")?"sticky":"normal");
+                reject(()->ledger.persist(next,Map.of(base,active,cell,other)),"Wrong piston kind");
+                var wrong=new GameplayBlocksLedger.Cell(base.pos().offset(dir.getOpposite()));
+                reject(()->ledger.persist(next,Map.of(base,active,wrong,head)),"Head on wrong side");
+                var pair=Map.of(base,active,cell,head);
+                ledger.persist(next,pair);
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(pair),"Piston reload "+active);
+            }
+        }
+    }
+
     private static void hingeTests(){
         String gate="minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]";
         String open=gate.replace("open=false","open=true");
@@ -271,6 +314,31 @@ public final class GameplayBlocksTests {
         check(partial.size()==1&&partial.get(near)==replacement,"Unloading and a new prediction immediately hide previously drawn states");
         check(cache.snapshot(Map.of(c,"wood"),world).equals(Map.of(pending,wood)),"Ledger revision overrides unchanged observations and removes revoked cells");
         check(cache.snapshot(Map.of(),world).isEmpty(),"Empty ownership clears the render snapshot");
+
+        var moving=new Sample("moving_piston");
+        var payload=new HashMap<BlockPos,Sample>();
+        int[] lookups={0};
+        var animation=new GameplayRenderStates<Map<BlockPos,Sample>,Map<BlockPos,Sample>,Sample>(
+            (source,x,z)->source,Map::get,Sample::name,state->state==moving,
+            (chunk,pos,state)->{lookups[0]++;return payload.get(pos);});
+        var owned=Map.of(a,"stone",c,"wood");
+        world.put(near,moving);world.put(pending,wood);
+        var initial=animation.snapshot(owned,world);
+        check(initial.equals(Map.of(pending,wood)),"Moving piston waits for client payload");
+        payload.put(near,wood);
+        check(animation.snapshot(owned,world)==initial,"Wrong moving payload stays hidden");
+        payload.put(near,stone);
+        var sliding=animation.snapshot(owned,world);
+        check(sliding.get(near)==moving&&animation.snapshot(owned,world)==sliding,
+            "Late matching payload draws the actual moving block and reuses the snapshot");
+        payload.remove(near);
+        check(!animation.snapshot(owned,world).containsKey(near),"Removing the entity hides an identical moving state");
+        payload.put(near,stone);
+        check(animation.snapshot(owned,world).get(near)==moving,"Replaced entity can resume the animation");
+        check(animation.snapshot(owned,null).isEmpty(),"Chunk unload drops moving slots without a block entity read");
+        world.put(near,stone);
+        check(animation.snapshot(owned,world).get(near)==stone&&lookups[0]==6,
+            "Settled cells render normally without block entity reads");
     }
     private static void repeaterTests(){
         var gates=new HashSet<String>();
@@ -418,8 +486,8 @@ public final class GameplayBlocksTests {
             check(GameplayWater.state(name)&&GameplayBlocksPalette.supportsState(name),"Recognize all vanilla water levels");
             check(!GameplayBlocksPalette.requiresBlockEntity(name),"Plain water has no block entity");
             var c=new GameplayBlocksLedger.Cell(i/4-2,64,i%4-2);
-            check(GameplayWater.aboveFloor(SURFACE,c),"On the sampled surface");
-            check(!GameplayWater.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(c.x(),63,c.z())),"No void spill");
+            check(GameplayBlocksLedger.aboveFloor(SURFACE,c),"On the sampled surface");
+            check(!GameplayBlocksLedger.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(c.x(),63,c.z())),"No void spill");
             for(boolean reload:List.of(false,true)){
                 check(!GameplayBlocksLedger.canReconcileChange(name,"minecraft:stone",reload)&&
                         !GameplayBlocksLedger.canReconcileChange("minecraft:stone",name,reload),"No spontaneous material swap");
@@ -434,7 +502,7 @@ public final class GameplayBlocksTests {
                 "minecraft:lava[level=0]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=true]"))
             check(!GameplayBlocksPalette.supportsState(state),"Reject malformed or unsupported water "+state);
         for(int x:List.of(-5,-4,3,4))for(int y:List.of(55,63,64,65,80,81))
-            check(GameplayWater.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(x,y,0))==
+            check(GameplayBlocksLedger.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(x,y,0))==
                     (x>=-4&&x<4&&y>=64&&y<=80),"Flow must respect all three capture axes");
         var save=GameplayWorld.prepare(root.resolve("water-instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE,true);

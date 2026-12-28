@@ -125,6 +125,7 @@ public final class GameplaySession {
     private GameplayChestFixture chestFixture;
     private GameplayHopperFixture hopperFixture;
     private GameplayGardenFixture gardenFixture;
+    private GameplayPistonFixture pistonFixture;
     private GameplayIrrigationFixture irrigationFixture;
     private GameplayWaterFixture waterFixture;
     private GameplayToolsFixture toolsFixture;
@@ -354,7 +355,7 @@ public final class GameplaySession {
             if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(brewingFixture!=null)brewingFixture.beforeTick(client);if(pursuitFixture!=null)pursuitFixture.beforeTick(client);
             if(stonecuttingFixture!=null)stonecuttingFixture.beforeTick(client);
             if(raidFixture!=null)raidFixture.beforeTick(client);
-            if(mobFixture!=null)mobFixture.beforeTick(client);if(chestFixture!=null)chestFixture.beforeTick(client);if(hopperFixture!=null)hopperFixture.beforeTick(client);if(gardenFixture!=null)gardenFixture.beforeTick(client);if(irrigationFixture!=null)irrigationFixture.beforeTick(client);if(waterFixture!=null)waterFixture.beforeTick(client);if(toolsFixture!=null)toolsFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(smithingFixture!=null)smithingFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(redstoneFixture!=null)redstoneFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
+            if(mobFixture!=null)mobFixture.beforeTick(client);if(chestFixture!=null)chestFixture.beforeTick(client);if(hopperFixture!=null)hopperFixture.beforeTick(client);if(gardenFixture!=null)gardenFixture.beforeTick(client);if(pistonFixture!=null)pistonFixture.beforeTick(client);if(irrigationFixture!=null)irrigationFixture.beforeTick(client);if(waterFixture!=null)waterFixture.beforeTick(client);if(toolsFixture!=null)toolsFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(smithingFixture!=null)smithingFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(redstoneFixture!=null)redstoneFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
         catch(Exception e){requestStop(client,"movement_failure",e.toString());}
     }
     private boolean reconcileRespawn(MinecraftClient client){
@@ -375,18 +376,18 @@ public final class GameplaySession {
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.buttonFloor(world,pos);
     }
-    public static GameplayBlocks waterController(){
+    public static GameplayBlocks worldController(){
         var s=active;
         return s==null||!s.worldBlocksMode?null:s.blocks;
     }
     /** The world can tick before the first client frame or during orderly
-     * shutdown. Keep fluid ticks queued until the server owns the terrain. */
-    public static boolean deferWater(net.minecraft.world.World level){
+     * shutdown. Requeue fluids and resample pistons when their terrain is owned. */
+    public static boolean deferWorldUpdates(net.minecraft.world.World level){
         var s=active;
         if(s==null||!s.worldBlocksMode||!(level instanceof net.minecraft.server.world.ServerWorld world)||
                 world.getRegistryKey()!=net.minecraft.world.World.OVERWORLD)return false;
         var save=s.save;var controller=s.blocks;
-        if(save==null||controller!=null&&controller.waterReady(world))return false;
+        if(save==null||controller!=null&&controller.worldUpdatesReady(world))return false;
         var server=world.getServer();
         return server.isOnThread()&&save.saveName().equals(server.getSaveProperties().getLevelName())&&
                 save.directory().equals(server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).toAbsolutePath().normalize());
@@ -582,6 +583,11 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"garden_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
+                        if(fixtureMode.equals("piston")||fixtureMode.equals("piston-resume"))
+                            pistonFixture=new GameplayPistonFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
+                                fixtureResult=proof.deepCopy();
+                                requestStop(MinecraftClient.getInstance(),"piston_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
+                            });
                         if(fixtureMode.equals("irrigation")||fixtureMode.equals("irrigation-open"))
                             irrigationFixture=new GameplayIrrigationFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
@@ -664,7 +670,7 @@ public final class GameplaySession {
                 if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
                 if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("garden")&&!fixtureMode.equals("irrigation")&&!fixtureMode.equals("irrigation-open")&&!fixtureMode.startsWith("water-")&&!fixtureMode.startsWith("tools-")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.equals("stonecutting")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("garden")&&!fixtureMode.equals("piston")&&!fixtureMode.equals("piston-resume")&&!fixtureMode.equals("irrigation")&&!fixtureMode.equals("irrigation-open")&&!fixtureMode.startsWith("water-")&&!fixtureMode.startsWith("tools-")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.equals("stonecutting")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -728,6 +734,7 @@ public final class GameplaySession {
             if(chestFixture!=null&&!stopping)chestFixture.tick(client);
             if(hopperFixture!=null&&!stopping)hopperFixture.tick(client);
             if(gardenFixture!=null&&!stopping)gardenFixture.tick(client);
+            if(pistonFixture!=null&&!stopping)pistonFixture.tick(client);
             if(irrigationFixture!=null&&!stopping)irrigationFixture.tick(client);
             if(waterFixture!=null&&!stopping)waterFixture.tick(client);
             if(toolsFixture!=null&&!stopping)toolsFixture.tick(client);
@@ -778,6 +785,7 @@ public final class GameplaySession {
         if(chestFixture!=null)captureObservers.add(chestFixture::captured);
         if(hopperFixture!=null)captureObservers.add(hopperFixture::captured);
         if(gardenFixture!=null)captureObservers.add(gardenFixture::captured);
+        if(pistonFixture!=null)captureObservers.add(pistonFixture::captured);
         if(irrigationFixture!=null)captureObservers.add(irrigationFixture::captured);
         if(waterFixture!=null)captureObservers.add(waterFixture::captured);
         if(toolsFixture!=null)captureObservers.add(toolsFixture::captured);
@@ -1031,6 +1039,7 @@ public final class GameplaySession {
         else if(s.chestFixture!=null&&s.standalone){view=s.chestFixture.view();ray=s.chestFixture.renderAim();}
         else if(s.hopperFixture!=null&&s.standalone){view=s.hopperFixture.view();ray=s.hopperFixture.renderAim();}
         else if(s.gardenFixture!=null&&s.standalone){view=s.gardenFixture.view();ray=s.gardenFixture.renderAim();}
+        else if(s.pistonFixture!=null&&s.standalone){view=s.pistonFixture.view();ray=s.pistonFixture.renderAim();}
         else if(s.irrigationFixture!=null&&s.standalone){view=s.irrigationFixture.view();ray=s.irrigationFixture.renderAim();}
         else if(s.waterFixture!=null&&s.standalone){view=s.waterFixture.view();ray=s.waterFixture.renderAim();}
         else if(s.toolsFixture!=null&&s.standalone){view=s.toolsFixture.view();ray=s.toolsFixture.renderAim();}
@@ -1281,6 +1290,7 @@ public final class GameplaySession {
         if(chestFixture!=null){var stage=chestFixture.captureStage();if(stage!=null)meta.addProperty("chest_fixture_stage",stage);}
         if(hopperFixture!=null){var stage=hopperFixture.captureStage();if(stage!=null)meta.addProperty("hopper_fixture_stage",stage);}
         if(gardenFixture!=null){var stage=gardenFixture.captureStage();if(stage!=null)meta.addProperty("garden_fixture_stage",stage);}
+        if(pistonFixture!=null){var stage=pistonFixture.captureStage();if(stage!=null)meta.addProperty("piston_fixture_stage",stage);}
         if(irrigationFixture!=null){var stage=irrigationFixture.captureStage();if(stage!=null)meta.addProperty("irrigation_fixture_stage",stage);}
         if(waterFixture!=null){var stage=waterFixture.captureStage();if(stage!=null)meta.addProperty("water_fixture_stage",stage);}
         if(toolsFixture!=null){var stage=toolsFixture.captureStage();if(stage!=null)meta.addProperty("tools_fixture_stage",stage);}
@@ -1413,7 +1423,7 @@ public final class GameplaySession {
         try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(brewingFixture!=null)brewingFixture.close();if(pursuitFixture!=null)pursuitFixture.close();
         if(stonecuttingFixture!=null)stonecuttingFixture.close();
         if(raidFixture!=null)raidFixture.close();
-        if(mobFixture!=null)mobFixture.close();if(chestFixture!=null)chestFixture.close();if(hopperFixture!=null)hopperFixture.close();if(gardenFixture!=null)gardenFixture.close();if(irrigationFixture!=null)irrigationFixture.close();if(waterFixture!=null)waterFixture.close();if(toolsFixture!=null)toolsFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(smithingFixture!=null)smithingFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(redstoneFixture!=null)redstoneFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
+        if(mobFixture!=null)mobFixture.close();if(chestFixture!=null)chestFixture.close();if(hopperFixture!=null)hopperFixture.close();if(gardenFixture!=null)gardenFixture.close();if(pistonFixture!=null)pistonFixture.close();if(irrigationFixture!=null)irrigationFixture.close();if(waterFixture!=null)waterFixture.close();if(toolsFixture!=null)toolsFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(smithingFixture!=null)smithingFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(redstoneFixture!=null)redstoneFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(movementFixture!=null)movementFixture.close();if(movement!=null){if(failure==null)movement.close(client);else movement.abort(client,failure);}}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(ui!=null)ui.releaseAndClose(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         gate.releaseAll();

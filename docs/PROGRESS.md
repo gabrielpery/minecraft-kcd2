@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Pistons
+
+Minecraft's piston event supplies both the move list and the result.
+The bridge checks sources, destinations, space for a head and occupied
+cells on the integrated server. It commits only the verified payloads,
+including overlapping pushes, in the same build revision. The client
+uses the vanilla moving block renderer and rechecks the block entity
+while it moves. Loaded base and head states must agree.
+
+- **Build and offline checks.** Gradle check passed, including 35,739
+  block assertions, six directions, head identity and render bounds.
+- **Isolated Minecraft.** `gameplay-piston-20261228-092000-43cb4ceb3ff64dc88e4ab9c9b31036aa`
+  pushed and released stone, pushed stone and cobblestone together
+  and saved with the sticky piston extended. On reload it pulled only
+  the stone. Server and client layouts, both saved ledgers, rendered
+  color and depth were checked. The client match saw moving cells
+  on eight ticks before reload and three afterward. A powered base at
+  the capture edge stayed retracted with one refusal.
+- **Scope.** Ordinary building materials only. A move that needs
+  Minecraft's separate list of destroyed blocks is declined. No
+  KCD2 display or physical control claim for this change.
+
 ## Guest walking latency
 
 **Isolated Minecraft.** `gameplay-movement-20261228-085711-aba36da1d84d41fabdc386c9704ce362`

@@ -1,6 +1,5 @@
 package dev.minecome.gameplay;
 
-import dev.minecome.terrain.GroundSurface;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -16,9 +15,4 @@ final class GameplayWater {
     }
     private GameplayWater(){}
     static boolean state(String name){return name!=null&&STATES.contains(name);}
-    static boolean aboveFloor(GroundSurface surface,GameplayBlocksLedger.Cell cell){
-        if(!GameplayBlocksLedger.allowed(surface,cell))return false;
-        double floor=surface.heightAt(cell.x()+.5,cell.z()+.5);
-        return Double.isFinite(floor)&&cell.y()>=GameplayBlocksLedger.surfaceBaseY(floor);
-    }
 }

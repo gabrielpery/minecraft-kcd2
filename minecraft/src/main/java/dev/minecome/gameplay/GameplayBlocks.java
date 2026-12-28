@@ -109,7 +109,7 @@ public final class GameplayBlocks {
     }
     private record Selection(BlockPos target,BlockHitResult hit,boolean ground){}
     private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,
-                        GameplayBlockTools.Change edit,BlockPos doorMate,GameplayChests.Change chestChange,long at){}
+                        GameplayBlockTools.Change edit,BlockPos breakMate,GameplayChests.Change chestChange,long at){}
     private record Intent(Plan plan,long dispatchedAt,boolean sendingPlacement){
         Intent(Plan plan,long dispatchedAt){this(plan,dispatchedAt,false);}
     }
@@ -138,7 +138,7 @@ public final class GameplayBlocks {
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
-        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door or chest");
+        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, chest or piston");
         build=new GameplayBuildIndex(serverCells);
     }
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
@@ -146,7 +146,8 @@ public final class GameplayBlocks {
     // a miss (bytecode 43-54), without substituting the empty chunk.
     private final GameplayRenderStates<ClientChunkManager,WorldChunk,BlockState> rendered=new GameplayRenderStates<>(
         (chunks,x,z)->chunks.getChunk(x,z,ChunkStatus.FULL,false),
-        WorldChunk::getBlockState,GameplayBlocks::stateName);
+        WorldChunk::getBlockState,GameplayBlocks::stateName,
+        state->state.isOf(Blocks.MOVING_PISTON),GameplayRenderStates::pushed);
     private final boolean worldBlocks;
     private final GameplayCameraCollision cameraCollision=new GameplayCameraCollision();
     private final HashMap<BlockPos,VoxelShape> cameraShapes=new HashMap<>();
@@ -274,7 +275,9 @@ public final class GameplayBlocks {
                 if(!nearCamera(position,x,y,z))continue;
                 if(chunk==null||unloadedCells.contains(entry.getKey()))return cameraCollision.unavailable();
                 var state=chunk.getBlockState(position);
-                var info=serverInfo(state);
+                var held=GameplayPistons.payload(world,position,state);
+                if(held==null)return cameraCollision.unavailable();
+                var info=serverInfo(held);
                 if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
                 cameraShapes.put(position,state.getCameraCollisionShape(world,position,context));
             }
@@ -482,7 +485,7 @@ public final class GameplayBlocks {
             int slot=client.player.getInventory().selectedSlot;var stack=client.player.getInventory().getStack(slot);
             pending=new Plan(++ids,action,current,selected,slot,Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),client.player.isCreative(),expected,
                     action==ITEM_USE?GameplayBlockTools.use(blockTool(client.player),expected):null,
-                    doorMate(selected.target(),snapshot.get(cell(selected.target()))),
+                    breakMate(selected.target(),snapshot.get(cell(selected.target()))),
                     action==0||action==1?GameplayChests.change(selected.target(),action==0?snapshot.get(cell(selected.target())):expected,action==1):null,now);
             var request=new Intent(pending,0);
             dispatched=false;breakCancelled=false;intent.set(request);lastResult="awaiting_server";
@@ -820,7 +823,7 @@ public final class GameplayBlocks {
         if(ground?!support.isAir():support.getBlock() instanceof net.minecraft.block.FluidFillable)
             throw new IllegalArgumentException("solid_bucket_face_required");
         var dest=anchor.offset(hit.getSide());
-        if(!GameplayWater.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
+        if(!GameplayBlocksLedger.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
                 !player.canInteractWithBlockAt(dest,0)||!world.getBlockState(dest).isAir()||owned.contains(cell(dest)))
             throw new IllegalArgumentException("clear_water_cell_required");
         return new Selection(dest.toImmutable(),hit,ground);
@@ -865,15 +868,72 @@ public final class GameplayBlocks {
         revision++;publishBuild();bucketDone=plan.id();
     }
 
-    public boolean waterReady(World level){
+    private final Set<BlockPos> pistonRefresh=new HashSet<>();
+    private GameplayPistons.Move currentPiston;
+    private int extensions,retractions,blocksPushed,pistonRefusals;
+    private boolean reservedForAction(BlockPos pos){
+        var request=intent.get();
+        if(request==null||request.plan().id()<=confirmed)return false;
+        var plan=request.plan();
+        return placementAt(plan,pos)!=null||pos.equals(plan.breakMate());
+    }
+    public boolean pistonEvent(ServerWorld level,BlockPos pos,BlockState state,int type,int data,
+                               java.util.function.BooleanSupplier original){
+        if(level!=serverWorld)return original.getAsBoolean();
+        if(!worldUpdatesReady(level)||currentPiston!=null)return false;
+        // A power update may precede confirmation of the piston placement
+        // itself. Ask vanilla to check power again at the end of that tick.
+        if(reservedForAction(pos)){
+            pistonRefresh.add(pos.toImmutable());return false;
+        }
+        var move=new GameplayPistons.Move(level,pos,state,type==0,serverCells,surface,this::reservedForAction);
+        if(!move.allowed(state,type,data,canResumeAnvil(anvils==null?0:anvils.activeCount()))){
+            pistonRefusals++;return false;
+        }
+        currentPiston=move;
+        try {
+            if(!original.getAsBoolean())return false;
+            move.commit();
+            if(move.extend)extensions++;else retractions++;
+            blocksPushed+=move.pushed;
+            revision++;publishBuild();
+            return true;
+        }catch(RuntimeException error){
+            failure.compareAndSet(null,"Piston event: "+error);return false;
+        }finally{currentPiston=null;}
+    }
+    public boolean pistonPath(ServerWorld level,net.minecraft.block.piston.PistonHandler handler){
+        if(level!=serverWorld)return true;
+        if(!worldUpdatesReady(level)||currentPiston==null||!currentPiston.path(handler)){
+            pistonRefusals++;return false;
+        }
+        return true;
+    }
+    private void refreshPistons(ServerWorld world){
+        if(pistonRefresh.isEmpty()||closing)return;
+        // Inspected Yarn 1.21.1+build.3 ServerWorld.updateNeighbor and
+        // PistonBlock.neighborUpdate (0..14) re-evaluate real power. Never
+        // replay a stale extend event after the switch has changed.
+        for(var pending=pistonRefresh.iterator();pending.hasNext();){
+            var pos=pending.next();
+            if(reservedForAction(pos))continue;
+            pending.remove();
+            if(!GameplayChunks.loaded(world,pos))continue;
+            var actual=world.getBlockState(pos);
+            if(actual.getBlock() instanceof net.minecraft.block.PistonBlock&&
+                stateName(actual).equals(serverCells.get(cell(pos))))world.updateNeighbor(pos,actual.getBlock(),pos);
+        }
+    }
+
+    public boolean worldUpdatesReady(World level){
         return worldBlocks&&level==serverWorld&&server!=null&&server.isOnThread()&&serverInitialized&&
                 !closing&&!serverClosed&&failure.get()==null;
     }
     public boolean waterSpace(BlockView level,BlockPos pos,BlockState existing){
         if(level!=serverWorld)return true;
-        if(!waterReady((World)level)||!GameplayChunks.loaded((World)level,pos))return false;
+        if(!worldUpdatesReady((World)level)||!GameplayChunks.loaded((World)level,pos))return false;
         var c=cell(pos);
-        if(!GameplayWater.aboveFloor(surface,c))return false;
+        if(!GameplayBlocksLedger.aboveFloor(surface,c))return false;
         if(existing.isOf(Blocks.WATER))return GameplayWater.state(serverCells.get(c));
         if(!existing.isAir()||serverCells.containsKey(c))return false;
         var pending=intent.get();
@@ -889,7 +949,7 @@ public final class GameplayBlocks {
         return waterSpace(level,pos,existing)&&GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite()))));
     }
     public void waterAdded(WorldAccess level,BlockPos pos,Direction direction){
-        if(level!=serverWorld||!waterReady((World)level))return;
+        if(level!=serverWorld||!worldUpdatesReady((World)level))return;
         var actual=level.getBlockState(pos);
         if(!actual.isOf(Blocks.WATER)||!GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite())))))return;
         // Record new cells immediately for the remaining directions in
@@ -1224,7 +1284,9 @@ public final class GameplayBlocks {
         return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
                 container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
-    private static BlockPos doorMate(BlockPos pos,String before){
+    private static BlockPos breakMate(BlockPos pos,String before){
+        var piston=GameplayPistonParts.link(before);
+        if(piston!=null)return piston.at(pos);
         if(!GameplayHinges.door(before))return null;
         return GameplayHinges.lower(before)?pos.up():pos.down();
     }
@@ -1237,7 +1299,7 @@ public final class GameplayBlocks {
         var target=plan.selection().target();
         var change=plan.chestChange();
         if(change!=null&&(!GameplayChunks.loaded(world,change.pos())||!change.after().equals(state(world,change.pos()))))return false;
-        if(plan.doorMate()!=null&&plan.action()==0)return world.getBlockState(plan.doorMate()).isAir();
+        if(plan.breakMate()!=null&&plan.action()==0)return world.getBlockState(plan.breakMate()).isAir();
         if(!GameplayHinges.door(actual))return true;
         var mate=GameplayHinges.lower(actual)?target.up():target.down();
         return GameplayHinges.mate(actual).equals(state(world,mate));
@@ -1297,9 +1359,17 @@ public final class GameplayBlocks {
         if(action==1){if(!world.getBlockState(target).isAir()&&(!cells.contains(cell(target))||!supported(world.getBlockState(target))))throw new IllegalArgumentException("occupied_target");}
         else if(!cells.contains(cell(target))||!supported(world.getBlockState(target)))throw new IllegalArgumentException("unowned_target");
         var state=world.getBlockState(target);
+        if(action!=1&&(state.isOf(Blocks.PISTON_HEAD)||state.getBlock() instanceof net.minecraft.block.PistonBlock)){
+            var link=GameplayPistonParts.link(stateName(state));
+            if(link!=null){
+                var other=link.at(target);
+                if(!cells.contains(cell(other))||!GameplayChunks.loaded(world,other)||!link.other().equals(state(world,other)))
+                    throw new IllegalArgumentException("piston_still_moving");
+            }
+        }
         if(action!=1&&state.getBlock() instanceof DoorBlock){
             var actual=stateName(state);
-            var other=doorMate(target,actual);
+            var other=breakMate(target,actual);
             if(other==null||!cells.contains(cell(other))||!GameplayHinges.mate(actual).equals(state(world,other)))
                 throw new IllegalArgumentException("incomplete_door");
         }
@@ -1366,7 +1436,7 @@ public final class GameplayBlocks {
                                 if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
                             }else{
                                 serverCells.remove(cell(target));serverBlockEntities.remove(cell(target));
-                                if(plan.doorMate()!=null)serverCells.remove(cell(plan.doorMate()));
+                                if(plan.breakMate()!=null)serverCells.remove(cell(plan.breakMate()));
                             }
                             // A joined chest still owns two independent inventories.
                             // Publish both actual states as a single ledger revision.
@@ -1386,6 +1456,7 @@ public final class GameplayBlocks {
             if(request!=null&&request.sendingPlacement()&&request.plan().chestChange()!=null&&
                     request.plan().expectedState().equals(targetState))joining=request.plan().chestChange();
             reconcile(world,false,joining);
+            refreshPistons(world);
             if(anvils!=null)anvils.observe();
             tnt.observe(source);
             // All server mutations above replace the immutable ownership map.
@@ -1424,7 +1495,12 @@ public final class GameplayBlocks {
                     continue;
                 }
                 boolean returned=unloadedCells.remove(c);
-                var info=serverInfo(chunk.getBlockState(position));
+                var actual=chunk.getBlockState(position);
+                var held=GameplayPistons.payload(world,position,actual);
+                if(held==null)throw new IllegalStateException("Missing piston payload");
+                if((reopening||returned)&&actual.getBlock() instanceof net.minecraft.block.PistonBlock)
+                    pistonRefresh.add(position);
+                var info=serverInfo(held);
                 var value=info.name;
                 if(value.equals("minecraft:air")){
                     if(admittedEdit!=null&&position.equals(admittedEdit.selection().target()))admittedEdit=null;
@@ -1509,6 +1585,8 @@ public final class GameplayBlocks {
     public void close(MinecraftClient client){if(closing)return;suspend(client);tnt.close();closing=true;closeAt=System.nanoTime();if(server==null||!serverInitialized){serverClosed=true;files.close();}}
     public boolean cleanupComplete(){return closing&&serverClosed&&files.finished()&&files.failure()==null&&tnt.cleanupComplete();}
     public JsonObject evidence(MinecraftClient client){var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_blocks_controller_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
+        j.addProperty("piston_extensions",extensions);j.addProperty("piston_retractions",retractions);
+        j.addProperty("piston_cargo",blocksPushed);j.addProperty("piston_refusals",pistonRefusals);
         j.addProperty("render_owned_samples",rendered.ownedSamples());
         j.addProperty("render_chunk_probes",rendered.chunkProbes());
         j.addProperty("render_state_reads",rendered.stateReads());
@@ -1588,6 +1666,11 @@ public final class GameplayBlocks {
         if((item.getBlock() instanceof net.minecraft.block.CropBlock||item.getBlock()==Blocks.FARMLAND)&&
                 stack.get(DataComponentTypes.BLOCK_STATE)!=null)
             throw new IllegalArgumentException("invalid_garden_override");
+        if(item.getBlock() instanceof net.minecraft.block.PistonBlock){
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_piston_override");
+            if(!GameplayBlocksLedger.aboveFloor(surface,cell(selected.target())))
+                throw new IllegalArgumentException("piston_below_floor");
+        }
         if(item.getBlock()==Blocks.LADDER){
             if(selected.ground())throw new IllegalArgumentException("ladder_requires_support");
             if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_ladder_override");

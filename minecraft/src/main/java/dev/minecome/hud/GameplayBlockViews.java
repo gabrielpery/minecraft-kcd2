@@ -1,9 +1,12 @@
 package dev.minecome.hud;
 
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.PistonExtensionBlock;
+import net.minecraft.block.PistonHeadBlock;
 import net.minecraft.registry.Registries;
 import dev.minecome.gameplay.GameplayBlocksPalette;
 import dev.minecome.terrain.GroundPatch;
@@ -25,7 +28,32 @@ final class GameplayBlockViews {
     // Yarn 1.21.1+build.3 BookModel.getTexturedModelData gives each
     // cover a 6 x 10 span and a one-unit hinge offset. After the 80°
     // tilt and yaw a corner can extend beyond the 16-wide base.
-    private static final double BOOK_PAD=.08;
+    // PistonBlockEntity.getRenderOffsetX/Y/Z and getAmountExtended put
+    // the source up to one cell either way along the facing axis. The
+    // stationary head's rod reaches 4/16 beyond its cell (PistonHeadBlock
+    // static initializer 140..266). Cache the entire sweep so the layout
+    // stays valid through animation without retaining a block entity.
+    enum Pad {
+        BASE(.01,0,.01),BOOK(.08,0,.08),
+        MOVE_X(1.01,0,.01),MOVE_Y(.01,1,.01),MOVE_Z(.01,0,1.01),
+        HEAD_X(.26,0,.01),HEAD_Y(.01,.25,.01),HEAD_Z(.01,0,.26);
+        final double x,y,z;
+        Pad(double x,double y,double z){this.x=x;this.y=y;this.z=z;}
+        static Pad piston(Direction.Axis axis,boolean moving){
+            return switch(axis){
+                case X -> moving?MOVE_X:HEAD_X;
+                case Y -> moving?MOVE_Y:HEAD_Y;
+                case Z -> moving?MOVE_Z:HEAD_Z;
+            };
+        }
+        static Pad forState(BlockState state){
+            if(state==null)return BASE;
+            if(state.isOf(Blocks.ENCHANTING_TABLE))return BOOK;
+            if(state.isOf(Blocks.MOVING_PISTON))return piston(state.get(PistonExtensionBlock.FACING).getAxis(),true);
+            if(state.isOf(Blocks.PISTON_HEAD))return piston(state.get(PistonHeadBlock.FACING).getAxis(),false);
+            return BASE;
+        }
+    }
     // One rounded edge can change which half of a wall receives the last
     // tile. Break close ties spatially without snapping any projected edges.
     private static final double NEAR_TIE=.98;
@@ -86,7 +114,7 @@ final class GameplayBlockViews {
     static List<Tile> pack(GameplayWorldRenderer.View view,Iterable<BlockPos> cells){
         return pack(view,cells,p->false);
     }
-    private record Cell(BlockPos pos,double upper,double pad){}
+    private record Cell(BlockPos pos,double upper,Pad pad){}
     // The scratch rectangles never leave the render thread. A child panel
     // only visits the footprints on its own face, including after splits.
     private static final class Footprints {
@@ -114,8 +142,7 @@ final class GameplayBlockViews {
                 int i=0;
                 for(var entry:blocks.entrySet()){
                     BlockState state=entry.getValue();
-                    next[i++]=new Cell(entry.getKey(),plainCube(state)?1.01:1.51,
-                            state.isOf(Blocks.ENCHANTING_TABLE)?BOOK_PAD:.01);
+                    next[i++]=new Cell(entry.getKey(),plainCube(state)?1.01:1.51,Pad.forState(state));
                 }
                 reset(next);
                 revision=blocks;
@@ -124,8 +151,11 @@ final class GameplayBlockViews {
         }
 
         void prepare(Iterable<BlockPos> source,Predicate<BlockPos> cubes,Predicate<BlockPos> books){
+            prepareGeometry(source,cubes,p->books.test(p)?Pad.BOOK:Pad.BASE);
+        }
+        void prepareGeometry(Iterable<BlockPos> source,Predicate<BlockPos> cubes,java.util.function.Function<BlockPos,Pad> pads){
             var next=new ArrayList<Cell>();
-            for(var p:source)next.add(new Cell(p.toImmutable(),cubes.test(p)?1.01:1.51,books.test(p)?BOOK_PAD:.01));
+            for(var p:source)next.add(new Cell(p.toImmutable(),cubes.test(p)?1.01:1.51,pads.apply(p)));
             reset(next.toArray(Cell[]::new));
         }
         private void reset(Cell[] next){
@@ -196,7 +226,7 @@ final class GameplayBlockViews {
             var planes=planes();
             for(var geometry:cells){
                 var cell=geometry.pos;
-                double pad=geometry.pad;
+                var pad=geometry.pad;
                 if(!visible(planes,cell,eye,false,pad))continue;
                 // Leave full height for tall walls and fences. If the
                 // near plane crosses it we retain the full face. Otherwise
@@ -204,9 +234,9 @@ final class GameplayBlockViews {
                 double upper=geometry.upper;
                 double minX=Double.POSITIVE_INFINITY,minY=minX,maxX=-minX,maxY=-minY;
                 for(int corner=0;corner<8;corner++){
-                    double x=cell.getX()-eye.x+((corner&1)==0?-pad:1+pad);
-                    double y=cell.getY()-eye.y+((corner&2)==0?-.01:upper);
-                    double z=cell.getZ()-eye.z+((corner&4)==0?-pad:1+pad);
+                    double x=cell.getX()-eye.x+((corner&1)==0?-pad.x:1+pad.x);
+                    double y=cell.getY()-eye.y+((corner&2)==0?-.01-pad.y:upper+pad.y);
+                    double z=cell.getZ()-eye.z+((corner&4)==0?-pad.z:1+pad.z);
                     double d=x*forward.x+y*forward.y+z*forward.z;
                     if(d<=.05){
                         footprints.add(0,0,GRID,GRID);
@@ -231,14 +261,14 @@ final class GameplayBlockViews {
         return visible(planes,cell,eye,false);
     }
     static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube){
-        return visible(planes,cell,eye,cube,.01);
+        return visible(planes,cell,eye,cube,Pad.BASE);
     }
     static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,BlockState state){
-        return visible(planes,cell,eye,false,state!=null&&state.isOf(Blocks.ENCHANTING_TABLE)?BOOK_PAD:.01);
+        return visible(planes,cell,eye,false,Pad.forState(state));
     }
-    private static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube,double pad){
+    static boolean visible(Vec3d[] planes,BlockPos cell,Vec3d eye,boolean cube,Pad pad){
         double x=cell.getX()-eye.x,y=cell.getY()-eye.y,z=cell.getZ()-eye.z;
-        return visible(planes,x-pad,y-.01,z-pad,x+1+pad,y+(cube?1.01:1.51),z+1+pad);
+        return visible(planes,x-pad.x,y-.01-pad.y,z-pad.z,x+1+pad.x,y+(cube?1.01:1.51)+pad.y,z+1+pad.z);
     }
     // Yarn 1.21.1+build.3 BakedQuadFactory.packVertexData allocates 32
     // words, then writes XYZ float bits at each vertex index times eight.
