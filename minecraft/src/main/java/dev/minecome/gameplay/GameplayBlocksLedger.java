@@ -61,7 +61,7 @@ final class GameplayBlocksLedger {
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
     private static boolean allowedState(GroundSurface surface,Cell c,String state){
-        return GameplayWater.state(state)||GameplayPistonParts.supported(state)?aboveFloor(surface,c):allowed(surface,c);
+        return GameplayWater.carrier(state)||GameplayPistonParts.supported(state)?aboveFloor(surface,c):allowed(surface,c);
     }
     /** A liquid or moving block can enter a new column only when
      * its destination is inside coverage and above the host floor. */
@@ -103,6 +103,16 @@ final class GameplayBlocksLedger {
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
         if(GameplayPistonParts.supported(before)||GameplayPistonParts.supported(after))return false;
+        boolean wetBefore=GameplayWater.wet(before),wetAfter=GameplayWater.wet(after);
+        if(wetBefore||wetAfter){
+            if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
+            // Bucket fills, drains and ordinary placements are admitted
+            // explicitly and publish the result before reconciliation.
+            if(!wetBefore||!wetAfter)return false;
+            if(before.contains("copper")||after.contains("copper"))
+                return GameplayBlocksPalette.copperChange(before,after,reopening);
+            return !reopening&&GameplayWater.neighbor(before,after);
+        }
         if(GameplayWater.state(before)||GameplayWater.state(after))
             return GameplayWater.state(before)&&GameplayWater.state(after);
         if(GameplayCrops.supported(before)||GameplayCrops.supported(after))

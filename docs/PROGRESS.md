@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Waterlogged construction
+
+- A bucket can fill or drain an owned single slab, stair, wall, fence,
+  glass pane or iron bars. The collision shape and exposed water draw in
+  one occupied cell. Bucket validation checks the same block on both sides.
+  Covered spaces, wet double slabs and piston transport of a source are refused.
+- The standalone Survival run of `Test-GameplayWater.ps1 -Waterlogged`
+  placed a stone slab, filled it and reopened it in a second client. Collecting
+  the water left a dry slab. Refilling and mining it left a water source,
+  which the player collected. Wet frames had 9,743 blue basin pixels and dry
+  frames had zero. The collision and inventory assertions passed.
+- `Test-GameplayConnectedBlocks.ps1` matched the installed game's registry
+  for 7,119 dry states, 6,634 wet states and 60 rejected double slabs across
+  426 materials. `Test-GameplayIrrigation.ps1 -OpenSpread` passed again,
+  including drainage across four chunks. These checks use the integrated
+  Minecraft server. KCD2 composition of a wet block remains unverified.
+
 ## Comparators
 
 - Play supports all 16 comparator states. It checks placement support, direction,

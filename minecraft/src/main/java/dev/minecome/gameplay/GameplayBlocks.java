@@ -431,6 +431,9 @@ public final class GameplayBlocks {
     static String placementHint(String reason){
         if(reason==null)return null;
         return switch(reason){
+            case "solid_bucket_face_required" -> "Use a solid face or a dry slab, stair, wall, pane, bar or fence.";
+            case "water_source_required" -> "Collect water from a source, not a current.";
+            case "clear_water_cell_required" -> "Pour water into clear space above the ground.";
             case "door_headroom_blocked" -> "A door needs two clear blocks of height.";
             case "door_requires_support" -> "Place a door on solid ground or a Minecraft block.";
             case "block_capacity" -> "Build limit reached. Break a block to free a space.";
@@ -477,7 +480,9 @@ public final class GameplayBlocks {
             if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
-            var expected=action==POUR?GameplayWater.SOURCE:action==1?placementState(client.player,selected):(action==BLOCK_USE||action==ITEM_USE)?state(client.world,selected.target()):"minecraft:air";
+            var expected=action==1?placementState(client.player,selected):
+                    (action==BLOCK_USE||action==ITEM_USE)?state(client.world,selected.target()):
+                    fluidResult(client.world,selected,action);
             // ButtonBlock.onUse consumes an already-powered click without
             // extending the pulse. Never dispatch an adjacent placement here.
             if(action==BLOCK_USE&&GameplayBlocksPalette.buttonState(expected)&&client.world.getBlockState(selected.target()).get(ButtonBlock.POWERED)){
@@ -493,7 +498,7 @@ public final class GameplayBlocks {
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
-            if(action==1||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
+            if(action==1||bucket(action)||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
         }
     }
     /** The same read-only preflight is used by the server tick and by an
@@ -502,7 +507,7 @@ public final class GameplayBlocks {
     private boolean admits(World world,ServerPlayerEntity player,Plan plan,String targetState){
         if(!sameStack(player,plan))return false;
         var selected=select(world,player,plan.aim(),plan.action(),serverCells.keySet());
-        if(!same(selected,plan.selection())||!chestChangeReady(world,plan)||
+        if(!same(selected,plan.selection())||!chestChangeReady(world,plan)||!fluidMatches(world,plan)||
            (plan.action()==1&&!GameplayBlocksPalette.samePlacementRequest(plan.expectedState(),placementState(player,selected)))||
            ((plan.action()==BLOCK_USE||plan.action()==ITEM_USE)&&!useTargetMatches(plan,targetState)))return false;
         if(plan.edit()!=null){
@@ -633,7 +638,7 @@ public final class GameplayBlocks {
         if(plan==null)return;
         long now=System.nanoTime();
         var actual=states.get(plan.selection().target());
-        if(actual==null?plan.action()==0:expectedStateMatches(plan,rendered.name(actual))){
+        if(actual==null?"minecraft:air".equals(plan.expectedState()):expectedStateMatches(plan,rendered.name(actual))){
             queueToWorldFrame.elapsed(plan.at(),now);waitingForFrame=null;
         }else if(now-plan.at()>=500_000_000L)waitingForFrame=null;
     }
@@ -642,7 +647,7 @@ public final class GameplayBlocks {
         try{
             var p=pending;if(!p.aim().fresh(System.currentTimeMillis(),now))throw new IllegalArgumentException("aim_expired_before_dispatch");
             var selected=select(client.world,client.player,p.aim(),p.action(),build.states.keySet());
-            if(!same(selected,p.selection())||!sameStack(client.player,p)||!chestChangeReady(client.world,p)||
+            if(!same(selected,p.selection())||!sameStack(client.player,p)||!chestChangeReady(client.world,p)||!fluidMatches(client.world,p)||
                 (p.action()==1&&!GameplayBlocksPalette.samePlacementRequest(p.expectedState(),placementState(client.player,selected)))||
                 ((p.action()==BLOCK_USE||p.action()==ITEM_USE)&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
             // Pinned CraftingTableBlock/AbstractFurnaceBlock/BarrelBlock.onUse return SUCCESS
@@ -808,6 +813,23 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         return stack.isOf(Items.WATER_BUCKET)?POUR:stack.isOf(Items.BUCKET)?SCOOP:0;
     }
+    // Yarn 1.21.1+build.3 ClientPlayerInteractionManager.breakBlock (122..142)
+    // and ServerPlayerInteractionManager.tryBreakBlock (119..130) via
+    // World.removeBlock (2..27) leave the fluid behind when a block breaks.
+    // Waterloggable.tryDrainFluid (21..45) only clears WATERLOGGED.
+    private static String fluidResult(World world,Selection selected,int action){
+        var state=world.getBlockState(selected.target());
+        if(bucket(action)){
+            if(state.contains(Properties.WATERLOGGED))
+                return stateName(state.with(Properties.WATERLOGGED,action==POUR));
+            return action==POUR?GameplayWater.SOURCE:"minecraft:air";
+        }
+        return action==0?stateName(state.getFluidState().getBlockState()):"minecraft:air";
+    }
+    private static boolean fluidMatches(World world,Plan plan){
+        return !bucket(plan.action())&&plan.action()!=0||
+                plan.expectedState().equals(fluidResult(world,plan.selection(),plan.action()));
+    }
     private Selection bucketSelection(World world,PlayerEntity player,BlockHitResult hit,boolean ground,int action,
                                       Set<GameplayBlocksLedger.Cell> owned){
         if(!worldBlocks||!player.getAbilities().allowModifyWorld||player.currentScreenHandler!=player.playerScreenHandler||
@@ -817,14 +839,22 @@ public final class GameplayBlocks {
         var support=world.getBlockState(anchor);
         if(action==SCOOP){
             validateTarget(world,player,anchor,SCOOP,owned);
-            if(!support.isOf(Blocks.WATER)||!support.getFluidState().isStill())
+            if(!(support.isOf(Blocks.WATER)||GameplayWater.wet(stateName(support)))||!support.getFluidState().isStill())
                 throw new IllegalArgumentException("water_source_required");
             return new Selection(anchor.toImmutable(),hit,false);
         }
-        // BucketItem.use would prefer the hit block itself when it
-        // implements FluidFillable. Do not silently waterlog an untracked
-        // state, or let a failed pour fall through to a different cell.
-        if(ground?!support.isAir():support.getBlock() instanceof net.minecraft.block.FluidFillable)
+        // BucketItem.use (261..292) prefers the hit FluidFillable for
+        // water. Require its exact supported outcome up front, since
+        // BucketItem.placeFluid may retry a failed pour on an adjacent cell.
+        if(!ground&&support.getBlock() instanceof net.minecraft.block.FluidFillable fillable){
+            validateTarget(world,player,anchor,POUR,owned);
+            if(!support.contains(Properties.WATERLOGGED)||!GameplayBlocksLedger.aboveFloor(surface,cell(anchor))||
+                    !fillable.canFillWithFluid(player,world,anchor,support,net.minecraft.fluid.Fluids.WATER)||
+                    !GameplayWater.wet(stateName(support.with(Properties.WATERLOGGED,true))))
+                throw new IllegalArgumentException("solid_bucket_face_required");
+            return new Selection(anchor.toImmutable(),hit,false);
+        }
+        if(ground&&!support.isAir())
             throw new IllegalArgumentException("solid_bucket_face_required");
         var dest=anchor.offset(hit.getSide());
         if(!GameplayBlocksLedger.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
@@ -851,7 +881,7 @@ public final class GameplayBlocks {
             return miss;
         try{
             var selected=select(world,player,plan.aim(),plan.action(),remote?serverCells.keySet():build.states.keySet());
-            if(!same(plan.selection(),selected))return miss;
+            if(!same(plan.selection(),selected)||!fluidMatches(world,plan))return miss;
             if(remote)servingBucket=plan;
             return selected.hit();
         }catch(IllegalArgumentException stale){return miss;}
@@ -867,7 +897,7 @@ public final class GameplayBlocks {
             failure.compareAndSet(null,"Vanilla bucket changed a different cell");
             return;
         }
-        if(plan.action()==POUR)serverCells.put(cell(target),actual);
+        if(!"minecraft:air".equals(actual))serverCells.put(cell(target),actual);
         else serverCells.remove(cell(target));
         revision++;publishBuild();bucketDone=plan.id();
     }
@@ -950,12 +980,12 @@ public final class GameplayBlocks {
     }
     public boolean waterFlow(WorldAccess level,BlockPos pos,BlockState existing,Direction direction){
         if(level!=serverWorld)return true;
-        return waterSpace(level,pos,existing)&&GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite()))));
+        return waterSpace(level,pos,existing)&&GameplayWater.carrier(serverCells.get(cell(pos.offset(direction.getOpposite()))));
     }
     public void waterAdded(WorldAccess level,BlockPos pos,Direction direction){
         if(level!=serverWorld||!worldUpdatesReady((World)level))return;
         var actual=level.getBlockState(pos);
-        if(!actual.isOf(Blocks.WATER)||!GameplayWater.state(serverCells.get(cell(pos.offset(direction.getOpposite())))))return;
+        if(!actual.isOf(Blocks.WATER)||!GameplayWater.carrier(serverCells.get(cell(pos.offset(direction.getOpposite())))))return;
         // Record new cells immediately for the remaining directions in
         // this tick. Publish one immutable build for the complete wave.
         if(serverCells.putIfAbsent(cell(pos),stateName(actual))==null){waterChanged=true;waterFlows++;}
@@ -1452,7 +1482,9 @@ public final class GameplayBlocks {
                                 serverCells.put(cell(target),targetState);
                                 if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
                             }else{
-                                serverCells.remove(cell(target));serverBlockEntities.remove(cell(target));
+                                if(GameplayWater.SOURCE.equals(targetState))serverCells.put(cell(target),targetState);
+                                else serverCells.remove(cell(target));
+                                serverBlockEntities.remove(cell(target));
                                 if(plan.breakMate()!=null)serverCells.remove(cell(plan.breakMate()));
                             }
                             // A joined chest still owns two independent inventories.
@@ -1771,6 +1803,11 @@ public final class GameplayBlocks {
         var component=stack.get(DataComponentTypes.BLOCK_STATE);
         if(component!=null){
             var overridden=component.applyToState(state);
+            // A command-supplied component cannot manufacture water, remove
+            // it, or turn a wet half into an unsupported double slab.
+            if(state.contains(Properties.WATERLOGGED)&&
+                    !state.get(Properties.WATERLOGGED).equals(overridden.get(Properties.WATERLOGGED)))
+                throw new IllegalArgumentException("invalid_water_override");
             // Overrides must not bypass vanilla support selection or power updates.
             if((mountedSwitch(state.getBlock())||floorCover(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP)||
                     state.getBlock() instanceof FenceGateBlock||state.getBlock() instanceof TrapdoorBlock)&&overridden!=state)
@@ -1778,6 +1815,13 @@ public final class GameplayBlocks {
             state=overridden;
         }
         if(!context.getBlockPos().equals(selected.target())||state==null||!supported(state))throw new IllegalArgumentException("unsupported_placement_state");
+        if(!state.getFluidState().isEmpty()){
+            var target=selected.target();
+            if(!GameplayBlocksLedger.aboveFloor(surface,cell(target))||
+                    !GameplayWater.carrier(build.states.get(cell(target)))||
+                    player.getWorld().getFluidState(target).isEmpty())
+                throw new IllegalArgumentException("invalid_water_override");
+        }
         if(floorCover(state.getBlock())){
             // A click on the host floor uses only the current sampled column.
             // An ordinary block placement must be supported by owned geometry.

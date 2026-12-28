@@ -734,7 +734,7 @@ block may sit above uneven ground because placement remains grid-aligned.
 Clear glass blocks and dry glass panes let you see through the window.
 Panes join other panes, iron bars and compatible solids. Removing a neighbor
 updates the shape and collision. See [the window check](PROGRESS.md#windows-and-bars).
-Stained and tinted glass, fluids, waterlogged blocks and leaves remain excluded.
+Stained and tinted glass and leaves remain excluded. See [water and irrigation](#water-and-irrigation) for waterlogged shapes.
 Play tracks **4,096 placed blocks per save** across all captured terrain.
 When the build is full, mine one of its blocks before placing another.
 Leaving the area unloads the blocks and keeps their places reserved.
@@ -2103,12 +2103,18 @@ For a simple farm, till nearby dirt and leave water in an open channel.
 You can ring one cell with four solid blocks to make a compact reservoir.
 Aim over the nearest wall at the inside of the far one to fill it.
 
-Water occupies the same build budget as placed blocks. It spreads into
-clear space above the sampled floor and stops at the captured edge. This
-version keeps other blocks dry, including slabs and containers. It does
-not add native KCD2 rivers to your Minecraft inventory. Lava is unsupported.
+To waterlog a single slab, stair, fence, wall, glass pane or iron bars,
+use a water bucket on the block. Scoop the water to keep the dry block,
+or mine the block to leave a source. The two share one cell in the save.
+Double slabs and containers cannot be filled this way. Pistons will stop
+before moving a wet block.
+
+Flowing water uses the same build budget as placed blocks. It spreads
+into clear space above the sampled floor and stops at the captured edge.
+Water cannot yet be collected from KCD2 rivers. Lava is unsupported.
 
 - `scripts/Test-GameplayWater.ps1` fills, saves, reopens and drains the basin.
+  Add `-Waterlogged` to fill and drain a bottom slab, then mine it under water.
 - `scripts/Test-GameplayIrrigation.ps1` pours onto open terrain, checks
   farmland hydration and waits for the channel to drain.
 - Add `-OpenSpread` for a spill over four chunks. The test checks the

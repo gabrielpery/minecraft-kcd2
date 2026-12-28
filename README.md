@@ -192,8 +192,9 @@ remain separate acceptance.
 Bounded labs remain available.
 
 **[Water buckets](docs/GAMEPLAY_SESSION.md#water-and-irrigation)** can fill
-a stone basin or irrigate nearby farmland. Right-click the source with
-an empty bucket to collect it and let the channel drain.
+a stone basin, irrigate farmland or waterlog a single slab, stair, fence,
+wall, glass pane or iron bars. Right-click with an empty bucket to collect
+the source. Mining the waterlogged block leaves the water behind.
 
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
@@ -374,8 +375,8 @@ projection data and matching depth resources; foliage and NPC scenes still need
 broader coverage.
 Play can keep **4,096 placed blocks** across the captured terrain in a save.
 The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers supported shapes
-and redstone. Fluids, transparent and waterlogged blocks, and many containers
-still need integration. Turning and reloading at the 4,096-block limit passed in Minecraft.
+and redstone. Lava, stained glass and several containers still need
+integration. Turning and reloading at the 4,096-block limit passed in Minecraft.
 Smaller builds have also been exercised during movement in KCD2.
 
 The new [repeat-session development profile](kcd2/MOVEMENT-LAB.md#repeat-sessions-in-one-kcd-process)

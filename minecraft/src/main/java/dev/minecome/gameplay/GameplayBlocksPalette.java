@@ -32,7 +32,9 @@ public final class GameplayBlocksPalette {
     private static final Set<String> FENCES;
     private static final Set<String> PANES=Set.of("minecraft:glass_pane","minecraft:iron_bars");
     private static final Set<String> WALLS;
-    private static final Set<String> SLAB_SUFFIXES=Set.of("[type=bottom,waterlogged=false]","[type=top,waterlogged=false]","[type=double,waterlogged=false]");
+    // Yarn 1.21.1+build.3 SlabBlock.canFillWithFluid (2..27) rejects DOUBLE.
+    private static final Set<String> SLAB_SUFFIXES=Set.of("[type=bottom,waterlogged=false]","[type=top,waterlogged=false]",
+            "[type=bottom,waterlogged=true]","[type=top,waterlogged=true]","[type=double,waterlogged=false]");
     private static final Set<String> STAIR_SUFFIXES;
     private static final Set<String> CONNECTION_SUFFIXES;
     private static final Set<String> WALL_SUFFIXES;
@@ -161,7 +163,7 @@ public final class GameplayBlocksPalette {
         for(var facing:List.of("north","south","east","west"))for(var half:List.of("bottom","top"))
             for(var shape:List.of("straight","inner_left","inner_right","outer_left","outer_right"))
                 stairSuffixes.add("[facing="+facing+",half="+half+",shape="+shape+",waterlogged=false]");
-        STAIR_SUFFIXES=Set.copyOf(stairSuffixes);
+        STAIR_SUFFIXES=withWater(stairSuffixes);
         var fences=new HashSet<String>();
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped"))fences.add("minecraft:"+wood+"_fence");
@@ -175,11 +177,11 @@ public final class GameplayBlocksPalette {
                 "red_sandstone","sandstone","stone_brick","tuff","tuff_brick"))walls.add("minecraft:"+material+"_wall");
         WALLS=Set.copyOf(walls);
         // Yarn 1.21.1+build.3 PaneBlock extends HorizontalConnectingBlock.
-        // Panes and iron bars have the same four dry direction flags as
+        // Panes and iron bars have the same four direction flags as
         // fences, but Minecraft supplies their own collision and cutout model.
         // Pinned FenceBlock/WallBlock appendProperties, WallShape names and
         // neighbor updates inspected in runtime/evidence/connected-shapes-source-20261106.
-        // stateName uses alphabetical ordering; all vanilla dry connections,
+        // stateName uses alphabetical ordering; all vanilla connections,
         // including wall post changes, must survive neighbor updates and saves.
         var connectionSuffixes=new HashSet<String>();var wallSuffixes=new HashSet<String>();
         for(var east:List.of(false,true))for(var north:List.of(false,true))
@@ -189,7 +191,7 @@ public final class GameplayBlocksPalette {
             for(var south:List.of("none","low","tall"))for(var up:List.of(false,true))
                 for(var west:List.of("none","low","tall"))
                     wallSuffixes.add("[east="+east+",north="+north+",south="+south+",up="+up+",waterlogged=false,west="+west+"]");
-        CONNECTION_SUFFIXES=Set.copyOf(connectionSuffixes);WALL_SUFFIXES=Set.copyOf(wallSuffixes);
+        CONNECTION_SUFFIXES=withWater(connectionSuffixes);WALL_SUFFIXES=withWater(wallSuffixes);
         // Pinned AbstractFurnaceBlock appends only horizontal FACING and LIT;
         // its block entity changes LIT while retaining orientation and inventory.
         // Source: runtime/evidence/furnace-source-20261108/.
@@ -283,6 +285,11 @@ public final class GameplayBlocksPalette {
     }
     private static String wire(String east,String north,int power,String south,String west){
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
+    }
+    private static Set<String> withWater(Set<String> dry){
+        var both=new HashSet<>(dry);
+        for(var suffix:dry)both.add(suffix.replace("waterlogged=false","waterlogged=true"));
+        return Set.copyOf(both);
     }
     private GameplayBlocksPalette(){}
     private static final Set<String> MATERIALS=materials();

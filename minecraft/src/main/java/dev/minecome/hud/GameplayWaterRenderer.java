@@ -45,7 +45,9 @@ final class GameplayWaterRenderer implements VertexConsumer {
             sectionZ=(pos.getZ()&~15)-origin.z;
             emitted=false;
             client.getBlockRenderManager().renderFluid(pos,client.world,this,state,state.getFluidState());
-            if(emitted){pass.first(i);drawn++;}
+            // A waterlogged cell already contributed a model. Count each
+            // occupied cell once per panel, including plain fluid cells.
+            if(emitted&&state.isOf(net.minecraft.block.Blocks.WATER)){pass.first(i);drawn++;}
         }
         vertices.draw(layer);
         pending.clear();

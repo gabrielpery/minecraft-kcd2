@@ -528,7 +528,7 @@ public final class GameplayBlocksTests {
         }
         for(String state:List.of("minecraft:water","minecraft:water[level=16]","minecraft:water[level=-1]",
                 "minecraft:flowing_water[level=1]","minecraft:water[level=01]","minecraft:water[level=0,falling=true]",
-                "minecraft:lava[level=0]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=true]"))
+                "minecraft:lava[level=0]","minecraft:water_bucket","minecraft:oak_slab[type=bottom,waterlogged=True]"))
             check(!GameplayBlocksPalette.supportsState(state),"Reject malformed or unsupported water "+state);
         for(int x:List.of(-5,-4,3,4))for(int y:List.of(55,63,64,65,80,81))
             check(GameplayBlocksLedger.aboveFloor(SURFACE,new GameplayBlocksLedger.Cell(x,y,0))==
@@ -539,6 +539,34 @@ public final class GameplayBlocksTests {
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Source and flow levels round trip");
         reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(0,63,0),GameplayWater.SOURCE)),"Reject hidden source below surface");
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy relay cannot load fluid");
+        var logged=new LinkedHashMap<GameplayBlocksLedger.Cell,String>();
+        var stair="minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=true]";
+        var fence="minecraft:oak_fence[east=true,north=false,south=false,waterlogged=true,west=true]";
+        for(String wet:List.of(stair,fence,fence.replace("oak_fence","iron_bars"),fence.replace("oak_fence","glass_pane"),
+                "minecraft:cobblestone_wall[east=none,north=low,south=low,up=false,waterlogged=true,west=none]",
+                "minecraft:stone_slab[type=bottom,waterlogged=true]","minecraft:oak_slab[type=top,waterlogged=true]")){
+            String dry=wet.replace("waterlogged=true","waterlogged=false");
+            check(GameplayWater.carrier(wet)&&!GameplayWater.state(wet)&&!GameplayWater.carrier(dry),"Two layers share one cell");
+            check(GameplayBlocksLedger.canReconcileChange(wet,GameplayWater.SOURCE,false)&&
+                    !GameplayBlocksLedger.canReconcileChange(wet,GameplayWater.SOURCE,true)&&
+                    !GameplayBlocksLedger.canReconcileChange(wet,"minecraft:water[level=1]",false),"Only a source remains on removal");
+            for(boolean reload:List.of(false,true)){
+                check(!GameplayBlocksLedger.canReconcileChange(dry,wet,reload)&&
+                        !GameplayBlocksLedger.canReconcileChange(wet,dry,reload)&&
+                        !GameplayBlocksLedger.canReconcileChange(GameplayWater.SOURCE,wet,reload),"Require explicit bucket or placement");
+                check(!GameplayBlocksLedger.canReconcileChange(wet,"minecraft:stone",reload),"Refuse foreign substitution");
+            }
+            logged.put(new GameplayBlocksLedger.Cell(logged.size()-3,64,0),wet);
+            reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(0,63,0),wet)),"Reject buried wet block");
+        }
+        check(GameplayBlocksLedger.canReconcileChange(stair,stair.replace("straight","outer_left"),false)&&
+                !GameplayBlocksLedger.canReconcileChange(stair,stair.replace("east","west"),false)&&
+                !GameplayBlocksLedger.canReconcileChange(stair,stair.replace("bottom","top"),false),"Only the stair corner may change");
+        check(GameplayBlocksLedger.canReconcileChange(fence,fence.replace("north=false","north=true"),false)&&
+                !GameplayBlocksLedger.canReconcileChange(fence,fence.replace("north=false","north=true"),true)&&
+                !GameplayBlocksLedger.canReconcileChange(fence,fence.replace("oak_fence","iron_bars"),false),"Only live connection changes");
+        ledger.persist(2,logged);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(logged),"Wet shapes round trip as one cell each");
     }
 
     private static void blockToolTests(){
@@ -1273,17 +1301,17 @@ public final class GameplayBlocksTests {
         for(var facing:List.of("north","south","east","west"))for(var half:List.of("bottom","top"))
             for(var shape:List.of("straight","inner_left","inner_right","outer_left","outer_right"))
                 check(GameplayBlocksPalette.supportsState("minecraft:oak_stairs[facing="+facing+",half="+half+",shape="+shape+",waterlogged=false]"),"Canonical dry stair orientation/corner supported");
-        for(var invalid:List.of("minecraft:oak_slab","minecraft:oak_slab[type=bottom]","minecraft:oak_slab[type=bottom,waterlogged=true]",
+        for(var invalid:List.of("minecraft:oak_slab","minecraft:oak_slab[type=bottom]","minecraft:oak_slab[type=bottom,waterlogged=true,waterlogged=false]",
                 "minecraft:oak_slab[type=double,waterlogged=true]","minecraft:oak_slab[type=middle,waterlogged=false]",
                 "minecraft:oak_slab[waterlogged=false,type=bottom]","minecraft:oak_slab[type=bottom,waterlogged=false,extra=false]",
                 "minecraft:oak_stairs","minecraft:oak_stairs[facing=up,half=bottom,shape=straight,waterlogged=false]",
                 "minecraft:oak_stairs[facing=north,half=double,shape=straight,waterlogged=false]",
-                "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=true]",
+                "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=1]",
                 "minecraft:oak_stairs[facing=north,half=bottom,shape=curved,waterlogged=false]",
                 "minecraft:oak_stairs[facing=north,half=bottom,shape=straight]",
                 "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false,extra=false]",
                 "minecraft:oak_stairs[half=bottom,facing=north,shape=straight,waterlogged=false]"))
-            check(!GameplayBlocksPalette.supportsState(invalid),"Malformed, noncanonical or wet shape rejected: "+invalid);
+            check(!GameplayBlocksPalette.supportsState(invalid),"Malformed, noncanonical or impossible shape rejected: "+invalid);
         check(GameplayBlocksPalette.supportsBlock("minecraft:oak_slab")&&GameplayBlocksPalette.supportsBlock("minecraft:brick_stairs")&&
             !GameplayBlocksPalette.supportsBlock("minecraft:oak_slab[type=bottom,waterlogged=false]"),"Shape item policy uses bare registry IDs");
         check(GameplayBlocksPalette.supportsBlock("minecraft:glass")&&GameplayBlocksPalette.supportsState("minecraft:glass")&&
@@ -1296,7 +1324,7 @@ public final class GameplayBlocksTests {
                 String part=id+"[east="+((flag&1)!=0)+",north="+((flag&2)!=0)+",south="+((flag&4)!=0)+
                         ",waterlogged=false,west="+((flag&8)!=0)+"]";
                 check(GameplayBlocksPalette.supportsState(part)&&
-                        !GameplayBlocksPalette.supportsState(part.replace("waterlogged=false","waterlogged=true"))&&
+                        GameplayBlocksPalette.supportsState(part.replace("waterlogged=false","waterlogged=true"))&&
                         !GameplayBlocksPalette.supportsState(part.replace("north=","west="))&&
                         GameplayBlocksLedger.canReconcileChange(disconnected,part,false)&&
                         (flag==0)==GameplayBlocksLedger.canReconcileChange(disconnected,part,true)&&
@@ -1325,14 +1353,14 @@ public final class GameplayBlocksTests {
                 "minecraft:cobblestone_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]",
                 "minecraft:cobblestone_wall[east=tall,north=tall,south=tall,up=true,waterlogged=false,west=tall]"))
             check(GameplayBlocksPalette.supportsState(state),"Disconnected, straight and fully connected dry states remain serializable");
-        for(var invalid:List.of("minecraft:oak_fence","minecraft:cobblestone_wall",fence.replace("waterlogged=false","waterlogged=true"),
-                wall.replace("waterlogged=false","waterlogged=true"),fence.replace(",waterlogged=false",""),wall.replace(",up=false",""),
+        for(var invalid:List.of("minecraft:oak_fence","minecraft:cobblestone_wall",fence.replace("waterlogged=false","waterlogged=True"),
+                wall.replace("waterlogged=false","waterlogged="),fence.replace(",waterlogged=false",""),wall.replace(",up=false",""),
                 fence.replace("north=true","north=low"),wall.replace("north=low","north=true"),wall.replace("south=tall","south=full"),
                 fence.replace("east=false,north=true","north=true,east=false"),wall.replace("up=false,waterlogged=false","waterlogged=false,up=false"),
                 fence.replace("north=true","north=true,north=false"),wall.replace("up=false","up=false,up=true"),
                 fence.replace("west=true]","west=true,extra=false]"),wall.replace("up=false","up=False"),
                 fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","red_stained_glass_pane")))
-            check(!GameplayBlocksPalette.supportsState(invalid),"Wet, incomplete, noncanonical or foreign connected shape rejected: "+invalid);
+            check(!GameplayBlocksPalette.supportsState(invalid),"Incomplete, noncanonical or foreign connected shape rejected: "+invalid);
         check(!GameplayBlocksPalette.supportsBlock(fence)&&!GameplayBlocksPalette.supportsBlock(wall)&&
             !GameplayBlocksPalette.supportsBlock("minecraft:nether_brick_fence_gate"),"Connected items require real bare registry IDs");
         var save=GameplayWorld.prepare(root.resolve("world-blocks-instance/saves"),root);
@@ -1362,15 +1390,15 @@ public final class GameplayBlocksTests {
         var shaped=Map.of(a,"minecraft:oak_slab[type=top,waterlogged=false]",b,"minecraft:brick_stairs[facing=west,half=bottom,shape=outer_left,waterlogged=false]");
         shapeLedger.persist(5,shaped);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(shaped),"Slab half and stair facing/corner survive saved ownership reopen");
-        reject(()->shapeLedger.persist(6,Map.of(a,"minecraft:oak_slab[type=bottom,waterlogged=true]")),"Saved ownership cannot adopt waterlogged shapes");
+        reject(()->shapeLedger.persist(6,Map.of(a,"minecraft:oak_slab[type=double,waterlogged=true]")),"Saved ownership cannot adopt wet double slabs");
         var connected=Map.of(a,fence,b,wall);shapeLedger.persist(6,connected);
         var connectedLedger=new GameplayBlocksLedger(save,SURFACE,true);
         check(connectedLedger.initialStates.equals(connected)&&connectedLedger.initialRevision==6,"Fence connections and wall post/heights survive saved ownership reopen");
         var neighborChanged=Map.of(a,fence.replace("north=true","north=false"),b,wall.replace("south=tall","south=none").replace("up=false","up=true"));
         connectedLedger.persist(7,neighborChanged);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(neighborChanged),"Neighbor-driven connection/post changes persist without changing cell ownership");
-        reject(()->connectedLedger.persist(8,Map.of(a,fence.replace("waterlogged=false","waterlogged=true"))),"Connected checkpoint rejects wet fence");
-        reject(()->connectedLedger.persist(8,Map.of(b,wall.replace("waterlogged=false","waterlogged=true"))),"Connected checkpoint rejects wet wall");
+        reject(()->connectedLedger.persist(8,Map.of(a,fence.replace("waterlogged=false","waterlogged=01"))),"Reject noncanonical wet fence");
+        reject(()->connectedLedger.persist(8,Map.of(b,wall.replace("waterlogged=false","waterlogged=True"))),"Reject noncanonical wet wall");
         connectedLedger.persist(8,Map.of(c,"minecraft:crafting_table"));
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(c,"minecraft:crafting_table")),"Crafting table ownership persists for vanilla handler use after reload");
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt crafting table ownership");

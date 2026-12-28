@@ -267,11 +267,15 @@ public final class GameplayWorldRenderer {
             // state. No tick or packet processing between the panel's layers.
             if(state==null)continue;
             // Yarn 1.21.1+build.3 FluidBlock.getRenderType returns INVISIBLE.
-            // Keep only the matched plain water cells for this panel's final layer.
-            if(state.isOf(Blocks.WATER)){
-                if(side&&!GameplayBlockViews.visible(planes,pos,origin,true))pass.culled++;
-                else water.queue(i);
-                continue;
+            // A waterlogged shape needs both its opaque/cutout model and
+            // the exposed faces of the fluid in the final translucent pass.
+            if(!state.getFluidState().isEmpty()){
+                if(side&&!GameplayBlockViews.visible(planes,pos,origin,true)){
+                    pass.culled++;
+                    continue;
+                }
+                water.queue(i);
+                if(state.isOf(Blocks.WATER))continue;
             }
             boolean chest=state.getBlock() instanceof ChestBlock;
             boolean moving=state.isOf(Blocks.MOVING_PISTON);

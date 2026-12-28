@@ -50,7 +50,9 @@ final class GameplayPistons {
     // Ship ordinary building materials first. Redstone and neighbor-sensitive
     // components can change state in flight; no containers or paired cells.
     private static boolean cargo(BlockState state){
-        if(state.hasBlockEntity())return false;
+        // Yarn 1.21.1+build.3 PistonBlockEntity.tick (122..160) clears WATERLOGGED.
+        // Do not silently transfer or destroy a separately owned source.
+        if(state.hasBlockEntity()||!state.getFluidState().isEmpty())return false;
         String id=net.minecraft.registry.Registries.BLOCK.getId(state.getBlock()).toString();
         return GameplayBlocksPalette.materialIds().contains(id)&&
             GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state));
