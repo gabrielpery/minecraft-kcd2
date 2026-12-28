@@ -14,9 +14,9 @@ Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Include `-CommandTravel` to check the new
 [travel commands](PROGRESS.md#travel-commands) after landing. Keep the
 same heading for comparisons.
-For the client alone, the [latest 48 starts](PROGRESS.md#walking-away-from-a-collision)
-measured 26 ms to the first changed server position at the median and
-48 ms at p95. The next live route reports `KCD_START_WAKE` and
+For the client alone, the [latest 48 starts](PROGRESS.md#walking-over-slopes-and-quick-reversals)
+measured 24 ms to the first changed server position at the median and
+43 ms at p95. The next live route reports `KCD_START_WAKE` and
 `KCD_WALK_WAKE` for [continuing strides](PROGRESS.md#walking-after-a-camera-request) with the
 [worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).
 Check these against the same route before claiming an in-game gain.

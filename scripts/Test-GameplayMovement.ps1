@@ -1,13 +1,15 @@
 # Actual Minecraft, scripted standalone controls. Standard and -WorldBlocks check reload
 # with two launches. -MeasureStarts uses one fresh world with the world layer enabled.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$WorldBlocks,[switch]$MeasureStarts)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$WorldBlocks,[switch]$MeasureStarts,[switch]$Slope)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
  if($code -ne 0){throw "Gameplay movement failed: $code"};return
 }
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($Slope -and $MeasureStarts){throw 'Use a separate flat run to time movement starts.'}
+if($Slope){$WorldBlocks=$true}
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 $run=[guid]::NewGuid().ToString('N')
@@ -15,7 +17,12 @@ $directory=Join-Path $root ('runtime/evidence/gameplay-movement-'+[DateTime]::Ut
 [void][IO.Directory]::CreateDirectory($directory)
 $instance=Join-Path $directory 'instance'
 $patchFile=Join-Path $directory 'ground-patch.json'
-New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patchFile -Encoding utf8NoBOM
+$ground=New-HudGroundMovementPatch $run -WideWalking
+if($Slope){
+ # Vary the support every metre, in both uphill and downhill directions.
+ foreach($point in $ground.points){$point.z=56+($point.x-120)*.0625}
+}
+$ground|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patchFile -Encoding utf8NoBOM
 $patchHash=(Get-FileHash -LiteralPath $patchFile).Hash.ToLowerInvariant()
 $proofs=[Collections.Generic.List[object]]::new();$passed=$false;$failure=$null
 function Get-GameplayPositionDistance($A,$B){
@@ -78,7 +85,8 @@ try{
   $mapped=[pscustomobject]@{x=120+[double]$movement.server_position.x;y=2040-[double]$movement.server_position.z;z=56+[double]$movement.server_position.y-64}
   if((Get-GameplayPositionDistance $pose.position $mapped) -gt .04){throw 'Host pose does not match the authoritative Minecraft position transform.'}
   if($WorldBlocks){
-   if(($phase -ceq 'walking' -and ($fixture.sustained_reversals -lt 5 -or $movement.server_walk_matches -lt 70)) -or
+   if(($phase -ceq 'walking' -and ($fixture.sustained_reversals -lt 5 -or $movement.server_walk_matches -lt 70 -or
+      $fixture.first_tap_z -ge -.005 -or $fixture.reverse_tap_z -le .005)) -or
       -not $session.world_blocks_enabled -or $session.blocks.failure -or $session.blocks.pending -or
       -not $session.blocks.cleanup_complete -or $session.blocks.owned_count -ne 0 -or
       -not $pose.camera_collision.complete -or $pose.camera_collision.boxes -cne '' -or
@@ -87,6 +95,16 @@ try{
       $movement.server_walk_mean_lead_ms -lt 0 -or $movement.server_walk_mean_lead_ms -ge 60){
     throw "Missing accepted level steps or mismatched camera collision in $phase."
    }
+   if($Slope -and $phase -ceq 'walking'){
+    $sent=$movement.server_slope_publications;$matched=$movement.server_slope_matches
+    $lead=$movement.server_slope_mean_lead_ms
+    if($matched -lt 5 -or $sent -lt $matched -or $sent -gt $movement.server_walk_publications -or
+       $matched -gt $movement.server_walk_matches -or $lead -lt 0 -or $lead -ge 60){
+     throw "Missing supported steps over captured rises (sent=$sent matched=$matched lead=$lead)."
+    }
+    Write-Output "WALK_SLOPE sent=$sent matched=$matched mean_lead_ms=$lead"
+   }
+   if(!$Slope -and $movement.server_slope_publications -ne 0){throw 'Flat terrain reported an early height change.'}
    Write-Output "WALK_PACKETS phase=$phase starts=$($movement.server_start_publications) sent=$($movement.server_walk_publications) matched=$($movement.server_walk_matches) mean_lead_ms=$($movement.server_walk_mean_lead_ms)"
   }
   $proofs.Add([pscustomobject]@{phase=$phase;directory=$result[0].EvidenceDirectory;session_sha256=(Get-FileHash -LiteralPath $sessionFile).Hash.ToLowerInvariant();session=$session;pose=$pose})
@@ -95,7 +113,7 @@ try{
 }catch{$failure=$_.Exception.Message;throw}
 finally{
  [ordered]@{schema=1;kind='minecome_gameplay_movement_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
-  actual_minecraft=$true;kcd_connected=$false;native_input_verified=$false;host_command_typing_verified=$false;
+  actual_minecraft=$true;slope=[bool]$Slope;kcd_connected=$false;native_input_verified=$false;host_command_typing_verified=$false;
   instance=$instance;patch_sha256=$patchHash;launches=$proofs.ToArray()}|
   ConvertTo-Json -Depth 24|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }

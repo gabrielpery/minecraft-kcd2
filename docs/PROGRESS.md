@@ -1,5 +1,33 @@
 # MineCome progress — 2026-12-28
 
+## Walking over slopes and quick reversals
+
+Two short taps on opposite keys in a single client tick now take consecutive
+turns. Holding both directions still cancels. Inventory, disconnect and input
+expiry clear the queue. The server can send a continuing grounded step over a
+rise or drop up to 8 cm as soon as vanilla accepts the move. Both feet positions
+must match sampled terrain. Steps onto placed blocks, jumps and unconfirmed
+landings still use the regular snapshot.
+
+- Built and checked 326 JVM movement assertions, all 53 native and Lua tests,
+  both PowerShell entry points and Play preflight.
+- Real Minecraft, isolated `Test-GameplayMovement.ps1 -Slope`, save and reopen.
+  The first pass matched 142/142 early poses to the regular tick, including
+  16/16 changes in ground height sent a mean 38.66 ms earlier in that tick.
+  Batched A and D taps moved the client 9.8 cm left and 4.4 cm back in
+  consecutive ticks. A separate flat run recorded 48 starts with a median of
+  24 ms to the first server move, p95 43 ms and maximum 49 ms.
+- KCD2's Lua follower now paces shallow ground changes and turns using frame
+  intervals. Across 672 simulated routes and packet schedules against
+  `8713810`, mean horizontal speed error (normalized RMS) went from 14.46%
+  to 8.05% and modeled follow time from 72.57 to 70.94 ms. Some individual
+  routes still stalled briefly. These checks exclude display and host latency.
+  A connected timing run is pending.
+
+Local evidence in `gameplay-movement-20261228-121338-15aa1c568c2e4ec39a1e4d3cedd212c1`,
+`gameplay-movement-20261228-121521-e45915a618254b25958a1429dbce5467` and
+`latency-20261228/hill-compare.log`.
+
 ## Travel commands
 
 Play validates the current player and the destination on the server before

@@ -12,7 +12,8 @@ public final class GameplayMovementKeys {
     private boolean sampledJump;
     // The HUD producer can deliver both edges before the next 20 Hz input
     // sample. Deliver a short tap once without extending a physical hold.
-    private int pending,repeated,sampled,gap,lastDirections;
+    private int pending,second,sampled,gap,lastDirections;
+    private static int opposite(int keys){return ((keys&5)<<1)|((keys&10)>>1);}
     private static int bit(int key){return switch(key){
         case 'W'->1;case 'S'->2;case 'A'->4;case 'D'->8;case 0x10->16;case 0x11->32;case 0x20->JUMP;default->0;
     };}
@@ -43,30 +44,44 @@ public final class GameplayMovementKeys {
         if(!allowed||closed||neutral||now>=until)return false;
         held|=b;
         if(b==JUMP){if(tickJump)queueJump(true);}
-        else{
-            // Preserve one additional distinct press through a 20 Hz sample.
-            // The fixed two-edge bound prevents a delayed queue of movement.
-            if(tickJump)repeated|=pending&b&DIRECTIONS;
-            pending|=b;
-        }
+        else if(tickJump&&(b&DIRECTIONS)!=0)direction(b);
+        else pending|=b;
         return true;
+    }
+    // Two ordered presses per axis. A tap in each direction between
+    // ticks is distinct from actually holding both directions together.
+    // If more arrive, retain only the newest pair. Diagonals stay parallel.
+    private void direction(int b){
+        int other=opposite(b),axis=b|other;
+        if((held&other)!=0){pending|=b;second&=~axis;return;}
+        int previous=((second&axis)!=0?second:pending)&axis;
+        if(previous==0||previous==axis){
+            pending=(pending&~axis)|b;second&=~axis;
+        }else{
+            pending=(pending&~axis)|previous;second=(second&~axis)|b;
+        }
     }
     private void queueJump(boolean down){if(jumpEdges.size()>=8){suspend();return;}jumpEdges.addLast(down);}
     /** Vanilla reads one rising jump edge per client tick, including sub-frame native taps. */
     public void tick(long now){
         expire(now);
         // A held opposite key supersedes a released tap on the same axis.
-        int cancelled=(((held&5)<<1)|((held&10)>>1))&~held;
-        pending&=~cancelled;repeated&=~cancelled;
-        gap=tickJump?pending&lastDirections:0;
+        int cancelled=opposite(held)&~held;
+        int promote=opposite(cancelled&pending)&second;
+        pending=(pending&~cancelled)|promote;second&=~(cancelled|promote);
+        int chords=(held&opposite(held))|(pending&opposite(pending));
+        gap=tickJump?pending&lastDirections&~chords:0;
         sampled=pending&~gap&~held;
-        pending=(pending&gap)|repeated;
-        repeated&=gap;
+        // A repeated press needs a released tick first. Keep the next
+        // press on that axis separate until the first has been sampled.
+        int waiting=gap|opposite(gap);
+        pending=gap|(second&~waiting);
+        second&=waiting;
         lastDirections=effective()&DIRECTIONS;
         if(tickJump&&!jumpEdges.isEmpty())sampledJump=jumpEdges.removeFirst();
     }
     private int effective(){return (held|sampled)&~gap;}
-    public void suspend(){held=pending=repeated=sampled=gap=lastDirections=0;jumpEdges.clear();sampledJump=false;neutral=true;until=0;}
+    public void suspend(){held=pending=second=sampled=gap=lastDirections=0;jumpEdges.clear();sampledJump=false;neutral=true;until=0;}
     public void expire(long now){if((heldInput()||lastDirections!=0||!jumpEdges.isEmpty())&&(now>=until||now<until-LEASE_NS))suspend();}
     public boolean down(int key,long now){expire(now);return tickJump&&key==0x20?sampledJump:(effective()&bit(key))!=0;}
     public boolean neutral(long now){expire(now);return effective()==0&&!sampledJump;}

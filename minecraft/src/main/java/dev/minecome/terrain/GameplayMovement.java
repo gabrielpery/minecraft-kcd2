@@ -430,7 +430,7 @@ public final class GameplayMovement {
         if(o!=null){clientWalk=Math.max(clientWalk,Math.hypot(current.x()-anchor.x(),current.z()-anchor.z()));serverWalk=Math.max(serverWalk,Math.hypot(o.motion().x()-anchor.x(),o.motion().z()-anchor.z()));}
     }
     /** onPlayerMove TAIL already owns the accepted server coordinates. Send
-     * starts and permit one small level step between ordinary observations.
+     * starts and permit one supported walking step between ordinary observations.
      * Lifecycle, checkpoints and collision ownership stay with END_SERVER_TICK. */
     public void acceptedMotion(ServerPlayerEntity p){
         var request=requestedStart.get();
@@ -458,7 +458,8 @@ public final class GameplayMovement {
             if(closing)return;
             var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),p.isOnGround(),
                 false,falling(p),p.fallDistance,true,false,(float)(p.getEyeY()-p.getY()));
-            publish(o,true,request!=null,collision);
+            var timing=request!=null?PoseTiming.FIRST:walk.heightChanged(m)?PoseTiming.SLOPE:PoseTiming.WALK;
+            publish(o,timing,collision);
             if(request!=null){acceptedUtc=utc;earlyStarts++;}
         }catch(Exception e){failure.compareAndSet(null,"Gameplay accepted pose: "+e);}
     }
@@ -508,7 +509,7 @@ public final class GameplayMovement {
             }
             if(ready&&o.flying()){serverFlightTicks++;maxServerAltitude=Math.max(maxServerAltitude,m.y()-anchor.y());}
             if(o.alive()&&o.grounded()&&serverSurface.containsFeet(m.x(),m.z(),.31))lastGrounded.set(o);
-            if(ready&&!closing)publish(o,false,false,collisionSnapshot());
+            if(ready&&!closing)publish(o,PoseTiming.TICK,collisionSnapshot());
         }catch(Exception e){failure.compareAndSet(null,"Gameplay server observation: "+e);}
     }
     private GameplayCameraCollision.Snapshot collisionSnapshot(){
@@ -516,7 +517,9 @@ public final class GameplayMovement {
         if(blocks==null)throw new IllegalStateException("WorldBlocks camera collision owner missing");
         return blocks.cameraCollision(server,(ServerPlayerEntity)serverPlayer);
     }
-    private void publish(Observation o,boolean early,boolean firstStep,GameplayCameraCollision.Snapshot collision){
+    private enum PoseTiming { TICK, FIRST, WALK, SLOPE }
+    private void publish(Observation o,PoseTiming timing,GameplayCameraCollision.Snapshot collision){
+        boolean early=timing!=PoseTiming.TICK,firstStep=timing==PoseTiming.FIRST;
         int perspective=worldBlocks?dev.minecome.hud.GameplaySession.requestedPerspective():0;
         boolean level=worldBlocks&&o.alive()&&o.grounded()&&!o.flying()&&!o.falling()&&!o.gliding()&&
             deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
@@ -562,7 +565,7 @@ public final class GameplayMovement {
         }
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
-                o.eyeHeight(),perspective,collision,firstStep));
+                o.eyeHeight(),perspective,collision,firstStep,timing==PoseTiming.SLOPE));
     }
     private Vec3d nativeVector(GameplayBoundary.Motion motion){return new Vec3d(surface.centerX()+motion.x(),surface.centerY()-motion.z(),surface.centerZ()+motion.y()-GroundPatch.ANCHOR_Y);}
     private JsonObject nativePosition(GameplayBoundary.Motion motion){var v=nativeVector(motion);var p=new JsonObject();p.addProperty("x",v.x);p.addProperty("y",v.y);p.addProperty("z",v.z);return p;}

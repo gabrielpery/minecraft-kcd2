@@ -33,7 +33,8 @@ public final class GameplayMovementFixture {
     private String playerId,gameMode;
     private JsonObject abilities,initial,inventoryStart,afterEarly,beforeLate,afterLate,result;
     private long begun,eventSequence,inventoryTicks,idleTicks;
-    private int key;
+    private int key,tapTicks;
+    private double tapOrigin,firstTap,secondTap;
     private boolean inventoryOpened,inventoryClosed,inventoryVerified,afterInventoryVerified,earlyVerified,resumeVerified,lateVerified,finished;
 
     // Issue events from a clock independent of render and tick boundaries.
@@ -122,6 +123,13 @@ public final class GameplayMovementFixture {
             requireOwner(client);movement.authority(client,System.nanoTime(),true);
             if(releasePulse){setKey(client,0);releasePulse=false;}
             sampleStart(client);
+            if(sustained&&mode.equals("walking")&&tapTicks==0&&System.nanoTime()-begun>=14_000_000_000L){
+                if(key!=0||client.currentScreen!=null)throw new IllegalStateException("Expected idle input before reversal");
+                tapOrigin=client.player.getZ();
+                // All four edges land before the same vanilla input sample.
+                setKey(client,'A');setKey(client,0);setKey(client,'D');setKey(client,0);
+                tapTicks=1;
+            }
         }
         catch(Exception e){complete(client,false,e.toString());}
     }
@@ -147,6 +155,12 @@ public final class GameplayMovementFixture {
             if(changedAbility!=null)throw new IllegalStateException("Walking changed player ability: "+changedAbility);
             if(!proof.get("failure").isJsonNull())throw new IllegalStateException(proof.get("failure").getAsString());
             if(timer!=null){verifyStart(client,now);return;}
+            if(tapTicks==1){firstTap=client.player.getZ()-tapOrigin;tapTicks=2;}
+            else if(tapTicks==2){
+                secondTap=client.player.getZ()-tapOrigin-firstTap;tapTicks=3;
+                if(firstTap>=-.005||secondTap<=.005)
+                    throw new IllegalStateException("Two sub-tick taps failed to reverse: "+firstTap+", "+secondTap);
+            }
             if(mode.equals("walking-resume")){
                 setKey(client,seconds>=2&&seconds<2.3?'S':0);
                 if(seconds>=4){lateVerified=distance(initial,proof.getAsJsonObject("server_position"))>.15;}
@@ -278,6 +292,7 @@ public final class GameplayMovementFixture {
         p.addProperty("game_mode",gameMode);if(abilities!=null)p.add("abilities",abilities.deepCopy());
         p.addProperty("early_step_verified",earlyVerified);p.addProperty("late_step_verified",lateVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);
         p.addProperty("walking_after_inventory_verified",afterInventoryVerified);
+        p.addProperty("first_tap_z",firstTap);p.addProperty("reverse_tap_z",secondTap);
         p.addProperty("sustained_reversals",turns);p.addProperty("resume_verified",resumeVerified);p.addProperty("idle_hotbar_ticks",idleTicks);p.addProperty("inventory_ticks",inventoryTicks);p.addProperty("scripted_view_writes",viewWrites);
         if(timer!=null){timer.interrupt();p.add("edge_to_client_motion",clientStarts.json());}
         JsonObject motion=movement.evidence(client);p.add("movement",motion);if(initial!=null)p.add("initial_position",initial.deepCopy());

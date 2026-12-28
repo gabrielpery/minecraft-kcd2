@@ -1738,6 +1738,12 @@ reports their average time difference and verifies camera collision on
 both launches. This measures when the server can send the step. Use the
 [connected route](#check-automatic-play-and-movement-timing) to include KCD2.
 
+Use `-Slope` to include the world-block checks on a ground patch that rises
+6.25 cm per metre. The client walks uphill and downhill, reverses direction
+and taps opposite keys between two ticks. The test checks each early change
+in elevation against the server tick. Use `-MeasureStarts` separately on flat
+ground so the two timings stay comparable.
+
 The walking and reopen phases passed using one separate owned test instance and
 the same explicit flat terrain fixture. The script launches actual Minecraft twice.
 The first launch scripts early movement, inventory

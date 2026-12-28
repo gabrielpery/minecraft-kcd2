@@ -89,6 +89,7 @@ public final class GameplayMovementTests {
             check(!twice.down(0x11,now+GameplayMovementKeys.LEASE_NS+3),"no held Ctrl after lease loss");
             twice.close();
         }
+        pairedDirections(now);
         var flyingKeys=new GameplayMovementKeys(true);flyingKeys.authority(now,true);
         flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);
         for(boolean expected:new boolean[]{true,false,true,false}){flyingKeys.authority(now,true);flyingKeys.tick(now);check(flyingKeys.down(0x20,now)==expected,"batched double tap reaches four distinct vanilla ticks");now+=50_000_000;}
@@ -121,6 +122,7 @@ public final class GameplayMovementTests {
         }
         check(GameplayNavigation.feet(Double.NaN,0,-1)==-1,"unknown height supplies no floor");
         walkRelay(surface,explore,atRest,firstMove);
+        slopeRelay();
         var coast=new Vec3d(.32,-.28,-.11);
         check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast).equals(new Vec3d(0,-.28,-.11)),
             "falling after Creative flight cannot coast beyond a missing tile, and keeps its strafe");
@@ -259,6 +261,70 @@ public final class GameplayMovementTests {
         check(worker.strideWakes()==(walk?1:0),"only the non-first motion sends a walk hint");
         check(Files.readString(directory.resolve("gameplay-pose.json")).equals(row.toString()),"archive equals committed pending pose");
     }
+    private static void tap(GameplayMovementKeys keys,int key,long now){
+        check(keys.event(1,key,now,true),"tap admitted");
+        keys.event(2,key,now,true);
+    }
+    private static void pairedDirections(long now){
+        for(String pair:new String[]{"WS","SW","AD","DA"}){
+            int a=pair.charAt(0),b=pair.charAt(1);
+            var keys=new GameplayMovementKeys(true);keys.authority(now,true);
+            tap(keys,a,now);tap(keys,b,now);keys.tick(now);
+            check(keys.down(a,now)&&!keys.down(b,now),"first released direction "+pair);
+            keys.tick(now);
+            check(keys.down(b,now)&&!keys.down(a,now),"immediate reversal "+pair);
+            keys.tick(now);check(keys.neutral(now),"no stale reversal "+pair);
+            keys.event(1,a,now,true);keys.event(1,b,now,true);keys.tick(now);
+            check(keys.down(a,now)&&keys.down(b,now),"held opposing directions still cancel");
+            keys.event(2,a,now,true);keys.tick(now);
+            check(!keys.down(a,now)&&keys.down(b,now),"one key still physically held");
+            keys.event(2,b,now,true);keys.tick(now);
+            tap(keys,a,now);tap(keys,b,now);tap(keys,a,now);
+            keys.tick(now);check(keys.down(b,now)&&!keys.down(a,now),"newest pair, first");
+            keys.tick(now);check(keys.down(a,now)&&!keys.down(b,now),"newest pair, last");
+            keys.tick(now);check(keys.neutral(now),"rapid reversals stay bounded");
+            tap(keys,a,now);tap(keys,b,now);keys.tick(now);
+            keys.authority(now,false);keys.authority(now,true);keys.tick(now);
+            check(keys.neutral(now),"inventory clears the second direction");
+            tap(keys,a,now);tap(keys,b,now);keys.tick(now+GameplayMovementKeys.LEASE_NS);
+            check(keys.neutral(now+GameplayMovementKeys.LEASE_NS),"lease clears both directions");
+        }
+        var diagonal=new GameplayMovementKeys(true);diagonal.authority(now,true);
+        for(int k:new int[]{'W','D','S','A'})tap(diagonal,k,now);
+        diagonal.tick(now);check(diagonal.down('W',now)&&diagonal.down('D',now)&&!diagonal.down('S',now)&&!diagonal.down('A',now),"two independent axes");
+        diagonal.tick(now);check(diagonal.down('S',now)&&diagonal.down('A',now)&&!diagonal.down('W',now)&&!diagonal.down('D',now),"diagonal reversal");
+    }
+    private static void slopeRelay()throws Exception{
+        var json=patch();
+        for(var point:json.getAsJsonArray("points")){
+            var p=point.getAsJsonObject();
+            p.addProperty("z",50+(p.get("x").getAsDouble()-100)*.0625);
+        }
+        var slope=GroundPatch.parse(json.toString().getBytes(StandardCharsets.UTF_8),true);
+        var lower=new GameplayBoundary.Motion(.6,64.03125,0,0,0,0,true);
+        var upper=new GameplayBoundary.Motion(.8,64.09375,0,0,0,0,true);
+        var up=new GameplayWalkRelay.Permit(10,slope,lower);
+        var down=new GameplayWalkRelay.Permit(10,slope,upper);
+        check(up.admits(11,slope,lower,upper)&&down.admits(11,slope,upper,lower),"shallow captured contact in both directions");
+        for(var invalid:new GameplayBoundary.Motion[]{
+                new GameplayBoundary.Motion(.8,64.09375,0,0,0,0,false),
+                new GameplayBoundary.Motion(.8,64.1,0,0,0,0,true),
+                new GameplayBoundary.Motion(.65,64.09375,0,0,0,0,true),
+                new GameplayBoundary.Motion(.8,64.15625,0,0,0,0,true)})
+            check(!up.admits(11,slope,lower,invalid),"airborne or unsupported elevation refused");
+        var off=new GameplayBoundary.Motion(.6,64.04,0,0,0,0,true);
+        check(!new GameplayWalkRelay.Permit(10,slope,off).admits(11,slope,off,upper),"source must have the expected support");
+        var owner=new Object();var shape=new GameplayCameraCollision.Snapshot(2,true,"");
+        var relay=new GameplayWalkRelay();
+        var sent=new GameplayWalkRelay.Sent(10,owner,slope,upper,1.62F,0,shape,false,true);
+        relay.forwarded(sent);
+        check(!relay.repeated(true,100,owner,slope,lower,1.62F,0,shape),"a changed hill endpoint still publishes");
+        relay.forwarded(sent);
+        check(relay.repeated(true,14_000_010,owner,slope,upper,1.62F,0,shape),"a matching hill endpoint can coalesce");
+        var proof=new JsonObject();relay.evidence(proof);
+        check(proof.get("server_slope_publications").getAsLong()==2&&proof.get("server_slope_matches").getAsLong()==1&&
+                proof.get("server_slope_mean_lead_ms").getAsDouble()==14,"only matched early elevations contribute to timing");
+    }
     private static void walkRelay(GroundSurface surface,GroundSurface other,GameplayBoundary.Motion origin,GameplayBoundary.Motion moved){
         var r=new GameplayWalkRelay();
         long t=900_000_000L;
@@ -283,7 +349,7 @@ public final class GameplayMovementTests {
         check(!r.available(t,unavailable),"incomplete geometry");
         r.published(shape);
         check(r.available(t,shape)&&!r.available(t,changed)&&!r.available(t,revised),"only previously complete camera shapes");
-        var sent=new GameplayWalkRelay.Sent(t,owner,surface,moved,1.62F,0,shape,false);
+        var sent=new GameplayWalkRelay.Sent(t,owner,surface,moved,1.62F,0,shape,false,false);
         r.forwarded(sent);
         check(!r.available(t+40_000_000L,shape),"at most one follow-up per server interval");
         check(r.repeated(true,t+7_000_000L,owner,surface,moved,1.62F,0,shape),"identical same-tick sample");

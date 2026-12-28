@@ -623,21 +623,25 @@ end
 -- small reserve for late ones. This is interpolation only: neither
 -- speed nor timing can move the actor beyond the latest accepted feet.
 local function walk_duration(p,target,t,delta,duration)
- if delta<.04 or delta>.065 or p.latest.stationary or p.latest.first then return duration end
+ if delta<.03 or delta>.07 or p.latest.stationary or p.latest.first then return duration end
  local a=p.latest.target
- if math.abs(target.z-a.z)>=.0001 or math.abs(target.z-p.last_owned.z)>=.0001 then return duration end
+ if math.abs(target.z-a.z)>.08 or math.abs(a.z-p.last_owned.z)>.08 then return duration end
  local dx,dy=target.x-a.x,target.y-a.y
  local rx,ry=a.x-p.segment.from.x,a.y-p.segment.from.y
  local step=dx*dx+dy*dy
- if step<=.0004 or step>.1024 or dx*rx+dy*ry<=.98*math.sqrt(step*(rx*rx+ry*ry)) then return duration end
+ if step<=.0004 or step>.1024 or dx*rx+dy*ry<=.92*math.sqrt(step*(rx*rx+ry*ry)) then return duration end
  -- Compensate at most half a step. Keep at most 18 ms of
  -- arrival jitter, decaying by half a millisecond per 20 Hz step.
  local behind=math.max(0,math.min(.5,((a.x-p.last_owned.x)*dx+(a.y-p.last_owned.y)*dy)/step))
  local reserve=math.min(.018,math.max(0,(p.segment.reserve or 0)+delta-(t-p.latest.received)-.0005))
- -- Keep the 20 Hz minimum for a short packet. Blend the two timing
- -- estimates so neither a late arrival nor one long step dictates pace.
- local cadence=math.max(.05,delta)
- return math.min(SMOOTH,cadence*(1+.6*behind)+.4*(reserve+.001)),reserve
+ -- Packet handling and end-of-tick observations reach us at different
+ -- phases of the same 20 Hz clock. Give excess time a quarter weight.
+ -- Favour the distance still owed to a confirmed step over arrival noise.
+ local cadence=.05+.25*math.max(0,delta-.05)
+ local pace=math.min(SMOOTH,cadence*(1+.7*behind)+.3*(reserve+.001))
+ -- Crossing a shallow cell edge should not produce a sharp vertical bob.
+ if math.abs(target.z-p.last_owned.z)>.04 then pace=math.max(.06,pace,(pace+duration)*.5) end
+ return pace,reserve
 end
 -- Both protocols use the same monotonic epoch. A terminal pose may skip
 -- the speed check exactly once, after its own origin has a native receipt.

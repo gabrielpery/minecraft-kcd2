@@ -447,6 +447,50 @@ test('offset delivery at 20 Hz keeps a steady walk close to the source on uneven
   end
  end
 end)
+test('shallow ground and sweeping turns retain a steady horizontal stride',function()
+ -- Independent camera frame periods and early/late server arrivals.
+ -- A small change of support must not force a full easing restart.
+ local arrival={8,18,7,13,11,22,9,19,17,5,20}
+ local offset={0,4,-3,1,3,-1,0,-2,5,-3,1}
+ for _,name in ipairs({'slope','bend'})do
+  for _,fps in ipairs({57,76,91,114,141})do
+   local f=first_step();local start=f.time
+   local last,confirmed=copy(f.position),copy(f.position)
+   local n,square,stalls,phase,vertical=0,0,0,0,0
+   local k=1
+   for i=1,math.floor(fps*1.62)do
+    local now=i/fps;f.time=start+now
+    local j=(k-1)%#arrival+1
+    local source=k*50+offset[j]
+    if now+1e-7>=(source+arrival[j])*.001 then
+     local angle=name=='bend' and k*.205 or 0
+     local x,y=confirmed.x+.2*math.cos(angle),confirmed.y+.2*math.sin(angle)
+     local z=3+math.floor((k+1)/5)*.0625
+     eq(f:pose(k+3,100+source,x,y,z,0),true)
+     confirmed={x=x,y=y,z=z};k=k+1
+    end
+    f:fire('tick',0)
+    local v=f.position
+    assert(v.z<=confirmed.z and v.z>=last.z)
+    local d=math.sqrt((v.x-last.x)^2+(v.y-last.y)^2)
+    if now>.33 then
+     local left=math.sqrt((v.x-confirmed.x)^2+(v.y-confirmed.y)^2)
+     n=n+1;square=square+(d*fps/4-1)^2
+     phase=phase+(now-(k-1)*.05+left*.25)
+     vertical=math.max(vertical,(v.z-last.z)*fps)
+     if d<.0001 then stalls=stalls+1 end
+    end
+    last=copy(v)
+   end
+   local rms=math.sqrt(square/n)
+   assert(rms<.11 and phase/n<.075 and stalls==0 and vertical<1.10)
+   print(string.format('WALK_HILL route=%s fps=%d rms=%.4f phase_ms=%.2f stalls=%d max_vertical=%.3f',name,fps,rms,phase*1000/n,stalls,vertical))
+   f:fire('tick',.11);eq(f.position.x,confirmed.x);eq(f.position.y,confirmed.y);eq(f.position.z,confirmed.z)
+   f:finishPerspective()
+  end
+ end
+end)
+
 test('turning, stopping, stepping up and flying cannot inherit a horizontal arrival reserve',function()
  for _,change in ipairs({'turn','step','idle','glide','reverse','slow'})do
   local f=first_step()
