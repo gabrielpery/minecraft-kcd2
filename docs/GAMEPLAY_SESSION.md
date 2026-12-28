@@ -829,7 +829,20 @@ worlds containing these additional blocks with `-WorldBlocks`; the legacy stone
 profile does not adopt unsupported saved states. Placement currently targets
 captured terrain or owned blocks, not arbitrary KCD walls or other native objects.
 
-The building palette covers 459 materials. It includes tuff, deepslate,
+Sand, red sand and gravel can stand directly on the sampled terrain.
+Build a column on a dirt support and mine the dirt to let them fall.
+Minecraft simulates the entity and decides whether to land or drop an
+item. The saved ownership record moves only on successful placement.
+Anvils use the same ground support and keep their own wear and damage
+rules. The new check is `scripts/Test-GameplaySand.ps1`.
+Suspicious sand, suspicious gravel and concrete powder are unsupported.
+
+A blast can throw drops, experience orbs, falling blocks and lit TNT.
+Horizontal movement is clipped at the edge of the available collision
+data while vertical speed is preserved. This does not add a barrier
+between adjacent captured tiles.
+
+The building palette covers 462 materials. It includes tuff, deepslate,
 blackstone, prismarine, clay, terracotta, plain and glazed colours,
 wood, pillars, wool, concrete and ore blocks. The exact list is in
 [`GameplayBlocksPalette.java`](../minecraft/src/main/java/dev/minecome/gameplay/GameplayBlocksPalette.java).
@@ -937,7 +950,7 @@ stained and tinted glass states in the installed game.
 `./scripts/Test-GameplayConnectedBlocks.ps1` places oak fences and cobblestone
 walls through the actual controller, verifies reciprocal connections and removal,
 checks ten model/outline images, then reopens the save and mines both remaining
-posts. It also checks 7,392 dry material states and 6,890 waterlogged variants against the installed registry,
+posts. It also checks 7,395 dry material states and 6,890 waterlogged variants against the installed registry,
 including 4,242 states from 37 fences and walls. Run
 `./scripts/Test-GameplayShapes.ps1 -Materials` for deepslate tile slabs,
 waxed weathered cut copper stairs, corner updates, mining and saved collision.

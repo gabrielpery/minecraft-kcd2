@@ -1,5 +1,34 @@
 # MineCome progress — 2026-12-28
 
+## Sand and gravel
+
+The falling block controller reserves space for anvils, sand, red sand
+and gravel together. The original anvil tags survive upgrades. Each block
+can transfer ownership only after landing successfully in an empty
+available cell. Sand and gravel cannot acquire anvil wear or open a screen.
+A swept footprint limits knockback for falling blocks, item drops and
+experience orbs at terrain edges. It leaves vertical motion unchanged.
+Inspected Yarn 1.21.1+build.3 `FallingBlock.scheduledTick` 29..37,
+`FallingBlockEntity.tick` 42..45 and 446..512, `ItemEntity.tick` 261..264,
+`ExperienceOrbEntity.tick` 335..338 and `ColoredFallingBlock`.
+
+Two isolated Minecraft Survival launches passed `Test-GameplaySand.ps1`
+(16:00:22 UTC). Five placements, two dirt supports mined, two actual
+falls, 36 frames showing falling models and three settled blocks. The
+same three cells reopened with no extra entity. `Test-GameplayConnectedBlocks.ps1`
+at 16:02:53 verified 462 materials, 7,395 dry states and 6,890 waterlogged
+states. The block suite passed 154,151 checks. All six launches of
+`Test-GameplayAnvil.ps1` (16:03:59) passed. An anvil saved in flight
+resumed and landed once. Repair, combining enchantments, wear and
+full-inventory handling remained intact. The two dropped-item sessions
+at 16:07:23 also passed, including pickup after reload.
+
+The latest outline run (16:01:42) measured 1,108 dark and 904 bright
+changed pixels against the same oak block. All 904 bright pixels had a
+dark neighbour. A miss, blocked view and stale target cleared the line.
+Restoring the aim and reopening produced the same counts. This is
+Minecraft layer evidence. Live KCD2 composition is pending.
+
 ## Powered charges and hostile mobs
 
 Redstone ignition now covers either placement order. The observer

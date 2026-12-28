@@ -1,5 +1,7 @@
 package dev.minecome.gameplay;
 
+import dev.minecome.terrain.SurfaceMotion;
+
 import com.google.gson.JsonObject;
 import dev.minecome.terrain.GroundCollision;
 import dev.minecome.terrain.GroundSurface;
@@ -190,7 +192,7 @@ public final class GameplayTnt {
         var velocity=tnt.getVelocity();
         if(velocity.x==0&&velocity.z==0)return;
         var box=tnt.getBoundingBox();
-        var safe=GameplayTntMotion.limit(surface,tnt.getX(),tnt.getZ(),Math.max(box.getLengthX(),box.getLengthZ())*.5,velocity);
+        var safe=SurfaceMotion.limit(surface,tnt.getX(),tnt.getZ(),Math.max(box.getLengthX(),box.getLengthZ())*.5,velocity);
         if(safe!=velocity){
             tnt.setVelocity(safe);
             if(count)boundaryClips++;
@@ -199,7 +201,7 @@ public final class GameplayTnt {
     private boolean recoverBoundary(TntEntity tnt){
         var box=tnt.getBoundingBox();
         double radius=Math.max(box.getLengthX(),box.getLengthZ())*.5;
-        for(var spot:GameplayTntMotion.inward(surface,tnt.getX(),tnt.getY(),tnt.getZ(),radius)){
+        for(var spot:SurfaceMotion.inward(surface,tnt.getX(),tnt.getY(),tnt.getZ(),radius)){
             if(!clearCorrection(tnt,box,spot.x-tnt.getX(),spot.y-tnt.getY(),spot.z-tnt.getZ()))continue;
             tnt.setPosition(spot.x,spot.y,spot.z);
             boundaryRecoveries++;return true;

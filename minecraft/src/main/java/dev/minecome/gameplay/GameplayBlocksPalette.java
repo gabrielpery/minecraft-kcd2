@@ -76,6 +76,8 @@ public final class GameplayBlocksPalette {
             REDSTONE_ORE+"[lit=false]",REDSTONE_ORE,REDSTONE_ORE+"[lit=true]",REDSTONE_ORE,
             DEEP_REDSTONE_ORE+"[lit=false]",DEEP_REDSTONE_ORE,DEEP_REDSTONE_ORE+"[lit=true]",DEEP_REDSTONE_ORE);
     private static final Set<String> LAMP_STATES=Set.of("minecraft:redstone_lamp[lit=false]","minecraft:redstone_lamp[lit=true]");
+    // ColoredFallingBlock has one state for each of these three blocks.
+    private static final Set<String> GRANULAR=Set.of("minecraft:sand","minecraft:red_sand","minecraft:gravel");
     private static final List<String> ANVIL_IDS=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
     private static final Map<String,String> ANVIL_WEAR;
     static {
@@ -90,6 +92,7 @@ public final class GameplayBlocksPalette {
         // Minecraft 1.21.1 blockstates/enchanting_table.json and bookshelf.json
         // each have one property-free variant. Only the regular bookshelf occurs
         // in data/minecraft/tags/block/enchantment_power_provider.json.
+        plain.addAll(GRANULAR);
         plain.add("minecraft:enchanting_table");
         plain.add("minecraft:bookshelf");
         plain.add("minecraft:glass");plain.add("minecraft:tinted_glass");
@@ -415,6 +418,8 @@ public final class GameplayBlocksPalette {
         return PANES.contains(id)?id:null;
     }
     static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
+    public static boolean granular(String state){return state!=null&&GRANULAR.contains(state);}
+    public static boolean fallingState(String state){return granular(state)||anvilState(state);}
     public static boolean anvilState(String state){return state!=null&&ANVIL_WEAR.containsKey(state);}
     public static boolean anvilWear(String before,String after){
         return before!=null&&after!=null&&after.equals(ANVIL_WEAR.get(before));

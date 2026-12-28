@@ -53,7 +53,9 @@ with buttons, levers, power blocks, lamps, dust, repeaters,
 [observers, droppers](docs/GAMEPLAY_SESSION.md#observers-and-droppers) and
 [pistons](docs/GAMEPLAY_SESSION.md#pistons). Buttons and levers can sit on sampled
 ground. Build a solid Minecraft foundation for dust, repeaters and
-comparators. Play saves hold up to 4,096 placed blocks.
+comparators. Sand, red sand and gravel settle on the captured ground.
+You can build supports and mine them to let a column fall. Play saves
+hold up to 4,096 placed blocks.
 
 Play limits background Minecraft rendering to 60 FPS by default. To try a
 different limit for one session, open PowerShell in this folder and run

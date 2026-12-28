@@ -20,21 +20,28 @@ import java.util.UUID;
  * AIR, so the two vanilla support tests need the same extra ground predicate.
  * Only tracked entities originating in an owned cell may transfer ownership.
  * See Yarn 1.21.1+build.3 FallingBlock, FallingBlockEntity and AnvilBlock. */
-public final class GameplayAnvilGravity {
-    public record Tracked(int id,UUID uuid){}
+public final class GameplayBlockGravity {
+    public record Tracked(int id,UUID uuid,boolean granular){}
     private final GameplayBlocks blocks;
     private final GameplayWorld save;
-    private final String prefix;
+    private static final class Counts {
+        final String prefix;
+        volatile long groundChecks,started,landed,resumed;
+        volatile UUID lastFall;
+        long frames; // render thread
+        Counts(String kind,UUID world){prefix="minecome."+kind+".v1:"+world+":";}
+    }
+    private final Counts anvils,granular;
     private final Map<UUID,FallingBlockEntity> falling=new HashMap<>(); // server only
     private volatile List<Tracked> visible=List.of();
-    private volatile long groundChecks,started,landed,resumed;
-    private volatile UUID lastFall;
-    private long frames; // render thread
+    private Counts counts(BlockState state){return GameplayBlocks.granular(state)?granular:anvils;}
 
-    GameplayAnvilGravity(GameplayBlocks blocks,GameplayWorld save){
+    GameplayBlockGravity(GameplayBlocks blocks,GameplayWorld save){
         this.blocks=blocks;
         this.save=save;
-        this.prefix="minecome.anvil.v1:"+save.id()+":";
+        // Preserve exact tags for existing in-flight anvils.
+        anvils=new Counts("anvil",save.id());
+        granular=new Counts("granular",save.id());
     }
     private boolean owns(World world){
         if(!(world instanceof ServerWorld w)||!w.getServer().isOnThread()||w!=w.getServer().getOverworld())return false;
@@ -43,18 +50,18 @@ public final class GameplayAnvilGravity {
         return save.directory().equals(w.getServer().getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize());
     }
     private boolean ready(World world){
-        return blocks.anvilReady(world)&&GroundCollision.matches(world,blocks.anvilSurface(),true);
+        return blocks.gravityReady(world)&&GroundCollision.matches(world,blocks.gravitySurface(),true);
     }
     private boolean supported(BlockPos pos){
         // Match direct placement. Previously saved, lower cells remain valid.
         double x=pos.getX()+.5,z=pos.getZ()+.5;
-        var surface=blocks.anvilSurface();
+        var surface=blocks.gravitySurface();
         return surface.containsFeet(x,z,.5)&&pos.getY()<=GameplayBlocksLedger.surfaceBaseY(surface.heightAt(x,z));
     }
     public boolean holdBlock(ServerWorld world,BlockPos pos,BlockState state){
-        if(!GameplayBlocks.anvil(state)||!owns(world)||world.getBlockState(pos)!=state||
-                !blocks.anvilOwned(pos,state)||!FallingBlock.canFallThrough(world.getBlockState(pos.down())))return false;
-        if(supported(pos)){groundChecks++;return true;}
+        if(!GameplayBlocks.falling(state)||!owns(world)||world.getBlockState(pos)!=state||
+                !blocks.fallingOwned(pos,state)||!FallingBlock.canFallThrough(world.getBlockState(pos.down())))return false;
+        if(supported(pos)){counts(state).groundChecks++;return true;}
         if(ready(world))return false;
         world.scheduleBlockTick(pos,state.getBlock(),2);
         return true;
@@ -63,25 +70,29 @@ public final class GameplayAnvilGravity {
      * before the server observer retires the old cell. */
     public void spawned(FallingBlockEntity entity){
         var world=entity.getWorld();
-        if(!owns(world)||!blocks.anvilOwned(entity.getFallingBlockPos(),entity.getBlockState()))return;
-        entity.addCommandTag(prefix+entity.getUuid());
+        if(!owns(world)||!blocks.fallingOwned(entity.getFallingBlockPos(),entity.getBlockState()))return;
+        var group=counts(entity.getBlockState());
+        if(!entity.addCommandTag(group.prefix+entity.getUuid())){
+            throw new IllegalStateException("Could not tag the owned falling block");
+        }
         falling.put(entity.getUuid(),entity);
-        lastFall=entity.getUuid();
-        started++;
+        group.lastFall=entity.getUuid();
+        group.started++;
     }
     int activeCount(){return falling.size();}
-    /** Pause only our own saved anvils during terrain attach, handoff or exit. */
+    /** Pause only our own saved falling blocks during terrain attach, handoff or exit. */
     public boolean pause(FallingBlockEntity entity){
-        if(!GameplayBlocks.anvil(entity.getBlockState())||!owns(entity.getWorld()))return false;
+        if(!GameplayBlocks.falling(entity.getBlockState())||!owns(entity.getWorld()))return false;
         var id=entity.getUuid();
         if(falling.get(id)!=entity){
-            if(!entity.getCommandTags().contains(prefix+id))return false;
+            var group=counts(entity.getBlockState());
+            if(!entity.getCommandTags().contains(group.prefix+id))return false;
             // A saved entity can stream back into a different build. Hold it
             // until there is space in the ledger for its eventual landing.
-            if(!ready(entity.getWorld())||!blocks.canResumeAnvil(falling.size()))return true;
+            if(!ready(entity.getWorld())||!blocks.canResumeFall(falling.size()))return true;
             falling.put(id,entity);
-            lastFall=id;
-            resumed++;
+            group.lastFall=id;
+            group.resumed++;
         }
         return !ready(entity.getWorld());
     }
@@ -90,7 +101,7 @@ public final class GameplayAnvilGravity {
     public BlockPos landingCell(FallingBlockEntity entity,BlockPos original){
         if(!entity.isOnGround()||falling.get(entity.getUuid())!=entity)return original;
         double x=original.getX()+.5,z=original.getZ()+.5;
-        var surface=blocks.anvilSurface();
+        var surface=blocks.gravitySurface();
         if(!surface.containsFeet(x,z,.5))return original;
         double ground=surface.heightAt(x,z);
         if(Math.abs(entity.getY()-ground)>1e-5)return original;
@@ -104,30 +115,41 @@ public final class GameplayAnvilGravity {
         var pos=landingCell(entity,entity.getBlockPos());
         var world=entity.getWorld();
         if(!ready(world)||!world.isChunkLoaded(pos)||!world.getBlockState(pos).isAir()||
-                !blocks.anvilDestination(pos))return true;
+                !blocks.fallDestination(pos))return true;
         return vanilla&&!supported(pos);
     }
     public void landed(World world,BlockPos pos,BlockState state,FallingBlockEntity entity){
         if(falling.get(entity.getUuid())!=entity||entity.getWorld()!=world||!owns(world)||
-                !GameplayBlocks.anvil(state)||world.getBlockState(pos)!=state||!blocks.anvilDestination(pos))return;
-        blocks.landedAnvil(pos,state);
+                !GameplayBlocks.falling(state)||world.getBlockState(pos)!=state||!blocks.fallDestination(pos))return;
+        blocks.landedBlock(pos,state);
         falling.remove(entity.getUuid());
-        landed++;
+        counts(state).landed++;
     }
     void observe(){
         if(falling.isEmpty()&&visible.isEmpty())return;
         falling.values().removeIf(FallingBlockEntity::isRemoved);
-        visible=falling.values().stream().map(e->new Tracked(e.getId(),e.getUuid())).toList();
+        visible=falling.values().stream().map(e->new Tracked(e.getId(),e.getUuid(),GameplayBlocks.granular(e.getBlockState()))).toList();
     }
     public List<Tracked> visible(){return visible;}
-    public void rendered(){frames++;}
+    public void rendered(boolean hasAnvils,boolean hasGranular){
+        if(hasAnvils)anvils.frames++;
+        if(hasGranular)granular.frames++;
+    }
     void evidence(JsonObject j){
-        j.addProperty("anvil_ground_checks",groundChecks);
-        j.addProperty("anvil_falls",started);
-        j.addProperty("anvil_landings",landed);
-        j.addProperty("anvil_resumed_falls",resumed);
-        if(lastFall!=null)j.addProperty("anvil_last_fall_id",lastFall.toString());
-        j.addProperty("anvil_fall_frames",frames);
-        j.addProperty("falling_anvils",visible.size());
+        var tracked=visible;
+        long grains=tracked.stream().filter(Tracked::granular).count();
+        evidence(j,"anvil",anvils);
+        evidence(j,"granular",granular);
+        j.addProperty("anvil_fall_frames",anvils.frames);
+        j.addProperty("granular_rendered_frames",granular.frames);
+        j.addProperty("falling_anvils",tracked.size()-grains);
+        j.addProperty("falling_granular",grains);
+    }
+    private static void evidence(JsonObject j,String family,Counts c){
+        j.addProperty(family+"_ground_checks",c.groundChecks);
+        j.addProperty(family+"_falls",c.started);
+        j.addProperty(family+"_landings",c.landed);
+        j.addProperty(family+"_resumed_falls",c.resumed);
+        if(c.lastFall!=null)j.addProperty(family+"_last_fall_id",c.lastFall.toString());
     }
 }

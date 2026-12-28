@@ -1,17 +1,15 @@
-package dev.minecome.gameplay;
+package dev.minecome.terrain;
 
-import dev.minecome.terrain.GameplayTerrain;
-import dev.minecome.terrain.GroundSurface;
 import net.minecraft.util.math.Vec3d;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Horizontal guard for an owned TNT entity only. A primed charge is
- * 0.98 m wide. Its centre can still be inside a tile when one edge has
- * already escaped the terrain admitted to both games. */
-final class GameplayTntMotion {
-    private GameplayTntMotion(){}
+/** Keep the complete moving footprint of an entity inside admitted terrain.
+ * A fuse, falling block, drop or orb can still be centred on a valid tile
+ * after a corner has moved beyond the edge of the collision data. */
+public final class SurfaceMotion {
+    private SurfaceMotion(){}
 
     // Every fixed patch is rectangular. Explore can contain holes, and a
     // real collision can shorten either axis of vanilla's requested move.
@@ -23,7 +21,7 @@ final class GameplayTntMotion {
         return surface.containsFeet(x+dx,z+dz,r);
     }
 
-    static Vec3d limit(GroundSurface surface,double x,double z,double r,Vec3d velocity){
+    public static Vec3d limit(GroundSurface surface,double x,double z,double r,Vec3d velocity){
         double dx=velocity.x,dz=velocity.z;
         if(dx==0&&dz==0||swept(surface,x,z,r,dx,dz))return velocity;
         if(!Double.isFinite(dx)||!Double.isFinite(dz)||!surface.containsFeet(x,z,r))
@@ -52,7 +50,7 @@ final class GameplayTntMotion {
     // Only attempt an inward correction for an old partially stranded
     // charge. A distant or entirely unsupported save must wait for more
     // terrain. The server still checks the real swept volume and owner.
-    static List<Vec3d> inward(GroundSurface surface,double x,double y,double z,double r){
+    public static List<Vec3d> inward(GroundSurface surface,double x,double y,double z,double r){
         if(!(r>0&&r<=.499999)||!Double.isFinite(y)||!Double.isFinite(x)||!Double.isFinite(z)||
                 Math.abs(x)>GameplayTerrain.EXTENT+1||Math.abs(z)>GameplayTerrain.EXTENT+1||
                 surface.containsFeet(x,z,r))return List.of();

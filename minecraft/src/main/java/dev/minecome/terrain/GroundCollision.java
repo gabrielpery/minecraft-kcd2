@@ -7,6 +7,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.function.BooleanBiFunction;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.MovementType;
 import net.minecraft.block.ShapeContext;
@@ -168,6 +169,22 @@ public final class GroundCollision {
         try{recoveringItem.set(own);item.noClip=false;item.move(MovementType.SELF,new Vec3d(0,lift,0));}
         finally{item.noClip=oldNoClip;recoveringItem.remove();}
         if(item.getY()>=before+lift-.000001)own.itemRecoveries().incrementAndGet();
+    }
+    /** Called just before vanilla move(SELF, getVelocity()). Limit only
+     * already supported entities in the exact installed collision world.
+     * Unattached worlds and unmeasured spawn locations keep vanilla motion. */
+    public static Vec3d supportedMotion(Entity entity,Vec3d velocity){
+        if(velocity.x==0&&velocity.z==0)return velocity;
+        var world=entity.getWorld();
+        var own=world.isClient?client:server;
+        if(own==null||own.world()!=world||entity.isRemoved())return velocity;
+        var box=entity.getBoundingBox();
+        double radius=Math.max(box.getLengthX(),box.getLengthZ())*.5;
+        double x=entity.getX(),z=entity.getZ();
+        var safe=SurfaceMotion.limit(own.surface(),x,z,radius,velocity);
+        if(safe==velocity||!own.surface().containsFeet(x,z,radius))return velocity;
+        entity.setVelocity(safe);
+        return safe;
     }
     public static long itemRecoveries(boolean serverSide){var own=serverSide?server:client;return own==null?0:own.itemRecoveries().get();}
     public static VoxelShape merge(BlockView world,BlockPos pos,VoxelShape original) {

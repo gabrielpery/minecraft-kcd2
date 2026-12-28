@@ -174,7 +174,7 @@ public final class GameplayBlocks {
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
-    private final GameplayAnvilGravity anvils;
+    private final GameplayBlockGravity gravity;
     private long reservedPlacement; // integrated server only, scoped to the current plan
     private final AtomicReference<Intent> intent=new AtomicReference<>();private final AtomicReference<Observation> observation=new AtomicReference<>();
     private final AtomicReference<String> failure=new AtomicReference<>();
@@ -200,7 +200,7 @@ public final class GameplayBlocks {
         this.save=save;this.surface=surface;this.identity=identity;this.worldBlocks=worldBlocks;ledger=new GameplayBlocksLedger(save,surface,worldBlocks);
         serverCells.putAll(ledger.initialStates);publishBuild();revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger,identity);
         tnt=new GameplayTnt(this,save,surface);
-        anvils=worldBlocks?new GameplayAnvilGravity(this,save):null;
+        gravity=worldBlocks?new GameplayBlockGravity(this,save):null;
     }
     public void aim(Aim next){aim=next;}
     /** The client publishes durable, additive coverage. Existing plans stay inside its predecessor. */
@@ -215,7 +215,7 @@ public final class GameplayBlocks {
     public boolean ready(){return ready&&!closing&&failure.get()==null;}
     boolean worldBlocksEnabled(){return worldBlocks;}
     public GameplayTnt tnt(){return tnt;}
-    public GameplayAnvilGravity anvils(){return anvils;}
+    public GameplayBlockGravity gravity(){return gravity;}
     UUID tntPlayerId(){return playerId;}
     boolean tntClientOwned(BlockPos position){return GameplayBlocksPalette.tntState(build.states.get(cell(position)));}
     boolean tntOwnedCell(World source,BlockPos position){return tntOwnedCell(source,position,true);}
@@ -539,7 +539,7 @@ public final class GameplayBlocks {
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
             if(action==BLOCK_USE&&!chestLidClear(client.world,selected.target()))
                 throw new IllegalArgumentException("chest_lid_blocked");
-            int reserved=anvils==null?0:anvils.visible().size();
+            int reserved=gravity==null?0:gravity.visible().size();
             boolean paired=client.player.getMainHandStack().getItem() instanceof BlockItem item&&
                     (item.getBlock() instanceof DoorBlock||item.getBlock() instanceof BedBlock);
             if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,paired?2:1)){
@@ -588,9 +588,9 @@ public final class GameplayBlocks {
             mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
         }
         if((plan.action()==1||plan.action()==POUR)&&!serverCells.containsKey(cell(selected.target()))){
-            // A saved falling anvil can enter simulation between the render
+            // A saved falling block can enter simulation between the render
             // thread's queue check and this authoritative observation.
-            if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),
+            if(!hasBuildingRoom(ledger.capacity,serverCells.size(),gravity==null?0:gravity.activeCount(),
                     placementCells(plan.expectedState())))return false;
             reservedPlacement=plan.id();
         }
@@ -881,9 +881,9 @@ public final class GameplayBlocks {
                 // nearest grid base. Only direct ground hits use this branch.
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
-                if(full||anvil(candidate)||candidate.getBlock() instanceof BedBlock||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
+                if(full||falling(candidate)||candidate.getBlock() instanceof BedBlock||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
                         candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(candidate.getBlock())||candidate.isOf(Blocks.SMITHING_TABLE)){
-                    // Match the virtual contact used by falling anvils. Real
+                    // Match the virtual contact used by falling blocks. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof BedBlock?
                             surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
@@ -1027,7 +1027,7 @@ public final class GameplayBlocks {
         var above=pos.up();
         if(!world.isAir(above))return;
         var next=cell(above);
-        int falling=anvils==null?0:anvils.activeCount();
+        int falling=gravity==null?0:gravity.activeCount();
         if(!world.isInBuildLimit(above)||!world.getWorldBorder().contains(above)||
             !GameplayBlocksLedger.aboveFloor(surface,next)||serverCells.containsKey(next)||
             !world.getBlockState(above).isOf(Blocks.AIR)||reservedForAction(above)||
@@ -1057,7 +1057,7 @@ public final class GameplayBlocks {
         var request=intent.get();
         boolean usingMeal=request!=null&&request.plan().action()==ITEM_USE&&request.plan().selection().target().equals(root)&&
                 GameplayTreeParts.growable(request.plan().expectedState());
-        int held=anvils==null?0:anvils.activeCount();
+        int held=gravity==null?0:gravity.activeCount();
         if(request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement)
             held+=placementCells(request.plan().expectedState());
         // SaplingGenerator already lifted the root. Permit a natural tick
@@ -1099,7 +1099,7 @@ public final class GameplayBlocks {
             pistonRefresh.add(pos.toImmutable());return false;
         }
         var move=new GameplayPistons.Move(level,pos,state,type==0,serverCells,surface,this::reservedForAction);
-        if(!move.allowed(state,type,data,canResumeAnvil(anvils==null?0:anvils.activeCount()))){
+        if(!move.allowed(state,type,data,canResumeFall(gravity==null?0:gravity.activeCount()))){
             pistonRefusals++;return false;
         }
         currentPiston=move;
@@ -1155,7 +1155,7 @@ public final class GameplayBlocks {
             if(plan.action()==POUR&&plan.selection().target().equals(pos)||
                     plan.action()==1&&placementAt(plan,pos)!=null)return false;
         }
-        return canResumeAnvil(anvils==null?0:anvils.activeCount());
+        return canResumeFall(gravity==null?0:gravity.activeCount());
     }
     private boolean ownsFlowOrigin(BlockPos pos,Direction direction,boolean lava){
         var source=serverCells.get(cell(pos.offset(direction.getOpposite())));
@@ -1249,7 +1249,7 @@ public final class GameplayBlocks {
         if(player.getMainHandStack().isOf(Items.BONE_MEAL)){
             if(GameplayTreeParts.growable(stateName(state))){
                 var owners=world.isClient?build.states:serverCells;
-                int held=anvils==null?0:world.isClient?anvils.visible().size():anvils.activeCount();
+                int held=gravity==null?0:world.isClient?gravity.visible().size():gravity.activeCount();
                 var room=GameplayTreeRoom.small(stateName(state));
                 if(!room.fits(ledger.capacity,owners.size(),held))throw new IllegalArgumentException("block_capacity");
                 if(!GameplayTrees.clear(world,pos,surface,room,owners,p->false))throw new IllegalArgumentException("tree_space_required");
@@ -1277,18 +1277,22 @@ public final class GameplayBlocks {
     private static boolean furnace(BlockState state){
         return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
     }
+    public static boolean granular(BlockState state){
+        return state.isOf(Blocks.SAND)||state.isOf(Blocks.RED_SAND)||state.isOf(Blocks.GRAVEL);
+    }
+    public static boolean falling(BlockState state){return granular(state)||anvil(state);}
     static boolean anvil(BlockState state){
         return state.isOf(Blocks.ANVIL)||state.isOf(Blocks.CHIPPED_ANVIL)||state.isOf(Blocks.DAMAGED_ANVIL);
     }
     // Server only. A scheduled tick may run before the first observation on reload.
-    GroundSurface anvilSurface(){return surface;}
-    boolean anvilReady(World world){return world==serverWorld&&serverInitialized&&!closing&&failure.get()==null;}
-    boolean anvilOwned(BlockPos pos,BlockState state){
+    GroundSurface gravitySurface(){return surface;}
+    boolean gravityReady(World world){return world==serverWorld&&serverInitialized&&!closing&&failure.get()==null;}
+    boolean fallingOwned(BlockPos pos,BlockState state){
         var expected=serverCells.get(cell(pos));
         var request=intent.get();
         if(expected==null&&request!=null&&request.dispatchedAt()>0&&request.plan().action()==1&&
                 request.plan().selection().target().equals(pos))expected=request.plan().expectedState();
-        return GameplayBlocksPalette.anvilState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
+        return GameplayBlocksPalette.fallingState(expected)&&GameplayBlocksLedger.canReconcileChange(expected,stateName(state),true);
     }
     static boolean hasBuildingRoom(int capacity,int owned,int falling,boolean reserved){
         return hasBuildingRoom(capacity,owned,falling,reserved?2:1);
@@ -1296,21 +1300,21 @@ public final class GameplayBlocks {
     static boolean hasBuildingRoom(int capacity,int owned,int falling,int required){
         return required>0&&owned+(long)falling+required<=capacity;
     }
-    boolean canResumeAnvil(int falling){return hasRoomForGrowth(falling);}
+    boolean canResumeFall(int falling){return hasRoomForGrowth(falling);}
     private boolean hasRoomForGrowth(int falling){
         var request=intent.get();
         boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
         int held=reserved?placementCells(request.plan().expectedState()):0;
         return hasBuildingRoom(ledger.capacity,serverCells.size(),falling,held+1);
     }
-    boolean anvilDestination(BlockPos pos){
+    boolean fallDestination(BlockPos pos){
         var c=cell(pos);
         var request=intent.get();
         if(request!=null&&request.plan().action()==1&&placementCells(request.plan().expectedState())==2&&
                 placementAt(request.plan(),pos)!=null)return false;
-        return canResumeAnvil(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
+        return canResumeFall(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
     }
-    void landedAnvil(BlockPos pos,BlockState state){
+    void landedBlock(BlockPos pos,BlockState state){
         serverCells.put(cell(pos),stateName(state));
         revision++;
         publishBuild();
@@ -1841,13 +1845,13 @@ public final class GameplayBlocks {
                 var movement=dev.minecome.hud.GameplaySession.commandMovement();
                 if(movement!=null&&movement.ready()&&surface==movement.surface()){
                     var generated=minerals.grow(world,owner,surface,serverCells,
-                            ledger.capacity,anvils==null?0:anvils.activeCount());
+                            ledger.capacity,gravity==null?0:gravity.activeCount());
                     if(!generated.isEmpty()){
                         serverCells.putAll(generated);revision++;publishBuild();
                     }
                     if(surface instanceof GameplayTerrain terrain){
                         var meadow=wildlife.tick(world,owner,terrain,serverCells,ledger.capacity,
-                                anvils==null?0:anvils.activeCount());
+                                gravity==null?0:gravity.activeCount());
                         if(!meadow.isEmpty()){
                             serverCells.putAll(meadow);revision++;publishBuild();
                         }
@@ -1855,7 +1859,7 @@ public final class GameplayBlocks {
                 }
             }
             refreshPistons(world);
-            if(anvils!=null)anvils.observe();
+            if(gravity!=null)gravity.observe();
             tnt.observe(source);
             // All server mutations above replace the immutable ownership map.
             // Keep a fresh observation for input even on an unchanged build.
@@ -2019,7 +2023,7 @@ public final class GameplayBlocks {
         j.add("queue_to_dispatch",queueToDispatch.json());
         j.add("queue_to_confirmation",queueToConfirmation.json());
         j.add("queue_to_world_frame",queueToWorldFrame.json());
-        if(anvils!=null)anvils.evidence(j);
+        if(gravity!=null)gravity.evidence(j);
         j.addProperty("tnt_ignitions",tntIgnitions);j.addProperty("powered_tnt_placements",poweredPlacements);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);

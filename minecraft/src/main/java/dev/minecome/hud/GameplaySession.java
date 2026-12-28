@@ -158,7 +158,7 @@ public final class GameplaySession {
     private java.util.List<GameplayMobRenderer.Mob> renderedMobDetails=java.util.List.of();
     private long mobRenderFrames;
     private int renderedDroppedItems; private long droppedItemRenderFrames;
-    private int renderedExperienceOrbs,renderedFallingAnvils;
+    private int renderedExperienceOrbs,renderedFallingAnvils,renderedFallingGranular;
     private long experienceOrbFrames;
     private java.util.List<GameplayDroppedItemRenderer.Item> renderedDropDetails=java.util.List.of();
     private int renderedMiningStage=-1;
@@ -422,9 +422,9 @@ public final class GameplaySession {
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.directGroundHit(context);
     }
-    public static dev.minecome.gameplay.GameplayAnvilGravity anvils(){
+    public static dev.minecome.gameplay.GameplayBlockGravity gravity(){
         var s=active;
-        return s==null||s.blocks==null?null:s.blocks.anvils();
+        return s==null||s.blocks==null?null:s.blocks.gravity();
     }
     public static String anvilHint(){
         var s=active;
@@ -1154,6 +1154,7 @@ public final class GameplaySession {
         s.renderedMobs=result.mobs();s.renderedMobDetails=result.mobDetails();
         if(s.renderedMobs>0)s.mobRenderFrames++;
         s.renderedFallingAnvils=result.fallingAnvils();
+        s.renderedFallingGranular=result.fallingGranular();
         s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();
         s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();
         s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();
@@ -1206,7 +1207,7 @@ public final class GameplaySession {
         return result;
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
-    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedExperienceOrbs==0&&renderedMobs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedBlastParticles==0&&renderedProjectiles==0&&!playerFrameRendered;}
+    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedMobs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedBlastParticles==0&&renderedProjectiles==0&&!playerFrameRendered;}
     public static void handRenderCompleted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){s.handFrameRendered=true;s.handRenderPasses++;}}
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
@@ -1244,7 +1245,7 @@ public final class GameplaySession {
         }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
-        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
+        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         frameWorldCamera=null;worldLayers.beginFrame();
         worldLayers.clearCurrentColour();
     }
@@ -1257,7 +1258,7 @@ public final class GameplaySession {
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
         finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
-    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
+    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
@@ -1293,6 +1294,7 @@ public final class GameplaySession {
             if(!readback.hasStagedWorld()&&worldLayers.framebuffer()==null)return;
             meta.addProperty("experience_orb_render_count",renderedExperienceOrbs);
             meta.addProperty("falling_anvil_render_count",renderedFallingAnvils);
+            meta.addProperty("falling_granular_render_count",renderedFallingGranular);
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
             meta.addProperty("world_mobs",renderedMobs);
             if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||

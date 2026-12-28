@@ -63,11 +63,11 @@ public final class GameplayWorldRenderer {
     public record Result(int blocks,BlockPos outlined,int miningStage,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
-                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int blastParticles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,
+                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int blastParticles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
                          int mobs,List<GameplayMobRenderer.Mob> mobDetails){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0,0,0,List.of());
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0,0,0,0,List.of());
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -175,7 +175,7 @@ public final class GameplayWorldRenderer {
             List<GameplayDroppedItemRenderer.Item> droppedItems=(active&GameplayRenderEntities.ITEM)==0?List.of():GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayProjectileRenderer.Projectile> projectiles=(active&GameplayRenderEntities.ARROW)==0?List.of():GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayTntRenderer.Tnt> tnt=(active&GameplayRenderEntities.TNT)==0?List.of():GameplayTntRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
-            int fallingAnvils=(active&GameplayRenderEntities.FALLING)==0?0:drawFallingAnvils(client,tickDelta,view.origin(),surface,matrices,vertices);
+            var falling=(active&GameplayRenderEntities.FALLING)==0?NO_FALLING:drawFallingBlocks(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
             int blastParticles=GameplayParticles.draw(client,blast,view,matrices,tickDelta);
@@ -218,7 +218,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,blastParticles,
-                    pass.draws,pass.culled,pass.books,experienceOrbs,fallingAnvils,mobs.size(),mobs);
+                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
@@ -229,19 +229,22 @@ public final class GameplayWorldRenderer {
         }
     }
 
+    private record Falling(int anvils,int granular){}
+    private static final Falling NO_FALLING=new Falling(0,0);
     /** Yarn 1.21.1+build.3 FallingBlockEntityRenderer.render draws the model
      * relative to the entity base and suppresses an already landed block.
      * Match both network ID and UUID without a per-frame world scan. */
-    private static int drawFallingAnvils(MinecraftClient client,float delta,Vec3d origin,GroundSurface surface,
+    private static Falling drawFallingBlocks(MinecraftClient client,float delta,Vec3d origin,GroundSurface surface,
                                           MatrixStack matrices,net.minecraft.client.render.VertexConsumerProvider vertices){
-        var owner=GameplaySession.anvils();
-        if(owner==null||surface==null||!Float.isFinite(delta))return 0;
-        int submitted=0;
+        var owner=GameplaySession.gravity();
+        if(owner==null||surface==null||!Float.isFinite(delta))return NO_FALLING;
+        int anvils=0,granular=0;
         for(var tracked:owner.visible()){
             if(!(client.world.getEntityById(tracked.id()) instanceof net.minecraft.entity.FallingBlockEntity entity)||
                     !entity.getUuid().equals(tracked.uuid())||entity.isInvisible()||entity.isRemoved()||
                     !GameplayChunks.loaded(client.world,entity.getBlockPos())||client.world.getBlockState(entity.getBlockPos())==entity.getBlockState()||
-                    !GameplayBlocksPalette.anvilState(GameplayBlocks.stateName(entity.getBlockState())))continue;
+                    !GameplayBlocks.falling(entity.getBlockState())||
+                    GameplayBlocks.granular(entity.getBlockState())!=tracked.granular())continue;
             var p=new Vec3d(MathHelper.lerp(delta,entity.lastRenderX,entity.getX()),
                 MathHelper.lerp(delta,entity.lastRenderY,entity.getY()),MathHelper.lerp(delta,entity.lastRenderZ,entity.getZ()));
             if(!View.finite(p)||p.squaredDistanceTo(origin)>64*64||!surface.containsFeet(p.x,p.z,0))continue;
@@ -250,11 +253,12 @@ public final class GameplayWorldRenderer {
             try{
                 matrices.translate(p.x-origin.x,p.y-origin.y,p.z-origin.z);
                 dispatcher.getRenderer(entity).render(entity,0,delta,matrices,vertices,dispatcher.getLight(entity,delta));
-                submitted++;
+                if(tracked.granular())granular++;else anvils++;
             }finally{matrices.pop();}
         }
-        if(submitted>0)owner.rendered();
-        return submitted;
+        if(granular+anvils==0)return NO_FALLING;
+        owner.rendered(anvils>0,granular>0);
+        return new Falling(anvils,granular);
     }
     private static MatrixStack rotation(Vec3d f,Vec3d u){
         var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);

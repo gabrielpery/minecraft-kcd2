@@ -18,12 +18,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class GroundAnvilLandingMixin {
     @Inject(method="configureFallingBlockEntity",at=@At("RETURN"))
     private void minecome$track(FallingBlockEntity entity,CallbackInfo ci){
-        var owner=GameplaySession.anvils();
+        var owner=GameplaySession.gravity();
         if(owner!=null)owner.spawned(entity);
     }
     @Inject(method="onLanding",at=@At("RETURN"))
     private void minecome$land(World world,BlockPos pos,BlockState state,BlockState previous,FallingBlockEntity entity,CallbackInfo ci){
-        var owner=GameplaySession.anvils();
+        var owner=GameplaySession.gravity();
         if(owner!=null)owner.landed(world,pos,state,entity);
     }
 }

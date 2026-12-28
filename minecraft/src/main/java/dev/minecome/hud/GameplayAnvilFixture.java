@@ -296,7 +296,7 @@ public final class GameplayAnvilFixture {
                 // Exit on the first rendered falling frame. No teleport, block
                 // mutation, velocity change or test-only physics pause.
                 if(s.anvil())throw new IllegalStateException("Missed in-flight anvil checkpoint");
-                var visible=blocks.anvils().visible();
+                var visible=blocks.gravity().visible();
                 if(s.edges().upperAnvil()||visible.size()!=1||!blocks.ownedBlocks().isEmpty()||
                         blocks.evidence(c).get("anvil_fall_frames").getAsInt()<1)return;
                 savedFlight=visible.getFirst().uuid();writeWitness(s);complete(c,true,null);

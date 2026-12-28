@@ -1,5 +1,7 @@
 package dev.minecome.gameplay;
 
+import dev.minecome.terrain.SurfaceMotion;
+
 import com.google.gson.*;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.*;
@@ -904,7 +906,8 @@ public final class GameplayBlocksTests {
     }
     private static void materialTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.materialIds();
-        check(ids.size()==459&&GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
+        check(ids.size()==462&&ids.containsAll(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel"))&&
+                GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
         for(var family:Map.of("_wall",25,"_stairs",56,"_slab",60,"_glazed_terracotta",16,"_wood",16).entrySet())
             check(ids.stream().filter(k->k.endsWith(family.getKey())).count()==family.getValue(),"All dry "+family.getKey()+" items");
         for(var id:ids){
@@ -1287,30 +1290,44 @@ public final class GameplayBlocksTests {
         double r=.98f/2;
         for(GroundSurface ground:List.of(base,terrain)){
             for(double sx:new double[]{-1,1})for(double sz:new double[]{-1,1}){
+                for(double radius:new double[]{.125,.25,.98f/2}){
+                    double x=sx*(4-radius-.001),z=sz*(4-radius-.001);
+                    var falling=new Vec3d(0,-.815,0);
+                    check(SurfaceMotion.limit(ground,x,z,radius,falling)==falling,
+                            "Vertical fall next to an edge is unchanged");
+                    for(int k=0;k<32;k++){
+                        var hit=new Vec3d(11*sx*Math.sin(k),-.32,13*sz*Math.cos(k));
+                        var v=SurfaceMotion.limit(ground,x,z,radius,hit);
+                        check(v.y==hit.y&&ground.containsFeet(x+v.x,z+v.z,radius)&&
+                                ground.containsFeet(x+v.x,z,radius)&&ground.containsFeet(x,z+v.z,radius)&&
+                                Math.abs(v.x)<=Math.abs(hit.x)&&Math.abs(v.z)<=Math.abs(hit.z),
+                                "Knockback keeps drops, orbs and falling blocks over available ground");
+                    }
+                }
                 var normal=new Vec3d(.2*sx,.11,.4*sz);
-                check(GameplayTntMotion.limit(ground,0,0,r,normal)==normal,"Unchanged interior TNT velocity");
-                var edge=GameplayTntMotion.limit(ground,3.5*sx,.5*sz,r,normal);
+                check(SurfaceMotion.limit(ground,0,0,r,normal)==normal,"Unchanged interior TNT velocity");
+                var edge=SurfaceMotion.limit(ground,3.5*sx,.5*sz,r,normal);
                 check(edge.y==normal.y&&edge.z==normal.z&&edge.x*sx>0&&edge.x*sx<=.01&&
                         ground.containsFeet(3.5*sx+edge.x,.5*sz+edge.z,r),"A rolling charge retains tangential speed");
                 for(int i=0;i<=40;i++){
                     var kick=new Vec3d((i+.35)*sx*.09,-.381,(40.5-i)*sz*.07);
-                    var next=GameplayTntMotion.limit(ground,sx*3.48,sz*3.41,r,kick);
+                    var next=SurfaceMotion.limit(ground,sx*3.48,sz*3.41,r,kick);
                     check(next.y==kick.y&&next.x*sx>=0&&next.z*sz>=0&&Math.abs(next.x)<=Math.abs(kick.x)&&
                             Math.abs(next.z)<=Math.abs(kick.z)&&ground.containsFeet(sx*3.48+next.x,sz*3.41+next.z,r),
                             "No fuse can leave the corner on a blast impulse");
                 }
-                var recover=GameplayTntMotion.inward(ground,sx*4.0775,64.6,sz*2.2148,r);
+                var recover=SurfaceMotion.inward(ground,sx*4.0775,64.6,sz*2.2148,r);
                 check(!recover.isEmpty()&&recover.get(0).z==sz*2.2148&&recover.get(0).y==64.6&&
                         Math.abs(recover.get(0).x*sx-3.51)<.00001,"Partial legacy footprint moves only toward support");
             }
-            check(GameplayTntMotion.inward(ground,4.5,64,0,r).isEmpty()&&
-                    GameplayTntMotion.inward(ground,3.9,62,0,r).isEmpty()&&
-                    GameplayTntMotion.inward(ground,Double.NaN,64,0,r).isEmpty()&&
-                    GameplayTntMotion.inward(ground,2,64,0,r).isEmpty(),"No ungrounded, deeply buried, invalid or unnecessary correction");
+            check(SurfaceMotion.inward(ground,4.5,64,0,r).isEmpty()&&
+                    SurfaceMotion.inward(ground,3.9,62,0,r).isEmpty()&&
+                    SurfaceMotion.inward(ground,Double.NaN,64,0,r).isEmpty()&&
+                    SurfaceMotion.inward(ground,2,64,0,r).isEmpty(),"No ungrounded, deeply buried, invalid or unnecessary correction");
         }
         var grown=terrain.admit(1,0,tile(1));
         var crossing=new Vec3d(4,.22,0);
-        check(GameplayTntMotion.limit(grown,3.5,0,r,crossing)==crossing,"No artificial wall between admitted tiles");
+        check(SurfaceMotion.limit(grown,3.5,0,r,crossing)==crossing,"No artificial wall between admitted tiles");
     }
     private static void tntOwnershipTests(){
         check(GameplayBlocksPalette.supportsBlock("minecraft:tnt")&&GameplayBlocksPalette.blockIds().contains("minecraft:tnt"),"Vanilla TNT item is available for placement");
@@ -1580,10 +1597,23 @@ public final class GameplayBlocksTests {
                 readSnapshot(output).get("seq").getAsLong()==3,"Shutdown drains the final revision and receipt");
     }
     private static void worldBlockStateTests(Path root)throws Exception{
+        var granular=List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel");
+        for(String id:granular){
+            check(GameplayBlocksPalette.supportsState(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                    GameplayBlocksPalette.granular(id)&&GameplayBlocksPalette.fallingState(id)&&
+                    !GameplayBlocksPalette.anvilState(id),"Owned ground and falling model for "+id);
+            for(String next:granular)check(GameplayBlocksLedger.canReconcileChange(id,next,true)==id.equals(next),
+                    "Landing cannot substitute a different material");
+            check(!GameplayBlocksPalette.supportsState(id+"[waterlogged=true]"),"No unsupported grain data");
+        }
+        for(String id:List.of("minecraft:suspicious_sand","minecraft:suspicious_gravel","minecraft:stone",
+                "minecraft:air","minecraft:sandstone","minecraft:blue_concrete_powder","foreign:sand"))
+            check(!GameplayBlocksPalette.fallingState(id),"Do not adopt other falling states");
+        check(!GameplayBlocksPalette.fallingState(null),"Missing falling state");
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",
                 "minecraft:red_concrete","minecraft:blue_wool","minecraft:oak_log[axis=x]","minecraft:oak_log[axis=y]","minecraft:oak_log[axis=z]"))
             check(GameplayBlocksPalette.supportsState(state),"Supported canonical world block state: "+state);
-        for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:tinted_glass[waterlogged=true]","minecraft:grass_block",
+        for(var state:List.of("minecraft:air","minecraft:water","minecraft:suspicious_sand","minecraft:tinted_glass[waterlogged=true]","minecraft:grass_block",
                 "minecraft:oak_stairs[facing=north]","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:oak_log[axis=X]",
                 "minecraft:oak_log[axis=x,axis=y]","minecraft:dirt[snowy=false]","minecraft:crafting_table[facing=north]",
                 "minecraft:chest[facing=up,type=single,waterlogged=false]","minecraft:chest[facing=north,type=full,waterlogged=false]",
