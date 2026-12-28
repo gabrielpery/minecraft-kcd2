@@ -13,6 +13,7 @@ import java.util.*;
 final class GameplayBlocksLedger {
     static final int LEGACY_BLOCKS=64,LEGACY_BYTES=16384;
     static final int MAX_BLOCKS=256,MAX_BYTES=65536;
+    static final int EXPLORE_BLOCKS=4096,EXPLORE_BYTES=1<<20;
     final int capacity,maxBytes;
     // Keep the immutable position for world reads. A mutable cursor must
     // never change a map key after a placement or cross the server handoff.
@@ -34,8 +35,11 @@ final class GameplayBlocksLedger {
         this(save,surface,false);
     }
     GameplayBlocksLedger(GameplayWorld save,GroundSurface surface,boolean worldBlocks)throws IOException {
-        capacity=worldBlocks?MAX_BLOCKS:LEGACY_BLOCKS;
-        maxBytes=worldBlocks?MAX_BYTES:LEGACY_BYTES;
+        // Only the expanding Play world has the larger budget. The fixed
+        // arena and the legacy relay keep their original input limits.
+        boolean explore=worldBlocks&&surface instanceof GameplayTerrain;
+        capacity=explore?EXPLORE_BLOCKS:worldBlocks?MAX_BLOCKS:LEGACY_BLOCKS;
+        maxBytes=explore?EXPLORE_BYTES:worldBlocks?MAX_BYTES:LEGACY_BYTES;
         this.save=save;this.surface=surface;this.worldBlocks=worldBlocks;save.verifyOwnership();path=save.directory().resolve("minecome-blocks.json");
         if(!Files.exists(path,LinkOption.NOFOLLOW_LINKS))Files.writeString(path,json(0,new JsonArray()).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
         if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>maxBytes)throw new IOException("Invalid persistent block ledger");

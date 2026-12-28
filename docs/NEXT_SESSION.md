@@ -59,6 +59,10 @@ Held drinks, shields in either hand and hotbar armour and Elytra swaps
 passed isolated Minecraft tests. See [equipment swaps](PROGRESS.md#hotbar-equipment-swaps).
 Cover the new controls together when checking the live window.
 
+Play now stores [4,096 blocks](PROGRESS.md#larger-builds-and-frame-cost).
+The full turn and reload passed in isolated Minecraft. The KCD2 courtyard
+check stays at 60 blocks. Use the fixed 256-cell fixture for shader replay.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

@@ -38,7 +38,7 @@ the previous file transport, run `.\Play-MineCome.cmd -FileBridge` for
 Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
 with buttons, levers, power blocks, lamps, dust and repeaters. Buttons and
 levers can sit on sampled ground. Use solid Minecraft blocks under dust and
-repeaters. The build limit is 256 blocks per save.
+repeaters. Play saves hold up to 4,096 placed blocks.
 
 Play limits background Minecraft rendering to 60 FPS by default. To try a
 different limit for one session, open PowerShell in this folder and run
@@ -326,10 +326,10 @@ overlapping Minecraft blocks, farther geometry stays behind them, and removal
 restores the blocks. Hands and HUD remain visible. This uses reflected KCD2 DXIL
 projection data and matching depth resources; foliage and NPC scenes still need
 broader coverage.
-Play can keep **256 placed blocks** across the captured terrain in a save.
+Play can keep **4,096 placed blocks** across the captured terrain in a save.
 The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers supported shapes
 and redstone. Fluids, transparent and waterlogged blocks, and many containers
-still need integration. The 256-block turning and reload test runs in Minecraft.
+still need integration. Turning and reloading at the 4,096-block limit passed in Minecraft.
 Smaller builds have also been exercised during movement in KCD2.
 
 The new [repeat-session development profile](kcd2/MOVEMENT-LAB.md#repeat-sessions-in-one-kcd-process)

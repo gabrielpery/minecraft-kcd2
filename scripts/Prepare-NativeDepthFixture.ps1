@@ -1,7 +1,7 @@
 # Creates a disposable visual-test save. It never edits the source save or starts either game.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$SourceInstance,
- [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars,[switch]$Courtyard,[switch]$Capacity)
+ [Parameter(Mandatory)][string]$DestinationInstance,[string]$CellsJson='',[switch]$Pillars,[switch]$Courtyard,[switch]$Capacity,[switch]$ExploreCapacity)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -29,6 +29,7 @@ function Read-FixtureJson([string]$Path,[long]$Limit=65536){
  if($item.PSIsContainer -or $item.Length -gt $Limit -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Invalid fixture JSON: $Path"}
  return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -Depth 32
 }
+if($ExploreCapacity -and !$Capacity){throw 'ExploreCapacity requires the standalone capacity fixture.'}
 $source=Assert-FixturePath $SourceInstance;$destination=Assert-FixturePath $DestinationInstance
 if(Test-Path -LiteralPath $destination){throw 'Destination must be a new instance; nothing will be overwritten.'}
 if($destination.StartsWith($source+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Destination cannot be inside the source instance.'}
@@ -71,6 +72,14 @@ if($Capacity){
   foreach($x in -1..1){[pscustomobject]@{x=$x;y=73;z=-4;state='minecraft:bricks'}}
  )
  if($cells.Count -ne 255){throw 'Capacity layout is incomplete.'}
+ if($ExploreCapacity){
+  # A solid 8x60x8 upper volume on the same four chunks as the lower
+  # courtyard. Use a single vanilla fill rather than a giant command.
+  $cells+=@(foreach($y in 74..133){foreach($x in -4..3){foreach($z in -4..3){
+    [pscustomobject]@{x=$x;y=$y;z=$z;state='minecraft:bricks'}
+  }}})
+  if($cells.Count -ne 4095){throw 'Explore layout is incomplete.'}
+ }
 }elseif($Courtyard){
  if($Pillars -or $CellsJson){throw 'Choose one fixture layout.'}
  . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
@@ -86,11 +95,12 @@ if($Capacity){
  $cells=@(foreach($x in -1,0,1){foreach($y in 65,66){[pscustomobject]@{x=$x;y=$y;z=-4;state='minecraft:magenta_concrete'}}})
 }
 if(!$Courtyard -and !$Capacity -and ($cells.Count -lt 1 -or $cells.Count -gt 16)){throw 'Choose 1 to 16 controlled visual fixture cells.'}
+$ceiling=if($ExploreCapacity){133}else{80}
 $seen=[Collections.Generic.HashSet[string]]::new();$normalized=@(foreach($cell in $cells){
  if((@($cell.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'state,x,y,z'){throw 'Each cell needs only x,y,z,state.'}
  foreach($axis in 'x','y','z'){if($cell.$axis -is [string] -or [double]$cell.$axis -ne [math]::Truncate([double]$cell.$axis)){throw 'Cell coordinates must be integers.'}}
  $x=[int]$cell.x;$y=[int]$cell.y;$z=[int]$cell.z
- if($x -lt -4 -or $x -gt 3 -or $z -lt -4 -or $z -gt 3 -or $y -lt 56 -or $y -gt 80 -or -not $seen.Add("$x,$y,$z")){throw 'Cell is duplicated or outside initial captured coverage.'}
+ if($x -lt -4 -or $x -gt 3 -or $z -lt -4 -or $z -gt 3 -or $y -lt 56 -or $y -gt $ceiling -or -not $seen.Add("$x,$y,$z")){throw 'Cell is duplicated or outside initial captured coverage.'}
  if($cell.state -cnotmatch '^minecraft:(stone|bricks|dirt|(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_(concrete|wool))$'){throw 'Use a supported opaque fixture block.'}
  if($binding.PSObject.Properties['resume']){$p=$binding.resume;if($x -lt $p.x+.31 -and $x+1 -gt $p.x-.31 -and $z -lt $p.z+.31 -and $z+1 -gt $p.z-.31 -and $y -lt $p.y+1.8 -and $y+1 -gt $p.y){throw 'Fixture cell overlaps the saved player.'}}
  [pscustomobject]@{x=$x;y=$y;z=$z;state=[string]$cell.state}
@@ -115,8 +125,13 @@ if(Test-Path -LiteralPath $pack){throw 'Unexpected fixture pack collision.'}
 Write-NewFixtureText (Join-Path $pack 'pack.mcmeta') '{"pack":{"pack_format":48,"description":"MineCome disposable native-depth visual fixture"}}'
 Write-NewFixtureText (Join-Path $pack 'data/minecraft/tags/function/load.json') '{"values":["minecome_depth_fixture:load"]}'
 Write-NewFixtureText (Join-Path $pack 'data/minecome_depth_fixture/function/load.mcfunction') 'execute unless data storage minecome_depth_fixture:state seeded run function minecome_depth_fixture:seed'
-$commands=@($normalized | ForEach-Object {"setblock $($_.x) $($_.y) $($_.z) $($_.state)"})
-$checks=($normalized | ForEach-Object {"if block $($_.x) $($_.y) $($_.z) $($_.state)"}) -join ' '
+$single=if($ExploreCapacity){$normalized[0..254]}else{$normalized}
+$commands=@($single | ForEach-Object {"setblock $($_.x) $($_.y) $($_.z) $($_.state)"})
+$checks=($single | ForEach-Object {"if block $($_.x) $($_.y) $($_.z) $($_.state)"}) -join ' '
+if($ExploreCapacity){
+ $commands+='execute store result storage minecome_depth_fixture:state tower int 1 run fill -4 74 -4 3 133 3 minecraft:bricks keep'
+ $checks+=' if data storage minecome_depth_fixture:state {tower:3840}'
+}
 $commands+="execute $checks run data modify storage minecome_depth_fixture:state seeded set value 1b"
 Write-NewFixtureText (Join-Path $pack 'data/minecome_depth_fixture/function/seed.mcfunction') (($commands -join "`n")+"`n")
 $copyLedger=Join-Path $copySave 'minecome-blocks.json'
@@ -125,7 +140,7 @@ $ledger.blocks=$normalized;$ledger.revision=[long]$ledger.revision+1
 [IO.File]::WriteAllText($copyLedger,($ledger|ConvertTo-Json -Depth 12 -Compress),[Text.UTF8Encoding]::new($false))
 $receipt=[ordered]@{schema=1;kind='minecome_native_depth_fixture_preparation_v1';run=$run;result='prepared_not_run';
  source_instance=$source;destination_instance=$destination;world_id=$sourceMarker.world_id;source_unchanged=$true;
- fixture_only=$true;capacity_fixture=[bool]$Capacity;native_input_verified=$false;vanilla_placement_verified=$false;native_occlusion_verified=$false;
+ fixture_only=$true;capacity_fixture=[bool]$Capacity;explore_capacity=[bool]$ExploreCapacity;native_input_verified=$false;vanilla_placement_verified=$false;native_occlusion_verified=$false;
  seeded_via='vanilla datapack load function on next Minecraft server startup';minecraft_version='1.21.1';data_pack_format=48;
  patch_run=$patch.run;patch_sha256=$patchHash;cells=$normalized;pack_name=$packName;commands=$commands;source_files=$manifest}
 Write-NewFixtureText (Join-Path $destination 'native-depth-fixture.json') ($receipt | ConvertTo-Json -Depth 16)

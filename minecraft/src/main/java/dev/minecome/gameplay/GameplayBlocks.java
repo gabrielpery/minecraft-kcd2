@@ -40,6 +40,7 @@ import net.minecraft.screen.SmokerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
@@ -57,6 +58,8 @@ import java.util.concurrent.atomic.*;
 /** Persistent bounded building through vanilla interaction packets, with server-confirmed block states. */
 public final class GameplayBlocks {
     public static final int WORLD_BLOCK_LIMIT=GameplayBlocksLedger.MAX_BLOCKS;
+    public static final int EXPLORE_BLOCK_LIMIT=GameplayBlocksLedger.EXPLORE_BLOCKS;
+    public int blockLimit(){return ledger.capacity;}
     // A crosshair miss is the common case on a long route. Keep it out of
     // the exception path without changing any click or rejection feedback.
     private static final int HOVER=-1;
@@ -98,13 +101,14 @@ public final class GameplayBlocks {
                 GameplayBlocksPalette.requiresBlockEntity(name),
                 state.isOf(Blocks.REDSTONE_WIRE),state.isOf(Blocks.REPEATER));
         // Leave room for the occasional air/candidate state at full capacity.
-        if(stateNames.size()>=2*GameplayBlocksLedger.MAX_BLOCKS)stateNames.clear();
+        if(stateNames.size()>=2*ledger.capacity)stateNames.clear();
         stateNames.put(state,info);
         return info;
     }
     private final Map<GameplayBlocksLedger.Cell,BlockEntity> serverBlockEntities=new HashMap<>();
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
-    private final AtomicReference<Map<GameplayBlocksLedger.Cell,String>> owned=new AtomicReference<>();
+    private volatile GameplayBuildIndex build;
+    private void publishBuild(){build=new GameplayBuildIndex(serverCells);}
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
     // checks the loaded ring and exact coordinates. false returns null on
     // a miss (bytecode 43-54), without substituting the empty chunk.
@@ -144,7 +148,7 @@ public final class GameplayBlocks {
     }
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory,boolean worldBlocks)throws IOException {
         this.save=save;this.surface=surface;this.identity=identity;this.worldBlocks=worldBlocks;ledger=new GameplayBlocksLedger(save,surface,worldBlocks);
-        serverCells.putAll(ledger.initialStates);owned.set(Map.copyOf(serverCells));revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger,identity);
+        serverCells.putAll(ledger.initialStates);publishBuild();revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger,identity);
         tnt=new GameplayTnt(this,save,surface);
         anvils=worldBlocks?new GameplayAnvilGravity(this,save):null;
     }
@@ -155,7 +159,7 @@ public final class GameplayBlocks {
         if(closing||next==null||!before.run().equals(next.run())||!before.sha256().equals(next.sha256())||
             before.centerX()!=next.centerX()||before.centerY()!=next.centerY()||before.centerZ()!=next.centerZ()||
             !(before instanceof GameplayTerrain old)||!(next instanceof GameplayTerrain grown)||(grown!=old&&!grown.isSuccessorOf(old))||
-            owned.get().keySet().stream().anyMatch(c->!GameplayBlocksLedger.allowed(next,c)))throw new IllegalArgumentException("Block terrain identity or owned coverage changed");
+            build.states.keySet().stream().anyMatch(c->!GameplayBlocksLedger.allowed(next,c)))throw new IllegalArgumentException("Block terrain identity or owned coverage changed");
         ledger.surface=next;surface=next;tnt.terrain(next);
     }
     public boolean ready(){return ready&&!closing&&failure.get()==null;}
@@ -163,7 +167,7 @@ public final class GameplayBlocks {
     public GameplayTnt tnt(){return tnt;}
     public GameplayAnvilGravity anvils(){return anvils;}
     UUID tntPlayerId(){return playerId;}
-    boolean tntClientOwned(BlockPos position){return GameplayBlocksPalette.tntState(owned.get().get(cell(position)));}
+    boolean tntClientOwned(BlockPos position){return GameplayBlocksPalette.tntState(build.states.get(cell(position)));}
     boolean tntOwnedCell(World source,BlockPos position){return tntOwnedCell(source,position,true);}
     boolean tntOwnedCell(World source,BlockPos position,boolean onlyTnt){
         if(server==null||!server.isOnThread()||source!=serverWorld||!serverInitialized)return false;
@@ -199,9 +203,9 @@ public final class GameplayBlocks {
         suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
     }
-    public int ownedCount(){return owned.get().size();}
+    public int ownedCount(){return build.states.size();}
     public Set<BlockPos> ownedBlocks(){
-        var snapshot=owned.get();
+        var snapshot=build.states;
         if(snapshot.isEmpty())return Set.of();
         var result=new ArrayList<BlockPos>(snapshot.size());
         for(var c:snapshot.keySet())result.add(pos(c));
@@ -210,7 +214,7 @@ public final class GameplayBlocks {
     /** Render-thread snapshot: never invent state from a palette or expose predicted unconfirmed blocks. */
     public Map<BlockPos,BlockState> ownedBlockStates(MinecraftClient client){
         if(!ready()||client.world!=clientWorld||client.player!=clientPlayer||!client.isOnThread())return Map.of();
-        return rendered.snapshot(owned.get(),client.world.getChunkManager());
+        return rendered.snapshot(build.states,client.world.getChunkManager());
     }
     /** The client-only pending field is not safe to read from the server. */
     public boolean cameraActionPending(){return intent.get()!=null;}
@@ -226,14 +230,20 @@ public final class GameplayBlocks {
         var world=source.getOverworld();var context=ShapeContext.of(player);
         double x=player.getX(),y=player.getY(),z=player.getZ();
         if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z))return cameraCollision.unavailable();
-        for(var entry:serverCells.entrySet()){
-            var position=pos(entry.getKey());
-            if(!nearCamera(position,x,y,z)){cameraShapes.remove(position);continue;}
-            if(!world.isChunkLoaded(position)||unloadedCells.contains(entry.getKey()))return cameraCollision.unavailable();
-            var state=world.getBlockState(position);
-            var info=serverInfo(state);
-            if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
-            cameraShapes.put(position,state.getCameraCollisionShape(world,position,context));
+        // Drop departures even when their entire chunk is now distant.
+        cameraShapes.keySet().removeIf(p->!nearCamera(p,x,y,z));
+        for(var group:build.chunks){
+            if(!group.near(x,z,16))continue;
+            var chunk=loadedChunk(world,group);
+            for(var entry:group.entries()){
+                var position=pos(entry.getKey());
+                if(!nearCamera(position,x,y,z))continue;
+                if(chunk==null||unloadedCells.contains(entry.getKey()))return cameraCollision.unavailable();
+                var state=chunk.getBlockState(position);
+                var info=serverInfo(state);
+                if(!entry.getValue().equals(info.name)||!info.supported)return cameraCollision.unavailable();
+                cameraShapes.put(position,state.getCameraCollisionShape(world,position,context));
+            }
         }
         return surface instanceof GameplayTerrain?cameraCollision.capture(cameraShapes,x,z):cameraCollision.capture(cameraShapes);
     }
@@ -248,7 +258,7 @@ public final class GameplayBlocks {
             client.getServer()!=server||!client.isIntegratedServerRunning()||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return null;
         var observed=observation.get();long now=System.nanoTime();
         if(observed==null||now<observed.at()||now-observed.at()>250_000_000L)return null;
-        var confirmed=owned.get();
+        var confirmed=build.states;
         if(confirmed.isEmpty()||!ray.obstructionKnown())return null;
         try{
             var selected=select(client.world,client.player,ray,HOVER,confirmed.keySet());
@@ -375,7 +385,7 @@ public final class GameplayBlocks {
         try{
             if(action==1&&blockUseTarget(client))action=BLOCK_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
-            var snapshot=owned.get();
+            var snapshot=build.states;
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
             int reserved=anvils==null?0:anvils.visible().size();
             if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,false)){
@@ -509,7 +519,7 @@ public final class GameplayBlocks {
         Intent sending=null;
         try{
             var p=pending;if(!p.aim().fresh(System.currentTimeMillis(),now))throw new IllegalArgumentException("aim_expired_before_dispatch");
-            var selected=select(client.world,client.player,p.aim(),p.action(),owned.get().keySet());
+            var selected=select(client.world,client.player,p.aim(),p.action(),build.states.keySet());
             if(!same(selected,p.selection())||!sameStack(client.player,p)||
                 (p.action()==1&&!GameplayBlocksPalette.samePlacementRequest(p.expectedState(),placementState(client.player,selected)))||
                 (p.action()==BLOCK_USE&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
@@ -541,7 +551,7 @@ public final class GameplayBlocks {
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
         finally{if(sending!=null)intent.compareAndSet(sending,null);}
     }
-    private boolean sameCurrentTarget(MinecraftClient client,Plan p){try{return aim!=null&&aim.fresh(System.currentTimeMillis(),System.nanoTime())&&select(client.world,client.player,aim,0,owned.get().keySet()).target().equals(p.selection().target());}catch(IllegalArgumentException e){return false;}}
+    private boolean sameCurrentTarget(MinecraftClient client,Plan p){try{return aim!=null&&aim.fresh(System.currentTimeMillis(),System.nanoTime())&&select(client.world,client.player,aim,0,build.states.keySet()).target().equals(p.selection().target());}catch(IllegalArgumentException e){return false;}}
     /** Preserve this admitted hold across MinecraftClient's ordinary attack-key cancellation. */
     public boolean needsVanillaBreakPreserved(MinecraftClient client){
         if(closing||!actions||!left||!dispatched||breakCancelled||pending==null||pending.action()!=0||pending.creative()||clientWorld==null||
@@ -652,12 +662,12 @@ public final class GameplayBlocks {
     }
     private boolean blockUseTarget(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null)return false;
-        try{select(client.world,client.player,aim,BLOCK_USE,owned.get().keySet());return true;}
+        try{select(client.world,client.player,aim,BLOCK_USE,build.states.keySet());return true;}
         catch(IllegalArgumentException rejected){return false;}
     }
     private boolean tntTarget(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null||!ignitionItem(client.player))return false;
-        try{select(client.world,client.player,aim,TNT_IGNITE,owned.get().keySet());return true;}
+        try{select(client.world,client.player,aim,TNT_IGNITE,build.states.keySet());return true;}
         catch(IllegalArgumentException rejected){return false;}
     }
     private static boolean ignitionItem(PlayerEntity player){var stack=player.getMainHandStack();return stack.isOf(Items.FLINT_AND_STEEL)||stack.isOf(Items.FIRE_CHARGE);}
@@ -692,7 +702,7 @@ public final class GameplayBlocks {
     void landedAnvil(BlockPos pos,BlockState state){
         serverCells.put(cell(pos),stateName(state));
         revision++;
-        owned.set(Map.copyOf(serverCells));
+        publishBuild();
     }
     /** Captured cells contain AIR. Emulate the clicked top only for this
      * player's grindstone on the active collision grid. Real block faces
@@ -719,7 +729,7 @@ public final class GameplayBlocks {
                 !GameplayChunks.loaded(world,pos)||pos.getY()!=GameplayBlocksLedger.buttonBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
                 !world.getBlockState(pos.down()).isAir())return false;
         var state=world.getBlockState(pos);
-        return state.isAir()||mountedSwitch(state.getBlock())&&owned.get().containsKey(cell(pos));
+        return state.isAir()||mountedSwitch(state.getBlock())&&build.states.containsKey(cell(pos));
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
@@ -841,20 +851,7 @@ public final class GameplayBlocks {
             if(server==null)server=source;if(server!=source)throw new IllegalStateException("Block server changed");
             var world=source.getOverworld();if(serverWorld==null)serverWorld=world;if(serverWorld!=world)throw new IllegalStateException("Block world changed");
             if(!serverInitialized){
-                boolean reconciled=false;for(var entry:new ArrayList<>(serverCells.entrySet())){
-                    if(!world.isChunkLoaded(pos(entry.getKey()))){unloadedCells.add(entry.getKey());continue;}
-                    var s=state(world,pos(entry.getKey()));
-                    if(s.equals("minecraft:air")){serverCells.remove(entry.getKey());reconciled=true;}
-                    else{
-                        // Vanilla may tick fuel, change power, close viewers or wear an anvil
-                        // after the last ownership snapshot. Never recreate blocks.
-                        if(!s.equals(entry.getValue())){
-                            if(!GameplayBlocksLedger.canReconcileChange(entry.getValue(),s,true))throw new IllegalStateException("Saved owned block state changed outside session");
-                            serverCells.put(entry.getKey(),s);reconciled=true;
-                        }
-                        if(GameplayBlocksPalette.requiresBlockEntity(s))retainBlockEntity(world,entry.getKey());
-                    }}
-                if(reconciled)revision++;owned.set(Map.copyOf(serverCells));serverInitialized=true;
+                reconcile(world,true);serverInitialized=true;
             }
             var request=intent.get();long planId=0;boolean admitted=false;String reason="no_request",targetState="unknown";
             if(playerId!=null){var player=source.getPlayerManager().getPlayer(playerId);if(player==null||player.getWorld()!=world)throw new IllegalStateException("Block player changed");
@@ -876,49 +873,62 @@ public final class GameplayBlocks {
                             if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
-                            if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();owned.set(Map.copyOf(serverCells));
+                            if(plan.action()==1)serverCells.put(cell(plan.selection().target()),targetState);else{serverCells.remove(cell(plan.selection().target()));serverBlockEntities.remove(cell(plan.selection().target()));}revision++;confirmed=plan.id();publishBuild();
                         }
                     }
                 }
             }
             // Vanilla remains authoritative even if another allowed action (for
             // example a command) removes or changes an already-owned block.
-            boolean reconciled=false;
-            for(var entries=serverCells.entrySet().iterator();entries.hasNext();){
-                var entry=entries.next();
-                var c=entry.getKey();var position=pos(c);
-                // Chunk unloading does not remove ownership. Drop the mutable
-                // block entity and use the same strict checks as save/reopen
-                // before accepting its replacement on return.
-                if(!world.isChunkLoaded(position)){
-                    unloadedCells.add(c);serverBlockEntities.remove(c);continue;
-                }
-                boolean returned=unloadedCells.remove(c);
-                var info=serverInfo(world.getBlockState(position));
-                var value=info.name;
-                if(value.equals("minecraft:air")){entries.remove();serverBlockEntities.remove(c);reconciled=true;}
-                else if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
-                else{
-                    boolean changed=!value.equals(entry.getValue());
-                    if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,returned))throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
-                    if((info.repeater||info.wire)&&!circuitSupport(world,position,serverCells,info.repeater))
-                        throw new IllegalStateException("Owned circuit component lost its confirmed support");
-                    if(info.requiresBlockEntity)retainBlockEntity(world,c);
-                    if(changed){entry.setValue(value);reconciled=true;}
-                }
-            }
-            if(reconciled){revision++;owned.set(Map.copyOf(serverCells));}
+            reconcile(world,false);
             if(anvils!=null)anvils.observe();
             tnt.observe(source);
             // All server mutations above replace the immutable ownership map.
             // Keep a fresh observation for input even on an unchanged build.
             long utc=System.currentTimeMillis(),now=System.nanoTime();
-            var cells=owned.get();
+            var cells=build.states;
             observation.set(new Observation(now,utc,planId,admitted,reason,targetState,confirmed,cells));
             boolean last=closing&&now-closeAt>=150_000_000L;
             if(files.needsSnapshot(revision,last))publish(utc,cells);
             if(last){serverClosed=true;files.close();}
         }catch(Exception error){failure.compareAndSet(null,error.toString());if(closing){serverClosed=true;files.close();}}
+    }
+    // Pinned Yarn 1.21.1+build.3 ServerChunkManager.getWorldChunk (0..154)
+    // checks the FULL cache or ChunkHolder.getOrNull. No ticket or chunk
+    // creation. Check the live holder level too, even for cached entries.
+    private static WorldChunk loadedChunk(ServerWorld world,GameplayBuildIndex.Chunk group){
+        var manager=world.getChunkManager();
+        return manager.isChunkLoaded(group.x(),group.z())?manager.getWorldChunk(group.x(),group.z()):null;
+    }
+    private void reconcile(ServerWorld world,boolean reopening){
+        boolean reconciled=false;
+        for(var group:build.chunks){
+            var chunk=loadedChunk(world,group);
+            for(var entry:group.entries()){
+                var c=entry.getKey();var position=pos(c);
+                // Never forget distant builds or retain mutable block entities
+                // across unload. A returning block gets strict reopen checks.
+                if(chunk==null){
+                    if(unloadedCells.add(c))serverBlockEntities.remove(c);
+                    continue;
+                }
+                boolean returned=unloadedCells.remove(c);
+                var info=serverInfo(chunk.getBlockState(position));
+                var value=info.name;
+                if(value.equals("minecraft:air")){
+                    serverCells.remove(c);serverBlockEntities.remove(c);reconciled=true;continue;
+                }
+                if(!info.supported)throw new IllegalStateException("Owned block changed to unsupported block");
+                boolean changed=!value.equals(entry.getValue());
+                if(changed&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,reopening||returned))
+                    throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
+                if((info.repeater||info.wire)&&!circuitSupport(world,position,serverCells,info.repeater))
+                    throw new IllegalStateException("Owned circuit component lost its confirmed support");
+                if(info.requiresBlockEntity)retainBlockEntity(world,c);
+                if(changed){serverCells.put(c,value);reconciled=true;}
+            }
+        }
+        if(reconciled){revision++;publishBuild();}
     }
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
@@ -932,14 +942,23 @@ public final class GameplayBlocks {
     }
     public boolean terrainCellAllowed(BlockView world,BlockPos position,boolean serverSide){
         if(world.getBlockState(position).isAir())return true;if(!supported(world.getBlockState(position)))return false;
-        var c=cell(position);if(owned.get().containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&GameplayBlocksPalette.placementMatches(p.plan().expectedState(),state(world,position));
+        var c=cell(position);if(build.states.containsKey(c))return true;var p=intent.get();return p!=null&&p.plan().action()==1&&p.plan().selection().target().equals(position)&&GameplayBlocksPalette.placementMatches(p.plan().expectedState(),state(world,position));
     }
     public double groundForFeet(BlockView world,double x,double y,double z,double half){
         double result=surface.groundForFeet(x,z,half);
-        var current=owned.get();
-        for(var c:current.keySet()){
-            if(x+half<=c.x()||x-half>=c.x()+1||z+half<=c.z()||z-half>=c.z()+1)continue;
-            result=supportAt(world,c.pos(),x,y,z,half,result);
+        // The regular player footprint spans at most four columns. Take
+        // one revision for those reads and the following prediction check.
+        var index=build;
+        var current=index.states;
+        if(!current.isEmpty()){
+            int x1=(int)Math.ceil(x+half),z1=(int)Math.ceil(z+half);
+            for(int ix=(int)Math.floor(x-half);ix<x1;ix++)for(int iz=(int)Math.floor(z-half);iz<z1;iz++){
+                var column=index.column(ix,iz);
+                for(int i=0;i<column.size();i++){
+                    var c=column.get(i);
+                    if(c.y()<=y+.2)result=supportAt(world,c.pos(),x,y,z,half,result);
+                }
+            }
         }
         // A predicted placement contributes at most one other position.
         // Never clone the entire build just to consider that position.
@@ -967,7 +986,7 @@ public final class GameplayBlocks {
         j.addProperty("render_owned_samples",rendered.ownedSamples());
         j.addProperty("render_chunk_probes",rendered.chunkProbes());
         j.addProperty("render_state_reads",rendered.stateReads());
-        j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",owned.get().size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(owned.get()));
+        j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("barrel_opens",barrelOpens);
@@ -1019,7 +1038,7 @@ public final class GameplayBlocks {
         // for REDSTONE_WIRE. Keep the vanilla stack and placement packet.
         boolean gate=item.getBlock()==Blocks.REPEATER;
         if(gate||item.getBlock()==Blocks.REDSTONE_WIRE){
-            var world=player.getWorld();var target=selected.target();var confirmed=owned.get();
+            var world=player.getWorld();var target=selected.target();var confirmed=build.states;
             if(!stack.isOf(gate?Items.REPEATER:Items.REDSTONE)||selected.ground()||!world.getBlockState(target).isAir()||
                     !circuitSupport(world,target,confirmed,gate)||!state(world,target.down()).equals(confirmed.get(cell(target.down()))))
                 throw new IllegalArgumentException(gate?"repeater_requires_owned_support":"wire_requires_owned_solid_support");
@@ -1052,7 +1071,7 @@ public final class GameplayBlocks {
                 case WALL -> selected.target().offset(state.get(WallMountedBlock.FACING).getOpposite());
             };
             if(selected.ground()?state.get(WallMountedBlock.FACE)!=BlockFace.FLOOR||!buttonFloor(player.getWorld(),selected.target()):
-                    !owned.get().containsKey(cell(support)))throw new IllegalArgumentException("unowned_switch_support");
+                    !build.states.containsKey(cell(support)))throw new IllegalArgumentException("unowned_switch_support");
         }
         // Command-created state components can change geometry after vanilla's
         // initial collision check; never admit an overridden shape inside an entity.

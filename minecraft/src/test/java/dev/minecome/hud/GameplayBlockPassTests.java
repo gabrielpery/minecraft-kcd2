@@ -61,7 +61,34 @@ final class GameplayBlockPassTests {
         }
         return hash*31+pass.unique();
     }
+    private static void enclosed(){
+        var pass=new GameplayBlockPass<String>();
+        var states=new HashMap<BlockPos,String>();
+        for(int i=0;i<4096;i++)states.put(new BlockPos(i%8-4,74+i/64,i/8%8-4),"cube");
+        java.util.function.Predicate<String> full="cube"::equals;
+        var tower=Map.copyOf(states);
+        pass.begin(tower,full,v->true);
+        if(pass.enclosed()!=6*6*62)throw new AssertionError("Wrong number of sealed cubes");
+        int visible=0;
+        for(int i=pass.next(0);i<pass.size();i=pass.next(i+1)){
+            var p=pass.entry(i).getKey();
+            if(p.getX()!=-4&&p.getX()!=3&&p.getZ()!=-4&&p.getZ()!=3&&p.getY()!=74&&p.getY()!=137)
+                throw new AssertionError("Interior cube submitted");
+            visible++;
+        }
+        if(visible+pass.enclosed()!=4096)throw new AssertionError("Lost a tower face");
+        pass.begin(tower,full,v->false);
+        if(pass.enclosed()!=0)throw new AssertionError("Kept culling after resource reload");
+        var p=new BlockPos(0,93,0);
+        states.put(p,"open");
+        pass.begin(Map.copyOf(states),full,v->true);
+        if(pass.enclosed()!=6*6*62-7)throw new AssertionError("Partial neighbour hid a newly visible face");
+        states.remove(p);
+        pass.begin(Map.copyOf(states),full,v->true);
+        if(pass.enclosed()!=6*6*62-7)throw new AssertionError("Stale cell after unload");
+    }
     static void verify(){
+        enclosed();
         var pass=new GameplayBlockPass<String>();
         for(int size:new int[]{0,1,60,256,63,64,65,127,128,129,256,0}){
             var states=blocks(size);

@@ -96,7 +96,10 @@ public final class GameplayWorldRenderer {
         // A model spanning multiple panels still counts once in the receipt.
         // A reload may change the baked model without changing the BlockState.
         // Share the shape check only across panels of this one frame.
-        pass.begin(blocks);
+        pass.begin(blocks,OPAQUE,state->{
+            var model=client.getBlockRenderManager().getModel(state);
+            return model.getClass()==BasicBakedModel.class&&model.getQuads(state,null,Random.create()).isEmpty();
+        });
         int[] viewport=null;
         if(surround){viewport=new int[4];GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewport);}
         // All model/layer calls remain on Minecraft's render thread. The ordinary
@@ -122,7 +125,7 @@ public final class GameplayWorldRenderer {
                         // A near-plane crossing conservatively packs a full face.
                         // Leave empty children clear without renumbering the strip.
                         boolean occupied=false;
-                        for(int i=0;i<pass.size();i++){
+                        for(int i=pass.next(0);i<pass.size();i=pass.next(i+1)){
                             var entry=pass.entry(i);
                             if(GameplayBlockViews.visible(planes,entry.getKey(),view.origin(),entry.getValue())){occupied=true;break;}
                         }
@@ -220,6 +223,13 @@ public final class GameplayWorldRenderer {
     }
     // Yarn 1.21.1+build.3 BasicBakedModel.getQuads (0..24) returns fixed
     // face lists. Weighted, custom and offset models retain the wider bounds.
+    // Inspected Yarn 1.21.1+build.3 Block.shouldDrawSide and
+    // BlockModelRenderer.render: the six directional quads of a solid cube
+    // are culled against full opaque faces. Never skip unculled quads,
+    // block entities, offset or shaped models, even in a sealed build.
+    private static final java.util.function.Predicate<BlockState> OPAQUE=state->
+            !state.hasBlockEntity()&&!state.hasModelOffset()&&GameplayBlockViews.plainCube(state)&&
+            state.isOpaqueFullCube(net.minecraft.world.EmptyBlockView.INSTANCE,BlockPos.ORIGIN);
     private static boolean fitsCube(MinecraftClient client,BlockState state,Random random){
         if(!GameplayBlockViews.plainCube(state)||state.hasModelOffset())return false;
         var model=client.getBlockRenderManager().getModel(state);
@@ -234,7 +244,7 @@ public final class GameplayWorldRenderer {
                                   Vec3d[] planes,GameplayBlockPass<BlockState> pass,boolean side,float tickDelta){
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
         var random=Random.create();int rendered=0;
-        for(int i=0;i<pass.size();i++){
+        for(int i=pass.next(0);i<pass.size();i=pass.next(i+1)){
             var entry=pass.entry(i);
             var pos=entry.getKey();var state=entry.getValue();
             if(planes!=null&&!GameplayBlockViews.visible(planes,pos,origin,state))continue;

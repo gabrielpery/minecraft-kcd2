@@ -491,7 +491,8 @@ does not rule out longer Windows sharing failures on another run.
 
 ## Larger builds and frame cost
 
-**Play.** WorldBlocks saves track up to 256 confirmed positions. The older
+**Play.** Explore saves track up to 4,096 confirmed positions. Fixed
+WorldBlocks diagnostics retain 256. The older
 stone relay retains its 64-position limit. An unloaded chunk stays in the
 ledger. A falling anvil or an admitted placement reserves room. Changing a
 supported block in place can still succeed when the build is full. Block
@@ -522,7 +523,31 @@ available RAM or 15 GiB commit headroom. With the host open it uses 2 GiB and
 4 GiB respectively. Failure to read Windows counters leaves launch available.
 These values are warnings only. The launcher does not change system settings.
 
-**Actual Minecraft.** `Test-GameplayBuildCapacity.ps1` seeded 255 blocks in
+**Expanded builds.** `Test-GameplayBuildCapacity.ps1 -Explore` passed
+two isolated Minecraft launches on a disposable save. A vanilla function
+seeded the lower walls and a solid upper tower. The guest placed the 4,096th
+block, refused an extra placement, reopened all states, mined the last
+block and placed redstone in the freed slot. The two four-second turns
+delivered 236 and 237 world frames, all complete. Capture to publication
+at p95 took 20 and 18 ms. The 2,088 enclosed cells per frame kept their
+collision and ownership but needed no model submission. Minecraft still
+checked every loaded state. This excludes native display and input latency.
+
+Foot support queries now use the columns intersecting the footprint.
+Server reconciliation checks each chunk once per pass without forcing
+a load. Tests cover loss of a neighbour, resource reload, empty cells,
+a full 512-box camera packet, an unmergeable build, recovery as obstacles
+leave range, and 4,096-cell save and backup validation. A widespread build
+may extend beyond loaded chunks. The strict backup diagnostic only reports
+a full visual restore when every cell has been seen on the client.
+
+**Fixed-world regression.** After the expansion, `-ShaderReplay` on the
+256-block scene passed 96 replay views across eight real Minecraft frames.
+Both occlusion leak checks returned zero. Maximum centre error was 0.55 px
+on rotations and 0.84 px with translation. This used the local D3D shader,
+separately from the tower test.
+
+**Earlier fixed-world Minecraft.** `Test-GameplayBuildCapacity.ps1` seeded 255 blocks in
 a disposable world. Minecraft placed dirt in the last slot, turned twice at
 180°/s, refused another placement, saved, reloaded, turned twice more, mined
 the dirt and placed a redstone block. The final ledger, live snapshot and

@@ -67,7 +67,11 @@ Assert-TripRefused {Assert-GameplayTripBlocks @($one,$one) @($one,$two)} 'Trip b
 Assert-TripRefused {Assert-GameplayTripBlocks @($one,$two) @($two)} 'Saved trip block count differs.'
 $fullBuild=@(0..255 | ForEach-Object {[pscustomobject]@{x=$_;y=64;z=0;state='minecraft:redstone_block'}})
 Assert-GameplayTripBlocks $fullBuild $fullBuild[255..0]
-$overBuild=$fullBuild+@($one)
+# Long, canonical connected states exercise the byte bound as well as the count.
+$wall='minecraft:mossy_cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]'
+$exploreBuild=@(0..4095 | ForEach-Object {[pscustomobject]@{x=($_%64)-32;y=64;z=($_ -shr 6)-32;state=$wall}})
+Assert-GameplayTripBlocks $exploreBuild $exploreBuild[4095..0]
+$overBuild=$exploreBuild+@($two)
 Assert-TripRefused {Assert-GameplayTripBlocks $overBuild $overBuild} 'Saved trip block count differs.'
 $instance=Join-Path $root "runtime/gameplay/saved-trip-$id"
 $receipt=Join-Path $root "runtime/evidence/gameplay-kcd-20260101-000000-$id"
@@ -126,7 +130,7 @@ Assert-Trip (!(Test-Path -LiteralPath $instance)) 'Stale preflight created an in
 # Inject late changes after the last copy using a locally scoped wrapper.
 # No timing sleeps or production-only test switches are required.
 $writeRequest=(Get-Command Write-MineComeGameplayJson).ScriptBlock
-$faults=@('rewrite','new-folder','new-lock','damage-copy','request-error','request-race','instance-race')
+$faults=@('rewrite','new-folder','new-lock','damage-copy','request-error','large-request','request-race','instance-race')
 if($IsWindows){$faults+='redirect-copy'}
 foreach($fault in $faults){
     $caseRun=[guid]::NewGuid().ToString('N')
@@ -143,11 +147,12 @@ foreach($fault in $faults){
         'damage-copy' {'Saved trip file changed*'}
         'redirect-copy' {'Saved trip contains a redirected entry*'}
         'request-error' {'Staged request interrupted'}
+        'large-request' {'Saved trip request exceeds*'}
         default {'*Move*'}
     }
     & {
-        function Write-MineComeGameplayJson($Path,$Value){
-            & $writeRequest $Path $Value
+        function Write-MineComeGameplayJson($Path,$Value,[switch]$Compact){
+            & $writeRequest $Path $Value -Compact:$Compact
             switch($fault){
                 'rewrite' {Set-Content -LiteralPath $backupLevel -Value 'newer source'}
                 'new-folder' {[void][IO.Directory]::CreateDirectory($lateFolder)}
@@ -158,6 +163,7 @@ foreach($fault in $faults){
                     [void](New-Item -ItemType Junction -Path $lateLink -Target $snapshot)
                 }
                 'request-error' {throw 'Staged request interrupted'}
+                'large-request' {[IO.File]::AppendAllText($Path,(' '*1MB))}
                 'request-race' {[IO.File]::WriteAllText($caseRequest,'another request')}
                 'instance-race' {[void][IO.Directory]::CreateDirectory($caseInstance);[IO.File]::WriteAllText($sentinel,'another copy')}
             }
@@ -196,14 +202,14 @@ $sourceAttributes=[IO.File]::GetAttributes($backupLevel)
 try{
     [IO.File]::SetAttributes($backupLevel,($sourceAttributes -bor [IO.FileAttributes]::ReadOnly))
     & {
-        function Write-MineComeGameplayJson($Path,$Value){
+        function Write-MineComeGameplayJson($Path,$Value,[switch]$Compact){
             $busy=$false
             try{
                 $otherHandle=[IO.File]::Open($backupLock,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
                 $otherHandle.Dispose()
             }catch [IO.IOException]{$busy=$true}
             Assert-Trip $busy 'Released the session lock while the source was still in use'
-            & $writeRequest $Path $Value
+            & $writeRequest $Path $Value -Compact:$Compact
         }
         New-GameplaySavedTrip $lockedProof $lockedInstance $lockEvidence $lockRun
     }
@@ -214,6 +220,44 @@ try{
     Set-Content -LiteralPath (Join-Path $publishedWorld 'level.dat') -Value 'copy only'
     Assert-Trip ((Get-MineComeGameplayHash $backupLevel) -ceq $hash) 'Writing the disposable instance affected the read-only backup'
 }finally{[IO.File]::SetAttributes($backupLevel,$sourceAttributes)}
+
+# Prove a full Explore archive through the same validation, publication and
+# verification paths. The source and the receipt are both private fixtures.
+$sessionPath=Join-Path $original 'gameplay-session.json'
+$ledgerPath=Join-Path $snapshot 'minecome-blocks.json'
+$session=Read-MineComeGameplayJson $sessionPath
+$session.blocks.blocks=$exploreBuild
+$session.blocks.owned_count=$exploreBuild.Count
+$ledger=@{world_id=$worldId;revision=1;blocks=$exploreBuild}
+$ledgerJson=$ledger|ConvertTo-Json -Depth 12 -Compress
+[IO.File]::WriteAllText($ledgerPath,$ledgerJson)
+[IO.File]::WriteAllText($sessionPath,($session|ConvertTo-Json -Depth 12 -Compress))
+Assert-TripRefused {Get-GameplayTripProof $original $snapshot} 'Saved trip identity*'
+$session.blocks|Add-Member -NotePropertyName block_limit -NotePropertyValue 256
+[IO.File]::WriteAllText($sessionPath,($session|ConvertTo-Json -Depth 12 -Compress))
+Assert-TripRefused {Get-GameplayTripProof $original $snapshot} 'Saved trip identity*'
+$session.blocks.block_limit='4096'
+[IO.File]::WriteAllText($sessionPath,($session|ConvertTo-Json -Depth 12 -Compress))
+Assert-TripRefused {Get-GameplayTripProof $original $snapshot} 'Saved trip identity*'
+$session.blocks.block_limit=4096
+[IO.File]::WriteAllText($sessionPath,($session|ConvertTo-Json -Depth 12 -Compress))
+$exploreProof=Get-GameplayTripProof $original $snapshot
+$exploreRun=[guid]::NewGuid().ToString('N')
+$exploreInstance=Join-Path $root "runtime/gameplay/saved-trip-$exploreRun"
+$exploreEvidence=Join-Path $root "runtime/evidence/gameplay-kcd-20260101-000000-$exploreRun"
+[void][IO.Directory]::CreateDirectory($exploreEvidence)
+New-GameplaySavedTrip $exploreProof $exploreInstance $exploreEvidence $exploreRun
+$requestPath=Join-Path $exploreEvidence 'saved-trip.json'
+$large=Read-MineComeGameplayJson $requestPath
+Assert-Trip ($large.backup -and $large.blocks -eq 4096 -and $large.block_records.Count -eq 4096) 'Full Explore request was truncated'
+Assert-Trip ((Get-Item -LiteralPath $requestPath).Length -le 1MB -and [IO.File]::ReadAllLines($requestPath).Count -eq 1) 'Expected compact bounded request'
+Assert-GameplayTripBlocks $large.block_records $exploreBuild
+Assert-GameplayTripInventory $exploreProof.Inventory (Get-GameplayTripInventory (Join-Path $exploreInstance 'saves/MineCome-Gameplay')) -Staged
+$ledger.blocks[-1].state='minecraft:stone'
+[IO.File]::WriteAllText($ledgerPath,($ledger|ConvertTo-Json -Depth 12 -Compress))
+Assert-TripRefused {Get-GameplayTripProof $original $snapshot} 'Trip block position or state differs.'
+[IO.File]::WriteAllText($ledgerPath,$ledgerJson.PadRight(1MB+1))
+Assert-TripRefused {Get-GameplayTripProof $original $snapshot} 'Oversized gameplay metadata*'
 }finally{
     $script:mcGameplayRoot=Split-Path -Parent $PSScriptRoot
     $checkedFixture=Resolve-MineComeGameplayPath $fixtureRoot -InRuntime

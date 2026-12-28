@@ -10,9 +10,9 @@ function Resolve-MineComeGameplayPath([string]$Path,[switch]$InRuntime){
 }
 function Get-MineComeGameplayHash([string]$Path){$null=Resolve-MineComeGameplayPath $Path;return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function Read-MineComeGameplayJson([string]$Path){$null=Resolve-MineComeGameplayPath $Path;if((Get-Item -LiteralPath $Path).Length -gt 1MB){throw "Oversized gameplay metadata: $Path"};return (Get-Content -LiteralPath $Path -Raw|ConvertFrom-Json)}
-function Write-MineComeGameplayJson([string]$Path,$Value){
+function Write-MineComeGameplayJson([string]$Path,$Value,[switch]$Compact){
     $null=Resolve-MineComeGameplayPath $Path -InRuntime
-    $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Value|ConvertTo-Json -Depth 12)+"`n")
+    $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Value|ConvertTo-Json -Depth 12 -Compress:$Compact)+"`n")
     $file=[IO.FileStream]::new($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
 }

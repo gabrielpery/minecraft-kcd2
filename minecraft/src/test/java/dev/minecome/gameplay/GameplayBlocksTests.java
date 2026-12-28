@@ -121,6 +121,7 @@ public final class GameplayBlocksTests {
         worldSnapshotTests(root);
         aimTests(root,save);
         terrainLedgerTests(root);
+        exploreBuildTests(root);
         worldBlockStateTests(root);
         enchantingOwnershipTests(root);
         anvilOwnershipTests(root);
@@ -895,7 +896,7 @@ public final class GameplayBlocksTests {
         }
     }
     private static void anvilOwnershipTests(Path root)throws Exception{
-        for(int limit:new int[]{64,256}){
+        for(int limit:new int[]{64,256,4096}){
             check(GameplayBlocks.hasBuildingRoom(limit,limit-1,0,false),"A free final slot admits an anvil");
             check(!GameplayBlocks.hasBuildingRoom(limit,limit-1,0,true),"A pending placement reserves the final slot");
             check(!GameplayBlocks.hasBuildingRoom(limit,limit-1,1,false),"A resumed anvil reserves a slot");
@@ -975,6 +976,46 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksLedger(save,seed),"Missing saved tile cannot silently adopt expanded block ownership");
         var reopened=new GameplayBlocksLedger(save,grown);reopened.persist(2,Set.of());
         check(new GameplayBlocksLedger(save,grown).initial.isEmpty(),"Removing expanded-terrain block persists normally");
+    }
+    private static void exploreBuildTests(Path root)throws Exception{
+        var seed=GameplayTerrain.initial(tile(0));
+        var save=GameplayWorld.prepare(root.resolve("tower-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,seed,true);
+        check(ledger.capacity==4096&&ledger.maxBytes==1048576&&new GameplayBlocksLedger(save,seed).capacity==64,
+            "Only Explore with real world blocks has the larger budget");
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        var state="minecraft:redstone_wire[east=side,north=side,power=15,south=side,west=side]";
+        for(int i=0;i<4096;i++)layout.put(new GameplayBlocksLedger.Cell(i%8-4,64+i/64,i/8%8-4),state);
+        ledger.persist(1,layout);
+        check(Files.size(ledger.path)<ledger.maxBytes&&new GameplayBlocksLedger(save,seed,true).initialStates.equals(layout),
+                "All four thousand ninety-six long state names reopen");
+        var index=new GameplayBuildIndex(layout);
+        check(index.chunks.size()==4&&index.chunks.stream().allMatch(c->c.entries().size()==1024&&c.near(0,0,16)&&!c.near(34,0,16))&&
+                index.column(-4,-4).size()==64&&index.column(0,3).size()==64&&index.column(0,4).isEmpty(),
+                "Tower partitions by loaded chunk and footprint without losing negative cells");
+        var edge=new GameplayBuildIndex.Chunk(-1,-1,List.of());
+        check(edge.near(15.5,15.5,16)&&!edge.near(15.501,15.5,16)&&edge.near(-31.5,-31.5,16)&&!edge.near(-31.5,-31.501,16),
+                "Chunk rejection preserves every boundary camera cell");
+        layout.put(new GameplayBlocksLedger.Cell(0,128,0),state);
+        reject(()->ledger.persist(2,layout),"Reject a 4097th placement and preserve the last checkpoint");
+        layout.clear();
+        check(index.states.size()==4096&&new GameplayBlocksLedger(save,seed,true).initialStates.equals(index.states),
+                "Clearing mutable input cannot alter a published build or the saved tower");
+        var camera=new GameplayCameraCollision();
+        var cubes=new HashMap<BlockPos,net.minecraft.util.shape.VoxelShape>();
+        for(var c:index.states.keySet())cubes.put(c.pos(),VoxelShapes.fullCube());
+        var full=camera.capture(cubes,0,0);
+        check(full.complete()&&full.boxes().length()==512*24,"4096 Explore cubes fit in the existing 512-box packet budget");
+        check(!camera.capture(cubes).complete(),"Fixed camera diagnostic keeps the 256-block bound");
+        var small=VoxelShapes.cuboid(.25,0,.25,.75,.5,.75);
+        cubes.replaceAll((p,v)->small);
+        var overflow=camera.capture(cubes,0,0);
+        check(!overflow.complete()&&overflow.boxes().isEmpty()&&camera.capture(cubes,0,0)==overflow,
+                "Unmergeable geometry never exposes a partial set or churns generations");
+        cubes.keySet().removeIf(p->p.getY()>=72);
+        check(camera.capture(cubes,0,0).complete(),"Leaving the dense region restores third-person collision");
+        Files.writeString(ledger.path," ".repeat(ledger.maxBytes+1));
+        reject(()->new GameplayBlocksLedger(save,seed,true),"Oversized Explore ledger rejected");
     }
     private static GroundPatch tile(int tx)throws IOException{
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("run",String.format("%032x",tx+1));j.addProperty("grid_size",9);j.addProperty("spacing",1);j.addProperty("walking_area","wide");

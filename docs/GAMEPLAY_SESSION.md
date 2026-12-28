@@ -401,7 +401,7 @@ up to 1,024 tiles (8,192 m) from the anchor on either axis. The storage budget
 covers about 2.1 km² in total, distributed along the routes you take. It does
 not imply an 8 km radius of fully captured terrain. Blocks on admitted terrain
 can occupy Minecraft Y−56 through Y314. Owned construction still has a
-separate 256-block limit. Native buildings and other scenery are not complete
+separate 4,096-block limit in Play. Native buildings and other scenery are not complete
 collision meshes. There is no terrain eviction yet.
 
 The owned save stores its coverage index in
@@ -649,14 +649,20 @@ grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.
 Fluids, waterlogged blocks, glass, leaves, other containers and many blocks
 requiring transparency or additional behavior integration remain excluded.
-Play tracks **256 placed blocks per save** across all captured terrain.
+Play tracks **4,096 placed blocks per save** across all captured terrain.
 When the build is full, mine one of its blocks before placing another.
 Leaving the area unloads the blocks and keeps their places reserved.
-The older stone-only diagnostic keeps its 64-block limit.
+Existing Play worlds use the larger limit on the next launch. The fixed
+WorldBlocks test world keeps 256 positions and the stone-only diagnostic
+keeps 64. The third-person camera still sends at most 512 collision boxes.
+It combines adjacent boxes when that preserves the precise shape. If a
+dense cluster of irregular shapes cannot fit, the camera retracts until
+it has complete collision data again.
 
 For an automated stress test, start with a completed `Test-GameplayWorldBlocks.ps1`
 evidence folder. Run `scripts/Test-GameplayBuildCapacity.ps1 -SourceEvidenceDirectory <folder>`.
-It seeds 255 positions in a disposable copy. A real Minecraft client places the
+Add `-Explore` to seed 4,095 positions in a disposable copy. The default
+seeds 255 positions in the fixed world. A real Minecraft client places the
 last block, tries to exceed the limit, turns twice, closes, reopens, turns again,
 mines the last block and replaces it with a redstone block. The test compares
 the ledger, live snapshot and session record. The stream report holds counts and
@@ -665,7 +671,7 @@ The test uses Play's paced readback and MCV2 layer delivery during rotation.
 Its native receiver has no input or orientation feedback. This runs
 independently of KCD2.
 
-Add `-ShaderReplay` to the capacity test after building the Release
+Add `-ShaderReplay` to the fixed-world capacity test after building the Release
 `minecome_world_reprojection_tests` target. It saves four local layer
 snapshots from each turn under the test evidence directory (about 85 MiB).
 It checks the exact session and camera before saving. After both launches

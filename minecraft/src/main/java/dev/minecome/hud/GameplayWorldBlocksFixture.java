@@ -34,7 +34,7 @@ public final class GameplayWorldBlocksFixture {
     private final ArrayBlockingQueue<Sample> samples=new ArrayBlockingQueue<>(2);private final Map<String,JsonObject> images=new ConcurrentHashMap<>();private final Set<String> queued=new HashSet<>();
     private final List<String> commands=new ArrayList<>();private final List<BlockPos> cells=new ArrayList<>();private final List<String> desired=new ArrayList<>();
     private final boolean capacity,capacityResume;
-    private int turnFrames,fullFrames;
+    private int turnFrames,fullFrames,enclosed;
     private byte[] outlineBaseline;private boolean[] outlineMask;private int outlineWidth,outlineHeight;
     private MinecraftServer server;private Object world,player;private UUID playerId;private HudVanillaUiAdapter ui;
     private long begun,stageAt,actionAt,sequence;private int stage,index,ticks;private Vec3d target;private boolean terrainTarget,finished,resumeVerified;private volatile boolean closing,written;private volatile long viewWrites;private JsonObject result;
@@ -85,15 +85,16 @@ public final class GameplayWorldBlocksFixture {
         case 3->{if(images.containsKey("cleared")){validateImages();complete(c,true,null);}}
         default->throw new IllegalStateException("Unknown resume stage");
     }}
-    // The independent 255-cell fixture uses a vanilla load function only
+    // The independent prefilled fixture uses a vanilla load function only
     // for the walls. These edits go through the same chat, item and movement
     // controller as the four-block pixel test.
     boolean capacityCheck(){return capacity;}
     boolean rotatingBuild(){return capacity&&stage==3&&begun!=0&&result==null&&!closing;}
-    void renderedBuild(int count){
+    void renderedBuild(int count,int hidden){
         if(!rotatingBuild())return;
         turnFrames++;
-        if(count==GameplayBlocks.WORLD_BLOCK_LIMIT)fullFrames++;
+        enclosed=hidden;
+        if(count>0&&count+hidden==blocks.blockLimit())fullFrames++;
     }
     private GameplayWorldRenderer.View turnView(Vec3d eye){
         double t=(System.nanoTime()-stageAt)*1e-9;
@@ -102,7 +103,7 @@ public final class GameplayWorldBlocksFixture {
         return new GameplayWorldRenderer.View(eye,new Vec3d(c*x,s,c*z),new Vec3d(-s*x,c,-s*z),Math.toRadians(70));
     }
     private void atCapacity(MinecraftClient c,State s,long now){
-        final int limit=GameplayBlocks.WORLD_BLOCK_LIMIT;
+        final int limit=blocks.blockLimit();
         switch(stage){
             case 0->{
                 if(ticks<10)return;
@@ -192,7 +193,7 @@ public final class GameplayWorldBlocksFixture {
     }}
     private static int count(String name){return name.startsWith("outline_")||Set.of("resumed","inventory","restored").contains(name)?4:name.equals("cleared")||name.equals("empty")?0:ITEMS.indexOf(name)+1;}
     private static boolean outlineVisible(String name){return Set.of("outline_hover","outline_restored","restored").contains(name);}
-    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_world_blocks_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("render_pixels_verified",passed&&!capacity);if(capacity){j.addProperty("seeded",255);j.addProperty("turn_frames",turnFrames);j.addProperty("full_frames",fullFrames);}j.addProperty("resume_verified",resumeVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);j.add("blocks",blocks.evidence(c));j.add("movement",movement.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.blocks().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
+    private void complete(MinecraftClient c,boolean passed,String error){if(result!=null||finished)return;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_world_blocks_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);j.addProperty("render_pixels_verified",passed&&!capacity);if(capacity){j.addProperty("seeded",blocks.blockLimit()-1);j.addProperty("enclosed",enclosed);j.addProperty("turn_frames",turnFrames);j.addProperty("full_frames",fullFrames);}j.addProperty("resume_verified",resumeVerified);j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("index",index);j.addProperty("scripted_view_writes",viewWrites);var a=new JsonArray();commands.forEach(a::add);j.add("submitted_commands",a);a=new JsonArray();for(String name:names())if(images.containsKey(name))a.add(images.get(name).deepCopy());j.add("images",a);j.add("blocks",blocks.evidence(c));j.add("movement",movement.evidence(c));var s=observed.get();if(s!=null){a=new JsonArray();s.blocks().forEach(a::add);j.add("actual_states",a);j.add("server_position",json(s.position()));}result=j;pendingResult.set(j.deepCopy());}
     private static <T extends Comparable<T>> String value(BlockState state,Property<T> property){
         return property.name(state.get(property));
     }

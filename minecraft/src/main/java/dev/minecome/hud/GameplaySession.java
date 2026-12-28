@@ -955,7 +955,7 @@ public final class GameplaySession {
         if(frame==null||!worldBlocksEnabled()||!s.frameTransparent)return;
         var result=GameplayWorldRenderer.render(camera,tickDelta,frame.view(),frame.blocks(),frame.hover(),
                 frame.surface(),frame.tiles(),s.blockPass);
-        if(s.worldBlocksFixture!=null)s.worldBlocksFixture.renderedBuild(result.blocks());
+        if(s.worldBlocksFixture!=null)s.worldBlocksFixture.renderedBuild(result.blocks(),s.blockPass.enclosed());
         s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
         s.playerFrameRendered=result.playerRendered();
         s.renderedExperienceOrbs=result.experienceOrbs();

@@ -2,8 +2,10 @@
 # ScriptedWorld can reopen only a verified disposable copy, never the source
 # instance. Keep all game IO on the ordinary launcher and Minecraft paths.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+# Keep the Explore backup bound in sync with GameplayBlocks.EXPLORE_BLOCK_LIMIT.
+$script:mcGameplayTripBlockLimit=4096
 function Assert-GameplayTripBlocks($Actual,$Expected){
-    if($Actual -isnot [array] -or $Expected -isnot [array] -or $Actual.Count -ne $Expected.Count -or $Expected.Count -gt 256){
+    if($Actual -isnot [array] -or $Expected -isnot [array] -or $Actual.Count -ne $Expected.Count -or $Expected.Count -gt $script:mcGameplayTripBlockLimit){
         throw 'Saved trip block count differs.'
     }
     $cells=@{}
@@ -143,11 +145,15 @@ function Get-GameplayTripProof([string]$SourceEvidence,[string]$BackupDirectory)
         $coverage=Read-MineComeGameplayJson (Join-Path $world 'minecome-terrain/coverage.json')
         $ledger=Read-MineComeGameplayJson (Join-Path $world 'minecome-blocks.json')
     }finally{if($null -ne $lock){$lock.Dispose()}}
+    # Old saved trips predate block_limit and could hold at most 256 cells.
+    # Only a receipt from the larger Explore profile can attest to more.
+    $limit=if($s.blocks.PSObject.Properties['block_limit']){$s.blocks.block_limit}else{256}
     if($marker.world_id -cne $s.world_id -or $binding.world_id -cne $s.world_id -or
        $coverage.world_id -cne $s.world_id -or $ledger.world_id -cne $s.world_id -or
        $binding.patch_sha256 -cne $s.movement.patch_sha256 -or $coverage.digest -cne $s.movement.terrain_digest -or
        $coverage.generation -ne $s.movement.terrain_generation -or $ledger.revision -ne $s.blocks.revision -or
-       $ledger.blocks.Count -ne $s.blocks.owned_count -or $ledger.blocks.Count -gt 256 -or
+       $ledger.blocks.Count -ne $s.blocks.owned_count -or ($limit -isnot [int] -and $limit -isnot [long]) -or
+       $limit -notin @(64,256,$script:mcGameplayTripBlockLimit) -or $ledger.blocks.Count -gt $limit -or
        (!$backup -and ($ledger.blocks.Count -gt 1 -or
          ($ledger.blocks.Count -and $ledger.blocks[0].state -cne 'minecraft:redstone_lamp[lit=false]'))) -or
        $binding.resume.x -ne $pos.x -or $binding.resume.y -ne $pos.y -or $binding.resume.z -ne $pos.z){
@@ -225,7 +231,8 @@ function Copy-GameplayTripTree([string]$From,[string]$To,[switch]$Root,$Inventor
         }
         if($RequestDirectory){
             $temporary=Join-Path $stage 'saved-trip.json'
-            Write-MineComeGameplayJson $temporary $Request
+            Write-MineComeGameplayJson $temporary $Request -Compact
+            if((Get-Item -LiteralPath $temporary).Length -gt 1MB){throw 'Saved trip request exceeds the guest read bound.'}
             $requestHash=Get-MineComeGameplayHash $temporary
         }
         # Compare whole trees, including empty directories. A source file can

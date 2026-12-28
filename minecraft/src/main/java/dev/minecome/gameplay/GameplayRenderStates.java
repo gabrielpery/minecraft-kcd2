@@ -43,7 +43,7 @@ final class GameplayRenderStates<W,C,S> {
     long stateReads(){return reads;}
     long ownedSamples(){return owned;}
     String name(S state){
-        if(names.size()>=2*GameplayBlocksLedger.MAX_BLOCKS)names.clear();
+        if(names.size()>=2*GameplayBlocksLedger.EXPLORE_BLOCKS)names.clear();
         return names.computeIfAbsent(state,canonical);
     }
     Map<BlockPos,S> snapshot(Map<GameplayBlocksLedger.Cell,String> confirmed,W world){

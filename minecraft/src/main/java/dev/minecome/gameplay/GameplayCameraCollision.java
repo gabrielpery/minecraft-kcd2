@@ -21,7 +21,7 @@ public final class GameplayCameraCollision {
     private static final int GRID=16,ORIGIN_STEP=1024;
     // The transport and Lua decoder remain bounded at 16 packets of 32
     // boxes. Larger builds may have adjacent shapes before exact merging.
-    private static final int MAX_LOCAL_BOXES=GameplayBlocksLedger.MAX_BLOCKS*8;
+    private static final int MAX_LOCAL_BOXES=GameplayBlocksLedger.EXPLORE_BLOCKS*8;
     private static final double GRID_EPSILON=1e-7;
     private static final char[] HEX="0123456789abcdef".toCharArray();
     public record Snapshot(long generation,boolean complete,String boxes,int offsetX,int offsetZ) {
@@ -133,7 +133,7 @@ public final class GameplayCameraCollision {
     /** Explore supplies only the owned neighbourhood around this server player.
      * Validate even cache hits. Moving the player alone must never shift boxes. */
     public Snapshot capture(Map<BlockPos,VoxelShape> shapes,double playerX,double playerZ){
-        if(shapes==null||shapes.size()>GameplayBlocksLedger.MAX_BLOCKS||!Double.isFinite(playerX)||!Double.isFinite(playerZ)
+        if(shapes==null||shapes.size()>GameplayBlocksLedger.EXPLORE_BLOCKS||!Double.isFinite(playerX)||!Double.isFinite(playerZ)
                 ||Math.abs(playerX)>GameplayTerrain.EXTENT||Math.abs(playerZ)>GameplayTerrain.EXTENT)return unavailable();
         for(var p:shapes.keySet()){
             if(p==null||p.getX()< -GameplayTerrain.EXTENT||p.getX()>=GameplayTerrain.EXTENT
@@ -143,7 +143,7 @@ public final class GameplayCameraCollision {
         return capture(shapes,true);
     }
     private Snapshot capture(Map<BlockPos,VoxelShape> shapes,boolean explore){
-        if(shapes==null||shapes.size()>GameplayBlocksLedger.MAX_BLOCKS)return unavailable();
+        if(shapes==null||shapes.size()>(explore?GameplayBlocksLedger.EXPLORE_BLOCKS:GameplayBlocksLedger.MAX_BLOCKS))return unavailable();
         try{
             if(latestExplore==explore&&unchanged(shapes))return latest;
             var elements=new Element[shapes.size()];
@@ -168,7 +168,14 @@ public final class GameplayCameraCollision {
                 }
             }
             if(shapes.size()>GameplayBlocksLedger.LEGACY_BLOCKS)boxes=compact(boxes);
-            if(boxes.size()>MAX_BOXES)return unavailable();
+            if(boxes.size()>MAX_BOXES){
+                // Never clip away an obstacle to meet a wire budget. Keep
+                // checking all shapes but avoid sorting the same overflow
+                // every tick while the orbit is safely retracted.
+                previous=elements;
+                latestExplore=explore;
+                return publish(false,"",0,0);
+            }
             int ox=origin(minX,maxX),oz=origin(minZ,maxZ);
             var encoded=new StringBuilder(boxes.size()*HEX_CHARS_PER_BOX);
             for(var box:boxes)box.append(encoded,ox*GRID,oz*GRID);

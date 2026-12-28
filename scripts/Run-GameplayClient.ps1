@@ -64,9 +64,11 @@ if($FixturePhase.StartsWith('world-blocks-full')){
  . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
  $copy=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
  $layout=Read-MineComeGameplayJson (Join-Path $copy 'native-depth-fixture.json')
+ $expanded=$layout.PSObject.Properties['explore_capacity'] -and $layout.explore_capacity -is [bool] -and $layout.explore_capacity
+ $seeds=if($expanded){4095}else{255}
  if($copy -ine $layout.destination_instance -or $layout.source_instance -ieq $copy -or
     $copy -notmatch '[\\/]runtime[\\/]evidence[\\/]build-capacity-[a-f0-9]{32}[\\/]instance$' -or
-    !$layout.fixture_only -or !$layout.capacity_fixture -or $layout.cells.Count -ne 255){
+    !$layout.fixture_only -or !$layout.capacity_fixture -or $expanded -ne [bool]$Explore -or $layout.cells.Count -ne $seeds){
     throw 'Requires a dedicated capacity fixture.'
  }
  # This isolated receiver handles MCV2 and cannot arm host input.
