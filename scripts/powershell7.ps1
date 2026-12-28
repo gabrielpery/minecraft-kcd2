@@ -57,7 +57,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
     # Only declared launcher arguments cross the process boundary. The AST
     # coverage test in powershell_bootstrap.Tests.ps1 detects omissions.
     $switchNames=@(
-        'AimedBlocks','AnvilCheck','AnvilKeyboardCheck','Blocks','BowCheck','Capacity','CapacityFrames',
+        'AimedBlocks','AnvilCheck','AnvilKeyboardCheck','Automatic','Blocks','BowCheck','Capacity','CapacityFrames',
         'Chat','Circuit','Combat','CombatCheck','CorridorWalking','Courtyard','CourtyardCheck','CraftingCheck',
         'CrossbowCheck','DelayHandoff','DropsCheck','Effects','ElytraCheck','EnchantingCheck','Explore',
         'ExtendedWalking','ExtensionWalking','FacingSeed','Flight','FurnaceCheck','GameplaySounds',

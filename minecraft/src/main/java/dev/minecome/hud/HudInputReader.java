@@ -84,10 +84,14 @@ public final class HudInputReader implements AutoCloseable {
     }
     // A wake only schedules another ordinary read. Coalesced or missed signals
     // cannot suppress the lease, liveness, mutex, sequence or freshness checks.
-    void awaitOrientation(Kernel32 api,WinNT.HANDLE ready)throws InterruptedException{
-        if(ready==null)java.util.concurrent.locks.LockSupport.parkNanos(this,1_000_000L);
-        else{
-            int result=api.WaitForSingleObject(ready,3);
+    void awaitInput(Kernel32 api,WinNT.HANDLE ready,boolean oriented)throws InterruptedException{
+        if(ready==null){
+            if(oriented)java.util.concurrent.locks.LockSupport.parkNanos(this,1_000_000L);
+            else Thread.sleep(5);
+        }else{
+            // An arm, key or close edge is useful even before the first
+            // camera. Preserve the slower timeout while no axes are usable.
+            int result=api.WaitForSingleObject(ready,oriented?3:5);
             if(result==WinBase.WAIT_OBJECT_0)inputReadyWakes++;
             else if(result==WinError.WAIT_TIMEOUT)inputReadyTimeouts++;
             else throw new IllegalStateException("Input ready wait failed: "+result);
@@ -150,10 +154,7 @@ public final class HudInputReader implements AutoCloseable {
                     // A failed lock still retries without advancing the marker.
                     if(ack!=written && lock(api,mutex))try{writeAck(view,ack);written=ack;lastAckWrittenUtcMs=ack.utcMs();}finally{unlock(api,mutex);}
                 }
-                // Only the armed v6 host can supply a fresh orientation. Never
-                // poll on the render thread or spin while waiting for a view.
-                if(snapshot.orientation()==null)Thread.sleep(5);
-                else awaitOrientation(api,inputReady);
+                awaitInput(api,inputReady,snapshot.orientation()!=null);
             }
         }catch(Exception e){reason.compareAndSet(null,e.toString());}
         finally {

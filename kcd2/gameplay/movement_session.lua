@@ -216,6 +216,7 @@ local function emit(p,event,result,s,seq)
  if p.allow_perspective then t=t:sub(1,-2)..',"body_visible_baseline_owned":true,"body_hidden":'..tostring(p.body_hidden==true)..',"body_restore_dispatched":'..tostring(p.body_restore_dispatched==true)..',"body_draw_calls":'..number(p.body_draw_calls or 0)..'}' end
  if p.allow_perspective then local g=p.camera_geometry;t=t:sub(1,-2)..',"camera_collision_generation":'..number(g and g.generation or 0)..',"camera_collision_required":'..number(p.latest and p.latest.camera_generation or 0)..',"camera_collision_complete":'..tostring(g~=nil and g.complete==true)..',"camera_collision_boxes":'..number(g and #g.boxes or 0)..',"camera_collision_distance":'..number(p.camera_owned_distance or 0)..'}' end
  if event=='terminal' and p.allow_perspective then
+  t=t:sub(1,-2)..',"deferred_step_views":'..number(p.deferred_steps or 0)..',"same_tick_step_views":'..number(p.same_tick_steps or 0)..'}'
   local r=p.resume_head
   if result=='head_camera_unavailable' then
    local path=p.drop_path or {};local newest=path[#path];local oldest=path[1];local latest=p.latest or {}
@@ -675,7 +676,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  -- same descent. A new lateral move never renews the landing segment.
  local descend=ordinary and (falling==true or p.latest.falling) and target.z<p.last_owned.z
  if not continuing and not hold then
-  local duration=SMOOTH;local started=t
+  local duration=SMOOTH;local started=t;local leading=false
   if ordinary then
    local delta=(source_ms-p.latest.source_ms)*.001
    -- A confirmed endpoint must last through late packets as well as
@@ -689,11 +690,17 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
     -- An accepted first stride can arrive on the same clock as the last
     -- timer. Apply a small fraction on this frame, within the confirmed path.
     started=t-.012
+    -- A direct view in this same command would see the old camera. Only
+    -- the first short, level stride can defer one sample until the timer
+    -- has written and verified the first part of the confirmed segment.
+    leading=p.view_channel and requested_mode==0 and not p.camera_owned and
+     not p.extended_look and same_eye(eye_height,1.62) and not falling and not gliding and
+     math.abs(p.last_owned.z-target.z)<.0001 and distance(p.last_owned,target)>.005
    else
     started=math.max(p.last_clock,t-(cushion>.01 and .016 or 1/60))
    end
   end
-  p.segment={from=copy(p.last_owned),started=started,duration=duration,descend=descend}
+  p.segment={from=copy(p.last_owned),started=started,duration=duration,descend=descend,leading=leading and seq or nil}
  end
  p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
@@ -718,6 +725,12 @@ function MineCome.GameplayMovementSample(run,seq,with_aim)
  -- publish its aim over a newer sample that completed synchronously.
  p.view_sequence=seq;p.pending_view=nil
  local request={seq=seq,with_aim=with_aim==true}
+ if request.with_aim and p.segment and p.segment.leading==p.sequence and p.view_channel and
+    not p.camera_owned and distance(s.position,p.segment.from)<.0001 then
+  request.before_step=copy(s.camera);request.queued=t
+  p.pending_view=request;p.deferred_steps=(p.deferred_steps or 0)+1
+  return true,'camera_pending'
+ end
  if sample_view(p,s,request) then return true,'sampled' end
  p.pending_view=request;return true,'camera_pending'
 end
@@ -731,7 +744,10 @@ function MineCome_GameplayMovementTick(data)
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
- if p.pending_view then
+ if p.segment then p.segment.leading=nil end
+ local leading=p.pending_view and p.pending_view.before_step and p.pending_view
+ local after_step=s
+ if p.pending_view and not leading then
   if sample_view(p,s,p.pending_view) then p.pending_view=nil end
  elseif p.allow_perspective and p.camera_owned then admit_view(p,s) end
  if p.latest then
@@ -751,6 +767,7 @@ function MineCome_GameplayMovementTick(data)
     end
    end
    p.writes=p.writes+1;p.last_owned=copy(observed.position)
+   if leading then after_step=observed end
   end
   if f==1 then p.applied=p.latest.seq end
   -- Publish only a completed segment and exact native readback, never a
@@ -759,6 +776,20 @@ function MineCome_GameplayMovementTick(data)
    if not suppress_body(p,t) then return finish(p,'body_hide_failed') end
    if not emit(p,'lifecycle','applied',snapshot(),p.latest.seq) then return finish(p,'log_failed') end
    p.lifecycle.acked=true
+  end
+ end
+ if leading then
+  -- Never synthesize a camera from the new feet. An engine frame can
+  -- expose the old camera after SetWorldPos. In that case use the next
+  -- normal timer sample, with the original request and expiry.
+  local before=leading.before_step;leading.before_step=nil
+  if after_step~=s then
+   local why=safe(after_step,p);if why then return finish(p,why) end
+  end
+  if distance(after_step.camera,before)>.005 or t-leading.queued>=.016 then
+   if sample_view(p,after_step,leading) then
+    p.pending_view=nil;p.same_tick_steps=(p.same_tick_steps or 0)+1
+   end
   end
  end
  local ok,why=update_camera(p,t,s.head_direction);if not ok then return finish(p,why) end

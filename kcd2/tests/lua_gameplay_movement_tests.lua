@@ -403,6 +403,64 @@ test('uneven arrivals, reversal and a stalled tick stay between confirmed endpoi
 end)
 local evidence_suffix='/runtime/evidence/gameplay-kcd-20261214-112233-'..A
 local view_dir='D:/Projects (x86)/Mine.Come-v1_2'..evidence_suffix
+local function first_step()
+ local f=perspective_fixture();local samples={}
+ CryAction.SaveXML=function(_,_,payload)samples[#samples+1]=payload.sample;return true end
+ eq(f:beginPerspective(true),true)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir),true)
+ eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
+ eq(f:pose(2,50,1,2,3,0),true);f:fire('tick',.05)
+ eq(f:pose(3,100,1,2,3,0),true);f:fire('tick',.05)
+ eq(MineCome.GameplayMovementSample(A,1,true),true);eq(#samples,1)
+ return f,samples
+end
+test('paired start samples actual camera after the first confirmed step without an extra console request',function()
+ for _,x in ipairs({.902,1.098})do
+  local f,samples=first_step()
+  eq(f:pose(4,150,x,2,3,0),true)
+  local ok,why=MineCome.GameplayMovementSample(A,2,true)
+  eq(ok,true);eq(why,'camera_pending');eq(#samples,1);eq(f.position.x,1)
+  f:fire('tick',0);eq(#samples,2)
+  local camera=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+  assert(math.abs(camera-f.position.x)<.000001 and math.abs(camera-1)>.005 and math.abs(camera-1)<.098)
+  assert(samples[2]:find('"seq":2,',1,true) and samples[2]:find('"pose_seq":4,',1,true))
+  eq(MineCome.GameplayMovementSample(A,3,true),true);eq(#samples,3)
+  f:fire('tick',.05);eq(f.position.x,x);eq(#samples,3)
+  f:finishPerspective()
+  assert(f.logs[#f.logs]:find('"deferred_step_views":1,"same_tick_step_views":1',1,true))
+ end
+end)
+test('a lagging first person camera waits at most one extra callback and never borrows requested feet',function()
+ for _,delayed in ipairs({true,false})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+  eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
+  f:fire('tick',.005);eq(#samples,1);local first=f.position.x
+  if delayed then System.GetViewCameraPos=read end
+  f:fire('tick',.01);eq(#samples,2)
+  local camera=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+  assert(math.abs(camera-(delayed and first or 1))<.000001)
+  System.GetViewCameraPos=read;f:finishPerspective()
+ end
+end)
+test('a retracted or superseded first step cannot publish an old request',function()
+ local f,samples=first_step()
+ eq(f:pose(4,150,1.1,2,3,0),true)
+ eq(MineCome.GameplayMovementSample(A,2,true),true);eq(MineCome.GameplayMovementSample(A,3,true),true)
+ f:fire('tick',.01);eq(#samples,2);assert(samples[2]:find('"seq":3,',1,true));f:finishPerspective()
+ f,samples=first_step()
+ eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
+ f.write_error=true;f:fire('tick',.01);eq(#samples,1);f:finishPerspective()
+end)
+test('no deferral for an already advanced camera, vertical movement or an unpaired request',function()
+ for _,mode in ipairs({'moved','jump','no_aim','third'})do
+  local f,samples=first_step()
+  eq(f:pose(4,150,1.1,2,mode=='jump' and 3.1 or 3,mode=='third' and 1 or 0),true)
+  if mode=='moved' then f:fire('tick',.01)end
+  eq(MineCome.GameplayMovementSample(A,2,mode~='no_aim'),true)
+  eq(#samples,2);f:finishPerspective()
+ end
+end)
 test('camera reply directory belongs to one active run before first pose and view',function()
  local f=fixture();eq(MineCome.GameplayMovementViewChannel(A,view_dir),false)
  eq(f:begin(),true);eq(MineCome.GameplayMovementViewChannel(A,view_dir),false);MineCome.GameplayMovementEnd(A)

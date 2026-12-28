@@ -330,7 +330,8 @@ public final class HudInputTests {
         check(id.inputReadyName().equals("Local\\MineComeHudInputReady_" + run), "per-run input wake name");
         var legacy = new HudInputReader(id, true, true, true, true);
         check(legacy.openInputReady(api) == null, "missing host event leaves legacy polling available");
-        legacy.awaitOrientation(api, null);
+        legacy.awaitInput(api, null, false);
+        legacy.awaitInput(api, null, true);
         check(!legacy.diagnostics().get("input_ready_opened").getAsBoolean(), "legacy polling has no event");
 
         var host = api.CreateEvent(null, false, false, id.inputReadyName());
@@ -347,9 +348,12 @@ public final class HudInputTests {
                 // A host publish can land between reading the mailbox and waiting.
                 // Test the actual wake result without relying on scheduler timing.
                 check(api.SetEvent(host) && api.SetEvent(host), "coalesced early signals");
-                guest.awaitOrientation(api, ready);
-                check(guest.diagnostics().get("input_ready_wakes").getAsLong() == 1, "early signal consumed");
-                guest.awaitOrientation(api, ready);
+                guest.awaitInput(api, ready, false);
+                check(guest.diagnostics().get("input_ready_wakes").getAsLong() == 1, "first key wakes before orientation");
+                check(api.SetEvent(host), "wake after first camera");
+                guest.awaitInput(api, ready, true);
+                check(guest.diagnostics().get("input_ready_wakes").getAsLong() == 2, "camera wake consumed");
+                guest.awaitInput(api, ready, true);
                 check(guest.diagnostics().get("input_ready_timeouts").getAsLong() == 1, "auto-reset and bounded fallback");
                 check(guest.orientation() == null && guest.poll() == null && !guest.connected(),
                     "wake alone cannot supply input or a camera");

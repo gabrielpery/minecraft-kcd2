@@ -61,6 +61,15 @@ namespace MineCome.Probes {
    return response!=null && !response.IsCompleted &&
      Task.WaitAny(new Task[]{signal.Task,response},20)==0;
   }
+  // A camera may be sampled from the next game timer, after the HTTP
+  // response. Wait for that file once per notification. A coalesced or
+  // missed wake falls through to the same bounded read/validation loop.
+  public bool WaitAfterResponse(int milliseconds) {
+   var pending=signal;
+   if(pending==null)return false;
+   if(pending.Task.Wait(milliseconds))signal=null;
+   return true;
+  }
   public void Dispose() { watcher.Dispose(); }
  }
  public static class TcpOwner {

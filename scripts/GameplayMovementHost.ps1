@@ -972,12 +972,17 @@ function Get-GameplayMovementWorker {
                     # line, and a delimiter must not add an extra polling sleep.
                     $quickPoll=$WorldBlocks -and $stopwatch.Elapsed.TotalMilliseconds -lt $pendingViewRequest.QuickPollUntil
                     if($quickPoll -and $log.Length -ne $cursor.LastLength){continue}
-                    $flushInterval=if($quickPoll){6}else{15}
+                    # The direct channel can produce the first moving camera
+                    # on the next engine tick. Do not block it behind a log
+                    # delimiter unless the direct reply really is late.
+                    $directWait=$directFile -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies
+                    $flushInterval=if($directWait){24}elseif($quickPoll){6}else{15}
                     if(-not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds-$pendingViewRequest.LastFlushAt -ge $flushInterval){
                         Send "System.LogAlways('[MineComeGameplayViewFlush] $run')"
                         $pendingViewRequest.LastFlushAt=$stopwatch.Elapsed.TotalMilliseconds
                         continue
                     }
+                    if($directWait -and $staged.Signal -and $staged.Signal.WaitAfterResponse(2)){continue}
                     if($quickPoll){Wait-GameplayMovementTick $cancelWait 2}
                     else{Wait-GameplayMovementTick $cancelWait 5}
                 }while($stopwatch.Elapsed.TotalMilliseconds -lt $until -and -not $Token.IsCancellationRequested)

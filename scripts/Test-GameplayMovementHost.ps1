@@ -9,6 +9,7 @@ using System;using System.IO;using System.Threading.Tasks;using System.Collectio
 namespace MineCome.Tests { public static class DelayedGameplayLog {
  static readonly ConcurrentBag<Task> jobs=new ConcurrentBag<Task>();
  public static void Append(string path,string text,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.AppendAllText(path,text);}));}
+ public static void Replace(string path,string text,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.WriteAllText(path,text);}));}
  public static void Rename(string from,string to,int delay){jobs.Add(Task.Run(async()=>{await Task.Delay(delay);File.Move(from,to);}));}
  public static void Drain(){Task job;while(jobs.TryTake(out job))job.GetAwaiter().GetResult();}
 }}
@@ -651,7 +652,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
            ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
             $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
             if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
-            [IO.File]::WriteAllText((Join-Path $Identity.CameraDirectory 'camera-reply.xml'),'<Data sample="'+$encoded+'" />')
+            $directReply=Join-Path $Identity.CameraDirectory 'camera-reply.xml'
+            if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 4){
+                # First-stride camera reply written by a later native timer.
+                # The previous XML must not be accepted for this sequence.
+                $Shared['FixtureTimerSample']=$true
+                [MineCome.Tests.DelayedGameplayLog]::Replace($directReply,'<Data sample="'+$encoded+'" />',9)
+            }else{[IO.File]::WriteAllText($directReply,'<Data sample="'+$encoded+'" />')}
         }elseif($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $r.event -eq 'view'){
             Start-Sleep -Milliseconds 25
             if($r.seq -eq 1){[IO.File]::AppendAllText($Context.GameLog,$line)}
@@ -883,6 +890,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and @($commands|Where-Object {$_ -match 'GameplayMovementViewChannel'}).Count -eq 1) "Direct camera channel failed: $($s.Failure)"
             Require ($shared.ContainsKey('FixtureStaged')) 'Camera staging did not run during HTTP.'
             if($case.Fault -eq 'direct'){
+                Require ($shared.ContainsKey('FixtureTimerSample') -and $s.ViewTiming.DirectReplies -ge 5 -and
+                    @($s.ViewTiming.Samples | Where-Object {$_.Sequence -eq 4 -and $_.Published -and $_.AimPublished}).Count -eq 1) 'Delayed timer reply was lost or duplicated.'
                 Require ($shared.ContainsKey('FixtureCameraBudget')) 'Standalone camera dispatch did not exercise the bounded stall allowance.'
                 Require ($s.ViewTiming.DirectReplies -ge 3 -and $s.ViewTiming.LogReplies -eq 0) 'Direct view was not consumed exactly once.'
                 Require ($s.ViewTiming.PreparedReplies -ge 1 -and $s.ViewTiming.PreparedReplies -le $s.ViewTiming.DirectReplies-2) 'Expected both prepared and ordinary direct camera reads.'

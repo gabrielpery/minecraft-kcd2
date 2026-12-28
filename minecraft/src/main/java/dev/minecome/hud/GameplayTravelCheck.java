@@ -31,7 +31,7 @@ final class GameplayTravelCheck {
     private Vec3d origin,last,inventoryPosition;
     private int pulseCount=12;
     private final JsonArray pulseTimes=new JsonArray();
-    private long pulseDue,pressedAt,clientAt,readbackAt;
+    private long pulseDue,pressedAt,clientAt,readbackAt,readbackSeen,requestedUtc,receivedUtc;
     private int pulseTick,pulseDirection;
     private double restX,restCameraX;
     private static final int SPACE=32,SPRINT=17;
@@ -87,8 +87,14 @@ final class GameplayTravelCheck {
             return;
         }
         if(clientAt==0&&(c.player.getX()-restX)*pulseDirection>.005)clientAt=now;
-        if(clientAt!=0&&readbackAt==0&&(sample.view().origin().x-restCameraX)*pulseDirection>.012)
+        if(clientAt!=0&&readbackAt==0&&(sample.view().origin().x-restCameraX)*pulseDirection>.012){
             readbackAt=now;
+            // These measurements have distinct clocks. The source UTC is
+            // the request time. Observation and frame use this JVM's clock.
+            readbackSeen=sample.aim().observedAtNanos();
+            requestedUtc=sample.aim().capturedUtcMs();
+            receivedUtc=System.currentTimeMillis();
+        }
     }
     private boolean pulses(MinecraftClient c,GameplayMovement movement,long now)throws IOException{
         if(pressedAt!=0){
@@ -99,6 +105,9 @@ final class GameplayTravelCheck {
             var sample=new JsonObject();
             sample.addProperty("guest_us",(clientAt-pressedAt)/1000);
             sample.addProperty("camera_return_us",(readbackAt-pressedAt)/1000);
+            sample.addProperty("aim_wait_for_frame_us",(readbackAt-readbackSeen)/1000);
+            sample.addProperty("sample_request_utc_ms",requestedUtc);
+            sample.addProperty("sample_age_ms",receivedUtc-requestedUtc);
             pulseTimes.add(sample);
             pulseDue=pressedAt=clientAt=readbackAt=0;
         }

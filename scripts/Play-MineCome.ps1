@@ -182,6 +182,7 @@ $savedDirectory=$null
 if(-not $savedDirectory){throw 'The session ended without a confirmed save receipt. Its existing evidence and world were preserved.'}
 $verification=Read-MineComeGameplayJson (Join-Path $savedDirectory 'verification.json')
 $playReceipt=[ordered]@{schema=1;kind='minecome_play_saved_v1';run=$verification.run;target_pid=$context.GamePid;target_start_filetime=$context.GameStartedUtc.ToFileTimeUtc().ToString();instance=$InstanceDirectory;level=$Level;bundle=$plan.Bundle}
+if($interactive){$playReceipt['activation']=if($preloadUntil){'parallel'}else{'sequential'}}
 if(-not(Test-MineComePlaySavedProcess $verification ([pscustomobject]$playReceipt) $context $verification.run $InstanceDirectory)){throw 'The completed session save identity did not match this launcher.'}
 Write-MineComeGameplayJson (Join-Path $savedDirectory 'play-launch.json') $playReceipt
 Write-Host 'MineCome saved and stopped. Run Play-MineCome.cmd again to reopen this same world.'

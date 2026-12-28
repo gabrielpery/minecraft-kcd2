@@ -1,7 +1,9 @@
-# Offline acceptance for two ordinary launcher sessions, separated by a KCD restart.
+# Verify two timed sessions or one/two actual unattended Play launches.
 # Save identity/resume and native composition only; inventory retention and physical input are not claimed.
-[CmdletBinding()]
-param([Parameter(Mandatory)][string]$FirstEvidenceDirectory,[Parameter(Mandatory)][string]$SecondEvidenceDirectory)
+[CmdletBinding(DefaultParameterSetName='Timed')]
+param([Parameter(Mandatory,Position=0)][string]$FirstEvidenceDirectory,
+ [Parameter(Mandatory,Position=1,ParameterSetName='Timed')][Parameter(Position=1,ParameterSetName='Automatic')][string]$SecondEvidenceDirectory,
+ [Parameter(Mandatory,ParameterSetName='Automatic')][switch]$Automatic)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Launcher verification failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
@@ -14,8 +16,8 @@ function Read-PlaySession([string]$Path){
  $v=Read-PlayJson $directory 'verification.json';$s=Read-PlayJson $directory 'gameplay-session.json';$h=Read-PlayJson $directory 'host-movement.json';$stream=Read-PlayJson $directory 'capture/stream-result.json';$launch=Read-PlayJson $directory 'play-launch.json'
  if($v.kind -cne 'minecome_gameplay_kcd_session_v1' -or $v.result -cne 'passed' -or $v.failure -or $v.run -cnotmatch '^[0-9a-f]{32}$' -or
   $s.kind -cne 'minecome_gameplay_session_v1' -or $s.run -cne $v.run -or $s.save -cne 'MineCome-Gameplay' -or $s.standalone -or $s.failure -or $s.producer_failure -or
-  $s.stop_reason -cne 'stop_requested' -or $s.PSObject.Properties['fixture'] -or $v.smoke_seconds -lt 12 -or $s.active_ms -lt $v.smoke_seconds*1000 -or
-  $stream.schema -ne 3 -or $stream.result -cne 'stopped' -or $stream.lab_evidence.run -cne $s.run -or $stream.lab_evidence.world_id -cne $s.world_id){throw 'Ordinary timed launcher session identity/shutdown differs.'}
+  $s.stop_reason -cne 'stop_requested' -or $s.PSObject.Properties['fixture'] -or (!$Automatic -and $v.smoke_seconds -lt 12) -or $s.active_ms -lt $v.smoke_seconds*1000 -or
+  $stream.schema -ne 3 -or $stream.result -cne 'stopped' -or $stream.lab_evidence.run -cne $s.run -or $stream.lab_evidence.world_id -cne $s.world_id){throw 'Ordinary launcher session identity/shutdown differs.'}
  [void][guid]::ParseExact($s.world_id,'D')
  if($v.target_pid -le 0 -or $v.target_start_filetime -cnotmatch '^[0-9]{1,19}$'){throw 'Native process identity missing.'}
  if($launch.schema -ne 1 -or $launch.kind -cne 'minecome_play_saved_v1' -or $launch.run -cne $s.run -or $launch.target_pid -ne $v.target_pid -or
@@ -58,11 +60,13 @@ function Read-PlaySession([string]$Path){
  }
  $started=[long]$s.input.first_connected_utc_ms;$ended=[long]$s.input.closed_ack_written_utc_ms
  if($started -le 0 -or $ended-$started -lt 12000 -or $ended-$started -gt 360000 -or $s.input.closed_ack_failure -cne 'none'){throw 'Native input observation interval differs.'}
+ $arms=@()
  $anchor=[DateTimeOffset]::FromUnixTimeMilliseconds($started).ToLocalTime();$depth=[Collections.Generic.List[object]]::new();$ends=@();$closed=@()
  foreach($line in [IO.File]::ReadLines((Join-Path $directory 'native-hud.log'))){
   if($line -notmatch '^(?<clock>[0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{3}) .*\[MineComeHudInput\] (?<json>\{.*\})$'){continue}
   $clock=$Matches.clock;$record=$Matches.json|ConvertFrom-Json
   if(-not $record.PSObject.Properties['run'] -or $record.run -cne $s.run -or -not $record.PSObject.Properties['event']){continue}
+  if($record.event -ceq 'input_armed'){$arms+=,$record}
   if($record.event -ceq 'session_end'){$ends+=,$record};if($record.event -ceq 'input_closed'){$closed+=,$record}
   if($record.event -cne 'host_depth'){continue}
   $time=[TimeSpan]::ParseExact($clock,'hh\:mm\:ss\:fff',[Globalization.CultureInfo]::InvariantCulture)
@@ -76,10 +80,47 @@ function Read-PlaySession([string]$Path){
  for($i=1;$i -lt $depth.Count;$i++){if($depth[$i].utc_ms -le $depth[$i-1].utc_ms -or $depth[$i].composited -lt $depth[$i-1].composited -or $depth[$i].reprojected -lt $depth[$i-1].reprojected){throw 'Native composition counter time/order regressed.'}}
  $composited=$depth[-1].composited-$depth[0].composited;$reprojected=$depth[-1].reprojected-$depth[0].reprojected
  if($composited -lt 1 -or $reprojected -lt 1){throw 'Native HUD did not continue compositing/reprojecting.'}
+ if($Automatic){
+  if($v.smoke_seconds -ne 0 -or $v.scripted_world -or $v.courtyard_check -or $launch.activation -cnotin 'parallel','sequential' -or
+     $s.scripted_world -or $s.input_events_applied -ne 0 -or $s.startup_focus_gains -ne 0 -or !$equipmentVerified -or
+     $s.activation_delay_ms -lt 0 -or $s.activation_delay_ms -gt $s.active_ms-12000 -or
+     $s.startup_ready_frames -lt 1 -or $s.startup_ready_frames -gt $s.startup_hint_frames -or
+     $arms.Count -ne 1 -or $arms[0].schema -ne 1 -or $arms[0].host_state -ne 1 -or $arms[0].guest_state -ne 1 -or
+     $arms[0].events_sent -ne 0 -or $closed[0].events_sent -ne 0){throw 'Unattended activation, ready cue or uninterrupted observation missing.'}
+  Assert-PlayTrue $s.started_hidden 'hidden Play startup'
+  Assert-PlayTrue $s.owned_window_hidden 'guest stayed hidden'
+  $release=[IO.File]::ReadAllText((Join-Path $directory 'play-world.ready'))
+  $resource=[IO.File]::ReadAllText((Join-Path $directory 'play-resources.ready'))
+  if($release -cne $resource -or $release -cnotmatch ('^MineComePlay1 '+$v.run+' [1-9][0-9]{0,9}-[1-9][0-9]{0,18} '+$v.target_pid+'-'+$v.target_start_filetime+'\z')){
+   throw 'Play resource and world release identities differ.'
+  }
+ }
  $hashes=[ordered]@{};foreach($name in @('verification.json','gameplay-session.json','host-movement.json','capture/stream-result.json','native-hud.log','play-launch.json')){$hashes[$name]=(Get-FileHash -LiteralPath (Join-Path $directory $name)).Hash.ToLowerInvariant()}
  [pscustomobject]@{Directory=$directory;Session=$s;Verification=$v;Host=$h;Launch=$launch;Ledger=(Get-PlayLedger $b);Proof=[ordered]@{directory=$directory;run=$s.run;world_id=$s.world_id;new_world=$s.new_world;target_pid=$v.target_pid;target_start_filetime=$v.target_start_filetime;active_ms=$s.active_ms;owned_blocks=$b.owned_count;block_revision=$b.revision;native_equipment_hidden_and_restored=$equipmentVerified;native_hud_hidden=$true;native_hud_restored=$true;native_hud_original_visible=$hud.Begin.original_visible;native_composited_delta=$composited;native_reprojected_delta=$reprojected;native_counter_samples=$depth.ToArray();evidence_sha256=$hashes}}
 }
-$first=Read-PlaySession $FirstEvidenceDirectory;$second=Read-PlaySession $SecondEvidenceDirectory
+function Add-PlayActivationProof($Entry){
+ $s=$Entry.Session
+ $Entry.Proof['activation']=$Entry.Launch.activation
+ $Entry.Proof['activation_delay_ms']=$s.activation_delay_ms
+ $Entry.Proof['ready_frames']=$s.startup_ready_frames
+ $Entry.Proof['input_events_applied']=$s.input_events_applied
+ foreach($file in 'play-resources.ready','play-world.ready'){
+  $Entry.Proof.evidence_sha256[$file]=(Get-FileHash -LiteralPath (Join-Path $Entry.Directory $file)).Hash.ToLowerInvariant()
+ }
+}
+$first=Read-PlaySession $FirstEvidenceDirectory
+if($Automatic){
+ Add-PlayActivationProof $first
+ if(!$SecondEvidenceDirectory){
+  $output=Join-Path $first.Directory 'play-automatic-verification.json'
+  [ordered]@{schema=1;kind='minecome_automatic_launch_verification_v1';result='passed';actual_minecraft=$true;actual_kcd=$true;
+   physical_native_input_verified=$false;native_composition_verified=$true;launch=$first.Proof}|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $output -Encoding utf8NoBOM
+  Write-Output "PLAY_AUTOMATIC_PASS evidence=$output"
+  return
+ }
+}elseif(!$SecondEvidenceDirectory){throw 'Timed launcher verification requires both sessions.'}
+$second=Read-PlaySession $SecondEvidenceDirectory
+if($Automatic){Add-PlayActivationProof $second}
 if($first.Directory -ieq $second.Directory -or $first.Session.run -ceq $second.Session.run -or
  [IO.Path]::GetFullPath($first.Verification.instance) -ine [IO.Path]::GetFullPath($second.Verification.instance) -or $first.Session.world_id -cne $second.Session.world_id -or
  $first.Launch.level -cne $second.Launch.level -or $second.Session.new_world){throw 'Launcher did not reopen the same owned save in a new session.'}

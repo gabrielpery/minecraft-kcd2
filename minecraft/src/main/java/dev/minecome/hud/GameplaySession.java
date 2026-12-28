@@ -71,7 +71,7 @@ public final class GameplaySession {
     private long travelHintFrames;
     private GameplayPreload preload;
     private boolean startupHint;
-    private long controlsAt,startupHintFrames;
+    private long controlsAt,startupHintFrames,startupReadyFrames;
     private HudVanillaUiAdapter ui;
     private GameplayPersistenceFixture fixture;
     private volatile GameplayMovement movement;
@@ -303,7 +303,10 @@ public final class GameplaySession {
         int half=(client.textRenderer.getWidth(text)+1)/2+5;
         context.fill(x-half,y-3,x+half,y+client.textRenderer.fontHeight+2,0xB0101010);
         context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,startup&&inputArmedSeen?0xFFC2FFC5:0xFFFFE6A8);
-        if(startup)startupHintFrames++;else travelHintFrames++;
+        if(startup){
+            startupHintFrames++;
+            if(inputArmedSeen)startupReadyFrames++;
+        }else travelHintFrames++;
     }
     static String startupMessage(boolean active,long elapsed){
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
@@ -1141,6 +1144,8 @@ public final class GameplaySession {
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
         e.addProperty("startup_hint_frames",startupHintFrames);
+        e.addProperty("startup_ready_frames",startupReadyFrames);
+        if(inputArmedSeen)e.addProperty("activation_delay_ms",(controlsAt-readyAt)/1_000_000L);
         e.addProperty("input_connected",inputConnectedSeen);e.addProperty("input_armed_seen",inputArmedSeen);
         e.addProperty("scripted_world",scriptedWorld);
         e.addProperty("active_ms",readyAt==0?0:(System.nanoTime()-readyAt)/1_000_000);e.addProperty("bootstrap_ground","vanilla_superflat");
