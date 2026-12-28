@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-28
 
+## Glass, water and Survival mining
+
+- Stained blocks and panes in all sixteen colors plus tinted glass are
+  available in Play. Transparent models and water now share a sorted layer
+  in each panel, so a wet stained pane can contribute both geometry and fluid.
+  The installed 1.21.1 registry check covered 459 materials, 7,392 dry
+  states and 6,890 wet states. It rejected all 60 double-slab water states.
+- In the isolated Survival client, `Test-GameplayGlazing.ps1` measured the
+  white backing, red tint and partially transparent side, restored backing
+  after mining, and joined blue panes. All 1,600 sampled pixels per check
+  passed the color and depth comparisons. KCD2 compositing of these materials
+  still needs a native check.
+- A long break could lose its confirmation when Minecraft removed the target
+  on the client. The controller now waits for the original final strike to
+  settle and cancels a partial strike immediately. A held repeat needs a newer
+  aim after success or cancellation. The water test also takes collision and
+  ownership from the same server observation.
+- `Test-GameplayWater.ps1 -Waterlogged` reproduced the unwanted second break
+  before the fix. Afterward it held through 201 ticks, confirmed one strike,
+  retained all four walls, and collected the released water with no spill.
+  `Test-GameplayBlocksSurvival.ps1` verified one early pickaxe cancellation
+  followed by one successful break. Both used disposable Minecraft saves.
+
 ## Oak and birch trees
 
 Oak and birch saplings now grow into harvestable trees on player-placed

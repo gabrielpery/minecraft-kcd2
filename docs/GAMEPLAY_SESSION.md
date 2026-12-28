@@ -688,7 +688,7 @@ worlds containing these additional blocks with `-WorldBlocks`; the legacy stone
 profile does not adopt unsupported saved states. Placement currently targets
 captured terrain or owned blocks, not arbitrary KCD walls or other native objects.
 
-The building palette covers 426 materials. It includes tuff, deepslate,
+The building palette covers 459 materials. It includes tuff, deepslate,
 blackstone, prismarine, clay, terracotta, plain and glazed colours,
 wood, pillars, wool, concrete and ore blocks. The exact list is in
 [`GameplayBlocksPalette.java`](../minecraft/src/main/java/dev/minecome/gameplay/GameplayBlocksPalette.java).
@@ -731,10 +731,12 @@ woods and all eight waxed and unwaxed copper stages.
 On captured ground, a short shape that would be buried is placed in the next
 grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.
-Clear glass blocks and dry glass panes let you see through the window.
+Use clear glass, any of the 16 stained glass colors or tinted glass for a
+window. Tinted glass blocks light in Minecraft. Clear and stained glass also
+come in panes.
 Panes join other panes, iron bars and compatible solids. Removing a neighbor
 updates the shape and collision. See [the window check](PROGRESS.md#windows-and-bars).
-Stained and tinted glass remain excluded. See [water and irrigation](#water-and-irrigation) for waterlogged shapes.
+See [water and irrigation](#water-and-irrigation) for waterlogged shapes.
 Play tracks **4,096 placed blocks per save** across all captured terrain.
 When the build is full, mine one of its blocks before placing another.
 Leaving the area unloads the blocks and keeps their places reserved.
@@ -786,10 +788,15 @@ terrain case. A later automated KCD2 check placed above ground, merged and mined
 the slab with the depth pass active. Native stairs, walking over partial shapes
 and precisely isolated top-face merge input remain unverified.
 
+`./scripts/Test-GameplayGlazing.ps1` places a stained glass block in front of
+white concrete, mines the glass and connects two blue panes in Survival. It
+checks the captured colors, partial transparency and depth as well as all the
+stained and tinted glass states in the installed game.
+
 `./scripts/Test-GameplayConnectedBlocks.ps1` places oak fences and cobblestone
 walls through the actual controller, verifies reciprocal connections and removal,
 checks ten model/outline images, then reopens the save and mines both remaining
-posts. It also checks 7,119 dry material states against the installed registry,
+posts. It also checks 7,392 dry material states and 6,890 waterlogged variants against the installed registry,
 including 4,242 states from 37 fences and walls. Run
 `./scripts/Test-GameplayShapes.ps1 -Materials` for deepslate tile slabs,
 waxed weathered cut copper stairs, corner updates, mining and saved collision.

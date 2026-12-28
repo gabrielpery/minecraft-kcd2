@@ -162,6 +162,7 @@ public final class GameplayBlocksTests {
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
+        miningTimingTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
                 "occupied_target","unowned_switch_support","vanilla_placement_collision","terrain_hit_outside_capture"))
             check(GameplayBlocks.placementHint(reason)!=null,"Actionable placement feedback for "+reason);
@@ -292,6 +293,20 @@ public final class GameplayBlocksTests {
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(pair),"Both panels reopen together");
         Files.writeString(ledger.path,Files.readString(ledger.path).replace("half=upper","half=lower"));
         reject(()->new GameplayBlocksLedger(save,SURFACE,true),"A corrupt second panel cannot be adopted on reopen");
+    }
+    private static void miningTimingTests(){
+        long start=-2_100_000_000L;
+        for(long duration:List.of(0L,50_000_000L,10_000_000_000L,29_999_999_999L)){
+            long finalStrike=start+duration;
+            check(!GameplayBlocks.actionExpired(true,start,false,0,finalStrike),"Valid held Survival attack");
+            check(!GameplayBlocks.actionExpired(true,start,true,finalStrike,finalStrike+50_000_000L),
+                    "A predicted break remains pending for the authoritative tick");
+            check(!GameplayBlocks.actionExpired(true,start,true,finalStrike,finalStrike+2_000_000_000L)&&
+                    GameplayBlocks.actionExpired(true,start,true,finalStrike,finalStrike+2_000_000_001L),
+                    "Final strike has its own bounded confirmation deadline");
+        }
+        check(GameplayBlocks.actionExpired(true,start,false,0,start+30_000_000_001L),"Unfinished attack remains bounded");
+        check(GameplayBlocks.actionExpired(false,start,false,0,start+2_000_000_001L),"Placement has no mining extension");
     }
     private static void slotSyncTests(){
         for(long elapsed:List.of(0L,50_000_000L,99_999_999L)){
@@ -737,7 +752,7 @@ public final class GameplayBlocksTests {
     }
     private static void materialTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.materialIds();
-        check(ids.size()==426&&GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
+        check(ids.size()==459&&GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
         for(var family:Map.of("_wall",25,"_stairs",56,"_slab",60,"_glazed_terracotta",16,"_wood",16).entrySet())
             check(ids.stream().filter(k->k.endsWith(family.getKey())).count()==family.getValue(),"All dry "+family.getKey()+" items");
         for(var id:ids){
@@ -1310,7 +1325,7 @@ public final class GameplayBlocksTests {
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",
                 "minecraft:red_concrete","minecraft:blue_wool","minecraft:oak_log[axis=x]","minecraft:oak_log[axis=y]","minecraft:oak_log[axis=z]"))
             check(GameplayBlocksPalette.supportsState(state),"Supported canonical world block state: "+state);
-        for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:tinted_glass","minecraft:grass_block",
+        for(var state:List.of("minecraft:air","minecraft:water","minecraft:sand","minecraft:tinted_glass[waterlogged=true]","minecraft:grass_block",
                 "minecraft:oak_stairs[facing=north]","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:oak_log[axis=X]",
                 "minecraft:oak_log[axis=x,axis=y]","minecraft:dirt[snowy=false]","minecraft:crafting_table[facing=north]",
                 "minecraft:chest[facing=up,type=single,waterlogged=false]","minecraft:chest[facing=north,type=full,waterlogged=false]",
@@ -1337,7 +1352,20 @@ public final class GameplayBlocksTests {
             !GameplayBlocksPalette.supportsBlock("minecraft:oak_slab[type=bottom,waterlogged=false]"),"Shape item policy uses bare registry IDs");
         check(GameplayBlocksPalette.supportsBlock("minecraft:glass")&&GameplayBlocksPalette.supportsState("minecraft:glass")&&
                 !GameplayBlocksPalette.supportsState("minecraft:glass[waterlogged=false]"),"Plain glass has no properties");
-        for(var id:List.of("minecraft:glass_pane","minecraft:iron_bars")){
+        var windows=new java.util.ArrayList<>(List.of("minecraft:glass_pane","minecraft:iron_bars"));
+        for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
+                "light_gray","cyan","purple","blue","brown","green","red","black")){
+            var id="minecraft:"+color+"_stained_glass";
+            check(GameplayBlocksPalette.supportsState(id)&&GameplayBlocksPalette.supportsBlock(id)&&
+                    !GameplayBlocksPalette.supportsState(id+"[waterlogged=false]")&&
+                    !GameplayBlocksLedger.canReconcileChange(id,"minecraft:tinted_glass",false),
+                    "Colored glazing must keep its material: "+id);
+            windows.add(id+"_pane");
+        }
+        check(GameplayBlocksPalette.supportsBlock("minecraft:tinted_glass")&&
+                GameplayBlocksPalette.supportsState("minecraft:tinted_glass")&&
+                !GameplayBlocksPalette.supportsBlock("minecraft:tinted_glass_pane"),"Tinted glass has no pane");
+        for(var id:windows){
             check(GameplayBlocksPalette.blockIds().contains(id)&&GameplayBlocksPalette.supportsBlock(id)&&
                     !GameplayBlocksPalette.supportsState(id),"Window items need state on the ledger");
             var disconnected=id+"[east=false,north=false,south=false,waterlogged=false,west=false]";
@@ -1348,6 +1376,8 @@ public final class GameplayBlocksTests {
                         GameplayBlocksPalette.supportsState(part.replace("waterlogged=false","waterlogged=true"))&&
                         !GameplayBlocksPalette.supportsState(part.replace("north=","west="))&&
                         GameplayBlocksLedger.canReconcileChange(disconnected,part,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(part,part.replace(id,id.startsWith("minecraft:red_")?
+                                "minecraft:blue_stained_glass_pane":"minecraft:red_stained_glass_pane"),false)&&
                         (flag==0)==GameplayBlocksLedger.canReconcileChange(disconnected,part,true)&&
                         !GameplayBlocksLedger.canReconcileChange("minecraft:glass",part,false)&&
                         !GameplayBlocksLedger.canReconcileChange(part,"minecraft:stone",false)&&
@@ -1380,7 +1410,7 @@ public final class GameplayBlocksTests {
                 fence.replace("east=false,north=true","north=true,east=false"),wall.replace("up=false,waterlogged=false","waterlogged=false,up=false"),
                 fence.replace("north=true","north=true,north=false"),wall.replace("up=false","up=false,up=true"),
                 fence.replace("west=true]","west=true,extra=false]"),wall.replace("up=false","up=False"),
-                fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","red_stained_glass_pane")))
+                fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","red_stained_glass")))
             check(!GameplayBlocksPalette.supportsState(invalid),"Incomplete, noncanonical or foreign connected shape rejected: "+invalid);
         check(!GameplayBlocksPalette.supportsBlock(fence)&&!GameplayBlocksPalette.supportsBlock(wall)&&
             !GameplayBlocksPalette.supportsBlock("minecraft:nether_brick_fence_gate"),"Connected items require real bare registry IDs");

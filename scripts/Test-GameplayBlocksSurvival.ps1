@@ -34,7 +34,8 @@ try{
   $session.kcd_movement_connected -or $session.host_command_typing_verified -or $fixture.server_creative){throw 'Survival fixture identity, mode or verification scope differs.'}
  foreach($flag in @('survival_placement_verified','early_release_verified','survival_mining_verified')){if($fixture.$flag -ne $true){throw "Survival capability missing: $flag"}}
  if($fixture.stone_count -ne 63 -or $blocks.places -ne 1 -or $blocks.ground_places -ne 1 -or $blocks.breaks -ne 1 -or $blocks.survival_breaks -ne 1 -or
-  $blocks.survival_preserved_ticks -le 2 -or $blocks.cancellations -lt 1 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0 -or
+  $blocks.survival_preserved_ticks -le 2 -or $blocks.cancellations -ne 1 -or $blocks.partial_releases -ne 1 -or
+  $blocks.final_strikes -ne 1 -or $blocks.rejections -ne 1 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0 -or
   $blocks.pending -or $blocks.failure -or -not $blocks.controls_released -or -not $blocks.cleanup_complete -or
   $blocks.minecraft_blocks_removed_on_stop -ne 0 -or $blocks.persisted_revision -ne $blocks.revision){throw 'Survival count consumption, cancellation, held mining or cleanup proof failed.'}
  if($movement.failure -or -not $movement.cleanup_complete -or -not $movement.terrain_cells_valid -or -not $movement.controls_released -or

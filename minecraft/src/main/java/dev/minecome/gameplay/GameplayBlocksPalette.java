@@ -30,7 +30,7 @@ public final class GameplayBlocksPalette {
     private static final Set<String> SLABS;
     private static final Set<String> STAIRS;
     private static final Set<String> FENCES;
-    private static final Set<String> PANES=Set.of("minecraft:glass_pane","minecraft:iron_bars");
+    private static final Set<String> PANES;
     private static final Set<String> WALLS;
     // Yarn 1.21.1+build.3 SlabBlock.canFillWithFluid (2..27) rejects DOUBLE.
     private static final Set<String> SLAB_SUFFIXES=Set.of("[type=bottom,waterlogged=false]","[type=top,waterlogged=false]",
@@ -79,7 +79,8 @@ public final class GameplayBlocksPalette {
         // in data/minecraft/tags/block/enchantment_power_provider.json.
         plain.add("minecraft:enchanting_table");
         plain.add("minecraft:bookshelf");
-        plain.add("minecraft:glass");
+        plain.add("minecraft:glass");plain.add("minecraft:tinted_glass");
+        var panes=new HashSet<String>(List.of("minecraft:glass_pane","minecraft:iron_bars"));
         for(var wood:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped"))plain.add("minecraft:"+wood+"_planks");
         for(String name:List.of("smooth_stone","mossy_cobblestone","terracotta","clay","calcite","mud_bricks",
@@ -103,9 +104,11 @@ public final class GameplayBlocksPalette {
                 "light_gray","cyan","purple","blue","brown","green","red","black")){
             plain.add("minecraft:"+color+"_wool");plain.add("minecraft:"+color+"_concrete");
             carpets.add("minecraft:"+color+"_carpet");
+            plain.add("minecraft:"+color+"_stained_glass");
+            panes.add("minecraft:"+color+"_stained_glass_pane");
             plain.add("minecraft:"+color+"_terracotta");glazed.add("minecraft:"+color+"_glazed_terracotta");
         }
-        GLAZED=Set.copyOf(glazed);CARPETS=Set.copyOf(carpets);
+        GLAZED=Set.copyOf(glazed);CARPETS=Set.copyOf(carpets);PANES=Set.copyOf(panes);
         // Yarn 1.21.1+build.3 PressurePlateBlock uses POWERED.
         // WeightedPressurePlateBlock uses the full 0..15 POWER range.
         var plates=new HashMap<String,String>();
@@ -365,10 +368,11 @@ public final class GameplayBlocksPalette {
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
-        if("minecraft:glass".equals(state))return state;
-        if(state.startsWith("minecraft:glass_pane["))return "minecraft:glass_pane";
-        if(state.startsWith("minecraft:iron_bars["))return "minecraft:iron_bars";
-        return null;
+        int bracket=state.indexOf('[');
+        if(bracket<0)return state.endsWith("glass")&&PLAIN.contains(state)?state:null;
+        if(!state.startsWith("minecraft:iron_bars[")&&!state.contains("glass_pane["))return null;
+        String id=state.substring(0,bracket);
+        return PANES.contains(id)?id:null;
     }
     static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
     public static boolean anvilState(String state){return state!=null&&ANVIL_WEAR.containsKey(state);}

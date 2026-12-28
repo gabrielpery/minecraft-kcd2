@@ -25,7 +25,8 @@ repeaters, [comparators](GAMEPLAY_SESSION.md#comparators) and
 [pistons](GAMEPLAY_SESSION.md#pistons). It also supports
 [waterlogged building shapes](GAMEPLAY_SESSION.md#water-and-irrigation),
 [swimming](PROGRESS.md#swimming-in-player-built-water) and
-[oak and birch trees](GAMEPLAY_SESSION.md#trees). Read the
+[oak and birch trees](GAMEPLAY_SESSION.md#trees). See the latest
+[glass and mining checks](PROGRESS.md#glass-water-and-survival-mining). Read the
 [Play checkpoint](PROGRESS.md#play-controls-terrain-and-redstone) before
 repeating any diagnostics. Use `Test-KcdExploration.ps1` and
 `Test-KcdElytra.ps1 -ScriptedWorld` with fresh test worlds for unattended

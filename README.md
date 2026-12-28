@@ -340,7 +340,8 @@ building materials including planks, stripped wood, oriented logs and pillars,
 wool, terracotta, glazed terracotta, concrete, ores and copper. You can place
 crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, stonecutters, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests, hoppers,
-clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
+clear, stained and tinted glass, plain and colored panes, iron bars,
+slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, pressure plates, carpets, redstone blocks, lamps,
 repeaters, comparators and redstone dust. Right-click a wooden gate, wooden
@@ -381,7 +382,7 @@ projection data and matching depth resources; foliage and NPC scenes still need
 broader coverage.
 Play can keep **4,096 placed blocks** across the captured terrain in a save.
 The [building guide](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) covers supported shapes
-and redstone. Lava, stained glass and several containers still need
+and redstone. Lava and several containers still need
 integration. Turning and reloading at the 4,096-block limit passed in Minecraft.
 Smaller builds have also been exercised during movement in KCD2.
 

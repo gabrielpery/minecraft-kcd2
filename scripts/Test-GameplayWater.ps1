@@ -113,6 +113,7 @@ try{
      $b.failure -or $b.pending -or !$b.cleanup_complete -or !$b.controls_released -or !$f.render_pixels_verified -or
      $b.rejections -ne 0 -or $b.cancellations -ne 0 -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
      $b.persisted_revision -ne $b.revision -or $b.snapshot_writes -lt 1 -or $b.breaks -ne $breaks -or $b.survival_breaks -ne $breaks -or
+     $b.final_strikes -ne $breaks -or $b.partial_releases -ne 0 -or
      ($breaks -gt 0 -and $b.survival_preserved_ticks -lt 2) -or
      $b.food_use.starts -ne 0 -or $b.food_use.server_consumptions -ne 0 -or !$b.food_use.controls_released -or $b.food_use.server_using_item){
    throw "Water controller, terrain or cleanup differs in $phase."

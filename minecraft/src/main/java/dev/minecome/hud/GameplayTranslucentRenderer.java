@@ -3,34 +3,39 @@ package dev.minecome.hud;
 import java.util.BitSet;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.render.RenderLayers;
+import net.minecraft.client.render.RenderLayer;
+import net.minecraft.util.math.random.Random;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.util.math.Vec3d;
 
-/** One frame's water cells, indexed into the same immutable snapshot as the models.
+/** One panel's glass and water cells, indexed into the same immutable snapshot as the models.
  * Inspected Yarn 1.21.1+build.3 BlockRenderManager.renderFluid (0..11) delegates
  * to FluidRenderer.render, which samples the world for heights, tint and hidden
  * faces and may return without emitting anything (339..369).
  */
-final class GameplayWaterRenderer implements VertexConsumer {
+final class GameplayTranslucentRenderer implements VertexConsumer {
+    private final BitSet models=new BitSet();
+    private final Random random=Random.create();
     private final BitSet pending=new BitSet();
     private VertexConsumer target;
     private MatrixStack.Entry view;
     private double sectionX,sectionY,sectionZ;
     private boolean emitted;
 
-    void queue(int index){pending.set(index);}
+    void queueWater(int index){pending.set(index);}
+    void queueModel(int index){pending.set(index);models.set(index);}
 
     // Flush once per panel after opaque models and entities, before changing
     // the viewport. Yarn 1.21.1+build.3 RenderLayers.method_23681 assigns both
-    // water fluids to the same translucent layer. VertexConsumerProvider.Immediate
+    // water fluids to the same translucent layer as stained and tinted glass
+    // (method_23685, 2442..2835). VertexConsumerProvider.Immediate
     // draw (9..47) sorts that layer's quads with the panel's BY_DISTANCE sorter.
     int draw(MinecraftClient client,Vec3d origin,MatrixStack matrices,GameplayBlockPass<BlockState> pass){
         int first=pending.nextSetBit(0);
         if(first<0)return 0;
         var vertices=client.getBufferBuilders().getEntityVertexConsumers();
-        var layer=RenderLayers.getFluidLayer(pass.entry(first).getValue().getFluidState());
+        var layer=RenderLayer.getTranslucent();
         target=vertices.getBuffer(layer);
         view=matrices.peek();
         int drawn=0;
@@ -38,6 +43,15 @@ final class GameplayWaterRenderer implements VertexConsumer {
             var cell=pass.entry(i);
             var pos=cell.getKey();
             var state=cell.getValue();
+            if(models.get(i)){
+                matrices.push();
+                try{
+                    matrices.translate(pos.getX()-origin.x,pos.getY()-origin.y,pos.getZ()-origin.z);
+                    client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,target,true,random);
+                    pass.first(i);drawn++;
+                }finally{matrices.pop();}
+                if(state.getFluidState().isEmpty())continue;
+            }
             // FluidRenderer.render (641..669) already includes pos & 15 on
             // every axis. Add only the section base, including below zero.
             sectionX=(pos.getX()&~15)-origin.x;
@@ -50,7 +64,7 @@ final class GameplayWaterRenderer implements VertexConsumer {
             if(emitted&&state.isOf(net.minecraft.block.Blocks.WATER)){pass.first(i);drawn++;}
         }
         vertices.draw(layer);
-        pending.clear();
+        pending.clear();models.clear();
         return drawn;
     }
 

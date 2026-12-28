@@ -285,13 +285,18 @@ public final class GameplayWaterFixture {
                         !save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Water server owner changed");
                 int tick=server.getTicks();var previous=observed.get();if(previous!=null&&previous.tick()==tick)return;
                 var inv=p.getInventory();var stock=Stock.read(inv);String cameraBoxes=null;
+                var basin=Basin.read(w,source);
                 if(waterlogged){
+                    // execute() can observe a place packet before the tick-end
+                    // ledger reconciliation. A later client-side ownership check
+                    // cannot make that older camera sample describe the new wall.
+                    if(blocks.cameraActionPending()||!basin.cells(source).equals(blocks.ownedBlocks()))return;
                     var camera=blocks.cameraCollision(server,p);
                     if(!camera.complete()||camera.offsetX()!=0||camera.offsetZ()!=0)return;
                     cameraBoxes=camera.boxes();
                 }
                 observed.set(new State(System.nanoTime(),tick,p.interactionManager.getGameMode().getName(),
-                        inv.selectedSlot,stock,stock.inSlots(inv),Basin.read(w,source),cameraBoxes));
+                        inv.selectedSlot,stock,stock.inSlots(inv),basin,cameraBoxes));
             }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}
         });
     }

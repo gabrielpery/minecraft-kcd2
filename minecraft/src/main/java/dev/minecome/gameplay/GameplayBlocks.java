@@ -156,7 +156,8 @@ public final class GameplayBlocks {
     private final GameplayShieldUse shieldUse=new GameplayShieldUse();
     private final GameplayMobActions mobs=new GameplayMobActions();
     private boolean equipmentPress;
-    private long confirmedBreakAt;
+    private long endedAttackAt,finalStrikeAt;
+    private long finalStrikes,partialReleases;
     private long equipmentUses,equipmentRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
@@ -168,7 +169,7 @@ public final class GameplayBlocks {
     private volatile MinecraftServer server;private Object clientWorld,clientPlayer,serverWorld,serverPlayer;
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
-    private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
+    private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,finalStrike;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
@@ -235,7 +236,7 @@ public final class GameplayBlocks {
                 client.player==null||!client.player.isAlive()||client.world!=clientWorld||client.getServer()!=server||!client.isIntegratedServerRunning()||
                 oldPlayer.getWorld()!=clientWorld||client.player.getWorld()!=clientWorld||!oldPlayer.getUuid().equals(playerId)||!client.player.getUuid().equals(playerId)||
                 serverRespawns!=clientRespawns+1)throw new IllegalStateException("Block client respawn ownership changed");
-        suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
+        suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;finalStrike=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
     }
     public int ownedCount(){return build.states.size();}
@@ -322,12 +323,16 @@ public final class GameplayBlocks {
                 }
             }else{
                 confirmIfReady(client,observed,now);
-                if(pending!=null&&pending.action()==0&&!pending.creative()){
-                    if(!actions||!left||!sameCurrentTarget(client,pending)){if(!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
-                    else client.interactionManager.updateBlockBreakingProgress(pending.selection().target(),pending.selection().hit().getSide());
+                if(pending!=null&&pending.action()==0&&!pending.creative()&&!finalStrike){
+                    if(!actions||!left||!sameCurrentTarget(client,pending))releaseMining(client);
+                    else{
+                        client.interactionManager.updateBlockBreakingProgress(pending.selection().target(),pending.selection().hit().getSide());
+                        checkFinalStrike(client);
+                    }
                 }
             }
-            if(pending!=null&&now-pending.at()>(pending.action()==0&&!pending.creative()&&!breakCancelled?30_000_000_000L:2_000_000_000L))finish(client,"vanilla_rejected_or_cancelled",false);
+            if(pending!=null&&actionExpired(pending.action()==0&&!pending.creative(),pending.at(),finalStrike,finalStrikeAt,now))
+                finish(client,"vanilla_rejected_or_cancelled",false);
         }
         foodUse.tick(client,actions&&pending==null);
         boolean fresh=actions&&pending==null&&freshClientOwner(client);
@@ -338,8 +343,8 @@ public final class GameplayBlocks {
                 // A long Survival break can finish after the repeat interval.
                 // Never mine through it in the confirmation tick using the
                 // pre-break ray. A new press still dispatches immediately.
-                if(!worldBlocks||aim!=null&&aim.observedAtNanos()>confirmedBreakAt&&
-                        hoveredBlock(client,aim)!=null)queue(client,0);
+                if(aim!=null&&aim.observedAtNanos()>endedAttackAt&&
+                        (!worldBlocks||hoveredBlock(client,aim)!=null))queue(client,0);
             }else if(right)queue(client,1);
         }
     }
@@ -370,7 +375,7 @@ public final class GameplayBlocks {
         if(down&&event.code()==0){suspendItems(client);}
         if(event.code()==0)left=down;else right=down;
         if(down&&actions&&pending==null)queue(client,event.code());
-        if(!down&&event.code()==0&&dispatched&&pending!=null&&pending.action()==0&&!pending.creative()&&client.interactionManager!=null){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}
+        if(!down&&event.code()==0)releaseMining(client);
     }
     private boolean mobPress(MinecraftClient c,boolean attack,GameplayCombat combat){
         boolean egg=!attack&&c.player!=null&&c.player.getMainHandStack().getItem() instanceof net.minecraft.item.SpawnEggItem;
@@ -418,7 +423,9 @@ public final class GameplayBlocks {
         return worldBlocks&&actions&&pending==null&&!left&&!right&&!equipmentPress&&freshClientOwner(client);
     }
     public boolean hasPendingAction(){return pending!=null;}
-    public void suspend(MinecraftClient client){actions=false;left=false;right=false;suspendItems(client);if(client.interactionManager!=null&&pending!=null&&pending.action()==0&&dispatched&&!breakCancelled){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}}
+    public void suspend(MinecraftClient client){
+        actions=false;left=false;right=false;suspendItems(client);releaseMining(client);
+    }
     /** Recheck ownership before vanilla continues an active item. */
     public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);shieldUse.tick(client,allowed);}
     public boolean interceptVanillaItemStop(MinecraftClient client,boolean authorityFresh){boolean allowed=authorityFresh&&actions&&pending==null&&freshClientOwner(client);return rangedUse.interceptVanillaStop(client,allowed)||shieldUse.preserve(client,allowed)||foodUse.preserve(client,allowed);}
@@ -496,7 +503,7 @@ public final class GameplayBlocks {
                     breakMate(selected.target(),snapshot.get(cell(selected.target()))),
                     action==0||action==1?GameplayChests.change(selected.target(),action==0?snapshot.get(cell(selected.target())):expected,action==1):null,now);
             var request=new Intent(pending,0);
-            dispatched=false;breakCancelled=false;intent.set(request);lastResult="awaiting_server";
+            dispatched=false;finalStrike=false;intent.set(request);lastResult="awaiting_server";
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
@@ -613,7 +620,7 @@ public final class GameplayBlocks {
                     else if(pending.expectedState().equals("minecraft:smithing_table"))smithingOpens++;
                     else craftingOpens++;
                 }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
-                else{breaks++;confirmedBreakAt=now;if(!pending.creative())survivalBreaks++;}
+                else{breaks++;if(!pending.creative())survivalBreaks++;}
                 // A held Survival break can take many seconds by design.
                 if(pending.action()!=0||pending.creative())queueToConfirmation.elapsed(pending.at(),now);
                 if(worldBlocks&&renderChange(pending))waitingForFrame=pending;
@@ -680,25 +687,53 @@ public final class GameplayBlocks {
             var sent=new Intent(p,dispatchedAt);
             if(sending==null)intent.set(sent);
             else if(!intent.compareAndSet(sending,sent)){finish(client,sendCancelled,false);return;}
-            dispatched=true;queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
+            dispatched=true;
+            if(p.action()==0&&!p.creative())checkFinalStrike(client);
+            queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
         finally{if(sending!=null)intent.compareAndSet(sending,null);}
     }
     private boolean sameCurrentTarget(MinecraftClient client,Plan p){try{return aim!=null&&aim.fresh(System.currentTimeMillis(),System.nanoTime())&&select(client.world,client.player,aim,0,build.states.keySet()).target().equals(p.selection().target());}catch(IllegalArgumentException e){return false;}}
+    // Yarn 1.21.1+build.3 ClientPlayerInteractionManager.method_41930
+    // (81..154) breaks an instant block or starts breaking. A final
+    // updateBlockBreakingProgress clears breakingBlock (280..314) and
+    // method_41932 sends STOP_DESTROY_BLOCK. Check on this client thread
+    // before vanilla can cancel the key or the predicted target disappears.
+    private void checkFinalStrike(MinecraftClient client){
+        if(!client.interactionManager.isBreakingBlock()){
+            finalStrike=true;finalStrikeAt=System.nanoTime();finalStrikes++;
+        }
+    }
+    private void releaseMining(MinecraftClient client){
+        if(pending==null||pending.action()!=0||pending.creative()||!dispatched||finalStrike)return;
+        // An unfinished strike can be aborted immediately. A completed one
+        // must stay attached to its original target until both sides agree.
+        partialReleases++;
+        finish(client,"cancelled_partial_break",false);
+    }
+    static boolean actionExpired(boolean survivalMining,long started,boolean struck,long strikeAt,long now){
+        if(!survivalMining)return now-started>2_000_000_000L;
+        return struck?now-strikeAt>2_000_000_000L:now-started>30_000_000_000L;
+    }
+
     /** Preserve this admitted hold across MinecraftClient's ordinary attack-key cancellation. */
     public boolean needsVanillaBreakPreserved(MinecraftClient client){
-        if(closing||!actions||!left||!dispatched||breakCancelled||pending==null||pending.action()!=0||pending.creative()||clientWorld==null||
+        if(closing||!actions||!left||!dispatched||finalStrike||pending==null||pending.action()!=0||pending.creative()||clientWorld==null||
             client.world!=clientWorld||client.player!=clientPlayer||client.getServer()!=server||!client.isOnThread()||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return false;
         var observed=observation.get();long now=System.nanoTime();
         if(observed==null||now<observed.at()||now-observed.at()>250_000_000L||!sameStack(client.player,pending)||!sameCurrentTarget(client,pending))return false;
         survivalPreservedTicks++;return true;
     }
-    private void finish(MinecraftClient client,String reason,boolean success){if(pending!=null&&pending.action()==0&&client.interactionManager!=null)client.interactionManager.cancelBlockBreaking();
+    private void finish(MinecraftClient client,String reason,boolean success){
+        if(pending!=null&&pending.action()==0){
+            endedAttackAt=System.nanoTime();
+            if(client.interactionManager!=null)client.interactionManager.cancelBlockBreaking();
+        }
         if(!success){
             rejections++;if(reason.contains("cancel"))cancellations++;
             if(pending!=null&&pending.action()==1)placementRejected(client,reason);
         }
-        lastResult=reason;pending=null;intent.set(null);dispatched=false;breakCancelled=false;
+        lastResult=reason;pending=null;intent.set(null);dispatched=false;finalStrike=false;
     }
     private Selection select(World world,PlayerEntity player,Aim ray,int action,Set<GameplayBlocksLedger.Cell> cells){
         if(action==BLOCK_USE&&(!worldBlocks||!blockUseAllowed(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("block_use_unavailable");
@@ -1686,6 +1721,7 @@ public final class GameplayBlocks {
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
+        j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
