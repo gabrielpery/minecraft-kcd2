@@ -1,5 +1,18 @@
 # MineCome progress — 2026-12-28
 
+## Connected trident check
+
+The native combat fixture can run two distinct Loyalty III throws in a
+new, disposable world. It requires eight points of damage against the
+owned NPC, its removal, a scenery hit with the second projectile, a real
+return after each throw and two points of wear on the same item. The
+verifier ties the guest UUIDs and contact segments to the host receipts.
+
+The code compiled. Isolated launch validation rejected invalid argument
+and VM combinations. The existing two-launch Minecraft trident regression
+passed again in `gameplay-combat-20261228-131703-ba781829e0e7443491157c94deb17eca`
+with simulated contacts. The new connected branch still needs both games.
+
 ## Observers and droppers
 
 Play supports six observer and dropper directions and the dropper's

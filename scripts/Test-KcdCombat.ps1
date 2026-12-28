@@ -1,14 +1,83 @@
-# A real NPC, vanilla melee or bow impacts, and normal save/cleanup. No physical-input claim.
+# A real NPC, vanilla melee or projectile impacts, and normal save/cleanup. No physical-input claim.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
- [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck)
+ [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-if($CrossbowCheck){$ProjectileCheck=$true}
+if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
+if($TridentCheck -or $CrossbowCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+if($TridentCheck){
+ . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
+ if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+  throw 'Native trident checks require a new disposable instance in runtime.'
+ }
+}
+
+function Assert-NativeTridentProof($Session,$Verification,$Native,[string]$FixtureRun){
+ $f=$Session.fixture;$p=$Session.combat.projectiles;$use=$Session.blocks.ranged_use
+ if($Verification.run -cne $Session.run -or $Verification.combat_fixture_run -cne $FixtureRun -or
+    $f.world_id -cne $Session.world_id -or $f.ranged_weapon -cne 'trident' -or $f.target_token -ne 1 -or
+    !$Session.new_world -or $Session.standalone -or !$Session.input_connected -or $f.velocity_writes_used -or
+    !$f.scripted_guest_input -or $Verification.crossbow_check -or $f.crossbow_check){
+    throw 'Connected trident proof does not belong to this disposable session.'
+ }
+ foreach($flag in 'combat_check','projectile_check','projectile_fixture_removed','trident_check'){
+    if($Verification.$flag -isnot [bool] -or !$Verification.$flag){throw "Missing native session acknowledgement for $flag."}
+ }
+ foreach($flag in 'trident_check','trident_return_verified'){
+    if($f.$flag -isnot [bool] -or !$f.$flag){throw "Missing trident proof for $flag."}
+ }
+ if($f.commands.Count -ne 2 -or $f.commands[0] -cne 'gamemode survival' -or
+    $f.commands[1] -cne 'item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{"minecraft:loyalty":3}}]'){
+    throw 'Expected only Survival and one Loyalty III trident.'
+ }
+ foreach($field in 'starts','vanilla_releases','trident_releases'){
+    if(!(Test-GameplayCombatInteger $use.$field 2 2)){throw "Unexpected trident controller count for $field."}
+ }
+ if($use.active -or $use.held -or $use.cancel_pending -or $use.projectiles_created_directly -or $use.synthetic_use_key -or
+    $use.cancellations -or $use.rejected -or $use.unsupported -or $use.crossbow_fires -or
+    !(Test-GameplayCombatInteger $p.tridents 2 2) -or !(Test-GameplayCombatInteger $p.trident_returns 2 2) -or
+    $p.trident_drops -or $p.tridents_retained -or $p.removed_on_stop -or $p.bow_arrows -or $p.crossbow_arrows -or
+    !(Test-GameplayCombatInteger $p.peak_active 1 1) -or !(Test-GameplayCombatInteger $p.actor_hits 1 1) -or
+    !(Test-GameplayCombatInteger $p.damage 8 8)){
+    throw 'Expected two vanilla trident releases and returns, one actor impact and eight points of damage.'
+ }
+ if(($f.points.stage -join '|') -cne 'before|hit|scenery|inventory|after'){throw 'Trident inventory checkpoints differ.'}
+ for($i=0;$i -lt $f.points.Count;$i++){
+    $point=$f.points[$i];$wear=[Math]::Min($i,2)
+    if($point.mode -cne 'survival' -or $point.held -cne 'minecraft:trident' -or $point.arrows -or $point.charged -or
+       !(Test-GameplayCombatInteger $point.trident_count 1 1) -or !(Test-GameplayCombatInteger $point.loyalty_level 3 3) -or
+       !(Test-GameplayCombatInteger $point.slot 0 0) -or !(Test-GameplayCombatInteger $point.trident_departures $wear $wear) -or
+       !(Test-GameplayCombatInteger $point.held_damage $wear $wear)){throw "Loyalty inventory or durability differed at $($point.stage)."}
+ }
+ # Bind each distinct player-owned throw to the same segment observed by
+ # the guest and by the connected NPC/scenery worker.
+ $shots=@($f.trident_throws)
+ if($shots.Count -ne 2 -or $shots[0].id -ceq $shots[1].id -or
+    $f.player_id -cnotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
+    $Native.LastImpact.reply.actor_token -ne $f.target_token -or $Native.LastScenery.seq -le $Native.LastImpact.seq){
+    throw 'Missing distinct, ordered native trident contacts.'
+ }
+ $contacts=@($Native.LastImpact,$Native.LastScenery);$guestContacts=@($p.last_impact,$p.last_scenery)
+ for($i=0;$i -lt 2;$i++){
+    $shot=$shots[$i];$contact=$contacts[$i];$guest=$guestContacts[$i]
+    if($shot.owner -cne $f.player_id -or $shot.critical -isnot [bool] -or $shot.critical -or
+       !(Test-GameplayCombatNumber $shot.initial_speed) -or $shot.initial_speed -lt 2.3 -or $shot.initial_speed -gt 2.7 -or
+       $shot.id -cnotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
+       $shot.id.Replace('-','') -cne $contact.reply.projectile -or $guest.projectile -cne $contact.reply.projectile -or
+       $guest.segment -ne $contact.reply.segment -or $guest.seq -ne $contact.seq -or $guest.result -cne $contact.reply.result -or
+       $contact.run -cne $Session.run -or $contact.world_id -cne $Session.world_id -or
+       $contact.target_pid -ne $Verification.target_pid -or $contact.target_start_filetime -cne $Verification.target_start_filetime -or
+       $contact.patch_run -cne $Session.movement.patch_run -or $contact.patch_sha256 -cne $Session.movement.patch_sha256){
+        throw "Native trident ownership, launch or contact identity differs for throw $($i+1)."
+    }
+ }
+}
+
 $context=Get-MineComeProbeContext
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $BundleDirectory -RequireUnarmed -Movement -Blocks -Chat
 Assert-GameplayHudSessionUnused $context $installation.ToolsBin
@@ -22,7 +91,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -CombatFixtureRun $run | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -59,7 +128,8 @@ if($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
   $p.crossbow_arrows -ne 2 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
 
- if(-not $CrossbowCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
+ if($TridentCheck){Assert-NativeTridentProof $s $v $native $run}
+ if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
  if(-not $f.projectile_check -or -not $f.native_projectile_scenery_verified -or $p.impacts -ne 1 -or $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or -not $p.cleanup_complete -or
   $native.Impacts -ne 1 -or $native.Scenery -ne 1 -or $native.Damaged -ne 1 -or $native.Rejected -ne 0 -or $native.Pending -or -not $native.CleanupComplete -or
   $impact.result -cne 'damaged' -or $impact.before -ne $f.native_health_before -or [Math]::Abs($impact.after-$f.native_health_after) -gt .01 -or
@@ -67,11 +137,13 @@ if($ProjectileCheck){
   $native.LastScenery.reply.result -cne 'scenery' -or $c.outgoing_hits -ne 0 -or $c.incoming_hurts -ne 0){throw 'Native scenery/NPC and vanilla projectile evidence disagree.'}
  $sceneCapture=@($f.images|Where-Object stage -CEQ 'scenery')[0]
  $sceneProjectiles=@($sceneCapture.metadata.projectiles)
+ $projectileType=if($TridentCheck){'minecraft:trident'}else{'minecraft:arrow'}
  if($sceneProjectiles.Count -ne 1 -or $sceneCapture.metadata.projectile_render_count -ne 1 -or $sceneCapture.metadata.projectiles_truncated -or
-  $sceneProjectiles[0].id.Replace('-','') -cne $native.LastScenery.reply.projectile -or $sceneProjectiles[0].type -cne 'minecraft:arrow' -or
-  $sceneCapture.metadata.player_pixels -or $sceneCapture.metadata.rendered_world_blocks -ne 0 -or $sceneCapture.metadata.dropped_item_render_count -ne 0){throw 'Native scenery frame must isolate the exact contacted arrow.'}
+  $sceneProjectiles[0].id.Replace('-','') -cne $native.LastScenery.reply.projectile -or $sceneProjectiles[0].type -cne $projectileType -or
+  ($TridentCheck -and $sceneProjectiles[0].owner -cne $f.player_id) -or
+  $sceneCapture.metadata.player_pixels -or $sceneCapture.metadata.rendered_world_blocks -ne 0 -or $sceneCapture.metadata.dropped_item_render_count -ne 0){throw 'Native scenery frame must isolate the contacted projectile.'}
  if($sceneCapture.world_file -cne 'native-combat-scenery-world.png' -or $sceneCapture.world_pixels -lt 1 -or $sceneCapture.world_depth_pixels -lt 1 -or $sceneCapture.metadata.projectile_render_count -lt 1 -or
-  (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery arrow capture/depth proof differs.'}
+  (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery projectile capture/depth proof differs.'}
 }
 $expectedCaptures=if($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
@@ -102,6 +174,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$false;hostile_free_aim_verified=$false;
  crossbow_check=[bool]$CrossbowCheck;projectile_check=[bool]$ProjectileCheck;native_damage_receipt=$(if($ProjectileCheck){$h.Combat.Projectiles.LastImpact.reply}else{$h.Combat.LastHit});projectiles=$h.Combat.Projectiles;vanilla_damage=$f.vanilla_damage;walk_distance=$f.walk_distance;fixture_evidence=$probe.Directory;
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
+ trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;
  native_post_walk_composited_frames=$compositedDelta;native_post_walk_reprojected_frames=$reprojectedDelta;native_post_walk_counter_samples=$window;
  inventory_native_eye_horizontal_drift=$f.inventory_native_eye_horizontal_drift}|

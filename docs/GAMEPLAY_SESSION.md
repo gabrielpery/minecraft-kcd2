@@ -2600,8 +2600,11 @@ segment again. KCD2 may reject it if the throw is already far from the player
 or points away from the current view. If a trace is rejected or flight expires,
 the Survival item drops at the last confirmed position. A Creative copy does
 not create a free item. The [isolated throw test](PROGRESS.md#thrown-tridents)
-uses real Minecraft and simulated host contacts. Connected trident hits and
-rendering still need the live check.
+uses real Minecraft and simulated host contacts. With a fresh development world open, run
+`./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -TridentCheck`
+for the connected check. It creates a disposable save and one test NPC.
+It verifies both Loyalty returns, wear, damage and scenery contact.
+The connected check still needs a live result.
 
 Crossbows use the same native collision path: hold right-click to charge,
 release to load, then right-click again to fire. Releasing a charge never fires
