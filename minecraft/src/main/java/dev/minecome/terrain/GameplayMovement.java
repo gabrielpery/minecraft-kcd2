@@ -415,7 +415,11 @@ public final class GameplayMovement {
             if(camera.falling()&&dead==null&&transition==null&&worldBlocks)
                 j.addProperty("falling",true);
         }
-        j.add("position",nativePosition(published));files.pose(j,firstStep);
+        // A view timestamp is a scheduling hint only. Never delay, predict
+        // or change a pose when no current view is available.
+        var recent=early&&level&&!firstStep?views.current(o.utc(),o.at()):null;
+        long requested=recent!=null&&recent.view().utcMs()<=o.utc()?recent.view().utcMs():0;
+        j.add("position",nativePosition(published));files.pose(j,firstStep,requested);
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep));
@@ -595,7 +599,7 @@ public final class GameplayMovement {
         j.addProperty("aerial_join_confirmed",aerialConfirmed);
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
-        j.addProperty("server_start_publications",earlyStarts);walkRelay.evidence(j);
+        j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);

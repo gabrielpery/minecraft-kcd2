@@ -8,8 +8,9 @@ using System.Threading.Tasks;
 namespace MineCome.Probes
 {
     // The validated snapshot remains authoritative. One per-run event lets a
-    // newly accepted first stride interrupt the idle wait. No event is needed
-    // for the regular 20 Hz stream, which shares requests with the camera.
+    // first stride interrupt the idle wait. A confirmed continuing stride
+    // can also signal early in a mapped camera interval. No ordinary tick,
+    // camera, position or identity is taken from this notification.
     public sealed class GameplayPoseSignal : IDisposable
     {
         private readonly EventWaitHandle ready;

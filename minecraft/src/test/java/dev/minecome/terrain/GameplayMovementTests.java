@@ -257,6 +257,17 @@ public final class GameplayMovementTests {
         Path pose=out.resolve("gameplay-pose.json"),ready=out.resolve("gameplay-movement-ready.json");
         var first=new GameplayMotionFiles.Pending("stride",true);
         var ordinary=new GameplayMotionFiles.Pending("tick",false);
+        var continuing=new GameplayMotionFiles.Pending("accepted",false,1_000);
+        check(first.signal(false,20_000)&&first.signal(true,20_000),"first step always wakes after commit");
+        check(!ordinary.signal(true,0)&&!ordinary.signal(false,5),"no wake for a regular tick");
+        check(continuing.signal(true,1_000)&&continuing.signal(true,1_010),"an early mapped stride can wake");
+        check(!continuing.signal(true,999)&&!continuing.signal(true,1_011)&&!continuing.signal(false,1_007),
+                "no extra wake on clock skew, late commit or file transport");
+        check(GameplayMotionFiles.Pending.combine(first,continuing).signal(true,2_000),
+                "a continuing stride cannot cancel an uncommitted first wake");
+        check(!GameplayMotionFiles.Pending.combine(continuing,ordinary).signal(true,1_002),
+                "a later stationary pose does not inherit the optional stride wake");
+        check(GameplayMotionFiles.Pending.combine(continuing,null)==continuing,"a retry retains its original wake window");
         var overlap=GameplayMotionFiles.Pending.combine(first,ordinary);
         check(overlap.wake()&&overlap.value().equals("tick"),"coalescing keeps the wake and only the new position");
         check(GameplayMotionFiles.Pending.combine(ordinary,first)==first,"a first step replaces an idle update");

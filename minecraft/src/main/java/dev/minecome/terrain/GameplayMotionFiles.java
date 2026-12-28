@@ -18,7 +18,14 @@ final class GameplayMotionFiles {
     private final int poseLimit=Boolean.getBoolean("minecome.gameplayWorldBlocks")?20480:4096;
     // Carry an unsent first-stride wake across coalescing, but never carry
     // coordinates, sequence or capture time from the superseded observation.
-    record Pending(String value,boolean wake){
+    record Pending(String value,boolean wake,long strideViewUtc){
+        Pending(String value,boolean first){this(value,first,0);}
+        // Starts always interrupt a wait. A continuing stride may interrupt
+        // only in the first half of the direct 20 ms camera interval. Test
+        // after commit so a delayed writer cannot spend a later interval.
+        boolean signal(boolean mapped,long utc){
+            return wake||mapped&&strideViewUtc>0&&utc>=strideViewUtc&&utc-strideViewUtc<=10;
+        }
         static Pending combine(Pending older,Pending newer){
             if(newer==null)return older;
             return older==null||!older.wake||newer.wake?newer:new Pending(newer.value,true);
@@ -31,6 +38,7 @@ final class GameplayMotionFiles {
     private volatile String failure;
     private volatile GameplayTerrainBinding.Position checkpoint;
     private Thread worker;private long writes;
+    private volatile long strideWakes;
     GameplayMotionFiles(Path root,Path directory,GameplayTerrainBinding binding,String run)throws IOException{
         if(!run.matches("[0-9a-f]{32}"))throw new IOException("Invalid gameplay run");
         runId=run;
@@ -40,10 +48,11 @@ final class GameplayMotionFiles {
         if(Files.exists(pose)||Files.exists(this.directory.resolve("gameplay-movement-ready.json")))throw new IOException("Movement output already exists");
     }
     void start(){worker=new Thread(this::run,"MineComeGameplayMotionFiles");worker.setDaemon(true);worker.start();}
-    void pose(JsonObject json,boolean first){
+    void pose(JsonObject json,boolean first){pose(json,first,0);}
+    void pose(JsonObject json,boolean first,long strideViewUtc){
         String text=json.toString();
         if(text.length()>poseLimit)throw new IllegalArgumentException("Pose bound");
-        latest.accumulateAndGet(new Pending(text,first),Pending::combine);
+        latest.accumulateAndGet(new Pending(text,first,strideViewUtc),Pending::combine);
         LockSupport.unpark(worker);
     }
     void ready(JsonObject json){if(ready.compareAndSet(null,json.toString()))LockSupport.unpark(worker);}
@@ -51,6 +60,7 @@ final class GameplayMotionFiles {
     boolean finished(){return finished;}
     String failure(){return failure;}
     long writes(){return writes;}
+    long strideWakes(){return strideWakes;}
     private boolean write(Path destination,String text)throws IOException,InterruptedException{
         Path temp=directory.resolve(destination.getFileName()+".tmp");
         Files.writeString(temp,text,StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
@@ -93,9 +103,10 @@ final class GameplayMotionFiles {
                     if(channel!=null?channel.writePose(value):write(pose,value)){
                         if(channel!=null)published=value;
                         writes++;
-                        if(pending.wake()&&wake==null)wake=openFirstStride();
-                        if(pending.wake()&&wake!=null){
-                            try{Kernel32.INSTANCE.SetEvent(wake);}
+                        boolean notifyStep=pending.signal(channel!=null,System.currentTimeMillis());
+                        if(notifyStep&&wake==null)wake=openFirstStride();
+                        if(notifyStep&&wake!=null){
+                            try{if(Kernel32.INSTANCE.SetEvent(wake)&&!pending.wake())strideWakes++;}
                             catch(RuntimeException|LinkageError ignored){ /* Bounded polling remains active. */ }
                         }
                     }else{

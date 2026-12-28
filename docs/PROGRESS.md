@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Continuing walk handoff
+
+A server-accepted level stride can interrupt the mapped host's idle
+wait if the previous camera request is at most 10 ms old when the worker
+commits the pose. The second half of the 20 ms interval stays available
+to batch that pose with a camera query. A newer stationary update can
+replace an optional wake. First steps always keep their original wake,
+including on the file path. These hints never supply coordinates.
+
+The movement tests passed 202 checks and the HUD tests passed 906.
+The host passed 173 simulated cases, HTTP connection checks and a
+cross-process Windows/Java exchange with one committed coalesced wake.
+The 10 ms window is a scheduling choice. Timing a new 96 m coupled route
+is still necessary before attributing a live improvement. Compare
+`server_walk_wakes`, capture-to-batch, unpaired pose requests and view
+intervals with the [earlier walk](#camera-and-walking-handoff).
+
 ## Windows and bars
 
 Play now accepts plain clear glass and every dry directional state of
