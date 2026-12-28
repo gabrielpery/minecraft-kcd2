@@ -89,7 +89,7 @@ final class GameplayMinerals {
         return true;
     }
     private static BlockState state(String name){
-        var state=Registries.BLOCK.get(Identifier.of(name)).getDefaultState();
+        var state=Registries.BLOCK.get(Identifier.of(GameplayBlocksPalette.REDSTONE_ORES.getOrDefault(name,name))).getDefaultState();
         if(!GameplayBlocksPalette.supportsState(name)||!name.equals(GameplayBlocks.stateName(state))||
                 state.hasBlockEntity()||!state.getFluidState().isEmpty()||state.isAir())
             throw new IllegalStateException("Invalid mineral state");

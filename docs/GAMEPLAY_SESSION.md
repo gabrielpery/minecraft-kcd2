@@ -551,12 +551,18 @@ a furnace. Minecraft saves your mining progress.
 - `/minecome survey` reports the nearest ore within 48 metres, a compass
   bearing, Minecraft coordinates and the pickaxe tier needed.
 - Use `/minecome survey stone` for plain stone. Other filters are `coal`,
-  `iron`, `copper`, `gold`, `lapis`, `diamond` and `emerald`.
+  `iron`, `copper`, `gold`, `lapis`, `redstone`, `diamond` and `emerald`.
   The search includes placed ores. It checks loaded Minecraft blocks and
   never loads more terrain or changes the world.
 
 Explore on foot. The bridge tries one formation per 24 m region. Copper,
-gold and lapis appear farther out. Diamond and emerald sites can start
+gold, lapis and redstone appear farther out. Use `/minecome survey redstone`
+and bring an iron pickaxe or better to collect redstone dust. Both normal
+and deepslate redstone ore can light up as you mine them. A partial swing
+can leave a glowing ore block in place. The generator places the normal
+variant. Both variants work for building and surveying.
+
+Diamond and emerald sites can start
 beyond 72 m. A steep slope, a nearby build, a player, an entity or unloaded
 terrain can prevent generation. The placement checks do not detect every
 native tree or prop. Deposits share the construction budget. New ones

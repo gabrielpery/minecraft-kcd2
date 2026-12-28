@@ -151,6 +151,8 @@ final class GameplayBlocksLedger {
             return GameplayBlocksPalette.wireState(before)&&GameplayBlocksPalette.wireState(after);
         if(GameplayBlocksPalette.switchState(before)||GameplayBlocksPalette.switchState(after))
             return GameplayBlocksPalette.switchToggle(before,after);
+        if(GameplayBlocksPalette.REDSTONE_ORES.containsKey(before)||GameplayBlocksPalette.REDSTONE_ORES.containsKey(after))
+            return GameplayBlocksPalette.sameRedstoneOre(before,after);
         if(GameplayBlocksPalette.lampState(before)||GameplayBlocksPalette.lampState(after))
             return GameplayBlocksPalette.lampState(before)&&GameplayBlocksPalette.lampState(after);
         if("minecraft:redstone_block".equals(before)||"minecraft:redstone_block".equals(after))return false;

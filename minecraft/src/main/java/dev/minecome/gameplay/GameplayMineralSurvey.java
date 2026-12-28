@@ -9,7 +9,7 @@ import java.util.function.BiPredicate;
 /** Read-only survey of already loaded, owned Minecraft blocks. Coordinates
  * in KCD2 and Minecraft agree on east (+X) and north (Minecraft -Z). */
 public final class GameplayMineralSurvey {
-    public static final List<String> KINDS=List.of("stone","coal","iron","copper","gold","lapis","diamond","emerald");
+    public static final List<String> KINDS=List.of("stone","coal","iron","copper","gold","lapis","redstone","diamond","emerald");
     private static final String[] BEARINGS={"east","southeast","south","southwest","west","northwest","north","northeast"};
     private static final int REACH=48;
     private static final Map<String,String> MINERALS;
@@ -18,6 +18,10 @@ public final class GameplayMineralSurvey {
         names.put("minecraft:stone","stone");
         for(String kind:KINDS){
             if(kind.equals("stone"))continue;
+            if(kind.equals("redstone")){
+                for(String ore:GameplayBlocksPalette.REDSTONE_ORES.keySet())names.put(ore,kind);
+                continue;
+            }
             names.put("minecraft:"+kind+"_ore",kind);
             names.put("minecraft:deepslate_"+kind+"_ore",kind);
         }

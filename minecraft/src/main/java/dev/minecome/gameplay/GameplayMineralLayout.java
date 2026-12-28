@@ -45,7 +45,34 @@ final class GameplayMineralLayout {
             // an uneven surface. Cap cells are supported by the base.
             result.sort(Comparator.comparingDouble(site->exposure(site,surface)));
         }
+        if(!starter&&result.size()<2){
+            // Stay on this same admitted tile. Preserve the original seed,
+            // shape and orientation order, then try the smaller vein only
+            // if no shelf is large enough. Do not expand a terrain query.
+            int turns=(int)(seed>>>2)&3;
+            fitShelves(result,surface,x,z,plan,turns);
+            if(result.isEmpty()&&!plan.rows().equals(SHAPES.get(0)))
+                fitShelves(result,surface,x,z,new Plan(SHAPES.get(0),plan.left(),plan.front(),plan.ore(),plan.budget()),turns);
+        }
         return List.copyOf(result);
+    }
+
+    private static void fitShelves(List<Map<Cell,String>> result,GroundSurface surface,int x,int z,Plan plan,int turns){
+        int width=0;
+        for(String row:plan.rows())width=Math.max(width,row.length());
+        for(int side=0;side<2;side++){
+            int front=side==0?plan.front():3-plan.front();
+            for(int left=-4;left<=4-width;left++){
+                var shifted=new Plan(plan.rows(),left,front,plan.ore(),plan.budget());
+                for(int i=0;i<4;i++){
+                    var cells=shifted.fit(surface,x,z,(turns+i)&3);
+                    if(!cells.isEmpty()&&!result.contains(cells)){
+                        result.add(cells);
+                        if(result.size()>=4)return;
+                    }
+                }
+            }
+        }
     }
 
     private static double exposure(Map<Cell,String> site,GroundSurface surface){
@@ -67,8 +94,9 @@ final class GameplayMineralLayout {
     }
 
     private static String ore(int roll,boolean far){
-        String kind=roll<31?"iron":roll<61?"coal":roll<84?"copper":roll<93?"gold":"lapis";
+        String kind=roll<31?"iron":roll<56?"coal":roll<76?"copper":roll<84?"redstone":roll<93?"gold":"lapis";
         if(far&&roll<5)kind=roll<3?"diamond":"emerald";
+        if(kind.equals("redstone"))return GameplayBlocksPalette.REDSTONE_ORE+"[lit=false]";
         return "minecraft:"+kind+"_ore";
     }
 

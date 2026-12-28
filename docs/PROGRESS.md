@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Redstone ore in Survival
+
+Redstone is now one of the regional ore rolls. Both stone and deepslate
+varieties support vanilla lighting and mining. A change of the lit property
+preserves ownership, but changing ore type or substituting a lamp is denied.
+Inspected Yarn 1.21.1+build.3 RedstoneOreBlock.onBlockBreakStart, onSteppedOn,
+onUseWithItem, light and randomTick. See [Finding ore](GAMEPLAY_SESSION.md#finding-ore).
+
+In isolated Minecraft, `Test-GameplayOre.ps1` placed four ore blocks,
+interrupted two attacks, found both lit variants through chat, then mined
+the other two with an iron pickaxe. The server produced eight dust and
+two tool uses. Both lit blocks persisted. Five world captures passed in
+`gameplay-ore-20261228-143409`. The 152,116 block checks include 2,415
+mineral and survey checks.
+
+Off-center shelves and a smaller fallback shape now preserve the original
+ore roll on slopes. Replaying validated heights from seven previous
+KCD2 routes against 50 seeds per eligible tile gave a safe geometric
+candidate in 1,500/1,500 cases, up from 1,330/1,500. This measures fit
+before live player, terrain, entity, chunk and capacity checks. The ore
+fixture used supplied ore blocks. Live multi-region mining remains separate.
+
 ## First-step camera follow-up
 
 An ordinary solo first step can use previously earned camera time when

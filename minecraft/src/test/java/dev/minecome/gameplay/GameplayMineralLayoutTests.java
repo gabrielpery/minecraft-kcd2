@@ -92,6 +92,29 @@ final class GameplayMineralLayoutTests {
         check(GameplayMineralSurvey.find(search,0,64,0,"diamond",loaded).startsWith("No diamond"),"No out-of-range result");
         check(GameplayMineralSurvey.find(search,0,64,0,null,(c,name)->false).startsWith("No ore"),"No unconfirmed cached result");
         invalid(()->GameplayMineralSurvey.find(search,0,64,0,"other",loaded));
+        for(String id:List.of("minecraft:redstone_ore","minecraft:deepslate_redstone_ore")){
+            String dark=id+"[lit=false]",lit=id+"[lit=true]";
+            check(GameplayBlocksPalette.supportsBlock(id)&&!GameplayBlocksPalette.supportsState(id)&&
+                    !GameplayBlocksPalette.supportsState(id+"[lit=True]"),"Ore requires canonical LIT state");
+            for(String name:List.of(dark,lit)){
+                var cells=Map.of(new Cell(-1,64,0),name);
+                String text=GameplayMineralSurvey.find(cells,.5,64,.5,"redstone",loaded);
+                check(text.startsWith("Redstone ore 1.1 m west")&&text.contains("an iron pickaxe")&&
+                        GameplayMineralSurvey.find(cells,.5,64,.5,null,loaded).equals(text),"Both redstone varieties can be surveyed lit or dark");
+                check(GameplayBlocksPalette.supportsState(name)&&GameplayBlocksPalette.placementMatches(dark,name)&&
+                        GameplayBlocksPalette.placementMatches(lit,name),"Accept vanilla redstone ore lighting only");
+                for(boolean reopening:List.of(true,false)){
+                    check(GameplayBlocksLedger.canReconcileChange(name,dark,reopening)&&
+                            GameplayBlocksLedger.canReconcileChange(name,lit,reopening),"Preserve a lighting change");
+                    for(String other:List.of(STONE,COAL,"minecraft:redstone_block","minecraft:redstone_lamp[lit=true]",
+                            id.equals("minecraft:redstone_ore")?"minecraft:deepslate_redstone_ore[lit=false]":"minecraft:redstone_ore[lit=true]")){
+                        check(!GameplayBlocksPalette.placementMatches(name,other)&&
+                                !GameplayBlocksLedger.canReconcileChange(other,name,reopening)&&
+                                !GameplayBlocksLedger.canReconcileChange(name,other,reopening),"Reject ore substitutions");
+                    }
+                }
+            }
+        }
         var flat=new Tile(0,0,(x,z)->64);
         var choices=starter((x,z)->64);
         check(choices.size()==4&&new HashSet<>(choices).size()==4,"Four starter orientations");
@@ -120,6 +143,18 @@ final class GameplayMineralLayoutTests {
             check(GameplayMineralLayout.choices(new Tile(coord,0,(x,z)->64),coord,0,WORLD).isEmpty(),"Tile spacing and extent");
         check(GameplayMineralLayout.choices(flat,3,0,WORLD).isEmpty(),"Unadmitted tile");
 
+        // A small shelf at the tile edge is safe. The rest is too steep.
+        // No original shape starts at offset -4 or fits elsewhere here.
+        var ledge=new Tile(3,0,(x,z)->(z==2&&x>=20&&x<=21||z==3&&x>=21&&x<=22)?64:64.49);
+        for(int seed=0;seed<64;seed++){
+            var id=new UUID(seed,17);
+            var plans=GameplayMineralLayout.choices(ledge,3,0,id);
+            var original=GameplayMineralLayout.choices(new Tile(3,0,(x,z)->64),3,0,id).get(0);
+            check(plans.size()==1&&plans.get(0).size()==4&&connected(plans.get(0))&&
+                    Set.copyOf(plans.get(0).values()).equals(Set.copyOf(original.values()))&&
+                    plans.equals(GameplayMineralLayout.choices(ledge,3,0,id)),"Smaller vein keeps its ore on a narrow shelf");
+        }
+        check(GameplayMineralLayout.choices(new Tile(-3,0,(x,z)->64.5),-3,0,WORLD).isEmpty(),"No safe shelf");
         // Fixed seeds pin both coordinates and both halves of the world ID.
         var east=new Tile(3,0,(x,z)->64);
         check(GameplayMineralLayout.choices(east,3,0,WORLD).get(0).containsValue("minecraft:lapis_ore")&&
@@ -141,8 +176,8 @@ final class GameplayMineralLayoutTests {
                     "Bounded, connected cluster with one ore kind");
             if(tx*tx+tz*tz<=81)check(!ore.equals("minecraft:diamond_ore")&&!ore.equals("minecraft:emerald_ore"),"Rare ore too close");
         }
-        check(kinds.size()==7,"Every ordinary ore tier represented");
-        for(String common:List.of(IRON,COAL,"minecraft:copper_ore"))for(String rare:List.of("minecraft:gold_ore","minecraft:lapis_ore"))
+        check(kinds.size()==8,"Every ordinary ore tier represented");
+        for(String common:List.of(IRON,COAL,"minecraft:copper_ore"))for(String rare:List.of("minecraft:gold_ore","minecraft:lapis_ore","minecraft:redstone_ore[lit=false]"))
             check(kinds.get(common)>kinds.get(rare)&&kinds.get(rare)>kinds.get("minecraft:diamond_ore")&&
                     kinds.get(rare)>kinds.get("minecraft:emerald_ore"),"Ore frequency tiers");
         return checks;

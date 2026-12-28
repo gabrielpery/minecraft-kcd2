@@ -69,6 +69,12 @@ public final class GameplayBlocksPalette {
     private static final String WIRE="minecraft:redstone_wire";
     private static final Set<String> WIRE_STATES;
     private static final Map<String,String> WIRE_TOGGLES;
+    // Yarn 1.21.1+build.3 RedstoneOreBlock.light and randomTick
+    // change only LIT, for both the stone and deepslate ore.
+    static final String REDSTONE_ORE="minecraft:redstone_ore",DEEP_REDSTONE_ORE="minecraft:deepslate_redstone_ore";
+    static final Map<String,String> REDSTONE_ORES=Map.of(
+            REDSTONE_ORE+"[lit=false]",REDSTONE_ORE,REDSTONE_ORE+"[lit=true]",REDSTONE_ORE,
+            DEEP_REDSTONE_ORE+"[lit=false]",DEEP_REDSTONE_ORE,DEEP_REDSTONE_ORE+"[lit=true]",DEEP_REDSTONE_ORE);
     private static final Set<String> LAMP_STATES=Set.of("minecraft:redstone_lamp[lit=false]","minecraft:redstone_lamp[lit=true]");
     private static final List<String> ANVIL_IDS=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
     private static final Map<String,String> ANVIL_WEAR;
@@ -319,7 +325,7 @@ public final class GameplayBlocksPalette {
                 GameplayTreeParts.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
                 containerState(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
-                lampState(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+                lampState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -392,7 +398,11 @@ public final class GameplayBlocksPalette {
                 GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
                 samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
                 GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||
-                sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual));
+                sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual)||sameRedstoneOre(predicted,actual));
+    }
+    static boolean sameRedstoneOre(String before,String after){
+        String id=before==null?null:REDSTONE_ORES.get(before);
+        return id!=null&&after!=null&&id.equals(REDSTONE_ORES.get(after));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
     static String windowKind(String state){
@@ -438,7 +448,7 @@ public final class GameplayBlocksPalette {
         for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",REDSTONE_ORE,DEEP_REDSTONE_ORE,
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }
