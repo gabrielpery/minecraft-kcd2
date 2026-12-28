@@ -45,6 +45,7 @@ final class GameplayRedstoneFixture {
     private final String mode;
     private final boolean resume;
     private final Repeaters gates;
+    private final Entrances entrances;
     private final List<BlockPos> cells;
     private volatile Vec3d heading=EAST;
     private final GameplayBlocks blocks;
@@ -76,13 +77,14 @@ final class GameplayRedstoneFixture {
 
     GameplayRedstoneFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!Set.of("redstone","redstone-resume","redstone-gates","redstone-gates-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        if(!Set.of("redstone","redstone-resume","redstone-gates","redstone-gates-resume","redstone-access","redstone-access-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !Boolean.getBoolean("minecome.gameplayWorldBlocks"))throw new IllegalArgumentException("Standalone redstone fixture required");
         this.mode=mode;resume=mode.endsWith("-resume");this.blocks=blocks;this.movement=movement;
         gates=mode.startsWith("redstone-gates")?new Repeaters():null;
-        cells=gates==null?CELLS:gates.positions;
+        entrances=mode.startsWith("redstone-access")?new Entrances():null;
+        cells=entrances!=null?entrances.positions:gates==null?CELLS:gates.positions;
         this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
-        save.verifyOwnership();witness=save.directory().resolve(gates==null?"minecome-redstone-fixture.json":"minecome-repeaters-fixture.json");
+        save.verifyOwnership();witness=save.directory().resolve(entrances!=null?"minecome-entrances-fixture.json":gates==null?"minecome-redstone-fixture.json":"minecome-repeaters-fixture.json");
         if(Files.exists(directory.resolve("host-view.json"))||Files.exists(directory.resolve("gameplay-redstone-fixture.json")))
             throw new IOException("Reused redstone evidence directory");
         if(resume){
@@ -115,6 +117,7 @@ final class GameplayRedstoneFixture {
         server=c.getServer();player=c.player;world=c.world;playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,true);
         for(var pos:cells)if(Math.abs(movement.surface().heightAt(pos.getX()+.5,pos.getZ()+.5)-64)>.0001)
             throw new IllegalStateException("Flat test surface required");
+        if(entrances!=null)entrances.verifyRegistry();
         for(var block:Registries.BLOCK){
             if(block instanceof ButtonBlock)buttons++;
             else if(block!=Blocks.LEVER&&block!=Blocks.REDSTONE_BLOCK&&block!=Blocks.REDSTONE_LAMP&&block!=Blocks.REDSTONE_WIRE&&block!=Blocks.REPEATER)continue;
@@ -157,7 +160,8 @@ final class GameplayRedstoneFixture {
             if(state==null||state.at()<=entered||now-state.at()>500_000_000L||c.currentScreen!=null||
                     blocks.hasPendingAction()||!read(c.world).equals(state.states())||
                     state.slot()!=c.player.getInventory().selectedSlot||!state.item().equals(Registries.ITEM.getId(c.player.getMainHandStack().getItem()).getPath()))return;
-            if(gates!=null)gates.tick(c,state);
+            if(entrances!=null)entrances.tick(c,state);
+            else if(gates!=null)gates.tick(c,state);
             else if(resume)reopen(c,state);else build(c,state);
         }catch(Exception e){finish(c,e.toString());}
     }
@@ -367,6 +371,90 @@ final class GameplayRedstoneFixture {
             }
         }
     }
+    /** East-facing placement on flat sampled ground. The same ray hits
+     * the horizontal trapdoor and its upright panel at the far hinge. */
+    private final class Entrances {
+        private final BlockPos gate=LAMP,oak=REMOTE,iron=FLOOR,battery=iron.south();
+        private final List<BlockPos> positions=List.of(iron,oak,gate,battery);
+        private final Vec3d gateRay=Vec3d.ofCenter(gate);
+        private final Vec3d oakRay=new Vec3d(2.92,64.1,-1.5),ironRay=new Vec3d(2.92,64.1,1.5);
+        private final String closed="minecraft:oak_fence_gate[facing=east,in_wall=false,open=false,powered=false]";
+        private final String open=closed.replace("open=false","open=true");
+        private final String down="minecraft:oak_trapdoor[facing=west,half=bottom,open=false,powered=false,waterlogged=false]";
+        private final String up=down.replace("open=false","open=true");
+        private final String shut=down.replace("oak","iron"),raised=up.replace("oak","iron").replace("powered=false","powered=true");
+        private int dry,wet;
+
+        void verifyRegistry(){
+            for(var block:Registries.BLOCK){
+                if(!(block instanceof FenceGateBlock||block instanceof TrapdoorBlock))continue;
+                var id=Registries.BLOCK.getId(block).toString();
+                if(!GameplayBlocksPalette.supportsBlock(id))throw new IllegalStateException("Unsupported entrance "+id);
+                for(var state:block.getStateManager().getStates()){
+                    boolean water=block instanceof TrapdoorBlock&&state.get(TrapdoorBlock.WATERLOGGED);
+                    if(state.getRenderType()!=BlockRenderType.MODEL||GameplayBlocksPalette.supportsState(GameplayBlocks.stateName(state))==water)
+                        throw new IllegalStateException("Unexpected gate or trapdoor state "+state);
+                    if(water)wet++;else dry++;
+                }
+            }
+            if(dry!=992||wet!=640)throw new IllegalStateException("Unexpected gate and trapdoor counts "+dry+"/"+wet);
+        }
+        // read() runs separately on the client and the integrated server.
+        // An open gate still has a selectable outline but no movement barrier.
+        void verifyCollision(World world){
+            var g=world.getBlockState(gate);
+            if(g.isOf(Blocks.OAK_FENCE_GATE)){
+                var shape=g.getCollisionShape(world,gate);
+                if(g.getOutlineShape(world,gate).isEmpty()||g.get(FenceGateBlock.OPEN)!=shape.isEmpty()||
+                        !shape.isEmpty()&&shape.getMax(Direction.Axis.Y)!=1.5)
+                    throw new IllegalStateException("Gate outline or collision differs "+g);
+            }
+            for(var pos:List.of(iron,oak)){
+                var t=world.getBlockState(pos);
+                if(!(t.getBlock() instanceof TrapdoorBlock))continue;
+                var shape=t.getCollisionShape(world,pos);
+                boolean vertical=t.get(TrapdoorBlock.OPEN);
+                if(shape.isEmpty()||shape.getMax(Direction.Axis.Y)!=(vertical?1:3/16.0)||
+                        shape.getMin(Direction.Axis.X)!=(vertical?13/16.0:0))
+                    throw new IllegalStateException("Trapdoor collision differs "+t);
+            }
+        }
+        private boolean ready(State s,String metal,String wood,String fence,String source){
+            if(!s.states().equals(List.of(metal,wood,fence,source))||s.powered()!=source.equals(BLOCK))return false;
+            var owned=blocks.ownedBlocks();
+            for(int i=0;i<positions.size();i++)
+                if(owned.contains(positions.get(i))==s.states().get(i).equals(AIR))return false;
+            return owned.size()==s.states().stream().filter(v->!v.equals(AIR)).count();
+        }
+        void tick(MinecraftClient c,State s){
+            if(c.player.getHorizontalFacing()!=Direction.EAST||s.facing()!=Direction.EAST)return;
+            if(resume){restore(c,s);return;}
+            switch(stage){
+                case 0->{if(ready(s,AIR,AIR,AIR,AIR))supply(c,"oak_fence_gate");}
+                case 1->{if(holding(s,"oak_fence_gate"))click(c,1,Vec3d.ofBottomCenter(gate),true);}
+                case 2->{if(ready(s,AIR,AIR,closed,AIR)&&image("gate_closed",gateRay,gate,s))click(c,1,gateRay,false);}
+                case 3->{if(ready(s,AIR,AIR,open,AIR)&&image("gate_open",gateRay,gate,s))supply(c,"oak_trapdoor");}
+                case 4->{if(holding(s,"oak_trapdoor"))click(c,1,Vec3d.ofBottomCenter(oak),true);}
+                case 5->{if(ready(s,AIR,down,open,AIR)&&image("wood_closed",oakRay,oak,s))click(c,1,oakRay,false);}
+                case 6->{if(ready(s,AIR,up,open,AIR)&&image("wood_open",oakRay,oak,s))supply(c,"iron_trapdoor");}
+                case 7->{if(holding(s,"iron_trapdoor"))click(c,1,Vec3d.ofBottomCenter(iron),true);}
+                case 8->{if(ready(s,shut,up,open,AIR)&&image("iron_closed",ironRay,iron,s))supply(c,"redstone_block");}
+                case 9->{if(holding(s,"redstone_block"))click(c,1,Vec3d.ofBottomCenter(battery),true);}
+                case 10->{if(ready(s,raised,up,open,BLOCK)&&image("iron_open",ironRay,iron,s))finish(c,null);}
+            }
+        }
+        private void restore(MinecraftClient c,State s){
+            switch(stage){
+                case 0->{if(ready(s,raised,up,open,BLOCK)&&image("resumed",ironRay,iron,s))click(c,0,Vec3d.ofCenter(battery),false);}
+                case 1->{if(ready(s,shut,up,open,AIR)&&image("unpowered",ironRay,iron,s))click(c,0,ironRay,false);}
+                case 2->{if(ready(s,AIR,up,open,AIR))click(c,1,oakRay,false);}
+                case 3->{if(ready(s,AIR,down,open,AIR)&&image("wood_shut",oakRay,oak,s))click(c,0,oakRay,false);}
+                case 4->{if(ready(s,AIR,AIR,open,AIR))click(c,1,gateRay,false);}
+                case 5->{if(ready(s,AIR,AIR,closed,AIR)&&image("gate_shut",gateRay,gate,s))click(c,0,gateRay,false);}
+                case 6->{if(ready(s,AIR,AIR,AIR,AIR)&&image("cleared",gateRay,null,s))finish(c,null);}
+            }
+        }
+    }
     private void verifyGap(MinecraftClient c){
         var button=blocks.hoveredBlock(c,aim(c,FACE,false));var gap=blocks.hoveredBlock(c,aim(c,GAP,false));
         if(button==null||!button.getBlockPos().equals(WALL)||gap==null||!gap.getBlockPos().equals(LAMP)||
@@ -382,6 +470,7 @@ final class GameplayRedstoneFixture {
         return owned.size()==expected.stream().filter(item->!AIR.equals(item)).count();
     }
     private List<String> read(World world){
+        if(entrances!=null)entrances.verifyCollision(world);
         return cells.stream().map(p->GameplayBlocks.stateName(world.getBlockState(p))).toList();
     }
     private void observe(){
@@ -474,6 +563,11 @@ final class GameplayRedstoneFixture {
         proof.addProperty("registry_buttons_verified",buttons);proof.addProperty("registry_lever_states_verified",leverStates);proof.addProperty("registry_states_verified",states);
         proof.addProperty("registry_wire_states_verified",wireStates);
         proof.addProperty("registry_repeater_states_verified",repeaterStates);
+        if(entrances!=null){
+            proof.addProperty("registry_access_states_verified",entrances.dry);
+            proof.addProperty("registry_waterlogged_refused",entrances.wet);
+            proof.addProperty("collision_verified",error==null);
+        }
         if(gates!=null){
             proof.addProperty("held_lock_ticks",gates.heldTicks);
             proof.addProperty("bare_ground_refused",gates.groundRefused);

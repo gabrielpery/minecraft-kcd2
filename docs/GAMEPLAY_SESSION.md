@@ -643,7 +643,15 @@ Dry connected blocks add 12 fence types (the eleven supported woods and nether
 brick) and 10 masonry wall types. Vanilla updates their arms and wall posts when
 neighbors change; the renderer, selection outline and saved ledger follow those
 states. Their collision rises 1.5 blocks, including the portion above the visible
-model. Fence gates, leads and NPC interaction are not included.
+model. Leads and native NPC interaction with these blocks remain unsupported.
+
+Wooden fence gates fit into adjacent walls and open in the direction of use.
+Place dry trapdoors on the upper or lower half of a block face. Right-click to
+open wooden gates and wood or copper trapdoors. Sneak with a block in hand
+to build against one. Redstone operates all these blocks, including iron
+trapdoors, which cannot be opened by hand. Minecraft supplies the new
+collision and outline after each change. The palette includes all eleven
+woods and all eight waxed and unwaxed copper stages.
 On captured ground, a short shape that would be buried is placed in the next
 grid cell. This retains normal slab orientation and obstruction checks; the
 block may sit above uneven ground because placement remains grid-aligned.

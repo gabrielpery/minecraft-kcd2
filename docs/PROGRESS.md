@@ -574,6 +574,19 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Fence gates and trapdoors
+
+Implemented and compiled dry gate and trapdoor placement and use for Play.
+The isolated `scripts/Test-GameplayGates.ps1` test passed on two Minecraft
+launches. The registry check accepted all 992 dry states across 31 block
+types and rejected all 640 waterlogged states. Minecraft placed an oak gate
+and wood and iron trapdoors, opened the first two by hand and raised the
+iron panel with a redstone block. Eleven frames, client and server collision
+checks, and a command-free reopen covered these changes and their reversal.
+Breaking the four blocks left zero world pixels. Opening from the opposite
+side and copper ageing have state-transition tests. Live KCD2 interaction
+and the passage of native NPCs through gates have no verification.
+
 ## Hotbar equipment swaps
 
 Implemented and compiled main-hand armour and Elytra use in Play. The

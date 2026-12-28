@@ -140,9 +140,46 @@ public final class GameplayBlocksTests {
         renderStateTests();
         renderChunkTests();
         repeaterTests();
+        hingeTests();
         tntOwnershipTests();
         nearestSurfaceTests();
         System.out.println("GameplayBlocksTests: "+checks+" checks passed; no game calls");
+    }
+    private static void hingeTests(){
+        String gate="minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]";
+        String open=gate.replace("open=false","open=true");
+        String reversed=open.replace("north","south");
+        String trap="minecraft:copper_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged=false]";
+        String iron=trap.replace("copper","iron"),power=iron.replace("open=false,powered=false","open=true,powered=true");
+        var palette=GameplayBlocksPalette.blockIds();
+        check(GameplayHinges.IDS.size()==31&&palette.containsAll(GameplayHinges.IDS),"All woods, iron and copper registered");
+        check(GameplayHinges.toggled(gate,open)&&GameplayHinges.toggled(open,gate)&&GameplayHinges.toggled(gate,reversed)&&
+                !GameplayHinges.toggled(reversed,gate)&&!GameplayHinges.toggled(gate,open.replace("north","east")),
+                "Opening a gate from behind flips facing on its axis, never on close");
+        check(GameplayHinges.toggled(trap,trap.replace("open=false","open=true"))&&
+                !GameplayHinges.toggled(iron,power)&&!GameplayHinges.manual(iron)&&!GameplayBlocksPalette.circuitUse(iron),
+                "Copper can be clicked but iron requires power");
+        check(GameplayBlocksPalette.placementMatches(iron,power)&&!GameplayBlocksPalette.placementMatches(trap,power)&&
+                !GameplayBlocksPalette.placementMatches(iron,power.replace("top","bottom"))&&
+                !GameplayBlocksPalette.placementMatches(gate,open),"Power edges can change initial opening, not mounting");
+        String aged=trap.replace("copper","exposed_copper");
+        for(boolean reopening:List.of(true,false)){
+            check(GameplayBlocksLedger.canReconcileChange(gate,gate.replace("in_wall=false","in_wall=true"),reopening)&&
+                    GameplayBlocksLedger.canReconcileChange(gate,reversed,reopening)&&
+                    GameplayBlocksLedger.canReconcileChange(power,iron,reopening),"Shape, hinge and power survive replay");
+            check(GameplayBlocksLedger.canReconcileChange(trap,aged,reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange(aged,trap,reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange(trap,trap.replace("copper","oxidized_copper"),reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange(trap.replace("copper","waxed_copper"),aged,reopening),
+                    "Only unsealed copper ages, one step at a time");
+            for(String invalid:List.of(iron.replace("open=false","open=true"),iron.replace("top","bottom"),
+                    power.replace("east","west"),gate,trap,"minecraft:stone"))
+                check(!GameplayBlocksLedger.canReconcileChange(iron,invalid,reopening),"Invalid iron transition "+invalid);
+        }
+        for(String bad:List.of(trap.replace("waterlogged=false","waterlogged=true"),trap.replace("top","left"),
+                trap.replace("open=false","open=False"),gate.replace("north","up"),gate.replace("oak","iron"),
+                gate.replace("in_wall=false,",""),gate.replace("powered=false","open=false,powered=false")))
+            check(!GameplayBlocksPalette.supportsState(bad),"Noncanonical opening "+bad);
     }
     private static void slotSyncTests(){
         for(long elapsed:List.of(0L,50_000_000L,99_999_999L)){
@@ -724,7 +761,7 @@ public final class GameplayBlocksTests {
                 fence.replace("oak_fence","oak_fence_gate"),fence.replace("oak_fence","iron_bars")))
             check(!GameplayBlocksPalette.supportsState(invalid),"Wet, incomplete, noncanonical or foreign connected shape rejected: "+invalid);
         check(!GameplayBlocksPalette.supportsBlock(fence)&&!GameplayBlocksPalette.supportsBlock(wall)&&
-            !GameplayBlocksPalette.supportsBlock("minecraft:oak_fence_gate"),"Connected items use bare supported registry IDs, excluding gates");
+            !GameplayBlocksPalette.supportsBlock("minecraft:nether_brick_fence_gate"),"Connected items require real bare registry IDs");
         var save=GameplayWorld.prepare(root.resolve("world-blocks-instance/saves"),root);
         var a=new GameplayBlocksLedger.Cell(0,64,0);var b=new GameplayBlocksLedger.Cell(1,64,0);var c=new GameplayBlocksLedger.Cell(2,64,0);
         var legacy=new GameplayBlocksLedger(save,SURFACE);legacy.persist(1,Set.of(a));

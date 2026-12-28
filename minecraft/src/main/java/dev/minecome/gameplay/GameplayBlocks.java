@@ -9,6 +9,8 @@ import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.FenceGateBlock;
+import net.minecraft.block.TrapdoorBlock;
 import net.minecraft.block.WallMountedBlock;
 import net.minecraft.block.enums.BlockFace;
 import net.minecraft.block.ShapeContext;
@@ -136,7 +138,7 @@ public final class GameplayBlocks {
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
-    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments;
+    private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
     private long lastPlacementHintAt,earlyActions;
     private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
@@ -468,7 +470,7 @@ public final class GameplayBlocks {
         if(observed!=null&&observed.confirmed()==pending.id()){
             String actual=state(client.world,pending.selection().target());
             boolean exact=pending.action()==1||GameplayBlocksPalette.wireState(pending.expectedState())||
-                    GameplayBlocksPalette.repeaterState(pending.expectedState());
+                    GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
                 else if(pending.action()==BLOCK_USE){
@@ -476,6 +478,8 @@ public final class GameplayBlocks {
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
                     else if(GameplayBlocksPalette.repeaterState(pending.expectedState()))repeaterAdjustments++;
+                    else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
+                    else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.barrelState(pending.expectedState()))barrelOpens++;
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
@@ -626,7 +630,8 @@ public final class GameplayBlocks {
                 // nearest grid base. Only direct ground hits use this branch.
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
-                if(full||anvil(candidate)||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.SMITHING_TABLE)){
+                if(full||anvil(candidate)||candidate.getBlock() instanceof FenceGateBlock||
+                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)?
@@ -733,7 +738,9 @@ public final class GameplayBlocks {
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean interactiveBlock(BlockState state){
-        return mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
+        return state.getBlock() instanceof FenceGateBlock||
+            state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -794,6 +801,8 @@ public final class GameplayBlocks {
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
+        if(GameplayHinges.supported(plan.expectedState()))
+            return GameplayHinges.toggled(plan.expectedState(),actual);
         if(GameplayBlocksPalette.repeaterState(plan.expectedState()))
             return GameplayBlocksPalette.repeaterCycle(plan.expectedState(),actual);
         if(GameplayBlocksPalette.wireState(plan.expectedState()))
@@ -998,6 +1007,8 @@ public final class GameplayBlocks {
         j.addProperty("lever_toggles",leverToggles);
         j.addProperty("wire_toggles",wireToggles);
         j.addProperty("repeater_adjustments",repeaterAdjustments);
+        j.addProperty("gate_toggles",gateToggles);
+        j.addProperty("trapdoor_toggles",trapdoorToggles);
         j.addProperty("early_actions",earlyActions);
         j.add("queue_to_dispatch",queueToDispatch.json());
         j.add("queue_to_confirmation",queueToConfirmation.json());
@@ -1059,7 +1070,8 @@ public final class GameplayBlocks {
         if(component!=null){
             var overridden=component.applyToState(state);
             // Overrides must not bypass vanilla support selection or power updates.
-            if((mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP))&&overridden!=state)
+            if((mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_LAMP)||
+                    state.getBlock() instanceof FenceGateBlock||state.getBlock() instanceof TrapdoorBlock)&&overridden!=state)
                 throw new IllegalArgumentException("invalid_power_override");
             state=overridden;
         }

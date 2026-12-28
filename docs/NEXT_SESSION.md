@@ -63,6 +63,9 @@ Play now stores [4,096 blocks](PROGRESS.md#larger-builds-and-frame-cost).
 The full turn and reload passed in isolated Minecraft. The KCD2 courtyard
 check stays at 60 blocks. Use the fixed 256-cell fixture for shader replay.
 
+[Gates and trapdoors](PROGRESS.md#fence-gates-and-trapdoors) passed a
+two-launch Minecraft test. The next related feature is two-cell doors.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

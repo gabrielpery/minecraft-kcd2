@@ -292,8 +292,9 @@ The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) ad
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, smithing tables, furnaces, blast furnaces, smokers, barrels,
-dry slabs/stairs, fences, walls, buttons, levers, redstone blocks, lamps
-and redstone dust. Place dust on solid Minecraft supports. See
+dry slabs and stairs, fences, gates, trapdoors, walls, buttons, levers, redstone blocks, lamps
+and redstone dust. Right-click a wooden gate or a wood or copper trapdoor to
+toggle it. Iron trapdoors need redstone. Place dust on solid Minecraft supports. See
 [redstone and supported surfaces](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces).
 Minecraft renders their actual state models
 into a transparent layer aligned to KCD2's camera. It also owns placement,
