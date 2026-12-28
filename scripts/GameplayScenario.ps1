@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -96,7 +96,7 @@ function Invoke-MineComeGameplayScenario {
      $f.direct_command_api_used -or $f.direct_world_inventory_entity_writes -or $f.world_id -cne $s.world_id -or
      $s.kcd_movement_connected -or $s.host_command_typing_verified){throw "Scenario verification scope differs in $currentPhase."}
   $blockedLids=if($currentPhase -ceq 'portable-reopen'){1}else{0}
-  $partialBreaks=if($currentPhase -ceq 'ore'){2}else{0}
+  $partialBreaks=if($currentPhase -ceq 'ore'){2}elseif($currentPhase -ceq 'mining'){1}else{0}
   if($m.failure -or !$m.cleanup_complete -or !$m.controls_released -or !$m.terrain_cells_valid -or
      $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
      $b.failure -or $b.pending -or !$b.cleanup_complete -or !$b.controls_released -or

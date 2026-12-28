@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-reopen","ore","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-reopen","ore","mining","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "heat" -> new GameplayHeatFixture(setup);
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);
+            case "mining" -> new GameplayMiningFixture(setup);
             case "ore" -> new GameplayOreFixture(setup);
             case "chain","chain-reopen" -> new GameplayChainFixture(setup);
             case "lava","lava-reopen" -> new GameplayLavaFixture(setup);
@@ -215,6 +216,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         aim(c,target,ground);blocks.event(c,event(7,1));blocks.event(c,event(8,1));
     }
 
+    GameplayBlocks.Aim renderAim(){return null;}
     final GameplayWorldRenderer.View view(){
         var c=MinecraftClient.getInstance();if(closing||finished||begun==0||c.player!=player)return null;
         var f=look(c).normalize();

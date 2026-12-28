@@ -799,6 +799,12 @@ the models and terrain. They move with the selected block during camera
 reprojection. The displaced third-person camera cannot select another block.
 The outline also accepts visible block-entity models such as chests.
 
+In Survival, hold the attack button on a normal block model to see
+Minecraft's cracking texture spread as you mine. Letting go early
+clears the cracks. The texture follows the actual break stage, including
+tool speed. Special models drawn by block-entity renderers still have
+their selection border without this damage overlay.
+
 With KCD2 closed, prepare/install a fresh bundle and start the test world:
 
 ```powershell
@@ -2254,6 +2260,7 @@ blocks or third-person Steve visible.
 Automatic isolated mining/render/pickup/reload verification:
 
 ```powershell
+& './scripts/Test-GameplayMining.ps1'
 & './scripts/Test-GameplayDrops.ps1'
 ```
 

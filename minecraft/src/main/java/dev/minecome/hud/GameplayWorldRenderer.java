@@ -26,6 +26,8 @@ import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.client.render.block.BlockModelRenderer;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.BufferRenderer;
+import net.minecraft.client.render.OverlayVertexConsumer;
+import net.minecraft.client.render.model.ModelLoader;
 import net.minecraft.client.render.Tessellator;
 import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.model.BasicBakedModel;
@@ -58,14 +60,14 @@ import java.util.List;
 public final class GameplayWorldRenderer {
     private GameplayWorldRenderer(){}
     /** Results name submitted geometry; depth can hide its pixels. */
-    public record Result(int blocks,BlockPos outlined,int terrainOccluders,boolean playerRendered,
+    public record Result(int blocks,BlockPos outlined,int miningStage,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
                          int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int blastParticles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,
                          int mobs,List<GameplayMobRenderer.Mob> mobDetails){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0,0,0,List.of());
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0,0,0,List.of());
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -77,7 +79,7 @@ public final class GameplayWorldRenderer {
         private static boolean finite(Vec3d v){return v!=null&&Double.isFinite(v.x)&&Double.isFinite(v.y)&&Double.isFinite(v.z);}
     }
 
-    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,GroundSurface surface,List<GameplayBlockViews.Tile> tiles,
+    static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,int miningStage,GroundSurface surface,List<GameplayBlockViews.Tile> tiles,
                          GameplayBlockPass<BlockState> pass){
         boolean surround=tiles!=null&&!tiles.isEmpty();
         RenderSystem.assertOnRenderThread();
@@ -179,6 +181,7 @@ public final class GameplayWorldRenderer {
             int blastParticles=GameplayParticles.draw(client,blast,view,matrices,tickDelta);
             rendered+=translucent.draw(client,view.origin(),matrices,pass);
             if(surround)rendered=pass.unique();
+            int damage=-1;
             BlockPos outlined=null;
             if(hover!=null&&hover.getType()==HitResult.Type.BLOCK&&client.currentScreen==null&&!client.options.hudHidden&&
                 !MinecraftClient.isFabulousGraphicsOrBetter()){
@@ -193,14 +196,28 @@ public final class GameplayWorldRenderer {
                         // Two narrow strokes stay legible on both dark log ends and
                         // sunlit stone. Scale once in guest pixels before reprojection.
                         double x=pos.getX()-view.origin().x,y=pos.getY()-view.origin().y,z=pos.getZ()-view.origin().z;
+                        if(miningStage>=0&&miningStage<ModelLoader.BLOCK_DESTRUCTION_RENDER_LAYERS.size()&&
+                                state.getRenderType()==BlockRenderType.MODEL){
+                            drawDamage(client,matrices,state,pos,miningStage,x,y,z);
+                            damage=miningStage;
+                        }
                         float scale=Math.max(1f,framebuffer.textureWidth/1280f);
                         drawOutline(matrices,shape,x,y,z,4.0f*scale,0f,.88f);
-                        drawOutline(matrices,shape,x,y,z,1.8f*scale,1f,.92f);
+                        // The two line widths interpolate slightly different
+                        // depths on sloped edges. Bring the core forward less
+                        // than half a millimetre at reach, about half the
+                        // vanilla view offset. Uniform scaling about the eye
+                        // keeps the same projected endpoints and depth test.
+                        matrices.push();
+                        try{
+                            matrices.scale(.9999f,.9999f,.9999f);
+                            drawOutline(matrices,shape,x,y,z,1.8f*scale,1f,.92f);
+                        }finally{matrices.pop();}
                         outlined=pos.toImmutable();
                     }
                 }
             }
-            return new Result(rendered,outlined,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,blastParticles,
+            return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,blastParticles,
                     pass.draws,pass.culled,pass.books,experienceOrbs,fallingAnvils,mobs.size(),mobs);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
@@ -384,6 +401,22 @@ public final class GameplayWorldRenderer {
         renderer.render(entity,tickDelta,matrices,client.getBufferBuilders().getEntityVertexConsumers(),
                 WorldRenderer.getLightmapCoordinates(client.world,entity.getPos()),OverlayTexture.DEFAULT_UV);
         return true;
+    }
+
+    // Yarn 1.21.1+build.3 WorldRenderer.render 1818..1928 and
+    // BlockRenderManager.renderDamage 1..51. Keep the real translated
+    // model, face culling, UV projection and vanilla destruction layer.
+    private static void drawDamage(MinecraftClient client,MatrixStack matrices,BlockState state,BlockPos pos,
+                                   int stage,double x,double y,double z){
+        var layer=ModelLoader.BLOCK_DESTRUCTION_RENDER_LAYERS.get(stage);
+        var effects=client.getBufferBuilders().getEffectVertexConsumers();
+        matrices.push();
+        try{
+            matrices.translate(x,y,z);
+            var overlay=new OverlayVertexConsumer(effects.getBuffer(layer),matrices.peek(),1f);
+            client.getBlockRenderManager().renderDamage(state,pos,client.world,matrices,overlay);
+            effects.draw(layer);
+        }finally{matrices.pop();}
     }
 
     /** Pinned Yarn1.21.1+build.3 WorldRenderer.drawBlockOutline uses the private

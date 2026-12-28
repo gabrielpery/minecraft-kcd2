@@ -309,6 +309,18 @@ public final class GameplayBlocks {
     static boolean nearCamera(BlockPos p,double x,double y,double z){
         return Math.abs(p.getX()+.5-x)<=16&&Math.abs(p.getZ()+.5-z)<=16&&Math.abs(p.getY()+.5-y)<=32;
     }
+    /** Read the vanilla stage only for a dispatched, held Survival strike
+     * at the same block that passed this frame's normal selection checks. */
+    public int miningStage(MinecraftClient client,BlockHitResult hover){
+        if(hover==null||!client.isOnThread()||!actions||!left||!dispatched||finalStrike||
+                pending==null||pending.action()!=0||pending.creative()||client.interactionManager==null||
+                !pending.selection().target().equals(hover.getBlockPos())||
+                !client.interactionManager.isBreakingBlock())return -1;
+        // Yarn 1.21.1+build.3 ClientPlayerInteractionManager.getBlockBreakingProgress
+        // offsets 0..22 converts currentBreakingProgress into the overlay index.
+        int stage=client.interactionManager.getBlockBreakingProgress();
+        return stage>=0&&stage<10?stage:-1;
+    }
     /** Read-only render selection, with the same reach, shape and obstruction checks as mining. */
     public BlockHitResult hoveredBlock(MinecraftClient client,Aim ray){
         if(!ready()||!actions||ray==null||!client.isOnThread()||client.world!=clientWorld||client.player!=clientPlayer||

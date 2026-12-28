@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-28
 
+## Survival mining progress on the block
+
+Mining uses Minecraft's own break stage and destruction layer for ordinary
+block models. It requires an active held strike and the same confirmed
+hover block. The border's bright core uses a small view offset to avoid
+depth conflicts on sloping edges. The depth test remains enabled. Special
+block-entity damage overlays are still separate work. Inspected Yarn
+1.21.1+build.3 `ClientPlayerInteractionManager.getBlockBreakingProgress`
+0..22, `WorldRenderer.render` 1818..1928 and `BlockRenderManager.renderDamage`
+1..51.
+
+The real Survival run `gameplay-mining-20261228-152857` compared the same
+visible stone face before, during and after a partial break. At stages
+1 and 6 the image changed by 1,600 and 11,162 sampled pixels. Releasing
+the button restored every sampled pixel. A subsequent pickaxe strike
+produced one cobblestone for one durability point. All four captures had
+a visible, depth-matched bright outline at all 772 sampled locations.
+`Test-GameplayMining.ps1` uses an isolated Minecraft server and client.
+The new overlay has not yet been observed through the live KCD2 pass.
+
 ## Visible TNT explosions
 
 The main view reads the active client particle manager's lit queue on the
