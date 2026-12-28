@@ -4,6 +4,8 @@ using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace MineCome.Probes
 {
@@ -15,6 +17,27 @@ namespace MineCome.Probes
     {
         const double Interval = 20, MaxAdvance = 10;
         double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
+
+        double viewX, viewY, viewZ;
+        bool haveDirection;
+        // Credit is earned by real late dispatches. Spend at most 1/300 s
+        // of it after an observed turn, including vertical look and third
+        // person. No stale frame, inferred motion or outstanding view can
+        // schedule a catch-up burst. Pair() shares the same credit.
+        public double AfterView(double at, double x, double y, double z)
+        {
+            double length2 = x*x + y*y + z*z;
+            if (dispatched < 0 || !(at >= dispatched && at-dispatched < 1000d/60) ||
+                !(length2 > .99 && length2 < 1.01)) {
+                haveDirection = false;
+                return Interval;
+            }
+            double dx = x-viewX, dy = y-viewY, dz = z-viewZ;
+            bool turn = haveDirection && dx*dx + dy*dy + dz*dz > .000025;
+            haveDirection = true;
+            viewX=x; viewY=y; viewZ=z;
+            return turn ? Math.Max(1000d/60, Interval-spare) : Interval;
+        }
 
         public void Dispatched(double at)
         {
@@ -45,6 +68,40 @@ namespace MineCome.Probes
         }
     }
 
+    // Windows SDK 10.0.28000 synchapi.h SetWaitableTimer (543..550),
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION / CreateWaitableTimerExW
+    // (639..654), winnt.h TIMER_MODIFY_STATE | SYNCHRONIZE. Use a private
+    // one-shot timer, never change the machine's clock resolution. A timed
+    // managed wait can otherwise turn a 1-2 ms poll into a whole 15 ms tick.
+    sealed class GameplayDeadline : WaitHandle
+    {
+        [DllImport("kernel32.dll", ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern SafeWaitHandle CreateWaitableTimerExW(IntPtr security, IntPtr name, uint flags, uint access);
+
+        [DllImport("kernel32.dll", ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetWaitableTimer(SafeWaitHandle timer, ref long due, int period,
+            IntPtr completion, IntPtr context, bool resume);
+
+        private GameplayDeadline(SafeWaitHandle handle) { SafeWaitHandle = handle; }
+        public static GameplayDeadline Open()
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134)) return null;
+            var handle = CreateWaitableTimerExW(IntPtr.Zero, IntPtr.Zero, 2, 0x00100002);
+            if (!handle.IsInvalid) return new GameplayDeadline(handle);
+            handle.Dispose();
+            return null;
+        }
+
+        public bool Arm(int milliseconds)
+        {
+            // Negative LARGE_INTEGER values are relative, in 100 ns units.
+            long due = -(long)milliseconds * TimeSpan.TicksPerMillisecond;
+            return SetWaitableTimer(SafeWaitHandle, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+        }
+    }
+
     // The validated snapshot remains authoritative. One per-run event lets a
     // first stride interrupt an idle or camera wait. A confirmed continuing stride
     // can also signal early in a mapped camera interval. No ordinary tick,
@@ -53,7 +110,11 @@ namespace MineCome.Probes
     {
         private readonly EventWaitHandle ready;
         private readonly WaitHandle[] waits;
-        private int wakes, timeouts;
+        private int wakes, timeouts, cameraInterrupts;
+        private readonly WaitHandle[] cameraWaits = new WaitHandle[3];
+        private readonly WaitHandle[] timedIdle, timedCamera;
+        private readonly GameplayDeadline clock;
+        private int timerWaits, timerFires;
         public GameplayPoseSignal(string run, WaitHandle cancellation)
         {
             if (run == null || run.Length != 32 || !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$"))
@@ -66,10 +127,28 @@ namespace MineCome.Probes
                 throw new IOException("First-stride event already in use.");
             }
             waits = new WaitHandle[] { cancellation, ready };
+            clock = GameplayDeadline.Open();
+            if (clock != null) {
+                timedIdle = new WaitHandle[] { cancellation, ready, clock };
+                timedCamera = new WaitHandle[] { cancellation, null, ready, clock };
+            }
+        }
+        // The managed timeout remains in place even if arming fails.
+        // A new relative deadline also resets a previous signal when
+        // a stride or camera won the last wait.
+        private int WaitEither(WaitHandle[] fallback, WaitHandle[] timed, int milliseconds)
+        {
+            if (timed == null || milliseconds <= 0 || !clock.Arm(milliseconds))
+                return WaitHandle.WaitAny(fallback, milliseconds);
+            timerWaits++;
+            int which = WaitHandle.WaitAny(timed, milliseconds);
+            if (which != timed.Length - 1) return which;
+            timerFires++;
+            return WaitHandle.WaitTimeout;
         }
         public void Wait(int milliseconds)
         {
-            int which = WaitHandle.WaitAny(waits, milliseconds);
+            int which = WaitEither(waits, timedIdle, milliseconds);
             if (which == 1) wakes++;
             else if (which == WaitHandle.WaitTimeout) timeouts++;
         }
@@ -80,8 +159,24 @@ namespace MineCome.Probes
             wakes++;
             return true;
         }
-        public object Counters() => new { wakes, timeouts };
-        public void Dispose() => ready.Dispose();
+        // The direct camera file can arrive from a game timer after
+        // HTTP has already completed. Keep cancellation first and read
+        // an arrived camera before consuming a simultaneous stride.
+        public bool WaitForCamera(WaitHandle camera, int milliseconds)
+        {
+            if (camera == null || milliseconds < 0 || milliseconds > 20)
+                throw new ArgumentException("Invalid camera wait");
+            cameraWaits[0] = waits[0];
+            cameraWaits[1] = camera;
+            cameraWaits[2] = ready;
+            if (timedCamera != null) timedCamera[1] = camera;
+            if (WaitEither(cameraWaits, timedCamera, milliseconds) != 2) return false;
+            wakes++;
+            cameraInterrupts++;
+            return true;
+        }
+        public object Counters() => new { wakes, timeouts, cameraInterrupts, timerWaits, timerFires };
+        public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 
     // One owner and at most one in-flight request. A console GET can change

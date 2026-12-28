@@ -84,7 +84,7 @@ try{
  $task=[MineCome.Tests.ExchangeEcho]::Start($dir,$run,$ask,$done,$read,$publish)
  $env:JAVA_HOME=$JavaHome
  $env:GRADLE_USER_HOME=Join-Path $root 'minecraft/.gradle-user-home'
- & (Join-Path $root 'minecraft/gradlew.bat') '-p' (Join-Path $root 'minecraft') --offline --console=plain gameplayExchangeTest "-PminecomeExchangeTestRun=$run" "-PminecomeExchangeHandoff=$handoffRun"
+ & (Join-Path $root 'minecraft/gradlew.bat') '-p' (Join-Path $root 'minecraft') --offline --console=plain --no-daemon --max-workers=2 gameplayExchangeTest "-PminecomeExchangeTestRun=$run" "-PminecomeExchangeHandoff=$handoffRun"
  if($LASTEXITCODE){throw 'Java exchange test failed.'}
  if(!$task.Wait(5000)){throw 'Echo worker did not finish.'}
  $stride.Wait(10)

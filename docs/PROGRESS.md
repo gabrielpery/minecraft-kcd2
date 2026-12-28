@@ -1,5 +1,31 @@
 # MineCome progress — 2026-12-28
 
+## Camera and movement waits
+
+A private Windows high-resolution timer now wakes the movement host for
+short waits. The managed timeout remains the fallback. Cancellation has
+priority. A ready camera is checked before consuming a simultaneous stride,
+and a stride can interrupt a direct camera wait. All player writes stay in
+the game-owned callback. Direct mapped turns may use up to 3.33 ms of earlier
+dispatch slack per sample. First steps draw from the same balance. There
+is still only one pending view and a 50 Hz long-run ceiling.
+
+**Isolated Windows measurements.** With the games closed,
+`Test-GameplayMovementHost.ps1 -MeasureWaits` alternated 48 samples of
+each timer per duration. A requested 2 ms wait measured 11.87 / 17.70 ms
+median / p95 with an ordinary event timeout and 2.46 / 2.69 ms with
+the worker. The 10 ms wait measured 10.30 / 21.54 and 10.32 / 10.39 ms
+respectively. System timer resolution varies with other running software.
+
+**Contracts and replay.** 196 movement host checks, the local HTTP and
+cross-process exchange tests passed. Replaying 63 prior dispatch intervals
+from `gameplay-kcd-20261227-202452-3ffe40f1f1184f76add6788703ca434e`
+with a simulated turn advanced 41 requests. The mean interval fell from
+22.60 to 20.69 ms. A fixed direction left all 63 unchanged. This replay
+holds publication time and scheduling overhead constant. The next live
+route reports timer, stride and turn counters separately. Neither the
+replay nor the Windows microbenchmark measures physical input to display.
+
 ## Pistons
 
 Minecraft's piston event supplies both the move list and the result.

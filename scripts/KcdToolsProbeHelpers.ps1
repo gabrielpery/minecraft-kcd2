@@ -43,18 +43,29 @@ namespace MineCome.Probes {
  // checks the run and sequence and awaits the entire HTTP exchange.
  public sealed class ViewReplySignal : IDisposable {
   readonly FileSystemWatcher watcher;
+  readonly System.Threading.AutoResetEvent arrival;
+  public System.Threading.WaitHandle Arrival => arrival;
   volatile TaskCompletionSource<bool> signal;
   public ViewReplySignal(string path) {
    watcher=new FileSystemWatcher(Path.GetDirectoryName(path),Path.GetFileName(path));
+   arrival=new System.Threading.AutoResetEvent(false);
    try {
     watcher.NotifyFilter=NotifyFilters.LastWrite | NotifyFilters.FileName;
     watcher.Changed+=Wake;
     watcher.Created+=Wake;
     watcher.EnableRaisingEvents=true;
-   } catch { watcher.Dispose(); throw; }
+   } catch { watcher.Dispose(); arrival.Dispose(); throw; }
   }
-  void Wake(object sender,FileSystemEventArgs args) { signal?.TrySetResult(true); }
-  public void Arm() { signal=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); }
+  void Wake(object sender,FileSystemEventArgs args) {
+   signal?.TrySetResult(true);
+   // A timer reply or a stride can wake the same worker after HTTP.
+   // FileSystemWatcher may already have queued a callback at shutdown.
+   try { arrival.Set(); } catch(ObjectDisposedException) {}
+  }
+  public void Arm() {
+   arrival.Reset();
+   signal=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+  }
   public bool Arrived(Task response) {
    // Wait for either signal, at most one camera interval. No polling,
    // no extra wait after HTTP and no open handle to the game's file.
@@ -70,7 +81,7 @@ namespace MineCome.Probes {
    if(pending.Task.Wait(milliseconds))signal=null;
    return true;
   }
-  public void Dispose() { watcher.Dispose(); }
+  public void Dispose() { watcher.Dispose(); arrival.Dispose(); }
  }
  public static class TcpOwner {
   const uint ProcessQueryLimitedInformation=0x1000;

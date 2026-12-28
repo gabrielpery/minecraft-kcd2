@@ -462,6 +462,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L
+        $viewTiming.AdvancedTurnViews=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -933,6 +934,7 @@ function Get-GameplayMovementWorker {
                 # during preparation. Never wait on a camera to send a pose.
                 $sampleAt=if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){$stopwatch.Elapsed.TotalMilliseconds}else{$elapsed}
                 $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
+                if($startView -and $stepCadence -and $sampleAt-$wire.LastViewAt -lt 20){$viewTiming.AdvancedTurnViews++}
                 if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
                     # An ordinary level start can spend up to 10 ms of prior
                     # dispatch slack to share its command with a fresh sample.
@@ -1003,6 +1005,13 @@ function Get-GameplayMovementWorker {
                             if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
                             $views++
                         }
+                        if($stepCadence){
+                            $viewInterval=20.0
+                            if($published -and $accepted.Timing['Direct'] -and !$viewTiming.LogReplies){
+                                $forward=$r.camera_forward
+                                $viewInterval=$stepCadence.AfterView($stopwatch.Elapsed.TotalMilliseconds,$forward.x,$forward.y,$forward.z)
+                            }
+                        }
                         $publishedUtc=if($published){[Math]::Max($viewPublicationUtc,$aimPublicationUtc)}else{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
                         $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
                         $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
@@ -1054,6 +1063,14 @@ function Get-GameplayMovementWorker {
                         $pendingViewRequest.LastFlushAt=$stopwatch.Elapsed.TotalMilliseconds
                         continue
                     }
+                    if($directWait -and $staged.Signal -and $poseSignal -and $until-$stopwatch.Elapsed.TotalMilliseconds -ge 167){
+                        # A first stride arriving inside this two millisecond
+                        # wait need not sit behind the next file poll. The same
+                        # request, cutoff and cancellation still own dispatch.
+                        if($poseSignal.WaitForCamera($staged.Signal.Arrival,2) -and
+                           $until-$stopwatch.Elapsed.TotalMilliseconds -ge 165){continue movementPass}
+                        continue
+                    }
                     if($directWait -and $staged.Signal -and $staged.Signal.WaitAfterResponse(2)){continue}
                     if($quickPoll){Wait-GameplayMovementTick $cancelWait 2}
                     else{Wait-GameplayMovementTick $cancelWait 5}
@@ -1064,7 +1081,7 @@ function Get-GameplayMovementWorker {
                 # Return through the outer pose/cancellation pass immediately;
                 # its pending-receipt loop retains a bounded polling wait.
                 # Allow the next pose/terrain read to start just before the
-                # direct sample is due. Keep 20 ms between regular samples.
+                # direct sample is due. A turn can use prior dispatch slack.
                 # Never spin or hold an available pose for a view.
                 if($null -eq $pendingViewRequest){
                     $idleMs=10

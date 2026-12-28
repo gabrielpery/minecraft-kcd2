@@ -14,7 +14,9 @@ Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Keep the same heading for comparisons.
 For the client alone, the [independent timer](PROGRESS.md#guest-walking-latency)
 measured 25 ms to the first changed position at the median and 49 ms
-at p95. Recheck the camera with both games before comparing.
+at p95. The next live route reports `KCD_START_WAKE` with the
+[worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).
+Check these against the same route before claiming an in-game gain.
 
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world

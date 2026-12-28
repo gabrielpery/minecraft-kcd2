@@ -255,6 +255,11 @@ if($extended){
         $count=$joined.Count
         if($count){
             Write-Output "KCD_START_MATCHES transport=$(if($v.memory_bridge){'memory'}else{'files'}) count=$count paired=$(@($joined|Where-Object paired).Count) deferred=$($hostState.Terminal.deferred_step_views) same_tick=$($hostState.Terminal.same_tick_step_views)"
+            $timing=$hostState.ViewTiming
+            if($timing.PSObject.Properties['AdvancedTurnViews'] -and $timing.PSObject.Properties['PoseWake']){
+                $wake=$timing.PoseWake
+                Write-Output "KCD_START_WAKE turn_samples_advanced=$($timing.AdvancedTurnViews) step_samples_advanced=$($timing.AdvancedStepViews) pose_wakes=$($wake.wakes) during_camera_wait=$($wake.cameraInterrupts) timer_arms=$($wake.timerWaits) timer_fires=$($wake.timerFires)"
+            }
             foreach($field in 'server','host','next_camera','sample_age'){
                 $values=@($joined.$field|Sort-Object)
                 $median=($values[[int][math]::Floor(($count-1)/2)]+$values[[int][math]::Floor($count/2)])/2.0

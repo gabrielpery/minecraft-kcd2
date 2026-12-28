@@ -1,6 +1,7 @@
 #Requires -Version 7.3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Standalone pose-file and worker transport fixture; no game or network calls.
+param([switch]$MeasureWaits)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
@@ -119,6 +120,36 @@ try{
         Require (!$cadence.Pair($dispatch,$step,$x,2,$z,($kind -ne 'special'))) "Invalid stride advance for $kind"
     }
     $passed++
+    $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+    $cadence.Dispatched(0)
+    Require ($cadence.AfterView(11,1,0,0) -eq 20) 'A first camera cannot establish a turn.'
+    $cadence.Dispatched(20)
+    Require ($cadence.AfterView(30,0,1,0) -eq 20) 'A turn cannot accelerate without previous dispatch credit.'
+    $cadence.Dispatched(43)
+    Require ($cadence.AfterView(53,0,0,1) -eq 17) 'A vertical turn could not recover a late delivery.'
+    $cadence.Dispatched(60)
+    Require ($cadence.AfterView(67,1,0,0) -eq 20) 'A second turn reused the preceding credit.'
+    $cadence.Dispatched(90)
+    Require ($cadence.AfterView(98,1,.001,0) -eq 20) 'Stable camera noise accelerated a view.'
+    $cadence.Dispatched(110)
+    Require ($cadence.AfterView(118,0,1,0) -eq 1000.0/60) 'A rapid turn exceeded the frame budget.'
+    $cadence.Dispatched(130)
+    Require ($cadence.AfterView(151,1,0,0) -eq 20) 'A stalled reply triggered a burst.'
+    $cadence.Dispatched(155)
+    Require ($cadence.AfterView(159,0,1,0) -eq 20) 'Old direction survived the stalled reply.'
+    $cadence.Dispatched(175)
+    Require ($cadence.AfterView(181,[double]::NaN,0,1) -eq 20) 'A malformed camera contributed to turn timing.'
+    $at=0.0;$fast=0
+    $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+    for($i=0;$i -lt 1000;$i++){
+        $cadence.Dispatched($at)
+        $gap=$cadence.AfterView(($at+10),[Math]::Sin($i*.03),[Math]::Cos($i*.03),0)
+        if($gap -lt 20){$fast++}
+        if($gap -lt 1000.0/60 -or $gap -gt 20 -or $at+$gap+.000001 -lt ($i+1)*20){throw 'Turn cadence violated per-frame or long-run budget.'}
+        $at+=$gap+($i%7)*.5
+    }
+    Require ($fast -gt 500) 'Sustained turns did not use actual prior dispatch slack.'
+    $passed+=10
     $tracker.AddPose(100,102,104, 5,3)
     $tracker.AddPose(150,153,154, 5,3)
     $tracker.AddPose(200,204,209, 5.004,3.12,$true)
@@ -146,13 +177,55 @@ try{
             Require (!$wake.TryTake()) 'Empty camera poll manufactured a stride.'
             [void]$writer.Set();[void]$writer.Set()
             Require ($wake.TryTake() -and !$wake.TryTake()) 'Camera wait did not consume one coalesced stride.'
-            $cts.Cancel();[void]$writer.Set();$wake.Wait(25)
-            Require (!$wake.TryTake()) 'Camera wait consumed a stride after cancellation.'
-            $counts=$wake.Counters()
-            Require ($counts.wakes -eq 2 -and $counts.timeouts -eq 1) 'Stride probes changed idle timeout or cancellation accounting.'
+            $camera=[Threading.AutoResetEvent]::new($false)
+            try{
+                Refuses {$wake.WaitForCamera($camera,-1)}
+                Refuses {$wake.WaitForCamera($camera,21)}
+                Require (!$wake.WaitForCamera($camera,1)) 'Camera timeout manufactured a stride.'
+                [void]$writer.Set();[void]$camera.Set()
+                Require (!$wake.WaitForCamera($camera,2) -and !$camera.WaitOne(0)) 'A ready camera was delayed behind a stride.'
+                Require ($wake.WaitForCamera($camera,2) -and !$wake.TryTake()) 'The simultaneous stride was lost or replayed.'
+                $cts.Cancel();[void]$writer.Set();[void]$camera.Set()
+                Require (!$wake.WaitForCamera($camera,2) -and $camera.WaitOne(0)) 'A cancellation consumed the waiting camera.'
+                $wake.Wait(25)
+                Require (!$wake.TryTake() -and $writer.WaitOne(0)) 'Camera wait consumed a stride after cancellation.'
+                $counts=$wake.Counters()
+                Require ($counts.wakes -eq 3 -and $counts.timeouts -eq 1 -and $counts.cameraInterrupts -eq 1) 'Stride probes changed idle timeout or cancellation accounting.'
+                $passed+=6
+            }finally{$camera.Dispose()}
         }finally{if($writer){$writer.Dispose()};$wake.Dispose();$cts.Dispose()}
         Refuses {[Threading.EventWaitHandle]::OpenExisting($name)}
         $passed+=7
+    }
+    if($MeasureWaits -and $IsWindows){
+        # An idle worker and identical deadlines on this Windows host.
+        # Keep the measurement separate from assertions and game timing.
+        $source=[Threading.CancellationTokenSource]::new()
+        $timer=[MineCome.Probes.GameplayPoseSignal]::new([guid]::NewGuid().ToString('N'),$source.Token.WaitHandle)
+        $replySignal=[Threading.AutoResetEvent]::new($false)
+        try{
+            foreach($ms in 1,2,5,10){
+                $a=[Collections.Generic.List[double]]::new()
+                $b=[Collections.Generic.List[double]]::new()
+                $watch=[Diagnostics.Stopwatch]::new()
+                for($i=-4;$i -lt 96;$i++){
+                    $ordinary=(($i+5)%4 -lt 2)
+                    $watch.Restart()
+                    if($ordinary){$null=$replySignal.WaitOne($ms)}
+                    elseif($ms -eq 2){$null=$timer.WaitForCamera($replySignal,$ms)}
+                    else{$timer.Wait($ms)}
+                    $watch.Stop()
+                    if($i -ge 0){
+                        if($ordinary){$a.Add($watch.Elapsed.TotalMilliseconds)}
+                        else{$b.Add($watch.Elapsed.TotalMilliseconds)}
+                    }
+                }
+                $a.Sort();$b.Sort()
+                Write-Output ('HOST_WAIT target_ms={0} samples=48 ordinary_p50={1:F3} ordinary_p95={2:F3} worker_p50={3:F3} worker_p95={4:F3}' -f $ms,$a[23],$a[45],$b[23],$b[45])
+            }
+            $stats=$timer.Counters()
+            Write-Output "HOST_TIMER armed=$($stats.timerWaits) fired=$($stats.timerFires) no_games=true"
+        }finally{$replySignal.Dispose();$timer.Dispose();$source.Dispose()}
     }
     $tracker.Add(100020,100025,100028,0)
     $partial=$tracker.Run()

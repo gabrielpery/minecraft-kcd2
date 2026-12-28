@@ -249,6 +249,10 @@ To check a restart, add `-FirstEvidenceDirectory` with the first
 and the same disposable instance. `-KeepTestWorld` leaves that KCD2
 process open for a scripted route after saving.
 
+Run `./scripts/Test-GameplayMovementHost.ps1 -MeasureWaits` in PowerShell 7
+to compare ordinary Windows waits with the movement worker on your PC.
+It runs without either game. The private timer needs no system setting.
+
 To isolate the guest, run `./scripts/Test-GameplayMovement.ps1 -MeasureStarts`.
 It starts one disposable Minecraft world, queues 48 one-tick walks from
 rest on a separate timer, then checks the first client displacement and
