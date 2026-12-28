@@ -7,6 +7,13 @@ import java.util.*;
  * so saved ownership validation also runs in the offline protocol tests.
  */
 public final class GameplayBlocksPalette {
+    // Yarn 1.21.1+build.3 LadderBlock.appendProperties and getPlacementState.
+    // The captured world has no water authority. Keep the dry orientations.
+    private static final Set<String> LADDERS=Set.of(
+            "minecraft:ladder[facing=north,waterlogged=false]",
+            "minecraft:ladder[facing=south,waterlogged=false]",
+            "minecraft:ladder[facing=east,waterlogged=false]",
+            "minecraft:ladder[facing=west,waterlogged=false]");
     private static final Set<String> PLAIN;
     private static final Set<String> AXIS;
     private static final Set<String> SLABS;
@@ -169,9 +176,9 @@ public final class GameplayBlocksPalette {
         return WIRE+"[east="+east+",north="+north+",power="+power+",south="+south+",west="+west+"]";
     }
     private GameplayBlocksPalette(){}
-    public static boolean supportsBlock(String id){return id!=null&&(GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
+    public static boolean supportsBlock(String id){return id!=null&&(id.equals("minecraft:ladder")||GameplayHinges.IDS.contains(id)||SWITCH_IDS.contains(id)||id.equals(WIRE)||id.equals(REPEATER)||id.equals("minecraft:redstone_lamp")||FURNACE_IDS.contains(id)||ANVIL_IDS.contains(id)||id.equals("minecraft:grindstone")||id.equals("minecraft:barrel")||id.equals("minecraft:tnt")||PLAIN.contains(id)||AXIS.contains(id)||SLABS.contains(id)||STAIRS.contains(id)||FENCES.contains(id)||WALLS.contains(id));}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         for(var value:List.of("x","y","z")){
             var suffix="[axis="+value+"]";
             if(state.endsWith(suffix)&&AXIS.contains(state.substring(0,state.length()-suffix.length())))return true;
@@ -182,6 +189,7 @@ public final class GameplayBlocksPalette {
                 FENCES.contains(block)&&FENCE_SUFFIXES.contains(suffix)||WALLS.contains(block)&&WALL_SUFFIXES.contains(suffix);}
         return false;
     }
+    static boolean ladderState(String state){return state!=null&&LADDERS.contains(state);}
     public static boolean furnaceState(String state){return state!=null&&FURNACE_STATES.contains(state);}
     public static boolean barrelState(String state){return state!=null&&BARREL_STATES.contains(state);}
     public static boolean grindstoneState(String state){return state!=null&&GRINDSTONE_STATES.contains(state);}
@@ -236,5 +244,5 @@ public final class GameplayBlocksPalette {
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
     static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||containerState(state);}
     public static boolean sameContainer(String before,String after){return sameFurnace(before,after)||sameBarrel(before,after);}
-    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
+    public static Set<String> blockIds(){var all=new TreeSet<>(PLAIN);all.addAll(AXIS);all.addAll(SLABS);all.addAll(STAIRS);all.addAll(FENCES);all.addAll(GameplayHinges.IDS);all.addAll(WALLS);all.addAll(FURNACE_IDS);all.addAll(ANVIL_IDS);all.addAll(SWITCH_IDS);all.add("minecraft:ladder");all.add(WIRE);all.add(REPEATER);all.add("minecraft:redstone_lamp");all.add("minecraft:grindstone");all.add("minecraft:barrel");all.add("minecraft:tnt");return Collections.unmodifiableSet(all);}
 }

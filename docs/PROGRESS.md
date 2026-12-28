@@ -1,5 +1,15 @@
 # MineCome progress — 2026-12-28
 
+## Climbing
+
+Play accepts all four dry ladder orientations and verifies the actual
+backing block selected by Minecraft. In `scripts/Test-GameplayLadders.ps1`,
+real Survival Minecraft placed two stones and two ladders, walked up,
+held at Y 65.3304 on client and server while sneaking, then slid to Y 64.
+No flight, position or velocity writes were used. The save tests keep
+all four orientations and reject malformed, wet or reoriented states.
+KCD2 camera follow during a climb remains unverified.
+
 ## Offhand and dropping items
 
 Play accepts F for a vanilla hand swap, Q for one item and Ctrl+Q for the

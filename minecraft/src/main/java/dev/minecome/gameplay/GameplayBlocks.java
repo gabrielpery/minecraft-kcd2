@@ -9,6 +9,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.LadderBlock;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.enums.DoubleBlockHalf;
@@ -374,6 +375,7 @@ public final class GameplayBlocks {
             case "unsupported_placement_state" -> "Try a different orientation or support.";
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
+            case "ladder_requires_support" -> "Attach a ladder to the side of a solid block.";
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
             case "terrain_hit_outside_capture", "outside_build_coverage_or_reach" -> "Move closer or wait for the ground to load.";
@@ -1124,6 +1126,10 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
+        if(item.getBlock()==Blocks.LADDER){
+            if(selected.ground())throw new IllegalArgumentException("ladder_requires_support");
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_ladder_override");
+        }
         if(item.getBlock() instanceof DoorBlock){
             // Yarn 1.21.1+build.3 TallBlockItem.place (0..57) clears the
             // upper cell before BlockItem.place. Never replace a different
@@ -1159,6 +1165,16 @@ public final class GameplayBlocks {
         if(!context.canPlace())throw new IllegalArgumentException("occupied_target");
         var state=item.getBlock().getPlacementState(context);
         if(state==null||!state.canPlaceAt(player.getWorld(),context.getBlockPos())||!player.getWorld().canPlace(state,context.getBlockPos(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");
+        if(state.isOf(Blocks.LADDER)){
+            // Inspected LadderBlock.canPlaceAt and getPlacementState in
+            // Yarn 1.21.1+build.3. A side other than the one clicked can
+            // win the vanilla direction search, so check the actual backing.
+            var backing=selected.target().offset(state.get(LadderBlock.FACING).getOpposite());
+            var owned=build.states.get(cell(backing));
+            if(owned==null||!GameplayChunks.loaded(player.getWorld(),backing)||
+                    !owned.equals(state(player.getWorld(),backing)))
+                throw new IllegalArgumentException("ladder_requires_support");
+        }
         if(state.getBlock() instanceof DoorBlock){
             // DoorBlock.onPlaced (0..23) writes a copy with only HALF
             // changed. Check collisions with both panels before dispatch.

@@ -654,6 +654,10 @@ panel can open a wooden or copper door. Power either half to operate an iron
 door. Breaking either panel removes both. Use `scripts/Test-GameplayDoors.ps1`
 for the isolated placement, power and save recovery check.
 
+Attach a ladder to the solid side of a block you placed. Walk into the
+ladder to climb, hold Shift to stay at the current height and let go of
+both to slide down. The current terrain supports dry ladders.
+
 Wooden fence gates fit into adjacent walls and open in the direction of use.
 Place dry trapdoors on the upper or lower half of a block face. Right-click to
 open wooden gates and wood or copper trapdoors. Sneak with a block in hand

@@ -297,7 +297,7 @@ The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) ad
 an initial palette of solid blocks, including planks, oriented logs, wool,
 concrete, masonry, crafting tables, enchanting tables, bookshelves, anvils,
 grindstones, smithing tables, furnaces, blast furnaces, smokers, barrels,
-dry slabs and stairs, fences, gates, doors, trapdoors, walls, buttons, levers, redstone blocks, lamps
+dry slabs and stairs, fences, gates, doors, trapdoors, ladders, walls, buttons, levers, redstone blocks, lamps
 and redstone dust. Right-click a wooden gate, wooden
 or copper door, or wooden or copper trapdoor to toggle it. Iron panels
 need redstone. A full-height door uses two cells. Place dust on solid Minecraft supports. See

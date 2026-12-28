@@ -128,6 +128,7 @@ public final class GameplayBlocksTests {
         grindstoneOwnershipTests(root);
         smithingOwnershipTests(root);
         redstoneOwnershipTests(root);
+        ladderOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
@@ -347,6 +348,31 @@ public final class GameplayBlocksTests {
         var unknown=new GameplayBlocks.Aim(1,1,eye,direction,4.5,false,-1,false);
         check(!GameplayBlocks.terrainPrecedesBlock(1,unknown,3),"Unknown native obstruction cannot become a ground placement");
         check(!GameplayBlocks.terrainPrecedesBlock(1,ground,Double.NaN),"Invalid Minecraft distance cannot prefer terrain");
+    }
+    private static void ladderOwnershipTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("ladder-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        check(GameplayBlocksPalette.supportsBlock("minecraft:ladder")&&GameplayBlocksPalette.blockIds().contains("minecraft:ladder"),
+                "Ladder item is admitted");
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        layout.put(new GameplayBlocksLedger.Cell(0,64,0),"minecraft:stone");
+        for(String face:List.of("north","east","south","west")){
+            String state="minecraft:ladder[facing="+face+",waterlogged=false]";
+            check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksLedger.canReconcileChange(state,state,true),
+                    "Dry ladder supported: "+face);
+            check(!GameplayBlocksLedger.canReconcileChange(state,"minecraft:stone",false)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:stone",state,false),"A ladder cannot silently change type");
+            layout.put(new GameplayBlocksLedger.Cell(face.equals("west")?-1:face.equals("east")?1:0,64,
+                    face.equals("north")?-1:face.equals("south")?1:0),state);
+        }
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Dry ladders survive reopening");
+        for(String bad:List.of("minecraft:ladder","minecraft:ladder[facing=up,waterlogged=false]",
+                "minecraft:ladder[facing=east]","minecraft:ladder[facing=west,waterlogged=true]",
+                "minecraft:ladder[waterlogged=false,facing=west]","minecraft:ladder[facing=west,waterlogged=false,extra=0]")){
+            check(!GameplayBlocksPalette.supportsState(bad),"Invalid ladder rejected: "+bad);
+            reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(1,64,0),bad)),"Cannot persist invalid ladder");
+        }
     }
     private static void redstoneOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("redstone-instance/saves"),root);
