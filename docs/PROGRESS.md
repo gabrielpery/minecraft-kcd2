@@ -15,9 +15,19 @@ Plain creeper, skeleton, zombie and spider eggs use the existing
 collision, targeting and entity rendering paths. The projectile layer
 accepts arrows of tracked skeletons as well as pillagers.
 
-Source and build checks passed, including 153,333 block, 444 combat
-and 326 movement checks. Isolated client trials and a live KCD2 check
-are pending.
+Real Minecraft trials on disposable saves passed on 28 December.
+`Test-GameplayPoweredTnt.ps1` at 15:57:02 UTC verified three placements,
+two powered fuses and two explosions. The source was removed by hand and
+the world cleared at tick 87. In `Test-GameplayCreeper.ps1` at 15:57:50,
+the mob detonated, destroyed glass and started a 22-tick chain fuse.
+The real cause remained the creeper. The delayed bridge replay at 15:58:29
+prepared and committed all ten charges. No paused fuses or pixels remained.
+
+`Test-GameplayRaid.ps1 -Skeleton` at 15:59:09 observed the bow draw,
+matched the arrow at launch, render and impact and measured 20 to 16
+health in Survival. The controlled night check excludes unrelated wild
+spawns. Spiders and zombies are build-checked. These trials did not
+launch KCD2.
 
 ## Sugar cane and paper supplies
 

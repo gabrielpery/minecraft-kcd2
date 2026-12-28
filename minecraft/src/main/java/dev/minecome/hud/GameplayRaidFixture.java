@@ -209,7 +209,7 @@ public final class GameplayRaidFixture {
         return actor.getType()==(skeleton?EntityType.SKELETON:EntityType.PILLAGER);
     }
     private boolean expectedArrow(ArrowEntity arrow){
-        return arrow.isShotFromCrossbow()==!skeleton;
+        return arrow.isShotFromCrossbow()==(weapon==Items.CROSSBOW);
     }
     private boolean charging(HostileEntity actor){
         if(!actor.getMainHandStack().isOf(weapon))return false;
