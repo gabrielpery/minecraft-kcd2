@@ -139,7 +139,7 @@ public final class GameplayWireTests {
         check(c.active(0)==GameplayRenderEntities.ALL);
         c.change(0,1); // player
         check(c.active(1)==0&&c.active(2)==GameplayRenderEntities.ALL);
-        for(int bit=1;bit<=16;bit<<=1){
+        for(int bit=1;bit<=GameplayRenderEntities.MOB;bit<<=1){
             c.change(bit,1);c.change(bit,1);
             check(c.active(3)==bit);
             c.change(bit,-1);check(c.active(2)==bit);

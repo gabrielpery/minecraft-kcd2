@@ -1912,6 +1912,26 @@ Both automatic storage checks pass, including exact saved contents and mining
 drops. The native run recorded 160 composition/reprojection advances during the
 storage dwell; see [the evidence](PROGRESS.md#persistent-storage-barrels).
 
+## Livestock
+
+Select a plain cow, mooshroom, sheep, pig, chicken, rabbit or goat egg.
+Right-click clear captured ground or the face of a placed block with
+enough room for the animal. In Survival you can get a cow egg with
+`/give @s minecraft:cow_spawn_egg`. Use `/give @s minecraft:bucket`
+for an empty bucket. Aim at an adult cow and right-click to milk it.
+
+Left-click to attack. Right-click a matching animal with food, a bucket,
+shears, a bowl or a matching egg to request its usual Minecraft action.
+Minecraft decides the result and saves each animal. Animals in front of
+a block take targeting priority. A nearer wall still blocks the hit,
+including when it obscures the third-person camera.
+
+The guest draws up to 64 tracked vanilla mobs within 48 blocks in the
+main view. The superflat world beneath captured terrain is excluded.
+Riding, automatic populating of the KCD2 landscape and custom entity
+data on eggs are outside the current support. See the [Survival
+test](PROGRESS.md#livestock).
+
 ## Dropped items and Survival pickup
 
 The WorldBlocks profile also supports crafting tables; see

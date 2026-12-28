@@ -123,6 +123,7 @@ public final class GameplaySession {
     private GameplayFurnaceFixture furnaceFixture;
     private GameplayBrewingFixture brewingFixture;
     private GameplayChestFixture chestFixture;
+    private GameplayMobFixture mobFixture;
     private GameplayStorageFixture storageFixture;
     private GameplayEnchantingFixture enchantingFixture;
     private GameplayAnvilFixture anvilFixture;
@@ -139,6 +140,9 @@ public final class GameplaySession {
     private final boolean nativeCraftingCheck=Boolean.getBoolean("minecome.gameplayCraftingCheck");
     private GameplayDropsFixture dropsFixture;
     private final boolean nativeDropsCheck=Boolean.getBoolean("minecome.gameplayDropsCheck");
+    private int renderedMobs;
+    private java.util.List<GameplayMobRenderer.Mob> renderedMobDetails=java.util.List.of();
+    private long mobRenderFrames;
     private int renderedDroppedItems; private long droppedItemRenderFrames;
     private int renderedExperienceOrbs,renderedFallingAnvils;
     private long experienceOrbFrames;
@@ -338,7 +342,7 @@ public final class GameplaySession {
                 inputTick(client);
                 if(stopping)return;
             }
-            if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(brewingFixture!=null)brewingFixture.beforeTick(client);if(chestFixture!=null)chestFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(smithingFixture!=null)smithingFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(redstoneFixture!=null)redstoneFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
+            if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(brewingFixture!=null)brewingFixture.beforeTick(client);if(mobFixture!=null)mobFixture.beforeTick(client);if(chestFixture!=null)chestFixture.beforeTick(client);if(storageFixture!=null)storageFixture.beforeTick(client);if(enchantingFixture!=null)enchantingFixture.beforeTick(client);if(anvilFixture!=null)anvilFixture.beforeTick(client);if(grindstoneFixture!=null)grindstoneFixture.beforeTick(client);if(smithingFixture!=null)smithingFixture.beforeTick(client);if(craftingFixture!=null)craftingFixture.beforeTick(client);if(dropsFixture!=null)dropsFixture.beforeTick(client);if(foodFixture!=null)foodFixture.beforeTick(client);if(playerFixture!=null)playerFixture.beforeTick(client);if(connectedFixture!=null)connectedFixture.beforeTick(client);if(redstoneFixture!=null)redstoneFixture.beforeTick(client);if(shapeWalkingFixture!=null)shapeWalkingFixture.beforeTick(client);if(depthFixture!=null)depthFixture.beforeTick(client);if(shapesFixture!=null)shapesFixture.beforeTick(client);if(worldBlocksFixture!=null)worldBlocksFixture.beforeTick(client);if(handsFixture!=null)handsFixture.beforeTick(client);if(elytraFixture!=null)elytraFixture.beforeTick(client);if(flightFixture!=null)flightFixture.beforeTick(client);if(chatFixture!=null)chatFixture.beforeTick(client);if(terrainFixture!=null)terrainFixture.beforeTick(client);if(blocksFixture!=null)blocksFixture.beforeTick(client);if(movementFixture!=null)movementFixture.beforeTick(client);movement.beforeTick(client,System.nanoTime());if(blocks!=null)blocks.beforeTick(client,blockAuthorityFresh());}
         catch(Exception e){requestStop(client,"movement_failure",e.toString());}
     }
     private boolean reconcileRespawn(MinecraftClient client){
@@ -536,6 +540,11 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"chest_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
+                        if(fixtureMode.equals("mobs")||fixtureMode.equals("mobs-resume"))
+                            mobFixture=new GameplayMobFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
+                                fixtureResult=proof.deepCopy();
+                                requestStop(MinecraftClient.getInstance(),"mobs_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
+                            });
                         if(nativeStorageCheck||fixtureMode.startsWith("storage"))storageFixture=new GameplayStorageFixture(nativeStorageCheck?"storage-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"storage_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeEnchantingCheck||fixtureMode.startsWith("enchanting"))enchantingFixture=new GameplayEnchantingFixture(nativeEnchantingCheck?"enchanting-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"enchanting_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeAnvilCheck||fixtureMode.startsWith("anvil"))anvilFixture=new GameplayAnvilFixture(nativeAnvilCheck?"anvil-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"anvil_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
@@ -583,7 +592,7 @@ public final class GameplaySession {
                 if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
                 if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -645,6 +654,7 @@ public final class GameplaySession {
             if(furnaceFixture!=null&&!stopping){if(nativeFurnaceCheck)furnaceFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else furnaceFixture.tick(client);}
             if(brewingFixture!=null&&!stopping)brewingFixture.tick(client);
             if(chestFixture!=null&&!stopping)chestFixture.tick(client);
+            if(mobFixture!=null&&!stopping)mobFixture.tick(client);
             if(storageFixture!=null&&!stopping){if(nativeStorageCheck)storageFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else storageFixture.tick(client);}
             if(enchantingFixture!=null&&!stopping){if(nativeEnchantingCheck)enchantingFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else enchantingFixture.tick(client);}
             if(anvilFixture!=null&&!stopping){if(nativeAnvilCheck)anvilFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else anvilFixture.tick(client);}
@@ -686,6 +696,7 @@ public final class GameplaySession {
         if(furnaceFixture!=null)captureObservers.add(furnaceFixture::captured);
         if(brewingFixture!=null)captureObservers.add(brewingFixture::captured);
         if(chestFixture!=null)captureObservers.add(chestFixture::captured);
+        if(mobFixture!=null)captureObservers.add(mobFixture::captured);
         if(storageFixture!=null)captureObservers.add(storageFixture::captured);
         if(enchantingFixture!=null)captureObservers.add(enchantingFixture::captured);
         if(anvilFixture!=null)captureObservers.add(anvilFixture::captured);
@@ -775,7 +786,7 @@ public final class GameplaySession {
                     ui.apply(client,event);
                     if(nativeAnvilCheck&&anvilFixture!=null)anvilFixture.nativeEdit(event);
                 }
-                else if(blocks!=null&&(event.kind()==7||event.kind()==8)){if(combat==null||!combat.event(client,event))blocks.event(client,event);}
+                else if(blocks!=null&&(event.kind()==7||event.kind()==8)){if(combat==null||!combat.event(client,event))blocks.event(client,event,combat);}
                 else if(movement!=null&&event.kind()<=2&&GameplayMovementKeys.movement(event.code())){
                     if(flightMode||HudMovementKeys.movement(event.code()))movement.event(client,event,System.nanoTime());
                 }
@@ -924,6 +935,7 @@ public final class GameplaySession {
         else if(s.furnaceFixture!=null&&s.standalone){view=s.furnaceFixture.view();ray=s.furnaceFixture.renderAim();}
         else if(s.brewingFixture!=null&&s.standalone){view=s.brewingFixture.view();ray=s.brewingFixture.renderAim();}
         else if(s.chestFixture!=null&&s.standalone){view=s.chestFixture.view();ray=s.chestFixture.renderAim();}
+        else if(s.mobFixture!=null&&s.standalone){view=s.mobFixture.view();ray=s.mobFixture.renderAim();}
         else if(s.storageFixture!=null&&s.standalone){view=s.storageFixture.view();ray=s.storageFixture.renderAim();}
         else if(s.enchantingFixture!=null&&s.standalone){view=s.enchantingFixture.view();ray=s.enchantingFixture.renderAim();}
         else if(s.anvilFixture!=null&&s.standalone){view=s.anvilFixture.view();ray=s.anvilFixture.renderAim();}
@@ -991,6 +1003,8 @@ public final class GameplaySession {
         s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
         s.playerFrameRendered=result.playerRendered();
         s.renderedExperienceOrbs=result.experienceOrbs();
+        s.renderedMobs=result.mobs();s.renderedMobDetails=result.mobDetails();
+        if(s.renderedMobs>0)s.mobRenderFrames++;
         s.renderedFallingAnvils=result.fallingAnvils();
         s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();
         s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();
@@ -1040,7 +1054,7 @@ public final class GameplaySession {
         return result;
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
-    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedExperienceOrbs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedProjectiles==0&&!playerFrameRendered;}
+    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedExperienceOrbs==0&&renderedMobs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedProjectiles==0&&!playerFrameRendered;}
     public static void handRenderCompleted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){s.handFrameRendered=true;s.handRenderPasses++;}}
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
@@ -1077,7 +1091,7 @@ public final class GameplaySession {
         }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
-        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
+        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         frameWorldCamera=null;worldLayers.beginFrame();
         worldLayers.clearCurrentColour();
     }
@@ -1090,7 +1104,7 @@ public final class GameplaySession {
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
         finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
-    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
+    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
@@ -1127,6 +1141,17 @@ public final class GameplaySession {
             meta.addProperty("experience_orb_render_count",renderedExperienceOrbs);
             meta.addProperty("falling_anvil_render_count",renderedFallingAnvils);
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
+            meta.addProperty("world_mobs",renderedMobs);
+            if(mobFixture!=null){
+                var details=new com.google.gson.JsonArray();
+                for(var actor:renderedMobDetails){
+                    var entry=new JsonObject();
+                    entry.addProperty("id",actor.id().toString());entry.addProperty("type",actor.type());
+                    entry.addProperty("x",actor.x());entry.addProperty("y",actor.y());entry.addProperty("z",actor.z());
+                    entry.addProperty("health",actor.health());details.add(entry);
+                }
+                meta.add("world_mob_details",details);
+            }
             meta.addProperty("tnt_render_count",renderedTnt);
             meta.addProperty("projectile_render_count",renderedProjectiles);
             GameplayFrameDetails.add(meta,renderedDropDetails,renderedTntDetails,renderedProjectileDetails);
@@ -1151,6 +1176,7 @@ public final class GameplaySession {
         if(furnaceFixture!=null){var stage=furnaceFixture.captureStage();if(stage!=null)meta.addProperty("furnace_fixture_stage",stage);}
         if(brewingFixture!=null){var stage=brewingFixture.captureStage();if(stage!=null)meta.addProperty("brewing_fixture_stage",stage);}
         if(chestFixture!=null){var stage=chestFixture.captureStage();if(stage!=null)meta.addProperty("chest_fixture_stage",stage);}
+        if(mobFixture!=null){var stage=mobFixture.captureStage();if(stage!=null)meta.addProperty("mob_fixture_stage",stage);}
         if(storageFixture!=null){var stage=storageFixture.captureStage();if(stage!=null)meta.addProperty("storage_fixture_stage",stage);}
         if(enchantingFixture!=null){var stage=enchantingFixture.captureStage();if(stage!=null)meta.addProperty("enchanting_fixture_stage",stage);}
         if(anvilFixture!=null){var stage=anvilFixture.captureStage();if(stage!=null)meta.addProperty("anvil_fixture_stage",stage);}
@@ -1214,6 +1240,7 @@ public final class GameplaySession {
         e.addProperty("world_blocks_enabled",worldBlocksMode);e.addProperty("world_block_render_frames",worldBlockFrames);e.addProperty("world_outline_render_frames",worldOutlineFrames);e.addProperty("hands_enabled",handsMode);e.addProperty("hand_render_starts",handRenderStarts);e.addProperty("hand_render_passes",handRenderPasses);e.addProperty("hand_captured_frames",handCapturedFrames);
         e.addProperty("experience_orb_render_frames",experienceOrbFrames);
         e.addProperty("dropped_item_render_frames",droppedItemRenderFrames);
+        e.addProperty("mob_render_frames",mobRenderFrames);
         e.addProperty("tnt_render_frames",tntRenderFrames);
         e.addProperty("projectile_render_frames",projectileRenderFrames);
         e.addProperty("player_render_frames",playerRenderFrames);e.addProperty("native_perspective_connected",nativePerspectiveObserved);
@@ -1272,7 +1299,7 @@ public final class GameplaySession {
             Files.writeString(temporary,notice.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
             Files.move(temporary,directory.getParent().resolve("gameplay-stopping.json"),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         }catch(Exception e){if(failure==null)failure="Stop notice: "+e;}
-        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(brewingFixture!=null)brewingFixture.close();if(chestFixture!=null)chestFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(smithingFixture!=null)smithingFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(redstoneFixture!=null)redstoneFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
+        try{if(nativeCombatFixture!=null)nativeCombatFixture.close();if(combatFixture!=null)combatFixture.close();if(combat!=null)combat.close(client);if(respawn!=null)respawn.close();if(respawnFixture!=null)respawnFixture.close();if(tntFixture!=null)tntFixture.close();if(furnaceFixture!=null)furnaceFixture.close();if(brewingFixture!=null)brewingFixture.close();if(mobFixture!=null)mobFixture.close();if(chestFixture!=null)chestFixture.close();if(storageFixture!=null)storageFixture.close();if(enchantingFixture!=null)enchantingFixture.close();if(anvilFixture!=null)anvilFixture.close();if(grindstoneFixture!=null)grindstoneFixture.close();if(smithingFixture!=null)smithingFixture.close();if(craftingFixture!=null)craftingFixture.close();if(dropsFixture!=null)dropsFixture.close();if(foodFixture!=null)foodFixture.close();if(playerFixture!=null)playerFixture.close();if(connectedFixture!=null)connectedFixture.close();if(redstoneFixture!=null)redstoneFixture.close();if(shapeWalkingFixture!=null)shapeWalkingFixture.close();if(depthFixture!=null)depthFixture.close();if(shapesFixture!=null)shapesFixture.close();if(worldBlocksFixture!=null)worldBlocksFixture.close();if(handsFixture!=null)handsFixture.close();if(elytraFixture!=null)elytraFixture.close();if(flightFixture!=null)flightFixture.close();if(chatFixture!=null)chatFixture.close();if(terrainFixture!=null)terrainFixture.close();if(blocksFixture!=null)blocksFixture.close();if(aimReader!=null)aimReader.close();if(blocks!=null)blocks.close(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(movementFixture!=null)movementFixture.close();if(movement!=null){if(failure==null)movement.close(client);else movement.abort(client,failure);}}catch(Exception e){if(failure==null)failure=e.toString();}
         try{if(ui!=null)ui.releaseAndClose(client);}catch(Exception e){if(failure==null)failure=e.toString();}
         gate.releaseAll();

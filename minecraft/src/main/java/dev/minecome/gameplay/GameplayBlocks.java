@@ -138,6 +138,7 @@ public final class GameplayBlocks {
     private long cameraRevision=-1;
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
     private final GameplayShieldUse shieldUse=new GameplayShieldUse();
+    private final GameplayMobActions mobs=new GameplayMobActions();
     private boolean equipmentPress;
     private long confirmedBreakAt;
     private long equipmentUses,equipmentRefusals;
@@ -281,6 +282,8 @@ public final class GameplayBlocks {
         try{
             var selected=select(client.world,client.player,ray,HOVER,confirmed.keySet());
             if(selected==null)return null;
+            if(worldBlocks&&GameplayMobActions.target(client.world,client.player,surface,ray,
+                    selected.hit().getPos().distanceTo(ray.origin()))!=null)return null;
             return rendered.name(client.world.getBlockState(selected.target())).equals(confirmed.get(cell(selected.target())))?selected.hit():null;
         }catch(IllegalArgumentException rejected){return null;}
     }
@@ -322,17 +325,19 @@ public final class GameplayBlocks {
             }else if(right)queue(client,1);
         }
     }
-    public void event(MinecraftClient client,HudInputProtocol.Event event){
+    public void event(MinecraftClient client,HudInputProtocol.Event event){event(client,event,null);}
+    public void event(MinecraftClient client,HudInputProtocol.Event event,GameplayCombat combat){
         if(event.kind()!=7&&event.kind()!=8)throw new IllegalArgumentException("Expected world button edge");if(event.code()<0||event.code()>1)throw new IllegalArgumentException("World button");
         if(closing)return;boolean down=event.kind()==7;
         if(event.code()==1&&equipmentPress){
             if(!down)equipmentPress=false;
             return;
         }
+        if(down&&event.code()==0&&GameplayShieldUse.using(client))return;
+        if(worldBlocks&&down&&mobPress(client,event.code()==0,combat))return;
         // Vanilla block use precedes item use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
         boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
-        if(down&&event.code()==0&&GameplayShieldUse.using(client))return;
         if(!blockPress&&event.code()==1){
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
             if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
@@ -346,6 +351,26 @@ public final class GameplayBlocks {
         if(event.code()==0)left=down;else right=down;
         if(down&&actions&&pending==null)queue(client,event.code());
         if(!down&&event.code()==0&&dispatched&&pending!=null&&pending.action()==0&&!pending.creative()&&client.interactionManager!=null){client.interactionManager.cancelBlockBreaking();breakCancelled=true;}
+    }
+    private boolean mobPress(MinecraftClient c,boolean attack,GameplayCombat combat){
+        boolean egg=!attack&&c.player!=null&&c.player.getMainHandStack().getItem() instanceof net.minecraft.item.SpawnEggItem;
+        if(!actions||pending!=null||left||!freshClientOwner(c)||c.interactionManager==null||
+                c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||!c.player.isAlive()||c.player.isSpectator()||
+                c.player.currentScreenHandler!=c.player.playerScreenHandler)
+            return egg&&mobs.refuse("not_ready");
+        var hit=GameplayMobActions.target(c.world,c.player,surface,aim,-1);
+        if(hit!=null){
+            if(!attack&&combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return mobs.refuse("actor_in_front");
+            if(attack)suspendItems(c);
+            return mobs.interact(c,hit,attack);
+        }
+        if(!egg||blockUseTarget(c))return false;
+        if(aim==null||c.player.isUsingItem())return mobs.refuse("no_egg_target");
+        if(combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return mobs.refuse("actor_in_front");
+        Selection chosen;
+        try{chosen=select(c.world,c.player,aim,1,build.states.keySet());}
+        catch(IllegalArgumentException rejected){return mobs.refuse(rejected.getMessage());}
+        return mobs.spawn(c,surface,chosen.hit());
     }
     /** Yarn 1.21.1 ArmorItem.use and ElytraItem.use call Equipment.equipAndSwap.
      * Let the vanilla use packet enforce slots, binding and item components.
@@ -1241,7 +1266,7 @@ public final class GameplayBlocks {
         j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
-        j.addProperty("equipment_press",equipmentPress);
+        j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
         j.add("ranged_use",rangedUse.evidence());j.add("rocket_use",rocketUse.evidence());
         j.addProperty("world_blocks",worldBlocks);

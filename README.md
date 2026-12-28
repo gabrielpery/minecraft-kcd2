@@ -70,6 +70,11 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+[Livestock](docs/GAMEPLAY_SESSION.md#livestock) can now join your
+Minecraft world. Pick a cow spawn egg, right-click clear ground, then
+right-click the cow with an empty bucket. The animal and the milk
+survive a normal save and restart.
+
 [Chests](docs/GAMEPLAY_SESSION.md#chests) hold 27 stacks. Place two
 matching chests side by side for a 54-slot inventory. Clear both lids
 to open it. Breaking one side leaves the other half and its items in place.

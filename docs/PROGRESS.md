@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-28
 
+## Livestock
+
+Play now draws nearby Minecraft mobs using their registered renderers,
+including vanilla pose interpolation, hurt and death rendering. The
+camera and eye rays check reach and obstruction before entity clicks.
+Gameplay targets and Minecraft mobs compete on distance for melee.
+Supported plain eggs go through the usual block or entity interaction
+packet. Riding and custom egg payloads have no bridge yet.
+
+`scripts/Test-GameplayMobs.ps1` passed on a fresh Survival save and
+a command-free reopen. One cow egg produced a grounded, AI-enabled cow
+at the target. One empty bucket became milk. I checked the captured cow
+frame, which contained 98,013 world pixels with depth. The same UUID,
+health and milk returned. A single charged diamond sword hit reduced
+health from 10 to 3 on both client and server, with one point of wear.
+Crossbow and melee tests with the simulated native peer also passed.
+
+The drop test no longer assumes a scattered item lands at least 40 cm
+beyond pickup range. It requires a real key pulse, a measured horizontal
+approach to the same item, a pickup statistic and stock conservation.
+The rerun advanced 2.32 m and reopened with the item. Rendering in live
+KCD2, other livestock interactions and navigation require further checks.
+
 ## Continuing walk handoff
 
 A server-accepted level stride can interrupt the mapped host's idle

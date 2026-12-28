@@ -34,7 +34,7 @@ try{
    $b.failure -or $b.pending -or $b.owned_count -ne 0 -or -not $b.cleanup_complete -or -not $b.controls_released){throw 'Drops terrain/block cleanup differs.'}
   if($phase -ceq 'drops'){
    foreach($flag in @('survival_placement_verified','survival_mining_verified','real_drop_verified','drop_ground_collision_verified','render_pixels_verified','walking_pickup_verified','durability_verified')){if($f.$flag -ne $true){throw "Missing drops capability: $flag"}}
-   if(-not $s.new_world -or $b.places -ne 1 -or $b.survival_breaks -ne 1 -or $s.dropped_item_render_frames -lt 1 -or $m.movement_events -lt 1 -or $m.held_ticks -lt 1 -or $f.terrain_item_recoveries -lt 1){throw 'Production fractional-terrain/mining/render/walking path was not exercised.'}
+   if(-not $s.new_world -or $b.places -ne 1 -or $b.survival_breaks -ne 1 -or $s.dropped_item_render_frames -lt 1 -or $m.movement_events -lt 1 -or $m.held_ticks -lt 1 -or $f.walking_pulses -lt 1 -or $f.pickup_approach -le .05 -or $f.terrain_item_recoveries -lt 1){throw 'Production fractional-terrain/mining/render/walking path was not exercised.'}
    $names=@('empty','dropped','picked_up')
   }else{
    if($s.new_world -or -not $f.resume_verified -or $s.world_id -cne $proofs[0].session.world_id -or -not $m.resume_position_restored){throw 'Drops reload changed its saved world/player.'}

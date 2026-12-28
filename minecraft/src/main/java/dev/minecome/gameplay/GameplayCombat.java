@@ -123,6 +123,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(sight.getType()==HitResult.Type.BLOCK&&sight.getPos().distanceTo(hit.get())>.05)continue;
             if(best==null||distance<best.distance())best=new Selection(entity,hit.get(),distance,s.seq());
         }
+        // Give a nearer real mob the same priority as an opaque block.
+        // Recheck on both the client and the integrated server so a late
+        // proxy hit cannot damage an actor behind it.
+        if(best!=null&&GameplayMobActions.target(world,player,surface,ray,best.distance())!=null)return null;
         return best;
     }
     public void observe(MinecraftServer source){

@@ -53,6 +53,7 @@ public final class GameplayDropsFixture {
     private HudVanillaUiAdapter ui;
     private BlockPos base;
     private Vec3d aimTarget,initial,dropPosition;
+    private double pickupApproach;
     private GameplayAimReader.RenderSample nativeSample;
     private volatile Vec3d forward=new Vec3d(1,0,0);
     private volatile boolean closing;
@@ -264,7 +265,10 @@ public final class GameplayDropsFixture {
             }
             case 6->{
                 if(s.position().distanceTo(initial)>4){setKey(c,0);throw new IllegalStateException("Drops pickup walk exceeded four-metre bound");}
-                if(!s.drops().isEmpty()){dropPosition=s.drops().getFirst().position();var delta=dropPosition.subtract(c.player.getPos());var horizontal=new Vec3d(delta.x,0,delta.z);if(horizontal.lengthSquared()>.01)forward=horizontal.normalize();}
+                if(!s.drops().isEmpty()){
+                    if(s.drops().size()!=1||!dropId.equals(s.drops().getFirst().id()))
+                        throw new IllegalStateException("The tracked drop changed during the walk");
+                    dropPosition=s.drops().getFirst().position();var delta=dropPosition.subtract(c.player.getPos());var horizontal=new Vec3d(delta.x,0,delta.z);if(horizontal.lengthSquared()>.01)forward=horizontal.normalize();}
                 if(s.cobble()==0){
                     // Short ordinary key strides allow vanilla ground friction to
                     // settle between presses. The production boundary deliberately
@@ -274,7 +278,14 @@ public final class GameplayDropsFixture {
                     return;
                 }
                 setKey(c,0);movement.suspend(c);
-                if(s.cobble()!=1||s.pickups()!=1||!s.drops().isEmpty()||s.position().distanceTo(initial)<.4||s.tools()!=1||s.damage()!=1)throw new IllegalStateException("Actual walking pickup evidence differs: "+state(s));
+                // Vanilla scatters the item. A settled drop can be less than
+                // 40 cm beyond pickup range. Compare both player positions
+                // against the same item position so drift and height cannot
+                // masquerade as actual horizontal approach.
+                pickupApproach=initial.subtract(dropPosition).horizontalLength()-
+                        s.position().subtract(dropPosition).horizontalLength();
+                if(s.cobble()!=1||s.pickups()!=1||!s.drops().isEmpty()||walkPulses==0||
+                        !(pickupApproach>.05)||s.tools()!=1||s.damage()!=1)throw new IllegalStateException("Actual walking pickup evidence differs: "+state(s));
                 picked=true;atTick=s.tick();next(7,now);
             }
             case 7->{
@@ -351,7 +362,7 @@ public final class GameplayDropsFixture {
     private void complete(MinecraftClient c,boolean passed,String error){
         if(finished)return;finished=true;try{setKey(c,0);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_drops_fixture_v1");p.addProperty("mode",mode);p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",!nativeMode);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("live_kcd_connected",nativeMode);p.addProperty("scripted_aiming",true);p.addProperty("scripted_movement_input",true);p.addProperty("native_camera_preserved",nativeMode);p.addProperty("direct_world_inventory_entity_writes",false);p.addProperty("position_writes_used",false);
-        p.addProperty("survival_placement_verified",placed);p.addProperty("survival_mining_verified",mined);p.addProperty("real_drop_verified",realDrop);p.addProperty("drop_ground_collision_verified",grounded);p.addProperty("render_pixels_verified",rendered);p.addProperty("walking_pickup_verified",picked);p.addProperty("walking_pulses",walkPulses);p.addProperty("durability_verified",durable);p.addProperty("resume_verified",resumed);p.addProperty("grounded_drop_observations",groundTicks);p.addProperty("drop_id",dropId==null?null:dropId.toString());p.addProperty("scripted_view_writes",viewWrites);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);p.addProperty("last_stage",stage);
+        p.addProperty("survival_placement_verified",placed);p.addProperty("survival_mining_verified",mined);p.addProperty("real_drop_verified",realDrop);p.addProperty("drop_ground_collision_verified",grounded);p.addProperty("render_pixels_verified",rendered);p.addProperty("walking_pickup_verified",picked);p.addProperty("walking_pulses",walkPulses);p.addProperty("pickup_approach",pickupApproach);p.addProperty("durability_verified",durable);p.addProperty("resume_verified",resumed);p.addProperty("grounded_drop_observations",groundTicks);p.addProperty("drop_id",dropId==null?null:dropId.toString());p.addProperty("scripted_view_writes",viewWrites);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);p.addProperty("last_stage",stage);
         p.addProperty("native_drop_started_utc_ms",nativeDropStartedUtc);p.addProperty("native_drop_completed_utc_ms",nativeDropCompletedUtc);
         p.addProperty("terrain_item_recoveries",dev.minecome.terrain.GroundCollision.itemRecoveries(true));
         if(itemKeys)p.add("item_keys",keySamples);
