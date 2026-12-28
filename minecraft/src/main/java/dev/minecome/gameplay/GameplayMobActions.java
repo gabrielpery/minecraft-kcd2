@@ -13,6 +13,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.SpawnEggItem;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
@@ -65,7 +66,9 @@ final class GameplayMobActions {
     private static EntityType<?> plainEgg(ItemStack stack){
         if(!(stack.getItem() instanceof SpawnEggItem egg)||stack.contains(DataComponentTypes.ENTITY_DATA))return null;
         var type=egg.getEntityType(stack);
-        return livestock(type)||type==EntityType.HUSK||type==EntityType.PILLAGER?type:null;
+        return livestock(type)||type==EntityType.HUSK||type==EntityType.PILLAGER||
+                type==EntityType.CREEPER||type==EntityType.SKELETON||type==EntityType.SPIDER||
+                type==EntityType.ZOMBIE?type:null;
     }
     boolean refuse(String reason){
         last=reason;refusals++;return true;
@@ -86,7 +89,10 @@ final class GameplayMobActions {
         boolean care=e instanceof AnimalEntity animal&&livestock(e.getType())&&
                 (animal.isBreedingItem(stack)||stack.isOf(Items.BUCKET)||stack.isOf(Items.SHEARS)||
                  stack.isOf(Items.BOWL)||egg);
-        if(!care){
+        // Yarn 1.21.1+build.3 CreeperEntity.interactMob 7..127 checks
+        // this tag, plays the effect and changes the fuse and item on the server.
+        boolean ignite=e.getType()==EntityType.CREEPER&&stack.isIn(ItemTags.CREEPER_IGNITERS);
+        if(!care&&!ignite){
             if(stack.getItem() instanceof BlockItem||egg||stack.isEmpty())return refuse("mob_in_front");
             return false;
         }
@@ -101,7 +107,7 @@ final class GameplayMobActions {
     // Yarn 1.21.1+build.3 SpawnEggItem.useOnBlock (117..221) uses the
     // clicked cell for an empty collision shape and the adjacent cell
     // otherwise. EntityType.getOriginY uses actual collision, including
-    // the installed KCD ground, to settle the new animal.
+    // the installed KCD ground, to settle the new mob.
     boolean spawn(MinecraftClient client,GroundSurface surface,BlockHitResult hit){
         var player=client.player;var world=client.world;
         var type=plainEgg(player.getMainHandStack());

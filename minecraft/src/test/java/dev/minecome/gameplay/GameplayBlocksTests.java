@@ -1317,6 +1317,13 @@ public final class GameplayBlocksTests {
         check(GameplayBlocksPalette.tntState("minecraft:tnt[unstable=false]")&&GameplayBlocksPalette.supportsState("minecraft:tnt[unstable=false]"),"Normal placed vanilla TNT state persists");
         for(String state:List.of("minecraft:tnt","minecraft:tnt[unstable=true]","minecraft:tnt[unstable=FALSE]","minecraft:tnt[unstable=1]","minecraft:tnt[unstable=false,lit=true]","minecraft:tnt[unstable=false ]"))check(!GameplayBlocksPalette.supportsState(state),"Malformed or unsupported unstable TNT state rejected");
         var target=new BlockPos(4,64,2);var normal="minecraft:tnt[unstable=false]";
+        check(GameplayBlocks.poweredPlacement(1,normal,"minecraft:air"),"Only the exact immediate ignition can request an entity receipt");
+        for(int action=-1;action<=15;action++)if(action!=1)
+            check(!GameplayBlocks.poweredPlacement(action,normal,"minecraft:air"),"Power must be a placement");
+        for(String other:List.of("minecraft:stone","minecraft:air","minecraft:tnt[unstable=true]","minecraft:tnt"))
+            check(!GameplayBlocks.poweredPlacement(1,other,"minecraft:air"),"Power requires stable, complete TNT");
+        check(!GameplayBlocks.poweredPlacement(1,normal,normal)&&
+                !GameplayBlocks.poweredPlacement(1,normal,"minecraft:stone"),"A remaining block needs ordinary confirmation");
         check(!GameplayBlocks.pendingTntPlacement(false,0,1,normal,target,target),"A queued plan alone never claims TNT");
         check(GameplayBlocks.pendingTntPlacement(true,0,1,normal,target,target),"The send itself guards against powered TNT activation");
         check(GameplayBlocks.pendingTntPlacement(false,1,1,normal,target,target),"The guard remains until the server observes the placed TNT");

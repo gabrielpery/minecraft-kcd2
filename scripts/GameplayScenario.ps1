@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -111,7 +111,8 @@ function Invoke-MineComeGameplayScenario {
    $name=$image.stage;$meta=$image.metadata
    if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$currentPhase-$name.png" -or
       $image.world_file -cne "$currentPhase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
-      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cne 'throwing' -and !($currentPhase -ceq 'chain' -and $name -cin 'cloud','clear')) -or
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cne 'throwing' -and !($currentPhase -ceq 'chain' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -ceq 'clear') -and
+        !($currentPhase -ceq 'creeper' -and $name -cin 'chain','clear')) -or
       $image.hud_pixels -lt 1000 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.world_file)).Hash.ToLowerInvariant() -cne $image.world_sha256){

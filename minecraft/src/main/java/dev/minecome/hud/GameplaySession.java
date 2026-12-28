@@ -647,7 +647,7 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"stonecutting_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
-                        if(fixtureMode.equals("mobs-raid"))
+                        if(fixtureMode.equals("mobs-raid")||fixtureMode.equals("mobs-skeleton"))
                             raidFixture=new GameplayRaidFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"raid_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
@@ -687,7 +687,9 @@ public final class GameplaySession {
                         fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"movement_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                     });
                 }
-                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&(fixtureMode.equals("create")||fixtureMode.equals("supplies")||fixtureMode.equals("supplies-survey")));
+                save.open(client,()->requestStop(client,"world_load_cancelled",null),standalone&&(fixtureMode.equals("create")||
+                        fixtureMode.equals("supplies")||fixtureMode.equals("supplies-survey")||
+                        fixtureMode.equals("mobs-skeleton")));
                 return;
             }
             if(!ready){
@@ -1293,7 +1295,8 @@ public final class GameplaySession {
             meta.addProperty("falling_anvil_render_count",renderedFallingAnvils);
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
             meta.addProperty("world_mobs",renderedMobs);
-            if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||scenarioFixture instanceof GameplayTrailFixture){
+            if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||
+                    scenarioFixture instanceof GameplayTrailFixture||scenarioFixture instanceof GameplayCreeperFixture){
                 var details=new com.google.gson.JsonArray();
                 for(var actor:renderedMobDetails){
                     var entry=new JsonObject();

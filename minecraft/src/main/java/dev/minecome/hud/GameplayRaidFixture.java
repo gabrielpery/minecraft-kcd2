@@ -11,12 +11,16 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.mob.PillagerEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.Item;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.GameRules;
 import net.minecraft.world.World;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -31,18 +35,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-/** Observe a real pillager using its own crossbow against the Survival player.
+/** Observe a pillager's crossbow or a skeleton's bow against the Survival player.
  * Inspected Yarn 1.21.1+build.3 CrossbowAttackGoal.tick, PillagerEntity.shootAt,
+ * BowAttackGoal.tick (402..529), AbstractSkeletonEntity.shootAt (0..156),
  * PersistentProjectileEntity.isShotFromCrossbow and DamageSource.getSource/getAttacker.
  * ENTITY_LOAD records the vanilla launch before a short flight can finish between client ticks. */
 public final class GameplayRaidFixture {
     private Vec3d spawn=new Vec3d(3.5,64,1.5);
     private static final Box AREA=new Box(-16,57,-16,16,80,16);
-    private static final List<String> COMMANDS=List.of("gamemode survival",
-            "item replace entity @s hotbar.0 with minecraft:pillager_spawn_egg");
+    private final boolean skeleton;
+    private final Item egg,weapon;
+    private final String mob;
+    private final List<String> setupCommands;
     private record State(long time,int tick,boolean survival,int eggs,Vec3d player,float health,UUID id,Vec3d pos,
-                         boolean grounded,boolean targeting,boolean charging,UUID attacker,UUID arrow,String source){}
-    private record Shot(UUID id,UUID owner,UUID target,int tick,Vec3d origin,Vec3d velocity,double alignment){}
+                         boolean grounded,boolean targeting,boolean charging,int drawTicks,boolean fixedNight,
+                         UUID attacker,UUID arrow,String source){}
+    private record Shot(UUID id,UUID owner,UUID target,String weapon,int tick,Vec3d origin,Vec3d velocity,double alignment){}
     private record Sample(String name,HudReadback.Completed frame){}
     private final String mode;
     private final GameplayBlocks blocks;
@@ -74,8 +82,15 @@ public final class GameplayRaidFixture {
 
     public GameplayRaidFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!mode.equals("mobs-raid")||!save.newlyCreated()||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
+        skeleton=mode.equals("mobs-skeleton");
+        if((!skeleton&&!mode.equals("mobs-raid"))||!save.newlyCreated()||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
                 !Boolean.getBoolean("minecome.gameplayStandalone"))throw new IllegalArgumentException("Fresh standalone raid required");
+        egg=skeleton?Items.SKELETON_SPAWN_EGG:Items.PILLAGER_SPAWN_EGG;
+        weapon=skeleton?Items.BOW:Items.CROSSBOW;
+        mob=skeleton?"minecraft:skeleton":"minecraft:pillager";
+        String give="item replace entity @s hotbar.0 with "+mob+"_spawn_egg";
+        setupCommands=skeleton?List.of("gamerule doDaylightCycle false","time set night","gamemode survival",give):
+                List.of("gamemode survival",give);
         this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;
         this.directory=directory.toRealPath();this.completed=completed;save.verifyOwnership();
         if(Files.exists(this.directory.resolve("host-view.json"))||Files.exists(this.directory.resolve("gameplay-raid-fixture.json")))
@@ -85,13 +100,15 @@ public final class GameplayRaidFixture {
             if(closing||finished||srv==null||!(entity instanceof ArrowEntity arrow)||!srv.isOnThread()||w!=srv.getOverworld())return;
             try{
                 var p=srv.getPlayerManager().getPlayer(playerId);
-                if(p==null||p.getWorld()!=w||!(arrow.getOwner() instanceof PillagerEntity shooter)||
-                        shooter.getTarget()!=p||!arrow.isShotFromCrossbow()||!shooter.isAlive()||shooter.isAiDisabled())
+                if(p==null||p.getWorld()!=w||!(arrow.getOwner() instanceof HostileEntity shooter)||!expected(shooter)||
+                        !shooter.getMainHandStack().isOf(weapon)||shooter.getTarget()!=p||!expectedArrow(arrow)||
+                        !shooter.isAlive()||shooter.isAiDisabled())
                     throw new IllegalStateException("Unexpected arrow source or target");
                 var velocity=arrow.getVelocity();
                 var direction=p.getBoundingBox().getCenter().subtract(arrow.getPos()).normalize();
-                var shot=new Shot(arrow.getUuid(),shooter.getUuid(),p.getUuid(),srv.getTicks(),arrow.getPos(),
-                        velocity,direction.dotProduct(velocity.normalize()));
+                var shot=new Shot(arrow.getUuid(),shooter.getUuid(),p.getUuid(),
+                        Registries.ITEM.getId(shooter.getMainHandStack().getItem()).toString(),
+                        srv.getTicks(),arrow.getPos(),velocity,direction.dotProduct(velocity.normalize()));
                 if(shots.size()>=12||shots.putIfAbsent(shot.id(),shot)!=null)
                     throw new IllegalStateException("Unexpected duplicate or excess raid arrows");
             }catch(Exception e){failure.compareAndSet(null,e.toString());}
@@ -116,7 +133,7 @@ public final class GameplayRaidFixture {
             throw new IllegalStateException("Owned integrated client required");
         save.verifyOwnership();world=c.world;player=c.player;playerId=c.player.getUuid();server=c.getServer();
         ui=new HudVanillaUiAdapter(c,true,true);
-        if(!movement.surface().containsFeet(spawn.x,spawn.z,.31))throw new IllegalStateException("Pillager spawn lacks ground");
+        if(!movement.surface().containsFeet(spawn.x,spawn.z,.31))throw new IllegalStateException("Raid spawn lacks ground");
         spawn=new Vec3d(spawn.x,movement.surface().heightAt(spawn.x,spawn.z),spawn.z);
         look=spawn.add(0,.9,0);
         begun=System.nanoTime();
@@ -135,25 +152,26 @@ public final class GameplayRaidFixture {
             if(s==null||now<s.time()||now-s.time()>500_000_000L)return;
             if(eggAt==0){setup(c,s);return;}
             if(s.time()<eggAt)return;
-            if(!s.survival()||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("Raid world changed");
+            if(!s.survival()||skeleton&&!s.fixedNight()||!blocks.ownedBlocks().isEmpty())
+                throw new IllegalStateException("Raid world changed");
             if(s.id()==null)return;
             if(spawned==null){
-                if(s.pos().distanceTo(spawn)>.85)throw new IllegalStateException("Unexpected pillager at "+s.pos());
+                if(s.pos().distanceTo(spawn)>.85)throw new IllegalStateException("Unexpected "+mob+" at "+s.pos());
                 spawned=s;
             }
-            if(!s.id().equals(spawned.id()))throw new IllegalStateException("Pillager identity changed");
-            var actor=pillager(c.world);
+            if(!s.id().equals(spawned.id()))throw new IllegalStateException("Shooter identity changed");
+            var actor=shooter(c.world);
             if(actor!=null){
-                if(!actor.getUuid().equals(s.id()))throw new IllegalStateException("Wrong client pillager");
+                if(!actor.getUuid().equals(s.id()))throw new IllegalStateException("Wrong client shooter");
                 identified=true;look=actor.getBoundingBox().getCenter();
-                clientCharging=actor.isCharging()&&actor.getMainHandStack().isOf(Items.CROSSBOW);
+                clientCharging=charging(actor);
             }else clientCharging=false;
             if(charge==null&&s.targeting()&&s.charging()&&s.grounded()&&s.eggs()==0&&
                     movement.surface().containsFeet(s.pos().x,s.pos().z,.301)&&
                     Math.abs(movement.surface().groundForFeet(s.pos().x,s.pos().z,.3)-s.pos().y)<.02)charge=s;
             if(s.health()<lastHealth){
                 if(!s.id().equals(s.attacker())||s.arrow()==null||!"arrow".equals(s.source()))
-                    throw new IllegalStateException("Damage did not come from the pillager's arrow: "+s);
+                    throw new IllegalStateException("Damage did not come from the shooter's arrow: "+s);
                 var shot=shots.get(s.arrow());
                 if(shot==null||!shot.owner().equals(s.id())||!shot.target().equals(playerId)||
                         !(shot.velocity().length()>0&&shot.alignment()>.8)||charge==null||charge.tick()>=shot.tick()||
@@ -170,26 +188,37 @@ public final class GameplayRaidFixture {
         }catch(Exception e){complete(c,false,e.toString());}
     }
     private void setup(MinecraftClient c,State s){
-        if(s.id()!=null)throw new IllegalStateException("Pillager already present before egg");
-        if(commands.size()<COMMANDS.size()){command(c,COMMANDS.get(commands.size()));return;}
-        if(!s.survival()||s.eggs()!=1||eggs(c.player)!=1||!c.player.getMainHandStack().isOf(Items.PILLAGER_SPAWN_EGG)||
+        if(s.id()!=null)throw new IllegalStateException("Shooter already present before egg");
+        if(commands.size()<setupCommands.size()){command(c,setupCommands.get(commands.size()));return;}
+        if(!s.survival()||skeleton&&!s.fixedNight()||s.eggs()!=1||eggs(c.player)!=1||!c.player.getMainHandStack().isOf(egg)||
                 !blocks.itemKeyReady(c)||!c.player.isOnGround()||s.health()!=20||c.player.getHealth()!=20)return;
-        // Let vanilla's initial player protection expire before spawning the pillager.
+        // Let vanilla's initial player protection expire before spawning the shooter.
         if(survivalTick<0)survivalTick=s.tick();
         if(s.tick()-survivalTick<65)return;
         initial=s;lastHealth=s.health();var eye=c.player.getEyePos();var ray=spawn.subtract(eye);
         blocks.aim(new GameplayBlocks.Aim(System.currentTimeMillis(),System.nanoTime(),eye,ray.normalize(),4.5,true,ray.length(),true));
         eggAt=System.nanoTime();blocks.event(c,event(7,1));blocks.event(c,event(8,1));
     }
-    private static int eggs(PlayerEntity p){
+    private int eggs(PlayerEntity p){
         var inventory=p.getInventory();
         for(int i=1;i<inventory.size();i++)if(!inventory.getStack(i).isEmpty())return -1;
         var stack=inventory.getStack(0);
-        return stack.isEmpty()?0:stack.isOf(Items.PILLAGER_SPAWN_EGG)?stack.getCount():-1;
+        return stack.isEmpty()?0:stack.isOf(egg)?stack.getCount():-1;
     }
-    private static PillagerEntity pillager(World w){
-        var nearby=w.getEntitiesByClass(PillagerEntity.class,AREA,e->e.getType()==EntityType.PILLAGER&&!e.isRemoved());
-        if(nearby.size()>1)throw new IllegalStateException("Multiple pillagers in raid area");
+    private boolean expected(HostileEntity actor){
+        return actor.getType()==(skeleton?EntityType.SKELETON:EntityType.PILLAGER);
+    }
+    private boolean expectedArrow(ArrowEntity arrow){
+        return arrow.isShotFromCrossbow()==!skeleton;
+    }
+    private boolean charging(HostileEntity actor){
+        if(!actor.getMainHandStack().isOf(weapon))return false;
+        return skeleton?actor.isUsingItem()&&actor.getActiveItem().isOf(Items.BOW)&&actor.getItemUseTime()>0:
+                actor instanceof PillagerEntity pillager&&pillager.isCharging();
+    }
+    private HostileEntity shooter(World w){
+        var nearby=w.getEntitiesByClass(HostileEntity.class,AREA,e->expected(e)&&!e.isRemoved());
+        if(nearby.size()>1)throw new IllegalStateException("Multiple shooters in raid area");
         return nearby.isEmpty()?null:nearby.getFirst();
     }
     private void observe(){
@@ -201,15 +230,17 @@ public final class GameplayRaidFixture {
                 if(!server.isOnThread()||p==null||p.getWorld()!=w||!p.isAlive()||p.currentScreenHandler!=p.playerScreenHandler||
                         !save.saveName().equals(server.getSaveProperties().getLevelName()))
                     throw new IllegalStateException("Raid server owner changed");
-                var h=pillager(w);
-                if(h!=null&&(!h.isAlive()||h.isAiDisabled()||!h.getMainHandStack().isOf(Items.CROSSBOW)))
-                    throw new IllegalStateException("Expected a living AI pillager with a crossbow");
+                var h=shooter(w);
+                if(h!=null&&(!h.isAlive()||h.isAiDisabled()||!h.getMainHandStack().isOf(weapon)||skeleton&&h.isOnFire()))
+                    throw new IllegalStateException("Expected a healthy AI "+mob+" with its weapon");
                 var damage=p.getRecentDamageSource();
                 UUID arrowId=damage!=null&&damage.isOf(DamageTypes.ARROW)&&damage.getSource() instanceof ArrowEntity arrow&&
-                        arrow.getOwner()==h&&arrow.isShotFromCrossbow()?arrow.getUuid():null;
+                        h!=null&&arrow.getOwner()==h&&expectedArrow(arrow)?arrow.getUuid():null;
                 observed.set(new State(System.nanoTime(),server.getTicks(),p.interactionManager.getGameMode().getName().equals("survival"),
                         eggs(p),p.getPos(),p.getHealth(),h==null?null:h.getUuid(),h==null?null:h.getPos(),
-                        h!=null&&h.isOnGround(),h!=null&&h.getTarget()==p,h!=null&&h.isCharging(),
+                        h!=null&&h.isOnGround(),h!=null&&h.getTarget()==p,h!=null&&charging(h),
+                        skeleton&&h!=null?h.getItemUseTime():0,
+                        skeleton&&!w.getGameRules().getBoolean(GameRules.DO_DAYLIGHT_CYCLE)&&w.getTimeOfDay()%24000==13000,
                         damage==null||damage.getAttacker()==null?null:damage.getAttacker().getUuid(),
                         arrowId,damage==null?null:damage.getName()));
             }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}
@@ -243,7 +274,7 @@ public final class GameplayRaidFixture {
         boolean rendered=false;
         for(var row:m.getAsJsonArray("world_mob_details")){
             var actor=row.getAsJsonObject();
-            if("minecraft:pillager".equals(actor.get("type").getAsString())&&id.equals(actor.get("id").getAsString()))
+            if(mob.equals(actor.get("type").getAsString())&&id.equals(actor.get("id").getAsString()))
                 rendered=true;
         }
         if(!rendered)return;
@@ -281,10 +312,11 @@ public final class GameplayRaidFixture {
     private static JsonObject vector(Vec3d v){
         var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;
     }
-    private static JsonObject state(State s){
+    private JsonObject state(State s){
         var j=new JsonObject();j.addProperty("tick",s.tick());j.addProperty("survival",s.survival());
         j.addProperty("health",s.health());j.addProperty("eggs",s.eggs());j.add("player",vector(s.player()));
-        if(s.id()!=null){j.addProperty("pillager_id",s.id().toString());j.add("position",vector(s.pos()));}
+        if(s.id()!=null){j.addProperty(skeleton?"skeleton_id":"pillager_id",s.id().toString());j.add("position",vector(s.pos()));}
+        if(skeleton){j.addProperty("draw_ticks",s.drawTicks());j.addProperty("fixed_night",s.fixedNight());}
         j.addProperty("grounded",s.grounded());j.addProperty("targeting",s.targeting());j.addProperty("charging",s.charging());
         if(s.arrow()!=null)j.addProperty("arrow_id",s.arrow().toString());
         if(s.attacker()!=null)j.addProperty("attacker_id",s.attacker().toString());
@@ -293,7 +325,7 @@ public final class GameplayRaidFixture {
     private static JsonObject launch(Shot shot){
         var j=new JsonObject();j.addProperty("tick",shot.tick());j.addProperty("arrow_id",shot.id().toString());
         j.addProperty("owner",shot.owner().toString());j.addProperty("target",shot.target().toString());
-        j.addProperty("weapon","minecraft:crossbow");j.add("origin",vector(shot.origin()));
+        j.addProperty("weapon",shot.weapon());j.add("origin",vector(shot.origin()));
         j.add("velocity",vector(shot.velocity()));j.addProperty("speed",shot.velocity().length());
         j.addProperty("aim_alignment",shot.alignment());return j;
     }

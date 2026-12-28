@@ -88,7 +88,10 @@ then right-click the cow with an empty bucket. The animal and the milk
 survive a normal save and restart. For a Survival fight, try a
 [husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) for melee or a
 [pillager egg](docs/GAMEPLAY_SESSION.md#pillagers) for crossbow fire.
-The animal, husk and pillager checks ran in isolated Minecraft saves.
+[Creepers and skeletons](docs/GAMEPLAY_SESSION.md#creepers-and-skeletons)
+also take plain spawn eggs. Bring flint and steel to light a creeper or
+a shield to block a skeleton's arrows. Zombies and spiders can be placed
+the same way.
 Minecraft mobs can miss obstacles that only exist in KCD2.
 
 **Swap hands with F.** Select a shield and press F to put it in the
@@ -142,7 +145,9 @@ See [combat testing and limits](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
 The experimental [TNT path](docs/GAMEPLAY_SESSION.md#tnt-and-owned-construction)
 adds real ignition, animated fuses and chain explosions that destroy
 Minecraft-owned construction. Block resistance and saved destruction remain
-Minecraft-authoritative. With `-Combat`, a new blast adapter transfers actual
+Minecraft-authoritative. Redstone can light a charge in either placement
+order. Priming a charge with redstone or a creeper gives no native attacker
+credit. With `-Combat`, player-attributed blasts transfer actual
 vanilla explosion damage to nearby KCD2 NPCs, combining Minecraft cover with
 native scenery visibility and preserving the original player's attribution.
 An automated two-game check passes primary and chain blast damage to a native

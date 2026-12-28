@@ -7,7 +7,9 @@ import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.VertexConsumerProvider;
 import net.minecraft.client.util.math.MatrixStack;
+import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PillagerEntity;
+import net.minecraft.entity.mob.SkeletonEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
@@ -23,7 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
-/** Real tracked player projectiles and incoming pillager arrows in the existing world colour/depth pass.
+/** Real tracked player projectiles and incoming pillager and skeleton arrows in the existing world colour/depth pass.
  * Inspected Yarn1.21.1+build.3: ProjectileEntity.onSpawnPacket resolves the owner
  * from the packet's entity data; ProjectileEntityRenderer uses the actual yaw,
  * pitch and shake with its registered vanilla texture/model. As for dropped
@@ -49,13 +51,14 @@ public final class GameplayProjectileRenderer {
                            origin.x+MAX_DISTANCE,origin.y+MAX_DISTANCE,origin.z+MAX_DISTANCE);
         var candidates=new ArrayList<ProjectileEntity>();
         // The bounded spatial query includes only actual client-tracked entities.
-        // A tracked pillager can supply visuals only. The native combat path
+        // A tracked mob can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
         world.collectEntitiesByType(TypeFilter.instanceOf(ProjectileEntity.class),bounds,
             projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null)&&
                         projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
-                        projectile instanceof ArrowEntity&&projectile.getOwner() instanceof PillagerEntity mob&&
+                        projectile instanceof ArrowEntity&&projectile.getOwner() instanceof MobEntity mob&&
+                        (mob instanceof PillagerEntity||mob instanceof SkeletonEntity)&&mob.getWorld()==world&&
                         !mob.isRemoved()&&world.getEntityById(mob.getId())==mob)&&
                 finite(projectile.getPos())&&
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&

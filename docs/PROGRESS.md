@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Powered charges and hostile mobs
+
+Redstone ignition now covers either placement order. The observer
+associates each receipt with a live fuse, its ignition cause, exact cell
+and request time. Each registered explosion can light more TNT up to
+the 16-entity limit. Creepers keep their vanilla identity. No tagged fuse
+can damage KCD2 NPCs without a matching live Minecraft player as its
+actual attacker. Inspected Yarn 1.21.1+build.3 `TntBlock.onBlockAdded`
+15..29, `neighborUpdate` 2..16, `onDestroyedByExplosion` 37..80 and
+`CreeperEntity.interactMob` 7..127 and `explode` 25..71.
+
+Plain creeper, skeleton, zombie and spider eggs use the existing
+collision, targeting and entity rendering paths. The projectile layer
+accepts arrows of tracked skeletons as well as pillagers.
+
+Source and build checks passed, including 153,333 block, 444 combat
+and 326 movement checks. Isolated client trials and a live KCD2 check
+are pending.
+
 ## Sugar cane and paper supplies
 
 Fresh Survival saves have one cane in the main inventory. Both free

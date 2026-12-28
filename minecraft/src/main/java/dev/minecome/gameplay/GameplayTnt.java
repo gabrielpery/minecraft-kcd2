@@ -6,6 +6,8 @@ import dev.minecome.terrain.GroundSurface;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
@@ -24,6 +26,7 @@ public final class GameplayTnt {
     private static volatile GameplayTnt active;
     private static final class Entry {
         final TntEntity entity;final UUID originalOwner;boolean ground=true,paused;
+        Prime ignition;
         Entry(TntEntity entity,UUID originalOwner){this.entity=entity;this.originalOwner=originalOwner;}
     }
     private final GameplayBlocks blocks;private final GameplayWorld save;private final boolean enabled;
@@ -32,7 +35,7 @@ public final class GameplayTnt {
     private volatile long nextResumeScan;
     private final Map<UUID,Entry> entities=new LinkedHashMap<>(); // Server thread only.
     private volatile boolean closing,serverClosed;private volatile String failure;
-    private volatile long primed,chainPrimed,explosions,resumed,ownerlessResumed,frozenOnStop,groundRecoveries,affectedOwnedBlocks;
+    private volatile long primed,chainPrimed,poweredPrimed,explosions,creeperExplosions,resumed,ownerlessResumed,frozenOnStop,groundRecoveries,affectedOwnedBlocks;
     private volatile long boundaryClips,boundaryRecoveries;
     public GameplayTnt(GameplayBlocks blocks,GameplayWorld save,GroundSurface surface){
         this.blocks=blocks;this.save=save;this.surface=surface;enabled=blocks.worldBlocksEnabled();
@@ -90,12 +93,32 @@ public final class GameplayTnt {
         else visible=Set.of();
     }
     public boolean canPrime(){return enabled&&!closing&&failure==null&&visible.size()<GameplayTntOwnership.MAX_ACTIVE;}
-    public boolean primedAt(World world,BlockPos position,long after){
+    private record Prime(BlockPos position,long at,boolean powered){}
+    public boolean primedAt(World world,BlockPos position,long after,boolean powered){
         if(!ownsWorld(world))return false;
-        var receipt=lastPrime;return receipt!=null&&receipt.position().equals(position)&&receipt.at()>=after;
+        // Several reactions can happen in one tick. A later ignition must
+        // never replace the receipt for another position or another cause.
+        for(var entry:entities.values()){
+            var receipt=entry.ignition;
+            if(receipt!=null&&!entry.entity.isRemoved()&&receipt.powered()==powered&&
+                    receipt.position().equals(position)&&receipt.at()>=after)return true;
+        }
+        return false;
     }
-    private record Prime(BlockPos position,long at){}
-    private Prime lastPrime;
+
+    public static boolean denyPowered(World source,BlockPos position){
+        var s=active;
+        if(s==null)return false;
+        if(source.isClient)return source==s.clientWorld&&!s.canPrime();
+        if(!s.blocks.tntOwnedCell(source,position))return false;
+        return s.lifetimeOwner(source,position)==null||s.liveCount()>=GameplayTntOwnership.MAX_ACTIVE;
+    }
+    private UUID lifetimeOwner(World source,BlockPos position){
+        if(!ownsWorld(source)||closing||failure!=null||!blocks.worldUpdatesReady(source)||
+                !GroundCollision.matches(source,surface,true)||
+                !surface.containsFeet(position.getX()+.5,position.getZ()+.5,.5))return null;
+        return blocks.tntPlayerId();
+    }
     /** Called before vanilla ignition mutates a block or consumes the held item. */
     public static boolean denyPrime(World source,BlockPos position,net.minecraft.entity.LivingEntity igniter){
         var s=active;if(s==null)return false;
@@ -107,14 +130,33 @@ public final class GameplayTnt {
     public static boolean spawn(World source,BlockPos position,TntEntity tnt,Explosion chain,BooleanSupplier original){
         var s=active;if(source.isClient||s==null||!s.blocks.tntOwnedCell(source,position))return original.getAsBoolean();
         if(!s.ownsWorld(source)||s.closing||s.failure!=null||!GroundCollision.matches(source,s.surface,true)||!s.covered(tnt))return false;
+        // Redstone has no vanilla attacker. Its tag permits continuation in
+        // this save only. Never supply an attacker for native NPC damage.
+        boolean powered=chain==null&&tnt.getOwner()==null&&source.isReceivingRedstonePower(position);
         UUID owner;
-        if(chain!=null){var parent=s.explosionEntry(source,chain);if(parent==null)return original.getAsBoolean();owner=parent.originalOwner;}
-        else{owner=s.blocks.tntIgniter(source,position,tnt.getOwner());if(owner==null)return false;}
+        if(chain!=null){
+            var parent=s.explosionEntry(source,chain);
+            if(parent!=null)owner=parent.originalOwner;
+            else{
+                // TntBlock.onDestroyedByExplosion 37..80 keeps the real
+                // causing entity. Never substitute the player for the mob.
+                if(!s.creeperSource(source,chain)||tnt.getOwner()!=chain.getEntity())return false;
+                owner=s.lifetimeOwner(source,position);
+                if(owner==null)return false;
+            }
+        }
+        else{
+            owner=powered?s.lifetimeOwner(source,position):s.blocks.tntIgniter(source,position,tnt.getOwner());
+            if(owner==null)return false;
+        }
         if(s.liveCount()>=GameplayTntOwnership.MAX_ACTIVE){s.fail("TNT priming capacity exceeded");return false;}
         String tag=GameplayTntOwnership.tag(s.save.id(),owner);if(!tnt.addCommandTag(tag)){s.fail("TNT ownership tag refused");return false;}
         if(!original.getAsBoolean()){tnt.removeCommandTag(tag);return false;}
-        s.entities.put(tnt.getUuid(),new Entry(tnt,owner));s.primed++;if(chain!=null)s.chainPrimed++;
-        s.lastPrime=new Prime(position.toImmutable(),System.nanoTime());s.known=Set.copyOf(s.entities.keySet());s.visible=s.known;return true;
+        var entry=new Entry(tnt,owner);
+        if(chain==null)entry.ignition=new Prime(position.toImmutable(),System.nanoTime(),powered);
+        s.entities.put(tnt.getUuid(),entry);s.primed++;
+        if(chain!=null)s.chainPrimed++;else if(powered)s.poweredPrimed++;
+        s.known=Set.copyOf(s.entities.keySet());s.visible=s.known;return true;
     }
     /** Tagged saved entities pause before their first vanilla tick, including before session attach. */
     public static boolean beforeTick(TntEntity tnt){
@@ -186,12 +228,25 @@ public final class GameplayTnt {
     /** affectWorld follows vanilla entity damage. Filter before onExploded removes or chain-primes blocks. */
     public static void beforeAffectWorld(World source,Explosion explosion){
         var s=active;if(s==null||source.isClient||!s.ownsWorld(source))return;
-        boolean admitted=s.explosionEntry(source,explosion)!=null;
+        boolean creeper=s.creeperSource(source,explosion);
+        boolean admitted=creeper||s.explosionEntry(source,explosion)!=null;
         int chainSlots=GameplayTntOwnership.MAX_ACTIVE-s.liveCount();
         var affected=explosion.getAffectedBlocks();
         GameplayTntOwnership.filterAffected(affected,admitted,chainSlots,
             position->s.blocks.tntOwnedCell(source,position,false),position->source.getBlockState(position).isOf(Blocks.TNT));
-        if(admitted){s.explosions++;s.affectedOwnedBlocks+=affected.size();}
+        if(admitted){
+            if(creeper)s.creeperExplosions++;else s.explosions++;
+            s.affectedOwnedBlocks+=affected.size();
+        }
+    }
+    // Yarn 1.21.1+build.3 CreeperEntity.explode 25..71 sets dead,
+    // creates a MOB explosion at its feet and only then discards it.
+    // This also covers naturally charged fuses without a player interaction.
+    private boolean creeperSource(World source,Explosion explosion){
+        if(!(explosion.getEntity() instanceof CreeperEntity mob)||mob.getType()!=EntityType.CREEPER||
+                mob.isRemoved()||mob.getWorld()!=source||source.getEntityById(mob.getId())!=mob||
+                explosion.getCausingEntity()!=mob||!mob.getPos().equals(explosion.getPosition()))return false;
+        return lifetimeOwner(source,mob.getBlockPos())!=null;
     }
     private Entry explosionEntry(World source,Explosion explosion){
         if(!ownsWorld(source)||!(explosion.getEntity() instanceof TntEntity tnt)||tnt.getWorld()!=source)return null;
@@ -221,5 +276,5 @@ public final class GameplayTnt {
     public String failure(){return failure;}
     public void close(){closing=true;GameplayBlasts.ownershipStopped(save.id());if(server==null){visible=Set.of();serverClosed=true;}}
     public boolean cleanupComplete(){return closing&&serverClosed;}
-    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("primed",primed);j.addProperty("chain_primed",chainPrimed);j.addProperty("explosions",explosions);j.addProperty("active",visible.size());j.addProperty("paused_fuses",suspended.size());j.addProperty("resumed",resumed);j.addProperty("ownerless_resumed",ownerlessResumed);j.addProperty("frozen_on_stop",frozenOnStop);j.addProperty("ground_recoveries",groundRecoveries);j.addProperty("boundary_clips",boundaryClips);j.addProperty("boundary_recoveries",boundaryRecoveries);j.addProperty("affected_owned_blocks",affectedOwnedBlocks);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("failure",failure);return j;}
+    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("primed",primed);j.addProperty("chain_primed",chainPrimed);j.addProperty("powered_primed",poweredPrimed);j.addProperty("explosions",explosions);j.addProperty("creeper_explosions",creeperExplosions);j.addProperty("active",visible.size());j.addProperty("paused_fuses",suspended.size());j.addProperty("resumed",resumed);j.addProperty("ownerless_resumed",ownerlessResumed);j.addProperty("frozen_on_stop",frozenOnStop);j.addProperty("ground_recoveries",groundRecoveries);j.addProperty("boundary_clips",boundaryClips);j.addProperty("boundary_recoveries",boundaryRecoveries);j.addProperty("affected_owned_blocks",affectedOwnedBlocks);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("failure",failure);return j;}
 }

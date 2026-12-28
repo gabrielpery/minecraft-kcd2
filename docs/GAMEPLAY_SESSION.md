@@ -2238,6 +2238,21 @@ Minecraft shots cannot issue attacks on behalf of the player to KCD2.
 Run `scripts/Test-GameplayRaid.ps1` to follow a single shooter and match
 the same arrow at spawn, render submission and impact on a test save.
 
+## Creepers and skeletons
+
+Use plain creeper, skeleton, spider or zombie spawn eggs on open ground.
+Custom entity data is refused. For a controlled demonstration in Creative,
+use `/give @s minecraft:creeper_spawn_egg` and right-click the creeper
+with flint and steel or a fire charge. Its explosion can destroy a build
+or start a TNT chain. Minecraft owns the timer, difficulty, block resistance
+and `mobGriefing` rule. Keep clear in Survival.
+
+Try `/give @s minecraft:skeleton_spawn_egg` in shade or at night. Skeletons
+and zombies can burn in sunlight. Skeleton arrows use the tracked projectile
+renderer and can reduce Survival hearts. KCD2-only scenery may still let a
+shot through. The `-Skeleton` switch on `scripts/Test-GameplayRaid.ps1`
+selects a night-time bow encounter in a disposable world.
+
 ## Dropped items and Survival pickup
 
 The WorldBlocks profile also supports crafting tables; see
@@ -2593,12 +2608,23 @@ When several player-owned charges reach the last tick together, later ones
 wait before computing the final position and timestamp. The client waits
 for authoritative removal. This may stagger a large burst. The bridge
 still rejects stale replies, changed source identities and repeat grants.
-Redstone and command-only unstable TNT ignition are outside this first path.
+You can power a placed charge or place one beside an active source.
+For a quick check, place a redstone block next to TNT. Then place
+another TNT on the opposite side of the redstone block. Both fuses
+continue after the power source is removed. The second block can turn
+straight into a lit entity. The bridge confirms its position, cause and
+time on the server. Seeing air at the clicked position is insufficient.
+
+Redstone, creepers and previously saved ownerless fuses can break
+construction and hurt Minecraft entities. They carry no player attack
+credit for KCD2 NPCs. Command-only unstable TNT is unsupported.
 
 Automated checks use normal interaction packets and isolated saves:
 
 ```powershell
 & './scripts/Test-GameplayTnt.ps1'
+& './scripts/Test-GameplayPoweredTnt.ps1'
+& './scripts/Test-GameplayCreeper.ps1'
 & './scripts/Test-GameplayChain.ps1' -LocalOnly
 & './scripts/Test-GameplayChain.ps1'
 # Fresh loaded tools world and fresh isolated Minecraft instance:

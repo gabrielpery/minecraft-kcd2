@@ -30,10 +30,13 @@ public abstract class GroundTntBlockMixin {
     private void minecome$guardIgnition(ItemStack stack,BlockState state,World world,BlockPos pos,PlayerEntity player,Hand hand,BlockHitResult hit,CallbackInfoReturnable<ItemActionResult> callback){
         if((stack.isOf(Items.FLINT_AND_STEEL)||stack.isOf(Items.FIRE_CHARGE))&&GameplayTnt.denyPrime(world,pos,player))callback.setReturnValue(ItemActionResult.FAIL);
     }
+    // Yarn 1.21.1+build.3 TntBlock.onBlockAdded 15..29 and
+    // neighborUpdate 2..16 prime with no igniter, then remove the block
+    // unconditionally. Refuse before either operation when at capacity.
     @Inject(method="onBlockAdded",at=@At("HEAD"),cancellable=true)
-    private void minecome$guardAdded(BlockState state,World world,BlockPos pos,BlockState oldState,boolean notify,CallbackInfo callback){if(GameplayTnt.denyPrime(world,pos,null))callback.cancel();}
+    private void minecome$guardAdded(BlockState state,World world,BlockPos pos,BlockState oldState,boolean notify,CallbackInfo callback){if(GameplayTnt.denyPowered(world,pos))callback.cancel();}
     @Inject(method="neighborUpdate",at=@At("HEAD"),cancellable=true)
-    private void minecome$guardPower(BlockState state,World world,BlockPos pos,net.minecraft.block.Block source,BlockPos sourcePos,boolean notify,CallbackInfo callback){if(GameplayTnt.denyPrime(world,pos,null))callback.cancel();}
+    private void minecome$guardPower(BlockState state,World world,BlockPos pos,net.minecraft.block.Block source,BlockPos sourcePos,boolean notify,CallbackInfo callback){if(GameplayTnt.denyPowered(world,pos))callback.cancel();}
     @Inject(method="onProjectileHit",at=@At("HEAD"),cancellable=true)
     private void minecome$guardProjectile(World world,BlockState state,BlockHitResult hit,ProjectileEntity projectile,CallbackInfo callback){if(GameplayTnt.denyPrime(world,hit.getBlockPos(),projectile.getOwner() instanceof LivingEntity owner?owner:null))callback.cancel();}
     @WrapOperation(method="primeTnt(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/LivingEntity;)V",at=@At(value="INVOKE",target="Lnet/minecraft/world/World;spawnEntity(Lnet/minecraft/entity/Entity;)Z"))

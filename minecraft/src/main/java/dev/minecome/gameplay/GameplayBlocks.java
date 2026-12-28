@@ -189,6 +189,8 @@ public final class GameplayBlocks {
     private long lastPlacementHintAt,earlyActions;
     private final GameplayInputTiming queueToWorldFrame=new GameplayInputTiming();
     private Plan waitingForFrame;
+    private volatile long confirmedPoweredPlacement;
+    private long poweredPlacements;
     private String lastPlacementHint;
 
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException {
@@ -640,9 +642,13 @@ public final class GameplayBlocks {
             boolean exact=bucket(pending.action())||pending.action()==1||pending.action()==ITEM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayBlocksPalette.comparatorState(pending.expectedState())||
                     GameplayHinges.manual(pending.expectedState());
-            if(expectedStateMatches(pending,actual)&&(!exact||GameplayCane.agrees(actual,observed.targetState()))&&
+            boolean powered=pending.id()==confirmedPoweredPlacement&&poweredPlacement(pending.action(),pending.expectedState(),actual);
+            if((powered||expectedStateMatches(pending,actual))&&(!exact||GameplayCane.agrees(actual,observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
-                if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
+                if(pending.action()==1){
+                    places++;if(pending.selection().ground())groundPlaces++;
+                    if(powered)poweredPlacements++;
+                }
                 else if(pending.action()==POUR){if(pending.selection().lava())lavaPours++;else waterPours++;}
                 else if(pending.action()==SCOOP){if(pending.selection().lava())lavaPickups++;else waterPickups++;}
                 else if(pending.action()==ITEM_USE){
@@ -688,7 +694,7 @@ public final class GameplayBlocks {
                 else{breaks++;if(!pending.creative())survivalBreaks++;}
                 // A held Survival break can take many seconds by design.
                 if(pending.action()!=0||pending.creative())queueToConfirmation.elapsed(pending.at(),now);
-                if(worldBlocks&&renderChange(pending))waitingForFrame=pending;
+                if(worldBlocks&&!powered&&renderChange(pending))waitingForFrame=pending;
                 finish(client,"confirmed",true);
             }
         }
@@ -1629,6 +1635,18 @@ public final class GameplayBlocks {
         return plan.expectedState().equals(actual)||GameplayBlocksPalette.sameContainer(plan.expectedState(),actual)||
                 GameplayBlocksPalette.sameRepeater(plan.expectedState(),actual)||GameplayBlocksPalette.sameComparator(plan.expectedState(),actual);
     }
+    static boolean poweredPlacement(int action,String expected,String actual){
+        return action==1&&GameplayBlocksPalette.tntState(expected)&&"minecraft:air".equals(actual);
+    }
+    // Redstone may immediately replace a newly placed block with a
+    // live fuse. Air alone is never sufficient evidence of placement.
+    private boolean serverResult(World world,Plan plan,String actual){
+        if(!pairedCellsConfirmed(world,plan,actual))return false;
+        if(poweredPlacement(plan.action(),plan.expectedState(),actual))
+            return tnt.primedAt(world,plan.selection().target(),plan.at(),true);
+        return expectedStateMatches(plan,actual)&&(plan.action()!=TNT_IGNITE||
+                tnt.primedAt(world,plan.selection().target(),plan.at(),false));
+    }
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.edit()!=null)return plan.edit().after().equals(actual);
@@ -1764,7 +1782,7 @@ public final class GameplayBlocks {
                             reason=admitted?"admitted":"server_selection_or_stack_changed";
                         }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
                     }
-                    else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&pairedCellsConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
+                    else if(confirmed<plan.id()&&serverResult(world,plan,targetState)){
                         if(bucket(plan.action())){
                             if(bucketDone==plan.id())confirmed=plan.id();
                         }else if(plan.action()==ITEM_USE){
@@ -1781,7 +1799,11 @@ public final class GameplayBlocks {
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
                             var target=plan.selection().target();
-                            if(plan.action()==1){
+                            if(poweredPlacement(plan.action(),plan.expectedState(),targetState)){
+                                confirmedPoweredPlacement=plan.id();
+                                serverCells.remove(cell(target));
+                                serverBlockEntities.remove(cell(target));
+                            }else if(plan.action()==1){
                                 serverCells.put(cell(target),targetState);
                                 if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
                                 if(GameplayBeds.foot(targetState)){
@@ -1998,7 +2020,7 @@ public final class GameplayBlocks {
         j.add("queue_to_confirmation",queueToConfirmation.json());
         j.add("queue_to_world_frame",queueToWorldFrame.json());
         if(anvils!=null)anvils.evidence(j);
-        j.addProperty("tnt_ignitions",tntIgnitions);j.add("tnt",tnt.evidence());
+        j.addProperty("tnt_ignitions",tntIgnitions);j.addProperty("powered_tnt_placements",poweredPlacements);j.add("tnt",tnt.evidence());
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
         j.addProperty("pastures",wildlife==null?0:wildlife.visited());
