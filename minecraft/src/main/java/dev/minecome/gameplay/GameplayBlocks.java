@@ -49,6 +49,7 @@ import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.AnvilScreenHandler;
 import net.minecraft.screen.GrindstoneScreenHandler;
+import net.minecraft.screen.StonecutterScreenHandler;
 import net.minecraft.screen.SmithingScreenHandler;
 import net.minecraft.screen.EnchantmentScreenHandler;
 import net.minecraft.screen.FurnaceScreenHandler;
@@ -162,7 +163,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,breakCancelled;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,chestOpens,doubleChestOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -574,6 +575,7 @@ public final class GameplayBlocks {
                     else if(pending.expectedState().equals("minecraft:enchanting_table"))enchantingOpens++;
                     else if(GameplayBlocksPalette.anvilState(pending.expectedState()))anvilOpens++;
                     else if(GameplayBlocksPalette.grindstoneState(pending.expectedState()))grindstoneOpens++;
+                    else if(GameplayBlocksPalette.stonecutterState(pending.expectedState()))stonecutterOpens++;
                     else if(pending.expectedState().equals("minecraft:smithing_table"))smithingOpens++;
                     else craftingOpens++;
                 }else if(pending.action()==TNT_IGNITE)tntIgnitions++;
@@ -726,7 +728,7 @@ public final class GameplayBlocks {
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
                 if(full||anvil(candidate)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
-                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||candidate.isOf(Blocks.SMITHING_TABLE)){
+                        candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock?
@@ -938,7 +940,7 @@ public final class GameplayBlocks {
         return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
-            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
+            mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||state.isOf(Blocks.REPEATER)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
     }
     // Yarn 1.21.1+build.3 EnchantingTableBlock.createScreenHandlerFactory
     // requires a live table entity. The handler creates its own temporary slots.
@@ -1014,6 +1016,12 @@ public final class GameplayBlocks {
             return plan.expectedState().equals(serverCells.get(cell(target)))&&
                     world.getBlockState(target).isOf(Blocks.SMITHING_TABLE)&&
                     handler instanceof SmithingScreenHandler smith&&smith.syncId>0&&smith.canUse(player);
+        }
+        if(GameplayBlocksPalette.stonecutterState(plan.expectedState())){
+            // Yarn 1.21.1+build.3 StonecutterBlock.createScreenHandlerFactory and
+            // StonecutterScreenHandler.canUse keep the input in a temporary handler.
+            return plan.expectedState().equals(serverCells.get(cell(target)))&&
+                    handler instanceof StonecutterScreenHandler saw&&saw.syncId>0&&saw.canUse(player);
         }
         if(GameplayBlocksPalette.grindstoneState(plan.expectedState())){
             // Yarn GrindstoneBlock.createScreenHandlerFactory and GrindstoneScreenHandler.canUse.
@@ -1332,6 +1340,7 @@ public final class GameplayBlocks {
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
         j.addProperty("grindstone_opens",grindstoneOpens);
+        j.addProperty("stonecutter_opens",stonecutterOpens);
         j.addProperty("smithing_opens",smithingOpens);
         j.addProperty("button_presses",buttonPresses);
         j.addProperty("lever_toggles",leverToggles);

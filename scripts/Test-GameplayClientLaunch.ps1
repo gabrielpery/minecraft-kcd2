@@ -49,4 +49,17 @@ $bad=$launch.Clone();$bad.args=@('--username','MineComeLab','--another')
 Assert-BadLaunchData (Get-LaunchData $bad)
 $bad=$launch.Clone();$bad.vm=@($vm -replace $run,[guid]::NewGuid().ToString('N'))
 Assert-BadLaunchData (Get-LaunchData $bad)
-Write-Output "GAMEPLAY_CLIENT_PLAN_PASS valid=1 rejected=$script:checks no_launch=true"
+$isolated=$launch.Clone()
+$isolated.vm=@($vm -replace '^-Xmx4g$','-Xmx2g'|Where-Object {$_ -notmatch '^-Dminecome.playLaunch='})+
+    @('-Dminecome.gameplayStandalone=true','-Dminecome.gameplayFixture=stonecutting')
+$payload=Get-LaunchData $isolated
+Assert-BadLaunchData $payload
+$valid=ConvertFrom-MineComeClientPlan -Payload $payload @identity -StandaloneFixture 'stonecutting'
+if(($valid.vm -join '|') -cne ($isolated.vm -join '|')){throw 'Fixture options changed.'}
+foreach($item in @('-Xmx2g','-Dminecome.gameplayStandalone=true','-Dminecome.gameplayFixture=stonecutting')){
+    $bad=$isolated.Clone();$bad.vm=@($isolated.vm|Where-Object {$_ -cne $item})
+    try{$null=ConvertFrom-MineComeClientPlan -Payload (Get-LaunchData $bad) @identity -StandaloneFixture 'stonecutting'}
+    catch{$script:checks++;continue}
+    throw "Isolated launch missing $item."
+}
+Write-Output "GAMEPLAY_CLIENT_PLAN_PASS valid=2 rejected=$script:checks no_launch=true"

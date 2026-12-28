@@ -118,6 +118,7 @@ final class GameplayBlocksLedger {
             return GameplayBlocksPalette.lampState(before)&&GameplayBlocksPalette.lampState(after);
         if("minecraft:redstone_block".equals(before)||"minecraft:redstone_block".equals(after))return false;
         if("minecraft:smithing_table".equals(before)||"minecraft:smithing_table".equals(after))return false;
+        if(GameplayBlocksPalette.stonecutterState(before)||GameplayBlocksPalette.stonecutterState(after))return false;
         if(GameplayBlocksPalette.grindstoneState(before)||GameplayBlocksPalette.grindstoneState(after))return false;
         if(GameplayBlocksPalette.anvilState(before)||GameplayBlocksPalette.anvilState(after))
             return GameplayBlocksPalette.anvilWear(before,after);

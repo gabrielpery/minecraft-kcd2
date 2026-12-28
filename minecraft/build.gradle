@@ -13,7 +13,11 @@ loom {
             if (project.hasProperty('minecomeGameplay')) {
                 // Leave headroom for KCD2 and its renderer. With no explicit
                 // cap the second game sizes itself against all physical RAM.
-                vmArgs '-Xms256m', '-Xmx4g', '-Dminecome.gameplay=true'
+                // Disposable isolated checks load the same client and integrated
+                // server but do not need Play's long-distance heap allowance.
+                def fixture = project.hasProperty('minecomeGameplayStandalone') &&
+                        project.hasProperty('minecomeGameplayFixture')
+                vmArgs '-Xms256m', (fixture ? '-Xmx2g' : '-Xmx4g'), '-Dminecome.gameplay=true'
                 vmArgs "-Dminecome.root=${project.rootDir.parentFile.absolutePath}"
                 if (project.hasProperty('minecomeGameplayInstance'))
                     runDir project.relativePath(project.file(project.property('minecomeGameplayInstance')))

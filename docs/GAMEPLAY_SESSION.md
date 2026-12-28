@@ -1814,6 +1814,17 @@ the connected version. That version holds the upgrade preview for native
 composition checks and uses a separate disposable instance. Neither test
 requires the regular Play save.
 
+## Stonecutting
+
+Place a stonecutter on the ground or against a block and right-click it.
+Put stone in the input slot, choose a recipe and take the result. You
+can change recipes without removing the input. Each craft costs one
+stone. For example, one selection offers two slabs and another offers
+one stair. Closing the menu before taking a result returns the input.
+The vanilla menu handles scrolling and recipe selection.
+
+Run `scripts/Test-GameplayStonecutting.ps1` for a disposable Survival test.
+
 ## Grindstones
 
 1. Right-click captured ground with a grindstone to set it upright.
@@ -1972,6 +1983,21 @@ Land searches use the ground currently available to Minecraft and real
 Minecraft obstacles. A KCD2 prop that isn't in the ground samples can
 still obstruct the view without blocking a mob. Egg use is deliberate.
 The bridge doesn't populate the countryside with hostile mobs.
+
+## Pillagers
+
+Right-click open ground with a plain pillager spawn egg. A pillager can
+target you in Survival, aim its crossbow and fire. Use a shield or stand
+behind a solid Minecraft wall. Difficulty, distance and line of sight
+matter. Use Creative for a passive look at the mob. In a world with
+commands, use `/give @s minecraft:pillager_spawn_egg`.
+
+Minecraft owns the mob, flight and damage. Scenery that is only in KCD2
+may obscure the shooter visually without stopping its arrows. Incoming
+Minecraft shots cannot issue attacks on behalf of the player to KCD2.
+
+Run `scripts/Test-GameplayRaid.ps1` to follow a single shooter and match
+the same arrow at spawn, render submission and impact on a test save.
 
 ## Dropped items and Survival pickup
 

@@ -39,7 +39,7 @@ final class HudVanillaUiAdapter {
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
-        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
+        screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
@@ -159,6 +159,11 @@ final class HudVanillaUiAdapter {
         if(current instanceof SmithingScreen smith && (smith.getScreenHandler()!=client.player.currentScreenHandler ||
                 smith.getScreenHandler().syncId<=0))
             throw new IllegalStateException("Smithing screen handler ownership changed");
+        // Yarn 1.21.1+build.3 StonecutterScreen.mouseClicked sends the actual
+        // recipe index. Keep vanilla's input, result and 36 inventory slots.
+        if(current instanceof StonecutterScreen saw&&(saw.getScreenHandler()!=client.player.currentScreenHandler||
+                saw.getScreenHandler().syncId<=0||saw.getScreenHandler().slots.size()!=38))
+            throw new IllegalStateException("Stonecutter screen handler ownership changed");
         // Yarn 1.21.1+build.3 GrindstoneScreen extends HandledScreen. Vanilla
         // returns both temporary inputs on close and awards XP on taking output.
         if(current instanceof GrindstoneScreen grind && (grind.getScreenHandler()!=client.player.currentScreenHandler ||

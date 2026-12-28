@@ -4,7 +4,7 @@
 # or evaluate command text read from a file or from build output.
 function ConvertFrom-MineComeClientPlan {
     param([string]$Payload,[string]$Root,[string]$InstanceDirectory,[string]$Run,
-          [string]$Capture,[int]$TargetPid,[string]$TargetStart,[long]$Expires)
+          [string]$Capture,[int]$TargetPid,[string]$TargetStart,[long]$Expires,[string]$StandaloneFixture)
     if($Run -cnotmatch '^[a-f0-9]{32}$' -or !$Payload -or $Payload.Length -gt 49152){
         throw 'Invalid gameplay launch data.'
     }
@@ -16,11 +16,15 @@ function ConvertFrom-MineComeClientPlan {
         throw 'Unexpected gameplay client, instance or offline player.'
     }
     $argFile=Join-Path $Root 'minecraft/build/loom-cache/argFiles/runClient'
-    $required=@("@$argFile",'--enable-native-access=ALL-UNNAMED','-Xms256m','-Xmx4g',
+    $heap=if($StandaloneFixture){'-Xmx2g'}else{'-Xmx4g'}
+    $required=@("@$argFile",'--enable-native-access=ALL-UNNAMED','-Xms256m',$heap,
         '-Dfabric.dli.env=client','-Dfabric.dli.main=net.fabricmc.loader.impl.launch.knot.KnotClient',
         '-Dminecome.gameplay=true',"-Dminecome.root=$Root","-Dminecome.hudStreamRun=$Run",
         "-Dminecome.hudStreamDirectory=$Capture","-Dminecome.hudStreamTargetPid=$TargetPid",
         "-Dminecome.hudStreamTargetStart=$TargetStart","-Dminecome.hudStreamExpiresUtcMs=$Expires")
+    if($StandaloneFixture){
+        $required+=@('-Dminecome.gameplayStandalone=true',"-Dminecome.gameplayFixture=$StandaloneFixture")
+    }
     $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach($v in $plan.vm){
         if($v -isnot [string] -or $v -match '[\x00-\x1f]' -or

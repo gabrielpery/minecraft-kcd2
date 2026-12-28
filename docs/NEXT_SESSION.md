@@ -71,6 +71,11 @@ also passed placement and command-free reload in Minecraft.
 passed two-launch Survival storage checks on isolated saves. See
 `scripts/Test-GameplayChests.ps1` and `scripts/Test-GameplayBrewing.ps1`.
 
+[Stonecutting and pillager crossbows](PROGRESS.md#stonecutters-and-ranged-mobs)
+passed isolated Survival checks using the smaller fixture heap. Play
+still uses 4 GiB. For movement check the [first-step schedule](PROGRESS.md#first-step-sampling)
+and report measured results from a two-game route separately.
+
 ## Performance checkpoint
 
 The figures here refer to the earlier foreground walk. For the newer

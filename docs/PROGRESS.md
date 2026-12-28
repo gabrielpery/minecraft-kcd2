@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-28
 
+## Stonecutters and ranged mobs
+
+- **Source and build.** Added all four stonecutter facings and the actual
+  recipe screen. The server must own the menu at the selected block.
+  Accepted plain pillager eggs and rendered tracked pillager arrows
+  with their actual owner. Player projectile authority is unchanged.
+- **Isolated Minecraft.** A cancelled stair preview returned the input.
+  Two crafts made four slabs, and a recipe switch produced a stair. The
+  server confirmed two separate menu opens. Evidence
+  `gameplay-stonecutting-20261228-083728-9ccd51653e9a46ae8da5d3cc50c71060`.
+  In `gameplay-raid-20261228-083320-8e54e091aaf348478653a529b2d62ce2`
+  a pillager targeted the Survival player, charged a crossbow and
+  fired. One arrow UUID matched the tracked render submission and
+  server damage source. Health fell from 20 to 16.
+- **Launcher.** Scripted standalone fixtures now request a 2 GiB heap.
+  Play and connected sessions keep 4 GiB. Both launch plans and 41
+  invalid variants passed validation tests. The single JVM peaked at
+  2,036 MiB of private memory in the cutter run and 2,173 MiB in the
+  pillager run, including allocations outside the heap.
+- **Live KCD2.** Physical clicks, native composition and a connected
+  fight remain unverified for these additions. Minecraft mob shots
+  do not yet collide with host-only props.
+
 ## Farming
 
 Play routes tilling, sowing, fertilizing and harvesting through Minecraft

@@ -43,6 +43,10 @@ public final class GameplayBlocksPalette {
     private static final String BREWING="minecraft:brewing_stand";
     private static final Set<String> BREWING_STATES;
     private static final Set<String> BARREL_STATES;
+    // Yarn 1.21.1+build.3 StonecutterBlock.appendProperties uses HORIZONTAL_FACING.
+    private static final Set<String> STONECUTTER_STATES=Set.of(
+            "minecraft:stonecutter[facing=north]","minecraft:stonecutter[facing=south]",
+            "minecraft:stonecutter[facing=east]","minecraft:stonecutter[facing=west]");
     private static final Set<String> GRINDSTONE_STATES;
     private static final String LEVER="minecraft:lever";
     private static final Set<String> SWITCH_IDS;
@@ -275,7 +279,7 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -296,6 +300,7 @@ public final class GameplayBlocksPalette {
     static boolean brewingState(String state){return state!=null&&BREWING_STATES.contains(state);}
     public static boolean furnaceState(String state){return state!=null&&FURNACE_STATES.contains(state);}
     public static boolean barrelState(String state){return state!=null&&BARREL_STATES.contains(state);}
+    public static boolean stonecutterState(String state){return state!=null&&STONECUTTER_STATES.contains(state);}
     public static boolean grindstoneState(String state){return state!=null&&GRINDSTONE_STATES.contains(state);}
     static boolean switchState(String state){return state!=null&&SWITCH_TOGGLES.containsKey(state);}
     public static boolean buttonState(String state){return switchState(state)&&!state.startsWith(LEVER+"[");}
@@ -366,7 +371,7 @@ public final class GameplayBlocksPalette {
         for(var group:List.of(GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of(BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
-                "minecraft:grindstone","minecraft:barrel","minecraft:tnt"));
+                "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }
 

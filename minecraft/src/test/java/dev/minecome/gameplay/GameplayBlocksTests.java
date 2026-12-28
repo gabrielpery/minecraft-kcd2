@@ -126,6 +126,7 @@ public final class GameplayBlocksTests {
         enchantingOwnershipTests(root);
         anvilOwnershipTests(root);
         grindstoneOwnershipTests(root);
+        stonecutterTests(root);
         smithingOwnershipTests(root);
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
@@ -1278,6 +1279,33 @@ public final class GameplayBlocksTests {
             reject(()->ledger.persist(2,Map.of(pos,bad)),"No malformed state in the ownership ledger");
         }
     }
+    private static void stonecutterTests(Path root)throws Exception{
+        String id="minecraft:stonecutter";
+        check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id),"Can place a stonecutter");
+        var states=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        for(String face:List.of("north","south","east","west")){
+            String state=id+"[facing="+face+"]";
+            check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.stonecutterState(state)&&
+                    !GameplayBlocksPalette.requiresBlockEntity(state)&&!GameplayBlocksPalette.containerState(state),
+                    "Stonecutter has no persistent inventory: "+state);
+            states.put(new GameplayBlocksLedger.Cell(states.size()/2,64,states.size()%2),state);
+        }
+        for(var before:states.values())for(boolean reopen:List.of(false,true)){
+            for(var after:states.values())check(GameplayBlocksLedger.canReconcileChange(before,after,reopen)==before.equals(after),
+                    "Using a stonecutter cannot rotate it");
+            check(!GameplayBlocksLedger.canReconcileChange(before,"minecraft:stone",reopen)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:stone",before,reopen),"No silent saw replacement");
+        }
+        var save=GameplayWorld.prepare(root.resolve("saw-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        ledger.persist(1,states);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(states),"Stonecutter facings survive save");
+        for(var suffix:List.of("","[facing=up]","[facing=West]","[axis=x]","[facing=south,powered=true]")){
+            check(!GameplayBlocksPalette.supportsState(id+suffix),"Malformed cutter state");
+            reject(()->ledger.persist(2,Map.of(states.firstKey(),id+suffix)),"Malformed cutter ledger");
+        }
+    }
+
     private static void grindstoneOwnershipTests(Path root)throws Exception{
         String id="minecraft:grindstone";
         check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id),"Grindstone is placeable");

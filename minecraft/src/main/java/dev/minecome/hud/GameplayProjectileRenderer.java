@@ -7,6 +7,8 @@ import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.VertexConsumerProvider;
 import net.minecraft.client.util.math.MatrixStack;
+import net.minecraft.entity.mob.PillagerEntity;
+import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.TypeFilter;
@@ -18,7 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
-/** Real tracked, locally owned projectiles in the existing world colour/depth pass.
+/** Real tracked player projectiles and incoming pillager arrows in the existing world colour/depth pass.
  * Inspected Yarn1.21.1+build.3: ProjectileEntity.onSpawnPacket resolves the owner
  * from the packet's entity data; ProjectileEntityRenderer uses the actual yaw,
  * pitch and shake with its registered vanilla texture/model. As for dropped
@@ -44,11 +46,14 @@ public final class GameplayProjectileRenderer {
                            origin.x+MAX_DISTANCE,origin.y+MAX_DISTANCE,origin.z+MAX_DISTANCE);
         var candidates=new ArrayList<PersistentProjectileEntity>();
         // The bounded spatial query includes only actual client-tracked entities.
-        // A reused player UUID or entity ID does not grant ownership: the packet's
-        // resolved owner must be this exact, current client player object.
+        // A tracked pillager can supply visuals only. The native combat path
+        // separately requires the exact player object on both sides.
         world.collectEntitiesByType(TypeFilter.instanceOf(PersistentProjectileEntity.class),bounds,
             projectile->projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
-                projectile.getOwner()==player&&finite(projectile.getPos())&&
+                (projectile.getOwner()==player||
+                        projectile instanceof ArrowEntity&&projectile.getOwner() instanceof PillagerEntity mob&&
+                        !mob.isRemoved()&&world.getEntityById(mob.getId())==mob)&&
+                finite(projectile.getPos())&&
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
                 GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0),
             candidates,MAX_PROJECTILES);
@@ -56,7 +61,10 @@ public final class GameplayProjectileRenderer {
             .thenComparingInt(PersistentProjectileEntity::getId));
         var submitted=new ArrayList<Projectile>(candidates.size());var dispatcher=client.getEntityRenderDispatcher();
         for(var projectile:candidates){
-            var presentation=GameplayProjectiles.renderPosition(projectile);if(presentation!=null&&!presentation.visible())continue;
+            var owner=projectile.getOwner();
+            if(owner==null)continue;
+            var presentation=owner==player?GameplayProjectiles.renderPosition(projectile):null;
+            if(presentation!=null&&!presentation.visible())continue;
             double x=MathHelper.lerp(tickDelta,projectile.lastRenderX,projectile.getX());
             double y=MathHelper.lerp(tickDelta,projectile.lastRenderY,projectile.getY());
             double z=MathHelper.lerp(tickDelta,projectile.lastRenderZ,projectile.getZ());
@@ -71,10 +79,10 @@ public final class GameplayProjectileRenderer {
             try{
                 matrices.translate(x-origin.x+offset.x,y-origin.y+offset.y,z-origin.z+offset.z);
                 renderer.render(projectile,yaw,tickDelta,matrices,vertices,dispatcher.getLight(projectile,tickDelta));
-                GameplayProjectiles.rendered(projectile,presentation);
+                if(owner==player)GameplayProjectiles.rendered(projectile,presentation);
             }finally{matrices.pop();}
             submitted.add(new Projectile(projectile.getUuid(),Registries.ENTITY_TYPE.getId(projectile.getType()).toString(),
-                player.getUuid(),x,y,z));
+                owner.getUuid(),x,y,z));
         }
         // No world/entity references survive the frame, including disconnect or
         // respawn. Ordinary vanilla entity lifetime and cleanup remain intact.

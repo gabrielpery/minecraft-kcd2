@@ -65,7 +65,7 @@ final class GameplayMobActions {
     private static EntityType<?> plainEgg(ItemStack stack){
         if(!(stack.getItem() instanceof SpawnEggItem egg)||stack.contains(DataComponentTypes.ENTITY_DATA))return null;
         var type=egg.getEntityType(stack);
-        return livestock(type)||type==EntityType.HUSK?type:null;
+        return livestock(type)||type==EntityType.HUSK||type==EntityType.PILLAGER?type:null;
     }
     boolean refuse(String reason){
         last=reason;refusals++;return true;

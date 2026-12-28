@@ -74,7 +74,8 @@ manual attack sequence. Secondary combat effects remain unfinished.
 Minecraft world. Pick a cow spawn egg, right-click clear ground, then
 right-click the cow with an empty bucket. The animal and the milk
 survive a normal save and restart. For a Survival fight, try a
-[husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) on open ground.
+[husk egg](docs/GAMEPLAY_SESSION.md#husk-pursuit) for melee or a
+[pillager egg](docs/GAMEPLAY_SESSION.md#pillagers) for crossbow fire.
 
 [Hoppers](docs/GAMEPLAY_SESSION.md#hoppers) can feed a chest. Sneak
 while placing one on top, then release Sneak and put items in it.
@@ -231,6 +232,10 @@ type and press **Enter**. Take the result to pay the displayed cost.
 You can also combine two enchanted books. Normal, chipped and damaged anvils
 work. See [anvil controls and tests](docs/GAMEPLAY_SESSION.md#anvils).
 
+**[Stonecutters](docs/GAMEPLAY_SESSION.md#stonecutting)** turn a single
+piece of stone into stairs, slabs or another selected recipe. Change
+recipes in the menu, then take the result to commit the cut.
+
 **Grindstones** repair two matching items without spending levels. They
 remove ordinary enchantments and keep curses. Use one enchanted item to
 disenchant it, or an enchanted book to recover a regular book. Take the
@@ -318,7 +323,7 @@ The [`-WorldBlocks` profile](docs/GAMEPLAY_SESSION.md#minecraft-world-blocks) ad
 building materials including planks, stripped wood, oriented logs and pillars,
 wool, terracotta, glazed terracotta, concrete, ores and copper. You can place
 crafting tables, enchanting tables, bookshelves, anvils,
-grindstones, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests, hoppers,
+grindstones, stonecutters, smithing tables, furnaces, blast furnaces, smokers, brewing stands, barrels, chests, hoppers,
 clear glass, glass panes, iron bars, dry slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, pressure plates, carpets, redstone blocks, lamps,
