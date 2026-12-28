@@ -582,7 +582,7 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"garden_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
-                        if(fixtureMode.equals("irrigation"))
+                        if(fixtureMode.equals("irrigation")||fixtureMode.equals("irrigation-open"))
                             irrigationFixture=new GameplayIrrigationFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"irrigation_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
@@ -664,7 +664,7 @@ public final class GameplaySession {
                 if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
                 if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
-                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("garden")&&!fixtureMode.equals("irrigation")&&!fixtureMode.startsWith("water-")&&!fixtureMode.startsWith("tools-")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.equals("stonecutting")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
+                if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("garden")&&!fixtureMode.equals("irrigation")&&!fixtureMode.equals("irrigation-open")&&!fixtureMode.startsWith("water-")&&!fixtureMode.startsWith("tools-")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.equals("stonecutting")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
                 });
@@ -1182,6 +1182,7 @@ public final class GameplaySession {
             }
             admitNativeView(client,true);
             if(travelCheck!=null)travelCheck.frame(client,movement,nativeView.current(),scriptReady());
+            if(movementFixture!=null)movementFixture.sampleStart(client);
             // The client thread renders more frequently than Minecraft ticks.
             // UI and hotbar feedback need not wait for the next simulation
             // tick. Movement stays latched for the next vanilla input sample.

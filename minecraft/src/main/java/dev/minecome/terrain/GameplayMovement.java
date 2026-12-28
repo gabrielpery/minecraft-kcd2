@@ -49,7 +49,8 @@ public final class GameplayMovement {
     private final GameplayTravelHint travelHint=new GameplayTravelHint();
     public String travelHint(){return authority?travelHint.text():null;}
     private final GameplayInputTiming inputTiming=new GameplayInputTiming(),serverStartTiming=new GameplayInputTiming();
-    private long inputAt,startAt;
+    private long inputAt,inputDispatched,startAt;
+    private final GameplayInputTiming dispatchTiming=new GameplayInputTiming(),sampleTiming=new GameplayInputTiming();
     private record StartRequest(long captureUtc,long at,GameplayBoundary.Motion from){}
     private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
     private volatile long earlyStarts,acceptedUtc;
@@ -166,7 +167,9 @@ public final class GameplayMovement {
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
         if(keys.event(event.kind(),event.code(),now,authority&&ready())){
             events++;
-            if(inputAt==0&&event.code()>='A'&&event.code()<='Z')inputAt=event.capturedUtcMs();
+            if(inputAt==0&&event.code()>='A'&&event.code()<='Z'){
+                inputAt=event.capturedUtcMs();inputDispatched=System.currentTimeMillis();
+            }
         }
     }
     public void suspend(MinecraftClient client){authority=false;travelHint.reset();frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();keys.suspend();release(client);stopFlightDrift(client);}
@@ -204,7 +207,9 @@ public final class GameplayMovement {
             release(client);stopFlightDrift(client);return;
         }
         if(inputAt!=0&&controls==requested&&(controls.forward()!=0||controls.side()!=0)){
-            inputTiming.add(inputAt,System.currentTimeMillis());
+            long sampled=System.currentTimeMillis();
+            inputTiming.add(inputAt,sampled);
+            dispatchTiming.add(inputAt,inputDispatched);sampleTiming.add(inputDispatched,sampled);
             // A start from rest can also be timed through the first changed
             // integrated-server position. Ignore a turn during existing travel.
             if(!gliding&&Math.hypot(motion.vx(),motion.vz())<.001&&distance(motion,observed.motion())<.001&&startAt==0){
@@ -598,6 +603,7 @@ public final class GameplayMovement {
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_movement_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
         j.addProperty("aerial_join_confirmed",aerialConfirmed);
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
+        j.add("capture_to_dispatch",dispatchTiming.json());j.add("dispatch_to_direction_tick",sampleTiming.json());
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);

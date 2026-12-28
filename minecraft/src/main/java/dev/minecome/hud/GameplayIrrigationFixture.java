@@ -4,8 +4,11 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.minecome.gameplay.GameplayBlocks;
+import dev.minecome.gameplay.GameplayChunks;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.terrain.GameplayMovement;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.FluidBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Item;
@@ -49,7 +52,8 @@ public final class GameplayIrrigationFixture {
             SLAB="minecraft:stone_slab[type=bottom,waterlogged=false]",DRY="minecraft:farmland[moisture=0]",
             WET="minecraft:farmland[moisture=7]",STILL="minecraft:water[level=0]",
             LEVEL1="minecraft:water[level=1]",LEVEL2="minecraft:water[level=2]";
-    private record Plot(int walls,int slabs,String soil,String source,String first,String second){
+    private interface Area {Set<BlockPos> cells();}
+    private record Plot(int walls,int slabs,String soil,String source,String first,String second) implements Area {
         static final Plot EMPTY=new Plot(0,0,AIR,AIR,AIR,AIR),BUILT=new Plot(4,3,DRY,AIR,AIR,AIR),
                 FLOWING=new Plot(4,3,DRY,STILL,LEVEL1,LEVEL2),HYDRATED=new Plot(4,3,WET,STILL,LEVEL1,LEVEL2),
                 DRAINED=new Plot(4,3,WET,AIR,AIR,AIR);
@@ -69,13 +73,62 @@ public final class GameplayIrrigationFixture {
                 throw new IllegalStateException("Unexpected block below or above channel "+pos);
             return new Plot(placed(w,WALLS,STONE),placed(w,GUARDS,SLAB),state(w,SOIL),state(w,SOURCE),state(w,FIRST),state(w,SECOND));
         }
-        Set<BlockPos> cells(){
+        public Set<BlockPos> cells(){
             var cells=new HashSet<>(WALLS.subList(0,walls));cells.addAll(GUARDS.subList(0,slabs));
             if(!soil.equals(AIR))cells.add(SOIL);
             if(!source.equals(AIR))cells.add(SOURCE);
             if(!first.equals(AIR))cells.add(FIRST);
             if(!second.equals(AIR))cells.add(SECOND);
             return cells;
+        }
+    }
+    // Keep the source completely open. A backstop behind the player lets
+    // water reach both feet without pushing them beyond the bucket's reach.
+    private static final List<BlockPos> BACKSTOP=List.of(new BlockPos(1,64,-2),new BlockPos(1,64,1),
+            new BlockPos(1,64,-1),new BlockPos(1,64,0),new BlockPos(0,64,-2),new BlockPos(0,64,1),
+            new BlockPos(-1,64,-2),new BlockPos(-1,64,1));
+    private static final List<String> OPEN_SETUP=List.of("gamemode survival","weather clear",PAUSE,
+            "item replace entity @s hotbar.0 with minecraft:stone 8","item replace entity @s hotbar.4 with minecraft:water_bucket");
+    private record Spread(int guards,Map<BlockPos,Integer> water) implements Area {
+        static Spread dry(int guards){return new Spread(guards,Map.of());}
+        static Spread read(World w){
+            int guards=0;var water=new HashMap<BlockPos,Integer>();
+            // Read the full captured floor, not just the ownership ledger. Any
+            // escaping flow must first enter the one-cell outer ring or Y=63.
+            for(int z=-5;z<=4;z++)for(int x=-5;x<=4;x++){
+                var pos=new BlockPos(x,64,z);
+                if((x==-5||x==4)&&(z==-5||z==4)&&!GameplayChunks.loaded(w,pos))
+                    throw new IllegalStateException("Unloaded spread section "+pos);
+                if(!w.getBlockState(pos.down()).isAir()||!w.getBlockState(pos.up()).isAir())
+                    throw new IllegalStateException("Unexpected block above or below open spread "+pos);
+                var state=w.getBlockState(pos);
+                if(state.isAir())continue;
+                if(x==-5||x==4||z==-5||z==4)throw new IllegalStateException("Spread escaped capture "+pos);
+                if(state.isOf(Blocks.STONE)&&BACKSTOP.contains(pos)){guards++;continue;}
+                if(!state.isOf(Blocks.WATER)||BACKSTOP.contains(pos))throw new IllegalStateException("Unexpected spread block "+pos+" "+state);
+                int level=state.get(FluidBlock.LEVEL);
+                if(level>7||level==0&&!pos.equals(SOURCE))throw new IllegalStateException("Unexpected water level "+level+" at "+pos);
+                water.put(pos,level);
+            }
+            for(int i=0;i<guards;i++)if(!w.getBlockState(BACKSTOP.get(i)).isOf(Blocks.STONE))
+                throw new IllegalStateException("Unexpected backstop order");
+            return new Spread(guards,Map.copyOf(water));
+        }
+        public Set<BlockPos> cells(){
+            var cells=new HashSet<>(BACKSTOP.subList(0,guards));cells.addAll(water.keySet());return cells;
+        }
+        void write(JsonObject j){
+            j.addProperty("guards",guards);j.addProperty("water_cells",water.size());
+            var rows=new JsonArray();
+            for(int z=-4;z<=3;z++){
+                var row=new StringBuilder();
+                for(int x=-4;x<=3;x++){
+                    var pos=new BlockPos(x,64,z);var level=water.get(pos);
+                    row.append(level==null?(BACKSTOP.subList(0,guards).contains(pos)?'#':'.'):(char)('0'+level));
+                }
+                rows.add(row.toString());
+            }
+            j.add("rows",rows);
         }
     }
     private record Stock(int stones,int dirt,int hoes,int wear,int slabs,int full,int empty){
@@ -85,6 +138,7 @@ public final class GameplayIrrigationFixture {
             return new Stock(inv.count(Items.STONE),inv.count(Items.DIRT),inv.count(Items.IRON_HOE),inv.getStack(2).getDamage(),
                     inv.count(Items.STONE_SLAB),inv.count(Items.WATER_BUCKET),inv.count(Items.BUCKET));
         }
+        static Stock open(int placed,boolean poured){return new Stock(8-placed,0,0,0,0,poured?0:1,poured?1:0);}
     }
     private record Step(String name,int slot,BlockPos target,int walls,int slabs,String soil){
         Plot plot(){return new Plot(walls,slabs,soil,AIR,AIR,AIR);}
@@ -102,15 +156,19 @@ public final class GameplayIrrigationFixture {
             new Step("guard_south",3,GUARDS.get(0),4,1,DRY),
             new Step("guard_north",3,GUARDS.get(1),4,2,DRY),
             new Step("dry",3,GUARDS.get(2),4,3,DRY));
-    private record State(long at,int tick,String mode,int slot,Stock stock,Plot plot,int speed,boolean raining,boolean touchingWater){
-        boolean matches(Plot expected,Stock items,int tickSpeed){
+    private record State(long at,int tick,String mode,int slot,Stock stock,Area plot,int speed,boolean raining,boolean touchingWater,String held){
+        boolean matches(Area expected,Stock items,int tickSpeed){
             return mode.equals("survival")&&!raining&&!touchingWater&&plot.equals(expected)&&stock.equals(items)&&speed==tickSpeed;
         }
         JsonObject json(){
             var j=new JsonObject();j.addProperty("tick",tick);j.addProperty("mode",mode);j.addProperty("slot",slot);
             j.addProperty("random_tick_speed",speed);j.addProperty("raining",raining);j.addProperty("touching_water",touchingWater);
-            j.addProperty("walls",plot.walls());j.addProperty("slabs",plot.slabs());j.addProperty("soil",plot.soil());
-            j.addProperty("source",plot.source());j.addProperty("first",plot.first());j.addProperty("second",plot.second());
+            if(plot instanceof Plot channel){
+                j.addProperty("walls",channel.walls());j.addProperty("slabs",channel.slabs());j.addProperty("soil",channel.soil());
+                j.addProperty("source",channel.source());j.addProperty("first",channel.first());j.addProperty("second",channel.second());
+            }else{
+                ((Spread)plot).write(j);j.addProperty("held",held);
+            }
             j.addProperty("owned_count",plot.cells().size());j.addProperty("stones",stock.stones());j.addProperty("dirt",stock.dirt());
             j.addProperty("hoes",stock.hoes());j.addProperty("hoe_damage",stock.wear());j.addProperty("stone_slabs",stock.slabs());
             j.addProperty("water_buckets",stock.full());j.addProperty("empty_buckets",stock.empty());return j;
@@ -119,6 +177,10 @@ public final class GameplayIrrigationFixture {
     private enum Stage {START,SETUP,SELECT,ACT,CHECK,POUR,FLOW,STABLE,HYDRATE,PICKUP,DRAIN,DONE}
     private record Sample(String name,HudReadback.Completed frame){}
     private final String mode;
+    private final boolean open;
+    private Spread stableSpread;
+    private volatile boolean serverContact;
+    private boolean clientContact;
     private final GameplayBlocks blocks;
     private final GameplayMovement movement;
     private final GameplayWorld save;
@@ -145,8 +207,9 @@ public final class GameplayIrrigationFixture {
 
     public GameplayIrrigationFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
-        if(!"irrigation".equals(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
+        if(!Set.of("irrigation","irrigation-open").contains(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
                 !Boolean.getBoolean("minecome.gameplayStandalone"))throw new IllegalArgumentException("Standalone irrigation fixture required");
+        open=mode.equals("irrigation-open");
         this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;
         this.directory=directory.toRealPath();this.completed=completed;
         save.verifyOwnership();
@@ -158,9 +221,8 @@ public final class GameplayIrrigationFixture {
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||c.getServer()==null||!c.isIntegratedServerRunning())
             throw new IllegalStateException("Owned integrated irrigation terrain required");
-        for(var pos:Plot.HYDRATED.cells()){
-            double x=pos.getX()+.5,z=pos.getZ()+.5;
-            if(!movement.surface().containsFeet(x,z,.3)||movement.surface().heightAt(x,z)!=64)
+        for(int x=-4;x<=3;x++)for(int z=-4;z<=3;z++){
+            if(!movement.surface().containsFeet(x+.5,z+.5,.5)||movement.surface().heightAt(x+.5,z+.5)!=64)
                 throw new IllegalStateException("Flat irrigation test surface required");
         }
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();
@@ -189,15 +251,81 @@ public final class GameplayIrrigationFixture {
             if(begun==0)begin(c);
             owner(c);long now=System.nanoTime();var s=observed.get();observe();
             if(now-begun>60_000_000_000L||now-stageAt>12_000_000_000L)
-                throw new IllegalStateException("Irrigation timeout at "+stage+" "+BUILD.get(index).name()+" "+blocks.evidence(c).get("last_result")+" "+s);
+                throw new IllegalStateException("Irrigation timeout at "+stage+" "+(open?index:BUILD.get(index).name())+" "+blocks.evidence(c).get("last_result")+" "+s);
             var inv=c.player.getInventory();
+            if(open)clientContact|=c.player.isTouchingWater();
             if(blocks.hasPendingAction()||s==null||s.tick()==lastTick||s.at()<stageAt||now<s.at()||now-s.at()>500_000_000L||
                     c.currentScreen!=null||s.slot()!=inv.selectedSlot||!s.stock().equals(Stock.read(inv))||
-                    !s.plot().equals(Plot.read(c.world))||!s.plot().cells().equals(blocks.ownedBlocks()))return;
-            lastTick=s.tick();advance(c,s);
+                    open&&!s.held().equals(held(inv,s.slot()))||
+                    !s.plot().equals(area(c.world))||!s.plot().cells().equals(blocks.ownedBlocks()))return;
+            lastTick=s.tick();if(open)advanceOpen(c,s);else advance(c,s);
         }catch(Exception e){finish(c,e.toString(),observed.get());}
     }
     private void next(Stage value){stage=value;stageAt=System.nanoTime();capture=null;}
+    private Area area(World w){return open?Spread.read(w):Plot.read(w);}
+    private static String held(Inventory inv,int slot){
+        var stack=inv.getStack(slot);
+        if(stack.isOf(Items.WATER_BUCKET))return "water_bucket";
+        if(stack.isOf(Items.BUCKET))return "bucket";
+        if(stack.isOf(Items.STONE))return "stone";
+        return stack.isEmpty()?"empty":"other";
+    }
+    private void advanceOpen(MinecraftClient c,State s){
+        var spread=(Spread)s.plot();int count=BACKSTOP.size();
+        if(stage!=Stage.START&&stage!=Stage.SETUP&&(!s.mode().equals("survival")||s.raining()||s.speed()!=0))
+            throw new IllegalStateException("Open spread mode or weather changed "+s);
+        switch(stage){
+            case START->{
+                if(!s.mode().equals("creative")||!s.stock().equals(Stock.EMPTY)||!spread.equals(Spread.dry(0)))
+                    throw new IllegalStateException("Open spread area or stock occupied "+s);
+                next(Stage.SETUP);
+            }
+            case SETUP->{
+                if(commands.size()<OPEN_SETUP.size()){command(c,OPEN_SETUP.get(commands.size()));return;}
+                if(!s.matches(Spread.dry(0),Stock.open(0,false),0))return;
+                checks.add("supplied",s.json());key(c,'1');next(Stage.ACT);
+            }
+            case ACT->{
+                if(s.slot()!=0||!s.held().equals("stone")||!blocks.itemKeyReady(c))return;
+                use(c,Stage.CHECK,Vec3d.ofCenter(BACKSTOP.get(index)).add(0,-.5,0),true);
+            }
+            case CHECK->{
+                if(s.slot()!=0||!s.matches(Spread.dry(index+1),Stock.open(index+1,false),0))return;
+                if(index+1<count){index++;next(Stage.ACT);return;}
+                if(!image("dry",s))return;
+                checks.add("dry",s.json());key(c,'5');next(Stage.POUR);
+            }
+            case POUR->{
+                if(!s.matches(Spread.dry(count),Stock.open(count,false),0)||s.slot()!=4||
+                        !s.held().equals("water_bucket")||!blocks.itemKeyReady(c))return;
+                checks.add("ready",s.json());use(c,Stage.FLOW,Vec3d.ofCenter(SOURCE).add(0,-.5,0),true);
+            }
+            case FLOW->{
+                if(s.slot()!=4||!s.held().equals("bucket")||!s.stock().equals(Stock.open(count,true))||
+                        spread.guards()!=count||spread.water().size()<40||spread.water().getOrDefault(SOURCE,-1)!=0)return;
+                stableSpread=spread;checks.add("flowing",s.json());checkpoint=s.tick();next(Stage.STABLE);
+            }
+            case STABLE,PICKUP->{
+                if(!spread.equals(stableSpread)||!s.stock().equals(Stock.open(count,true))||s.slot()!=4||!s.held().equals("bucket"))
+                    throw new IllegalStateException("Spread or bucket changed before pickup "+s);
+                if(stage==Stage.STABLE){
+                    if(s.tick()-checkpoint<15||!image("spread",s))return;
+                    checks.add("spread",s.json());next(Stage.PICKUP);return;
+                }
+                if(blocks.itemKeyReady(c))use(c,Stage.DRAIN,PICKUP_POINT,false);
+            }
+            case DRAIN,DONE->{
+                boolean dry=s.slot()==4&&s.held().equals("water_bucket")&&s.matches(Spread.dry(count),Stock.open(count,false),0);
+                if(stage==Stage.DRAIN){
+                    if(!dry||!image("drained",s))return;
+                    checks.add("drained",s.json());checkpoint=s.tick();next(Stage.DONE);return;
+                }
+                if(!dry)throw new IllegalStateException("Open spread refilled "+s);
+                if(s.tick()-checkpoint>=15)verifyImages(c,s,"spread");
+            }
+            default->throw new IllegalStateException("Unexpected open spread stage "+stage);
+        }
+    }
     private void advance(MinecraftClient c,State s){
         var step=BUILD.get(index);
         if(stage!=Stage.START&&stage!=Stage.SETUP&&(!s.mode().equals("survival")||s.raining()||s.touchingWater()))
@@ -259,12 +387,15 @@ public final class GameplayIrrigationFixture {
             case DONE->{
                 if(s.slot()!=4||!s.matches(Plot.DRAINED,Stock.FULL_BUCKET,0))throw new IllegalStateException("Channel refilled "+s);
                 if(s.tick()-checkpoint<10)return;
-                int wet=images.get("hydrated").get("flow_blue_pixels").getAsInt();
-                for(String name:List.of("dry","drained"))if(wet-images.get(name).get("flow_blue_pixels").getAsInt()<32)
-                    throw new IllegalStateException("Flow surface did not change from "+name);
-                finish(c,null,s);
+                verifyImages(c,s,"hydrated");
             }
         }
+    }
+    private void verifyImages(MinecraftClient c,State s,String stageName){
+        int wet=images.get(stageName).get("flow_blue_pixels").getAsInt();
+        for(String name:List.of("dry","drained"))if(wet-images.get(name).get("flow_blue_pixels").getAsInt()<32)
+            throw new IllegalStateException("Flow surface did not change from "+name);
+        finish(c,null,s);
     }
     private void observe(){
         if(!observing.compareAndSet(false,true))return;
@@ -276,8 +407,10 @@ public final class GameplayIrrigationFixture {
                         !save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Irrigation server owner changed");
                 int tick=server.getTicks();var previous=observed.get();if(previous!=null&&previous.tick()==tick)return;
                 var inv=p.getInventory();
+                if(open)serverContact|=p.isTouchingWater();
                 observed.set(new State(System.nanoTime(),tick,p.interactionManager.getGameMode().getName(),inv.selectedSlot,
-                        Stock.read(inv),Plot.read(w),server.getGameRules().getInt(GameRules.RANDOM_TICK_SPEED),w.isRaining(),p.isTouchingWater()));
+                        Stock.read(inv),area(w),server.getGameRules().getInt(GameRules.RANDOM_TICK_SPEED),w.isRaining(),p.isTouchingWater(),
+                        open?held(inv,inv.selectedSlot):null));
             }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}
         });
     }
@@ -353,6 +486,10 @@ public final class GameplayIrrigationFixture {
         j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);
         j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);
         j.addProperty("direct_world_inventory_entity_writes",false);j.addProperty("resume_verified",false);
+        if(open){
+            j.addProperty("server_water_contact",serverContact);j.addProperty("client_water_contact",clientContact);
+            j.addProperty("floor_and_perimeter_verified",error==null);
+        }
         j.addProperty("render_pixels_verified",error==null);j.add("submitted_commands",commands);j.add("checks",checks);
         if(s!=null)j.add("final_state",s.json());
         var frames=new JsonArray();for(String name:queued)if(images.containsKey(name))frames.add(images.get(name));

@@ -249,6 +249,12 @@ To check a restart, add `-FirstEvidenceDirectory` with the first
 and the same disposable instance. `-KeepTestWorld` leaves that KCD2
 process open for a scripted route after saving.
 
+To isolate the guest, run `./scripts/Test-GameplayMovement.ps1 -MeasureStarts`.
+It starts one disposable Minecraft world, queues 48 one-tick walks from
+rest on a separate timer, then checks the first client displacement and
+server movement for each. The log splits queueing and waiting for the
+next movement tick. The camera and host are outside this measurement.
+
 In an owned, fresh development test world, run
 `./scripts/Test-KcdExploration.ps1 -BundleDirectory <installed-bundle> -Metres 96 -MeasureStarts`.
 This uses 48 scripted starts at different phases of the 20 Hz simulation,
@@ -2071,6 +2077,9 @@ not add native KCD2 rivers to your Minecraft inventory. Lava is unsupported.
 - `scripts/Test-GameplayWater.ps1` fills, saves, reopens and drains the basin.
 - `scripts/Test-GameplayIrrigation.ps1` pours onto open terrain, checks
   farmland hydration and waits for the channel to drain.
+- Add `-OpenSpread` for a spill over four chunks. The test checks the
+  wet cells, floor and perimeter, then verifies that pickup drains
+  the spill and leaves only the original barriers in the save.
 
 ## Using tools on your build
 

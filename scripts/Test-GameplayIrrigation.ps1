@@ -1,6 +1,6 @@
 # Survival ground pour, cross-chunk flow, farmland hydration, pickup and drainage.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$OpenSpread)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -35,11 +35,29 @@ function Assert-IrrigationSequence($Fixture,[string[]]$Names){
  }
  if($Fixture.final_state.tick-$tick -lt 10){throw 'Missing stable final irrigation checkpoint.'}
 }
+function Assert-OpenState($State,[int]$Slot,[int]$Guards,[string]$Held,[bool]$Flow=$false){
+ # Rows run north to south. Columns run west to east, starting at (-4,-4).
+ # Each digit is the water level at its shortest horizontal distance from
+ # the source. The eight stone cells leave the west side of the player open.
+ $rows=if($Flow){
+  @('434567..','3234567.','212###..','10123#..','21234#..','323###..','434567..','54567...')
+ }elseif($Guards){
+  @('........','........','...###..','.....#..','.....#..','...###..','........','........')
+ }else{@('........')*8}
+ if($State.mode -cne 'survival' -or $State.raining -or $State.random_tick_speed -ne 0 -or (!$Flow -and $State.touching_water) -or
+    ($Slot -ge 0 -and ($State.slot -ne $Slot -or $State.held -cne $Held)) -or
+    $State.guards -ne $Guards -or $State.water_cells -ne (40*[int]$Flow) -or $State.owned_count -ne ($Guards+40*[int]$Flow) -or
+    ($State.rows -join '|') -cne ($rows -join '|') -or $State.stones -ne (8-$Guards) -or $State.stone_slabs -ne 0 -or
+    $State.dirt -ne 0 -or $State.hoes -ne 0 -or $State.hoe_damage -ne 0 -or
+    $State.empty_buckets -ne [int]$Flow -or $State.water_buckets -ne [int](!$Flow)){
+  throw "Open spread map, weather or bucket differs at server tick $($State.tick)."
+ }
+}
 function Assert-IrrigationImages($Fixture,[string[]]$Names,[string]$Folder){
  if(($Fixture.images.stage -join '|') -cne ($Names -join '|')){throw 'Missing irrigation capture stages.'}
  foreach($image in $Fixture.images){
   $name=$image.stage;$meta=$image.metadata
-  $models=if($name -ceq 'hydrated'){11}else{8}
+  $models=$Fixture.checks.$name.owned_count
   if($image.file -cne "irrigation-$name.png" -or $image.world_file -cne "irrigation-$name-world.png" -or
      $meta.world_id -cne $Fixture.world_id -or $meta.irrigation_fixture_stage -cne $name -or
      $meta.frame_format -ne 2 -or $meta.screen_kind -cne 'none' -or $meta.screen -ne 0 -or
@@ -55,18 +73,18 @@ function Assert-IrrigationImages($Fixture,[string[]]$Names,[string]$Folder){
  $wet=$Fixture.images[1]
  foreach($dry in @($Fixture.images[0],$Fixture.images[2])){
   if($wet.width -ne $dry.width -or $wet.height -ne $dry.height -or $wet.world_sha256 -ceq $dry.world_sha256 -or
-     $wet.flow_blue_pixels-$dry.flow_blue_pixels -lt 32){throw 'Flow was not visible in the channel.'}
+     $wet.flow_blue_pixels-$dry.flow_blue_pixels -lt 32){throw 'Flow was not visible in the water layer.'}
  }
 }
 $run=[guid]::NewGuid().ToString('N')
-$directory=Join-Path $root ('runtime/evidence/gameplay-irrigation-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
+$phase=if($OpenSpread){'irrigation-open'}else{'irrigation'}
+$directory=Join-Path $root ('runtime/evidence/gameplay-'+$phase+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
 [void][IO.Directory]::CreateDirectory($directory)
 $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
 New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
 $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
 $proofs=[Collections.Generic.List[object]]::new();$passed=$false;$failure=$null
 try{
- $phase='irrigation'
  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase)
    FixturePhase=$phase;WorldBlocks=$true;GroundPatchFile=$patch}
  if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
@@ -91,6 +109,38 @@ try{
     $b.food_use.starts -ne 0 -or $b.food_use.server_consumptions -ne 0 -or !$b.food_use.controls_released -or $b.food_use.server_using_item){
   throw "Irrigation controller, terrain or cleanup differs in $phase."
  }
+ if($OpenSpread){
+  $commands=@('/gamemode survival','/weather clear','/gamerule randomTickSpeed 0',
+   '/item replace entity @s hotbar.0 with minecraft:stone 8','/item replace entity @s hotbar.4 with minecraft:water_bucket')
+  if(!$s.new_world -or $f.resume_verified -or $f.stage -cne 'DONE' -or ($f.submitted_commands -join '|') -cne ($commands -join '|') -or
+     !$f.floor_and_perimeter_verified -or $f.server_water_contact -isnot [bool] -or $f.client_water_contact -isnot [bool] -or
+     $b.owned_count -ne 8 -or $b.places -ne 8 -or $b.ground_places -ne 8 -or $b.tillings -ne 0 -or $b.fertilizations -ne 0 -or
+     $b.water_pours -ne 1 -or $b.water_pickups -ne 1 -or $b.water_flows -lt 39){
+   throw 'Open spread setup, coverage or water counters differ.'
+  }
+  Assert-IrrigationSequence $f @('supplied','dry','ready','flowing','spread','drained')
+  Assert-OpenState $checks.supplied -1 0 ''
+  Assert-OpenState $checks.dry 0 8 empty
+  Assert-OpenState $checks.ready 4 8 water_bucket
+  Assert-OpenState $checks.flowing 4 8 bucket $true
+  Assert-OpenState $checks.spread 4 8 bucket $true
+  Assert-OpenState $checks.drained 4 8 water_bucket
+  Assert-OpenState $end 4 8 water_bucket
+  if($checks.spread.tick-$checks.flowing.tick -lt 15 -or $end.tick-$checks.drained.tick -lt 15){
+   throw 'Missing stable open spread or drainage observations.'
+  }
+  Assert-IrrigationImages $f @('dry','spread','drained') $folder
+  $ledger=Get-Content -LiteralPath (Join-Path $instance 'saves/MineCome-Gameplay/minecome-blocks.json') -Raw|ConvertFrom-Json
+  if($ledger.world_id -cne $s.world_id -or $ledger.patch_run -cne $run -or $ledger.patch_sha256 -cne $hash -or
+     $ledger.revision -ne $b.revision){throw 'The drained ledger belongs to another save, floor or revision.'}
+  foreach($record in @($b,$ledger)){
+   $layout=@($record.blocks | ForEach-Object {"$($_.x),$($_.y),$($_.z)=$($_.state)"})
+   if($layout.Count -ne 8){throw 'Open spread left extra saved cells.'}
+   foreach($pos in @('1,64,-2','1,64,1','1,64,-1','1,64,0','0,64,-2','0,64,1','-1,64,-2','-1,64,1')){
+    if("$pos=minecraft:stone" -cnotin $layout){throw "Missing backstop block at $pos."}
+   }
+  }
+ }else{
  $commands=@('/gamemode survival','/weather clear','/gamerule randomTickSpeed 0',
   '/item replace entity @s hotbar.0 with minecraft:stone 4','/item replace entity @s hotbar.1 with minecraft:dirt',
   '/item replace entity @s hotbar.2 with minecraft:iron_hoe','/item replace entity @s hotbar.3 with minecraft:stone_slab 3',
@@ -130,6 +180,7 @@ try{
  Assert-IrrigationState $checks.drained 4 4 3 $wet
  Assert-IrrigationState $end 4 4 3 $wet
  Assert-IrrigationImages $f @('dry','hydrated','drained') $folder
+ }
  $proofs.Add([pscustomobject]@{phase=$phase;directory=$folder;session_sha256=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant();session=$s})
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
@@ -139,4 +190,5 @@ finally{
   instance=$instance;patch_sha256=$hash;launches=$proofs.ToArray()}|ConvertTo-Json -Depth 30|
     Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
-Write-Output "GAMEPLAY_IRRIGATION_PASS evidence=$directory"
+if($OpenSpread){Write-Output "GAMEPLAY_IRRIGATION_OPEN_PASS evidence=$directory"}
+else{Write-Output "GAMEPLAY_IRRIGATION_PASS evidence=$directory"}

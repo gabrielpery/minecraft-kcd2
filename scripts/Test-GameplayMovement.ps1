@@ -1,6 +1,7 @@
-# Two actual Minecraft launches; scripted standalone controls, no KCD or native-input claim.
+# Actual Minecraft, scripted standalone controls. Standard and -WorldBlocks check reload
+# with two launches. -MeasureStarts uses one fresh world with the world layer enabled.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$WorldBlocks)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$WorldBlocks,[switch]$MeasureStarts)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -21,7 +22,8 @@ function Get-GameplayPositionDistance($A,$B){
  return [Math]::Sqrt([Math]::Pow([double]$A.x-[double]$B.x,2)+[Math]::Pow([double]$A.y-[double]$B.y,2)+[Math]::Pow([double]$A.z-[double]$B.z,2))
 }
 try{
- foreach($phase in @('walking','walking-resume')){
+ $phases=if($MeasureStarts){$WorldBlocks=$true;@('walking-starts')}else{@('walking','walking-resume')}
+ foreach($phase in $phases){
   if((Get-FileHash -LiteralPath $patchFile).Hash.ToLowerInvariant() -cne $patchHash){throw 'Terrain bytes changed between launches.'}
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;Movement=$true;GroundPatchFile=$patchFile}
   if($WorldBlocks){$arguments.WorldBlocks=$true}
@@ -47,7 +49,18 @@ try{
    throw 'Actual client/server walking, ephemeral collision, pose publication or saved checkpoint proof failed.'
   }
   if((Get-GameplayPositionDistance $movement.resume_checkpoint $movement.server_position) -gt .04){throw 'Saved checkpoint does not match the final stable server position.'}
-  if($phase -ceq 'walking'){
+  if($MeasureStarts){
+   if(!$session.new_world -or !$movement.first_attachment -or $movement.boundary_pauses -ne 0 -or
+      $movement.source_pauses -ne 0){throw 'Timing requires steady ground and fresh motion.'}
+   $timings=[ordered]@{queue=$movement.capture_to_dispatch;tick_wait=$movement.dispatch_to_direction_tick;
+       direction=$movement.capture_to_direction_tick;client=$fixture.edge_to_client_motion;server=$movement.capture_to_server_start}
+   foreach($entry in $timings.GetEnumerator()){
+    $t=$entry.Value
+    if($t.count -ne 48 -or $t.out_of_range -ne 0 -or $t.p50_ms -lt 0 -or $t.p95_ms -lt $t.p50_ms -or
+       $t.max_ms -lt $t.p95_ms){throw "Incomplete start timing $($entry.Key): $($t|ConvertTo-Json -Compress)"}
+    Write-Output "GUEST_START stage=$($entry.Key) count=$($t.count) p50_ms=$($t.p50_ms) p95_ms=$($t.p95_ms) max_ms=$($t.max_ms)"
+   }
+  }elseif($phase -ceq 'walking'){
    if(-not $session.new_world -or $fixture.elapsed_ms -lt 35000 -or -not $fixture.early_step_verified -or
     -not $fixture.late_step_verified -or -not $fixture.inventory_suppression_verified -or
     -not $fixture.walking_after_inventory_verified -or $fixture.idle_hotbar_ticks -lt 20 -or -not $movement.first_attachment -or
@@ -69,7 +82,7 @@ try{
       -not $session.world_blocks_enabled -or $session.blocks.failure -or $session.blocks.pending -or
       -not $session.blocks.cleanup_complete -or $session.blocks.owned_count -ne 0 -or
       -not $pose.camera_collision.complete -or $pose.camera_collision.boxes -cne '' -or
-      $movement.server_walk_publications -lt 1 -or $movement.server_walk_matches -lt 1 -or
+      (!$MeasureStarts -and ($movement.server_walk_publications -lt 1 -or $movement.server_walk_matches -lt 1)) -or
       $movement.server_walk_matches -gt $movement.server_walk_publications -or
       $movement.server_walk_mean_lead_ms -lt 0 -or $movement.server_walk_mean_lead_ms -ge 60){
     throw "Missing accepted level steps or mismatched camera collision in $phase."

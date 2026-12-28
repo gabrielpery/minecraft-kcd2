@@ -12,6 +12,9 @@ with neutral controls. F8 saves and stops Play. See the
 and [input delivery checks](PROGRESS.md#input-delivery-during-camera-waits).
 Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Keep the same heading for comparisons.
+For the client alone, the [independent timer](PROGRESS.md#guest-walking-latency)
+measured 25 ms to the first changed position at the median and 49 ms
+at p95. Recheck the camera with both games before comparing.
 
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world

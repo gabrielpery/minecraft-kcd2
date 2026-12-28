@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## Guest walking latency
+
+**Isolated Minecraft.** `gameplay-movement-20261228-085711-aba36da1d84d41fabdc386c9704ce362`
+completed 48 alternating one-tick starts from rest, spaced 837 ms apart
+on a worker clock to vary phase against the client tick. None triggered
+a source or boundary pause. Median and p95 in milliseconds follow.
+
+| From the scheduled worker's actual press | Median | p95 |
+| --- | ---: | ---: |
+| Client receives the input | 8 | 16 |
+| Direction enters the tick | 24 | 48 |
+| Player position changes on the client | 25 | 49 |
+| Server records the first change | 24 | 49 |
+
+The dispatch-to-tick wait alone was 17 ms median and 35 ms p95. All
+48 starts published early server observations. Displacement uses a
+monotonic clock at client tick end. Input and server samples use UTC
+milliseconds and may precede the end-of-tick observer. The test excludes
+hardware, KCD2, the display and the return trip. The coupled route uses
+different input scheduling, so these figures cannot establish a speedup
+against its earlier timings.
+
 ## Water and irrigation
 
 Play passes the admitted bucket aim to vanilla on both the client and
@@ -21,6 +43,10 @@ vanilla section coordinates, including negative sections.
   flows, farmland at moisture 7 in clear weather, pickup and complete
   drainage. The scripted save accelerated random ticks to observe
   hydration. Play uses the world's normal game rules.
+- **Open spread.** `gameplay-irrigation-open-20261228-090114-19bf81c49d6640b5a74497b21b898639`
+  filled 40 cells across four chunks. Client and server both observed
+  water contact. The floor and perimeter stayed clear, and collecting
+  the source left exactly eight guard blocks in the save.
 - **Scope.** Only clear space, no waterlogging or lava. Native KCD2
   presentation and physical bucket controls have not been verified.
 

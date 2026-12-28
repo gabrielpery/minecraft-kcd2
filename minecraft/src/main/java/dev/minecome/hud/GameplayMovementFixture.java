@@ -36,15 +36,73 @@ public final class GameplayMovementFixture {
     private int key;
     private boolean inventoryOpened,inventoryClosed,inventoryVerified,afterInventoryVerified,earlyVerified,resumeVerified,lateVerified,finished;
 
+    // Issue events from a clock independent of render and tick boundaries.
+    // An aligned frame-only script samples three phases at a 60 FPS cap.
+    // This worker knows no game objects. Only the client drives controls.
+    private record Edge(int key,long ns,long utc){}
+    private static final int STARTS=48;
+    private final AtomicReference<Edge> due=new AtomicReference<>();
+    private final dev.minecome.terrain.GameplayInputTiming clientStarts=new dev.minecome.terrain.GameplayInputTiming();
+    private int measured;
+    private Edge pressed;
+    private double restX;
+    private boolean releasePulse;
+    private Thread timer;
+
+    private void startPulses(){
+        long base=begun+1_000_000_000L;
+        timer=new Thread(()->{
+            for(int i=0;i<STARTS;i++){
+                // 837 ms advances the input phase 37 ms modulo one 50 ms tick.
+                long target=base+i*837_000_000L;
+                while(!closing){
+                    long left=target-System.nanoTime();
+                    if(left<=0)break;
+                    java.util.concurrent.locks.LockSupport.parkNanos(left);
+                    if(Thread.interrupted())return;
+                }
+                if(closing)return;
+                if(!due.compareAndSet(null,new Edge((i&1)==0?'W':'S',System.nanoTime(),System.currentTimeMillis()))){
+                    workerFailure.compareAndSet(null,"Missed movement start");return;
+                }
+            }
+        },"MineComeGuestStarts");
+        timer.setDaemon(true);timer.start();
+    }
+
+    void sampleStart(MinecraftClient c){
+        if(timer==null||closing||finished||result!=null||due.get()==null)return;
+        requireOwner(c);
+        var edge=due.getAndSet(null);
+        if(edge==null)return;
+        if(pressed!=null||key!=0||!c.player.isOnGround()||c.currentScreen!=null)
+            throw new IllegalStateException("Start was not from an idle player");
+        restX=c.player.getX();key=edge.key();pressed=edge;
+        long now=System.nanoTime();
+        movement.authority(c,now,true);
+        movement.event(c,new HudInputProtocol.Event(++eventSequence,edge.utc(),1,key,0,0,0),now);
+    }
+
+    private void verifyStart(MinecraftClient c,long now){
+        if(pressed!=null){
+            if((c.player.getX()-restX)*(pressed.key()=='W'?1:-1)<=.005)
+                throw new IllegalStateException("First input sample did not move the client");
+            clientStarts.elapsed(pressed.ns(),now);
+            measured++;pressed=null;releasePulse=true;
+        }
+        if(measured==STARTS&&now-begun>1_000_000_000L+STARTS*837_000_000L)complete(c,true,null);
+        else if(now-begun>50_000_000_000L)throw new IllegalStateException("Incomplete guest starts");
+    }
+
     public GameplayMovementFixture(String mode,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,
                                    Path evidenceDirectory,Consumer<JsonObject> completed)throws IOException {
-        if(!Set.of("walking","walking-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone"))
+        if(!Set.of("walking","walking-resume","walking-starts").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone"))
             throw new IllegalArgumentException("Explicit standalone walking fixture required");
         this.mode=mode;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;
         save.verifyOwnership();directory=evidenceDirectory.toRealPath();witness=save.directory().resolve(WITNESS);
         if(Files.exists(directory.resolve("host-view.json"))||Files.exists(directory.resolve("gameplay-movement-fixture.json")))
             throw new IOException("Movement fixture output already exists");
-        if(mode.equals("walking")){
+        if(mode.equals("walking")||mode.equals("walking-starts")){
             if(!save.newlyCreated()||Files.exists(witness,LinkOption.NOFOLLOW_LINKS))throw new IOException("First walking fixture requires a new owned save");
             expected=null;
         }else{
@@ -60,7 +118,11 @@ public final class GameplayMovementFixture {
 
     public void beforeTick(MinecraftClient client){
         if(closing||finished||begun==0||result!=null)return;
-        try{requireOwner(client);movement.authority(client,System.nanoTime(),true);}
+        try{
+            requireOwner(client);movement.authority(client,System.nanoTime(),true);
+            if(releasePulse){setKey(client,0);releasePulse=false;}
+            sampleStart(client);
+        }
         catch(Exception e){complete(client,false,e.toString());}
     }
 
@@ -84,6 +146,7 @@ public final class GameplayMovementFixture {
             String changedAbility=abilityDifference(abilities,abilities(client));
             if(changedAbility!=null)throw new IllegalStateException("Walking changed player ability: "+changedAbility);
             if(!proof.get("failure").isJsonNull())throw new IllegalStateException(proof.get("failure").getAsString());
+            if(timer!=null){verifyStart(client,now);return;}
             if(mode.equals("walking-resume")){
                 setKey(client,seconds>=2&&seconds<2.3?'S':0);
                 if(seconds>=4){lateVerified=distance(initial,proof.getAsJsonObject("server_position"))>.15;}
@@ -168,6 +231,7 @@ public final class GameplayMovementFixture {
             resumeVerified=true;
         }else if(!proof.get("first_attachment").getAsBoolean())throw new IllegalStateException("First walking fixture unexpectedly resumed terrain");
         begun=System.nanoTime();
+        if(mode.equals("walking-starts"))startPulses();
     }
     private void requireOwner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Walking fixture owner changed");}
     private void setKey(MinecraftClient c,int desired){
@@ -215,9 +279,10 @@ public final class GameplayMovementFixture {
         p.addProperty("early_step_verified",earlyVerified);p.addProperty("late_step_verified",lateVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);
         p.addProperty("walking_after_inventory_verified",afterInventoryVerified);
         p.addProperty("sustained_reversals",turns);p.addProperty("resume_verified",resumeVerified);p.addProperty("idle_hotbar_ticks",idleTicks);p.addProperty("inventory_ticks",inventoryTicks);p.addProperty("scripted_view_writes",viewWrites);
+        if(timer!=null){timer.interrupt();p.add("edge_to_client_motion",clientStarts.json());}
         JsonObject motion=movement.evidence(client);p.add("movement",motion);if(initial!=null)p.add("initial_position",initial.deepCopy());
         if(afterEarly!=null)p.add("after_early",afterEarly);if(beforeLate!=null)p.add("before_late",beforeLate);if(afterLate!=null)p.add("after_late",afterLate);
-        if(passed&&expected==null){
+        if(passed&&expected==null&&timer==null){
             var w=new JsonObject();w.addProperty("schema",1);w.addProperty("kind","minecome_gameplay_movement_witness_v1");w.addProperty("world_id",save.id().toString());
             w.addProperty("player_id",playerId);w.addProperty("game_mode",gameMode);w.addProperty("yaw",yaw);w.add("abilities",abilities.deepCopy());w.add("position",motion.getAsJsonObject("server_position").deepCopy());pendingWitness.set(w);
         }
@@ -247,7 +312,7 @@ public final class GameplayMovementFixture {
         }catch(Exception e){workerFailure.compareAndSet(null,e.toString());}
     }
     public void close(){
-        if(closing)return;closing=true;var client=MinecraftClient.getInstance();
+        if(closing)return;closing=true;if(timer!=null)timer.interrupt();var client=MinecraftClient.getInstance();
         if(client.isOnThread()&&client.player==player){setKey(client,0);movement.suspend(client);if(ui!=null)ui.releaseAndClose(client);}
     }
 }
