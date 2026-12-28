@@ -58,6 +58,12 @@ public final class GameplayWorldTests {
         }
         profile.setProperty("minecome.someOtherFixture","true");reject(()->GameplayMode.requireExclusive(profile),"Bow gate does not permit other diagnostic ownership");
         profile.remove("minecome.someOtherFixture");profile.setProperty("minecome.gameplayProjectileFixture","true");GameplayMode.requireExclusive(profile);check(GameplayMode.projectileFixtureEnabled(profile),"Projectile simulator requires exact standalone bow fixture");
+        profile.setProperty("minecome.gameplayTridentFixture","true");GameplayMode.requireExclusive(profile);
+        profile.setProperty("minecome.gameplayCrossbowFixture","true");
+        reject(()->GameplayMode.requireExclusive(profile),"Trident and crossbow trajectories need separate fixtures");
+        profile.remove("minecome.gameplayCrossbowFixture");profile.remove("minecome.gameplayProjectileFixture");
+        reject(()->GameplayMode.requireExclusive(profile),"Trident fixture cannot bypass projectile owner");
+        profile.remove("minecome.gameplayTridentFixture");profile.setProperty("minecome.gameplayProjectileFixture","true");
         profile.setProperty("minecome.gameplayCrossbowFixture","true");GameplayMode.requireExclusive(profile);
         profile.remove("minecome.gameplayProjectileFixture");reject(()->GameplayMode.requireExclusive(profile),"Crossbow fixture cannot bypass projectile owner");
         profile.setProperty("minecome.gameplayProjectileFixture","true");profile.remove("minecome.gameplayBowFixture");reject(()->GameplayMode.requireExclusive(profile),"Projectile fixture cannot bypass bow owner");profile.remove("minecome.gameplayProjectileFixture");profile.remove("minecome.gameplayCrossbowFixture");

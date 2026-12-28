@@ -31,7 +31,7 @@ import net.minecraft.world.GameMode;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Vanilla bow/crossbow input. Only use/release may load or create projectiles.
+/** Vanilla bow, crossbow and thrown trident input. Only use/release may load or create projectiles.
  * Pinned Yarn1.21.1+build.3 CrossbowItem.use fires charged stacks immediately;
  * onStoppedUsing loads after getPullTime (including Quick Charge). usageTick
  * only handles sounds. Inspected bytecode: runtime/evidence/crossbow-input-source-20261114/.
@@ -82,11 +82,11 @@ public final class GameplayRangedUse {
 
     private Object world,server;private ClientPlayerEntity player;private ClientPlayerInteractionManager interaction;
     private GameMode mode;private int slot=-1;private ItemStack selected=ItemStack.EMPTY;
-    private boolean held,active,fired,firePending;private long firedAt;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,unsupported;
+    private boolean held,active,fired,firePending;private long firedAt;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,tridentReleases,unsupported;
     private String result="idle";private volatile ServerOwner observed;private ServerOwner drawOwner;
     private Cancellation cancellation;private UUID cancellationId;
 
-    /** Main-hand bows/crossbows; workstation block use remains ahead of this path. */
+    /** Main-hand ranged weapons; workstation block use remains ahead of this path. */
     public boolean event(MinecraftClient client,HudInputProtocol.Event event,boolean allowed){
         if(!enabled()||event.code()!=1||(event.kind()!=7&&event.kind()!=8))return false;
         if(event.kind()==8){
@@ -98,7 +98,12 @@ public final class GameplayRangedUse {
                 // Quick Charge, Multishot, durability and the charged component.
                 boolean crossbow=selected.isOf(Items.CROSSBOW);
                 interaction.stopUsingItem(player);releases++;held=false;active=false;
-                if(crossbow){crossbowLoadReleases++;result="released_vanilla_crossbow_charge";}else result="released_vanilla_bow";
+                if(crossbow){crossbowLoadReleases++;result="released_vanilla_crossbow_charge";}
+                // Yarn 1.21.1+build.3 TridentItem.onStoppedUsing, bytecode 17..210:
+                // vanilla checks charge and durability, damages the weapon, spawns
+                // its exact stack in the projectile and removes it in Survival.
+                else if(selected.isOf(Items.TRIDENT)){tridentReleases++;result="released_vanilla_trident";}
+                else result="released_vanilla_bow";
             }else suspend(client);
             return true;
         }
@@ -112,11 +117,12 @@ public final class GameplayRangedUse {
             !ClientPlayNetworking.canSend(Cancel.ID)){
             rejected++;result="bow_unavailable";return true;
         }
-        String unsupportedReason=unsupportedCrossbow(client.player.getMainHandStack(),client.player.getProjectileType(client.player.getMainHandStack()));
+        String unsupportedReason=unsupportedUse(client.player);
         if(unsupportedReason==null)unsupportedReason=owner.unsupported();
         if(unsupportedReason!=null){
             rejected++;unsupported++;result=unsupportedReason;
-            client.player.sendMessage(Text.literal(unsupportedReason.equals("crossbow_piercing_unsupported")?
+            client.player.sendMessage(Text.literal(unsupportedReason.equals("trident_riptide_unsupported")?
+                "MineCome: Riptide propulsion isn't available yet.":unsupportedReason.equals("crossbow_piercing_unsupported")?
                 "MineCome: Piercing crossbows are not supported yet.":"MineCome: crossbows currently support arrows, not firework rockets."),true);
             return true;
         }
@@ -130,7 +136,7 @@ public final class GameplayRangedUse {
             // active-use interval. Swallow its later button-up; do not cancel,
             // send a release, reload it, or edit its charged component ourselves.
             fired=true;firePending=true;firedAt=now;crossbowFires++;result="fired_vanilla_crossbow";
-        }else if(active){starts++;result=selected.isOf(Items.CROSSBOW)?"charging_vanilla_crossbow":"drawing_vanilla_bow";}else{
+        }else if(active){starts++;result=selected.isOf(Items.CROSSBOW)?"charging_vanilla_crossbow":selected.isOf(Items.TRIDENT)?"charging_vanilla_trident":"drawing_vanilla_bow";}else{
             // interactItem already sent a packet even when client prediction
             // rejected it. Cancel in order in case server ammunition differed.
             rejected++;suspend(client);result="vanilla_bow_rejected";
@@ -179,7 +185,7 @@ public final class GameplayRangedUse {
         // CrossbowItem.shootAll mutates the charged component only on the
         // server. Do not treat a second quick click against stale client/server
         // snapshots as another loaded shot (the server would begin a new draw).
-        if(!owns(client)){firePending=false;return;}
+        if(!owns(client)||!ranged(client)){firePending=false;return;}
         if(owner!=null&&owner.at()>firedAt&&owner.player().getUuid().equals(player.getUuid())&&
             owner.slot()==player.getInventory().selectedSlot&&
             owner.identity().equals(componentIdentity(player.getMainHandStack(),client.world.getRegistryManager()))&&
@@ -192,19 +198,22 @@ public final class GameplayRangedUse {
     }
     public void observe(ServerPlayerEntity player){
         if(!enabled())return;if(!player.getServer().isOnThread())throw new IllegalStateException("Bow observation requires server thread");
+        // Snapshot only stacks this controller can start. A book or shulker box
+        // can carry a large component tree and is unrelated to a ranged draw.
+        if(!ranged(player.getMainHandStack())){observed=null;return;}
         var stack=player.getMainHandStack().copy();
         observed=new ServerOwner(System.nanoTime(),player,player.getWorld(),player.getInventory().selectedSlot,stack,
-            componentIdentity(stack,player.getWorld().getRegistryManager()),unsupportedCrossbow(stack,player.getProjectileType(stack)));
+            componentIdentity(stack,player.getWorld().getRegistryManager()),unsupportedUse(player));
     }
     public JsonObject evidence(){
         var j=new JsonObject();j.addProperty("experimental_fixture_only",GameplayMode.bowFixtureEnabled(System.getProperties()));j.addProperty("enabled",enabled());j.addProperty("held",held);j.addProperty("active",active);
         j.addProperty("crossbow_fire_pending",firePending);j.addProperty("crossbow_load_releases",crossbowLoadReleases);j.addProperty("crossbow_fires",crossbowFires);j.addProperty("unsupported",unsupported);
-        j.addProperty("starts",starts);j.addProperty("vanilla_releases",releases);j.addProperty("cancellations",cancelled);j.addProperty("rejected",rejected);j.addProperty("preserved_ticks",preserved);
+        j.addProperty("trident_releases",tridentReleases);j.addProperty("starts",starts);j.addProperty("vanilla_releases",releases);j.addProperty("cancellations",cancelled);j.addProperty("rejected",rejected);j.addProperty("preserved_ticks",preserved);
         j.addProperty("cancel_pending",cancellation!=null&&!cancellation.done);j.addProperty("last_result",result);j.addProperty("synthetic_use_key",false);j.addProperty("projectiles_created_directly",false);return j;
     }
     private boolean valid(MinecraftClient client,boolean allowed){return allowed&&usable(client)&&owns(client)&&mode==interaction.getCurrentGameMode()&&
         slot==player.getInventory().selectedSlot&&ranged(client)&&ItemStack.areItemsAndComponentsEqual(selected,player.getMainHandStack())&&
-        unsupportedCrossbow(player.getMainHandStack(),player.getProjectileType(player.getMainHandStack()))==null&&
+        unsupportedUse(player)==null&&
         player.isUsingItem()&&player.getActiveHand()==Hand.MAIN_HAND&&ItemStack.areItemsAndComponentsEqual(selected,player.getActiveItem());}
     private boolean owns(MinecraftClient client){return client.world==world&&client.player==player&&client.getServer()==server&&client.interactionManager==interaction;}
     /** Registry-key identity for comparing snapshots from separate client/server
@@ -220,10 +229,18 @@ public final class GameplayRangedUse {
         return ItemStack.UNCOUNTED_CODEC.encodeStart(RegistryOps.of(JsonOps.INSTANCE,registries),stack).getOrThrow();
     }
     private static boolean ranged(MinecraftClient client){return client.player!=null&&ranged(client.player.getMainHandStack());}
-    private static boolean ranged(ItemStack stack){return stack.isOf(Items.BOW)||stack.isOf(Items.CROSSBOW);}
+    private static boolean ranged(ItemStack stack){return stack.isOf(Items.BOW)||stack.isOf(Items.CROSSBOW)||stack.isOf(Items.TRIDENT);}
     private static boolean arrow(ItemStack stack){return stack.isOf(Items.ARROW)||stack.isOf(Items.SPECTRAL_ARROW)||stack.isOf(Items.TIPPED_ARROW);}
-    private static String unsupportedCrossbow(ItemStack stack,ItemStack ammunition){
+    private static String unsupportedUse(net.minecraft.entity.player.PlayerEntity player){
+        var stack=player.getMainHandStack();
+        // TridentItem uses Riptide to launch the player instead of a projectile.
+        // That movement requires independent validation of the terrain handoff.
+        if(stack.isOf(Items.TRIDENT)){
+            for(var e:stack.getEnchantments().getEnchantmentEntries())
+                if(e.getKey().matchesKey(Enchantments.RIPTIDE)&&e.getIntValue()>0)return "trident_riptide_unsupported";
+        }
         if(!stack.isOf(Items.CROSSBOW))return null;
+        var ammunition=player.getProjectileType(stack);
         // Native swept impacts currently end at the first contact; accepting
         // Piercing would silently change vanilla's multiple-contact behavior.
         for(var enchantment:stack.getEnchantments().getEnchantmentEntries())

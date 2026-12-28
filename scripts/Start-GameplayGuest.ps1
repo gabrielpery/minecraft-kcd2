@@ -4,13 +4,17 @@ param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$InstanceDirector
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('release','cancel')][string]$PreloadProbe,
  [string]$EvidenceDirectory,[string]$ReceiverPath,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','cooling','heat','travel','travel-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
- [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$CapacityFrames,[switch]$PreflightOnly)
+ [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$CapacityFrames,[switch]$PreflightOnly,
+ [switch]$TridentCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
  if($code -ne 0){throw "Gameplay guest failed: $code"};return
 }
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($TridentCheck -and ($FixturePhase -cne 'combat' -or !$BowCheck -or !$ProjectileCheck -or $CrossbowCheck)){
+ throw 'TridentCheck requires isolated -FixturePhase combat -BowCheck -ProjectileCheck without CrossbowCheck.'
+}
 $root=[IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 $witness=$null
@@ -72,6 +76,7 @@ try{
  if($Chat){$childArgs+='-Chat'}
  if($Flight){$childArgs+='-Flight'}
  if($Hands){$childArgs+='-Hands'};if($WorldBlocks){$childArgs+='-WorldBlocks'};if($Combat){$childArgs+='-Combat'};if($BowCheck){$childArgs+='-BowCheck'};if($ProjectileCheck){$childArgs+='-ProjectileCheck'};if($CrossbowCheck){$childArgs+='-CrossbowCheck'}
+ if($TridentCheck){$childArgs+='-TridentCheck'}
  if($PreloadProbe){$owner="$PID-$targetStart";$childArgs+=@('-PlayLaunch',$owner)}
  $helper=Start-GameplayChild $powerShell $childArgs 'client'
  $deadline=[DateTime]::UtcNow.AddSeconds(120)

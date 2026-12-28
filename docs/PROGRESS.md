@@ -1,5 +1,37 @@
 # MineCome progress — 2026-12-28
 
+## Thrown tridents
+
+Play sends main-hand trident charges and releases through Minecraft. The
+existing native sweep handles outbound segments. Loyalty leaves that queue
+on return. An ordinary rebound can settle on a Minecraft block or sampled
+ground without another damage claim. Riptide is refused before use. The
+ranged controller also skips serializing unrelated held items each tick.
+
+The initial restart exposed a gap between collision shutdown and Minecraft's
+last chunk save. The saved trident missed the first surface on reload.
+An owner check now holds an outbound trident before admission and during
+shutdown. A stopped projectile stays in the chunk, with no inventory refund.
+
+- Built against Yarn 1.21.1+build.3. The two read-only Mixin accessors use
+  `ProjectileEntity.ownerUuid` (read from NBT before player resolution) and
+  `TridentEntity.dealtDamage` (set before damage, suppressing subsequent hits).
+  See the pinned bytecode in local `latency-20261228`.
+- Real Minecraft, `Test-GameplayCombat.ps1 -TridentCheck` with simulated
+  native contacts. Checked short charge, inventory cancellation, blocked
+  Riptide, 50,051 trident pixels with depth, scenery, one 8-point hit and
+  a nearer Minecraft wall. Three Loyalty III returns. The fourth throw
+  resumed with the same UUID, both exact segment endpoints, four points of
+  wear and the original enchantment. After one return to inventory a second,
+  ordinary trident dealt 8 damage, landed and was collected with one wear.
+  Both launches saved normally. Evidence in
+  `gameplay-combat-20261228-123442-ee58823cae4c49c98ac6cf39e62adb3c`.
+- Regression runs passed with real Minecraft bows and crossbows against
+  simulated contacts. The latter included Quick Charge III and Multishot.
+- No claim yet about live trident contacts, appearance in KCD2 or a native
+  launch rejected far from the owner. The latter uses a recoverable Survival
+  item drop. See the [ranged controls and tests](GAMEPLAY_SESSION.md#npc-melee-bridge).
+
 ## Walking over slopes and quick reversals
 
 Two short taps on opposite keys in a single client tick now take consecutive

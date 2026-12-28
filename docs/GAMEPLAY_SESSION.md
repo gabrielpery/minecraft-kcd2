@@ -126,7 +126,7 @@ position. Normal camera checks resume as soon as the head catches up.
 
 New saves start in Creative with commands enabled. Use `/gamemode survival` or
 `/gamemode creative` in chat. The launcher includes Minecraft blocks, hands/Steve,
-crafting, food, storage barrels, bows, crossbow arrows and the current NPC combat adapter. Existing coverage,
+crafting, food, storage barrels, bows, crossbow arrows, thrown tridents and the current NPC combat adapter. Existing coverage,
 collision, palette and ranged-enemy limitations still apply; this remains a
 configured-machine prototype, not a standalone redistributable release.
 
@@ -2516,7 +2516,7 @@ the resulting damage fraction onto the native NPC's maximum health. Native
 NPCs keep their identity, movement and AI. Block mining keeps its existing path
 when the crosshair does not select an NPC. Inventory and chat suppress attacks.
 
-The outgoing bridge covers melee, bows, crossbow arrows and the TNT path above. Incoming native
+The outgoing bridge covers melee, bows, crossbow arrows, thrown tridents and the TNT path above. Incoming native
 unarmed, sword, bow and crossbow attacks now reduce real Minecraft health; unarmed hits are also
 verified during inventory.
 The adapter reads attributed native hit records, normalizes native health loss
@@ -2551,6 +2551,21 @@ or lost authority cancels the draw without firing; already-fired arrows continue
 Each actual arrow segment queries native scenery and NPC collision. A nearer
 Minecraft block or native obstruction wins; NPC damage uses vanilla's actual
 impact calculation, attributed to the native player with hit reactions enabled.
+
+To throw a trident, hold right-click for at least half a second and release.
+A short press or opening inventory cancels the throw. Minecraft owns the weapon,
+its wear and Loyalty. After an ordinary hit the trident can fall onto captured
+ground for pickup. With Loyalty the returning weapon passes through walls and
+can enter your inventory normally. Riptide propulsion is unavailable. Melee
+attacks still use left-click.
+
+A save during flight keeps the projectile. The next session checks the pending
+segment again. KCD2 may reject it if the throw is already far from the player
+or points away from the current view. If a trace is rejected or flight expires,
+the Survival item drops at the last confirmed position. A Creative copy does
+not create a free item. The [isolated throw test](PROGRESS.md#thrown-tridents)
+uses real Minecraft and simulated host contacts. Connected trident hits and
+rendering still need the live check.
 
 Crossbows use the same native collision path: hold right-click to charge,
 release to load, then right-click again to fire. Releasing a charge never fires
@@ -2605,6 +2620,8 @@ Automated checks use isolated saves and require no manual attack sequence:
 & './scripts/Test-GameplayCombat.ps1' -ProjectileCheck
 # Crossbow charging/cancellation/firing and explicitly synthetic native contacts:
 & './scripts/Test-GameplayCombat.ps1' -CrossbowCheck
+# Throw, save during flight, reopen and verify Loyalty and ordinary pickup.
+& './scripts/Test-GameplayCombat.ps1' -TridentCheck
 # Installed WorldBlocks bundle and a fresh, loaded KCD2 tools world:
 & './scripts/Test-KcdCombat.ps1' -BundleDirectory $bundle
 # Actual bow arrows against an owned native NPC and real native scenery:

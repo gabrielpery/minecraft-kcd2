@@ -1,10 +1,11 @@
 # Actual vanilla melee/armour and optional bow use/rendering; synthetic host only.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-if($CrossbowCheck){$ProjectileCheck=$true};if($ProjectileCheck){$BowCheck=$true}
+if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
+if($CrossbowCheck -or $TridentCheck){$ProjectileCheck=$true};if($ProjectileCheck){$BowCheck=$true}
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/evidence/gameplay-combat-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
@@ -12,11 +13,11 @@ $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/eviden
 $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
 $terrain=New-HudGroundMovementPatch $run -WideWalking
 $terrain|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
-$hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant();$passed=$false;$failure=$null;$session=$null
+$hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant();$reopened=$null;$passed=$false;$failure=$null;$session=$null
 try{
  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory 'combat');FixturePhase='combat';WorldBlocks=$true;Combat=$true;GroundPatchFile=$patch}
  if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
- if($BowCheck){$arguments.BowCheck=$true};if($ProjectileCheck){$arguments.ProjectileCheck=$true};if($CrossbowCheck){$arguments.CrossbowCheck=$true}
+ if($BowCheck){$arguments.BowCheck=$true};if($ProjectileCheck){$arguments.ProjectileCheck=$true};if($CrossbowCheck){$arguments.CrossbowCheck=$true};if($TridentCheck){$arguments.TridentCheck=$true}
  $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments|ForEach-Object {if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}})
  if($result.Count -ne 1){throw 'Missing combat result.'}
  $v=Get-Content -LiteralPath $result[0].VerificationFile -Raw|ConvertFrom-Json
@@ -43,14 +44,30 @@ try{
    $hurt.life -ne 0 -or $hurt.kind -cne $kind -or $hurt.damage_type -cne $type -or $hurt.projectile_tag -ne ($i -ge 2) -or $hurt.source_utc_ms -le 0 -or $hurt.applied_utc_ms -lt ($hurt.source_utc_ms-50) -or
    [Math]::Abs(($hurt.health_before-$hurt.health_after)-$expectedDamage) -gt .001){throw 'Incoming source receipt differs from actual vanilla health/armour result.'}
  }
- $expectedStages=if($BowCheck){'combat|bow'}else{'combat'}
+ $expectedStages=if($TridentCheck){'combat|trident'}elseif($BowCheck){'combat|bow'}else{'combat'}
  if(($f.images.stage -join '|') -cne $expectedStages){throw 'Missing actual combat HUD capture.'}
  foreach($capture in $f.images){if($capture.file -cne ('combat-'+$capture.stage+'.png') -or (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256 -or
   $capture.metadata.world_id -cne $session.world_id -or $capture.metadata.combat_fixture_stage -cne $capture.stage -or -not $capture.metadata.PSObject.Properties['world_camera']){throw 'Combat capture bytes/identity differ.'}}
  if($BowCheck){
-  $bow=if($CrossbowCheck){$f.crossbow}else{$f.bow}
-  foreach($flag in @('experimental_fixture_only','inventory_cancel_verified','authority_cancel_verified','short_charge_verified','full_charge_verified','no_ammunition_verified','projectile_render_pixels_verified')){if($bow.$flag -isnot [bool] -or -not $bow.$flag){throw "Missing actual bow capability: $flag"}}
-  if($CrossbowCheck){
+  $bow=if($TridentCheck){$f.trident}elseif($CrossbowCheck){$f.crossbow}else{$f.bow}
+  $flags=@('experimental_fixture_only','inventory_cancel_verified','short_charge_verified','full_charge_verified','projectile_render_pixels_verified')
+  if(!$TridentCheck){$flags+=@('authority_cancel_verified','no_ammunition_verified')}
+  foreach($flag in $flags){if($bow.$flag -isnot [bool] -or !$bow.$flag){throw "Missing actual ranged capability: $flag"}}
+  if($TridentCheck){
+   $p=$c.projectiles;$use=$bow.controller
+   if(!$bow.wall_trace -or !$bow.retained_flight -or $bow.final_state.tridents -ne 0 -or
+      $bow.native_projectile_collision_verified -or $use.active -or $use.held -or $use.cancel_pending -or
+      $use.cancellations -ne 1 -or $use.unsupported -ne 1 -or $use.trident_releases -ne 5 -or
+      $use.projectiles_created_directly -or $use.synthetic_use_key -or
+      $p.tridents -ne 4 -or $p.trident_returns -ne 3 -or $p.tridents_retained -ne 1 -or
+      $p.bow_arrows -or $p.crossbow_arrows -or $p.trident_drops -or $p.removed_on_stop -or $p.damage -ne 8 -or
+      $bow.shots.Count -ne 4 -or @($bow.shots.id|Select-Object -Unique).Count -ne 4 -or
+      @($bow.shots.owner|Select-Object -Unique).Count -ne 1 -or
+      @($bow.shots|Where-Object {$_.critical -or $_.initial_speed -lt 2.3 -or $_.initial_speed -gt 2.7}).Count){
+    throw 'Trident throw, return, damage, blocked target or retained weapon differs.'
+   }
+   Write-Output "TRIDENT_GUEST_PASS throws=$($p.tridents) returns=$($p.trident_returns) retained=$($p.tridents_retained) damage=$($p.damage)"
+  }elseif($CrossbowCheck){
    foreach($flag in @('load_without_shot_verified','charged_inventory_retention_verified','second_click_fire_verified','quick_charge_verified','multishot_verified')){if($bow.$flag -isnot [bool] -or -not $bow.$flag){throw "Missing actual crossbow capability: $flag"}}
    if($bow.native_projectile_collision_verified -isnot [bool] -or $bow.native_projectile_collision_verified -or
     $bow.controller.starts -ne 6 -or $bow.controller.vanilla_releases -ne 4 -or $bow.controller.cancellations -ne 3 -or $bow.controller.rejected -ne 1 -or
@@ -70,14 +87,16 @@ try{
   }
   foreach($shot in $bow.shots){[void][guid]::Parse($shot.id);[void][guid]::Parse($shot.owner)}
   $capture=$f.images[1];$meta=$capture.metadata
-  if($capture.world_file -cne 'combat-bow-world.png' -or (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.world_file)).Hash.ToLowerInvariant() -cne $capture.world_sha256 -or
+  $worldFile=if($TridentCheck){'combat-trident-world.png'}else{'combat-bow-world.png'}
+  if($TridentCheck -and ($meta.projectiles.Count -ne 1 -or $meta.projectiles[0].type -cne 'minecraft:trident')){throw 'Rendered projectile is not the thrown trident.'}
+  if($capture.world_file -cne $worldFile -or (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.world_file)).Hash.ToLowerInvariant() -cne $capture.world_sha256 -or
    $capture.world_pixels -lt 1 -or $capture.world_with_depth_pixels -lt 1 -or $meta.projectile_render_count -lt 1 -or $meta.projectiles.Count -ne $meta.projectile_render_count -or
    $meta.rendered_world_blocks -ne 0 -or $meta.dropped_item_render_count -ne 0 -or $meta.player_pixels){throw 'Isolated real arrow pixels or depth missing.'}
   foreach($projectile in $meta.projectiles){if($projectile.owner -cne $bow.shots[0].owner -or $projectile.id -cnotin $bow.shots.id){throw 'Rendered arrow is not an observed vanilla bow shot.'}}
   if($ProjectileCheck){
    $projectiles=$c.projectiles
-   if(-not $CrossbowCheck -and $projectiles.prequeued_segments -lt 1){throw 'Actual arrow check did not exercise prompt next-segment dispatch.'}
-   if(-not $CrossbowCheck -and $projectiles.rendered_intermediate_samples -lt 1){throw 'Actual arrow check did not render confirmed intermediate flight positions.'}
+   if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.prequeued_segments -lt 1){throw 'Actual arrow check did not exercise prompt next-segment dispatch.'}
+   if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.rendered_intermediate_samples -lt 1){throw 'Actual arrow check did not render confirmed intermediate flight positions.'}
    $expectedScenery=if($CrossbowCheck){4}else{1}
    if($CrossbowCheck -and ($projectiles.crossbow_arrows -ne 5 -or $projectiles.bow_arrows -ne 0 -or $projectiles.peak_active -lt 3)){throw 'Crossbow Multishot did not bridge three concurrent vanilla arrows.'}
    if(-not $bow.synthetic_projectile_contacts_verified -or $bow.synthetic_projectile_scenery_hits -ne $expectedScenery -or $bow.synthetic_projectile_impacts -ne 1 -or
@@ -85,7 +104,30 @@ try{
     $projectiles.damage -le 0 -or [Math]::Abs($projectiles.damage-$bow.synthetic_projectile_damage) -gt .001 -or [Math]::Abs($projectiles.native_damage-$projectiles.damage*5) -gt .01){throw 'Actual arrow physics and synthetic native impact proof differ.'}
   }
  }elseif($f.PSObject.Properties['bow'] -or $f.PSObject.Properties['crossbow']){throw 'Unexpected bow experiment in ordinary combat fixture.'}
+ if($TridentCheck){
+  $arguments.EvidenceDirectory=Join-Path $directory 'combat-reopen'
+  $second=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments|ForEach-Object {
+   if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
+  })
+  if($second.Count -ne 1){throw 'Missing trident restart receipt.'}
+  $v2=Get-Content -LiteralPath $second[0].VerificationFile -Raw|ConvertFrom-Json
+  $reopened=Get-Content -LiteralPath (Join-Path $second[0].EvidenceDirectory 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 30
+  $r=$reopened.fixture;$saved=$r.trident_reopen;$p2=$reopened.combat.projectiles
+  if($v2.result -cne 'passed' -or !$v2.normal_client_exit -or $reopened.new_world -or
+     $reopened.world_id -cne $session.world_id -or $reopened.run -ceq $session.run -or
+     $r.result -cne 'passed' -or !$r.actual_minecraft -or !$r.synthetic_host -or $r.live_kcd_verified -or
+     $r.commands.Count -ne 1 -or $r.commands[0] -cne 'item replace entity @s hotbar.1 with minecraft:trident' -or
+     !$saved.held_before_next_throw -or !$saved.plain_pickup -or $saved.after_pickup.tridents -ne 2 -or
+     $saved.after_pickup.held_damage -ne 1 -or !$saved.loaded -or !$saved.same_segment -or $saved.id -cne $bow.shots[3].id -or $saved.owner -cne $bow.shots[3].owner -or
+     $r.final_state.tridents -ne 1 -or $r.final_state.held -cne 'minecraft:trident' -or $r.final_state.held_damage -ne 4 -or
+     $p2.tridents -ne 2 -or $p2.scenery_hits -ne 1 -or $p2.actor_hits -ne 1 -or $p2.trident_landings -ne 1 -or
+     $p2.impacts -ne 1 -or $p2.damage -ne 8 -or $p2.trident_returns -ne 1 -or
+     $p2.trident_drops -or $p2.tridents_retained -or $p2.rejected -or $p2.pending -or !$p2.cleanup_complete){
+   throw 'Saved trident identity, Loyalty or single inventory return differs.'
+  }
+  Write-Output "TRIDENT_REOPEN_PASS same_entity=true original_wear=4 loyalty=3 plain_pickup=true plain_wear=1"
+ }
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
-finally{[ordered]@{schema=1;kind='minecome_gameplay_combat_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;synthetic_host=$true;bow_check=[bool]$BowCheck;crossbow_check=[bool]$CrossbowCheck;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;session=$session}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
+finally{[ordered]@{schema=1;kind='minecome_gameplay_combat_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;synthetic_host=$true;bow_check=[bool]$BowCheck;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;session=$session;reopen=$reopened}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
 Write-Output "GAMEPLAY_COMBAT_PASS evidence=$directory"

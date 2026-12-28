@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.gameplay.GameplayBlocks;
 import dev.minecome.gameplay.GameplayCombat;
+import dev.minecome.gameplay.GameplayProjectiles;
 import dev.minecome.gameplay.GameplayAimReader;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -295,7 +296,10 @@ public final class GameplaySession {
             ClientTickEvents.END_CLIENT_TICK.register(session::tick);
             if(session.rateProbe!=null)ServerTickEvents.END_SERVER_TICK.register(session.rateProbe::onServerTick);
             ServerTickEvents.END_SERVER_TICK.register(source->{var r=session.respawn;if(r!=null&&!r.serverTick(source))return;var c=session.combat;if(c!=null)c.observe(source);var b=session.blocks;if(b!=null)b.observe(source);var m=session.movement;if(m!=null)m.observe(source);});
-            net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(source->{var m=session.movement;if(m!=null)m.serverStopped(source);});
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(source->{
+                GameplayProjectiles.serverStopped(source);
+                var m=session.movement;if(m!=null)m.serverStopped(source);
+            });
             net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer,next,alive)->{var r=session.respawn;if(r!=null)r.serverRespawn(oldPlayer,next,alive);});
             net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents.ALLOW_SLEEP_TIME.register((player,pos,night)->{
                 var b=session.blocks;

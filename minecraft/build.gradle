@@ -5,6 +5,19 @@ version = project.mod_version
 group = project.maven_group
 base { archivesName = project.archives_base_name }
 repositories { mavenCentral() }
+// Keep the trident fixture isolated even when Gradle is invoked directly.
+if (project.hasProperty('minecomeGameplayTridentFixture')) {
+    if (!project.hasProperty('minecomeGameplay') || !project.hasProperty('minecomeGameplayStandalone') ||
+            project.findProperty('minecomeGameplayFixture') != 'combat' || !project.hasProperty('minecomeGameplayCombat') ||
+            !project.hasProperty('minecomeGameplayBowFixture') || !project.hasProperty('minecomeGameplayProjectileFixture') ||
+            project.hasProperty('minecomePlayLaunch') || project.hasProperty('minecomeGameplayExchange') ||
+            project.hasProperty('minecomeGameplayScriptedWorld') || project.hasProperty('minecomeGameplayIncomingCombatCheck') ||
+            project.hasProperty('minecomeGameplayCrossbowFixture') ||
+            project.hasProperty('minecomeGameplayCrossbowCheck') || project.hasProperty('minecomeGameplayCombatCheck') ||
+            project.hasProperty('minecomeGameplayProjectileCheck')) {
+        throw new GradleException('The trident fixture requires standalone combat with bow and projectile fixtures only.')
+    }
+}
 loom {
     runs {
         client {
@@ -43,6 +56,8 @@ loom {
                     vmArgs '-Dminecome.gameplayProjectileCheck=true'
                 if (project.hasProperty('minecomeGameplayCrossbowFixture'))
                     vmArgs '-Dminecome.gameplayCrossbowFixture=true'
+                if (project.hasProperty('minecomeGameplayTridentFixture'))
+                    vmArgs '-Dminecome.gameplayTridentFixture=true'
                 if (project.hasProperty('minecomeGameplayCrossbowCheck'))
                     vmArgs '-Dminecome.gameplayCrossbowCheck=true'
                 if (project.hasProperty('minecomeGameplayCombatCheck'))

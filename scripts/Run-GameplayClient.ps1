@@ -8,9 +8,13 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
+ [switch]$TridentCheck,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','cooling','heat','travel','travel-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
  [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck)
 $ErrorActionPreference='Stop'
+if($TridentCheck -and ($Connected -or $PlayLaunch -or $FixturePhase -cne 'combat' -or !$BowCheck -or !$ProjectileCheck -or $CrossbowCheck)){
+ throw 'TridentCheck requires isolated -FixturePhase combat -BowCheck -ProjectileCheck without CrossbowCheck.'
+}
 if($CrossbowCheck){$ProjectileCheck=$true;if(-not $Connected){$BowCheck=$true}}
 if($TntCombatCheck){$Combat=$true;$TntCheck=$true}
 if($IncomingCombatCheck){$Combat=$true}
@@ -93,6 +97,7 @@ if($CourtyardCheck){
 if($IncomingCombatCheck){if(-not $Connected -or $FixturePhase -or $CombatCheck -or $BowCheck -or $ProjectileCheck -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $RespawnCheck -or $TntCheck){throw 'Incoming combat check requires connected Combat without another fixture.'};$arguments+=@('-PminecomeGameplayIncomingCombatCheck',"-PminecomeGameplayIncomingWeapon=$IncomingWeapon")}
 if($BowCheck){if($Connected -or -not $Combat -or $FixturePhase -cne 'combat'){throw 'BowCheck requires isolated standalone combat.'};$arguments+='-PminecomeGameplayBowFixture'}
 if($CrossbowCheck){$arguments+=if($Connected){'-PminecomeGameplayCrossbowCheck'}else{'-PminecomeGameplayCrossbowFixture'}}
+if($TridentCheck){$arguments+='-PminecomeGameplayTridentFixture'}
 if($ProjectileCheck){if($Connected){if(-not $CombatCheck){throw 'Connected ProjectileCheck requires CombatCheck.'};$arguments+='-PminecomeGameplayProjectileCheck'}else{if(-not $BowCheck){throw 'Standalone ProjectileCheck requires BowCheck.'};$arguments+='-PminecomeGameplayProjectileFixture'}}
 if($CombatCheck){if(-not $Connected -or -not $Combat -or $FixturePhase -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $RespawnCheck){throw 'Native combat check requires connected Combat without another fixture.'};$arguments+='-PminecomeGameplayCombatCheck'}
 if($RespawnCheck){if(-not $Connected -or -not $WorldBlocks -or $FixturePhase -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck){throw "Native respawn check requires connected WorldBlocks without another fixture."};$arguments+="-PminecomeGameplayRespawnCheck"}
@@ -139,6 +144,9 @@ try{
  if($LASTEXITCODE){throw "Offline client preparation exited with $LASTEXITCODE."}
  $isolatedPhase=if(!$Connected){$FixturePhase}
  $plan=ConvertFrom-MineComeClientPlan $payload $root $instance $Run (Join-Path $EvidenceDirectory 'capture') $TargetPid $TargetStart $Expires -StandaloneFixture $isolatedPhase
+ if(($plan.vm -ccontains '-Dminecome.gameplayTridentFixture=true') -ne [bool]$TridentCheck){
+    throw 'Resolved trident fixture differs from the requested session.'
+ }
  $null=[IO.Directory]::CreateDirectory($instance)
  $launch=[Diagnostics.ProcessStartInfo]::new((Join-Path $JavaHome 'bin/java.exe'))
  $launch.UseShellExecute=$false

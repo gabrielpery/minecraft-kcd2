@@ -7,6 +7,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
+import net.minecraft.entity.projectile.TridentEntity;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.minecraft.item.Items;
 import net.minecraft.item.CrossbowItem;
@@ -34,7 +35,7 @@ import java.util.function.Consumer;
  */
 public final class GameplayCombatFixture {
     private record State(long at,int tick,UUID player,String mode,Vec3d position,float health,
-                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity,String offhand,int offDamage,boolean blocking){}
+                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity,String offhand,int offDamage,boolean blocking,int tridentCount){}
     private record Shot(UUID id,UUID owner,double speed,boolean critical){}
     private record Sample(String stage,HudReadback.Completed frame){}
     private final GameplayCombat combat;private final GameplayBlocks blocks;private final GameplayMovement movement;
@@ -55,6 +56,10 @@ public final class GameplayCombatFixture {
     private final JsonArray shieldHits=new JsonArray();
     private boolean shieldInventory,shieldAttack,shieldBreak;
     private final boolean bowCheck=GameplayRangedUse.enabled();
+    private final boolean tridentCheck=Boolean.getBoolean("minecome.gameplayTridentFixture");
+    private volatile boolean wallTrace,heldTrace;
+    private boolean recoveredWeapon,plainPickup;
+    private final GameplayTridentRecoveryFixture recovery;
     private final boolean crossbowCheck=Boolean.getBoolean("minecome.gameplayCrossbowFixture");
     private boolean crossbowLoaded,crossbowRetained,crossbowSecondClick,crossbowQuickCharge,crossbowMultishot;
     private final CopyOnWriteArrayList<Shot> shots=new CopyOnWriteArrayList<>();
@@ -71,10 +76,22 @@ public final class GameplayCombatFixture {
         if((!mode.equals("combat")&&!shieldCheck)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))
             throw new IllegalArgumentException("Explicit standalone WorldBlocks combat fixture required");
         this.combat=combat;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
-        save.verifyOwnership();if(!save.newlyCreated()||Files.exists(this.directory.resolve("host-combat.json"))||Files.exists(this.directory.resolve("gameplay-combat-fixture.json")))throw new IOException("Combat fixture needs a fresh owned save and transport");
+        save.verifyOwnership();
+        recovery=tridentCheck&&!save.newlyCreated()?new GameplayTridentRecoveryFixture(this.directory,save):null;
+        if(!save.newlyCreated()&&recovery==null||Files.exists(this.directory.resolve("host-combat.json"))||Files.exists(this.directory.resolve("gameplay-combat-fixture.json")))throw new IOException("Combat fixture needs a fresh owned save and transport");
         if(bowCheck)ServerEntityEvents.ENTITY_LOAD.register((entity,world)->{
+            if(!closing&&!finished&&recovery!=null&&entity instanceof TridentEntity saved&&
+                (shots.isEmpty()||recovery.shot.equals(entity.getUuid()))){
+                try{
+                    recovery.loaded(saved);
+                    var v=saved.getVelocity();forward=new Vec3d(v.x,0,v.z).normalize();projectileOrigin=recovery.origin();
+                    shots.add(new Shot(saved.getUuid(),recovery.owner,v.length(),saved.isCritical()));
+                }catch(RuntimeException invalid){failure.compareAndSet(null,invalid.toString());}
+                return;
+            }
             if(closing||finished||server==null||world!=server.getOverworld()||!(entity instanceof PersistentProjectileEntity arrow)||
                 arrow.getOwner()==null||!arrow.getOwner().getUuid().equals(playerId))return;
+            if(tridentCheck&&!(arrow instanceof TridentEntity)){failure.compareAndSet(null,"Wrong projectile for trident throw");return;}
             if(shots.size()>=(crossbowCheck?8:4)){failure.compareAndSet(null,"Unexpected extra fixture arrows");return;}
             // Read actual vanilla spawn velocity before its first collision tick.
             shots.add(new Shot(arrow.getUuid(),arrow.getOwner().getUuid(),arrow.getVelocity().length(),arrow.isCritical()));
@@ -102,6 +119,22 @@ public final class GameplayCombatFixture {
             if(!s.player().equals(playerId))throw new IllegalStateException("Combat fixture player changed");ticks++;
             combat.tick(c,c.currentScreen==null,renderAim(),-1);
             if(shieldCheck){shield(c,s,now);return;}
+            if(recovery!=null){
+                if(recoveredWeapon){plainTrident(c,s,now);return;}
+                if(!recovery.owner.equals(playerId))throw new IllegalStateException("Reopened player differs");
+                if(shots.size()!=1||!recovery.returned(s.player(),s.tridentCount(),s.heldIdentity())||
+                   !hasTrident(c,s,4)||!loyal(c)||!delay(s,12))return;
+                var p=combat.evidence(c).getAsJsonObject("projectiles");
+                if(p.get("trident_returns").getAsInt()!=1||p.get("scenery_hits").getAsInt()!=1||
+                   p.get("pending").getAsBoolean())throw new IllegalStateException("Saved trident did not contact and return once");
+                // Keep the returned weapon in slot 1, and exercise a second
+                // unenchanted throw in slot 2 after its exact identity was checked.
+                recoveredWeapon=true;finalState=s;
+                prepareRangedAim(s);projectileOrigin=s.position();
+                send(c,"item replace entity @s hotbar.1 with minecraft:trident");
+                key(c,'2');next(98,now);return;
+            }
+            if(tridentCheck&&stage>=80){trident(c,s,now);return;}
             switch(stage){
                 case 0->{send(c,"gamemode survival");send(c,"difficulty normal");send(c,"gamerule naturalRegeneration false");next(1,now);}
                 case 1->{if(!s.mode().equals("survival")||!s.held().equals("minecraft:air")||s.health()!=20||!ready(c))return;if(!delay(s,25))return;attack(c);actionTick=s.tick();next(2,now);}
@@ -119,7 +152,7 @@ public final class GameplayCombatFixture {
                 case 41->{if(hurtAck<3||s.health()>=beforeHurt)return;projectileHurt=beforeHurt-s.health();near(projectileHurt,armoredHurt,"Unenchanted armor receives the same vanilla melee/arrow damage");incomingProjectileVerified=true;
                     send(c,"item replace entity @s armor.chest with minecraft:diamond_chestplate[minecraft:enchantments={levels:{\"minecraft:projectile_protection\":4}}]");send(c,"effect give @s minecraft:instant_health 1 4 true");actionTick=s.tick();next(42,now);}
                 case 42->{if(s.health()!=20||!s.chestEnchanted()||s.chestDamage()!=0||s.tick()-actionTick<25)return;beforeHurt=s.health();requestedHurt=4;next(43,now);}
-                case 43->{if(hurtAck<4||s.health()>=beforeHurt||s.chestDamage()==0)return;projectileProtectedHurt=beforeHurt-s.health();near(projectileProtectedHurt,projectileHurt*.68,"Vanilla ProjectileProtectionIV reduces arrow damage by32percent");projectileProtectionVerified=true;finalState=s;if(bowCheck)next(crossbowCheck?50:20,now);else complete(c,true,null);}
+                case 43->{if(hurtAck<4||s.health()>=beforeHurt||s.chestDamage()==0)return;projectileProtectedHurt=beforeHurt-s.health();near(projectileProtectedHurt,projectileHurt*.68,"Vanilla ProjectileProtectionIV reduces arrow damage by32percent");projectileProtectionVerified=true;finalState=s;if(bowCheck)next(tridentCheck?80:crossbowCheck?50:20,now);else complete(c,true,null);}
                 case 12->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isOf(Blocks.STONE))return;if(combat.aimedTargetDistance(c,renderAim())>=0||combat.event(c,event(7,0)))throw new IllegalStateException("Minecraft wall permitted actor attack");combat.event(c,event(8,0));actionTick=s.tick();next(13,now);}
                 case 13->{if(s.tick()-actionTick<5)return;if(hits.size()!=4||hitAck!=4)throw new IllegalStateException("Occluded actor attack changed host health");send(c,"fill 1 65 -1 1 65 1 minecraft:air");next(14,now);}
                 case 14->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isAir()||combat.aimedTargetDistance(c,renderAim())<0)return;occlusionVerified=true;beforeHurt=s.health();requestedHurt=1;next(9,now);}
@@ -316,6 +349,125 @@ public final class GameplayCombatFixture {
     private static void checkCrossbowShot(Shot shot){if(!shot.critical()||shot.speed()<3||shot.speed()>3.3)throw new IllegalStateException("Vanilla crossbow arrow differs: "+shot);}
     private void unchangedCrossbow(MinecraftClient c,State s){unchangedBow(c,s);if(s.charged()||CrossbowItem.isCharged(c.player.getMainHandStack()))throw new IllegalStateException("Partial/cancelled crossbow retained loaded ammunition");}
     private void bowRelease(MinecraftClient c){blocks.event(c,event(8,1));}
+    // Exercise the actual vanilla trident from charge to Loyalty return.
+    private void plainTrident(MinecraftClient c,State s,long now){
+        switch(stage){
+            case 98->{
+                if(s.tridentCount()!=2||s.heldDamage()!=0||c.player.getInventory().selectedSlot!=1||
+                   !c.player.getMainHandStack().isOf(Items.TRIDENT)||loyal(c)||!delay(s,6))return;
+                bowPress(c);next(99,now);
+            }
+            case 99->{if(!s.using()||s.useTicks()<12)return;bowRelease(c);next(100,now);}
+            case 100->{
+                var p=combat.evidence(c).getAsJsonObject("projectiles");
+                if(shots.size()!=2||projectileImpacts!=1||p.get("pending").getAsBoolean()||
+                    p.get("trident_landings").getAsInt()!=1||s.tridentCount()!=2||
+                    s.heldDamage()!=1||c.player.getMainHandStack().getDamage()!=1||!delay(s,4))return;
+                if(loyal(c)||p.get("trident_returns").getAsInt()!=1||
+                    c.player.getInventory().getStack(0).getDamage()!=4||p.get("trident_drops").getAsInt()!=0)
+                    throw new IllegalStateException("Unexpected Loyalty, drop or damage on ordinary pickup");
+                near(projectileDamage,8,"Unenchanted throw");
+                plainPickup=true;complete(c,true,null);
+            }
+            default->throw new IllegalStateException("Unexpected ordinary throw stage");
+        }
+    }
+    private boolean hasTrident(MinecraftClient c,State s,int wear){
+        var held=c.player.getMainHandStack();
+        return s.held().equals("minecraft:trident")&&s.heldDamage()==wear&&held.isOf(Items.TRIDENT)&&
+            held.getDamage()==wear&&s.tridentCount()==1&&c.player.getInventory().count(Items.TRIDENT)==1&&
+            s.heldIdentity().equals(GameplayRangedUse.componentIdentity(held,c.world.getRegistryManager()));
+    }
+    private void trident(MinecraftClient c,State s,long now){
+        var use=blocks.evidence(c).getAsJsonObject("ranged_use");
+        var physics=combat.evidence(c).getAsJsonObject("projectiles");
+        switch(stage){
+            case 80->{
+                if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;
+                prepareRangedAim(s);projectileOrigin=s.position();
+                send(c,"item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{\"minecraft:riptide\":3}}]");
+                next(81,now);
+            }
+            case 81->{
+                if(!hasTrident(c,s,0)||!delay(s,4))return;
+                crossbowFire(c);
+                if(!blocks.evidence(c).getAsJsonObject("ranged_use").get("last_result").getAsString().equals("trident_riptide_unsupported"))
+                    throw new IllegalStateException("Riptide entered the regular throw path");
+                send(c,"item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]");
+                next(82,now);
+            }
+            case 82->{
+                if(!hasTrident(c,s,0)||!loyal(c)||!delay(s,5))return;
+                bowPress(c);next(83,now);
+            }
+            case 83->{if(!s.using()||s.useTicks()<3)return;bowRelease(c);next(84,now);}
+            case 84->{
+                if(s.using()||!delay(s,5))return;
+                if(!shots.isEmpty()||!hasTrident(c,s,0))throw new IllegalStateException("Short throw consumed the trident");
+                bowShortRelease=true;bowPress(c);next(85,now);
+            }
+            case 85->{
+                if(!s.using()||s.useTicks()<12)return;
+                blocks.suspend(c);key(c,'E');next(86,now);
+            }
+            case 86->{
+                if(!(c.currentScreen instanceof InventoryScreen)||s.using()||use.get("cancel_pending").getAsBoolean()||!delay(s,5))return;
+                if(!shots.isEmpty()||!hasTrident(c,s,0))throw new IllegalStateException("Inventory opening threw the trident");
+                bowInventoryCancel=true;key(c,'E');next(87,now);
+            }
+            case 87->{
+                if(c.currentScreen!=null||!delay(s,5))return;
+                bowPress(c);next(88,now);
+            }
+            case 88,90,92,94->{
+                if(!s.using()||s.useTicks()<12)return;
+                bowRelease(c);next(stage==94?97:stage+1,now);
+            }
+            case 89,91,93->{
+                int count=(stage-87)/2;
+                if(shots.size()!=count||physics.get("trident_returns").getAsInt()!=count||
+                   physics.get("pending").getAsBoolean()||!hasTrident(c,s,count)||!delay(s,3))return;
+                if(!loyal(c)||projectileImpacts!=(count==1?0:1)||physics.get("scenery_hits").getAsInt()!=1)
+                    throw new IllegalStateException("Unexpected trident return, duplicate hit or lost enchantment");
+                if(count==1){
+                    if(!images.containsKey("trident"))return;
+                    validateBowImage();bowRendered=true;bowFullRelease=true;
+                }else{
+                    near(projectileDamage,8,"Thrown trident damage");
+                    if(count==2){
+                        // A Minecraft wall cuts the next swept segment before
+                        // the synthetic actor. It must never forward damage.
+                        bowWall=BlockPos.ofFloored(s.position().add(forward.multiply(1.45)));
+                        send(c,bowWallCommand("stone"));next(95,now);return;
+                    }
+                    if(!wallTrace)throw new IllegalStateException("No blocked-actor trace");
+                    send(c,bowWallCommand("air"));next(96,now);return;
+                }
+                bowPress(c);next(90,now);
+            }
+            case 95->{
+                if(!c.world.getBlockState(bowWall.up()).isOf(Blocks.STONE)||!delay(s,4))return;
+                bowPress(c);next(92,now);
+            }
+            case 96->{
+                if(!c.world.getBlockState(bowWall.up()).isAir()||!delay(s,4))return;
+                bowPress(c);next(94,now);
+            }
+            case 97->{
+                if(shots.size()!=4||!heldTrace||s.using()||s.tridentCount()!=0||!c.player.getMainHandStack().isEmpty()||
+                    !physics.get("pending").getAsBoolean())return;
+                // Do not release that trace. Shutdown must leave the thrown
+                // Survival weapon to the normal entity save, without a refund.
+                complete(c,true,null);
+            }
+            default->throw new IllegalStateException("Unknown trident fixture stage");
+        }
+    }
+    private static boolean loyal(MinecraftClient c){
+        return c.player.getMainHandStack().getEnchantments().getEnchantmentEntries().stream()
+            .anyMatch(e->e.getKey().matchesKey(Enchantments.LOYALTY)&&e.getIntValue()==3);
+    }
+
     private void prepareRangedAim(State s){
         // Vanilla incoming knockback can leave either axis near the arena edge.
         // Aim inward from the observed position; never move the player or extend
@@ -336,21 +488,21 @@ public final class GameplayCombatFixture {
     private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Combat fixture server owner changed");
         var held=p.getMainHandStack();var chest=p.getEquippedStack(EquipmentSlot.CHEST);observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getHealth(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),Registries.ITEM.getId(chest.getItem()).toString(),chest.getDamage(),p.getArmor(),chest.hasEnchantments(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size(),held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),
-                Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),p.getOffHandStack().getDamage(),p.isBlocking()));
+                Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),p.getOffHandStack().getDamage(),p.isBlocking(),p.getInventory().count(Items.TRIDENT)));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,code,0,0,0);}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
     private void send(MinecraftClient c,String command){owner(c);c.getNetworkHandler().sendChatCommand(command);commands.add(command);}
     private void next(int value,long now){stage=value;stageAt=now;ticks=0;readyTick=-1;}
-    public String captureStage(){if(closing||finished)return null;String label=shieldCheck?(stage==2&&ticks>=10?"shield-main":stage==7&&ticks>=10?"shield-off":null):stage==11&&armorVerified&&ticks>=5?"combat":bowCheck&&stage==31&&bowFullRelease?"bow":null;return label!=null&&!queued.contains(label)&&!images.containsKey(label)?label:null;}
-    public void captured(HudReadback.Completed frame){if(closing||finished)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("combat_fixture_stage"))return;String label=meta.get("combat_fixture_stage").getAsString();if(!Set.of("combat","bow","shield-main","shield-off").contains(label)||label.equals("bow")&&(!bowCheck||meta.get("projectile_render_count").getAsInt()<1)||!queued.add(label))return;if(!samples.offer(new Sample(label,frame)))failure.compareAndSet(null,"Combat capture queue full");}
+    public String captureStage(){if(closing||finished)return null;String label=tridentCheck&&stage==89?"trident":shieldCheck?(stage==2&&ticks>=10?"shield-main":stage==7&&ticks>=10?"shield-off":null):stage==11&&armorVerified&&ticks>=5?"combat":bowCheck&&stage==31&&bowFullRelease?"bow":null;return label!=null&&!queued.contains(label)&&!images.containsKey(label)?label:null;}
+    public void captured(HudReadback.Completed frame){if(closing||finished)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("combat_fixture_stage"))return;String label=meta.get("combat_fixture_stage").getAsString();if(!Set.of("combat","bow","trident","shield-main","shield-off").contains(label)||(label.equals("bow")||label.equals("trident"))&&(!bowCheck||meta.get("projectile_render_count").getAsInt()<1)||!queued.add(label))return;if(!samples.offer(new Sample(label,frame)))failure.compareAndSet(null,"Combat capture queue full");}
     private void validateImage(){var image=images.get("combat");var m=image.getAsJsonObject("metadata");if(!m.get("screen_kind").getAsString().equals("none")||m.get("frame_format").getAsInt()!=2||!m.has("world_camera")||image.get("hud_pixels").getAsLong()<1000)throw new IllegalStateException("Combat HUD pixels/world view missing");}
-    private void validateBowImage(){var image=images.get("bow");var m=image.getAsJsonObject("metadata");if(image.get("world_pixels").getAsLong()<1||image.get("world_with_depth_pixels").getAsLong()<1||m.get("projectile_render_count").getAsInt()<1||m.get("rendered_world_blocks").getAsInt()!=0||m.get("dropped_item_render_count").getAsInt()!=0||m.get("player_pixels").getAsBoolean())throw new IllegalStateException("Isolated real arrow world/depth pixels missing");for(var entry:m.getAsJsonArray("projectiles")){var p=entry.getAsJsonObject();if(!p.get("owner").getAsString().equals(playerId.toString())||shots.stream().noneMatch(shot->shot.id().toString().equals(p.get("id").getAsString())))throw new IllegalStateException("Rendered projectile not an observed vanilla bow shot");}}
+    private void validateBowImage(){var image=images.get(tridentCheck?"trident":"bow");var m=image.getAsJsonObject("metadata");if(image.get("world_pixels").getAsLong()<1||image.get("world_with_depth_pixels").getAsLong()<1||m.get("projectile_render_count").getAsInt()<1||m.get("rendered_world_blocks").getAsInt()!=0||m.get("dropped_item_render_count").getAsInt()!=0||m.get("player_pixels").getAsBoolean())throw new IllegalStateException("Isolated real arrow world/depth pixels missing");for(var entry:m.getAsJsonArray("projectiles")){var p=entry.getAsJsonObject();if(!p.get("owner").getAsString().equals(playerId.toString())||shots.stream().noneMatch(shot->shot.id().toString().equals(p.get("id").getAsString())))throw new IllegalStateException("Rendered projectile not an observed vanilla bow shot");}}
     private void writeSample(Sample sample)throws Exception{
         var f=sample.frame();byte[] layers=f.layersBottomUp();HudLayerPixels.require(layers,f.width(),f.height());int plane=HudPixels.byteSize(f.width(),f.height());long pixels=0;for(int i=3;i<plane;i+=4)if((layers[i]&255)>8)pixels++;
         byte[] png=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,0,plane),f.width(),f.height()),f.width(),f.height());String file="combat-"+sample.stage()+".png";Files.write(directory.resolve(file),png,StandardOpenOption.CREATE_NEW);
         var p=new JsonObject();p.addProperty("stage",sample.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",JsonParser.parseString(f.metadata()));
-        if(sample.stage().equals("bow")){long worldPixels=0,withDepth=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4){float d=raw.getFloat(plane*2+i);if(!Float.isFinite(d)||d<0||d>1)throw new IllegalStateException("Invalid arrow frame depth");if((layers[plane+i+3]&255)>8){worldPixels++;if(d>0&&d<1)withDepth++;}}byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),f.width(),f.height()),f.width(),f.height());String worldFile="combat-bow-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_with_depth_pixels",withDepth);images.put(sample.stage(),p);}
+        if(sample.stage().equals("bow")||sample.stage().equals("trident")){long worldPixels=0,withDepth=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4){float d=raw.getFloat(plane*2+i);if(!Float.isFinite(d)||d<0||d>1)throw new IllegalStateException("Invalid arrow frame depth");if((layers[plane+i+3]&255)>8){worldPixels++;if(d>0&&d<1)withDepth++;}}byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),f.width(),f.height()),f.width(),f.height());String worldFile="combat-"+sample.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_with_depth_pixels",withDepth);images.put(sample.stage(),p);}
         images.put(sample.stage(),p);
     }
     private JsonObject identity(String kind,long sequence){var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind",kind);p.addProperty("run",identity.run());p.addProperty("world_id",save.id().toString());p.addProperty("target_pid",identity.targetPid());p.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));p.addProperty("patch_run",movement.surface().run());p.addProperty("patch_sha256",movement.surface().sha256());p.addProperty("seq",sequence);p.addProperty("utc_ms",System.currentTimeMillis());return p;}
@@ -385,17 +537,21 @@ public final class GameplayCombatFixture {
         if(seq!=projectileSequence+1||!request.get("run").getAsString().equals(identity.run())||!request.get("world_id").getAsString().equals(save.id().toString())||!request.get("kind").getAsString().equals("minecome_gameplay_projectiles_guest_v1"))throw new IOException("Synthetic projectile identity/order changed");
         var q=request.getAsJsonObject("request");String id=q.get("projectile").getAsString();int shot=-1;
         for(int i=0;i<shots.size();i++)if(shots.get(i).id().toString().replace("-","").equals(id))shot=i;
-        if(shot<0||shot>(crossbowCheck?4:1)||projectileOrigin==null)throw new IOException("Synthetic projectile was not a real observed bow shot");
+        if(recovery!=null&&shots.isEmpty())return;
+        if(shot<0||shot>(tridentCheck?3:crossbowCheck?4:1)||projectileOrigin==null)throw new IOException("Synthetic projectile was not a real observed bow shot");
+        if(tridentCheck&&shot==3){heldTrace=true;return;}
         var reply=new JsonObject();String operation=q.get("operation").getAsString();reply.addProperty("operation",operation);reply.addProperty("projectile",id);reply.addProperty("segment",q.get("segment").getAsInt());reply.addProperty("reason","");reply.addProperty("actor_token",0);reply.add("actor",JsonNull.INSTANCE);reply.add("before",JsonNull.INSTANCE);reply.add("after",JsonNull.INSTANCE);reply.add("normal",vector(Vec3d.ZERO));
         var from=readVector(q.getAsJsonObject("from"));var to=readVector(q.getAsJsonObject("to"));reply.add("contact",vector(to));
         if(operation.equals("trace")){
+            if(recovery!=null&&shot==0)recovery.verifySegment(from,to);
             var origin=GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(projectileOrigin.x,projectileOrigin.y,projectileOrigin.z),movement.surface());
             var hostForward=new Vec3d(forward.x,-forward.z,0);
-            var plane=new Vec3d(origin.x(),origin.y(),origin.z()).add(hostForward.multiply(shot==1?2.75:2.25));
+            var plane=new Vec3d(origin.x(),origin.y(),origin.z()).add(hostForward.multiply(shot==1&&recovery==null?2.75:2.25));
             double fraction=plane.subtract(from).dotProduct(hostForward)/to.subtract(from).dotProduct(hostForward);
             if(Double.isFinite(fraction)&&fraction>=0&&fraction<=1){
                 var point=from.lerp(to,fraction);reply.add("contact",vector(point));reply.add("normal",vector(hostForward.multiply(-1)));
-                if(shot!=1){reply.addProperty("result","scenery");projectileScenery++;}
+                if(tridentCheck&&shot==2)wallTrace=true;
+                if(shot!=1&&!(tridentCheck&&shot==2)){reply.addProperty("result","scenery");projectileScenery++;}
                 else{reply.addProperty("result","actor");reply.addProperty("actor_token",200);var center=plane.add(hostForward.multiply(.3));var actor=new JsonObject();actor.addProperty("token",200);actor.addProperty("x",center.x);actor.addProperty("y",center.y);actor.addProperty("z",center.z);actor.addProperty("width",.6);actor.addProperty("height",1.8);actor.addProperty("health",projectileHealth);actor.addProperty("max_health",100);actor.addProperty("alive",true);reply.add("actor",actor);}
             }else reply.addProperty("result","clear");
         }else if(operation.equals("impact")){
@@ -408,7 +564,7 @@ public final class GameplayCombatFixture {
     private static Vec3d readVector(JsonObject p){return new Vec3d(p.get("x").getAsDouble(),p.get("y").getAsDouble(),p.get("z").getAsDouble());}
     private void write(String name,JsonObject value)throws IOException,InterruptedException{var temp=directory.resolve(name+"-combat-fixture.tmp");Files.writeString(temp,value.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);HudFixtureCameraFiles.replace(temp,directory.resolve(name+".json"));}
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
-    private static JsonObject state(State s){var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("held",s.held());j.addProperty("held_damage",s.heldDamage());j.addProperty("chest",s.chest());j.addProperty("chest_damage",s.chestDamage());j.addProperty("armor",s.armor());j.addProperty("chest_enchanted",s.chestEnchanted());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));j.addProperty("arrows",s.arrows());j.addProperty("using",s.using());j.addProperty("use_ticks",s.useTicks());j.addProperty("charged",s.charged());j.addProperty("charged_count",s.chargedCount());j.addProperty("pull_ticks",s.pullTicks());j.addProperty("offhand",s.offhand());j.addProperty("offhand_damage",s.offDamage());j.addProperty("blocking",s.blocking());return j;}
+    private static JsonObject state(State s){var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("held",s.held());j.addProperty("held_damage",s.heldDamage());j.addProperty("chest",s.chest());j.addProperty("chest_damage",s.chestDamage());j.addProperty("armor",s.armor());j.addProperty("chest_enchanted",s.chestEnchanted());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));j.addProperty("arrows",s.arrows());j.addProperty("using",s.using());j.addProperty("use_ticks",s.useTicks());j.addProperty("charged",s.charged());j.addProperty("charged_count",s.chargedCount());j.addProperty("pull_ticks",s.pullTicks());j.addProperty("offhand",s.offhand());j.addProperty("offhand_damage",s.offDamage());j.addProperty("blocking",s.blocking());j.addProperty("tridents",s.tridentCount());return j;}
     private void complete(MinecraftClient c,boolean passed,String error){
         if(finished)return;finished=true;try{combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_combat_fixture_v1");p.addProperty("mode",shieldCheck?"combat-shield":"combat");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",true);p.addProperty("synthetic_host",true);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("position_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);p.addProperty("fist_damage_verified",fistVerified);p.addProperty("wooden_sword_verified",woodVerified);p.addProperty("diamond_sword_verified",diamondVerified);p.addProperty("cooldown_verified",cooldownVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("minecraft_block_occlusion_verified",occlusionVerified);p.addProperty("incoming_damage_verified",incomingVerified);p.addProperty("armor_verified",armorVerified);p.addProperty("render_pixels_verified",rendered);p.addProperty("barehand_damage",bareHit);p.addProperty("wooden_sword_damage",woodHit);p.addProperty("diamond_sword_damage",diamondHit);p.addProperty("rapid_diamond_damage",quickHit);p.addProperty("unarmored_hurt",bareHurt);p.addProperty("armored_hurt",armoredHurt);p.addProperty("incoming_projectile_verified",incomingProjectileVerified);p.addProperty("projectile_protection_verified",projectileProtectionVerified);p.addProperty("projectile_hurt",projectileHurt);p.addProperty("projectile_protected_hurt",projectileProtectedHurt);p.addProperty("host_writes",hostWrites);p.addProperty("scripted_view_writes",viewWrites);p.addProperty("last_stage",stage);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(var h:hits)a.add(h.deepCopy());p.add("hits",a);a=new JsonArray();if(images.containsKey("combat"))a.add(images.get("combat").deepCopy());p.add("images",a);p.add("final_state",state(finalState==null?observation.get():finalState));p.add("combat",combat.evidence(c));
@@ -421,7 +577,16 @@ public final class GameplayCombatFixture {
             for(String label:List.of("shield-main","shield-off"))if(images.containsKey(label))guards.add(images.get(label).deepCopy());
             p.add("images",guards);
         }
-        if(bowCheck){var bow=new JsonObject();bow.addProperty("experimental_fixture_only",true);bow.addProperty("inventory_cancel_verified",bowInventoryCancel);bow.addProperty("authority_cancel_verified",bowAuthorityCancel);bow.addProperty("short_charge_verified",bowShortRelease);bow.addProperty("full_charge_verified",bowFullRelease);bow.addProperty("no_ammunition_verified",bowNoAmmo);bow.addProperty("projectile_render_pixels_verified",bowRendered);bow.addProperty("native_projectile_collision_verified",false);bow.addProperty("synthetic_projectile_contacts_verified",projectileCheck&&projectileScenery==(crossbowCheck?4:1)&&projectileImpacts==1&&projectileDamage>0);bow.addProperty("synthetic_projectile_scenery_hits",projectileScenery);bow.addProperty("synthetic_projectile_impacts",projectileImpacts);bow.addProperty("synthetic_projectile_damage",projectileDamage);bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(crossbowCheck){bow.addProperty("load_without_shot_verified",crossbowLoaded);bow.addProperty("charged_inventory_retention_verified",crossbowRetained);bow.addProperty("second_click_fire_verified",crossbowSecondClick);bow.addProperty("quick_charge_verified",crossbowQuickCharge);bow.addProperty("multishot_verified",crossbowMultishot);p.add("crossbow",bow);}else p.add("bow",bow);if(images.containsKey("bow"))p.getAsJsonArray("images").add(images.get("bow").deepCopy());}
+        if(recovery!=null){
+            var proof=recovery.evidence();proof.addProperty("held_before_next_throw",recoveredWeapon);
+            proof.addProperty("plain_pickup",plainPickup);proof.add("after_pickup",state(observation.get()));
+            p.add("trident_reopen",proof);
+        }
+        else if(bowCheck){var bow=new JsonObject();bow.addProperty("experimental_fixture_only",true);bow.addProperty("inventory_cancel_verified",bowInventoryCancel);bow.addProperty("authority_cancel_verified",bowAuthorityCancel);bow.addProperty("short_charge_verified",bowShortRelease);bow.addProperty("full_charge_verified",bowFullRelease);bow.addProperty("no_ammunition_verified",bowNoAmmo);bow.addProperty("projectile_render_pixels_verified",bowRendered);bow.addProperty("native_projectile_collision_verified",false);bow.addProperty("synthetic_projectile_contacts_verified",projectileCheck&&projectileScenery==(crossbowCheck?4:1)&&projectileImpacts==1&&projectileDamage>0);bow.addProperty("synthetic_projectile_scenery_hits",projectileScenery);bow.addProperty("synthetic_projectile_impacts",projectileImpacts);bow.addProperty("synthetic_projectile_damage",projectileDamage);bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(tridentCheck){
+            bow.addProperty("wall_trace",wallTrace);bow.addProperty("retained_flight",heldTrace);
+            p.add("trident",bow);
+            if(images.containsKey("trident"))p.getAsJsonArray("images").add(images.get("trident").deepCopy());
+        }else if(crossbowCheck){bow.addProperty("load_without_shot_verified",crossbowLoaded);bow.addProperty("charged_inventory_retention_verified",crossbowRetained);bow.addProperty("second_click_fire_verified",crossbowSecondClick);bow.addProperty("quick_charge_verified",crossbowQuickCharge);bow.addProperty("multishot_verified",crossbowMultishot);p.add("crossbow",bow);}else p.add("bow",bow);if(images.containsKey("bow"))p.getAsJsonArray("images").add(images.get("bow").deepCopy());}
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-combat-fixture.json"),p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);}catch(Exception e){p.addProperty("result","failed");p.addProperty("failure",e.toString());}completed.accept(p);
     }
     public void close(){if(closing)return;closing=true;var c=MinecraftClient.getInstance();if(c.isOnThread()&&c.player==player){combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}}
