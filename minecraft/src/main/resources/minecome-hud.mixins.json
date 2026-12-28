@@ -2,6 +2,6 @@
   "required": true,
   "package": "dev.minecome.hud.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["HudGameRendererMixin", "HudWorldRendererMixin", "HudBlendMixin", "HudHandledScreenAccessor", "HudAnvilScreenMixin", "HudCreativeScreenAccessor", "HudMouseMixin", "HudClientTimingMixin", "HudWindowVsyncAccessor", "GameplayWindowMixin", "HudOffscreenPresentationMixin", "HudOffscreenBlitMixin", "GameplayBlockBreakingMixin", "GameplayPlayerSkinMixin", "GameplayCrosshairMixin", "GameplaySoundMixin"],
+  "client": ["HudGameRendererMixin", "HudWorldRendererMixin", "HudBlendMixin", "HudHandledScreenAccessor", "HudAnvilScreenMixin", "HudCreativeScreenAccessor", "HudMouseMixin", "HudClientTimingMixin", "HudWindowVsyncAccessor", "GameplayWindowMixin", "HudOffscreenPresentationMixin", "HudOffscreenBlitMixin", "GameplayBlockBreakingMixin", "GameplayPlayerSkinMixin", "GameplayCrosshairMixin", "GameplaySoundMixin", "HudParticleAccessor"],
   "injectors": {"defaultRequire": 1}
 }

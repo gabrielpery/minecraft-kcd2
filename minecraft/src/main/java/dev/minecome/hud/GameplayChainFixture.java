@@ -74,6 +74,15 @@ final class GameplayChainFixture extends GameplayScenarioFixture<GameplayChainFi
     }
     @Override boolean acceptsImage(String name,JsonObject metadata){
         int count=metadata.get("tnt_render_count").getAsInt();
+        if(name.equals("cloud")||name.equals("clear")){
+            boolean cloud=name.equals("cloud");
+            int particles=metadata.get("blast_particles").getAsInt();
+            return count==0&&metadata.get("rendered_world_blocks").getAsInt()==0&&
+                metadata.get("dropped_item_render_count").getAsInt()==0&&
+                metadata.get("projectile_render_count").getAsInt()==0&&
+                metadata.get("no_world_pixels").getAsBoolean()!=cloud&&
+                (cloud?particles>=6:particles==0);
+        }
         if(name.equals("before"))return count==0&&metadata.get("selected_slot").getAsInt()==0;
         if(!name.equals("primed")||count!=MANUAL||metadata.get("selected_slot").getAsInt()!=1)return false;
         var ids=new HashSet<UUID>();
@@ -82,6 +91,18 @@ final class GameplayChainFixture extends GameplayScenarioFixture<GameplayChainFi
             ids.add(UUID.fromString(t.get("id").getAsString()));
         }
         return ids.equals(manual);
+    }
+    @Override void measure(String name,HudReadback.Completed frame,JsonObject image){
+        if(!name.equals("cloud")&&!name.equals("clear"))return;
+        int plane=HudPixels.byteSize(frame.width(),frame.height()),visible=0;
+        var layers=frame.layersBottomUp();
+        var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for(int i=0;i<plane;i+=4){
+            if((layers[plane+i+3]&255)<=8)continue;
+            float depth=raw.getFloat(2*plane+i);
+            if(Float.isFinite(depth)&&depth>0&&depth<1)visible++;
+        }
+        image.addProperty("depth_pixels",visible);
     }
     private int ledger(){
         int mask=0;
@@ -141,16 +162,19 @@ final class GameplayChainFixture extends GameplayScenarioFixture<GameplayChainFi
             if(s.resistance!=0||remote.slot!=0||local.slot!=0)return;
             if(remote.mask!=0||local.mask!=0||ledger()!=0||!remote.fuses.isEmpty()||!local.fuses.isEmpty()||active!=0||paused!=0)
                 throw new IllegalStateException("TNT reappeared after cleanup");
+            if(tick-clearTick<24||!image("clear"))return;
             record("finish",s,local,t);pass(c);return;
         }
         if(s.resistance!=1)return;
         if(stage.equals("blast")){
             if(tick-lastIgnition>(delayed!=null?240:160))throw new IllegalStateException("Chain exceeded the fuse window, server="+remote.fuses+
                     " client="+local.fuses+" ledger="+ledger()+" tnt="+t);
+            boolean seen=image("cloud");
             if(delayed!=null&&!delayed.finished(TOTAL)||!remote.fuses.isEmpty()||!local.fuses.isEmpty()||active!=0||paused!=0||
                     remote.mask!=0||local.mask!=0||ledger()!=0){clearTick=-1;return;}
             if(clearTick<0)clearTick=tick;
-            if(tick-clearTick<6)return;
+            if(tick-clearTick>40&&!seen)throw new IllegalStateException("Missing post-removal explosion particles");
+            if(tick-clearTick<6||!seen)return;
             if(observed.size()!=TOTAL||t.get("primed").getAsInt()!=TOTAL||t.get("chain_primed").getAsInt()!=EDGE||
                     t.get("explosions").getAsInt()!=TOTAL)throw new IllegalStateException("Incomplete chain "+t);
             command(c,RESISTANCE+"0");key(c,'1');next("finish");return;

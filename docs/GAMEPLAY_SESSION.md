@@ -2546,8 +2546,11 @@ Explosions affect Minecraft-owned construction. `-Combat` also implements native
 NPC blast damage as described below. KCD2 buildings and terrain remain unchanged.
 Vanilla Minecraft damage/knockback remains active; the automatic fixture alone
 uses temporary Creative mode and a restored knockback-resistance attribute.
-The blast particle pass and collision against arbitrary native scenery remain
-unfinished; primed TNT currently uses captured terrain and Minecraft block collision.
+The world layer renders the vanilla explosion cloud even after the last TNT
+entity disappears. The current Minecraft particle option controls emission.
+Each particle uses the main world camera and scene depth. Primed TNT collides
+with captured terrain and Minecraft blocks. Arbitrary KCD2 props can still
+overlap primed TNT.
 
 At most 16 lit TNT entities are admitted. Excess chain candidates remain unprimed
 blocks. The movement guard checks the swept footprint before each vanilla
@@ -2588,7 +2591,8 @@ aiming is explicit and no human controls or subjective effects are claimed.
 The edge check places ten TNT blocks against the edge of a fixed terrain
 patch, ignites four, and lets the remaining six chain. It checks the
 tracked UUIDs, actual server entities, client entities and saved block
-ledger. The default run connects the real combat channel to a delayed
+ledger. After entity removal it captures a cloud-only frame with valid
+depth and an empty frame after the particles expire. The default run connects the real combat channel to a delayed
 local responder with zero actors. `-LocalOnly` runs the charges with that
 channel off. The check never modifies the Play save. Use the connected
 NPC check for actual KCD2 damage.

@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-28
 
+## Visible TNT explosions
+
+The main view reads the active client particle manager's lit queue on the
+render thread and submits living Minecraft explosion sprites in the same
+world projection and depth buffer as the blocks. The independent effect
+camera leaves input, hands and sound unchanged. Empty-world optimization
+resumes after the last particle. The only new mixin provides read access.
+Inspected Yarn 1.21.1+build.3 `ParticleManager.renderParticles` 1..254,
+`ExplosionLargeParticle.getType` 0..3, `ExplosionEmitterParticle.tick`
+3..154, `BillboardParticle.buildGeometry` 4..55 and the lit sheet.
+
+`Test-GameplayChain.ps1` passed with 10 explosions and 20 delayed local
+replies. The cloud persisted after the scene had zero TNT blocks and
+entities. A frame with 63 particles had 282,527 nontransparent pixels
+with valid world depth. The later frame contained zero world pixels.
+See `gameplay-chain-20261228-151656`. The standard Survival TNT and
+destruction reload also passed (`gameplay-tnt-20261228-151754`). Both
+are real Minecraft captures. Live KCD2 composition remains to check.
+
 ## Shearing and grazing in Survival
 
 New sheep sites can supply an eight-block grass bed. Existing saves

@@ -228,7 +228,8 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
         // The throwing scenario deliberately has no placed blocks so
         // the world depth capture isolates the flying item.
-        boolean expectBlocks=!setup.mode().equals("throwing");
+        boolean expectBlocks=!setup.mode().equals("throwing")&&
+                !(setup.mode().equals("chain")&&(name.equals("cloud")||name.equals("clear")));
         if(!meta.has("scenario_fixture_stage")||!meta.get("scenario_fixture_stage").getAsString().equals(name)||
                 meta.get("frame_format").getAsInt()!=2||meta.get("world_block_pixels").getAsBoolean()!=expectBlocks||
                 !meta.get("world_id").getAsString().equals(setup.save().id().toString())||!acceptsImage(name,meta))return;

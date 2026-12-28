@@ -14,7 +14,7 @@ $commands=@('/item replace entity @s hotbar.0 with minecraft:tnt 10',
             '/item replace entity @s hotbar.1 with minecraft:flint_and_steel',
             '/attribute @s minecraft:generic.explosion_knockback_resistance base set 1',
             '/attribute @s minecraft:generic.explosion_knockback_resistance base set 0')
-Invoke-MineComeGameplayScenario -Phase chain -ChainHost:(!$LocalOnly) -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands -Stages before,primed -Verify {
+Invoke-MineComeGameplayScenario -Phase chain -ChainHost:(!$LocalOnly) -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands -Stages before,primed,cloud,clear -Verify {
  param($Session,$Fixture,$Checks,$Blocks,$Folder)
  if(!$Session.new_world -or !$Session.standalone -or $Session.failure -or $Session.producer_failure -or
     !$Session.controls_released -or !$Session.producer_finished -or $Session.tnt_render_frames -lt 1 -or
@@ -90,6 +90,18 @@ Invoke-MineComeGameplayScenario -Phase chain -ChainHost:(!$LocalOnly) -JavaHome 
  }
  foreach($image in $Fixture.images){
   $meta=$image.metadata
+  if($image.stage -cin 'cloud','clear'){
+   $effect=$image.stage -ceq 'cloud'
+   if($Session.blast_particle_frames -lt 1 -or $meta.tnt_render_count -ne 0 -or $meta.rendered_world_blocks -ne 0 -or
+      $meta.dropped_item_render_count -ne 0 -or $meta.projectile_render_count -ne 0 -or $meta.no_world_pixels -eq $effect -or
+      $image.depth_pixels -ne $image.world_pixels -or
+      ($effect -and ($meta.blast_particles -lt 6 -or $image.depth_pixels -lt 100)) -or
+      (!$effect -and ($meta.blast_particles -ne 0 -or $image.world_pixels -ne 0))){
+    throw "Expected isolated depth-tested blast pixels and complete disappearance at $($image.stage)."
+   }
+   Write-Output "CHAIN_VISUAL stage=$($image.stage) particles=$($meta.blast_particles) depth=$($image.depth_pixels)"
+   continue
+  }
   $isLit=$image.stage -ceq 'primed'
   $count=if($isLit){4}else{0}
   if($image.world_pixels -lt 100 -or $meta.screen_kind -cne 'none' -or $meta.selected_slot -ne [int]$isLit -or
