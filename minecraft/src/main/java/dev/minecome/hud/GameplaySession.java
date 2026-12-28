@@ -292,6 +292,10 @@ public final class GameplaySession {
             ServerTickEvents.END_SERVER_TICK.register(source->{var r=session.respawn;if(r!=null&&!r.serverTick(source))return;var c=session.combat;if(c!=null)c.observe(source);var b=session.blocks;if(b!=null)b.observe(source);var m=session.movement;if(m!=null)m.observe(source);});
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(source->{var m=session.movement;if(m!=null)m.serverStopped(source);});
             net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer,next,alive)->{var r=session.respawn;if(r!=null)r.serverRespawn(oldPlayer,next,alive);});
+            net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents.ALLOW_SLEEP_TIME.register((player,pos,night)->{
+                var b=session.blocks;
+                return b!=null&&b.bedSpawnOnly(player,pos)?net.minecraft.util.ActionResult.FAIL:net.minecraft.util.ActionResult.PASS;
+            });
             ClientLifecycleEvents.CLIENT_STOPPING.register(session::onClientStopping);
             LOG.info("GAMEPLAY_INITIALIZED run={} standalone={} persistentSave={}",identity.run(),session.standalone,GameplayWorld.SAVE_NAME);
         }catch(IOException e){throw new IllegalArgumentException("Gameplay session paths invalid",e);}
@@ -365,6 +369,7 @@ public final class GameplaySession {
         if(respawn.awaitingCallback(client))return false;
         if(respawn.beforeTick(client)){
             if(ui!=null)ui=ui.respawned(client);player=client.player;itemKeys.reset();
+            if(scenarioFixture!=null)scenarioFixture.clientReplaced(client);
         }
         return true;
     }

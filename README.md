@@ -201,6 +201,11 @@ W, surface with Space and dive with Shift.
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.
 
+**[Beds](docs/GAMEPLAY_SESSION.md#beds)** set a Survival checkpoint.
+Right-click either end of a bed you placed. It works in daylight or at
+night and leaves both game clocks running. If you break the bed, the
+next respawn uses clear captured ground near the starting point.
+
 **[Oak and birch trees](docs/GAMEPLAY_SESSION.md#trees)** grow from
 saplings planted on Minecraft dirt. Harvest the logs and craft planks
 in your inventory.

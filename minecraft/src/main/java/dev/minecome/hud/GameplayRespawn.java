@@ -19,6 +19,7 @@ final class GameplayRespawn implements AutoCloseable {
     private final GameplayMovement movement; private final GameplayBlocks blocks; private final dev.minecome.gameplay.GameplayCombat combat;
     private final GameplayWorld save; private final HudInputProtocol.Identity identity; private final Path ackFile;
     private volatile Transition transition; private volatile Callback callback; private volatile String failure,ackText; private volatile boolean closed;
+    private volatile int bedRespawns,missingBeds,nearbyRespawns;
     private long reboundEpoch,deathAckEpoch,respawnAckEpoch,callbackWaitAt; private volatile Object ownedClient,ownedWorld,ownedServer;
     GameplayRespawn(GameplayMovement movement,GameplayBlocks blocks,dev.minecome.gameplay.GameplayCombat combat,GameplayWorld save,HudInputProtocol.Identity identity,Path directory){
         this.movement=movement;this.blocks=blocks;this.combat=combat;this.save=save;this.identity=identity;ackFile=directory.resolve("respawn-ack.json");
@@ -49,15 +50,37 @@ final class GameplayRespawn implements AutoCloseable {
             // Default flat-world spawn is not captured KCD terrain. Use the captured
             // origin unless vanilla has an explicit Overworld spawn that is admitted.
             if(spawn!=null&&oldPlayer.getSpawnPointDimension()!=World.OVERWORLD)throw new IllegalStateException("Respawn dimension is not captured");
-            double x=spawn==null?0:spawn.getX()+.5,z=spawn==null?0:spawn.getZ()+.5;
-            double floor=surface.groundForFeet(x,z,.3);
-            if(spawn!=null)floor=blocks.groundForFeet(next.getWorld(),x,spawn.getY()+.1,z,.3);
-            if(!surface.containsFeet(x,z,.31)||!Double.isFinite(floor)||spawn!=null&&Math.abs(floor-spawn.getY())>1.1)
-                throw new IllegalStateException("Respawn point is outside captured support");
-            var destination=new Vec3d(x,floor+.05,z);
-            var box=next.getBoundingBox().offset(destination.subtract(next.getPos()));
-            if(!next.getServerWorld().isSpaceEmpty(next,box))throw new IllegalStateException("Respawn point has blocked headroom");
-            next.teleport(next.getServerWorld(),destination.x,destination.y,destination.z,spawn==null?oldPlayer.getYaw():oldPlayer.getSpawnAngle(),0);
+            // Yarn 1.21.1+build.3 ServerPlayerEntity.findRespawnPosition
+            // (128..175) uses BedBlock.findWakeUpPosition. PlayerManager
+            // .respawnPlayer (96..105,154) only copies a valid spawn. Use
+            // Minecraft's actual exit, never the block center inside a bed.
+            boolean bed=false;
+            if(spawn!=null&&!oldPlayer.isSpawnForced()){
+                if(next.getSpawnPointPosition()==null){spawn=null;missingBeds++;}
+                else{
+                    if(!spawn.equals(next.getSpawnPointPosition())||!blocks.ownsBedHead(next,spawn)||
+                            next.getPos().squaredDistanceTo(Vec3d.ofCenter(spawn))>9)
+                        throw new IllegalStateException("Bed exit does not match a captured bed");
+                    bed=true;
+                }
+            }
+            Vec3d destination;
+            if(spawn==null){
+                destination=GameplayRespawnSite.atOrigin(next,surface);
+                if(destination.x!=0||destination.z!=0)nearbyRespawns++;
+            }else{
+                double x=bed?next.getX():spawn.getX()+.5,z=bed?next.getZ():spawn.getZ()+.5;
+                if(!surface.containsFeet(x,z,.31))throw new IllegalStateException("Respawn point is outside captured terrain");
+                double floor=blocks.groundForFeet(next.getWorld(),x,bed?next.getY():spawn.getY()+.1,z,.3);
+                if(!Double.isFinite(floor)||Math.abs(floor-spawn.getY())>1.1)
+                    throw new IllegalStateException("Respawn point is outside captured support");
+                if(bed&&Math.abs(floor-next.getY())>.2)throw new IllegalStateException("Unsupported bed exit");
+                destination=new Vec3d(x,floor+.05,z);
+                var box=next.getBoundingBox().offset(destination.subtract(next.getPos()));
+                if(!next.getServerWorld().isSpaceEmpty(next,box))throw new IllegalStateException("Respawn point has blocked headroom");
+            }
+            next.teleport(next.getServerWorld(),destination.x,destination.y,destination.z,bed?next.getYaw():spawn==null?oldPlayer.getYaw():oldPlayer.getSpawnAngle(),0);
+            if(bed)bedRespawns++;
             long epoch=movement.respawnEpoch();
             movement.serverRespawn(oldPlayer,next,epoch);blocks.serverRespawn(oldPlayer,next);if(combat!=null)combat.serverRespawn(oldPlayer,next);
             transition=new Transition(next.getUuid(),destination,epoch,System.nanoTime());
@@ -131,6 +154,6 @@ final class GameplayRespawn implements AutoCloseable {
         catch(Exception e){if(!closed)failure=e.toString();return;}}
     }
     private void check(){if(failure!=null)throw new IllegalStateException(failure);}
-    JsonObject evidence(){var j=new JsonObject();j.addProperty("native_required",movement.nativeRespawnRequired());j.addProperty("death_ack_epoch",deathAckEpoch);j.addProperty("respawn_ack_epoch",respawnAckEpoch);j.addProperty("client_rebound_epoch",reboundEpoch);j.addProperty("pending",waiting());if(failure!=null)j.addProperty("failure",failure);return j;}
+    JsonObject evidence(){var j=new JsonObject();j.addProperty("native_required",movement.nativeRespawnRequired());j.addProperty("death_ack_epoch",deathAckEpoch);j.addProperty("respawn_ack_epoch",respawnAckEpoch);j.addProperty("client_rebound_epoch",reboundEpoch);j.addProperty("pending",waiting());j.addProperty("bed_respawns",bedRespawns);j.addProperty("missing_beds",missingBeds);j.addProperty("nearby_respawns",nearbyRespawns);if(failure!=null)j.addProperty("failure",failure);return j;}
     public void close(){closed=true;}
 }

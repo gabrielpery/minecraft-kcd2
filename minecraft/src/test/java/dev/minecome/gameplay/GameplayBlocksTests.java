@@ -176,6 +176,8 @@ public final class GameplayBlocksTests {
         comparatorTests();
         hingeTests();
         doorTests(root);
+        checks+=GameplayBedsTests.run();
+        bedTests(root);
         pistonTests(root);
         tntOwnershipTests();
         nearestSurfaceTests();
@@ -258,6 +260,29 @@ public final class GameplayBlocksTests {
                 trap.replace("open=false","open=False"),gate.replace("north","up"),gate.replace("oak","iron"),
                 gate.replace("in_wall=false,",""),gate.replace("powered=false","open=false,powered=false")))
             check(!GameplayBlocksPalette.supportsState(bad),"Noncanonical opening "+bad);
+    }
+    private static void bedTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("bed-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var foot=new GameplayBlocksLedger.Cell(2,64,0);var head=new GameplayBlocksLedger.Cell(3,64,0);
+        String base="minecraft:red_bed[facing=east,occupied=false,part=foot]";
+        String top=base.replace("part=foot","part=head");
+        check(GameplayBlocksPalette.blockIds().containsAll(GameplayBeds.ids())&&
+                GameplayBlocksPalette.requiresBlockEntity(base)&&GameplayBlocksPalette.requiresBlockEntity(top)&&
+                !GameplayBlocksPalette.containerState(base),"Both bed cells have an entity but no inventory");
+        check(GameplayBlocksLedger.canReconcileChange(base,base.replace("false","true"),false)&&
+                !GameplayBlocksLedger.canReconcileChange(base,base.replace("false","true"),true)&&
+                !GameplayBlocksLedger.canReconcileChange(base,base.replace("red","yellow"),false),
+                "A saved bed cannot change color or occupancy on disk");
+        reject(()->ledger.persist(1,Map.of(foot,base)),"An isolated bed foot cannot be saved");
+        reject(()->ledger.persist(1,Map.of(head,top)),"An isolated bed head cannot be saved");
+        for(String wrong:List.of(base,"minecraft:stone",top.replace("red","blue"),top.replace("false","true"),top.replace("east","west")))
+            reject(()->ledger.persist(1,Map.of(foot,base,head,wrong)),"Mismatched bed halves rejected");
+        var pair=Map.of(foot,base,head,top);
+        ledger.persist(1,pair);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(pair),"Bed pair reopens together");
+        Files.writeString(ledger.path,Files.readString(ledger.path).replace("part=head","part=foot"));
+        reject(()->new GameplayBlocksLedger(save,SURFACE,true),"Corrupted head rejected on reopen");
     }
     private static void doorTests(Path root)throws Exception{
         String oak="minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]";

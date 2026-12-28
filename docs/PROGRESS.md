@@ -1,5 +1,33 @@
 # MineCome progress — 2026-12-28
 
+## Bed checkpoints
+
+Play supports all sixteen colours. Placement reserves two supported spaces.
+The server confirms a click on either end only after vanilla sets the head
+as the unforced Overworld spawn. Sleeping and time skipping stay off so
+the two clocks and camera are left alone. Respawn uses the exit chosen by
+Minecraft, checked against the saved pair, available ground and headroom.
+If the checkpoint is gone and the starting corner is blocked, the new
+search considers only clear, loaded, captured ground nearby.
+
+**Build and standalone checks.** Gradle `check --continue` passed, including
+146,910 block checks. These cover the 256 possible states, paired updates,
+malformed keys and the inclusive interaction range. See the pinned 1.21.1
+Yarn and Fabric references at the interaction and respawn sites.
+
+**Real Minecraft, isolated saves.** `Test-GameplayBed.ps1` from Windows
+PowerShell placed a red bed, saved the checkpoint, reloaded and set it again
+at midnight. The two images each contained 45,952 red bed pixels with valid
+depth. Mining the head removed both halves and produced one bed. The
+`-Respawn` run used the normal death screen three times. It returned to the
+bed surface at (2.5, 64.5625, 1.5), to (-0.5, 64, -0.5) beside a dirt block
+after the bed was removed, then to (0, 64, 0) after clearing the dirt.
+All three replacements restored 20 health and reconnected controls.
+`Test-GameplayRespawn.ps1` also passed both launches. Local runs
+`gameplay-bed-20261228-110151`, `gameplay-bed-life-20261228-110243`
+and `gameplay-respawn-20261228-105901` used disposable worlds.
+A bed-specific KCD2 relocation and visual check is still outstanding.
+
 ## Walking after a camera request
 
 Continuing level steps now signal their own event after a successful mapped

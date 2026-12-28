@@ -2242,14 +2242,40 @@ This proves the persistent guest, command packet path and saved survival state.
 It does not prove physical command typing in KCD2, actual flight, imported host
 collision or damage exchange with native NPCs. Those remain required product work.
 
+## Beds
+
+Place any of the 16 bed colours on two clear, supported cells at the
+same height. The head goes away from you. Right-click either end from
+close by to set your respawn point. The confirmation appears once the
+server saves the head as your checkpoint. This works by day and at
+night. It does not put the player to sleep or advance either game's clock.
+
+Both halves and the checkpoint persist on a normal save. Minecraft chooses
+the exit when you respawn. The bridge checks the matching pair, captured
+support and standing room before transferring control. Mining either half
+removes the pair and drops one bed in Survival.
+
+These checks use separate background Minecraft worlds. The first saves
+and reloads a bed, then checks night use and mining. The second tests
+three deaths, including an obstructed starting point.
+
+```powershell
+& './scripts/Test-GameplayBed.ps1'
+& './scripts/Test-GameplayBed.ps1' -Respawn
+```
+
 ## Death and respawn
 
 WorldBlocks accepts Minecraft's real death screen and Respawn button. Death
 releases walking, mining and food controls; the button sends vanilla's respawn
 packet. The new same-world player retains construction and terrain. Native
 movement waits for an identity-bound relocation acknowledgment before returning
-to ordinary controls. Default respawn uses the captured origin; unsupported or
-blocked explicit spawn points stop safely rather than using flat-world spawn.
+to ordinary controls. With no checkpoint or after Minecraft clears a missing
+bed, the original captured starting point is tried first. If blocked, the
+nearest clear cell centre in an eight-by-eight area around that point is
+used. The search skips fluids, unsafe blocks and unloaded or uncaptured
+ground. No safe candidate, an unsupported explicit destination or a changed
+dimension stops the transfer.
 
 Dropped inventory remains vanilla. Collision stays installed until the integrated
 server finishes saving, so items left in captured terrain retain their positions

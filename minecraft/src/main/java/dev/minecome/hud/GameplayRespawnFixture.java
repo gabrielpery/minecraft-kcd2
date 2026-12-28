@@ -251,7 +251,7 @@ public final class GameplayRespawnFixture {
         var drops=new ArrayList<Drop>();for(var e:w.getEntitiesByClass(ItemEntity.class,box(),e->!e.isRemoved()&&!e.getStack().isEmpty()))drops.add(new Drop(e.getUuid(),Registries.ITEM.getId(e.getStack().getItem()).toString(),e.getStack().getCount(),e.getPos()));
         observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p,p.interactionManager.getGameMode().getName(),p.getPos(),p.getVelocity().horizontalLengthSquared(),p.getHealth(),p.getHungerManager().getFoodLevel(),p.isAlive(),w.getGameRules().getBoolean(GameRules.KEEP_INVENTORY),count(p,Items.DIAMOND),count(p,Items.CRAFTING_TABLE),p.getStatHandler().getStat(Stats.CUSTOM,Stats.DEATHS),GameplayBlocks.stateName(w.getBlockState(base)),List.copyOf(drops)));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
-    private static ButtonWidget respawnButton(MinecraftClient c){
+    static ButtonWidget respawnButton(MinecraftClient c){
         if(!(c.currentScreen instanceof DeathScreen screen))return null;String label=Text.translatable("deathScreen.respawn").getString();
         return screen.children().stream().filter(e->e instanceof ButtonWidget b&&b.visible&&b.getMessage().getString().equals(label)).map(e->(ButtonWidget)e).findFirst().orElse(null);
     }

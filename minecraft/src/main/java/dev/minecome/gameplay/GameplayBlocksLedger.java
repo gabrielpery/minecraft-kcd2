@@ -53,7 +53,7 @@ final class GameplayBlocksLedger {
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
                 if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowedState(surface,c,state)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
-            if(!validPairs(cells))throw new IOException("Unpaired saved door, chest or piston");
+            if(!validPairs(cells))throw new IOException("Unpaired saved door, bed, chest or piston");
             initialStates=Map.copyOf(cells);initial=Set.copyOf(cells.keySet());persistedRevision=initialRevision;
         }catch(RuntimeException error){throw new IOException("Invalid persistent block ledger",error);}
     }
@@ -61,7 +61,7 @@ final class GameplayBlocksLedger {
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
     private static boolean allowedState(GroundSurface surface,Cell c,String state){
-        return GameplayWater.carrier(state)||GameplayPistonParts.supported(state)?aboveFloor(surface,c):allowed(surface,c);
+        return GameplayWater.carrier(state)||GameplayPistonParts.supported(state)||GameplayBeds.supported(state)?aboveFloor(surface,c):allowed(surface,c);
     }
     /** A liquid or moving block can enter a new column only when
      * its destination is inside coverage and above the host floor. */
@@ -124,6 +124,8 @@ final class GameplayBlocksLedger {
         String window=GameplayBlocksPalette.windowKind(before);
         if(window!=null||GameplayBlocksPalette.windowKind(after)!=null)
             return !reopening&&window!=null&&window.equals(GameplayBlocksPalette.windowKind(after));
+        if(GameplayBeds.supported(before)||GameplayBeds.supported(after))
+            return !reopening&&GameplayBeds.samePart(before,after);
         if(GameplayChests.supported(before)||GameplayChests.supported(after))
             return !reopening&&GameplayChests.canSplit(before,after);
         if(GameplayLights.supported(before)||GameplayLights.supported(after))return GameplayLights.powerChange(before,after);
@@ -162,6 +164,10 @@ final class GameplayBlocksLedger {
             String name=entry.getValue(),mate=GameplayHinges.mate(name);
             var piston=GameplayPistonParts.link(name);
             if(piston!=null&&!piston.other().equals(cells.get(new Cell(piston.at(entry.getKey().pos())))))return false;
+            if(GameplayBeds.supported(name)){
+                var other=GameplayBeds.other(entry.getKey().pos(),name);
+                if(!GameplayBeds.mate(name).equals(cells.get(new Cell(other))))return false;
+            }
             var chest=GameplayChests.part(name);
             if(chest!=null&&chest.joined()&&!chest.mate().equals(cells.get(new Cell(chest.neighbor(entry.getKey().pos())))))return false;
             if(mate==null)continue;

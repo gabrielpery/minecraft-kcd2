@@ -17,6 +17,7 @@ import net.minecraft.state.property.Properties;
 import dev.minecome.terrain.mixin.GameplayTorchInvoker;
 import net.minecraft.block.FenceGateBlock;
 import net.minecraft.block.DoorBlock;
+import net.minecraft.block.BedBlock;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.block.entity.ChestBlockEntity;
 import net.minecraft.inventory.DoubleInventory;
@@ -157,6 +158,7 @@ public final class GameplayBlocks {
     private final GameplayMobActions mobs=new GameplayMobActions();
     private boolean equipmentPress;
     private long endedAttackAt,finalStrikeAt;
+    private long bedUses,bedSpawnRequest;
     private long finalStrikes,partialReleases;
     private long equipmentUses,equipmentRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
@@ -443,6 +445,11 @@ public final class GameplayBlocks {
             case "clear_water_cell_required" -> "Pour water into clear space above the ground.";
             case "sapling_requires_dirt" -> "Plant saplings on a Minecraft dirt block.";
             case "tree_space_required" -> "Leave clear space above and around the sapling.";
+            case "bed_too_far" -> "Move closer to set your respawn point.";
+            case "bed_obstructed" -> "Clear the space above both halves of the bed.";
+            case "bed_not_loaded" -> "Wait for both halves of the bed to load.";
+            case "bed_space_blocked" -> "A bed needs two clear spaces.";
+            case "bed_needs_support" -> "Place both ends of the bed on level ground or solid blocks.";
             case "door_headroom_blocked" -> "A door needs two clear blocks of height.";
             case "door_requires_support" -> "Place a door on solid ground or a Minecraft block.";
             case "block_capacity" -> "Build limit reached. Break a block to free a space.";
@@ -465,7 +472,7 @@ public final class GameplayBlocks {
     }
     private void placementRejected(MinecraftClient client,String reason){
         if(!worldBlocks||client.currentScreen!=null||client.player==null||
-                !("chest_lid_blocked".equals(reason)||client.player.getMainHandStack().getItem() instanceof BlockItem))return;
+                !("chest_lid_blocked".equals(reason)||reason!=null&&reason.startsWith("bed_")||client.player.getMainHandStack().getItem() instanceof BlockItem))return;
         var message=placementHint(reason);
         if(message==null)return;
         long now=System.nanoTime();
@@ -485,13 +492,18 @@ public final class GameplayBlocks {
             if(action==BLOCK_USE&&!chestLidClear(client.world,selected.target()))
                 throw new IllegalArgumentException("chest_lid_blocked");
             int reserved=anvils==null?0:anvils.visible().size();
-            boolean placingDoor=client.player.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock() instanceof DoorBlock;
-            if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
+            boolean paired=client.player.getMainHandStack().getItem() instanceof BlockItem item&&
+                    (item.getBlock() instanceof DoorBlock||item.getBlock() instanceof BedBlock);
+            if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,paired?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
             var expected=action==1?placementState(client.player,selected):
                     (action==BLOCK_USE||action==ITEM_USE)?state(client.world,selected.target()):
                     fluidResult(client.world,selected,action);
+            if(action==BLOCK_USE&&GameplayBeds.supported(expected)){
+                right=false;
+                GameplayBedAccess.checkUse(client.player,selected.target(),expected);
+            }
             // ButtonBlock.onUse consumes an already-powered click without
             // extending the pulse. Never dispatch an adjacent placement here.
             if(action==BLOCK_USE&&GameplayBlocksPalette.buttonState(expected)&&client.world.getBlockState(selected.target()).get(ButtonBlock.POWERED)){
@@ -507,7 +519,7 @@ public final class GameplayBlocks {
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
-            if(action==1||action==ITEM_USE||bucket(action)||"chest_lid_blocked".equals(lastResult))placementRejected(client,lastResult);
+            if(action==1||action==ITEM_USE||bucket(action)||action==BLOCK_USE)placementRejected(client,lastResult);
         }
     }
     /** The same read-only preflight is used by the server tick and by an
@@ -531,7 +543,7 @@ public final class GameplayBlocks {
             // A saved falling anvil can enter simulation between the render
             // thread's queue check and this authoritative observation.
             if(!hasBuildingRoom(ledger.capacity,serverCells.size(),anvils==null?0:anvils.activeCount(),
-                    GameplayHinges.cells(plan.expectedState())))return false;
+                    placementCells(plan.expectedState())))return false;
             reservedPlacement=plan.id();
         }
         return true;
@@ -604,6 +616,10 @@ public final class GameplayBlocks {
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
                     else if(GameplayBlocksPalette.repeaterState(pending.expectedState()))repeaterAdjustments++;
                     else if(GameplayBlocksPalette.comparatorState(pending.expectedState()))comparatorToggles++;
+                    else if(GameplayBeds.supported(pending.expectedState())){
+                        bedUses++;right=false;
+                        client.player.sendMessage(Text.literal("Respawn point set. MineCome keeps the current time."),true);
+                    }
                     else if(GameplayHinges.door(pending.expectedState()))doorToggles++;
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
@@ -810,11 +826,11 @@ public final class GameplayBlocks {
                 // nearest grid base. Only direct ground hits use this branch.
                 boolean full=surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
-                if(full||anvil(candidate)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
+                if(full||anvil(candidate)||candidate.getBlock() instanceof BedBlock||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
                         candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||candidate.isOf(Blocks.SMITHING_TABLE)){
                     // Match the virtual contact used by falling anvils. Real
                     // block-face placement above returns before this branch.
-                    double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock?
+                    double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof BedBlock?
                             surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
                     int y=GameplayBlocksLedger.surfaceBaseY(height);
                     target=target.withY(y);
@@ -951,7 +967,7 @@ public final class GameplayBlocks {
                 GameplayTreeParts.growable(request.plan().expectedState());
         int held=anvils==null?0:anvils.activeCount();
         if(request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement)
-            held+=GameplayHinges.cells(request.plan().expectedState());
+            held+=placementCells(request.plan().expectedState());
         // SaplingGenerator already lifted the root. Permit a natural tick
         // or the approved bone meal action, never a competing edit.
         if(room==null||!room.fits(ledger.capacity,serverCells.size(),held)||
@@ -1167,13 +1183,13 @@ public final class GameplayBlocks {
     boolean canResumeAnvil(int falling){
         var request=intent.get();
         boolean reserved=request!=null&&request.plan().id()==reservedPlacement&&confirmed<reservedPlacement;
-        int held=reserved?GameplayHinges.cells(request.plan().expectedState()):0;
+        int held=reserved?placementCells(request.plan().expectedState()):0;
         return hasBuildingRoom(ledger.capacity,serverCells.size(),falling,held+1);
     }
     boolean anvilDestination(BlockPos pos){
         var c=cell(pos);
         var request=intent.get();
-        if(request!=null&&request.plan().action()==1&&GameplayHinges.lower(request.plan().expectedState())&&
+        if(request!=null&&request.plan().action()==1&&placementCells(request.plan().expectedState())==2&&
                 placementAt(request.plan(),pos)!=null)return false;
         return canResumeAnvil(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
     }
@@ -1274,7 +1290,7 @@ public final class GameplayBlocks {
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean signalGate(BlockState state){return state.isOf(Blocks.REPEATER)||state.isOf(Blocks.COMPARATOR);}
     private static boolean interactiveBlock(BlockState state){
-        return state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
+        return state.getBlock() instanceof BedBlock||state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
             mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.getBlock() instanceof ChestBlock||state.isOf(Blocks.BARREL);
@@ -1405,7 +1421,52 @@ public final class GameplayBlocks {
         return GameplayBlocksPalette.barrelState(plan.expectedState())&&handler instanceof GenericContainerScreenHandler container&&
                 container.getRows()==3&&container.getInventory()==world.getBlockEntity(target);
     }
+    public boolean ownsBedHead(ServerPlayerEntity player,BlockPos head){
+        if(!worldBlocks||server==null||!server.isOnThread()||player==null||player.getWorld()!=serverWorld||
+                !player.getUuid().equals(playerId)||head==null)return false;
+        String state=serverCells.get(cell(head));
+        if(!GameplayBeds.supported(state)||GameplayBeds.foot(state))return false;
+        var foot=GameplayBeds.other(head,state);
+        var world=player.getWorld();
+        var mate=GameplayBeds.mate(state);
+        return GameplayChunks.loaded(world,head)&&GameplayChunks.loaded(world,foot)&&
+                state.equals(state(world,head))&&mate.equals(serverCells.get(cell(foot)))&&mate.equals(state(world,foot));
+    }
+
+    private static boolean bedSpawnMatches(ServerPlayerEntity player,Plan plan){
+        String state=plan.expectedState();
+        var target=plan.selection().target();
+        var head=GameplayBeds.foot(state)?GameplayBeds.other(target,state):target;
+        return head!=null&&head.equals(player.getSpawnPointPosition())&&!player.isSpawnForced()&&
+                player.getSpawnPointDimension()==World.OVERWORLD;
+    }
+
+    // Yarn 1.21.1+build.3 BedBlock.onUse (18..56,188) resolves a foot
+    // click to the head. ServerPlayerEntity.trySleep checks range and
+    // headroom, sets the spawn at 106, then checks sleep time at 113.
+    // Fabric entity events 1.8.0+2b27e0a419 ServerPlayerEntityMixin
+    // (105..128) invokes ALLOW_SLEEP_TIME at that last check.
+    public boolean bedSpawnOnly(PlayerEntity player,BlockPos head){
+        if(!worldBlocks||server==null||!server.isOnThread()||player!=serverPlayer||
+                !(player instanceof ServerPlayerEntity owner)||player.getWorld()!=serverWorld||head==null)return false;
+        String state=serverCells.get(cell(head));
+        if(!GameplayBeds.supported(state)||GameplayBeds.foot(state))return false;
+        var request=intent.get();
+        if(request!=null){
+            var plan=request.plan();
+            if(plan.action()==BLOCK_USE&&GameplayBeds.supported(plan.expectedState())&&
+                    head.equals(owner.getSpawnPointPosition())&&bedSpawnMatches(owner,plan))bedSpawnRequest=plan.id();
+        }
+        // A respawn marker is safe here. Sleeping would silently move
+        // the guest and advance only one of the two game clocks.
+        return true;
+    }
+
+    private static int placementCells(String state){
+        return GameplayBeds.foot(state)?2:GameplayHinges.cells(state);
+    }
     private static BlockPos breakMate(BlockPos pos,String before){
+        if(GameplayBeds.supported(before))return GameplayBeds.other(pos,before);
         var piston=GameplayPistonParts.link(before);
         if(piston!=null)return piston.at(pos);
         if(!GameplayHinges.door(before))return null;
@@ -1414,13 +1475,20 @@ public final class GameplayBlocks {
     private static String placementAt(Plan plan,BlockPos position){
         var target=plan.selection().target();
         if(target.equals(position))return plan.expectedState();
+        if(GameplayBeds.foot(plan.expectedState())&&position.equals(GameplayBeds.other(target,plan.expectedState())))
+            return GameplayBeds.mate(plan.expectedState());
         return GameplayHinges.lower(plan.expectedState())&&target.up().equals(position)?GameplayHinges.mate(plan.expectedState()):null;
     }
     private static boolean pairedCellsConfirmed(World world,Plan plan,String actual){
         var target=plan.selection().target();
         var change=plan.chestChange();
         if(change!=null&&(!GameplayChunks.loaded(world,change.pos())||!change.after().equals(state(world,change.pos()))))return false;
-        if(plan.breakMate()!=null&&plan.action()==0)return world.getBlockState(plan.breakMate()).isAir();
+        if(plan.breakMate()!=null&&plan.action()==0)
+            return GameplayChunks.loaded(world,plan.breakMate())&&world.getBlockState(plan.breakMate()).isAir();
+        if(GameplayBeds.supported(actual)){
+            var other=GameplayBeds.other(target,actual);
+            return GameplayChunks.loaded(world,other)&&GameplayBeds.mate(actual).equals(state(world,other));
+        }
         if(!GameplayHinges.door(actual))return true;
         var mate=GameplayHinges.lower(actual)?target.up():target.down();
         return GameplayHinges.mate(actual).equals(state(world,mate));
@@ -1490,6 +1558,15 @@ public final class GameplayBlocks {
                     throw new IllegalArgumentException("piston_still_moving");
             }
         }
+        if(action!=1&&state.getBlock() instanceof BedBlock){
+            var actual=stateName(state);
+            var other=GameplayBeds.other(target,actual);
+            if(other==null||!cells.contains(cell(other))||!GameplayChunks.loaded(world,other)||
+                    !GameplayBeds.mate(actual).equals(state(world,other))||
+                    !GameplayBedAccess.entity(world,target,state,world.getBlockEntity(target))||
+                    !GameplayBedAccess.entity(world,other,world.getBlockState(other),world.getBlockEntity(other)))
+                throw new IllegalArgumentException("incomplete_bed");
+        }
         if(action!=1&&state.getBlock() instanceof DoorBlock){
             var actual=stateName(state);
             var other=breakMate(target,actual);
@@ -1552,18 +1629,27 @@ public final class GameplayBlocks {
                                     mealPlan==plan.id()&&player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL)>mealUses)
                                 confirmed=plan.id();
                         }else if(plan.action()==BLOCK_USE){
-                            if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
+                            if(GameplayBeds.supported(plan.expectedState())){
+                                if(bedSpawnRequest==plan.id()&&bedSpawnMatches(player,plan))confirmed=plan.id();
+                            }else if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
                             var target=plan.selection().target();
                             if(plan.action()==1){
                                 serverCells.put(cell(target),targetState);
                                 if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
+                                if(GameplayBeds.foot(targetState)){
+                                    var head=GameplayBeds.other(target,targetState);
+                                    serverCells.put(cell(head),state(world,head));
+                                }
                             }else{
                                 if(GameplayWater.SOURCE.equals(targetState))serverCells.put(cell(target),targetState);
                                 else serverCells.remove(cell(target));
                                 serverBlockEntities.remove(cell(target));
-                                if(plan.breakMate()!=null)serverCells.remove(cell(plan.breakMate()));
+                                if(plan.breakMate()!=null){
+                                    serverCells.remove(cell(plan.breakMate()));
+                                    serverBlockEntities.remove(cell(plan.breakMate()));
+                                }
                             }
                             // A joined chest still owns two independent inventories.
                             // Publish both actual states as a single ledger revision.
@@ -1657,6 +1743,7 @@ public final class GameplayBlocks {
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
         var position=pos(cell);var entity=world.getBlockEntity(position);var state=world.getBlockState(position);
         if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
+                GameplayBedAccess.entity(world,position,state,entity)||
                 furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
                 state.isOf(Blocks.HOPPER)&&hopperEntity(world,position,entity)||
@@ -1721,7 +1808,7 @@ public final class GameplayBlocks {
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
-        j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
+        j.addProperty("bed_uses",bedUses);j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
         j.addProperty("anvil_opens",anvilOpens);
@@ -1877,6 +1964,8 @@ public final class GameplayBlocks {
                     !owned.equals(state(player.getWorld(),backing)))
                 throw new IllegalArgumentException("ladder_requires_support");
         }
+        if(state.getBlock() instanceof BedBlock)
+            GameplayBedAccess.checkPlacement(player,selected.target(),state,surface,build.states);
         if(state.getBlock() instanceof DoorBlock){
             // DoorBlock.onPlaced (0..23) writes a copy with only HALF
             // changed. Check collisions with both panels before dispatch.

@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -48,6 +48,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         GameplayScenarioFixture<?> scenario=switch(mode){
             case "swimming" -> new GameplaySwimmingFixture(setup);
             case "glazing" -> new GameplayGlazingFixture(setup);
+            case "bed","bed-reopen","bed-life" -> new GameplayBedFixture(setup);
             case "orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> new GameplayOrchardFixture(setup);
             default -> throw new IllegalArgumentException("Unknown scenario");
         };
@@ -92,6 +93,20 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     Vec3d look(MinecraftClient c){return heading;}
     final void next(String name){stage=name;stageTick=tick;stageAt=System.nanoTime();capture=null;}
     final int elapsed(){return tick-stageTick;}
+    boolean expectsRespawn(){return false;}
+    final void clientReplaced(MinecraftClient c){
+        // GameplaySession has already reconciled Minecraft's replacement
+        // against the same world, connection, player UUID and death epoch.
+        if(!expectsRespawn()||!held.isEmpty()||ui==null)throw new IllegalStateException("Unexpected scenario replacement");
+        ui=ui.respawned(c);player=c.player;previous.set(null);
+    }
+    final boolean clickRespawn(MinecraftClient c){
+        var button=GameplayRespawnFixture.respawnButton(c);
+        if(button==null||!button.active)return false;
+        clickAt(c,0,(float)((button.getX()+button.getWidth()*.5)/c.currentScreen.width),
+                (float)((button.getY()+button.getHeight()*.5)/c.currentScreen.height));
+        return true;
+    }
     private void requireOwner(MinecraftClient c){
         if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())
             throw new IllegalStateException("Scenario client changed");
@@ -160,7 +175,10 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         var slot=screen.getScreenHandler().getSlot(id);
         var origin=(dev.minecome.hud.mixin.HudHandledScreenAccessor)screen;
         float x=(origin.minecome$originX()+slot.x+8f)/screen.width,y=(origin.minecome$originY()+slot.y+8f)/screen.height;
-        if(!(x>0&&x<1&&y>0&&y<1))throw new IllegalStateException("Slot center outside screen");
+        clickAt(c,button,x,y);
+    }
+    private void clickAt(MinecraftClient c,int button,float x,float y){
+        if(!(x>0&&x<1&&y>0&&y<1))throw new IllegalStateException("Control center outside screen");
         for(int kind=4;kind<=5;kind++)
             ui.apply(c,new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,button,x,y,0));
     }

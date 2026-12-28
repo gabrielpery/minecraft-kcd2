@@ -12,8 +12,10 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.block.entity.BedBlockEntity;
 import net.minecraft.block.entity.PistonBlockEntity;
 import net.minecraft.block.ChestBlock;
+import net.minecraft.block.BedBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
 import net.minecraft.client.render.OverlayTexture;
@@ -277,9 +279,9 @@ public final class GameplayWorldRenderer {
                 translucent.queueWater(i);
                 if(state.isOf(Blocks.WATER))continue;
             }
-            boolean chest=state.getBlock() instanceof ChestBlock;
+            boolean chest=state.getBlock() instanceof ChestBlock,bed=state.getBlock() instanceof BedBlock;
             boolean moving=state.isOf(Blocks.MOVING_PISTON);
-            if(!chest&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
+            if(!chest&&!bed&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
             // coverage and main pass (including the independent outline).
             if(side&&!moving&&!GameplayBlockViews.visible(planes,pos,origin,true)&&
@@ -290,7 +292,7 @@ public final class GameplayWorldRenderer {
             // All stained glass, including waterlogged panes, must share
             // the panel's final distance-sorted pass with water. Drawing
             // it before opaque objects behind it would write depth too soon.
-            var layer=chest||moving?null:RenderLayers.getBlockLayer(state);
+            var layer=chest||bed||moving?null:RenderLayers.getBlockLayer(state);
             if(layer==RenderLayer.getTranslucent()){
                 translucent.queueModel(i);
                 continue;
@@ -311,12 +313,13 @@ public final class GameplayWorldRenderer {
                     }
                     continue;
                 }
-                if(chest){
-                    // Yarn 1.21.1+build.3 ChestBlock.getRenderType returns
-                    // ENTITYBLOCK_ANIMATED. Only the actual client entity
-                    // renderer supplies the wood, latch and moving lid.
-                    if(client.world.getBlockEntity(pos) instanceof ChestBlockEntity box&&
-                            drawEntity(client,box,state,origin,matrices,tickDelta)){
+                if(chest||bed){
+                    // Yarn 1.21.1+build.3 BedBlockEntityRenderer.render
+                    // selects the colored head or foot from the world state.
+                    // ChestBlock likewise delegates to its entity renderer.
+                    var entity=client.world.getBlockEntity(pos);
+                    if((chest&&entity instanceof ChestBlockEntity||bed&&entity instanceof BedBlockEntity)&&
+                            drawEntity(client,entity,state,origin,matrices,tickDelta)){
                         pass.first(i);
                         rendered++;
                     }
