@@ -56,12 +56,12 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private volatile long admitted,handled,dispatched,hostAck,hurtAck,hits,hurts,serverRespawns,clientRespawns,serverRejected;private long planSeq;private final AtomicInteger rejected=new AtomicInteger();private int attacks;
     private volatile Rejection lastRejection;
     private volatile int proxyCount;private volatile double serverDamage,playerDamage;private volatile long lastHostAt;
-    public GameplayCombat(HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone)throws IOException{
+    public GameplayCombat(HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone,boolean chainFixture)throws IOException{
         this.identity=identity;this.save=save;this.surface=surface;this.standalone=standalone;
         save.verifyOwnership();var path=directory.toRealPath();hostFile=path.resolve("host-combat.json");guestFile=path.resolve("combat.json");temporary=path.resolve("combat.json.tmp");
         if(Files.exists(guestFile,LinkOption.NOFOLLOW_LINKS)||Files.exists(temporary,LinkOption.NOFOLLOW_LINKS))throw new IOException("Combat publication already exists");
         projectiles=new GameplayProjectiles(this,identity,save,surface,path,standalone);
-        blasts=new GameplayBlasts(this,identity,save,surface,path,standalone);
+        blasts=new GameplayBlasts(this,identity,save,surface,path,!standalone||chainFixture);
         var worker=new Thread(this::files,"MineComeCombatFiles");worker.setDaemon(true);worker.start();
     }
     public List<GameplayCombatProtocol.Actor> knownActors(){var s=snapshot;return s==null?List.of():s.actors();}

@@ -1,5 +1,34 @@
 # MineCome progress — 2026-12-28
 
+## TNT bursts at terrain boundaries
+
+A primed charge could leave part of its 0.98 m footprint outside the
+captured area. The tick guard then kept pausing its fuse. A copy of a
+December 23 save contained this geometry. The fix limits the horizontal
+sweep including tile gaps, allows short inward recovery from an overlapping
+clear cell, and hides truly unsupported charges until they can run safely.
+Vanilla still moves, decrements, discards and explodes the entity.
+Inspected Yarn 1.21.1+build.3 `TntEntity.tick` offsets 5..16 and 60..91
+and the explosion velocity update at 855..858. No new hook was added.
+
+Real isolated Creative chain tests at the patch boundary gave these results.
+
+- The old build exploded 2 of 10 and left 8 paused after 160 server ticks
+  (`gameplay-chain-20261228-145023`). With the fix all 10 exploded
+  (`gameplay-chain-20261228-145206`). Reopening a disposable copy of the
+  original failure recovered all 8 saved charges without a setup command.
+- The connected path admits the final vanilla tick before a new prepare
+  timestamp is taken, one source at a time. A local responder delayed all
+  20 replies by at least 75 ms. Both runs finished with 10 UUIDs, 10
+  prepares, 10 commits, 0 remaining entities and 0 saved blocks. The first
+  cleared in 154 ticks from the last ignition (`150358`). With direct
+  notification to the server, 16 of 20 replies beat the next ordinary
+  check and clearance took 138 ticks (`150630`). Random chain fuses
+  vary. These runs had zero actors and do not measure live NPC damage.
+- Java block, combat and world tests passed, as did the PowerShell blast
+  and combat checks. The existing KCD2 damage check remains a separate
+  test for real actors and scenery.
+
 ## Finding livestock on foot
 
 Survival terrain can now populate a pair of sheep, cows, chickens or

@@ -181,7 +181,7 @@ public final class GameplayBlocksTests {
         checks+=GameplayBedsTests.run();
         bedTests(root);
         pistonTests(root);
-        tntOwnershipTests();
+        tntOwnershipTests();tntMotionTests();
         nearestSurfaceTests();
         int layoutChecks=GameplayMineralLayoutTests.run();
         System.out.println("GameplayMineralLayoutTests: "+layoutChecks+" checks passed");
@@ -1257,6 +1257,36 @@ public final class GameplayBlocksTests {
             reject(()->new GameplayBlocksLedger(save,SURFACE,true),"Malformed saved wire rejected");
             Files.writeString(ledger.path,valid);
         }
+    }
+    private static void tntMotionTests()throws IOException{
+        var base=tile(0);var terrain=GameplayTerrain.initial(base);
+        double r=.98f/2;
+        for(GroundSurface ground:List.of(base,terrain)){
+            for(double sx:new double[]{-1,1})for(double sz:new double[]{-1,1}){
+                var normal=new Vec3d(.2*sx,.11,.4*sz);
+                check(GameplayTntMotion.limit(ground,0,0,r,normal)==normal,"Unchanged interior TNT velocity");
+                var edge=GameplayTntMotion.limit(ground,3.5*sx,.5*sz,r,normal);
+                check(edge.y==normal.y&&edge.z==normal.z&&edge.x*sx>0&&edge.x*sx<=.01&&
+                        ground.containsFeet(3.5*sx+edge.x,.5*sz+edge.z,r),"A rolling charge retains tangential speed");
+                for(int i=0;i<=40;i++){
+                    var kick=new Vec3d((i+.35)*sx*.09,-.381,(40.5-i)*sz*.07);
+                    var next=GameplayTntMotion.limit(ground,sx*3.48,sz*3.41,r,kick);
+                    check(next.y==kick.y&&next.x*sx>=0&&next.z*sz>=0&&Math.abs(next.x)<=Math.abs(kick.x)&&
+                            Math.abs(next.z)<=Math.abs(kick.z)&&ground.containsFeet(sx*3.48+next.x,sz*3.41+next.z,r),
+                            "No fuse can leave the corner on a blast impulse");
+                }
+                var recover=GameplayTntMotion.inward(ground,sx*4.0775,64.6,sz*2.2148,r);
+                check(!recover.isEmpty()&&recover.get(0).z==sz*2.2148&&recover.get(0).y==64.6&&
+                        Math.abs(recover.get(0).x*sx-3.51)<.00001,"Partial legacy footprint moves only toward support");
+            }
+            check(GameplayTntMotion.inward(ground,4.5,64,0,r).isEmpty()&&
+                    GameplayTntMotion.inward(ground,3.9,62,0,r).isEmpty()&&
+                    GameplayTntMotion.inward(ground,Double.NaN,64,0,r).isEmpty()&&
+                    GameplayTntMotion.inward(ground,2,64,0,r).isEmpty(),"No ungrounded, deeply buried, invalid or unnecessary correction");
+        }
+        var grown=terrain.admit(1,0,tile(1));
+        var crossing=new Vec3d(4,.22,0);
+        check(GameplayTntMotion.limit(grown,3.5,0,r,crossing)==crossing,"No artificial wall between admitted tiles");
     }
     private static void tntOwnershipTests(){
         check(GameplayBlocksPalette.supportsBlock("minecraft:tnt")&&GameplayBlocksPalette.blockIds().contains("minecraft:tnt"),"Vanilla TNT item is available for placement");

@@ -33,6 +33,7 @@ public final class GameplayTnt {
     private final Map<UUID,Entry> entities=new LinkedHashMap<>(); // Server thread only.
     private volatile boolean closing,serverClosed;private volatile String failure;
     private volatile long primed,chainPrimed,explosions,resumed,ownerlessResumed,frozenOnStop,groundRecoveries,affectedOwnedBlocks;
+    private volatile long boundaryClips,boundaryRecoveries;
     public GameplayTnt(GameplayBlocks blocks,GameplayWorld save,GroundSurface surface){
         this.blocks=blocks;this.save=save;this.surface=surface;enabled=blocks.worldBlocksEnabled();
         if(enabled){if(active!=null&&!active.closing)throw new IllegalStateException("TNT controller already owned");active=this;}
@@ -75,7 +76,8 @@ public final class GameplayTnt {
             if(decision==SavedFuse.WRONG_CAUSE){fail("TNT saved causing entity differs from ownership");break;}
             // beforeTick freezes tagged entities without a registered entry.
             // Revisit them on the next neighborhood scan after a slot opens.
-            if(decision!=SavedFuse.RESUME||entities.containsKey(tnt.getUuid())||!covered(tnt))continue;
+            if(decision!=SavedFuse.RESUME||entities.containsKey(tnt.getUuid()))continue;
+            if(!covered(tnt)&&(closing||failure!=null||!GroundCollision.matches(world,surface,true)||!recoverBoundary(tnt)))continue;
             entities.put(tnt.getUuid(),new Entry(tnt,tag.player()));resumed++;if(cause==null)ownerlessResumed++;
         }
         entities.entrySet().removeIf(entry->entry.getValue().entity.isRemoved());
@@ -117,14 +119,50 @@ public final class GameplayTnt {
     /** Tagged saved entities pause before their first vanilla tick, including before session attach. */
     public static boolean beforeTick(TntEntity tnt){
         var s=active;
-        if(tnt.getWorld().isClient){return s!=null&&s.clientWorld==tnt.getWorld()&&s.known.contains(tnt.getUuid())&&(s.closing||s.failure!=null||s.suspended.contains(tnt.getUuid()));}
+        if(tnt.getWorld().isClient){
+            if(s==null||s.clientWorld!=tnt.getWorld()||!s.known.contains(tnt.getUuid()))return false;
+            if(s.closing||s.failure!=null||s.suspended.contains(tnt.getUuid()))return true;
+            // Match the local prediction to the owned server's boundary.
+            // Only the server may correct an old position or count clips.
+            if(s.covered(tnt))s.limitMotion(tnt,false);
+            return false;
+        }
         var tag=tagOwner(tnt);if(tag==null)return hasOwnershipTag(tnt);
         if(s==null||s.closing||s.failure!=null||!s.ownsWorld(tnt.getWorld())||!tag.world().equals(s.save.id())||!tag.player().equals(s.blocks.tntPlayerId()))return true;
         var entry=s.entities.get(tnt.getUuid());if(entry==null||entry.entity!=tnt)return true;
-        if(!s.covered(tnt)||!GroundCollision.matches(tnt.getWorld(),s.surface,true)){s.suspend(tnt.getUuid(),true);return true;}
-        s.suspend(tnt.getUuid(),false);
-        try{if(entry.ground){s.recoverGround(entry);entry.ground=false;}return false;}
+        try{
+            if(!GroundCollision.matches(tnt.getWorld(),s.surface,true)||!s.covered(tnt)&&!s.recoverBoundary(tnt)){
+                s.suspend(tnt.getUuid(),true);return true;
+            }
+            s.suspend(tnt.getUuid(),false);
+            if(entry.ground){s.recoverGround(entry);entry.ground=false;}
+            s.limitMotion(tnt,true);
+            return false;
+        }
         catch(Exception error){s.fail(error.toString());return true;}
+    }
+    // Pinned Yarn 1.21.1+build.3 TntEntity.tick 5..16 applies gravity,
+    // then calls move(SELF,getVelocity()) before fuse handling 60..91.
+    // Keep that tick intact, including vanilla drag, bounce and discard.
+    private void limitMotion(TntEntity tnt,boolean count){
+        var velocity=tnt.getVelocity();
+        if(velocity.x==0&&velocity.z==0)return;
+        var box=tnt.getBoundingBox();
+        var safe=GameplayTntMotion.limit(surface,tnt.getX(),tnt.getZ(),Math.max(box.getLengthX(),box.getLengthZ())*.5,velocity);
+        if(safe!=velocity){
+            tnt.setVelocity(safe);
+            if(count)boundaryClips++;
+        }
+    }
+    private boolean recoverBoundary(TntEntity tnt){
+        var box=tnt.getBoundingBox();
+        double radius=Math.max(box.getLengthX(),box.getLengthZ())*.5;
+        for(var spot:GameplayTntMotion.inward(surface,tnt.getX(),tnt.getY(),tnt.getZ(),radius)){
+            if(!clearCorrection(tnt,box,spot.x-tnt.getX(),spot.y-tnt.getY(),spot.z-tnt.getZ()))continue;
+            tnt.setPosition(spot.x,spot.y,spot.z);
+            boundaryRecoveries++;return true;
+        }
+        return false;
     }
     private void recoverGround(Entry entry){
         var tnt=entry.entity;var box=tnt.getBoundingBox();double radius=Math.max(box.getLengthX(),box.getLengthZ())/2;
@@ -133,13 +171,17 @@ public final class GameplayTnt {
         // Vanilla priming uses the integer block's bottom. A fractional native
         // surface may intersect it; move only this fresh entity to the same floor,
         // without modifying its velocity/fuse or passing through any real block.
-        var destination=box.offset(0,lift+.00001,0);if(!world.isSpaceEmpty(tnt,destination))return;
-        var swept=box.stretch(0,lift+.00001,0);var context=net.minecraft.block.ShapeContext.of(tnt);
-        for(var pos:BlockPos.iterate((int)Math.floor(swept.minX),(int)Math.floor(swept.minY),(int)Math.floor(swept.minZ),(int)Math.floor(swept.maxX),(int)Math.floor(swept.maxY),(int)Math.floor(swept.maxZ))){
-            if(!world.isChunkLoaded(pos))return;var shape=world.getBlockState(pos).getCollisionShape(world,pos,context);
-            for(var obstacle:shape.getBoundingBoxes())if(obstacle.offset(pos).intersects(swept))return;
-        }
+        if(!clearCorrection(tnt,box,0,lift+.00001,0))return;
         tnt.setPosition(tnt.getX(),tnt.getY()+lift+.00001,tnt.getZ());groundRecoveries++;
+    }
+    private boolean clearCorrection(TntEntity tnt,Box box,double dx,double dy,double dz){
+        var swept=box.stretch(dx,dy,dz);var context=net.minecraft.block.ShapeContext.of(tnt);
+        for(var pos:BlockPos.iterate((int)Math.floor(swept.minX),(int)Math.floor(swept.minY),(int)Math.floor(swept.minZ),(int)Math.floor(swept.maxX),(int)Math.floor(swept.maxY),(int)Math.floor(swept.maxZ))){
+            if(!world.isChunkLoaded(pos))return false;
+            var shape=world.getBlockState(pos).getCollisionShape(world,pos,context);
+            for(var obstacle:shape.getBoundingBoxes())if(obstacle.offset(pos).intersects(swept))return false;
+        }
+        return world.isSpaceEmpty(tnt,box.offset(dx,dy,dz));
     }
     /** affectWorld follows vanilla entity damage. Filter before onExploded removes or chain-primes blocks. */
     public static void beforeAffectWorld(World source,Explosion explosion){
@@ -161,9 +203,13 @@ public final class GameplayTnt {
         var entry=s.entities.get(tnt.getUuid());var owner=tagOwner(tnt);
         return entry!=null&&entry.entity==tnt&&owner!=null&&owner.world().equals(s.save.id())&&owner.player().equals(entry.originalOwner)?entry.originalOwner:null;
     }
+    static boolean managedClientFuse(TntEntity tnt){
+        var s=active;
+        return s!=null&&s.clientWorld==tnt.getWorld()&&s.known.contains(tnt.getUuid());
+    }
     public static boolean renderAllowed(TntEntity tnt){
         var s=active;var c=MinecraftClient.getInstance();return s!=null&&!s.closing&&s.failure==null&&c.isOnThread()&&c.world==s.clientWorld&&tnt.getWorld()==c.world&&
-            c.getServer()==s.server&&c.player!=null&&c.player.getUuid().equals(s.playerId)&&!tnt.isRemoved()&&s.visible.contains(tnt.getUuid());
+            c.getServer()==s.server&&c.player!=null&&c.player.getUuid().equals(s.playerId)&&!tnt.isRemoved()&&s.visible.contains(tnt.getUuid())&&!s.suspended.contains(tnt.getUuid());
     }
     private boolean ownsWorld(World source){return enabled&&server!=null&&server.isOnThread()&&world==source&&source instanceof ServerWorld;}
     private boolean covered(TntEntity tnt){var box=tnt.getBoundingBox();return surface.containsFeet(tnt.getX(),tnt.getZ(),Math.max(box.getLengthX(),box.getLengthZ())/2)&&Double.isFinite(tnt.getY());}
@@ -175,5 +221,5 @@ public final class GameplayTnt {
     public String failure(){return failure;}
     public void close(){closing=true;GameplayBlasts.ownershipStopped(save.id());if(server==null){visible=Set.of();serverClosed=true;}}
     public boolean cleanupComplete(){return closing&&serverClosed;}
-    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("primed",primed);j.addProperty("chain_primed",chainPrimed);j.addProperty("explosions",explosions);j.addProperty("active",visible.size());j.addProperty("paused_fuses",suspended.size());j.addProperty("resumed",resumed);j.addProperty("ownerless_resumed",ownerlessResumed);j.addProperty("frozen_on_stop",frozenOnStop);j.addProperty("ground_recoveries",groundRecoveries);j.addProperty("affected_owned_blocks",affectedOwnedBlocks);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("failure",failure);return j;}
+    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("primed",primed);j.addProperty("chain_primed",chainPrimed);j.addProperty("explosions",explosions);j.addProperty("active",visible.size());j.addProperty("paused_fuses",suspended.size());j.addProperty("resumed",resumed);j.addProperty("ownerless_resumed",ownerlessResumed);j.addProperty("frozen_on_stop",frozenOnStop);j.addProperty("ground_recoveries",groundRecoveries);j.addProperty("boundary_clips",boundaryClips);j.addProperty("boundary_recoveries",boundaryRecoveries);j.addProperty("affected_owned_blocks",affectedOwnedBlocks);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("failure",failure);return j;}
 }

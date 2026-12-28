@@ -569,7 +569,7 @@ public final class GameplaySession {
                     if(blocksMode){
                         blocks=new GameplayBlocks(root,save,movement.surface(),wire,directory.getParent(),worldBlocksMode);
                         movement.blockController(blocks);
-                        if(combatMode)combat=new GameplayCombat(wire,save,movement.surface(),directory.getParent(),standalone);
+                        if(combatMode)combat=new GameplayCombat(wire,save,movement.surface(),directory.getParent(),standalone,standalone&&fixtureMode.equals("chain"));
                         respawn=new GameplayRespawn(movement,blocks,combat,save,wire,directory.getParent());
                         if(fixtureMode.equals("combat")||fixtureMode.equals("combat-shield"))combatFixture=new GameplayCombatFixture(fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeCombatCheck)nativeCombatFixture=new GameplayNativeCombatFixture(combat,blocks,movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});

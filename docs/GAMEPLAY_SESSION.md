@@ -2533,20 +2533,28 @@ The blast particle pass and collision against arbitrary native scenery remain
 unfinished; primed TNT currently uses captured terrain and Minecraft block collision.
 
 At most 16 lit TNT entities are admitted. Excess chain candidates remain unprimed
-blocks. A lit TNT fuse pauses if its footprint leaves captured coverage or its
-session stops. Vanilla saves its fuse/velocity, while a world/player ownership
-tag allows rebinding when that saved world and terrain are attached again. Vanilla
-does not save TNT's causing entity: durable ownership does not invent a player
-damage attribution on reload. Resumed TNT without that original causing entity
-continues its construction explosion but cannot damage native NPCs. Normal
-completed explosions and destruction reload are automatically checked; lit-fuse
-save/rebind still needs a dedicated live check.
+blocks. The movement guard checks the swept footprint before each vanilla
+tick, including knockback from neighboring charges. It clips only horizontal
+motion that would leave captured terrain. A saved charge partly over the
+boundary can move back onto overlapping, clear terrain within one horizontal
+metre. An unsupported or blocked charge waits out of view for safe coverage.
+Closing a session preserves the vanilla fuse and velocity. Reopening a save
+requires the original world and player tags. Minecraft drops the causing entity
+on reload, so those charges still explode but cannot damage KCD2 NPCs.
+
+The native damage channel handles one prepare and commit pair at a time.
+When several player-owned charges reach the last tick together, later ones
+wait before computing the final position and timestamp. The client waits
+for authoritative removal. This may stagger a large burst. The bridge
+still rejects stale replies, changed source identities and repeat grants.
 Redstone and command-only unstable TNT ignition are outside this first path.
 
 Automated checks use normal interaction packets and isolated saves:
 
 ```powershell
 & './scripts/Test-GameplayTnt.ps1'
+& './scripts/Test-GameplayChain.ps1' -LocalOnly
+& './scripts/Test-GameplayChain.ps1'
 # Fresh loaded tools world and fresh isolated Minecraft instance:
 & './scripts/Test-KcdTnt.ps1' -BundleDirectory $bundle -InstanceDirectory $instance
 # Recheck already-recorded evidence without another launch:
@@ -2559,6 +2567,14 @@ chain fuse, destruction of wool, preservation of obsidian, isolated TNT model
 pixels and complete cleanup. The standalone check reopens the same save; the
 native check requires continued HUD composition after the explosions. Scripted
 aiming is explicit and no human controls or subjective effects are claimed.
+
+The edge check places ten TNT blocks against the edge of a fixed terrain
+patch, ignites four, and lets the remaining six chain. It checks the
+tracked UUIDs, actual server entities, client entities and saved block
+ledger. The default run connects the real combat channel to a delayed
+local responder with zero actors. `-LocalOnly` runs the charges with that
+channel off. The check never modifies the Play save. Use the connected
+NPC check for actual KCD2 damage.
 
 ### TNT damage to native NPCs
 

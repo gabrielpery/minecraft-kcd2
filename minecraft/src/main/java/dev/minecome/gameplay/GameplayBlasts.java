@@ -20,7 +20,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Pauses only the already-computed vanilla detonation tail for native scenery/actor admission. */
+/** Coordinates owned TNT with the single native blast prepare/commit channel. */
 public final class GameplayBlasts {
     private static volatile GameplayBlasts active;
     private static final class Track {
@@ -41,9 +41,9 @@ public final class GameplayBlasts {
     private volatile Set<UUID> held=Set.of();private volatile List<Receipt> receipts=List.of();private volatile List<Proof> proofs=List.of();
     private volatile MinecraftServer server;private ServerPlayerEntity player;private volatile Object clientWorld;private volatile UUID playerId;private Track applying;
     private volatile boolean ready,closed,workerClosed,serverClosed,ownershipStopped;private volatile String failure;
-    private long sequence,published,readSequence;private String readText;private volatile long prepared,committed,rejected,blockedTargets;private volatile double damageMc,nativeDamage;
-    public GameplayBlasts(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone)throws IOException{
-        this.combat=combat;this.identity=identity;worldId=save.id().toString();this.surface=surface;enabled=!standalone;
+    private long sequence,published,readSequence;private String readText;private volatile long prepared,committed,rejected,blockedTargets,channelWaitTicks,receiptWakes;private volatile double damageMc,nativeDamage;
+    public GameplayBlasts(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean connect)throws IOException{
+        this.combat=combat;this.identity=identity;worldId=save.id().toString();this.surface=surface;enabled=connect;
         hostFile=directory.resolve("host-blasts.json");guestFile=directory.resolve("blasts.json");temporary=directory.resolve("blasts.json.tmp");
         if(enabled){if(active!=null&&!active.closed)throw new IOException("Blast controller already owned");if(Files.exists(hostFile)||Files.exists(guestFile)||Files.exists(temporary))throw new IOException("Blast transport already exists");active=this;}
     }
@@ -66,7 +66,25 @@ public final class GameplayBlasts {
             var track=new Track(tnt,owner);s.tracks.put(tnt.getUuid(),track);s.publishHeld();s.queueNext();return true;
         }catch(Exception e){s.failedSources.add(tnt.getUuid());s.publishHeld();s.fail(e.toString());return true;}
     }
-    public static boolean holdTick(TntEntity tnt){var s=active;return s!=null&&s.held.contains(tnt.getUuid())&&(tnt.getWorld().isClient?tnt.getWorld()==s.clientWorld:s.server!=null&&tnt.getWorld()==s.server.getOverworld());}
+    public static boolean holdTick(TntEntity tnt){
+        var s=active;
+        if(s==null)return false;
+        boolean client=tnt.getWorld().isClient;
+        if(client?tnt.getWorld()!=s.clientWorld:s.server==null||tnt.getWorld()!=s.server.getOverworld())return false;
+        if(s.held.contains(tnt.getUuid()))return true;
+        if(s.closed||s.failure!=null||tnt.isRemoved()||tnt.getFuse()>1)return false;
+        // The integrated server owns removal. Do not let a local prediction
+        // discard an admitted charge while its final tick is waiting.
+        if(client)return GameplayTnt.managedClientFuse(tnt);
+        // A source timestamp and center become immutable at the discard
+        // hook. Serialize BEFORE that final vanilla tick, never refresh
+        // a stale prepare or make a second native grant for one blast.
+        // Other charges, including ownerless reloads, tick normally.
+        if(s.pending.get()==null||s.player==null||tnt.getOwner()!=s.player||
+            !s.player.getUuid().equals(GameplayTnt.explosionOwner(tnt)))return false;
+        s.channelWaitTicks++;
+        return true;
+    }
     private void requireServer(TntEntity tnt){if(server==null||!server.isOnThread()||player==null||tnt.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=player)throw new IllegalStateException("Blast server/world owner changed");}
     private void publishHeld(){var ids=new HashSet<>(failedSources);for(var t:tracks.values())if(!t.detonated&&!t.finished)ids.add(t.tnt.getUuid());held=Set.copyOf(ids);}
     private void queueNext(){
@@ -149,7 +167,23 @@ public final class GameplayBlasts {
         }
         var text=GameplayCombatSnapshot.read(hostFile);if(text==null||text.equals(readText))return;var reply=GameplayBlastProtocol.parse(text,identity,worldId,surface);
         if(reply.seq()<readSequence||reply.seq()==readSequence&&!text.equals(readText)||reply.seq()>task.request().seq())throw new IOException("Blast receipt replay/future");
-        readText=text;readSequence=reply.seq();if(reply.seq()==task.request().seq())delivered.set(reply);
+        readText=text;readSequence=reply.seq();
+        if(reply.seq()!=task.request().seq()||closed||pending.get()!=task)return;
+        delivered.set(reply);
+        // A full burst would otherwise pay as many as two extra 50 ms
+        // server ticks per charge. The worker only posts a notification.
+        // The end-of-tick observer remains the fallback and can win the
+        // race. Both paths verify and consume on the owning server thread.
+        var target=server;
+        if(target!=null&&pending.get()==task)target.execute(()->{
+            if(active!=this||target!=server||!target.isOnThread()||closed||failure!=null||
+                pending.get()!=task||delivered.get()!=reply||!ready||!combat.ready())return;
+            var owner=player;
+            if(owner==null||target.getPlayerManager().getPlayer(playerId)!=owner||
+                owner.getWorld()!=target.getOverworld())return;
+            receiptWakes++;
+            observe(target,owner);
+        });
     }
     public void close(){closed=true;ready=false;pending.set(null);delivered.set(null);if(server==null){serverClosed=true;if(active==this)active=null;}}
     public void closeServer(){if(server!=null&&!server.isOnThread())throw new IllegalStateException("Blast close requires owning server thread");tracks.clear();failedSources.clear();applying=null;serverClosed=true;releaseStopped();}
@@ -159,7 +193,7 @@ public final class GameplayBlasts {
     public void filesClosed(){try{Files.deleteIfExists(temporary);}catch(IOException e){fail(e.toString());}workerClosed=true;}
     private void fail(String reason){failure=reason;ready=false;combat.projectileFailure(reason);}
     public JsonObject evidence(){
-        var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
+        var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("channel_wait_ticks",channelWaitTicks);j.addProperty("receipt_wakes",receiptWakes);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
         var rs=new JsonArray();for(var r:receipts){var v=new JsonObject();v.addProperty("explosion",r.explosion());v.addProperty("prepare_seq",r.prepareSeq());v.addProperty("actor_token",r.token());v.addProperty("damage_mc",r.damage());v.addProperty("damage_fraction",r.damage()/20d);v.addProperty("result",r.result());v.addProperty("reason",r.reason());v.addProperty("before",r.before());v.addProperty("after",r.after());rs.add(v);}j.add("receipts",rs);
         var ps=new JsonArray();for(var p:proofs){var v=new JsonObject();v.addProperty("explosion",p.explosion());v.addProperty("prepare_seq",p.prepareSeq());v.addProperty("prepared",p.prepared());v.addProperty("committed",p.committed());v.addProperty("targets",p.targets());ps.add(v);}j.add("explosions",ps);return j;
     }

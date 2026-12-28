@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","ore","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-reopen","ore","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -60,6 +60,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "cooling" -> new GameplayCoolingFixture(setup);
             case "generator" -> new GameplayGeneratorFixture(setup);
             case "ore" -> new GameplayOreFixture(setup);
+            case "chain","chain-reopen" -> new GameplayChainFixture(setup);
             case "lava","lava-reopen" -> new GameplayLavaFixture(setup);
             case "bed","bed-reopen","bed-life" -> new GameplayBedFixture(setup);
             case "orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> new GameplayOrchardFixture(setup);
@@ -101,7 +102,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     /** One paired client/server sample per server tick after a clean action boundary. */
     abstract void advance(MinecraftClient c,S s)throws Exception;
     void begin(MinecraftClient c)throws Exception{}
-    void inputTick(MinecraftClient c){}
+    void inputTick(MinecraftClient c)throws IOException{}
     String detail(MinecraftClient c){return "";}
     Vec3d look(MinecraftClient c){return heading;}
     final void next(String name){stage=name;stageTick=tick;stageAt=System.nanoTime();capture=null;}
