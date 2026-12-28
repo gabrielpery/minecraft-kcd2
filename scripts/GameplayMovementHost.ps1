@@ -474,7 +474,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
-        $viewTiming.AdvancedTurnViews=0L
+        $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -694,9 +694,18 @@ function Get-GameplayMovementWorker {
                         $staged.Signal.Arm()
                         $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection -AfterDispatch {
                             param($responseTask)
-                            if(!$staged.Signal.Arrived($responseTask) -or $Token.IsCancellationRequested -or
+                            if($responseTask.IsCompleted -or $Token.IsCancellationRequested -or
                                $stopwatch.Elapsed.TotalMilliseconds -ge $limit -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs){return}
+                            # The old timer may have written its XML between the
+                            # last receipt check and Arm(). Inspect the file before
+                            # waiting for a notification that may already be gone.
                             $earlyRows=@(Receipts -QuietLogOnly $true)
+                            if(!$earlyRows.Count){
+                                if($log.Length -ne $cursor.Position -or !$staged.Signal.Arrived($responseTask) -or
+                                   $Token.IsCancellationRequested -or $stopwatch.Elapsed.TotalMilliseconds -ge $limit -or
+                                   [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs){return}
+                                $earlyRows=@(Receipts -QuietLogOnly $true)
+                            }
                             if(!$earlyRows.Count -or $Token.IsCancellationRequested){return}
                             $earlyFailure=Accept-MovementReceipts $earlyRows
                             if($earlyFailure){throw $earlyFailure}
@@ -985,10 +994,16 @@ function Get-GameplayMovementWorker {
                     $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and
                         [Math]::Abs($pose.eyeHeight-1.62) -lt .0001 -and
                         !$pose.PSObject.Properties['lifecycle'] -and !$pose.PSObject.Properties['falling']
-                    if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary) -and
-                       !$pendingViewRequest -and !$startView -and $parts.Count -eq 1){
+                    if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary,($parts.Count -eq 1)) -and
+                       !$pendingViewRequest -and !$startView){
                         $startView=$true;$viewTiming.AdvancedStepViews++
                     }
+                }elseif(!$startView -and $stepCadence -and !$pendingViewRequest -and !$parts.Count -and
+                    $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $sampleAt-$wire.LastViewAt -ge $stepCadence.FollowInterval){
+                    # The stride was sent alone. Its HTTP response and any earlier
+                    # camera acknowledgement have now completed. Never advance a
+                    # mutation or use the same credit on the next dispatch.
+                    $startView=$true;$viewTiming.AdvancedFollowViews++
                 }
                 $viewCall=''
                 if($startView){
@@ -1129,7 +1144,8 @@ function Get-GameplayMovementWorker {
                 if($null -eq $pendingViewRequest){
                     $idleMs=10
                     if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                        $left=$wire.LastViewAt+$viewInterval-$stopwatch.Elapsed.TotalMilliseconds
+                        $nextInterval=if($stepCadence){[math]::Min([double]$viewInterval,$stepCadence.FollowInterval)}else{$viewInterval}
+                        $left=$wire.LastViewAt+$nextInterval-$stopwatch.Elapsed.TotalMilliseconds
                         # A validated idle snapshot now makes this pass fast
                         # enough to dispatch the pose before the view is due.
                         # Wake 1 ms early to batch both on the first pass.
@@ -1137,7 +1153,7 @@ function Get-GameplayMovementWorker {
                     }
                     if($idleMs -gt 0){
                         if($poseSignal -and $stepCadence -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                        $poseSignal.WaitBetweenViews($Exchange.WalkReady,$idleMs,$stopwatch.Elapsed.TotalMilliseconds-$wire.LastViewAt,$viewInterval)
+                        $poseSignal.WaitBetweenViews($Exchange.WalkReady,$idleMs,$stopwatch.Elapsed.TotalMilliseconds-$wire.LastViewAt,$nextInterval)
                     }elseif($poseSignal -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){$poseSignal.Wait($idleMs)}
                         else{Wait-GameplayMovementTick $cancelWait $idleMs}
                     }

@@ -19,6 +19,11 @@ namespace MineCome.Probes
         const double Interval = 20, MaxAdvance = 10;
         double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
 
+        // An accepted step can arrive before its view has earned enough
+        // credit, or with a previous reply still outstanding. Keep the
+        // earliest eligible interval for ONE later standalone sample.
+        // Only the next actual dispatch spends the shared credit.
+        public double FollowInterval { get; private set; } = Interval;
         double viewX, viewY, viewZ;
         bool haveDirection;
         // Credit is earned by real late dispatches. Spend at most 1/300 s
@@ -45,10 +50,12 @@ namespace MineCome.Probes
             if (dispatched >= 0)
                 spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance);
             dispatched = at;
+            FollowInterval = Interval;
         }
 
-        public bool Pair(double at, double source, double x, double y, double z, bool ordinary)
+        public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true)
         {
+            FollowInterval = Interval;
             double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
             double distance2 = dx*dx + dy*dy;
             lastX = x; lastY = y; lastZ = z;
@@ -65,7 +72,9 @@ namespace MineCome.Probes
             bool first = since >= 0 && source - since >= 100 && distance2 + dz*dz <= .32*.32;
             since = -1;
             double elapsed = at - dispatched;
-            return first && dispatched >= 0 && elapsed < Interval && elapsed + spare >= Interval;
+            if (!first || !solo || dispatched < 0 || !(elapsed >= 0 && elapsed < Interval)) return false;
+            FollowInterval = Interval - spare;
+            return elapsed >= FollowInterval;
         }
     }
 

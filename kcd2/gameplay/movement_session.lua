@@ -751,6 +751,16 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    end
   end
   p.segment={from=copy(p.last_owned),started=started,duration=duration,reserve=reserve,descend=descend,leading=leading and seq or nil}
+ elseif hold and requested_mode==0 and not p.camera_owned and not p.extended_look and
+        not falling and not p.latest.falling and not gliding and
+        same_eye(p.eye_height,1.62) and same_eye(eye_height,1.62) then
+  -- An accepted packet and the end-of-tick observation can report
+  -- identical feet. Keep the same camera handoff across this hold.
+  -- Never move the original start, readback time or request sequence.
+  if p.segment.leading==p.sequence then p.segment.leading=seq end
+  local step=p.pending_view and p.pending_view.before_step
+  if step and step.seq==p.sequence then step.seq=seq end
+  if p.step_readback and p.step_readback.seq==p.sequence then p.step_readback.seq=seq end
  end
  p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end

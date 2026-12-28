@@ -24,7 +24,8 @@ with 48 starts for timing. Include `-CommandTravel` to check the new
 same heading for comparisons.
 For the client alone, the [latest 48 starts](PROGRESS.md#walking-over-slopes-and-quick-reversals)
 measured 24 ms to the first changed server position at the median and
-43 ms at p95. The next live route reports `KCD_START_WAKE` and
+43 ms at p95. The next live route reports `KCD_START_WAKE` including the
+[first-step follow-up](PROGRESS.md#first-step-camera-follow-up) and
 `KCD_WALK_WAKE` for [continuing strides](PROGRESS.md#walking-after-a-camera-request) with the
 [worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).
 Check these against the same route before claiming an in-game gain.

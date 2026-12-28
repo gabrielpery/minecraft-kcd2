@@ -108,6 +108,37 @@ try{
     $cadence.Dispatched(60)
     Require (!$cadence.Pair(70,300,1.2,2,3,$true) -and !$cadence.Pair(71,350,1.2,2,3,$true) -and
         !$cadence.Pair(79,400,1.3,2,3,$true)) 'Dispatch slack was spent twice.'
+    # A first step that arrives too early to pair must not wait a full
+    # interval after the solo pose. A pending ACK does not renew credit.
+    foreach($delay in @(20.0,22.25,30.0,80.0)){
+        $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+        $cadence.Dispatched(0);$cadence.Dispatched($delay)
+        $null=$cadence.Pair(1,0,1,2,3,$true)
+        $null=$cadence.Pair(5,50,1,2,3,$true)
+        Require (!$cadence.Pair(($delay+6),100,1.12,2,3.0625,$true)) 'First step was held for a premature view.'
+        $interval=[Math]::Max(10.0,40.0-$delay)
+        Require ($cadence.FollowInterval -eq $interval) 'Solo step did not retain the exact remaining credit.'
+        $null=$cadence.AfterView(($delay+7),1,0,0)
+        Require ($cadence.FollowInterval -eq $interval) 'Completing the previous camera changed its dispatch time.'
+        $cadence.Dispatched(($delay+$interval))
+        Require ($cadence.FollowInterval -eq 20) 'Spent or unused first-step credit was carried into another view.'
+        $null=$cadence.Pair(($delay+21),150,1.12,2,3.0625,$true)
+        $null=$cadence.Pair(($delay+31),200,1.12,2,3.0625,$true)
+        Require (!$cadence.Pair(($delay+$interval+15),250,1.2,2,3.0625,$true)) 'Follow-up credit was spent twice.'
+    }
+    foreach($reset in @('next_pose','compound','turn','invalid')){
+        $cadence=[MineCome.Probes.GameplayStepCadence]::new()
+        $cadence.Dispatched(1);$cadence.Dispatched(51)
+        $null=$cadence.Pair(2,0,1,2,3,$true)
+        $null=$cadence.Pair(40,50,1,2,3,$true)
+        $null=$cadence.Pair(59,100,1.12,2,3,$true,($reset -ne 'compound'))
+        if($reset -eq 'turn'){$cadence.Dispatched(68)}
+        if($reset -eq 'next_pose' -or $reset -eq 'invalid'){
+            $null=$cadence.Pair(60,150,1.2,2,3,($reset -eq 'next_pose'))
+        }
+        Require ($cadence.FollowInterval -eq 20) "A $reset kept an obsolete first-step deadline."
+    }
+    $passed++
     foreach($height in @(2.9375,3.0625)){
         $cadence=[MineCome.Probes.GameplayStepCadence]::new()
         $cadence.Dispatched(10);$cadence.Dispatched(40)
@@ -652,6 +683,13 @@ function Assert-MineComeProbeContext($Context){
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct_cancel' -and $request.Command -match "GameplayMovementSample\('[a-f0-9]+',3,true\)"){
         $Shared['FixtureCancel'].Cancel()
     }
+    if($WorldBlocks -and $Context.GuardStride -and $pendingViewRequest -and
+       $pendingViewRequest.Sequence -eq 2 -and $request.Command.Contains('GameplayMovementPose(')){
+        # The camera can arrive during validation of the independent
+        # stride, after the worker's previous XML read but before Arm().
+        [IO.File]::WriteAllText($directFile,$script:strideReply)
+        $Shared['GuardWritten']=$true
+    }
     if($WorldBlocks -and $Context.CancelStride -and $pendingViewRequest -and $request.Command.Contains('GameplayMovementPose(')){
         $Shared['CancelledStride']=$request.Command
         $Shared['FixtureCancel'].Cancel()
@@ -781,7 +819,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 $rejection=@{schema=1;run=$Identity.Run;event='rejected';result='fixture_stride'}
                 [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayMovement] '+($rejection|ConvertTo-Json -Compress)+[Environment]::NewLine))
             }
-            [IO.File]::WriteAllText($directFile,$script:strideReply)
+            if($Context.GuardStride){
+                if(!$Shared.ContainsKey('GuardWritten')){throw 'Skipped the process-check camera race.'}
+                # A lost file notification cannot be a correctness dependency.
+                $staged.Signal.Arm()
+            }else{[IO.File]::WriteAllText($directFile,$script:strideReply)}
             if($Exchange){
                 # Only sample 2's earlier HTTP exchange has succeeded. The
                 # stride's own response stays pending until after this check.
@@ -1073,6 +1115,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='direct_failed_http'},
         @{Perspective=0;Fault='direct_stride'},@{Perspective=0;Fault='direct_stride';Memory=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;GuardStride=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;GuardStride=$true;StrideLog=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;CancelStride=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;StrideLog=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
@@ -1120,7 +1164,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}

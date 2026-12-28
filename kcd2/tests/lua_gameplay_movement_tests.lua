@@ -568,6 +568,40 @@ test('separate sample between the first foot write and native camera follows tha
   f:finishPerspective()
  end
 end)
+test('repeated feet retain the first camera handoff before and after the movement timer',function()
+ for _,phase in ipairs({'pose','request','timer'})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+  eq(f:pose(4,150,1.1,2,3,0),true)
+  if phase=='request' then eq(MineCome.GameplayMovementSample(A,2,true),true)end
+  if phase=='timer' then f:fire('tick',.008)end
+  eq(f:pose(5,153,1.1,2,3,0),true)
+  eq(f:pose(6,156,1.1,2,3,0,2),true)
+  if phase~='request' then eq(MineCome.GameplayMovementSample(A,2,true),true)end
+  if phase~='timer' then f:fire('tick',.008)end
+  eq(#samples,1)
+  local first=f.position.x;assert(first>1.005 and first<1.1)
+  System.GetViewCameraPos=read;f:fire('tick',.008);eq(#samples,2)
+  assert(samples[2]:find('"pose_seq":6,',1,true) and samples[2]:find('"seq":2,',1,true))
+  assert(math.abs(tonumber(samples[2]:match('"camera":{"x":([^,]+)'))-first)<.000001)
+  f:fire('tick',.05);eq(f.position.x,1.1);eq(#samples,2)
+  f:finishPerspective()
+ end
+end)
+test('identical first steps never refresh the native camera timer or hide a turn',function()
+ for _,turn in ipairs({true,false})do
+  local f,samples=first_step()
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+  eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
+  f.time=f.time+(turn and .001 or .018)
+  eq(f:pose(5,156,1.1,2,3,0),true)
+  if turn then f.look={x=.02,y=math.sqrt(1-.0004),z=0}end
+  f:fire('tick',.005);eq(#samples,2)
+  eq(tonumber(samples[2]:match('"camera":{"x":([^,]+)')),1)
+  f:finishPerspective()
+ end
+end)
+
 test('a turn, late timer, or superseding sample does not wait on a walking camera',function()
  for _,case in ipairs({'turn','late','replace','ended'})do
   local f,samples=first_step()

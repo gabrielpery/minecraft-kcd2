@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-28
 
+## First-step camera follow-up
+
+An ordinary solo first step can use previously earned camera time when
+its response completes, even if it was too early to share a request.
+The next dispatch spends that allowance once, with at least 10 ms
+between dispatches and a long-run limit of 50 samples per second. The
+host checks for an earlier acknowledged XML reply after rearming its
+watcher. A duplicate accepted position can no longer make Lua forget
+the first-step camera while it waits for the engine to catch up.
+The original camera deadline, handoff time and verified feet remain intact.
+
+The race fixture initially published one of two camera pairs. It now
+publishes both while a concurrent rejection still blocks the second.
+All 208 host checks passed. The new Lua regression reproduced an old
+eye at one of three duplicate timings before the fix and now covers
+all three plus a turn and expiry. Across 4,608 simulated eligible
+starts at 50–144 FPS, the first changed eye arrived earlier in 3,161,
+unchanged in 1,447 and later in zero. Replaying observed response
+times from two runs gave 2.17 and 3.63 ms mean scheduling savings
+among eligible unpaired starts. Both estimates are simulations.
+Use `follow_samples_advanced` in the next live `KCD_START_WAKE` report.
+
 ## Early Survival cobblestone
 
 The [renewable generator](GAMEPLAY_SESSION.md#lava-and-cobblestone) now has an early-game
