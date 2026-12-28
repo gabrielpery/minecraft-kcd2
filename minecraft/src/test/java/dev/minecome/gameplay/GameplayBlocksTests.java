@@ -134,6 +134,7 @@ public final class GameplayBlocksTests {
         hopperOwnershipTests(root);
         materialTests(root);
         floorCoverTests(root);
+        cropTests(root);
         chestOwnershipTests(root);
         wireOwnershipTests(root);
         slotSyncTests();
@@ -403,6 +404,46 @@ public final class GameplayBlocksTests {
                 check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(Map.of(b,single)),"Remaining half reopens alone");
             }
         }
+    }
+    private static void cropTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("crop-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var base=new GameplayBlocksLedger.Cell(0,64,0);var top=new GameplayBlocksLedger.Cell(0,65,0);
+        String soil="minecraft:farmland[moisture=0]",wet="minecraft:farmland[moisture=7]";
+        check(GameplayCrops.tended("minecraft:dirt",soil)&&GameplayCrops.tended("minecraft:coarse_dirt","minecraft:dirt")&&
+                !GameplayCrops.tended("minecraft:coarse_dirt",soil),"Each hoe click performs a single tilling step");
+        int revision=0;
+        for(int i=0;i<8;i++){
+            String moist="minecraft:farmland[moisture="+i+"]";
+            check(GameplayBlocksLedger.canReconcileChange(moist,wet,true)&&
+                GameplayBlocksLedger.canReconcileChange(moist,soil,false)&&
+                GameplayBlocksLedger.canReconcileChange(moist,"minecraft:dirt",true),
+                "Water and drying update farmland, including rehydration");
+        }
+        for(String name:List.of("wheat","beetroots","carrots","potatoes")){
+            String id="minecraft:"+name;
+            int max=name.equals("beetroots")?3:7;
+            check(GameplayBlocksPalette.supportsBlock(id)&&!GameplayBlocksPalette.supportsState(id),"Crop requires an age");
+            for(int age=0;age<=max;age++){
+                String state=id+"[age="+age+"]";
+                check(GameplayBlocksPalette.supportsState(state)&&GameplayCrops.canGrow(state)==(age<max),"Crop maturity "+state);
+                check(GameplayCrops.useResult(state,state)==(age<max&&max==3),"Only beetroot may consume meal at unchanged age");
+                check(!GameplayBlocksLedger.canReconcileChange(state,soil,false)&&
+                    !GameplayBlocksLedger.canReconcileChange(state,"minecraft:dirt",true),"Mature plants cannot replace soil");
+                var build=Map.of(base,soil,top,state);ledger.persist(++revision,build);
+                check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(build),"Crop survives reload");
+                for(int next=0;next<=max;next++){
+                    String after=id+"[age="+next+"]";
+                    check(GameplayBlocksLedger.canReconcileChange(state,after,true)==(next>=age)&&
+                            GameplayCrops.tended(state,after)==(next>age),"Age may increase naturally without going backwards");
+                }
+            }
+            check(!GameplayBlocksPalette.supportsState(id+"[age="+(max+1)+"]"),"Invalid harvest age "+name);
+        }
+        check(!GameplayBlocksLedger.canReconcileChange("minecraft:carrots[age=0]","minecraft:potatoes[age=5]",false)&&
+            !GameplayBlocksLedger.canReconcileChange("minecraft:dirt","minecraft:wheat[age=0]",false),"No crop replacement");
+        for(String invalid:List.of("farmland[moisture=8]","beetroots[age=04]","wheat[age=-1]","carrots[age=6,powered=true]"))
+            check(!GameplayBlocksPalette.supportsState("minecraft:"+invalid),"Reject invalid garden state "+invalid);
     }
     private static void floorCoverTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.blockIds();

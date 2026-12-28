@@ -14,8 +14,6 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.stat.Stats;
 import net.minecraft.util.Hand;
 import net.minecraft.world.GameMode;
-import java.util.HashMap;
-import java.util.Map;
 
 /** Main-hand food and drinks through vanilla use, effects and container returns. */
 public final class GameplayFoodUse {
@@ -28,7 +26,8 @@ public final class GameplayFoodUse {
     private boolean held,active,enabled;
     private long lastAttempt,starts,drinkStarts,rejected,interruptions,preservedTicks,endedUses;
     private String lastResult="idle";
-    private final Map<Item,Integer> serverUses=new HashMap<>(); // Server thread only.
+    private Item consuming; // Server thread only.
+    private int usesAtStart;
     private long serverConsumptions;
     private record ServerState(long at,long consumptions,int food,float saturation,float health,String item,int count,boolean using){}
     private volatile ServerState serverState;
@@ -109,14 +108,15 @@ public final class GameplayFoodUse {
     public void observe(ServerPlayerEntity player){
         if(!player.getServer().isOnThread())throw new IllegalStateException("Food observation requires server thread");
         var stack=player.getMainHandStack();
-        if(consumable(stack))serverUses.putIfAbsent(stack.getItem(),player.getStatHandler().getStat(Stats.USED,stack.getItem()));
-        // Inspected Yarn 1.21.1 PlayerEntity.eatFood and PotionItem,
-        // MilkBucketItem, HoneyBottleItem and OminousBottleItem.finishUsing.
-        // Stats.USED tracks actual server consumption, not a held button.
-        for(var entry:serverUses.entrySet()){
-            int current=player.getStatHandler().getStat(Stats.USED,entry.getKey());
-            if(current>entry.getValue())serverConsumptions+=current-entry.getValue();
-            entry.setValue(current);
+        // PlayerEntity.eatFood and the drink finishUsing methods advance
+        // Stats.USED, but BlockItem.place can also use the same stat for
+        // carrots and potatoes. Count only a use observed as eating/drinking.
+        var active=player.isUsingItem()&&player.getActiveHand()==Hand.MAIN_HAND?player.getActiveItem():ItemStack.EMPTY;
+        Item next=consumable(active)?active.getItem():null;
+        if(next!=consuming){
+            if(consuming!=null&&player.getStatHandler().getStat(Stats.USED,consuming)>usesAtStart)serverConsumptions++;
+            consuming=next;
+            if(next!=null)usesAtStart=player.getStatHandler().getStat(Stats.USED,next);
         }
         serverState=new ServerState(System.nanoTime(),serverConsumptions,player.getHungerManager().getFoodLevel(),
             player.getHungerManager().getSaturationLevel(),player.getHealth(),Registries.ITEM.getId(stack.getItem()).toString(),stack.getCount(),player.isUsingItem());

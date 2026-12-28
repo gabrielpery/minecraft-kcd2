@@ -2026,6 +2026,23 @@ remain separate. Each original visibility state is restored on stop or peer loss
 The automatic Play checks verify hiding, restoration and continued composition;
 see the current evidence in [PROGRESS.md](PROGRESS.md).
 
+## Farming
+
+Place a Minecraft dirt block, leave the space above clear and right-click it
+with a hoe. Coarse dirt takes a second pass. Select wheat seeds, beetroot
+seeds, a carrot or a potato and right-click the tilled surface. Aim away
+from the field to eat an edible crop.
+
+Leave enough light for growth. Apply bone meal with right-click or wait
+for Minecraft to grow the crop. Break mature plants with left-click to
+harvest. Replant promptly. Empty dry soil can revert to dirt and jumping
+on the field can trample it. Play supports Minecraft farmland placed or
+tilled in your build. KCD2 grass and rivers do not supply farmland or
+irrigation.
+
+`./scripts/Test-GameplayGarden.ps1` uses a new Survival save, grows
+wheat, reopens it, harvests the crop and replants a carrot.
+
 ## Survival food and regeneration
 
 Select food, a drinkable potion, milk, honey or an ominous bottle in the

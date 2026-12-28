@@ -82,6 +82,11 @@ public final class GameplayBlocks {
     private static final int HOVER=-1;
     private static final int BLOCK_USE=2;
     private static final int TNT_IGNITE=3;
+    private static final int FARM_USE=4;
+    private long tillings,fertilizations;
+    // Only the server records the pre-dispatch bone meal counter.
+    private long mealPlan;
+    private int mealUses;
     public record Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
                       boolean obstructionKnown,double obstructionDistance,boolean terrainHit,Vec3d cameraOrigin) {
         public Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
@@ -342,6 +347,8 @@ public final class GameplayBlocks {
         // Vanilla block use precedes item use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
         boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
+        if(!blockPress&&down&&event.code()==1&&actions&&pending==null&&!left&&ediblePlantTarget(client))
+            blockPress=true;
         if(!blockPress&&event.code()==1){
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
             if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
@@ -449,6 +456,7 @@ public final class GameplayBlocks {
         try{
             if(action==1&&blockUseTarget(client))action=BLOCK_USE;
             else if(action==1&&tntTarget(client))action=TNT_IGNITE;
+            else if(action==1&&worldBlocks&&farmTool(client.player))action=FARM_USE;
             var snapshot=build.states;
             var selected=select(client.world,client.player,current,action,snapshot.keySet());
             if(action==BLOCK_USE&&!chestLidClear(client.world,selected.target()))
@@ -458,7 +466,7 @@ public final class GameplayBlocks {
             if(action==1&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,placingDoor?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
-            var expected=action==1?placementState(client.player,selected):action==BLOCK_USE?state(client.world,selected.target()):"minecraft:air";
+            var expected=action==1?placementState(client.player,selected):(action==BLOCK_USE||action==FARM_USE)?state(client.world,selected.target()):"minecraft:air";
             // ButtonBlock.onUse consumes an already-powered click without
             // extending the pulse. Never dispatch an adjacent placement here.
             if(action==BLOCK_USE&&GameplayBlocksPalette.buttonState(expected)&&client.world.getBlockState(selected.target()).get(ButtonBlock.POWERED)){
@@ -484,7 +492,11 @@ public final class GameplayBlocks {
         var selected=select(world,player,plan.aim(),plan.action(),serverCells.keySet());
         if(!same(selected,plan.selection())||!chestChangeReady(world,plan)||
            (plan.action()==1&&!GameplayBlocksPalette.samePlacementRequest(plan.expectedState(),placementState(player,selected)))||
-           (plan.action()==BLOCK_USE&&!useTargetMatches(plan,targetState)))return false;
+           ((plan.action()==BLOCK_USE||plan.action()==FARM_USE)&&!useTargetMatches(plan,targetState)))return false;
+        if(plan.action()==FARM_USE&&GameplayCrops.crop(plan.expectedState())&&mealPlan!=plan.id()){
+            mealPlan=plan.id();
+            mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
+        }
         if(plan.action()==1&&!serverCells.containsKey(cell(selected.target()))){
             // A saved falling anvil can enter simulation between the render
             // thread's queue check and this authoritative observation.
@@ -537,12 +549,15 @@ public final class GameplayBlocks {
     private void confirmIfReady(MinecraftClient client,Observation observed,long now){
         if(observed!=null&&observed.confirmed()==pending.id()){
             String actual=state(client.world,pending.selection().target());
-            boolean exact=pending.action()==1||GameplayBlocksPalette.wireState(pending.expectedState())||
+            boolean exact=pending.action()==1||pending.action()==FARM_USE||GameplayBlocksPalette.wireState(pending.expectedState())||
                     GameplayBlocksPalette.repeaterState(pending.expectedState())||GameplayHinges.manual(pending.expectedState());
             if(expectedStateMatches(pending,actual)&&(!exact||actual.equals(observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){places++;if(pending.selection().ground())groundPlaces++;}
-                else if(pending.action()==BLOCK_USE){
+                else if(pending.action()==FARM_USE){
+                    if(GameplayCrops.tillable(pending.expectedState()))tillings++;
+                    else fertilizations++;
+                }else if(pending.action()==BLOCK_USE){
                     if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
                     else if(GameplayBlocksPalette.wireState(pending.expectedState()))wireToggles++;
@@ -571,7 +586,7 @@ public final class GameplayBlocks {
         }
     }
     private static boolean renderChange(Plan plan){
-        return plan.action()==1||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
+        return plan.action()==1||plan.action()==FARM_USE||plan.action()==0&&plan.creative()||plan.action()==BLOCK_USE&&
                 GameplayBlocksPalette.circuitUse(plan.expectedState());
     }
     /** Observe a result between ticks without advancing mining or issuing
@@ -600,7 +615,7 @@ public final class GameplayBlocks {
             var selected=select(client.world,client.player,p.aim(),p.action(),build.states.keySet());
             if(!same(selected,p.selection())||!sameStack(client.player,p)||!chestChangeReady(client.world,p)||
                 (p.action()==1&&!GameplayBlocksPalette.samePlacementRequest(p.expectedState(),placementState(client.player,selected)))||
-                (p.action()==BLOCK_USE&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
+                ((p.action()==BLOCK_USE||p.action()==FARM_USE)&&!useTargetMatches(p,state(client.world,selected.target()))))throw new IllegalArgumentException("selection_or_stack_changed");
             // Pinned CraftingTableBlock/AbstractFurnaceBlock/BarrelBlock.onUse return SUCCESS
             // on the client and open their actual server handlers. interactBlock
             // sends the ordinary packet. ButtonBlock.onUse starts its own
@@ -664,6 +679,7 @@ public final class GameplayBlocks {
             }
             requireCameraVisibility(world,player,ray,hit.getPos(),cells);
             var hitState=world.getBlockState(hit.getBlockPos());
+            if(action==FARM_USE)requireFarmUse(world,player,hit,hitState);
             if(action==BLOCK_USE&&!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
             // RedstoneWireBlock.onUse may PASS even on a cross that stays
             // connected. ClientPlayerInteractionManager.interactBlockInternal
@@ -743,6 +759,39 @@ public final class GameplayBlocks {
     static boolean terrainPrecedesBlock(int action,Aim ray,double blockDistance){
         return action==1&&ray.terrainHit()&&ray.obstructionKnown()&&ray.obstructionDistance()>=0&&
             Double.isFinite(blockDistance)&&ray.obstructionDistance()<blockDistance-.05;
+    }
+    private static boolean farmTool(PlayerEntity player){
+        var stack=player.getMainHandStack();
+        return stack.getItem() instanceof net.minecraft.item.HoeItem||stack.isOf(Items.BONE_MEAL);
+    }
+    /** Carrot and potato are both food and planting items. Let vanilla use
+     * the item as a plant only when the actual block ray finds farmland. */
+    private boolean ediblePlantTarget(MinecraftClient client){
+        if(!worldBlocks||aim==null||client.player==null||client.world==null)return false;
+        var stack=client.player.getMainHandStack();
+        if(!stack.isOf(Items.CARROT)&&!stack.isOf(Items.POTATO))return false;
+        try{
+            var selection=select(client.world,client.player,aim,1,build.states.keySet());
+            var below=selection.target().down();
+            return !selection.ground()&&build.states.containsKey(cell(below))&&
+                    GameplayChunks.loaded(client.world,below)&&client.world.getBlockState(below).isOf(Blocks.FARMLAND);
+        }catch(IllegalArgumentException miss){return false;}
+    }
+    // Yarn 1.21.1+build.3 HoeItem.canTillFarmland/useOnBlock and
+    // BoneMealItem.useOnFertilizable. Only touch owned soil and crops.
+    private void requireFarmUse(World world,PlayerEntity player,BlockHitResult hit,BlockState state){
+        if(!worldBlocks||player.currentScreenHandler!=player.playerScreenHandler||
+                !player.getAbilities().allowModifyWorld||!farmTool(player))
+            throw new IllegalArgumentException("farm_use_unavailable");
+        var pos=hit.getBlockPos();
+        if(player.getMainHandStack().isOf(Items.BONE_MEAL)){
+            if(!GameplayCrops.canGrow(stateName(state))||!GameplayChunks.loaded(world,pos.down())||
+                    !world.getBlockState(pos.down()).isOf(Blocks.FARMLAND))
+                throw new IllegalArgumentException("growing_crop_required");
+        }else if(!GameplayCrops.tillable(stateName(state))||hit.getSide()==Direction.DOWN||
+                !GameplayChunks.loaded(world,pos.up())||!world.getBlockState(pos.up()).isAir()){
+            throw new IllegalArgumentException("clear_dirt_required");
+        }
     }
     private boolean blockUseTarget(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null)return false;
@@ -1027,6 +1076,7 @@ public final class GameplayBlocks {
     }
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
+        if(plan.action()==FARM_USE)return GameplayCrops.useResult(plan.expectedState(),actual);
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
         if(GameplayHinges.supported(plan.expectedState()))
             return GameplayHinges.toggled(plan.expectedState(),actual);
@@ -1124,7 +1174,14 @@ public final class GameplayBlocks {
                         }catch(IllegalArgumentException rejected){reason=rejected.getMessage();}
                     }
                     else if(confirmed<plan.id()&&expectedStateMatches(plan,targetState)&&pairedCellsConfirmed(world,plan,targetState)&&(plan.action()!=TNT_IGNITE||tnt.primedAt(world,plan.selection().target(),plan.at()))){
-                        if(plan.action()==BLOCK_USE){
+                        if(plan.action()==FARM_USE){
+                            // ItemStack.useOnBlock increments Stats.USED on an
+                            // accepted interaction. Natural ageing alone is not
+                            // a bone meal receipt. Reconcile records any change.
+                            if(GameplayCrops.tillable(plan.expectedState())||
+                                    mealPlan==plan.id()&&player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL)>mealUses)
+                                confirmed=plan.id();
+                        }else if(plan.action()==BLOCK_USE){
                             if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
@@ -1292,6 +1349,7 @@ public final class GameplayBlocks {
         j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);
         j.addProperty("equipment_uses",equipmentUses);j.addProperty("equipment_refusals",equipmentRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);
+        j.addProperty("tillings",tillings);j.addProperty("fertilizations",fertilizations);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
         j.add("ranged_use",rangedUse.evidence());j.add("rocket_use",rocketUse.evidence());
         j.addProperty("world_blocks",worldBlocks);
@@ -1328,6 +1386,15 @@ public final class GameplayBlocks {
                 if(!Objects.equals(stack.get(type),defaults.get(type)))
                     throw new IllegalArgumentException("invalid_container_override");
         }
+        if(item.getBlock() instanceof net.minecraft.block.CropBlock){
+            var below=selected.target().down();
+            if(selected.ground()||!build.states.containsKey(cell(below))||!GameplayChunks.loaded(player.getWorld(),below)||
+                    !player.getWorld().getBlockState(below).isOf(Blocks.FARMLAND))
+                throw new IllegalArgumentException("owned_farmland_required");
+        }
+        if((item.getBlock() instanceof net.minecraft.block.CropBlock||item.getBlock()==Blocks.FARMLAND)&&
+                stack.get(DataComponentTypes.BLOCK_STATE)!=null)
+            throw new IllegalArgumentException("invalid_garden_override");
         if(item.getBlock()==Blocks.LADDER){
             if(selected.ground())throw new IllegalArgumentException("ladder_requires_support");
             if(stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_ladder_override");

@@ -275,7 +275,7 @@ public final class GameplayBlocksPalette {
     public static Set<String> materialIds(){return MATERIALS;}
     public static Set<String> blockIds(){return BLOCKS;}
     public static boolean supportsState(String state){
-        if(state==null)return false;if(PLAIN.contains(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
+        if(state==null)return false;if(PLAIN.contains(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayChests.supported(state)||GameplayLights.supported(state)||ladderState(state)||GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||lampState(state)||hopperState(state)||brewingState(state)||furnaceState(state)||barrelState(state)||anvilState(state)||grindstoneState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -327,6 +327,7 @@ public final class GameplayBlocksPalette {
      * still agree with the exact state observed on the server. */
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
+                GameplayCrops.grown(predicted,actual)||GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
                 samePlate(predicted,actual)||sameHopper(predicted,actual)||GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||lampState(predicted)&&lampState(actual));
     }
     /** Used on already validated states to distinguish shape changes from substitutions. */
@@ -362,7 +363,7 @@ public final class GameplayBlocksPalette {
     }
     private static Set<String> blocks(){
         var ids=new TreeSet<>(MATERIALS);
-        for(var group:List.of(CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
+        for(var group:List.of(GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,FURNACE_IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of(BREWING,HOPPER,WIRE,REPEATER,"minecraft:ladder","minecraft:redstone_lamp",
                 "minecraft:grindstone","minecraft:barrel","minecraft:tnt"));

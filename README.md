@@ -188,6 +188,10 @@ height limits still apply; native boosted landing and third-person glide visuals
 remain separate acceptance.
 Bounded labs remain available.
 
+**[Farming](docs/GAMEPLAY_SESSION.md#farming)** works on Minecraft dirt you
+place. Till it with a hoe and plant wheat, beetroot, carrots or potatoes.
+Bone meal speeds growth. To eat a carrot or potato, aim away from the tilled plot.
+
 **Food and drinks** use Minecraft's own item effects. Select food, a
 drinkable potion or a milk bucket and hold right-click. Milk clears effects.
 Survival drinking returns the empty glass bottle or bucket. Releasing early

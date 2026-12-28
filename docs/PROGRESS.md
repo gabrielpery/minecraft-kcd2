@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-28
 
+## Farming
+
+Play routes tilling, sowing, fertilizing and harvesting through Minecraft
+interactions. The state ledger accepts soil moisture, drying and forward
+crop growth. The 1.21.1 Yarn build 3 `HoeItem`, `CropBlock` and
+`BeetrootsBlock` define the transitions. For beetroot, a valid bone meal
+use can advance zero stages. The controller checks the server's use
+statistic updated by `ItemStack.useOnBlock` before confirming. Food
+evidence tracks an active main-hand use, so planting an edible crop
+doesn't count as eating.
+
+In two isolated Survival launches, `Test-GameplayGarden.ps1` placed dirt,
+tilled it, planted wheat and observed age 0, 4 and 7. I checked the
+rendered mature wheat. The same field reopened at age 7. Breaking it
+dropped one wheat and three seeds. Planting a carrot on that field
+registered zero meals, zero rejected food inputs and zero block
+rejections. The food and drink regressions passed, including three
+completed drinks out of five attempts. All 34,760 block checks passed.
+Beetroot and potato have state coverage. A live KCD2 garden remains
+unverified.
+
 ## Pressure plates and carpet
 
 Play now accepts 13 regular plates, both weighted plates and 16 carpet
