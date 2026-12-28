@@ -549,6 +549,20 @@ and stale views. A replay of the previous 60-block KCD2 frames remains a
 separate shader test. The latest fresh KCD2 launch left only about 635 MiB
 of commit headroom, so it was closed before starting the second game.
 
+## Drinks and status effects
+
+The [held-use controller](GAMEPLAY_SESSION.md#survival-food-and-regeneration)
+accepts drinkable potions, milk, honey and ominous bottles. The real Minecraft
+Survival test interrupted a healing potion, replaced a potion in the held
+slot, then finished three drinks in five starts. Health rose from 12 to 16
+at full hunger. Swiftness appeared and milk cleared it. The second launch
+retained two empty bottles and a bucket without setup commands. This
+checks scripted Minecraft input and game state. Honey, ominous bottles
+and the native KCD2 presentation have no separate drink check yet.
+The original bread, hunger, regeneration and reload check also passed.
+Evidence `gameplay-drinks-20261228-054606-6e0976fa5246408d86f061d6c2809a57`
+and `gameplay-food-20261228-054714-25920ea0c3414960bd1a3bdfe1f45510`.
+
 ## Smithing tables
 
 Play can place a smithing table, open Minecraft's **Upgrade Gear** screen

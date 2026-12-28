@@ -1897,29 +1897,32 @@ see the current evidence in [PROGRESS.md](PROGRESS.md).
 
 ## Survival food and regeneration
 
-The gameplay block profiles also route held right-click to Minecraft food in
-the selected main-hand slot. Use `/gamemode survival` and, for example,
-`/give @s minecraft:bread 8`, select the food, then hold right-click. Vanilla
-Minecraft decides whether the player can eat, the use duration, item consumption,
-hunger/saturation and regeneration. No replacement health or hunger model is used.
-The Hands/WorldBlocks profiles use the same real active-item state for rendering.
+Select food, a drinkable potion, milk, honey or an ominous bottle in the
+hotbar and hold right-click. Aim away from workstations, switches and other
+interactive blocks, which take priority on a normal click. Minecraft
+decides whether the item can be used, how long it takes and how it changes
+health, hunger, saturation and active effects. Survival potions leave a
+glass bottle and milk leaves a bucket. Splash and lingering potions have
+separate projectile mechanics and are outside this drink path.
 
-Releasing right-click, attacking, changing the slot or mode, opening a menu, or
-losing gameplay authority cancels the held use. Resume with a fresh right-click.
-Holding food does not interact with the block under the crosshair. This increment
-supports main-hand food components; general item use, offhand controls, NPC combat,
-cross-game combat remains separate work; crafting, furnaces and respawn are described above.
+Release right-click or open inventory to cancel. Changing the slot, stack
+components or game mode, or losing control of the session also interrupts use.
+Press again to resume. A replacement container cannot start another action
+under the original press.
 
-Run the automatic check without KCD2 or manual input:
+Run the isolated Minecraft checks in PowerShell.
 
 ```powershell
 & './scripts/Test-GameplayFood.ps1'
+& './scripts/Test-GameplayDrinks.ps1'
 ```
 
-It uses an isolated actual Minecraft world, sends setup commands through vanilla
-client packets, exercises the production mouse controller and normally saves and
-reopens the world. The receipt distinguishes this scripted guest verification
-from native KCD2 input and visual acceptance.
+Each check creates a disposable world, drives the normal controls and
+reopens the save. The drink test verifies an interrupted healing potion,
+replacement with a different potion in the same slot, recovery at full
+hunger, Swiftness, milk clearing the effect and the returned containers.
+Pass `-VerifyEvidenceDirectory` to the drink test to recheck an existing
+run without opening Minecraft.
 
 ## Automatic persistence check
 

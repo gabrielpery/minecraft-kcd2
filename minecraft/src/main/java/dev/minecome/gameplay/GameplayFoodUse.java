@@ -8,6 +8,7 @@ import net.minecraft.client.network.ClientPlayerInteractionManager;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.stat.Stats;
@@ -16,7 +17,7 @@ import net.minecraft.world.GameMode;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Main-hand food use through vanilla packets, duration, hunger and consumption. */
+/** Main-hand food and drinks through vanilla use, effects and container returns. */
 public final class GameplayFoodUse {
     private Object world,server;
     private ClientPlayerEntity player;
@@ -25,21 +26,21 @@ public final class GameplayFoodUse {
     private ItemStack selected=ItemStack.EMPTY;
     private int slot=-1;
     private boolean held,active,enabled;
-    private long lastAttempt,starts,rejected,interruptions,preservedTicks,endedUses;
+    private long lastAttempt,starts,drinkStarts,rejected,interruptions,preservedTicks,endedUses;
     private String lastResult="idle";
     private final Map<Item,Integer> serverUses=new HashMap<>(); // Server thread only.
     private long serverConsumptions;
     private record ServerState(long at,long consumptions,int food,float saturation,float health,String item,int count,boolean using){}
     private volatile ServerState serverState;
 
-    /** Consumes only food right-button edges; block and other item paths remain unchanged. */
+    /** Claim only main-hand consumables after any interactive block has had priority. */
     public boolean event(MinecraftClient client,HudInputProtocol.Event event,boolean allowed){
         if(event.code()!=1||(event.kind()!=7&&event.kind()!=8))return false;
         if(event.kind()==8){
             if(!held&&!active)return false;
             suspend(client,"released");return true;
         }
-        if(!food(client))return false;
+        if(client.player==null||!consumable(client.player.getMainHandStack()))return false;
         if(held||active)suspend(client,"new_press");
         if(!allowed||!usable(client)){rejected++;lastResult="unavailable";return true;}
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
@@ -56,13 +57,13 @@ public final class GameplayFoodUse {
         if(slot!=player.getInventory().selectedSlot){suspend(client,"slot_changed");return;}
         if(active&&!player.isUsingItem()){
             active=false;endedUses++;lastResult="vanilla_use_ended";
-            // The vanilla server may have consumed the final item or returned a bowl.
+            // The vanilla server can replace the stack with a bowl, bottle or bucket.
             // Never turn a held food button into an unrelated item/block action.
             if(!ItemStack.areItemsAndComponentsEqual(selected,player.getMainHandStack())){
                 suspend(client,"food_finished_or_stack_changed");return;
             }
         }
-        if(!sameFood(client)){suspend(client,"stack_changed");return;}
+        if(!sameConsumable(client)){suspend(client,"stack_changed");return;}
         if(active){
             if(player.getActiveHand()!=Hand.MAIN_HAND||!ItemStack.areItemsAndComponentsEqual(selected,player.getActiveItem()))
                 suspend(client,"active_item_changed");
@@ -72,14 +73,18 @@ public final class GameplayFoodUse {
         long now=System.nanoTime();if(lastAttempt!=0&&now-lastAttempt<250_000_000L)return;lastAttempt=now;
         var result=interaction.interactItem(player,Hand.MAIN_HAND);
         active=result.isAccepted()&&player.isUsingItem()&&player.getActiveHand()==Hand.MAIN_HAND;
-        if(active){starts++;lastResult="using_vanilla_food";}
+        if(active){
+            starts++;
+            if(drink(selected)){drinkStarts++;lastResult="using_vanilla_drink";}
+            else lastResult="using_vanilla_food";
+        }
         else{rejected++;lastResult="vanilla_use_rejected";}
     }
 
     /** Only the inspected handleInputEvents cancellation is suppressed for this live hold. */
     public boolean preserve(MinecraftClient client,boolean authorityFresh){
         if(!authorityFresh||!enabled||!held||!active||!usable(client)||!owns(client)||mode!=interaction.getCurrentGameMode()||
-                slot!=player.getInventory().selectedSlot||!sameFood(client)||!player.isUsingItem()||
+                slot!=player.getInventory().selectedSlot||!sameConsumable(client)||!player.isUsingItem()||
                 player.getActiveHand()!=Hand.MAIN_HAND||!ItemStack.areItemsAndComponentsEqual(selected,player.getActiveItem())){
             if(held||active){if(active)interruptions++;held=false;active=false;enabled=false;lastResult="continuation_rejected";}
             // The redirect invokes vanilla stopUsingItem itself on this false path.
@@ -104,9 +109,10 @@ public final class GameplayFoodUse {
     public void observe(ServerPlayerEntity player){
         if(!player.getServer().isOnThread())throw new IllegalStateException("Food observation requires server thread");
         var stack=player.getMainHandStack();
-        if(stack.contains(DataComponentTypes.FOOD))serverUses.putIfAbsent(stack.getItem(),player.getStatHandler().getStat(Stats.USED,stack.getItem()));
-        // Inspected Yarn 1.21.1 PlayerEntity.eatFood: vanilla increments USED for
-        // the consumed item after HungerManager.eat, never on merely starting use.
+        if(consumable(stack))serverUses.putIfAbsent(stack.getItem(),player.getStatHandler().getStat(Stats.USED,stack.getItem()));
+        // Inspected Yarn 1.21.1 PlayerEntity.eatFood and PotionItem,
+        // MilkBucketItem, HoneyBottleItem and OminousBottleItem.finishUsing.
+        // Stats.USED tracks actual server consumption, not a held button.
         for(var entry:serverUses.entrySet()){
             int current=player.getStatHandler().getStat(Stats.USED,entry.getKey());
             if(current>entry.getValue())serverConsumptions+=current-entry.getValue();
@@ -118,7 +124,7 @@ public final class GameplayFoodUse {
 
     public JsonObject evidence(MinecraftClient client){
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_food_use_v1");
-        j.addProperty("held",held);j.addProperty("active",active);j.addProperty("starts",starts);j.addProperty("rejected",rejected);
+        j.addProperty("held",held);j.addProperty("active",active);j.addProperty("starts",starts);j.addProperty("drink_starts",drinkStarts);j.addProperty("rejected",rejected);
         j.addProperty("interruptions",interruptions);j.addProperty("preserved_ticks",preservedTicks);j.addProperty("client_ended_uses",endedUses);
         j.addProperty("last_result",lastResult);j.addProperty("controls_released",!held&&!active);j.addProperty("synthetic_use_key",false);
         j.addProperty("health_food_stack_written_directly",false);j.addProperty("main_hand_only",true);
@@ -132,8 +138,19 @@ public final class GameplayFoodUse {
         return j;
     }
     private boolean owns(MinecraftClient client){return client.world==world&&client.player==player&&client.getServer()==server&&client.interactionManager==interaction;}
-    private boolean sameFood(MinecraftClient client){return food(client)&&ItemStack.areItemsAndComponentsEqual(selected,client.player.getMainHandStack());}
-    private static boolean food(MinecraftClient client){return client.player!=null&&!client.player.getMainHandStack().isEmpty()&&client.player.getMainHandStack().contains(DataComponentTypes.FOOD);}
+    private boolean sameConsumable(MinecraftClient client){
+        var stack=client.player.getMainHandStack();
+        return consumable(stack)&&ItemStack.areItemsAndComponentsEqual(selected,stack);
+    }
+    private static boolean consumable(ItemStack stack){
+        return !stack.isEmpty()&&(stack.contains(DataComponentTypes.FOOD)||drink(stack));
+    }
+    private static boolean drink(ItemStack stack){
+        // ThrowablePotionItem inherits PotionItem. Never start a splash or
+        // lingering projectile by treating every potion subclass as a drink.
+        return stack.isOf(Items.POTION)||stack.isOf(Items.MILK_BUCKET)||
+            stack.isOf(Items.HONEY_BOTTLE)||stack.isOf(Items.OMINOUS_BOTTLE);
+    }
     private static boolean usable(MinecraftClient client){return client.isOnThread()&&client.world!=null&&client.player!=null&&client.player.isAlive()&&!client.player.isSpectator()&&
         client.interactionManager!=null&&client.getServer()!=null&&client.isIntegratedServerRunning()&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();}
 }

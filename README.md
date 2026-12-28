@@ -156,13 +156,12 @@ height limits still apply; native boosted landing and third-person glide visuals
 remain separate acceptance.
 Bounded labs remain available.
 
-Survival food is now connected to the same gameplay controls: select food and
-hold right-click to eat through Minecraft's actual item-use logic. Release,
-inventory, slot/mode changes and authority loss interrupt eating. An automated
-actual-Minecraft check passes consumption, hunger/saturation, regeneration and
-exact player-state save/reload. Native KCD2 eating acceptance remains pending;
-no additional renderer installation is required for this guest-side change.
-See [food controls and automation](docs/GAMEPLAY_SESSION.md#survival-food-and-regeneration).
+**Food and drinks** use Minecraft's own item effects. Select food, a
+drinkable potion or a milk bucket and hold right-click. Milk clears effects.
+Survival drinking returns the empty glass bottle or bucket. Releasing early
+or opening the inventory interrupts use. The automated Minecraft checks
+cover eating, drinking and save reloads. The connected KCD2 check is pending.
+See [controls and tests](docs/GAMEPLAY_SESSION.md#survival-food-and-regeneration).
 
 WorldBlocks now renders actual Minecraft dropped-item models, including their
 vanilla bob/spin, in the same world/depth layer as blocks and Steve. Timed Survival

@@ -5,8 +5,12 @@ import dev.minecome.gameplay.GameplayBlocks;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.terrain.GameplayMovement;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.potion.Potions;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.world.GameRules;
@@ -17,11 +21,13 @@ import java.util.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.Consumer;
 
-/** Actual vanilla eating and persistence through the sustained right-button controller. */
+/** Actual vanilla eating, drinking and persistence through the sustained right-button controller. */
 public final class GameplayFoodFixture {
     private static final String WITNESS="minecome-food-fixture.json";
     private record State(UUID player,String mode,float health,int food,float saturation,float exhaustion,
-                         boolean regeneration,boolean hunger,boolean using,int selected,int bread,int tick,long at){}
+                         boolean regeneration,boolean hunger,boolean using,int selected,int bread,int tick,long at,Drinks drinks){}
+    private final boolean drinking;
+    private final JsonArray drinkChecks=new JsonArray();
     private final String mode;
     private final GameplayBlocks blocks;
     private final GameplayMovement movement;
@@ -48,12 +54,13 @@ public final class GameplayFoodFixture {
 
     public GameplayFoodFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
                                HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException {
-        if(!Set.of("food","food-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone"))
+        if(!Set.of("food","food-resume","food-drinks","food-drinks-resume").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone"))
             throw new IllegalArgumentException("Explicit standalone food fixture required");
+        drinking=mode.startsWith("food-drinks");
         this.mode=mode;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
-        save.verifyOwnership();witness=save.directory().resolve(WITNESS);
+        save.verifyOwnership();witness=save.directory().resolve(drinking?"minecome-drinks-fixture.json":WITNESS);
         if(Files.exists(directory.resolve("host-view.json"))||Files.exists(directory.resolve("gameplay-food-fixture.json")))throw new IOException("Food fixture output already exists");
-        if(mode.equals("food")){
+        if(!mode.endsWith("-resume")){
             if(!save.newlyCreated()||Files.exists(witness,LinkOption.NOFOLLOW_LINKS))throw new IOException("Food fixture requires a new owned save");
             expected=null;
         }else{
@@ -64,6 +71,7 @@ public final class GameplayFoodFixture {
                     !proof.get("world_id").getAsString().equals(save.id().toString())||!proof.get("save").getAsString().equals(save.saveName()))
                 throw new IOException("Food witness belongs to another world");
             expected=proof.getAsJsonObject("state");
+            if(expected.has("drinks")!=drinking)throw new IOException("Mismatched food fixture mode");
         }
         var worker=new Thread(this::writeLoop,"MineComeGameplayFoodFixture");worker.setDaemon(true);worker.start();
     }
@@ -85,9 +93,10 @@ public final class GameplayFoodFixture {
             observe();State s=observation.get();if(s==null||now<s.at()||now-s.at()>500_000_000L)return;
             if(!s.player().equals(playerId))throw new IllegalStateException("Observed player changed");
             if(!matches(c,s))return;
+            if(drinking&&(s.using()!=c.player.isUsingItem()||!s.drinks().equals(drinks(c.player))))return;
             if(firstTick==0)firstTick=s.tick();
             if(expected!=null){resume(c,s);return;}
-            create(c,s);
+            if(drinking)drink(c,s);else create(c,s);
         }catch(Exception e){complete(c,false,e.toString());}
     }
     private void create(MinecraftClient c,State s)throws IOException{
@@ -136,12 +145,85 @@ public final class GameplayFoodFixture {
             case 8 -> {
                 if(s.regeneration()||s.using()||s.tick()-atTick<12)return;
                 if(s.bread()!=lastMeal.bread()||s.health()<=baseline.health())throw new IllegalStateException("Regeneration or inventory changed unexpectedly");
-                var proof=new JsonObject();proof.addProperty("schema",1);proof.addProperty("kind","minecome_gameplay_food_witness_v1");
-                proof.addProperty("world_id",save.id().toString());proof.addProperty("save",save.saveName());proof.add("state",state(s));
-                save.verifyOwnership();Files.writeString(witness,proof.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
-                complete(c,true,null);
+                checkpoint(c,s);
             }
         }
+    }
+    private void checkpoint(MinecraftClient c,State s)throws IOException{
+        var proof=new JsonObject();proof.addProperty("schema",1);proof.addProperty("kind","minecome_gameplay_food_witness_v1");
+        proof.addProperty("world_id",save.id().toString());proof.addProperty("save",save.saveName());proof.add("state",state(s));
+        save.verifyOwnership();Files.writeString(witness,proof.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+        complete(c,true,null);
+    }
+    private record Drinks(String first,String second,String third,int count,boolean speed){}
+    private static final List<Drinks> OUTCOMES=List.of(
+        new Drinks("healing","swiftness","milk",3,false),
+        new Drinks("swiftness","swiftness","milk",3,false),
+        new Drinks("bottle","swiftness","milk",3,false),
+        new Drinks("bottle","bottle","milk",3,true),
+        new Drinks("bottle","bottle","bucket",3,false));
+    private static String drinkItem(ItemStack stack){
+        if(stack.isOf(Items.GLASS_BOTTLE))return "bottle";
+        if(stack.isOf(Items.MILK_BUCKET))return "milk";
+        if(stack.isOf(Items.BUCKET))return "bucket";
+        var contents=stack.get(DataComponentTypes.POTION_CONTENTS);
+        if(stack.isOf(Items.POTION)&&contents!=null){
+            if(contents.matches(Potions.HEALING))return "healing";
+            if(contents.matches(Potions.SWIFTNESS))return "swiftness";
+        }
+        return "other";
+    }
+    private static Drinks drinks(PlayerEntity p){
+        var inv=p.getInventory();int count=0;
+        for(int i=0;i<inv.size();i++)count+=inv.getStack(i).getCount();
+        return new Drinks(drinkItem(inv.getStack(0)),drinkItem(inv.getStack(1)),drinkItem(inv.getStack(2)),
+                count,p.hasStatusEffect(StatusEffects.SPEED));
+    }
+    private void potion(MinecraftClient c,int slot,String potion){
+        send(c,"item replace entity @s hotbar."+slot+" with minecraft:potion[potion_contents={potion:\"minecraft:"+potion+"\"}]");
+    }
+    /** Yarn 1.21.1 PotionItem and MilkBucketItem.finishUsing return the
+     * container after use. The client and server must agree on every slot.
+     * Deliberately keep the button held during a same-item component change. */
+    private void drink(MinecraftClient c,State s)throws IOException{
+        if(stage==0){
+            if(!s.mode().equals("creative")||s.health()!=20||s.food()!=20||s.drinks().count()!=0||s.drinks().speed())
+                throw new IllegalStateException("Unexpected fresh drink inventory");
+            send(c,"gamerule naturalRegeneration false");send(c,"gamemode survival");
+            potion(c,0,"healing");potion(c,1,"swiftness");
+            send(c,"item replace entity @s hotbar.2 with minecraft:milk_bucket");stage=1;return;
+        }
+        if(stage==1){
+            if(s.tick()-firstTick<61||!s.mode().equals("survival")||s.regeneration()||!s.drinks().equals(OUTCOMES.get(0)))return;
+            damageAfterTicks=s.tick()-firstTick;send(c,"damage @s 8 minecraft:generic");stage=2;return;
+        }
+        if(stage==2){
+            if(s.health()!=12)return;
+            baseline=s;stage=3;
+        }
+        if(s.food()!=20||s.regeneration()||!s.mode().equals("survival"))throw new IllegalStateException("Unexpected drink conditions");
+        if(phase==0){
+            if(s.selected()!=Math.max(0,step-2)||s.using()||!s.drinks().equals(OUTCOMES.get(step<3?0:step-1)))return;
+            press(c);atTick=s.tick();phase=1;return;
+        }
+        if(phase==1){
+            if(!s.using()||s.tick()-atTick<5)return;
+            if(step==0)release(c);
+            if(step==1)potion(c,0,"swiftness");
+            phase=2;return;
+        }
+        // Observe cancellation past an entire subsequent use interval and
+        // keep holding completed drinks past their vanilla consumption tick.
+        if(s.tick()-atTick<46)return;
+        if(s.using()||!s.drinks().equals(OUTCOMES.get(step))||s.health()!=(step<2?12:16))
+            throw new IllegalStateException("Drink result differs at "+step+" "+state(s));
+        var check=state(s);check.addProperty("ticks",s.tick()-atTick);drinkChecks.add(check);
+        if(step!=0)release(c);
+        if(step==1)potion(c,0,"healing");
+        if(step==2)key(c,'2');
+        if(step==3)key(c,'3');
+        phase=0;
+        if(++step==OUTCOMES.size())checkpoint(c,s);
     }
     private void interruption(MinecraftClient c,State s){
         if(phase==0){holdBaseline=s;press(c);phase=1;atTick=s.tick();return;}
@@ -192,7 +274,7 @@ public final class GameplayFoodFixture {
     }
     private State snapshot(ServerPlayerEntity p){
         var h=p.getHungerManager();return new State(p.getUuid(),p.interactionManager.getGameMode().getName(),p.getHealth(),h.getFoodLevel(),h.getSaturationLevel(),h.getExhaustion(),
-                server.getGameRules().getBoolean(GameRules.NATURAL_REGENERATION),p.hasStatusEffect(StatusEffects.HUNGER),p.isUsingItem(),p.getInventory().selectedSlot,bread(p),server.getTicks(),System.nanoTime());
+                server.getGameRules().getBoolean(GameRules.NATURAL_REGENERATION),p.hasStatusEffect(StatusEffects.HUNGER),p.isUsingItem(),p.getInventory().selectedSlot,bread(p),server.getTicks(),System.nanoTime(),drinking?drinks(p):null);
     }
     private static int bread(net.minecraft.entity.player.PlayerEntity p){int count=0;for(int i=0;i<p.getInventory().size();i++){var stack=p.getInventory().getStack(i);if(stack.isOf(Items.BREAD))count+=stack.getCount();}return count;}
     private boolean matches(MinecraftClient c,State s){return c.interactionManager!=null&&c.interactionManager.getCurrentGameMode().getName().equals(s.mode())&&c.player.getHealth()==s.health()&&c.player.getHungerManager().getFoodLevel()==s.food()&&c.player.getInventory().selectedSlot==s.selected()&&bread(c.player)==s.bread();}
@@ -201,7 +283,10 @@ public final class GameplayFoodFixture {
     private void press(MinecraftClient c){blocks.event(c,event(7,1));}
     private void release(MinecraftClient c){blocks.event(c,event(8,1));}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
-    private static JsonObject state(State s){var j=new JsonObject();j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("food",s.food());j.addProperty("saturation",s.saturation());j.addProperty("exhaustion",s.exhaustion());j.addProperty("natural_regeneration",s.regeneration());j.addProperty("selected",s.selected());j.addProperty("bread_count",s.bread());return j;}
+    private static JsonObject state(State s){var j=new JsonObject();j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("food",s.food());j.addProperty("saturation",s.saturation());j.addProperty("exhaustion",s.exhaustion());j.addProperty("natural_regeneration",s.regeneration());j.addProperty("selected",s.selected());j.addProperty("bread_count",s.bread());
+        if(s.drinks()!=null)j.add("drinks",new Gson().toJsonTree(s.drinks()));
+        return j;
+    }
     private void complete(MinecraftClient c,boolean passed,String error){
         if(finished)return;finished=true;
         try{blocks.suspend(c);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
@@ -209,6 +294,7 @@ public final class GameplayFoodFixture {
         result.addProperty("world_id",save.id().toString());result.addProperty("save",save.saveName());result.addProperty("actual_minecraft",true);result.addProperty("standalone_scripted",true);result.addProperty("native_input_verified",false);result.addProperty("live_kcd_verified",false);result.addProperty("direct_health_food_inventory_writes",false);
         result.addProperty("early_release_verified",earlyRelease);result.addProperty("slot_change_verified",slotChange);result.addProperty("inventory_interrupt_verified",inventoryInterrupt);result.addProperty("authority_gate_verified",authorityGate);result.addProperty("mode_change_verified",modeChange);result.addProperty("hunger_refill_verified",refilled);result.addProperty("full_hunger_rejected",fullRejected);result.addProperty("regeneration_verified",regenerated);result.addProperty("resume_verified",resumed);
         result.addProperty("damage_after_observed_server_ticks",damageAfterTicks);result.addProperty("scripted_view_writes",viewWrites);result.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000L);result.addProperty("last_stage",stage);result.addProperty("last_step",step);result.addProperty("last_phase",phase);
+        if(drinking)result.add("drink_checks",drinkChecks.deepCopy());
         var sent=new JsonArray();commands.forEach(sent::add);result.add("commands",sent);result.add("meals",meals.deepCopy());if(baseline!=null)result.add("baseline",state(baseline));State s=observation.get();if(s!=null)result.add("final_state",state(s));result.add("blocks",blocks.evidence(c));
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-food-fixture.json"),result.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);}catch(Exception e){result.addProperty("result","failed");result.addProperty("failure","Food fixture evidence: "+e);}
         completed.accept(result);
