@@ -225,10 +225,16 @@ if($timeline){
     }
 }
 if($extended){
-    $fields=@('guest_us','camera_return_us')
+    $fields=@('guest_us','camera_return_us','motion_to_camera_us')
     if($timeline){$fields+=@('aim_received_us','aim_wait_for_frame_us')}
     foreach($field in $fields){
-        $values=@($f.walking_response.$field | Sort-Object)
+        # Preserve the pairing for every start. A difference of two percentiles
+        # mixes unrelated steps when the timing order changes.
+        if($field -eq 'motion_to_camera_us'){
+            $values=@($f.walking_response | ForEach-Object { $_.camera_return_us - $_.guest_us } | Sort-Object)
+        }else{
+            $values=@($f.walking_response.$field | Sort-Object)
+        }
         $median=($values[23]+$values[24])/2000.0
         $p95=$values[45]/1000.0
         Write-Output "KCD_START_TIMING sample=$field count=48 median_ms=$median p95_ms=$p95"

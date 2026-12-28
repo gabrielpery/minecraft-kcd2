@@ -35,6 +35,25 @@ the actor, the next sample retains the original request time.
   latter. Evidence
   `gameplay-kcd-20261227-202452-3ffe40f1f1184f76add6788703ca434e`.
 
+**Walking and camera timing in isolation.** The movement timer now checks
+for a lagging first-person view even if its request arrives just after the
+first step. Sustained level walking paces the confirmed distance left in
+each step without predicting positions. In 2,304 simulated starts with the
+real Lua timer, 306 returned a moved camera sooner and none later. When the
+request arrived separately and the camera trailed by one frame, the median
+from the pose command to the sample fell from 28.25 to 17.05 ms. In 160
+constant-speed simulated walks, relative variation in per-frame travel
+fell from 13.96% to 5.81%. The worst packet-stall profile traded 0.53 ms
+of average lag for more even movement. These measurements exclude keyboard,
+Minecraft, rendering and display time.
+
+The host now decodes each pose or camera record once. The 173 host checks
+passed and replay preserved the commands for 230 recorded poses and the
+values from 145 paired camera replies. The exploration report pairs guest
+movement with each returned camera independently. The earlier 48 starts
+above took another 50.50 ms median after the guest moved, with 82.56 ms
+p95. A new connected run is still needed to measure the change.
+
 ## Play controls, terrain and redstone
 
 [Play controls](GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)

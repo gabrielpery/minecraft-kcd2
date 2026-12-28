@@ -235,8 +235,8 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
             $LastValidated['Skipped']++
             return $null
         }
-        $fields=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks)
-        $p=ConvertFrom-Json -InputObject $json -Depth 6
+        $fields=$null
+        $p=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks,[ref]$fields)
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
     foreach($key in @('gliding','eyeHeight','falling')){if($p.PSObject.Properties[$key]){$keys+=$key}}
@@ -403,7 +403,7 @@ function New-GameplayViewChannel([string]$ViewFile,[string]$Root,[string]$Run){
 function Read-GameplayViewReply([string]$File,[string]$Run,[long]$Sequence){
     $payload=[MineCome.Probes.GameplayCameraReply]::Read($File)
     if(!$payload){return}
-    $r=ConvertFrom-Json -InputObject $payload -Depth 6
+    $r=[MineCome.Probes.GameplayCameraReply]::Decode($payload)
     if(!(Test-GameplayHostNumber $r.schema) -or $r.schema -ne 1 -or
        $r.run -isnot [string] -or $r.run -cne $Run -or $r.event -isnot [string] -or $r.event -cne 'view' -or
        !(Test-GameplayHostNumber $r.seq) -or $r.seq -lt 1 -or $r.seq -ne [math]::Floor($r.seq) -or $r.seq -gt $Sequence){
@@ -461,7 +461,7 @@ function Get-GameplayMovementWorker {
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
-        $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L
+        $viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -568,6 +568,7 @@ function Get-GameplayMovementWorker {
                 $aim.schema=3;$aim.kind='minecome_gameplay_aim_v3';$aim.origin=$Receipt.eye;$aim.direction=$Receipt.aim_direction
                 $aim.camera_origin=$Receipt.camera;$aim.camera_direction=$Receipt.camera_forward;$aim.camera_up=$Receipt.camera_up;$aim.vertical_fov=$Receipt.fov;$aim.perspective=$Receipt.perspective
             }
+            if($Receipt -is [Collections.Generic.Dictionary[string,object]]){return ,[MineCome.Probes.GameplayCameraReply]::Encode($aim)}
             return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $aim -Depth 5 -Compress))
         }
         function Publish-Aim($Receipt,$Request){
@@ -582,6 +583,7 @@ function Get-GameplayMovementWorker {
         }
         function Get-CameraViewBytes($AcceptedView){
             $value=[ordered]@{schema=1;source_kind='live_kcd_hud_view_v1';run=$run;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;seq=$AcceptedView.Sequence;utc_ms=$AcceptedView.RequestedUtcMs;forward=$AcceptedView.Receipt.forward;up=$AcceptedView.Receipt.up}
+            if($AcceptedView.Receipt -is [Collections.Generic.Dictionary[string,object]]){return ,[MineCome.Probes.GameplayCameraReply]::Encode($value)}
             return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $value -Depth 5 -Compress))
         }
         function Publish-AcceptedView($AcceptedView){
@@ -662,6 +664,14 @@ function Get-GameplayMovementWorker {
                         $wire.Timing=$null
                         return
                     }
+                }elseif(!$ViewCall -and $stage -eq 'running' -and $Bodies.Count -eq 1 -and
+                       $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and
+                       $request.Command.Contains('MineCome.GameplayMovementPose(')){
+                    # The first stride can wake just before the next camera.
+                    # Keep the same validated single-flight connection, but
+                    # never apply camera timeout recovery to a pose alone.
+                    $viewTiming.UnpairedPoseRequests++
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
@@ -771,11 +781,13 @@ function Get-GameplayMovementWorker {
                 }
                 if($r.event -cne 'view'){continue}
                 $query=$pendingViewRequest
-                if(-not $query -or $query.Receipt -or $r.seq -ne $query.Sequence -or $r.result -isnot [string] -or $r.result -cne 'sampled' -or -not $r.active -or -not $r.camera_basis_valid){return 'Native gameplay view acknowledgement differs.'}
+                if(-not $query -or $query.Receipt -or !(Test-GameplayHostNumber $r.seq) -or $r.seq -ne $query.Sequence -or
+                   $r.result -isnot [string] -or $r.result -cne 'sampled' -or $r.active -isnot [bool] -or !$r.active -or
+                   $r.camera_basis_valid -isnot [bool] -or !$r.camera_basis_valid){return 'Native gameplay view acknowledgement differs.'}
                 if($stopwatch.Elapsed.TotalMilliseconds -ge $query.DeadlineAt){return 'Native gameplay camera acknowledgement expired.'}
                 if($WorldBlocks){
                     if(-not(Test-GameplayHostNumber $r.fov) -or $r.fov -le .05 -or $r.fov -ge ([Math]::PI-.05)){return 'World block camera FOV unavailable.'}
-                    if($r.perspective -notin @(0,1,2)){return 'Native gameplay perspective missing.'}
+                    if(!(Test-GameplayHostNumber $r.perspective) -or $r.perspective -notin @(0,1,2)){return 'Native gameplay perspective missing.'}
                 }
                 $query.Receipt=$r
                 $query.AckUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

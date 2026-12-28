@@ -618,6 +618,27 @@ local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling)
  if buffered then spare=math.min(50,math.max(0,elapsed+carry-(d==0 and 0 or math.max(50,spent)))) end
  return ok,spare,d>.5+speed*elapsed*.001 and not fall
 end
+-- For consecutive, near-collinear walking steps, use the remaining
+-- confirmed distance to pace the next segment. Early arrivals leave a
+-- small reserve for late ones. This is interpolation only: neither
+-- speed nor timing can move the actor beyond the latest accepted feet.
+local function walk_duration(p,target,t,delta,duration)
+ if delta<.04 or delta>.065 or p.latest.stationary or p.latest.first then return duration end
+ local a=p.latest.target
+ if math.abs(target.z-a.z)>=.0001 or math.abs(target.z-p.last_owned.z)>=.0001 then return duration end
+ local dx,dy=target.x-a.x,target.y-a.y
+ local rx,ry=a.x-p.segment.from.x,a.y-p.segment.from.y
+ local step=dx*dx+dy*dy
+ if step<=.0004 or step>.1024 or dx*rx+dy*ry<=.98*math.sqrt(step*(rx*rx+ry*ry)) then return duration end
+ -- Compensate at most half a step. Keep at most 18 ms of
+ -- arrival jitter, decaying by half a millisecond per 20 Hz step.
+ local behind=math.max(0,math.min(.5,((a.x-p.last_owned.x)*dx+(a.y-p.last_owned.y)*dy)/step))
+ local reserve=math.min(.018,math.max(0,(p.segment.reserve or 0)+delta-(t-p.latest.received)-.0005))
+ -- Keep the 20 Hz minimum for a short packet. Blend the two timing
+ -- estimates so neither a late arrival nor one long step dictates pace.
+ local cadence=math.max(.05,delta)
+ return math.min(SMOOTH,cadence*(1+.6*behind)+.4*(reserve+.001)),reserve
+end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
@@ -676,7 +697,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  -- same descent. A new lateral move never renews the landing segment.
  local descend=ordinary and (falling==true or p.latest.falling) and target.z<p.last_owned.z
  if not continuing and not hold then
-  local duration=SMOOTH;local started=t;local leading=false
+  local duration,reserve=SMOOTH,nil;local started=t;local leading=false
   if ordinary then
    local delta=(source_ms-p.latest.source_ms)*.001
    -- A confirmed endpoint must last through late packets as well as
@@ -697,10 +718,13 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
      not p.extended_look and same_eye(eye_height,1.62) and not falling and not gliding and
      math.abs(p.last_owned.z-target.z)<.0001 and distance(p.last_owned,target)>.005
    else
+    if not falling and not gliding and not p.latest.falling then
+     duration,reserve=walk_duration(p,target,t,delta,duration)
+    end
     started=math.max(p.last_clock,t-(cushion>.01 and .016 or 1/60))
    end
   end
-  p.segment={from=copy(p.last_owned),started=started,duration=duration,descend=descend,leading=leading and seq or nil}
+  p.segment={from=copy(p.last_owned),started=started,duration=duration,reserve=reserve,descend=descend,leading=leading and seq or nil}
  end
  p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
@@ -714,6 +738,22 @@ function MineCome.GameplayMovementCombatView(run)
  local direction=play_direction(p,s.head_direction);if not direction then return nil end
  return {origin=copy(camera_eye(s,p)),direction=copy(direction),entity=s.entity,id=s.id}
 end
+-- A native frame may update the feet before its view. Check only along
+-- the confirmed horizontal stride so vertical head bob or recoil does
+-- not spend the first sample. A turn always takes priority. The 20 ms
+-- window uses the original engine clock and never renews a view lease.
+local function step_waiting(p,s,t,step)
+ if step.seq~=p.sequence or t<step.at or t-step.at>=.020 or
+    p.camera_owned or p.extended_look or p.requested_mode~=0 or
+    distance(s.forward,step.forward)>.001 then return false end
+ local a,b=p.segment.from,p.latest.target
+ local dx,dy=b.x-a.x,b.y-a.y
+ return (s.camera.x-step.camera.x)*dx+(s.camera.y-step.camera.y)*dy<=
+     .005*math.sqrt(dx*dx+dy*dy)
+end
+local function departure(p,s,t)
+ return {seq=p.sequence,at=t,camera=copy(s.camera),forward=copy(s.forward)}
+end
 function MineCome.GameplayMovementSample(run,seq,with_aim)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  if p.stopping then return false,'stopping' end
@@ -725,11 +765,15 @@ function MineCome.GameplayMovementSample(run,seq,with_aim)
  -- publish its aim over a newer sample that completed synchronously.
  p.view_sequence=seq;p.pending_view=nil
  local request={seq=seq,with_aim=with_aim==true}
- if request.with_aim and p.segment and p.segment.leading==p.sequence and p.view_channel and
-    not p.camera_owned and distance(s.position,p.segment.from)<.0001 then
-  request.before_step=copy(s.camera);request.queued=t
-  p.pending_view=request;p.deferred_steps=(p.deferred_steps or 0)+1
-  return true,'camera_pending'
+ local late=p.step_readback;p.step_readback=nil
+ if request.with_aim and p.view_channel and not p.camera_owned and p.segment then
+  if p.segment.leading==p.sequence and distance(s.position,p.segment.from)<.0001 then
+   request.before_step=departure(p,s,t)
+  end
+  if request.before_step or (late and step_waiting(p,s,t,late)) then
+   p.pending_view=request;p.deferred_steps=(p.deferred_steps or 0)+1
+   return true,'camera_pending'
+  end
  end
  if sample_view(p,s,request) then return true,'sampled' end
  p.pending_view=request;return true,'camera_pending'
@@ -744,8 +788,16 @@ function MineCome_GameplayMovementTick(data)
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
- if p.segment then p.segment.leading=nil end
+ -- A separate request can arrive immediately after the first write.
+ -- Retain one pre-write observation for this interval only.
+ p.step_readback=nil
  local leading=p.pending_view and p.pending_view.before_step and p.pending_view
+ if p.segment then
+  if p.segment.leading==p.sequence and not p.pending_view then
+   p.step_readback=departure(p,s,t)
+  end
+  p.segment.leading=nil
+ end
  local after_step=s
  if p.pending_view and not leading then
   if sample_view(p,s,p.pending_view) then p.pending_view=nil end
@@ -786,7 +838,7 @@ function MineCome_GameplayMovementTick(data)
   if after_step~=s then
    local why=safe(after_step,p);if why then return finish(p,why) end
   end
-  if distance(after_step.camera,before)>.005 or t-leading.queued>=.016 then
+  if not step_waiting(p,after_step,t,before) then
    if sample_view(p,after_step,leading) then
     p.pending_view=nil;p.same_tick_steps=(p.same_tick_steps or 0)+1
    end

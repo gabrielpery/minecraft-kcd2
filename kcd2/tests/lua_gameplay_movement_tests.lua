@@ -414,6 +414,61 @@ local function first_step()
  eq(MineCome.GameplayMovementSample(A,1,true),true);eq(#samples,1)
  return f,samples
 end
+test('offset delivery at 20 Hz keeps a steady walk close to the source on uneven frame boundaries',function()
+ -- A confirmed 4 m/s walk, advanced exclusively on engine timers.
+ -- Vary delivery independently of the 50 ms source timestamps.
+ for _,arrival in ipairs({{14,15,17,16,12,11,7,10},{8,20},{8,18,13,23,16,12,20,5,16,25}})do
+  for _,fps in ipairs({60,83,100,144})do
+   local f=first_step()
+   local start=f.time
+   local last,confirmed,k=1,1,1
+   local sum,square,n,lag=0,0,0,0
+   for i=1,math.floor(fps*1.68)do
+    local now=i/fps;f.time=start+now
+    while now+1e-7>=k*.05+arrival[(k-1)%#arrival+1]*.001+.003 do
+     confirmed=1+.2*k
+     eq(f:pose(k+3,100+50*k,confirmed,2,3,0),true)
+     k=k+1
+    end
+    f:fire('tick',0)
+    local dx=f.position.x-last
+    assert(f.position.x<=confirmed and dx>=0)
+    if now>.33 then
+     n=n+1;sum=sum+dx;square=square+dx*dx
+     lag=math.max(lag,(1+4*now-f.position.x)/4)
+     assert(dx>.0001 and dx<1.1*4/fps)
+    end
+    last=f.position.x
+   end
+   local variation=math.sqrt(math.max(0,square/n-(sum/n)^2))*fps/4
+   assert(lag<.080 and variation<.12)
+   f:fire('tick',.101);eq(f.position.x,confirmed)
+   f:finishPerspective()
+  end
+ end
+end)
+test('turning, stopping, stepping up and flying cannot inherit a horizontal arrival reserve',function()
+ for _,change in ipairs({'turn','step','idle','glide','reverse','slow'})do
+  local f=first_step()
+  local function advance(seq,time,x,y,z,height,glide)
+   f.time=f.time+(seq==5 and .038 or .05)
+   eq(f:pose(seq,time,x,y,z,0,1,height,glide),true);f:fire('tick',0)
+   return MineCome._gameplay_movement.active.segment
+  end
+  advance(4,150,1.2,2,3)
+  local segment=advance(5,200,1.4,2,3)
+  assert(segment.reserve and segment.reserve>0 and segment.reserve<=.018)
+  if change=='idle' then
+   eq(advance(6,250,1.4,2,3),segment)
+   eq(advance(7,300,1.6,2,3).reserve,nil)
+  elseif change=='turn' then eq(advance(6,250,1.4,2.2,3).reserve,nil)
+  elseif change=='glide' then eq(advance(6,250,1.6,2,3,.4,true).reserve,nil)
+  elseif change=='step' then eq(advance(6,250,1.6,2,3.1).reserve,nil)
+  elseif change=='reverse' then eq(advance(6,250,1.2,2,3).reserve,nil)
+  else eq(advance(6,320,1.6,2,3).reserve,nil) end
+  f:finishPerspective()
+ end
+end)
 test('paired start samples actual camera after the first confirmed step without an extra console request',function()
  for _,x in ipairs({.902,1.098})do
   local f,samples=first_step()
@@ -441,6 +496,50 @@ test('a lagging first person camera waits at most one extra callback and never b
   local camera=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
   assert(math.abs(camera-(delayed and first or 1))<.000001)
   System.GetViewCameraPos=read;f:finishPerspective()
+ end
+end)
+test('slow and bobbing native cameras do not consume a paired walking sample before horizontal motion',function()
+ for _,case in ipairs({{1/60,0,0},{.008,0,.012},{.008,-.008,0}})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
+  -- The view at request time had neither bob nor recoil.
+  System.GetViewCameraPos=function()return{x=1+case[2],y=2,z=4.6+case[3]}end
+  f:fire('tick',case[1]);eq(#samples,1);local advanced=f.position.x
+  System.GetViewCameraPos=read;f:fire('tick',case[1]);eq(#samples,2)
+  assert(math.abs(tonumber(samples[2]:match('"camera":{"x":([^,]+)'))-advanced)<.000001)
+  f:finishPerspective()
+ end
+end)
+test('separate sample between the first foot write and native camera follows that step once',function()
+ for _,sign in ipairs({-1,1})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+  eq(f:pose(4,150,1,2+sign*.1,3,0),true)
+  f:fire('tick',.01);local advanced=f.position.y
+  local ok,why=MineCome.GameplayMovementSample(A,2,true)
+  eq(ok,true);eq(why,'camera_pending');eq(#samples,1)
+  System.GetViewCameraPos=read;f:fire('tick',.01);eq(#samples,2)
+  assert(math.abs(tonumber(samples[2]:match('"camera":{"x":[^,]+,"y":([^,]+)'))-advanced)<.000001)
+  eq(MineCome.GameplayMovementSample(A,3,true),true);eq(#samples,3)
+  f:finishPerspective()
+ end
+end)
+test('a turn, late timer, or superseding sample does not wait on a walking camera',function()
+ for _,case in ipairs({'turn','late','replace','ended'})do
+  local f,samples=first_step()
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+  eq(f:pose(4,150,1.1,2,3,0),true);eq(MineCome.GameplayMovementSample(A,2,true),true)
+  if case=='turn' then f.look={x=.02,y=math.sqrt(1-.0004),z=0}end
+  f:fire('tick',case=='late' and .035 or .008)
+  if case=='ended' then
+   eq(#samples,1);f:finishPerspective();eq(f:activeTimers(),0);eq(#samples,1)
+  else
+   if case=='replace' then
+    eq(#samples,1);eq(MineCome.GameplayMovementSample(A,3,true),true)
+    assert(samples[2]:find('"seq":3,',1,true))
+   end
+   eq(#samples,2);f:fire('tick',.01);eq(#samples,2);f:finishPerspective()
+  end
  end
 end)
 test('a retracted or superseded first step cannot publish an old request',function()

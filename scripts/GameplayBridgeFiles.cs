@@ -2,7 +2,22 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Management.Automation;
 namespace MineCome.Probes {
+    // Gameplay positions and camera snapshots use bounded JSON objects,
+    // finite numbers, Booleans and strings. Preserve the original types:
+    // PowerShell must never coerce a quoted value into a control flag.
+    static class SnapshotValue {
+        internal static object Scalar(JsonElement item) => item.ValueKind switch {
+            JsonValueKind.String => item.GetString(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Null => null,
+            JsonValueKind.Number when item.TryGetInt64(out var n) => n,
+            JsonValueKind.Number when item.TryGetDouble(out var d) && double.IsFinite(d) => d,
+            _ => throw new FormatException("Invalid gameplay scalar.")
+        };
+    }
     public static class GameplayPoseFields {
         static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
         // One handle owns the length and the contents, even across replacement.
@@ -38,7 +53,7 @@ namespace MineCome.Probes {
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))
                 throw new FormatException("Expected finite gameplay pose number.");
         }
-        // Check names on the original JSON before ConvertFrom-Json can fold
+        // Check names on the original JSON before PowerShell can fold
         // duplicates. Never compare joined names that could contain commas.
         static HashSet<string> Fields(JsonElement element) {
             if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
@@ -81,10 +96,27 @@ namespace MineCome.Probes {
         static double Sixteenths(string packed, int i) =>
             short.Parse(packed.AsSpan(i, 4), System.Globalization.NumberStyles.HexNumber,
                 System.Globalization.CultureInfo.InvariantCulture) / 16.0;
-        public static HashSet<string> Read(string json, bool worldBlocks) {
-            using var document = JsonDocument.Parse(json);
+        // Materialize the same case-checked document the validators read.
+        // Preserve optional-property presence and the PSObject shape used
+        // by terrain, lifecycle and camera collision processing.
+        static PSObject ToPose(JsonElement node) {
+            var result = new PSObject();
+            foreach (var property in node.EnumerateObject()) {
+                object value = property.Value.ValueKind == JsonValueKind.Object
+                    ? ToPose(property.Value) : SnapshotValue.Scalar(property.Value);
+                result.Properties.Add(new PSNoteProperty(property.Name, value));
+            }
+            return result;
+        }
+        public static PSObject Read(string json, bool worldBlocks, out HashSet<string> fields) {
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
             var root = document.RootElement;
-            var fields = Fields(root);
+            fields = Fields(root);
+            foreach (string name in new[]{"kind","run","world_id","target_start_filetime","patch_run","patch_sha256"})
+                if (root.GetProperty(name).ValueKind != JsonValueKind.String)
+                    throw new FormatException("Expected gameplay pose identity string.");
+            if (root.TryGetProperty("lifecycle", out var lifecycle) && lifecycle.ValueKind != JsonValueKind.String)
+                throw new FormatException("Expected gameplay lifecycle string.");
             // Validate the numeric tokens here, before PowerShell comparisons
             // can coerce a boolean or a quoted number.
             Number(root.GetProperty("schema"));
@@ -103,7 +135,7 @@ namespace MineCome.Probes {
                 Point(collision.GetProperty("origin"));
             }
             if (root.TryGetProperty("respawn_from", out var from)) Point(from);
-            return fields;
+            return ToPose(root);
         }
     }
     // A SaveXML reply can be mid-write. Parse the bounded document with
@@ -113,6 +145,35 @@ namespace MineCome.Probes {
             DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null,
             MaxCharactersInDocument = 16384
         };
+        // The XML sample is bounded above. Decode only the scalar/object
+        // grammar emitted by movement_session.lua, keeping numbers numeric.
+        // A duplicate key must never replace an earlier identity or sequence.
+        static Dictionary<string,object> Fields(JsonElement value) {
+            if (value.ValueKind != JsonValueKind.Object)
+                throw new FormatException("Expected gameplay camera object.");
+            var fields = new Dictionary<string,object>(StringComparer.Ordinal);
+            foreach (var field in value.EnumerateObject()) {
+                string key = field.Name;
+                if (key.Length == 0) throw new FormatException("Empty gameplay camera field.");
+                foreach (char c in key) {
+                    if (!(c >= 'a' && c <= 'z') && c != '_' && !(c >= '0' && c <= '9'))
+                        throw new FormatException("Unexpected gameplay camera field.");
+                }
+                var item = field.Value;
+                object result = item.ValueKind == JsonValueKind.Object ? Fields(item) : SnapshotValue.Scalar(item);
+                if (!fields.TryAdd(key,result))
+                    throw new FormatException("Duplicate gameplay camera field.");
+            }
+            return fields;
+        }
+        public static Dictionary<string,object> Decode(string payload) {
+            if (string.IsNullOrEmpty(payload) || payload.Length > 4096)
+                throw new FormatException("Invalid gameplay camera reply payload.");
+            using var document = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 6 });
+            return Fields(document.RootElement);
+        }
+        public static byte[] Encode(System.Collections.IDictionary fields) =>
+            JsonSerializer.SerializeToUtf8Bytes(fields);
         public static string Read(string path) {
             try {
                 using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,
