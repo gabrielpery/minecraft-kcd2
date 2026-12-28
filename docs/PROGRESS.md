@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-28
 
+## Swimming in player-built water
+
+The movement boundary now distinguishes a vertical swim stroke from a ground
+jump and accounts for water movement efficiency. It still checks the existing
+terrain edge and stopping distance. Grounded shallow water keeps the land jump
+rule. All 27 tasks in the Java check build succeeded or were current, including
+227 movement assertions.
+
+The real Minecraft Survival check built a waterfall, entered the swimming
+pose on both client and server (0.4 m eye height), surfaced, dove and backed
+out. In this fixture the corrected speed estimate removed 12 boundary pauses,
+leaving zero pauses and zero filtered inputs. The lowest observed air was 253
+of 300. The HUD had 576 opaque blue pixels in its air row while submerged
+and zero before and after. Air recovered to 300 and health stayed at 20.
+This uses Minecraft water and a simulated host view. Native KCD2 water and
+two-game swimming remain unverified.
+
 ## Waterlogged construction
 
 - A bucket can fill or drain an owned single slab, stair, wall, fence,

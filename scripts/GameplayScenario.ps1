@@ -1,0 +1,66 @@
+# A fresh hidden gameplay guest with a wide, level disposable terrain capture.
+. (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
+function Invoke-MineComeGameplayScenario {
+ [CmdletBinding()]
+ param(
+  [Parameter(Mandatory)][ValidateSet('swimming')][string]$Phase,
+  [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
+  [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][string[]]$Commands,
+  [Parameter(Mandatory)][scriptblock]$Verify
+ )
+ $root=Split-Path -Parent $PSScriptRoot
+ $run=[guid]::NewGuid().ToString('N')
+ $directory=Join-Path $root ('runtime/evidence/gameplay-'+$phase+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
+ [void][IO.Directory]::CreateDirectory($directory)
+ $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
+ New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
+ $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
+ $passed=$false;$failure=$null
+ try{
+  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase)
+    FixturePhase=$phase;WorldBlocks=$true;GroundPatchFile=$patch}
+  if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
+  $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
+   if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
+  })
+  if($result.Count -ne 1){throw "Missing $phase result."}
+  $folder=$result[0].EvidenceDirectory;$file=Join-Path $folder 'gameplay-session.json'
+  $v=Get-Content -LiteralPath $result[0].VerificationFile -Raw|ConvertFrom-Json
+  $s=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json -Depth 30
+  $f=$s.fixture;$m=$s.movement;$b=$s.blocks;$checks=$f.checks
+  if($v.result -cne 'passed' -or !$v.normal_client_exit -or !$s.world_blocks_enabled -or $s.stop_reason -cne 'scenario_fixture_complete' -or
+     $f.kind -cne 'minecome_gameplay_scenario_v1' -or $f.mode -cne $phase -or $f.result -cne 'passed' -or $f.failure -or
+     !$f.actual_minecraft -or !$f.standalone_scripted -or $f.native_input_verified -or $f.live_kcd_verified -or $f.position_writes_used -or
+     $f.direct_command_api_used -or $f.direct_world_inventory_entity_writes -or $f.world_id -cne $s.world_id -or
+     $s.kcd_movement_connected -or $s.host_command_typing_verified){throw "Scenario verification scope differs in $phase."}
+  if($m.failure -or !$m.cleanup_complete -or !$m.controls_released -or !$m.terrain_cells_valid -or
+     $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
+     $b.failure -or $b.pending -or !$b.cleanup_complete -or !$b.controls_released -or
+     $b.rejections -ne 0 -or $b.cancellations -ne 0 -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
+     $b.persisted_revision -ne $b.revision -or
+     $b.food_use.starts -ne 0 -or $b.food_use.server_consumptions -ne 0 -or !$b.food_use.controls_released -or $b.food_use.server_using_item){
+   throw "Scenario controller, terrain or cleanup differs in $phase."
+  }
+  if(($f.submitted_commands -join "`n") -cne ($Commands -join "`n") -or
+     ($f.images.stage -join '|') -cne ($Stages -join '|')){throw 'Scenario commands or capture stages differ.'}
+  foreach($image in $f.images){
+   $name=$image.stage;$meta=$image.metadata
+   if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$Phase-$name.png" -or
+      $image.world_file -cne "$Phase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or !$meta.world_block_pixels -or
+      $image.hud_pixels -lt 1000 -or
+      (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or
+      (Get-FileHash -LiteralPath (Join-Path $folder $image.world_file)).Hash.ToLowerInvariant() -cne $image.world_sha256){
+    throw "Scenario HUD or world image differs in $name."
+   }
+  }
+  & $Verify $s $f $checks $b $folder
+  $passed=$true
+ }catch{$failure=$_.Exception.Message;throw}
+ finally{
+  [ordered]@{schema=1;kind='minecome_scenario_check_v1';run=$run;phase=$phase;result=$(if($passed){'passed'}else{'failed'})
+    failure=$failure;live_kcd_verified=$false;native_input_verified=$false;patch_sha256=$hash}|
+   ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $directory 'scenario-verification.json') -Encoding utf8NoBOM
+ }
+ Write-Output "GAMEPLAY_$($phase.ToUpperInvariant())_PASS evidence=$directory"
+}

@@ -191,7 +191,17 @@ public final class GameplayMovement {
         var controls=requested;
         if(!gliding&&(flying||!keys.neutral(now))){
             double speed=flying?client.player.getAbilities().getFlySpeed():client.player.getMovementSpeed()*1.3+.00001;
-            controls=boundary.filter(motion,requested,flying,view.view().yaw(),speed,sprint||client.player.isSprinting());
+            boolean stroke=false;
+            if(!flying&&worldBlocks&&client.player.isTouchingWater()&&client.player.shouldSwimInFluids()&&
+                    !client.player.canWalkOnFluid(client.world.getFluidState(client.player.getBlockPos()))){
+                double depth=client.player.getFluidHeight(net.minecraft.registry.tag.FluidTags.WATER);
+                if(depth>0){
+                    speed=GameplayBoundary.waterAcceleration(speed,motion.ground(),
+                            client.player.getAttributeValue(net.minecraft.entity.attribute.EntityAttributes.GENERIC_WATER_MOVEMENT_EFFICIENCY));
+                    stroke=jump&&GameplayBoundary.swimStroke(motion.ground(),depth,client.player.getSwimHeight());
+                }
+            }
+            controls=boundary.filter(motion,requested,flying,view.view().yaw(),speed,sprint||client.player.isSprinting(),stroke);
             if(controls!=requested&&surface instanceof GameplayTerrain terrain){
                 travelHint.update(GameplayTravelHint.refusal(requested,controls,flying,speed,
                         flying&&!boundary.ascentFits(motion,requested.vertical(),speed),terrain.tileCount()>=GameplayTerrain.MAX_TILES));

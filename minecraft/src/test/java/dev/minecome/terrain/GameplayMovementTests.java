@@ -130,6 +130,26 @@ public final class GameplayMovementTests {
         var outward=new GameplayBoundary.Controls(1,0,false,false);
         check(gate.filter(edge,outward,false,-90,.13,false)==null,"outward control blocked");
         check(gate.filter(edge,outward,false,90,.13,false)==outward,"turning back allows the same held key");
+        var immersed=new GameplayBoundary.Motion(1.7,64,.06,0,0,0,true);
+        var stroke=new GameplayBoundary.Controls(1,0,true,false);
+        check(!GameplayBoundary.swimStroke(true,.4,.4)&&GameplayBoundary.swimStroke(true,.401,.4)&&
+                GameplayBoundary.swimStroke(false,.01,.4)&&!GameplayBoundary.swimStroke(false,0,.4)&&
+                !GameplayBoundary.swimStroke(true,Double.NaN,.4),"Shallow footing still jumps, only positive immersion strokes");
+        check(gate.filter(immersed,stroke,false,-90,.13,true,true)==stroke,"Space swims upward beside a wall");
+        check(!gate.filter(immersed,stroke,false,-90,.13,true,false).jump(),"A ground jump still reserves the sprint impulse");
+        var surfacing=gate.filter(edge,stroke,false,-90,.13,true,true);
+        check(surfacing!=null&&surfacing.forward()==0&&surfacing.jump(),"Safe surfacing survives a blocked forward stroke");
+        check(gate.filter(edge,outward,false,-90,.13,true,true)==null,"No extra horizontal range at a wet edge");
+        double water=GameplayBoundary.waterAcceleration(.169,true,0);
+        check(water>.02&&water<.0201&&GameplayBoundary.waterAcceleration(.169,true,1)==.169&&
+                Math.abs(GameplayBoundary.waterAcceleration(.169,false,1)-GameplayBoundary.waterAcceleration(.169,true,.5))<1e-8,
+                "Water acceleration respects movement efficiency and grounding");
+        check(GameplayBoundary.waterAcceleration(.26,false,0)==.26&&
+                GameplayBoundary.waterAcceleration(.169,false,Double.NaN)==.169,"Preserve conservative checks on unknown water speeds");
+        var stream=new GameplayBoundary.Motion(1.4,64,0,.12,0,0,true);
+        check(gate.filter(stream,outward,false,-90,.169,true)==null&&
+                gate.filter(stream,outward,false,-90,water,true)==outward,"Swimming input fits without land-speed reserve");
+        check(gate.filter(edge,outward,false,-90,water,true)==null,"Even a gentle stroke must stop inside the captured edge");
         var slide=gate.filter(edge,new GameplayBoundary.Controls(1,-1,false,true),false,-90,.13,false);
         check(slide!=null&&slide.side()==-1&&slide.forward()==0&&slide.sneak(),"blocked step can still crouch-strafe");
         var descend=gate.filter(new GameplayBoundary.Motion(3.53,70,0,0,0,0,false),new GameplayBoundary.Controls(1,0,false,true),true,-90,.05,false);

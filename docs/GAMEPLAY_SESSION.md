@@ -2121,6 +2121,17 @@ Water cannot yet be collected from KCD2 rivers. Lava is unsupported.
   wet cells, floor and perimeter, then verifies that pickup drains
   the spill and leaves only the original barriers in the save.
 
+### Swimming
+
+In Survival, hold W and Ctrl to swim forward through Minecraft water.
+Release W and press Space to surface in place. Hold Shift to dive. Watch
+the air bubbles above the food meter. They refill when your head clears the
+water. KCD2's own streams and ponds do not provide this physics yet.
+
+`./scripts/Test-GameplaySwimming.ps1` builds a waterfall from two waterlogged
+slabs, swims into it, checks the air display and backs out. It uses a fresh
+hidden Minecraft world.
+
 ## Using tools on your build
 
 Aim at a placed Minecraft block and right-click with the tool in your main hand.

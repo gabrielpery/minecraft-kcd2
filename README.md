@@ -195,6 +195,8 @@ Bounded labs remain available.
 a stone basin, irrigate farmland or waterlog a single slab, stair, fence,
 wall, glass pane or iron bars. Right-click with an empty bucket to collect
 the source. Mining the waterlogged block leaves the water behind.
+In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
+W, surface with Space and dive with Shift.
 
 **[Block tools](docs/GAMEPLAY_SESSION.md#using-tools-on-your-build)** let you
 strip logs, wax or scrape copper, and turn dirt into paths with a shovel.

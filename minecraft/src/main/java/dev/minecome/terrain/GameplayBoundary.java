@@ -23,12 +23,30 @@ final class GameplayBoundary {
         this.surface=surface;
         swept=stepGuard&&surface instanceof GameplayTerrain;
     }
-    private boolean permits(Motion m,Controls input,boolean flight,double yaw,double speed,boolean sprint){
+    // Yarn 1.21.1+build.3 LivingEntity.tickMovement (337..425) uses
+    // swimUpward (2..16) here. Only jump() can add the forward sprint kick.
+    static boolean swimStroke(boolean grounded,double depth,double threshold){
+        return depth>0&&Double.isFinite(depth)&&threshold>=0&&Double.isFinite(threshold)&&
+                (!grounded||depth>threshold);
+    }
+    // LivingEntity.travel (115..199) starts water input acceleration at
+    // .02 and blends toward movement speed using water movement efficiency
+    // (halved off ground). Keep the existing sprint margin and coast test.
+    static double waterAcceleration(double speed,boolean grounded,double efficiency){
+        if(!Double.isFinite(speed)||speed<=0||speed>.25||!Double.isFinite(efficiency)||
+                efficiency<0||efficiency>1)return speed;
+        double blend=grounded?efficiency:efficiency*.5;
+        return Math.max(.02001,.02001+(speed-.02001)*blend);
+    }
+    private boolean permits(Motion m,Controls input,boolean flight,double yaw,double speed,boolean sprint,boolean stroke){
         return flight?allowsFlight(m,input.forward(),input.side(),input.vertical(),yaw,speed,sprint)
-            :allows(m,input.forward(),input.side(),input.jump(),yaw,speed);
+            :allows(m,input.forward(),input.side(),input.jump()&&!stroke,yaw,speed);
     }
     Controls filter(Motion m,Controls requested,boolean flight,double yaw,double speed,boolean sprint){
-        if(permits(m,requested,flight,yaw,speed,sprint))return requested;
+        return filter(m,requested,flight,yaw,speed,sprint,false);
+    }
+    Controls filter(Motion m,Controls requested,boolean flight,double yaw,double speed,boolean sprint,boolean stroke){
+        if(permits(m,requested,flight,yaw,speed,sprint,stroke))return requested;
         // Try pairs before single axes. Preserve crouch on foot, where it
         // slows motion and never provides thrust. Never invent a direction.
         int axes=(requested.forward()!=0?1:0)|(requested.side()!=0?2:0)|
@@ -37,7 +55,7 @@ final class GameplayBoundary {
             if(subset==axes||(subset&axes)!=subset)continue;
             var candidate=new Controls((subset&1)!=0?requested.forward():0,(subset&2)!=0?requested.side():0,
                 (subset&4)!=0&&requested.jump(),(!flight||(subset&4)!=0)&&requested.sneak());
-            if(permits(m,candidate,flight,yaw,speed,sprint))return candidate;
+            if(permits(m,candidate,flight,yaw,speed,sprint,stroke))return candidate;
         }
         return null;
     }
