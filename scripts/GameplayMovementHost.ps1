@@ -235,59 +235,9 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
             $LastValidated['Skipped']++
             return $null
         }
-        $fields=$null
-        $p=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks,[ref]$fields)
+        $p=[MineCome.Probes.GameplayPoseFields]::Read($json,$Identity,$Bounds,$LastSequence,$LastSource,$Now,$WorldBlocks,$Flight,$LastValidated)
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
-    $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
-    foreach($key in @('gliding','eyeHeight','falling','grounded_start')){if($p.PSObject.Properties[$key]){$keys+=$key}}
-    if($WorldBlocks){$keys+=@('perspective_request','camera_collision')}
-    if($WorldBlocks -and $p.PSObject.Properties['lifecycle']){
-        $keys+=@('lifecycle','respawn_epoch')
-        # The phase becomes a literal Lua argument. PowerShell comparison
-        # operators can treat embedded NULs as ignorable, so match the whole string.
-        if($p.lifecycle -cnotmatch '\A(?:dead|respawn|depart|arrive)\z' -or -not(Test-GameplayHostNumber $p.respawn_epoch) -or $p.respawn_epoch -lt 1 -or $p.respawn_epoch -gt 10000000 -or $p.respawn_epoch -ne [Math]::Floor($p.respawn_epoch)){throw 'Invalid gameplay lifecycle phase or epoch.'}
-        if($p.lifecycle -cin 'respawn','arrive'){
-            $keys+=@('respawn_from')
-            if($p.respawn_from -isnot [pscustomobject]){throw 'Invalid respawn previous target.'}
-            foreach($axis in @('x','y','z')){if(-not(Test-GameplayHostNumber $p.respawn_from.$axis) -or [Math]::Abs($p.respawn_from.$axis) -ge 10000000){throw 'Invalid respawn previous target.'}}
-        }
-    }
-    if($p -isnot [pscustomobject] -or !$fields.SetEquals([string[]]$keys) -or
-        $p.schema -ne 1 -or $p.kind -cne 'minecome_gameplay_pose_v1' -or $p.run -cne $Identity.Run -or $p.world_id -cne $Identity.WorldId -or
-        $p.target_pid -ne $Identity.Pid -or $p.target_start_filetime -cne $Identity.Start -or $p.patch_run -cne $Identity.PatchRun -or $p.patch_sha256 -cne $Identity.PatchHash){throw 'Gameplay pose identity differs.'}
-    if($p.target_start_filetime -isnot [string]){throw 'Gameplay target start must be a string.'}
-    if($p.PSObject.Properties['gliding']){if($p.gliding -isnot [bool]){throw 'Invalid gameplay gliding mode.'}}else{$p|Add-Member -NotePropertyName gliding -NotePropertyValue $false}
-    if($p.PSObject.Properties['eyeHeight']){if($p.eyeHeight -lt .35 -or $p.eyeHeight -gt 1.7){throw 'Invalid gameplay eye height.'}}else{$p|Add-Member -NotePropertyName eyeHeight -NotePropertyValue 1.62}
-    if($p.gliding -and ((-not $Flight -and -not $WorldBlocks) -or [Math]::Abs($p.eyeHeight-.4) -gt .0001)){throw 'Gliding pose differs from the flight profile or vanilla eye height.'}
-    if($p.gliding -and $p.PSObject.Properties['lifecycle'] -and $p.lifecycle -cin 'depart','arrive'){throw 'Command travel cannot use a gliding pose.'}
-    if($p.PSObject.Properties['falling'] -and (!$WorldBlocks -or $p.falling -isnot [bool] -or !$p.falling -or $p.gliding -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid falling pose or incompatible gameplay mode.'}
-    if($p.PSObject.Properties['grounded_start'] -and (!$WorldBlocks -or $p.grounded_start -isnot [bool] -or
-       !$p.grounded_start -or $p.perspective_request -ne 0 -or $p.gliding -or
-       !$fields.Contains('eyeHeight') -or !$fields.Contains('gliding') -or [math]::Abs($p.eyeHeight-1.62) -ge .0001 -or
-       $p.PSObject.Properties['falling'] -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid grounded first step.'}
-    if($WorldBlocks -and $p.perspective_request -notin @(0,1,2)){throw 'Invalid gameplay perspective request.'}
-    if($WorldBlocks){
-        $c=$p.camera_collision
-        if($c -isnot [pscustomobject] -or
-           $c.generation -lt 1 -or $c.generation -gt 10000000 -or $c.generation -ne [Math]::Floor($c.generation) -or
-           $c.complete -isnot [bool] -or $c.boxes -isnot [string] -or
-           (-not $c.complete -and $c.boxes.Length -ne 0) -or $c.origin -isnot [pscustomobject]){throw 'Invalid gameplay camera collision snapshot.'}
-        $exploreCamera=$Identity.PSObject.Properties['ExploreCamera'] -and $Identity.ExploreCamera -is [bool] -and $Identity.ExploreCamera
-        foreach($axis in @('x','y','z')){if([Math]::Abs($c.origin.$axis) -ge 10000000 -or
-            -not $Identity.PSObject.Properties['CameraOrigin'] -or -not(Test-GameplayHostNumber $Identity.CameraOrigin.$axis) -or
-            [Math]::Abs($Identity.CameraOrigin.$axis) -ge 10000000 -or
-            ((-not $exploreCamera -or $axis -eq 'z') -and [double]$c.origin.$axis -ne [double]$Identity.CameraOrigin.$axis)){throw 'Invalid camera collision origin.'}}
-        if(![MineCome.Probes.CameraGeometry]::ValidBoxes($c.boxes)){throw 'Invalid camera collision box.'}
-        if($exploreCamera -and -not [MineCome.Probes.GameplayPoseFields]::ValidExploreCamera(
-            $c.boxes,$Identity.CameraOrigin.x,$Identity.CameraOrigin.y,$c.origin.x,$c.origin.y,$p.position.x,$p.position.y)){
-            throw 'Camera collision origin or geometry differs from the Explore pose.'
-        }
-    }
-    if($p.seq -lt 1 -or $p.seq -gt 10000000 -or $p.seq -ne [Math]::Floor($p.seq) -or $p.utc_ms -le 0 -or $p.utc_ms -ne [Math]::Floor($p.utc_ms) -or $p.utc_ms -gt $Now+50 -or $p.source_ms -lt 0 -or $p.source_ms -gt 86400000){throw 'Gameplay pose clock/sequence differs.'}
-    if($p.position -isnot [pscustomobject]){throw 'Gameplay position differs.'}
-    if($p.position.x -lt $Bounds.MinX -or $p.position.x -gt $Bounds.MaxX -or $p.position.y -lt $Bounds.MinY -or $p.position.y -gt $Bounds.MaxY -or $p.position.z -lt $Bounds.MinZ -or $p.position.z -gt $Bounds.MaxZ){throw 'Gameplay pose leaves captured coverage.'}
-    if($p.seq -lt $LastSequence -or ($p.seq -gt $LastSequence -and $p.source_ms -le $LastSource)){throw 'Gameplay pose sequence/source clock regressed.'}
-    if($p.seq -eq $LastSequence -or $Now-$p.utc_ms -gt 250){return $null}
+    if($null -eq $p){return $null}
     if($LastValidated){
         $LastValidated['Sequence']=$p.seq
         $LastValidated['Utc']=$p.utc_ms
@@ -949,7 +899,7 @@ function Get-GameplayMovementWorker {
                             $collision.origin.x -ne $cameraGeometry.origin.x -or
                             $collision.origin.y -ne $cameraGeometry.origin.y -or
                             $collision.origin.z -ne $cameraGeometry.origin.z -or
-                            $collision.boxes -cne $cameraGeometry.boxes){
+                            ![string]::Equals($collision.boxes,$cameraGeometry.boxes,[StringComparison]::Ordinal)){
                         throw 'Gameplay camera collision generation regressed or changed.'
                     }
                 }

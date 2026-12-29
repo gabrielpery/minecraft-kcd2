@@ -1,5 +1,35 @@
 # MineCome progress — 2026-12-29
 
+## Movement and camera collision validation
+
+The PowerShell movement worker now calls its C# reader once to validate a
+new position. The reader checks the original JSON types and field names,
+then returns the same PowerShell object format. All identity strings use
+ordinal equality. The reader can reuse box dimensions when the entire
+packed string matches. It still validates the camera origin, player
+distance, sequence, clock, movement mode and terrain bounds each time.
+
+Local replay used a captured position with an in-memory source. Each
+case measured validation and Lua command preparation for 1,100 updates
+after warmup. The 512-box payload exercised the maximum size.
+
+| Camera boxes | Step | Median before | Median after | Allocation before and after |
+| --- | --- | ---: | ---: | ---: |
+| 0 | Continuing | 440 µs | 110 µs | 113 to 69 KB |
+| 0 | First | 600 µs | 131 µs | 116 to 71 KB |
+| 512 | Continuing | 1,268 µs | 247 µs | 404 to 158 KB |
+| 512 | First | 924 µs | 295 µs | 407 to 159 KB |
+
+A separate replay used the saved payloads and timestamps from 256
+KCD2 sessions. Both readers rejected the same four older payloads.
+The other 252 produced identical Lua commands, including nine glides
+and 151 positions with non-empty geometry. This comparison isolates
+decoding. It does not measure the live KCD2 camera or validate the
+original game process again.
+
+All 259 host checks, the Windows/Java exchange, terrain reader and host
+suites, HTTP connection tests and local listener ownership test passed.
+
 ## Repeated movement input reads
 
 A Play input poll used to rebuild all 64 retained events even when

@@ -594,6 +594,13 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $json=($v|ConvertTo-Json -Depth 6 -Compress).Replace('"perspective_request":1','"perspective_request":1,"perspective_request":2')
     [IO.File]::WriteAllText($poseFile,$json);Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true};$passed++
 
+    # PowerShell comparisons can ignore embedded NULs. Require the exact
+    # JSON string for every identity field, including the numeric-looking filetime.
+    foreach($field in 'kind','run','world_id','target_start_filetime','patch_run','patch_sha256'){
+        $v=Copy-WorldPose;$v[$field]=([string]$v[$field]).Insert(1,[string][char]0);Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true}
+        $passed++
+    }
     # Packed collision geometry is allowed only on WorldBlocks, with exact
     # captured-origin binding and no partial, malformed or oversized boxes.
     $signed='8000fff07fdf802000107fff'
@@ -639,6 +646,28 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     Refuses {Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true}
     $wide|Add-Member -NotePropertyName ExploreCamera -NotePropertyValue $true
     Require ((Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true).camera_collision.origin.x -eq 8292.125) 'Valid Explore camera rebase rejected.'
+    # Identical packed boxes still need a fresh player/origin check. Memoize
+    # only parsed extrema, never a blanket permission to use a camera.
+    $geoMemo=@{Skipped=0L}
+    $firstGeo=Read-GameplayMovementPose $poseFile $wide $wideBounds 0 -1 $now $true -LastValidated $geoMemo
+    $oldGeometry=$geoMemo['Geometry']
+    $v.seq=2;$v.source_ms=51;Write-Pose $v
+    $moved=Read-GameplayMovementPose $poseFile $wide $wideBounds 1 0 $now $true -LastValidated $geoMemo
+    Require ($moved.seq -eq 2 -and $null -ne $oldGeometry -and [object]::ReferenceEquals($oldGeometry,$geoMemo.Geometry) -and
+        $moved.camera_collision.boxes -ceq $firstGeo.camera_collision.boxes) 'Unchanged bounds should be reusable on a fresh pose.'
+    foreach($field in 'x','y'){
+        $before=$v.position[$field];$v.position[$field]=[double]$before-36
+        Write-Pose $v;Refuses {Read-GameplayMovementPose $poseFile $wide $wideBounds 1 0 $now $true -LastValidated $geoMemo}
+        $v.position[$field]=$before
+    }
+    $v.camera_collision.boxes='003013a0ffc0004013b0ffdF';Write-Pose $v
+    Refuses {Read-GameplayMovementPose $poseFile $wide $wideBounds 1 0 $now $true -LastValidated $geoMemo}
+    $v.camera_collision.boxes='003013a0ffc0004013b0ffd1';Write-Pose $v
+    $updated=Read-GameplayMovementPose $poseFile $wide $wideBounds 1 0 $now $true -LastValidated $geoMemo
+    Require (![object]::ReferenceEquals($oldGeometry,$geoMemo.Geometry) -and
+        $updated.camera_collision.boxes -ceq $v.camera_collision.boxes) 'Same-length box changes must be decoded.'
+    $v.seq=1;$v.source_ms=0;$v.camera_collision.boxes='003013a0ffc0004013b0ffd0'
+    $passed+=5
     foreach($change in @(
         @{origin=@{x=8292.12501;y=8392.25;z=-14.5}},
         @{origin=@{x=8292.125;y=8392.25;z=-13.5}},

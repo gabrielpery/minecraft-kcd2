@@ -18,6 +18,60 @@ namespace MineCome.Probes {
             _ => throw new FormatException("Invalid gameplay scalar.")
         };
     }
+    public sealed class CameraGeometry {
+        // Cache only immutable local box extents. The camera origin, pose,
+        // coverage, completeness and generation must still be checked on
+        // every submission. Equal lengths or generations are insufficient.
+        internal readonly string Packed;
+        readonly int minX, minZ, maxX, maxZ;
+        readonly bool heightValid;
+        CameraGeometry(string text, int x0, int z0, int x1, int z1, bool heights) {
+            Packed = text;
+            minX = x0; minZ = z0; maxX = x1; maxZ = z1; heightValid = heights;
+        }
+        public static bool ValidBoxes(string packed) => Parse(packed) != null;
+        internal static CameraGeometry Parse(string packed) {
+            if (packed == null || packed.Length > 512 * 24 || packed.Length % 24 != 0) return null;
+            bool heightValid = true;
+            int minX = int.MaxValue, minZ = int.MaxValue, maxX = int.MinValue, maxZ = int.MinValue;
+            Span<int> coord = stackalloc int[6];
+            for (int i = 0; i < packed.Length; i += 24) {
+                for (int j = 0; j < 6; j++) {
+                    int value = 0;
+                    for (int n = 0; n < 4; n++) {
+                        char c = packed[i + j * 4 + n];
+                        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+                        if (digit < 0) return null;
+                        value = (value << 4) | digit;
+                    }
+                    coord[j] = unchecked((short)value);
+                    if (j >= 3 && (coord[j] <= coord[j - 3] || coord[j] - coord[j - 3] > 32)) return null;
+                }
+                heightValid &= coord[1] >= -56 * 16 && coord[4] <= 316 * 16;
+                minX = Math.Min(minX, coord[0]); minZ = Math.Min(minZ, coord[2]);
+                maxX = Math.Max(maxX, coord[3]); maxZ = Math.Max(maxZ, coord[5]);
+            }
+            return new CameraGeometry(packed, minX, minZ, maxX, maxZ, heightValid);
+        }
+        static double CameraOffset(double low, double high) =>
+            low >= -2048 && high < 2048 ? 0 : Math.Floor(low / 1024 + .5) * 1024;
+        internal bool Supports(double baseX, double baseY, double originX, double originY, double playerX, double playerY) {
+            double dx = Math.Round((originX - baseX) / 1024) * 1024;
+            double dz = Math.Round((baseY - originY) / 1024) * 1024;
+            if (!heightValid || Math.Abs(dx) > 8192 || Math.Abs(dz) > 8192 ||
+                originX != baseX + dx || originY != baseY - dz) return false;
+            if (Packed.Length == 0) return dx == 0 && dz == 0;
+            // All bounds above are ordered. Checking both global extrema
+            // covers every endpoint. Native Y reverses Minecraft Z.
+            double x0 = dx + minX / 16.0, x1 = dx + maxX / 16.0;
+            double z0 = dz + minZ / 16.0, z1 = dz + maxZ / 16.0;
+            double px = playerX - baseX, pz = baseY - playerY;
+            return x0 >= -8196 && x1 <= 8196 && z0 >= -8196 && z1 <= 8196 &&
+                Math.Abs(x0 - px) <= 32 && Math.Abs(x1 - px) <= 32 &&
+                Math.Abs(z0 - pz) <= 32 && Math.Abs(z1 - pz) <= 32 &&
+                dx == CameraOffset(x0, x1) && dz == CameraOffset(z0, z1);
+        }
+    }
     public static class GameplayPoseFields {
         static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
         // One handle owns the length and the contents, even across replacement.
@@ -49,93 +103,170 @@ namespace MineCome.Probes {
             }
             return Utf8.GetString(bytes.Slice(0, used));
         }
-        static void Number(JsonElement value) {
+        static double Number(JsonElement value) {
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))
                 throw new FormatException("Expected finite gameplay pose number.");
+            return n;
         }
-        // Check names on the original JSON before PowerShell can fold
-        // duplicates. Never compare joined names that could contain commas.
-        static HashSet<string> Fields(JsonElement element) {
+        static long Integer(JsonElement value, long low, long high) {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var n) ||
+                n < low || n > high || n != decimal.Truncate(n))
+                throw new FormatException("Invalid gameplay pose integer.");
+            return (long)n;
+        }
+        static string Text(JsonElement value) {
+            if (value.ValueKind != JsonValueKind.String) throw new FormatException("Expected gameplay pose string.");
+            return value.GetString();
+        }
+        static bool Flag(JsonElement value) => value.ValueKind switch {
+            JsonValueKind.True => true, JsonValueKind.False => false,
+            _ => throw new FormatException("Expected gameplay pose Boolean.")
+        };
+        static object Property(PSObject value, string name) {
+            object member = value.Properties[name]?.Value;
+            return member is PSObject wrapped ? wrapped.BaseObject : member;
+        }
+        static double HostNumber(PSObject value, string name) {
+            object member = Property(value, name);
+            if (member is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal) {
+                double n = Convert.ToDouble(member, System.Globalization.CultureInfo.InvariantCulture);
+                if (double.IsFinite(n)) return n;
+            }
+            throw new FormatException("Expected finite host number for " + name + ".");
+        }
+        // A duplicate escaped property must fail before PowerShell can fold it.
+        static int Count(JsonElement element) {
             if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
             var fields = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in element.EnumerateObject())
                 if (!fields.Add(property.Name)) throw new FormatException("Gameplay pose contains duplicate fields.");
-            return fields;
+            return fields.Count;
         }
-        static void Point(JsonElement point) {
-            var fields = Fields(point);
-            if (fields.Count != 3 || !fields.Contains("x") || !fields.Contains("y") || !fields.Contains("z"))
-                throw new FormatException("Gameplay position fields differ.");
-            foreach (var axis in point.EnumerateObject()) Number(axis.Value);
+        static (double X, double Y, double Z) Point(JsonElement point) {
+            if (Count(point) != 3) throw new FormatException("Gameplay position fields differ.");
+            return (Number(point.GetProperty("x")), Number(point.GetProperty("y")), Number(point.GetProperty("z")));
         }
-        // The packed format is already checked by CameraGeometry.ValidBoxes.
-        // Recompute the only legal per-axis shift from all absolute endpoints.
-        // Coordinates are exact sixteenths. Native Y reverses Minecraft Z.
-        static double CameraOffset(double low, double high) =>
-            low >= -2048 && high < 2048 ? 0 : Math.Floor(low / 1024 + .5) * 1024;
-        public static bool ValidExploreCamera(string packed, double baseX, double baseY,
-                double originX, double originY, double playerX, double playerY) {
-            double dx = Math.Round((originX - baseX) / 1024) * 1024;
-            double dz = Math.Round((baseY - originY) / 1024) * 1024;
-            if (Math.Abs(dx) > 8192 || Math.Abs(dz) > 8192 || originX != baseX + dx || originY != baseY - dz)
-                return false;
-            if (packed.Length == 0) return dx == 0 && dz == 0;
-            double minX = double.PositiveInfinity, minZ = minX, maxX = -minX, maxZ = -minX;
-            double px = playerX - baseX, pz = baseY - playerY;
-            for (int i = 0; i < packed.Length; i += 12) {
-                double x = dx + Sixteenths(packed, i), y = Sixteenths(packed, i + 4), z = dz + Sixteenths(packed, i + 8);
-                // Geometry is sampled within 16 m. Allow motion between the
-                // player observation and its published lifecycle pose.
-                if (Math.Abs(x) > 8196 || Math.Abs(z) > 8196 || y < -56 || y > 316 ||
-                    Math.Abs(x - px) > 32 || Math.Abs(z - pz) > 32) return false;
-                minX = Math.Min(minX, x); minZ = Math.Min(minZ, z);
-                maxX = Math.Max(maxX, x); maxZ = Math.Max(maxZ, z);
-            }
-            return dx == CameraOffset(minX, maxX) && dz == CameraOffset(minZ, maxZ);
+        static void CheckIdentity(JsonElement root, PSObject identity) {
+            Integer(root.GetProperty("schema"), 1, 1);
+            if (Text(root.GetProperty("kind")) != "minecome_gameplay_pose_v1" ||
+                Text(root.GetProperty("run")) != Property(identity, "Run") as string ||
+                Text(root.GetProperty("world_id")) != Property(identity, "WorldId") as string ||
+                Integer(root.GetProperty("target_pid"), 1, int.MaxValue) != HostNumber(identity, "Pid") ||
+                Text(root.GetProperty("target_start_filetime")) != Property(identity, "Start") as string ||
+                Text(root.GetProperty("patch_run")) != Property(identity, "PatchRun") as string ||
+                Text(root.GetProperty("patch_sha256")) != Property(identity, "PatchHash") as string)
+                throw new FormatException("Gameplay pose identity differs.");
         }
-        static double Sixteenths(string packed, int i) =>
-            short.Parse(packed.AsSpan(i, 4), System.Globalization.NumberStyles.HexNumber,
-                System.Globalization.CultureInfo.InvariantCulture) / 16.0;
+        static CameraGeometry CheckCamera(JsonElement camera, PSObject identity, double x, double y,
+                CameraGeometry previous) {
+            if (Count(camera) != 4) throw new FormatException("Gameplay camera collision fields differ.");
+            Integer(camera.GetProperty("generation"), 1, 10000000);
+            var boxes = camera.GetProperty("boxes");
+            var geometry = previous != null && boxes.ValueEquals(previous.Packed)
+                ? previous : CameraGeometry.Parse(Text(boxes));
+            if (geometry == null) throw new FormatException("Invalid camera collision box.");
+            bool complete = Flag(camera.GetProperty("complete"));
+            var origin = Point(camera.GetProperty("origin"));
+            var start = identity.Properties["CameraOrigin"]?.Value as PSObject ??
+                throw new FormatException("Missing camera collision origin.");
+            double bx = HostNumber(start, "x"), by = HostNumber(start, "y"), bz = HostNumber(start, "z");
+            bool explore = Property(identity, "ExploreCamera") is true;
+            if ((!complete && geometry.Packed.Length != 0) || Math.Abs(bx) >= 10000000 || Math.Abs(by) >= 10000000 ||
+                Math.Abs(bz) >= 10000000 || Math.Abs(origin.X) >= 10000000 || Math.Abs(origin.Y) >= 10000000 ||
+                bz != origin.Z || (!explore && (bx != origin.X || by != origin.Y)))
+                throw new FormatException("Invalid camera collision origin or completeness.");
+            if (explore && !geometry.Supports(bx, by, origin.X, origin.Y, x, y))
+                throw new FormatException("Invalid gameplay camera collision bounds.");
+            return geometry;
+        }
         // Materialize the same case-checked document the validators read.
         // Preserve optional-property presence and the PSObject shape used
         // by terrain, lifecycle and camera collision processing.
-        static PSObject ToPose(JsonElement node) {
+        static PSObject ToPose(JsonElement node, CameraGeometry geometry) {
             var result = new PSObject();
             foreach (var property in node.EnumerateObject()) {
-                object value = property.Value.ValueKind == JsonValueKind.Object
-                    ? ToPose(property.Value) : SnapshotValue.Scalar(property.Value);
-                result.Properties.Add(new PSNoteProperty(property.Name, value));
+                string name = property.Name;
+                object value = name == "boxes" ? geometry.Packed :
+                    property.Value.ValueKind == JsonValueKind.Object ? ToPose(property.Value, geometry)
+                    : SnapshotValue.Scalar(property.Value);
+                result.Properties.Add(new PSNoteProperty(name, value));
             }
             return result;
         }
-        public static PSObject Read(string json, bool worldBlocks, out HashSet<string> fields) {
+        public static PSObject Read(string json, PSObject identity, PSObject bounds, long lastSequence,
+                double lastSource, long now, bool worldBlocks, bool flight, System.Collections.IDictionary memo) {
             using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
             var root = document.RootElement;
-            fields = Fields(root);
-            foreach (string name in new[]{"kind","run","world_id","target_start_filetime","patch_run","patch_sha256"})
-                if (root.GetProperty(name).ValueKind != JsonValueKind.String)
-                    throw new FormatException("Expected gameplay pose identity string.");
-            if (root.TryGetProperty("lifecycle", out var lifecycle) && lifecycle.ValueKind != JsonValueKind.String)
-                throw new FormatException("Expected gameplay lifecycle string.");
-            // Validate the numeric tokens here, before PowerShell comparisons
-            // can coerce a boolean or a quoted number.
-            Number(root.GetProperty("schema"));
-            Number(root.GetProperty("target_pid"));
-            Number(root.GetProperty("seq"));
-            Number(root.GetProperty("utc_ms"));
-            Number(root.GetProperty("source_ms"));
-            if (root.TryGetProperty("eyeHeight", out var height)) Number(height);
-            Point(root.GetProperty("position"));
+            int fields = Count(root), expected = 12;
+            CheckIdentity(root, identity);
+            var pos = Point(root.GetProperty("position"));
+            long sequence = Integer(root.GetProperty("seq"), 1, 10000000);
+            long utc = Integer(root.GetProperty("utc_ms"), 1, now + 50);
+            double source = Number(root.GetProperty("source_ms"));
+            if (source < 0 || source > 86400000) throw new FormatException("Invalid gameplay source clock.");
+
+            long perspective = 0;
+            CameraGeometry geometry = null;
             if (worldBlocks) {
-                Number(root.GetProperty("perspective_request"));
-                var collision = root.GetProperty("camera_collision");
-                if (!Fields(collision).SetEquals(new[]{"boxes","complete","generation","origin"}))
-                    throw new FormatException("Gameplay camera collision fields differ.");
-                Number(collision.GetProperty("generation"));
-                Point(collision.GetProperty("origin"));
+                perspective = Integer(root.GetProperty("perspective_request"), 0, 2);
+                geometry = CheckCamera(root.GetProperty("camera_collision"), identity, pos.X, pos.Y,
+                    memo?["Geometry"] as CameraGeometry);
+                expected += 2;
             }
-            if (root.TryGetProperty("respawn_from", out var from)) Point(from);
-            return ToPose(root);
+            bool hasGlide = root.TryGetProperty("gliding", out var glide);
+            bool hasHeight = root.TryGetProperty("eyeHeight", out var eye);
+            bool gliding = hasGlide && Flag(glide);
+            double height = hasHeight ? Number(eye) : 1.62;
+            if (hasGlide) expected++;
+            if (hasHeight) expected++;
+            if (height < .35 || height > 1.7 || (gliding && ((!worldBlocks && !flight) || Math.Abs(height - .4) > .0001)))
+                throw new FormatException("Invalid gliding mode or eye height.");
+
+            // Lifecycle names become Lua literals. Compare ordinal strings,
+            // including embedded nulls, and allow a previous pose only on arrival.
+            bool transition = root.TryGetProperty("lifecycle", out var phase);
+            if (transition) {
+                string kind = Text(phase);
+                if (!worldBlocks || !(kind is "dead" or "respawn" or "depart" or "arrive") ||
+                    (gliding && (kind is "depart" or "arrive")))
+                    throw new FormatException("Invalid gameplay lifecycle phase.");
+                Integer(root.GetProperty("respawn_epoch"), 1, 10000000);
+                expected += 2;
+                if (kind is "respawn" or "arrive") {
+                    var before = Point(root.GetProperty("respawn_from"));
+                    if (Math.Abs(before.X) >= 10000000 || Math.Abs(before.Y) >= 10000000 || Math.Abs(before.Z) >= 10000000)
+                        throw new FormatException("Invalid previous target.");
+                    expected++;
+                }
+            }
+            bool falling = root.TryGetProperty("falling", out var fall);
+            if (falling) {
+                if (!worldBlocks || !Flag(fall) || gliding || transition)
+                    throw new FormatException("Incompatible falling pose.");
+                expected++;
+            }
+            if (root.TryGetProperty("grounded_start", out var start)) {
+                if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
+                    Math.Abs(height - 1.62) >= .0001 || falling || transition)
+                    throw new FormatException("Invalid grounded first step.");
+                expected++;
+            }
+            // Every expected member was read above using exact names. The count
+            // additionally forbids unknown members and legacy profile extensions.
+            if (fields != expected) throw new FormatException("Gameplay pose field set differs.");
+            if (pos.X < HostNumber(bounds, "MinX") || pos.X > HostNumber(bounds, "MaxX") ||
+                pos.Y < HostNumber(bounds, "MinY") || pos.Y > HostNumber(bounds, "MaxY") ||
+                pos.Z < HostNumber(bounds, "MinZ") || pos.Z > HostNumber(bounds, "MaxZ"))
+                throw new FormatException("Gameplay pose leaves captured coverage.");
+            if (sequence < lastSequence || (sequence > lastSequence && source <= lastSource))
+                throw new FormatException("Gameplay pose sequence/source clock regressed.");
+            if (sequence == lastSequence || now - utc > 250) return null;
+
+            var result = ToPose(root, geometry);
+            if (memo != null && geometry != null) memo["Geometry"] = geometry;
+            if (!hasGlide) result.Properties.Add(new PSNoteProperty("gliding", false));
+            if (!hasHeight) result.Properties.Add(new PSNoteProperty("eyeHeight", 1.62));
+            return result;
         }
     }
     // A SaveXML reply can be mid-write. Parse the bounded document with
