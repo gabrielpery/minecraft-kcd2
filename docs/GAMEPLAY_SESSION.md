@@ -2489,6 +2489,22 @@ main view. The superflat world beneath captured terrain is excluded.
 [Horses](#horses) can be ridden. Other mounts and custom entity data
 on eggs are unsupported. See the [Survival test](PROGRESS.md#livestock).
 
+## Armour stands and frames
+
+Right-click clear ground or a solid Minecraft block with an armour
+stand. Leave two blocks of headroom. Right-click the stand with a
+piece of equipment to put it on. With an empty hand, aim at the part
+you want back. Aim high for a helmet and low for boots.
+
+Regular and glow item frames need a supporting Minecraft block.
+Right-click the frame with an item to display it and right-click
+again to rotate it. In Survival, left-click once to pop out the
+item and again to remove the empty frame. Plain stands and frames
+are supported. Placement rejects custom entity data.
+
+Run `scripts/Test-GameplayDisplay.ps1` for the standalone raised
+ground, equipment, frame rotation, item recovery and reload check.
+
 ## Leads and name tags
 
 Right-click a suitable animal with a lead, then right-click an

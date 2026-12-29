@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','hitch','scute','wolf','pasture','horse','air-wall','ride-edge','ride','cart','rail','wall','pick','riptide','riptide-hit','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','display','hitch','scute','wolf','pasture','horse','air-wall','ride-edge','ride','cart','rail','wall','pick','riptide','riptide-hit','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -17,6 +17,13 @@ function Invoke-MineComeGameplayScenario {
  [void][IO.Directory]::CreateDirectory($directory)
  $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
  $capture=New-HudGroundMovementPatch $run -WideWalking
+ if($Phase -ceq 'display'){
+  # The stand occupies the raised shelf. The two frame supports use
+  # the flat half of the same patch. No entities or blocks are injected.
+  foreach($point in $capture.points){
+   if($point.x -le $capture.center.x-2){$point.z=$capture.center.z+.375}
+  }
+ }
  if($Phase -ceq 'supplies-survey'){
   if($SurveyPatch){
    $source=Get-Item -LiteralPath $SurveyPatch -ErrorAction Stop
@@ -124,7 +131,7 @@ function Invoke-MineComeGameplayScenario {
    $name=$image.stage;$meta=$image.metadata
    if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$currentPhase-$name.png" -or
       $image.world_file -cne "$currentPhase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
-      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cnotin 'throwing','scenery','air-wall','horse','horse-reopen','wolf','wolf-reopen' -and !($currentPhase -ceq 'volley-reopen' -and $name -ceq 'landed') -and !($currentPhase -cin 'chain','chain-stack' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cnotin 'throwing','scenery','air-wall','horse','horse-reopen','wolf','wolf-reopen' -and !($currentPhase -ceq 'display' -and $name -ceq 'outfit') -and !($currentPhase -ceq 'volley-reopen' -and $name -ceq 'landed') -and !($currentPhase -cin 'chain','chain-stack' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
         !($currentPhase -ceq 'creeper' -and $name -cin 'chain','clear')) -or
       $image.hud_pixels -lt 1000 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or

@@ -47,7 +47,7 @@ final class GameplayMobActions {
         var eye=ray.origin();var end=eye.add(ray.direction().multiply(range));
         var hit=ProjectileUtil.raycast(player,eye,end,new Box(eye,end).expand(1),
                 mob->mob!=player.getVehicle()&&(mob instanceof MobEntity&&mob.getType()!=EntityType.ENDER_DRAGON||
-                        mob instanceof LeashKnotEntity||GameplayCartActions.supported(mob))&&mob.isAlive()&&
+                        mob instanceof LeashKnotEntity||GameplayDecorations.entity(mob)||GameplayCartActions.supported(mob))&&mob.isAlive()&&
                     !mob.isInvisible()&&!mob.isSpectator()&&mob.canHit()&&mob.getWorld()==world&&
                     surface.containsFeet(mob.getX(),mob.getZ(),.0001)&&
                     mob.getY()>=surface.heightAt(mob.getX(),mob.getZ())-.6&&

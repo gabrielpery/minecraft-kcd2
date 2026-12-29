@@ -6,6 +6,10 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Armour stands and frames](GAMEPLAY_SESSION.md#armour-stands-and-frames)
+and [leads and name tags](GAMEPLAY_SESSION.md#leads-and-name-tags)
+passed the standalone Survival save, reload and item recovery tests.
+
 [Wolves and armadillos](PROGRESS.md#wolves-and-armadillos) passed the
 standalone Survival walks, crafting, travel, defence and reload checks.
 The latest standalone 48-start movement run after the shared host signal

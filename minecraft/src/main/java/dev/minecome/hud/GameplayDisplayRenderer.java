@@ -2,6 +2,7 @@ package dev.minecome.hud;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayChunks;
+import dev.minecome.gameplay.GameplayDecorations;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.VertexConsumerProvider;
@@ -10,6 +11,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.decoration.LeashKnotEntity;
 import net.minecraft.util.TypeFilter;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,14 +19,16 @@ import java.util.List;
 /** Stationary vanilla decorations. Yarn 1.21.1+build.3:
  * LeashKnotEntity.updateAttachmentPosition 0..104 sets the exact fence
  * centre. LeashKnotEntityRenderer draws the knot. EntityRenderer.render
- * 1..36 already submits each lead once with its animal. */
+ * 1..36 already submits each lead once with its animal. Item frames
+ * have a fixed attachment. Armour stands can fall and need the normal
+ * interpolation from WorldRenderer.renderEntity. */
 final class GameplayDisplayRenderer {
     private static final int LIMIT=128;
     private static final double RANGE=48;
     private GameplayDisplayRenderer(){}
 
     static boolean supported(Entity entity){
-        return entity instanceof LeashKnotEntity;
+        return entity instanceof LeashKnotEntity||GameplayDecorations.entity(entity);
     }
 
     static List<Entity> collect(MinecraftClient c,Vec3d eye,GroundSurface ground){
@@ -49,7 +53,11 @@ final class GameplayDisplayRenderer {
         int count=0;
         var dispatcher=c.getEntityRenderDispatcher();
         for(var e:rows){
-            if(!Float.isFinite(e.getYaw()))continue;
+            double x=MathHelper.lerp(delta,e.lastRenderX,e.getX());
+            double y=MathHelper.lerp(delta,e.lastRenderY,e.getY());
+            double z=MathHelper.lerp(delta,e.lastRenderZ,e.getZ());
+            float yaw=MathHelper.lerp(delta,e.prevYaw,e.getYaw());
+            if(!Float.isFinite(yaw)||!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z))continue;
             // EntityRenderDispatcher.render 0..75 applies this offset before
             // dispatch. The extra shadow pass would use the hidden world.
             var renderer=dispatcher.getRenderer(e);
@@ -57,8 +65,8 @@ final class GameplayDisplayRenderer {
             if(offset==null||!Double.isFinite(offset.lengthSquared()))continue;
             matrices.push();
             try{
-                matrices.translate(e.getX()-eye.x+offset.x,e.getY()-eye.y+offset.y,e.getZ()-eye.z+offset.z);
-                renderer.render(e,e.getYaw(),delta,matrices,vertices,dispatcher.getLight(e,delta));count++;
+                matrices.translate(x-eye.x+offset.x,y-eye.y+offset.y,z-eye.z+offset.z);
+                renderer.render(e,yaw,delta,matrices,vertices,dispatcher.getLight(e,delta));count++;
             }finally{matrices.pop();}
         }
         return count;

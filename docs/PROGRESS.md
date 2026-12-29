@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-29
 
+## Armour stands and item frames
+
+The world renderer now submits armour stands and both item frames
+through Minecraft's own entity renderers, including when no blocks are
+in the view. Interactions use the confirmed eye ray. The server receives
+the exact hit on the stand for slot selection.
+
+- `gameplay-display-20261229-074931-3d1c42dfd1224e68969b454b280abc86` placed a
+  stand on flat ground. World pixels showed the helmet, boots, rotated
+  diamond and the apple in the glow frame.
+- `gameplay-display-20261229-075132-0f024a0533fc46e3a83369c70d7acbf6` kept an
+  unsupported frame in inventory, settled the stand on a 0.375 m rise
+  and passed the same save check. All three UUIDs and the rotation
+  persisted. Two different empty-hand hits retrieved the helmet and
+  boots. The diamond and frame returned once each, both supports intact.
+
+These are real standalone Survival tests. The KCD2 projection of the
+new models has not been checked.
+
 ## Leads and name tags
 
 Right-clicking an animal with a lead or renamed name tag now uses

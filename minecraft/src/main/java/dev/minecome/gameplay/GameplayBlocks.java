@@ -183,6 +183,7 @@ public final class GameplayBlocks {
     private final GameplayFoodUse foodUse=new GameplayFoodUse();
     private final GameplayShieldUse shieldUse=new GameplayShieldUse();
     private final GameplayMobActions mobs=new GameplayMobActions();
+    private final GameplayDecorations decorations=new GameplayDecorations();
     private final GameplayCartActions carts=new GameplayCartActions();
     private boolean equipmentPress;
     private long endedAttackAt,finalStrikeAt;
@@ -453,21 +454,32 @@ public final class GameplayBlocks {
     }
     private boolean mobPress(MinecraftClient c,boolean attack,GameplayCombat combat){
         boolean cart=!attack&&c.player!=null&&GameplayCartActions.type(c.player.getMainHandStack())!=null;
+        boolean display=!attack&&c.player!=null&&GameplayDecorations.item(c.player.getMainHandStack());
         boolean egg=!attack&&c.player!=null&&c.player.getMainHandStack().getItem() instanceof net.minecraft.item.SpawnEggItem;
         if(!actions||pending!=null||left||!freshClientOwner(c)||c.interactionManager==null||
                 c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||!c.player.isAlive()||c.player.isSpectator()||
                 c.player.currentScreenHandler!=c.player.playerScreenHandler)
-            return cart?carts.refuse("not_ready"):egg&&mobs.refuse("not_ready");
+            return display?decorations.refuse("not_ready"):cart?carts.refuse("not_ready"):egg&&mobs.refuse("not_ready");
         var hit=GameplayMobActions.target(c.world,c.player,surface,aim,-1);
         if(hit!=null){
             if(!attack&&combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return mobs.refuse("actor_in_front");
             if(attack)suspendItems(c);
+            if(GameplayDecorations.entity(hit.getEntity()))return decorations.interact(c,hit,attack);
+            if(display)return decorations.refuse("mob_in_front");
             if(GameplayCartActions.supported(hit.getEntity()))return carts.interact(c,hit.getEntity(),attack);
             return cart?carts.refuse("mob_in_front"):mobs.interact(c,hit,attack);
         }
         if(!attack&&mobs.canHitch(c.player)&&mobs.hitch(c,pickTarget(c,combat)))return true;
         if(cart&&!blockUseTarget(c))return carts.place(c,surface,pickTarget(c,combat));
-        if(!egg||blockUseTarget(c))return false;
+        if(!(egg||display)||blockUseTarget(c))return false;
+        if(display){
+            if(aim==null||c.player.isUsingItem())return decorations.refuse("no_target");
+            if(combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return decorations.refuse("actor_in_front");
+            Selection support;
+            try{support=select(c.world,c.player,aim,1,build.states.keySet());}
+            catch(IllegalArgumentException rejected){return decorations.refuse(rejected.getMessage());}
+            return decorations.place(c,surface,support.hit(),support.ground());
+        }
         if(aim==null||c.player.isUsingItem())return mobs.refuse("no_egg_target");
         if(combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return mobs.refuse("actor_in_front");
         Selection chosen;
@@ -2345,7 +2357,7 @@ public final class GameplayBlocks {
         j.addProperty("rod_casts",rodCasts);j.addProperty("rod_retrievals",rodRetrievals);j.addProperty("rod_refusals",rodRefusals);
         j.addProperty("throw_uses",throwUses);j.addProperty("throw_refusals",throwRefusals);
         j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
-        j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);carts.evidence(j);
+        j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);carts.evidence(j);decorations.evidence(j);
         j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);
         j.addProperty("water_flows",waterFlows);
         j.addProperty("lava_pours",lavaPours);j.addProperty("lava_pickups",lavaPickups);
