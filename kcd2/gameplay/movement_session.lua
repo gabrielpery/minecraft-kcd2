@@ -173,21 +173,42 @@ local function safe(s,p)
  return nil
 end
 local function inside(p,v,margin) local b=p.bounds;return vector(v) and v.x>=b[1]-margin and v.x<=b[2]+margin and v.y>=b[3]-margin and v.y<=b[4]+margin and v.z>=b[5]-margin and v.z<=b[6]+margin end
--- Same inspected RayWorldIntersection signature and hit validation as
--- probes/aim_probe.lua; the second ent_terrain ray classifies ground placement.
-local function aim_sample(s)
+-- Same inspected sources as terrain_session.lua and probes/aim_probe.lua:
+-- kcd2-mod-docs 9cb0675 script_bind_2025_01_14, CScriptBindPhysics__
+-- RayWorldIntersection@IFunctionHandler__.html:107 and installed Data/Scripts.pak
+-- Cloth.lua:82 (ent_static), PressurizedObject.lua:308-310 (range, skip ID, hits).
+local function wall_contact(hits,count,nearest,direction)
+ if not nearest or nearest<.10 or nearest>4.5 then return end
+ local contact
+ for i=1,count do
+  local h=hits[i]
+  -- The native array need not be sorted. A second contact within the
+  -- position tolerance could be a different face, actor or obstruction.
+  if h.dist<=nearest+.01 then
+   if h.dist~=nearest or contact or h.entity~=nil then return end
+   local n=copy(h.normal)
+   if not n or math.abs(dot(n,n)-1)>.0001 or math.abs(n.z)>.20 or
+    math.max(math.abs(n.x),math.abs(n.y))<.94 or dot(direction,n)>-.15 then return end
+   contact={pos=copy(h.pos),normal=n}
+  end
+ end
+ return contact
+end
+local function aim_sample(p,s)
  local unknown={known=false,distance=-1,terrain_hit=false};local began=clock()
- if not began or not Physics or type(Physics.RayWorldIntersection)~='function' then return unknown end
+ local trace=field(Physics,'RayWorldIntersection')
+ if not began or type(trace)~='function' then return unknown end
  -- The camera guard permits small length error; ray distances are metres, so
  -- publish and intersect the same exactly normalized direction.
  local origin=s.eye or s.camera;local direction=unit(s.aim_direction or s.forward)
  if not direction then return unknown end
  if not s.aim_direction then s.forward=direction end
- local function ray(mask)
+ local all_mask,terrain_mask,static_mask=ent_all,ent_terrain,ent_static
+ local function read_ray(mask)
   if not finite(mask) or mask<=0 or mask>2147483647 or mask~=math.floor(mask) then return nil end
   local hits={};local d=scale(direction,4.5)
-  local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),d,16,mask,s.id,nil,hits)
-  if not ok or not finite(count) or count<0 or count>=16 or count~=math.floor(count) then return nil end
+  local count=trace(copy(origin),d,16,mask,s.id,nil,hits)
+  if not finite(count) or count<0 or count>=16 or count~=math.floor(count) then return nil end
   local nearest=-1
   for i=1,16 do local h=hits[i]
    if i>count then if h~=nil then return nil end
@@ -198,12 +219,46 @@ local function aim_sample(s)
     if nearest<0 or h.dist<nearest then nearest=h.dist end
    end
   end
-  if hits[17]~=nil then return nil end;return nearest
+  if hits[17]~=nil then return nil end
+  -- Keep ordinary distance and terrain classification independent of
+  -- stricter wall evidence. Never trust a sparse or extended hit array.
+  for key in pairs(hits)do
+   if not finite(key) or key<1 or key>count or key~=math.floor(key) then return nearest end
+  end
+  return nearest,hits,count
  end
- local all,terrain=ray(ent_all),ray(ent_terrain);local ended=clock()
+ local function ray(mask)
+  local ok,nearest,hits,count=pcall(read_ray,mask)
+  if ok then return nearest,hits,count end
+ end
+ local all,hits,count=ray(all_mask)
+ local terrain,ground=ray(terrain_mask);local ended=clock()
  if all==nil or terrain==nil or not ended or ended<began or ended-began>.25 or s.entity~=player or field(s.entity,'id')~=s.id then return unknown end
  if terrain>=0 and (all<0 or terrain<all-.03) then return unknown end
- return {known=true,distance=all,terrain_hit=terrain>=0 and math.abs(terrain-all)<=.03}
+ local aim={known=true,distance=all,terrain_hit=terrain>=0 and math.abs(terrain-all)<=.03}
+ if aim.terrain_hit or (terrain>=0 and terrain<=all+.03) or all<.10 or not hits or not ground or not finite(static_mask) or
+  static_mask<1 or static_mask>=all_mask or static_mask~=math.floor(static_mask) or math.floor(terrain_mask/static_mask)%2~=0 or
+  math.floor(all_mask/static_mask)%2~=1 then return aim end
+ local bit=static_mask;while bit%2==0 do bit=bit/2 end
+ if bit~=1 then return aim end
+ local function owned()
+  return state.active==p and not p.stopping and p.entity==s.entity and p.id==s.id and
+   player==s.entity and field(player,'id')==s.id and ent_all==all_mask and ent_terrain==terrain_mask and
+   ent_static==static_mask and field(Physics,'RayWorldIntersection')==trace
+ end
+ local function verified_wall()
+  local first=wall_contact(hits,count,all,direction)
+  if not first or not owned() or began<p.last_clock or ended>=p.deadline then return end
+  local d,scenery,n=ray(static_mask)
+  if not scenery or math.abs(d-all)>.01 then return end
+  local second=wall_contact(scenery,n,d,direction)
+  if not second or distance(first.pos,second.pos)>.01 or distance(first.normal,second.normal)>.01 then return end
+  local t=clock()
+  if t and t>=ended and t-began<=.25 and t<p.deadline and owned() then return first.normal end
+ end
+ local ok,n=pcall(verified_wall)
+ if ok then aim.wall_normal=n end
+ return aim
 end
 local function emit(p,event,result,s,seq)
  if not System or type(System.LogAlways)~='function' then return false end
@@ -211,7 +266,8 @@ local function emit(p,event,result,s,seq)
   ..',"active":'..tostring(not p.terminal)..',"pose_seq":'..number(p.sequence or 0)..',"applied_seq":'..number(p.applied or 0)..',"writes":'..number(p.writes or 0)
   ..',"sampled_engine_seconds":'..number(clock())..',"player":'..vec(s and s.position)..',"camera":'..vec(s and s.camera)..',"forward":'..vec(s and s.forward)..',"up":'..vec(s and s.up)..',"fov":'..number(s and s.fov)
   ..(p.allow_perspective and (',"perspective":'..number(s and s.perspective)..',"eye":'..vec(s and s.eye)..',"aim_direction":'..vec(s and s.aim_direction)..',"camera_forward":'..vec(s and s.camera_forward)..',"camera_up":'..vec(s and s.camera_up)) or '')
-  ..(s and s.aim and (',"aim":{"known":'..tostring(s.aim.known)..',"distance":'..number(s.aim.distance)..',"terrain_hit":'..tostring(s.aim.terrain_hit)..',"range":4.5}') or '')
+  ..(s and s.aim and (',"aim":{"known":'..tostring(s.aim.known)..',"distance":'..number(s.aim.distance)..',"terrain_hit":'..tostring(s.aim.terrain_hit)..',"range":4.5'
+   ..(s.aim.wall_normal and (',"wall_normal":'..vec(s.aim.wall_normal)) or '')..'}') or '')
   ..',"camera_basis_valid":'..tostring(s~=nil and normal(s,p))..',"camera_override_changed":'..tostring(p.camera_attempted==true)..',"camera_restored":'..tostring(p.camera_restored==true)..',"camera_reset_attempts":'..number(p.reset_attempts or 0)..',"timers_cancelled":'..tostring(p.timers_cancelled==true)..',"position_restored":false,"control_state_changed":false}'
  if p.allow_perspective then t=t:sub(1,-2)..',"body_visible_baseline_owned":true,"body_hidden":'..tostring(p.body_hidden==true)..',"body_restore_dispatched":'..tostring(p.body_restore_dispatched==true)..',"body_draw_calls":'..number(p.body_draw_calls or 0)..'}' end
  if p.allow_perspective then local g=p.camera_geometry;t=t:sub(1,-2)..',"camera_collision_generation":'..number(g and g.generation or 0)..',"camera_collision_required":'..number(p.latest and p.latest.camera_generation or 0)..',"camera_collision_complete":'..tostring(g~=nil and g.complete==true)..',"camera_collision_boxes":'..number(g and #g.boxes or 0)..',"camera_collision_distance":'..number(p.camera_owned_distance or 0)..'}' end
@@ -455,7 +511,7 @@ local function admit_view(p,s)
 end
 local function sample_view(p,s,request)
  local admitted=admit_view(p,s);if not admitted then return false end
- if request.with_aim then admitted.aim=aim_sample(admitted) end
+ if request.with_aim then admitted.aim=aim_sample(p,admitted) end
  return emit(p,'view','sampled',admitted,request.seq)
 end
 local function update_camera(p,t,head)

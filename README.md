@@ -43,7 +43,9 @@ Play streams terrain as you travel. If movement stalls, a short message above
 the hotbar explains the limit. Keep holding a movement key to resume as new
 ground loads. The mouse wheel selects hotbar slots in the world and scrolls
 the inventory when a screen is open. Middle-click a highlighted block to
-[pick it](docs/GAMEPLAY_SESSION.md#pick-block). Minecraft sound
+[pick it](docs/GAMEPLAY_SESSION.md#pick-block). You can also place a solid
+cube against a [verified wall surface](docs/GAMEPLAY_SESSION.md#building-against-walls)
+in the experimental building path. Minecraft sound
 effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
 silence the guest for one session. The launcher leaves KCD2 audio alone.
 

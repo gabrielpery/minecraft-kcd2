@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Wall placement](GAMEPLAY_SESSION.md#building-against-walls) passed with
+recorded Minecraft cells and simulated static contacts. Check for an
+optional `wall_normal` in the v3 aim at a flat, close KCD2 wall. The new
+Lua module loads per session. A native actor or ambiguous hit should leave
+the field absent.
+
 [Pick Block](GAMEPLAY_SESSION.md#pick-block) uses middle-click in the
 world. Both launchers found the new add-on. The client and server agreed
 in Survival and Creative. Physical middle-click still needs a live check.

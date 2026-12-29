@@ -313,6 +313,32 @@ namespace MineCome.Probes {
         }
         public static byte[] Encode(System.Collections.IDictionary fields) =>
             JsonSerializer.SerializeToUtf8Bytes(fields);
+        static double WallNumber(object value) => value switch {
+            long n => n,
+            double d when double.IsFinite(d) => d,
+            _ => throw new FormatException("Invalid gameplay wall number.")
+        };
+        static (double x,double y,double z) WallVector(object value) {
+            if (value is not Dictionary<string,object> v || v.Count != 3 ||
+                !v.TryGetValue("x",out var vx) || !v.TryGetValue("y",out var vy) || !v.TryGetValue("z",out var vz))
+                throw new FormatException("Invalid gameplay wall vector.");
+            double x=WallNumber(vx), y=WallNumber(vy), z=WallNumber(vz);
+            if (Math.Abs(x*x+y*y+z*z-1)>.01) throw new FormatException("Expected unit gameplay wall vector.");
+            return (x,y,z);
+        }
+        // Keep the native axes. Contact must oppose the eye ray, even when
+        // the perspective camera is looking back towards the player.
+        public static object CheckedWallNormal(Dictionary<string,object> aim,object direction) {
+            var normal=aim["wall_normal"];
+            var n=WallVector(normal);
+            var d=WallVector(direction);
+            double distance=WallNumber(aim["distance"]);
+            if (aim["known"] is not true || aim["terrain_hit"] is not false || distance<.1 || distance>4.5 ||
+                Math.Abs(n.z)>.2 || Math.Max(Math.Abs(n.x),Math.Abs(n.y))<.94 ||
+                n.x*d.x+n.y*d.y+n.z*d.z>-.15)
+                throw new FormatException("Invalid gameplay wall contact.");
+            return normal;
+        }
         // The direct channel carries both the look vector and the camera aim.
         // Bind them to the same immutable request. Publication is still gated
         // on the worker accepting the HTTP response and checking the game log.
@@ -352,7 +378,14 @@ namespace MineCome.Probes {
                 if(Check(r,run,seq)!=seq||utc_ms<=0)
                     throw new FormatException("Stale gameplay camera frame.");
                 var aim=(Dictionary<string,object>)r["aim"];
-                var a=JsonSerializer.SerializeToUtf8Bytes(new{
+                // Do not allocate a second container or emit a null field on ordinary frames.
+                var a=aim.ContainsKey("wall_normal") ? JsonSerializer.SerializeToUtf8Bytes(new{
+                    schema=3,kind="minecome_gameplay_aim_v3",run,world_id,patch_run,patch_sha256,
+                    target_pid,target_start_filetime,seq,utc_ms,origin=r["eye"],direction=r["aim_direction"],
+                    range=aim["range"],known=aim["known"],distance=aim["distance"],terrain_hit=aim["terrain_hit"],
+                    camera_origin=r["camera"],camera_direction=r["camera_forward"],camera_up=r["camera_up"],
+                    vertical_fov=r["fov"],perspective=r["perspective"],wall_normal=CheckedWallNormal(aim,r["aim_direction"])
+                }) : JsonSerializer.SerializeToUtf8Bytes(new{
                     schema=3,kind="minecome_gameplay_aim_v3",run,world_id,patch_run,patch_sha256,
                     target_pid,target_start_filetime,seq,utc_ms,origin=r["eye"],direction=r["aim_direction"],
                     range=aim["range"],known=aim["known"],distance=aim["distance"],terrain_hit=aim["terrain_hit"],

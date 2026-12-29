@@ -542,6 +542,9 @@ function Get-GameplayMovementWorker {
             if($WorldBlocks){
                 $aim.schema=3;$aim.kind='minecome_gameplay_aim_v3';$aim.origin=$Receipt.eye;$aim.direction=$Receipt.aim_direction
                 $aim.camera_origin=$Receipt.camera;$aim.camera_direction=$Receipt.camera_forward;$aim.camera_up=$Receipt.camera_up;$aim.vertical_fov=$Receipt.fov;$aim.perspective=$Receipt.perspective
+                if($Receipt -is [Collections.Generic.Dictionary[string,object]] -and $Receipt.aim.ContainsKey('wall_normal')){
+                    $aim.wall_normal=[MineCome.Probes.GameplayCameraReply]::CheckedWallNormal($Receipt.aim,$Receipt.aim_direction)
+                }
             }
             if($Receipt -is [Collections.Generic.Dictionary[string,object]]){return ,[MineCome.Probes.GameplayCameraReply]::Encode($aim)}
             return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $aim -Depth 5 -Compress))
@@ -740,6 +743,11 @@ function Get-GameplayMovementWorker {
                     if($m.Groups[1].Value -ceq 'Terrain'){if($TerrainState){Accept-GameplayTerrainReceipt $TerrainState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
                     if($m.Groups[1].Value -ceq 'Combat'){if($CombatState){Accept-GameplayCombatReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
                     if($m.Groups[1].Value -ceq 'Incoming'){if($CombatState){Accept-GameplayIncomingReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
+                    # A wall in the log fallback uses the same strict scalar and duplicate-key
+                    # checks as SaveXML. Keep ordinary and legacy log packets on their old path.
+                    if($WorldBlocks -and $r.event -ceq 'view' -and $r.aim.PSObject.Properties['wall_normal']){
+                        $r=[MineCome.Probes.GameplayCameraReply]::Decode($m.Groups[2].Value)
+                    }
                     $result.Add($r)
                 }
                 $cursor.Position+=$lf+1

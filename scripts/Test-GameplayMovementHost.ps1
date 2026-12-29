@@ -409,6 +409,32 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         $look.schema -eq 1 -and $look.forward.y -eq 1 -and $look.up.z -eq 1 -and $look.utc_ms -eq $target.utc_ms -and
         $look.seq -eq 2 -and $target.seq -eq 2 -and $look.target_start_filetime -is [string] -and
         $look.target_start_filetime -ceq $identity.Start -and $look.patch_sha256 -ceq $identity.PatchHash) 'Direct view and aim disagree.'
+    Require (!$target.PSObject.Properties['wall_normal']) 'An ordinary aim acquired a wall field.'
+    $normal='{"x":0.0,"y":1,"z":0}'
+    $wallJson=$cameraJson.Replace('"distance":-1','"distance":0.1,"wall_normal":'+$normal)
+    foreach($sample in @($wallJson,$wallJson.Replace('0.1,','4.5,').Replace($normal,'{"x":0.2,"y":0.96,"z":-0.2}'))){
+        $wallPair=$pairer.Pack($codec::Decode($sample),2,$now)
+        $wall=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($wallPair.AimBytes))
+        Require ($wall.schema -eq 3 -and $wall.wall_normal.y -eq ($sample|ConvertFrom-Json).aim.wall_normal.y -and
+            $wall.wall_normal.z -eq ($sample|ConvertFrom-Json).aim.wall_normal.z -and
+            [Text.Encoding]::UTF8.GetString($wallPair.ViewBytes) -ceq [Text.Encoding]::UTF8.GetString($pair.ViewBytes)) 'Native wall axes or paired view changed.'
+        $passed++
+    }
+    foreach($badNormal in @('null','false','[]','{"x":0,"y":1}','{"x":0,"y":1,"z":0,"w":0}',
+        '{"x":0,"y":1,"z":0,"x":0}','{"x":0,"y":"1","z":0}','{"x":0,"y":true,"z":0}',
+        '{"x":0,"y":1e400,"z":0}','{"x":0,"y":0.99,"z":0}','{"x":0,"y":1.01,"z":0}',
+        '{"x":0,"y":0.97,"z":0.24}','{"x":0.6,"y":0.8,"z":0}','{"x":0,"y":-1,"z":0}',
+        '{"x":0.99,"y":0.14,"z":0}')){
+        Refuses {$pairer.Pack($codec::Decode($wallJson.Replace($normal,$badNormal)),2,$now)}
+        $passed++
+    }
+    foreach($badWall in @($wallJson.Replace('"known":true','"known":false'),$wallJson.Replace('"known":true','"known":1'),
+        $wallJson.Replace('"terrain_hit":false','"terrain_hit":true'),$wallJson.Replace('"terrain_hit":false','"terrain_hit":0'),
+        $wallJson.Replace('0.1,','0.099,'),$wallJson.Replace('0.1,','4.501,'),$wallJson.Replace('0.1,','"1",'),
+        $wallJson.Replace('"y":-1','"y":"-1"'))){
+        Refuses {$pairer.Pack($codec::Decode($badWall),2,$now)}
+        $passed++
+    }
     Refuses {$pairer.Pack($directReply,3,$now)}
     Refuses {$pairer.Pack($codec::Decode($cameraJson.Replace($identity.Run,('f'*32))),2,$now)}
     Refuses {$pairer.Pack($codec::Decode($cameraJson.Replace('"seq":2','"seq":"2"')),2,$now)}
@@ -1128,6 +1154,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 }
             }
             $r.aim=@{range=4.5;known=$true;distance=2.5;terrain_hit=$true}
+            if($Context.FixtureWall){$r.aim.terrain_hit=$false;$r.aim.wall_normal=@{x=-1.;y=0.;z=0.}}
             switch($Context.FixtureFault){
                 'perspective' {$r.perspective=3}
                 'mode_type' {$r.perspective='1'}
@@ -1322,6 +1349,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # Run the production worker in all three requested perspectives. Deliberately
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
+        @{Perspective=2;Fault='';Wall=$true},@{Perspective=1;Fault='';Memory=$true;Wall=$true},
+        @{Perspective=2;Fault='direct_memory';Memory=$true;Wall=$true},
         @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},@{Perspective=0;Fault='riptide_depart'},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
@@ -1380,6 +1409,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
@@ -1611,7 +1641,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             }
             Require ($aim.origin.x -eq 1 -and $aim.origin.y -eq 2 -and $aim.origin.z -eq 4.62 -and $aim.direction.x -eq 1 -and $aim.direction.y -eq 0) 'Interaction ray did not retain the player eye.'
             Require ($aim.camera_origin.y -eq -1 -and $aim.camera_direction.y -eq -1 -and $aim.camera_up.z -eq 1 -and $aim.vertical_fov -eq 1.2) 'Third-person render camera basis differs.'
-            Require ($view.forward.y -eq 1 -and $view.up.z -eq 1 -and $aim.range -eq 4.5 -and $aim.known -and $aim.distance -eq 2.5 -and $aim.terrain_hit) 'Movement direction or native occlusion was lost.'
+            Require ($view.forward.y -eq 1 -and $view.up.z -eq 1 -and $aim.range -eq 4.5 -and $aim.known -and $aim.distance -eq 2.5) 'Movement direction or native occlusion was lost.'
+            if($context.FixtureWall){
+                Require (!$aim.terrain_hit -and $aim.wall_normal.x -eq -1 -and $aim.wall_normal.y -eq 0 -and $aim.wall_normal.z -eq 0) 'WorldBlocks publication lost the native wall normal.'
+            }else{Require ($aim.terrain_hit -and !$aim.PSObject.Properties['wall_normal']) 'Terrain aim incorrectly advertised a wall.'}
             if($case.Fault -eq 'assembly'){
                 Require ($shared['FixtureEarlyAimCount'] -ge 2) 'A camera received during pose assembly was queued behind the synchronous pose dispatch.'
             }

@@ -16,9 +16,10 @@ import java.util.concurrent.TimeUnit;
 /** Latest exact native camera/ray sample. File work never runs on a game tick. */
 public final class GameplayAimReader implements AutoCloseable {
     private static final Set<String> KEYS=Set.of("schema","kind","run","world_id","patch_run","patch_sha256","target_pid","target_start_filetime","seq","utc_ms","origin","direction","range","known","distance","terrain_hit");
-    private static final Set<String> VIEW_KEYS,PERSPECTIVE_KEYS;
+    private static final Set<String> VIEW_KEYS,PERSPECTIVE_KEYS,WALL_KEYS;
     static{var keys=new java.util.HashSet<>(KEYS);keys.add("up");keys.add("vertical_fov");VIEW_KEYS=Set.copyOf(keys);
-        keys=new java.util.HashSet<>(KEYS);keys.addAll(Set.of("camera_origin","camera_direction","camera_up","vertical_fov","perspective"));PERSPECTIVE_KEYS=Set.copyOf(keys);}
+        keys=new java.util.HashSet<>(KEYS);keys.addAll(Set.of("camera_origin","camera_direction","camera_up","vertical_fov","perspective"));PERSPECTIVE_KEYS=Set.copyOf(keys);
+        keys.add("wall_normal");WALL_KEYS=Set.copyOf(keys);}
     private final Path file;private final HudInputProtocol.Identity identity;private final GroundSurface surface;private final String worldId;
     private volatile GameplayBlocks.Aim latest;private volatile String failure;private volatile boolean closing;
     private volatile WatchService changeWatch;
@@ -67,7 +68,8 @@ public final class GameplayAimReader implements AutoCloseable {
                     if(seq<=sequence||time<utc)throw new IOException("Aim snapshot sequence regressed");sequence=seq;utc=time;previous=bytes;
                     var p=vector(value.getAsJsonObject("origin"));var d=vector(value.getAsJsonObject("direction"));
                     var cameraOrigin=schema==3?position(vector(value.getAsJsonObject("camera_origin"))):position(p);
-                    var aim=new GameplayBlocks.Aim(time,System.nanoTime(),position(p),direction(d),value.get("range").getAsDouble(),value.get("known").getAsBoolean(),value.get("distance").getAsDouble(),value.get("terrain_hit").getAsBoolean(),cameraOrigin);
+                    var aim=new GameplayBlocks.Aim(time,System.nanoTime(),position(p),direction(d),value.get("range").getAsDouble(),value.get("known").getAsBoolean(),value.get("distance").getAsDouble(),value.get("terrain_hit").getAsBoolean(),cameraOrigin,
+                            value.has("wall_normal")?direction(vector(value.getAsJsonObject("wall_normal"))):null);
                     if(worldBlocks){
                         var cameraDirection=schema==3?direction(vector(value.getAsJsonObject("camera_direction"))):aim.direction();
                         var up=direction(vector(value.getAsJsonObject(schema==3?"camera_up":"up")));
@@ -97,7 +99,8 @@ public final class GameplayAimReader implements AutoCloseable {
         try(var r=new JsonReader(new StringReader(text))){
             r.setLenient(false);var j=object(r,0);
             long schema=integer(j,"schema");boolean view=schema>=2;
-            if(r.peek()!=JsonToken.END_DOCUMENT||!j.keySet().equals(schema==3?PERSPECTIVE_KEYS:view?VIEW_KEYS:KEYS)||(schema!=1&&schema!=2&&schema!=3)||!string(j,"kind").equals("minecome_gameplay_aim_v"+schema)||
+            var fields=schema==3?(j.has("wall_normal")?WALL_KEYS:PERSPECTIVE_KEYS):view?VIEW_KEYS:KEYS;
+            if(r.peek()!=JsonToken.END_DOCUMENT||!j.keySet().equals(fields)||(schema!=1&&schema!=2&&schema!=3)||!string(j,"kind").equals("minecome_gameplay_aim_v"+schema)||
                 !string(j,"run").equals(id.run())||!string(j,"world_id").equals(world)||!string(j,"patch_run").equals(surface.run())||!string(j,"patch_sha256").equals(surface.sha256())||
                 integer(j,"target_pid")!=id.targetPid()||!string(j,"target_start_filetime").equals(Long.toUnsignedString(id.targetStart())))throw new IOException("Aim identity differs");
             long seq=integer(j,"seq"),utc=integer(j,"utc_ms");double range=number(j,"range"),hit=number(j,"distance");
@@ -115,12 +118,15 @@ public final class GameplayAimReader implements AutoCloseable {
                     if(perspective==0&&(separation>.010000001||cameraDirection.dotProduct(direction)<.999))throw new IOException("First-person camera differs from interaction eye");
                 }
             }
-            boolean known=bool(j,"known"),terrain=bool(j,"terrain_hit");if(!known&&hit!=-1||terrain&&(!known||hit<0))throw new IOException("Aim terrain classification invalid");return j;
+            boolean known=bool(j,"known"),terrain=bool(j,"terrain_hit");if(!known&&hit!=-1||terrain&&(!known||hit<0))throw new IOException("Aim terrain classification invalid");
+            if(j.has("wall_normal")&&!GameplayWall.valid(known,terrain,hit,direction(direction),
+                    direction(vector(j.getAsJsonObject("wall_normal")))))throw new IOException("Invalid static wall evidence");
+            return j;
         }catch(RuntimeException e){throw new IOException("Invalid aim JSON",e);}
     }
     private static JsonObject object(JsonReader r,int depth)throws IOException{
         if(depth>1)throw new IOException("Aim nesting");var j=new JsonObject();r.beginObject();int fields=0;
-        while(r.hasNext()){String key=r.nextName();if(j.has(key)||++fields>21)throw new IOException("Duplicate/excess aim fields");
+        while(r.hasNext()){String key=r.nextName();if(j.has(key)||++fields>22)throw new IOException("Duplicate/excess aim fields");
             JsonElement v=switch(r.peek()){
                 case BEGIN_OBJECT -> object(r,depth+1);
                 case STRING -> new JsonPrimitive(r.nextString());

@@ -109,7 +109,11 @@ public final class GameplayBlocks {
     private long mealPlan;
     private int mealUses;
     public record Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
-                      boolean obstructionKnown,double obstructionDistance,boolean terrainHit,Vec3d cameraOrigin) {
+                      boolean obstructionKnown,double obstructionDistance,boolean terrainHit,Vec3d cameraOrigin,Vec3d wallNormal) {
+        public Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
+                boolean obstructionKnown,double obstructionDistance,boolean terrainHit,Vec3d cameraOrigin){
+            this(capturedUtcMs,observedAtNanos,origin,direction,range,obstructionKnown,obstructionDistance,terrainHit,cameraOrigin,null);
+        }
         public Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
                 boolean obstructionKnown,double obstructionDistance,boolean terrainHit){
             this(capturedUtcMs,observedAtNanos,origin,direction,range,obstructionKnown,obstructionDistance,terrainHit,origin);
@@ -118,11 +122,13 @@ public final class GameplayBlocks {
             if(origin==null||direction==null||cameraOrigin==null||!finite(origin)||!finite(direction)||!finite(cameraOrigin)||cameraOrigin.squaredDistanceTo(origin)>16.00000001||!Double.isFinite(range)||range<=0||range>4.5||
                 Math.abs(direction.lengthSquared()-1)>.01||!Double.isFinite(obstructionDistance)||obstructionDistance< -1||obstructionDistance>range||
                 (obstructionDistance<0&&obstructionDistance!=-1)||(!obstructionKnown&&obstructionDistance!=-1)||
-                (terrainHit&&(!obstructionKnown||obstructionDistance<0)))throw new IllegalArgumentException("Invalid gameplay aim");
+                (terrainHit&&(!obstructionKnown||obstructionDistance<0))||
+                (wallNormal!=null&&!GameplayWall.valid(obstructionKnown,terrainHit,obstructionDistance,direction,wallNormal)))throw new IllegalArgumentException("Invalid gameplay aim");
         }
         public boolean fresh(long utc,long now){return capturedUtcMs>0&&utc>=capturedUtcMs-50&&utc-capturedUtcMs<=300&&now>=observedAtNanos&&now-observedAtNanos<=300_000_000L;}
     }
-    private record Selection(BlockPos target,BlockHitResult hit,boolean ground,boolean lava){
+    private record Selection(BlockPos target,BlockHitResult hit,boolean ground,boolean lava,boolean wall){
+        Selection(BlockPos target,BlockHitResult hit,boolean ground,boolean lava){this(target,hit,ground,lava,false);}
         Selection(BlockPos target,BlockHitResult hit,boolean ground){this(target,hit,ground,false);}
     }
     private record Plan(long id,int action,Aim aim,Selection selection,int slot,String item,int count,boolean creative,String expectedState,
@@ -196,7 +202,7 @@ public final class GameplayBlocks {
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
     private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,finalStrike;
-    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,dropperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
+    private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,wallPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,dropperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
     private final GameplayInputTiming queueToDispatch=new GameplayInputTiming(),queueToConfirmation=new GameplayInputTiming();
@@ -563,6 +569,8 @@ public final class GameplayBlocks {
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
             case "terrain_hit_outside_capture", "outside_build_coverage_or_reach" -> "Move closer or wait for the ground to load.";
+            case "wall_angle" -> "Face the wall more directly.";
+            case "wall_cube_required" -> "Place a full block against the wall first.";
             case "occupied_target" -> "That space is occupied.";
             case "vanilla_placement_collision" -> "Check the support and leave room for the block.";
             default -> null;
@@ -706,7 +714,7 @@ public final class GameplayBlocks {
             if((powered||expectedStateMatches(pending,actual))&&(!exact||GameplayCane.agrees(actual,observed.targetState()))&&
                     pairedCellsConfirmed(client.world,pending,actual)){
                 if(pending.action()==1){
-                    places++;if(pending.selection().ground())groundPlaces++;
+                    places++;if(pending.selection().ground())groundPlaces++;else if(pending.selection().wall())wallPlaces++;
                     if(powered)poweredPlacements++;
                 }
                 else if(pending.action()==POUR){if(pending.selection().lava())lavaPours++;else waterPours++;}
@@ -891,6 +899,8 @@ public final class GameplayBlocks {
         var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,
                 action==SCOOP?RaycastContext.FluidHandling.SOURCE_ONLY:RaycastContext.FluidHandling.NONE,player));
         double distance=hit.getType()==HitResult.Type.BLOCK?hit.getPos().distanceTo(ray.origin()):-1;
+        if(worldBlocks&&action==1&&ray.wallNormal()!=null&&(distance<0||ray.obstructionDistance()<distance-.05))
+            return wallPlacement(world,player,ray,cells);
         if(distance>=0&&!terrainPrecedesBlock(action,ray,distance)){
             if(!cells.contains(cell(hit.getBlockPos()))||!supported(world.getBlockState(hit.getBlockPos())))throw new IllegalArgumentException("unowned_target");
             if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<distance-.05){
@@ -1002,6 +1012,29 @@ public final class GameplayBlocks {
         // This user-placed block can overlap the sampled slab; breaking it restores AIR.
         return new Selection(target,groundHit,true);
     }
+    private Selection wallPlacement(World world,PlayerEntity player,Aim ray,Set<GameplayBlocksLedger.Cell> cells){
+        if(!(player.getMainHandStack().getItem() instanceof BlockItem))throw new IllegalArgumentException("no_owned_block_hit");
+        var hit=GameplayWall.hit(ray);
+        var target=hit.getBlockPos();
+        validateTarget(world,player,target,1,cells);
+        if(!world.getBlockState(target).isAir()||cells.contains(cell(target)))throw new IllegalArgumentException("occupied_target");
+        if(!GameplayBlocksLedger.aboveFloor(surface,cell(target)))throw new IllegalArgumentException("terrain_covers_placement");
+        var end=ray.origin().add(ray.direction().multiply(ray.obstructionDistance()));
+        requireCameraVisibility(world,player,ray,end,cells);
+        // A repeat click must not build through a mob or a pending native actor.
+        var volume=new Box(target);
+        var path=new Box(ray.origin(),end).union(volume).expand(.01);
+        for(var entity:world.getEntitiesByClass(net.minecraft.entity.LivingEntity.class,path,
+                e->e!=player&&e.isAlive()&&!e.isSpectator())){
+            var bounds=entity.getBoundingBox();
+            if(bounds.contains(ray.origin())||bounds.raycast(ray.origin(),end).isPresent()||bounds.intersects(volume))
+                throw new IllegalArgumentException("vanilla_placement_collision");
+        }
+        // Use the same replaceable AIR contact as ground placement. No
+        // placeholder support is inserted and nothing is written into KCD2.
+        return new Selection(target,hit,false,false,true);
+    }
+
     /** Placement uses the nearest known surface. A farther Minecraft block must
      * not hide captured ground; the normal ground branch still validates its
      * coverage, height, camera visibility, reach and placement collision. */
@@ -2260,7 +2293,7 @@ public final class GameplayBlocks {
         j.addProperty("render_chunk_probes",rendered.chunkProbes());
         j.addProperty("render_state_reads",rendered.stateReads());
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
-        j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
+        j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("wall_places",wallPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("sign_uses",signUses);
         j.addProperty("bed_uses",bedUses);j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
@@ -2320,7 +2353,7 @@ public final class GameplayBlocks {
         j.addProperty("pending",pending!=null);j.addProperty("snapshot_writes",files.writes());j.addProperty("persisted_revision",files.persistedRevision());j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!left&&!right);
         j.addProperty("minecraft_blocks_removed_on_stop",0);j.addProperty("failure",failure.get()!=null?failure.get():files.failure());return j;}
     private void requireClient(MinecraftClient c){if(!c.isOnThread()||c.world!=clientWorld||c.player!=clientPlayer||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Block client owner changed");}
-    private static boolean same(Selection a,Selection b){return a.target().equals(b.target())&&a.hit().getBlockPos().equals(b.hit().getBlockPos())&&a.hit().getSide()==b.hit().getSide()&&a.ground()==b.ground()&&a.lava()==b.lava()&&a.hit().getPos().squaredDistanceTo(b.hit().getPos())<1e-8;}
+    private static boolean same(Selection a,Selection b){return a.target().equals(b.target())&&a.hit().getBlockPos().equals(b.hit().getBlockPos())&&a.hit().getSide()==b.hit().getSide()&&a.ground()==b.ground()&&a.lava()==b.lava()&&a.wall()==b.wall()&&a.hit().getPos().squaredDistanceTo(b.hit().getPos())<1e-8;}
     private static boolean sameStack(PlayerEntity p,Plan plan){return p.getInventory().selectedSlot==plan.slot()&&requestedStackMatches(p,plan);}
     private static boolean requestedStackMatches(PlayerEntity p,Plan plan){
         var stack=p.getInventory().getStack(plan.slot());
@@ -2595,6 +2628,13 @@ public final class GameplayBlocks {
                     !GameplayWater.carrier(build.states.get(cell(target)))||
                     player.getWorld().getFluidState(target).isEmpty())
                 throw new IllegalArgumentException("invalid_water_override");
+        }
+        if(selected.wall()){
+            var world=player.getWorld();var pos=selected.target();
+            if(state.hasBlockEntity()||falling(state)||!state.getFluidState().isEmpty()||
+                    !Block.isShapeFullCube(state.getOutlineShape(world,pos,ShapeContext.of(player)))||
+                    !Block.isShapeFullCube(state.getCollisionShape(world,pos,ShapeContext.of(player))))
+                throw new IllegalArgumentException("wall_cube_required");
         }
         if(floorCover(state.getBlock())){
             // A click on the host floor uses only the current sampled column.

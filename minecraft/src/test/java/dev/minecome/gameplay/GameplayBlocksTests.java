@@ -514,7 +514,37 @@ public final class GameplayBlocksTests {
         check(states.snapshot(Map.of(new GameplayBlocksLedger.Cell(near),"stone"),loaded).equals(Map.of(near,"stone")),
             "Ownership revisions while away discard all old groups");
     }
-    private static void nearestSurfaceTests(){
+    private static void wallGridTests()throws Exception{
+        var eye=new Vec3d(.5,65.62,.5);
+        for(boolean x:new boolean[]{true,false})for(int step:new int[]{-1,1}){
+            var d=x?new Vec3d(step,0,0):new Vec3d(0,0,step);
+            for(int cm=70;cm<451;cm++){
+                double distance=cm*.01;
+                var ray=new GameplayBlocks.Aim(1,1,eye,d,4.5,true,distance,false,eye,d.negate());
+                var hit=GameplayWall.hit(ray);var p=hit.getBlockPos();
+                var side=hit.getSide();
+                check((x?side.getOffsetX():side.getOffsetZ())==-step&&p.getY()==65,
+                    "Place toward the eye on all four signed axes");
+                var center=Vec3d.ofCenter(p);
+                check(Math.abs(center.subtract(eye).dotProduct(d)+.5-distance)<=.50000001,
+                    "Nearest wall grid plane");
+                check(hit.getPos().squaredDistanceTo(center)<.5&&hit.getPos().subtract(center).dotProduct(d)==.5,
+                    "Actual AIR cell contact is on the rear of the cube");
+            }
+        }
+        var east=new Vec3d(1,0,0);var west=east.negate();
+        reject(()->GameplayWall.hit(new GameplayBlocks.Aim(1,1,eye,east,4.5,true,2,false,new Vec3d(3,65.6,.5),west)),
+                "Camera behind wall cannot place through it");
+        reject(()->new GameplayBlocks.Aim(1,1,eye,east,4.5,true,2,true,eye,west),"Terrain never doubles as a wall");
+        reject(()->new GameplayBlocks.Aim(1,1,eye,east,4.5,true,2,false,eye,east),"Back face");
+        reject(()->new GameplayBlocks.Aim(1,1,eye,east,4.5,true,2,false,eye,new Vec3d(-1,Double.NaN,0)),"Nonfinite normal");
+        var oblique=new Vec3d(1,0,.8).normalize();
+        var origin=new Vec3d(.5,65.62,.64);
+        var snap=GameplayWall.hit(new GameplayBlocks.Aim(1,1,origin,oblique,4.5,true,1.95/oblique.x,false,origin,west));
+        check(snap.getBlockPos().equals(new BlockPos(1,65,1)),"Oblique ray snaps to the visible row, not the cell beyond its exit");
+    }
+    private static void nearestSurfaceTests()throws Exception{
+        wallGridTests();
         var eye=new Vec3d(0,65.62,0);var direction=new Vec3d(1,-1,0).normalize();
         var ground=new GameplayBlocks.Aim(1,1,eye,direction,4.5,true,2,true);
         check(GameplayBlocks.terrainPrecedesBlock(5,ground,3)&&!GameplayBlocks.terrainPrecedesBlock(6,ground,3),
@@ -2341,18 +2371,31 @@ public final class GameplayBlocksTests {
         var parallel=valid.deepCopy();parallel.add("camera_up",parallel.get("camera_direction").deepCopy());reject(()->GameplayAimReader.parse(parallel.toString(),id,world,SURFACE,now),"Separate camera basis must remain orthogonal");
         var huge=valid.deepCopy();huge.getAsJsonObject("camera_origin").addProperty("z",new java.math.BigDecimal("1e999"));reject(()->GameplayAimReader.parse(huge.toString(),id,world,SURFACE,now),"Nonfinite camera values rejected");
         String duplicate=valid.toString().replace("\"camera_origin\":{","\"camera_origin\":{\"x\":100,");reject(()->GameplayAimReader.parse(duplicate,id,world,SURFACE,now),"Separate camera duplicate vector keys rejected");
+        var wall=valid.deepCopy();wall.addProperty("distance",2);wall.addProperty("known",true);wall.addProperty("terrain_hit",false);
+        wall.add("wall_normal",JsonParser.parseString("{\"x\":0,\"y\":-1,\"z\":0}"));
+        GameplayAimReader.parse(wall.toString(),id,world,SURFACE,now);checks++;
+        var old=view.deepCopy();old.add("wall_normal",wall.get("wall_normal"));
+        reject(()->GameplayAimReader.parse(old.toString(),id,world,SURFACE,now),"Wall metadata requires the eye-aware camera");
+        for(String bad:List.of("null","[]","{}","{\"x\":0,\"y\":1,\"z\":0}","{\"x\":0,\"y\":-2,\"z\":0}",
+                "{\"x\":0,\"y\":-1,\"z\":0,\"actor\":1}","{\"x\":0,\"y\":-0.8,\"z\":0.6}")){
+            var invalid=wall.deepCopy();invalid.add("wall_normal",JsonParser.parseString(bad));
+            reject(()->GameplayAimReader.parse(invalid.toString(),id,world,SURFACE,now),"Invalid static contact "+bad);
+        }
+        var ground=wall.deepCopy();ground.addProperty("terrain_hit",true);
+        reject(()->GameplayAimReader.parse(ground.toString(),id,world,SURFACE,now),"Ambiguous terrain and wall");
         Path directory=Files.createDirectories(root.resolve("runtime/evidence/perspective-camera-reader"));var file=directory.resolve("gameplay-aim.json");
-        valid.addProperty("utc_ms",System.currentTimeMillis());write(file,valid);
+        wall.addProperty("utc_ms",System.currentTimeMillis());write(file,wall);
         try(var reader=new GameplayAimReader(directory,id,SURFACE,world,true)){
             long deadline=System.nanoTime()+1_000_000_000L;while(reader.worldSample()==null&&reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
             var sample=reader.worldSample();check(sample!=null&&reader.failure()==null&&sample.perspective()==1&&sample.schema()==3,"Reader imports acknowledged third-back perspective");
             check(sample.aim().equals(reader.current())&&sample.aim().origin().squaredDistanceTo(new net.minecraft.util.math.Vec3d(2.5,65.62,.5))<1e-15,"Interaction origin retains player eye rather than displaced camera");
             check(sample.view().origin().squaredDistanceTo(new net.minecraft.util.math.Vec3d(0,65.62,.5))<1e-15,"Render camera imports distinct displaced origin");
+            check(sample.aim().wallNormal().equals(new Vec3d(0,0,1)),"KCD south normal maps to positive Minecraft Z");
             check(sample.aim().cameraOrigin().equals(sample.view().origin()),"Controller visibility and renderer retain the same admitted displaced camera");
             check(sample.aim().direction().squaredDistanceTo(new net.minecraft.util.math.Vec3d(.8,0,-.6))<1e-15&&sample.view().forward().squaredDistanceTo(new net.minecraft.util.math.Vec3d(1,0,0))<1e-15,"Eye ray and render ray retain their distinct mapped directions");
             var front=perspectiveAim(view,2);front.addProperty("seq",2);front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while((sample=reader.worldSample())!=null&&sample.perspective()!=2&&reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);
-            check(sample!=null&&sample.perspective()==2&&sample.view().origin().x==5&&sample.aim().origin().x==2.5&&sample.view().forward().x==-1,"Mode/camera/interaction publish atomically during front transition");
+            check(sample!=null&&sample.aim().wallNormal()==null&&sample.perspective()==2&&sample.view().origin().x==5&&sample.aim().origin().x==2.5&&sample.view().forward().x==-1,"Mode/camera/interaction publish atomically during front transition");
             Thread.sleep(320);check(reader.worldSample()==null&&reader.current()==null&&reader.failure()==null,"Perspective camera obeys unchanged dual freshness deadlines");
             front.addProperty("utc_ms",System.currentTimeMillis());GameplayBlocksFiles.atomic(file,front.toString(),4096);
             deadline=System.nanoTime()+1_000_000_000L;while(reader.failure()==null&&System.nanoTime()<deadline)Thread.sleep(2);

@@ -928,8 +928,22 @@ or an owned block face to place; left-click to mine through the vanilla block
 controller. Minecraft decides the placed state, including a log's axis. Block
 identity and properties remain in the saved world and ownership ledger. Reopen
 worlds containing these additional blocks with `-WorldBlocks`; the legacy stone
-profile does not adopt unsupported saved states. Placement currently targets
-captured terrain or owned blocks, not arbitrary KCD walls or other native objects.
+profile does not adopt unsupported saved states. Placement targets captured terrain, owned blocks and [some KCD2 walls](#building-against-walls).
+
+### Building against walls
+
+Aim at a clear, nearly vertical wall within reach and right-click with a
+solid cube such as stone or planks. KCD2 must report the same static
+surface on two rays. The back of the cube snaps to the nearest Minecraft
+grid plane. A gap or overlap of up to half a block at the contact point
+is possible. Move closer to a square-on view if the angle is too shallow.
+
+This first placement requires an empty cell above the ground. It excludes
+entities, falling material, block entities, fluids and partial shapes.
+After placing the first cube, use its faces for stairs, torches and other
+supported attachments. Mining the cube leaves the KCD2 surface alone.
+The two-launch `Test-GameplayWall.ps1` check uses simulated wall contacts
+in real Minecraft. Live surface identification is still pending.
 
 Sand, red sand and gravel can stand directly on the sampled terrain.
 Build a column on a dirt support and mine the dirt to let them fall.

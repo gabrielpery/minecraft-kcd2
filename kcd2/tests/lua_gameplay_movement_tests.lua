@@ -7,7 +7,7 @@ local function test(name,fn)local ok,err=pcall(fn);if not ok then error(name..':
 local function copy(v)return{x=v.x,y=v.y,z=v.z}end
 local function fixture()
  local f={time=10,position={x=1,y=2,z=3},velocity={x=0,y=0,z=0},timers={},logs={},raw_logs={},writes=0,serial=0,callback=false}
- Physics=nil;CryAction=nil;ent_all=15;ent_terrain=1
+ Physics=nil;CryAction=nil;ent_all=15;ent_terrain=1;ent_static=nil
  local retained={marker='untouched'};MineCome={_movement_probe=retained}
  player={id=17,actor={IsDead=function()return false end,IsUnconscious=function()return false end,GetLinkedEntity=function()return nil end},
   player={IsSitting=function()return false end,IsLaying=function()return false end},human={IsMounted=function()return false end},
@@ -179,6 +179,100 @@ test('uncertain rays never authorize native obstruction bypass',function()
   assert(line:find('"aim":{"known":false,"distance":-1,"terrain_hit":false',1,true),line);eq(f.writes,0)
  end
  local f=aim_fixture(2,1);local line=f:sample();assert(line:find('"known":false',1,true),line)
+end)
+local function wall_fixture()
+ local f=aim_fixture();ent_static=2
+ local function surface()return {dist=2,normal={x=0,y=-1,z=0}}end
+ f.all=surface();f.wall=surface()
+ f.hits={[ent_all]={f.all},[ent_terrain]={},[ent_static]={f.wall}}
+ Physics.RayWorldIntersection=function(o,d,max,mask,skip,skip2,hits)
+  eq(max,16);eq(skip,17);eq(skip2,nil);eq(o.x,1);eq(o.y,2);eq(o.z,4.6)
+  assert(math.abs(d.x^2+d.y^2+d.z^2-4.5^2)<.000001)
+  f.rays[#f.rays+1]=mask
+  for i,h in ipairs(f.hits[mask])do
+   hits[i]={dist=h.dist,entity=h.entity,normal=h.normal,pos={x=o.x+d.x*h.dist/4.5+(h.offset or 0),y=o.y+d.y*h.dist/4.5,z=o.z+d.z*h.dist/4.5}}
+  end
+  o.x=999;d.y=999
+  if f.after then return f.after(mask,hits)end
+  return #hits
+ end
+ function f:check_wall(expected,rays)
+  local line=self:sample()
+  if expected then assert(line:find('"range":4.5,"wall_normal":'..expected..'}',1,true),line)
+  else assert(not line:find('wall_normal',1,true),line)end
+  eq(#self.rays,rays);eq(self.rays[1],ent_all);eq(self.rays[2],ent_terrain)
+  if rays==3 then eq(self.rays[3],2)end
+  eq(self.writes,0);return line
+ end
+ return f
+end
+test('only matching static and nearest contacts publish a native wall normal',function()
+ for _,d in ipairs({.1,2,4.5})do
+  local f=wall_fixture();f.all.dist=d;f.wall.dist=d
+  System.GetViewCameraDir=function()return{x=0,y=1.01,z=0}end
+  f:check_wall('{"x":0,"y":-1,"z":0}',3)
+ end
+ local f=wall_fixture()
+ System.GetViewCameraDir=function()return{x=-1,y=0,z=0}end
+ f.all.normal={x=1,y=0,z=0};f.wall.normal=copy(f.all.normal);f.wall.dist=2.003
+ table.insert(f.hits[ent_all],1,{dist=3,entity={id=9}})
+ table.insert(f.hits[ent_static],1,{dist=4});f.hits[ent_terrain]={{dist=3.5}}
+ local line=f:check_wall('{"x":1,"y":0,"z":0}',3)
+ assert(line:find('"known":true,"distance":2,"terrain_hit":false',1,true),line)
+end)
+test('clear, terrain, actor, unsuitable and ambiguous contacts skip the static ray',function()
+ for _,fault in ipairs({
+  function(f)f.hits[ent_all]={}end,
+  function(f)f.hits[ent_terrain]={{dist=2}}end,
+  function(f)f.hits[ent_terrain]={{dist=2.02}}end,
+  function(f)f.hits[ent_terrain]={{dist=1.97}}end,
+  function(f)f.hits[ent_terrain]={{dist=1}}end,
+  function(f)f.all.dist=.099 end,
+  function(f)f.all.entity=false end,
+  function(f)f.hits[ent_all][2]={dist=1,entity={id=11},normal=f.all.normal}end,
+  function(f)f.hits[ent_all][2]={dist=2.005,normal=f.all.normal}end,
+  function(f)f.all.normal=nil end,
+  function(f)f.all.normal={x=0,y=-1.001,z=0}end,
+  function(f)f.all.normal={x=0,y=-1,z=0/0}end,
+  function(f)f.all.normal={x=0,y=1,z=0}end,
+  function(f)f.all.normal={x=-math.sqrt(1-.14^2),y=-.14,z=0}end,
+  function(f)f.all.normal={x=0,y=-math.sqrt(1-.201^2),z=.201}end,
+  function(f)f.all.normal={x=.4,y=-math.sqrt(.84),z=0}end,
+  function(f)f.after=function(mask,h)if mask==ent_all then h[20]=h[1]end;return mask==ent_all and 1 or 0 end end,
+  function(f)f.after=function(mask,h)if mask==ent_terrain then h[0]={}end;return #h end end
+ })do local f=wall_fixture();fault(f);f:check_wall(nil,2)end
+ for _,mask in ipairs({false,0,1,3,15,16,2.5,math.huge})do
+  local f=wall_fixture();ent_static=mask;f:check_wall(nil,2)
+ end
+end)
+test('static mismatch, malformed rays, stale time or changed ownership preserve the obstruction',function()
+ for _,fault in ipairs({
+  function(f,h)h[1]=nil;return 0 end,
+  function(f,h)h[1].entity={id=11}end,
+  function(f,h)h[1].normal={x=.02,y=-math.sqrt(1-.02^2),z=0}end,
+  function(f,h)h[1].normal.y=-.999 end,
+  function(f,h)h[1].normal={x=0,y=-1}end,
+  function(f,h)h[1].dist=1.98;h[1].pos.y=3.98 end,
+  function(f,h)h[1].dist=2.02;h[1].pos.y=4.02 end,
+  function(f,h)h[1].pos.x=.991 end,
+  function(f,h)h[2]=h[1];return 2 end,
+  function(f,h)h[18]=h[1]end,
+  function(f,h)h.extra=true end,
+  function(f,h)return 16 end,
+  function(f,h)return 2 end,
+  function(f,h)return .5 end,
+  function(f,h)error('static unavailable')end,
+  function(f,h)f.time=f.time+.251 end,
+  function(f,h)f.time=f.time-.001 end,
+  function(f,h)player.id=31 end,
+  function(f,h)player={id=17}end,
+  function(f,h)ent_static=4 end
+ })do
+  local f=wall_fixture();f.all.offset=.009
+  f.after=function(mask,h)if mask==ent_static then return fault(f,h) or 1 end;return #h end
+  local line=f:check_wall(nil,3)
+  assert(line:find('"aim":{"known":true,"distance":2,"terrain_hit":false,"range":4.5}',1,true),line)
+ end
 end)
 local function perspective_fixture()
  local f=fixture();f.look={x=0,y=1,z=0};f.camera_writes=0;f.resets=0;f.clip_rays=0;f.body_draws={};f.body_visible=true

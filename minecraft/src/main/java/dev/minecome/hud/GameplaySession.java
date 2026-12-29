@@ -1095,7 +1095,7 @@ public final class GameplaySession {
         else if(s.chestFixture!=null&&s.standalone){view=s.chestFixture.view();ray=s.chestFixture.renderAim();}
         else if(s.hopperFixture!=null&&s.standalone){view=s.hopperFixture.view();ray=s.hopperFixture.renderAim();}
         else if(s.gardenFixture!=null&&s.standalone){view=s.gardenFixture.view();ray=s.gardenFixture.renderAim();}
-        else if(s.scenarioFixture!=null&&s.standalone){view=s.scenarioFixture.view();ray=s.scenarioFixture.renderAim();}
+        else if(s.scenarioFixture!=null&&s.standalone){view=s.scenarioFixture.view();ray=view==null?null:s.scenarioFixture.renderAim();}
         else if(s.comparatorFixture!=null&&s.standalone){view=s.comparatorFixture.view();ray=s.comparatorFixture.renderAim();}
         else if(s.pistonFixture!=null&&s.standalone){view=s.pistonFixture.view();ray=s.pistonFixture.renderAim();}
         else if(s.irrigationFixture!=null&&s.standalone){view=s.irrigationFixture.view();ray=s.irrigationFixture.renderAim();}

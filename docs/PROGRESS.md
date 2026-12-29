@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-29
 
+## Building on static wall contacts
+
+The movement module can attach an optional wall normal to an eye sample.
+It keeps the nearest full ray for occlusion, excludes entity hits and
+requires a matching static-only hit before reporting a nearly axis-aligned
+wall. Ground and empty views skip the third ray. The host and guest require
+a finite opposing unit normal, a valid distance and a non-terrain result.
+The client and server recheck the same air cell, reach, coverage,
+obstructions, placement shape and collision. No support block is inserted.
+
+The movement Lua tests, 322 host checks and the block, input and movement
+JVM tasks passed. The Java checks cover all four signs and 1,524 distances.
+The first isolated test tried to compute its ray at the temporary spawn.
+The scenario renderer now waits for an admitted view.
+`Test-GameplayWall.ps1` passed in `gameplay-wall-20261229-054043-719c6b08c39b46088e0d63bd6007c8ab`.
+Five Survival wall placements and a normal adjacent placement consumed six
+stones. A nearer wall hid the target behind it. A reload recovered all six
+cells and breaking the extension selected the exposed block. These checks
+use scripted wall evidence. Live KCD2 wall identity and alignment still
+require a paired run.
+
 ## Pick Block in Play
 
 The current chat profile sends middle-click in the world. The inventory
