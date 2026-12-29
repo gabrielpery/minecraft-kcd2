@@ -1,5 +1,23 @@
 # MineCome progress — 2026-12-29
 
+## Cooking on campfires
+
+Both campfire types use Minecraft's block entity, food recipes, shovel,
+ignition tools, signal smoke and waterlogging. The renderer draws the actual
+food slots and the translucent smoke layer. A food click needs a free slot,
+a vanilla recipe and a new server interaction statistic. It never writes
+the inventory or completes a recipe on a bridge timer.
+
+- **Compiled and tested** with 154,613 block checks and 326 movement checks.
+- **Isolated Minecraft** passed `Test-GameplayCampfire.ps1` in
+  `gameplay-campfire-20261229-005238-9be31f2bf1e84a00a14afce06030b90a`.
+  A Survival player placed, extinguished and relit the fire. Four portions
+  of beef stayed on the logs across a normal save and relaunch. All four
+  steaks dropped after cooking, rendered and entered the inventory on foot.
+  The captured cooking layer showed food, flames and smoke.
+- **Pending** the separate soul campfire and water check. There is no live
+  KCD2 claim from this standalone run.
+
 ## First movement in a paired camera request
 
 A normal first-person ground start can now take its first partial step

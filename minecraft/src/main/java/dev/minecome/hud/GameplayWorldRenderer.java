@@ -10,6 +10,7 @@ import net.minecraft.block.BlockRenderType;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.ShapeContext;
+import net.minecraft.block.entity.CampfireBlockEntity;
 import net.minecraft.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
 import net.minecraft.block.entity.EnderChestBlockEntity;
@@ -374,6 +375,11 @@ public final class GameplayWorldRenderer {
                 }
                 client.getBlockRenderManager().renderBlock(state,pos,client.world,matrices,
                     vertices.getBuffer(layer),true,random);
+                // CampfireBlockEntityRenderer.render supplies each occupied
+                // cooking slot using the block facing and vanilla item model.
+                if((state.isOf(Blocks.CAMPFIRE)||state.isOf(Blocks.SOUL_CAMPFIRE))&&
+                        client.world.getBlockEntity(pos) instanceof CampfireBlockEntity fire)
+                    drawEntity(client,fire,state,origin,matrices,tickDelta);
                 boolean first=pass.first(i);
                 if(state.isOf(Blocks.ENCHANTING_TABLE)&&drawBook(client,pos,state,origin,matrices,tickDelta)&&first)
                     pass.books++;

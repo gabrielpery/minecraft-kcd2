@@ -9,8 +9,8 @@ import java.util.Map;
  * Pinned Yarn 1.21.1+build.3 AxeItem.tryStrip/getStrippedState,
  * HoneycombItem.getWaxedState, ShovelItem.PATH_STATES. */
 final class GameplayBlockTools {
-    enum Tool { AXE, SHOVEL, HONEYCOMB }
-    enum Kind { STRIP, PATH, WAX, UNWAX, SCRAPE }
+    enum Tool { AXE, SHOVEL, HONEYCOMB, IGNITER }
+    enum Kind { STRIP, PATH, WAX, UNWAX, SCRAPE, LIGHT, EXTINGUISH }
     record Change(Kind kind,String after){}
     private static final Map<String,Change> AXE, WAX;
     static {
@@ -47,6 +47,11 @@ final class GameplayBlockTools {
     }
     static Change use(Tool tool,String state){
         if(tool==null||!GameplayBlocksPalette.supportsState(state))return null;
+        if(tool==Tool.IGNITER||tool==Tool.SHOVEL&&GameplayCampfires.supported(state)){
+            boolean light=tool==Tool.IGNITER;
+            var after=GameplayCampfires.toggle(state,light);
+            return after==null?null:new Change(light?Kind.LIGHT:Kind.EXTINGUISH,after);
+        }
         if(tool==Tool.SHOVEL)return GameplayCrops.DIRT.equals(state)||GameplayCrops.COARSE.equals(state)||GameplayCrops.GRASS.equals(state)
                 ?new Change(Kind.PATH,GameplayCrops.PATH):null;
         int i=state.indexOf('[');

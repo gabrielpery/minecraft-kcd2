@@ -26,6 +26,7 @@ import net.minecraft.block.TrapdoorBlock;
 import net.minecraft.block.WallMountedBlock;
 import net.minecraft.block.enums.BlockFace;
 import net.minecraft.block.ShapeContext;
+import net.minecraft.block.entity.CampfireBlockEntity;
 import net.minecraft.block.entity.FurnaceBlockEntity;
 import net.minecraft.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.block.entity.SmokerBlockEntity;
@@ -97,7 +98,10 @@ public final class GameplayBlocks {
     private final Map<GameplayBlocksLedger.Cell,String> cooled=new HashMap<>();
     private long tillings,fertilizations,logsStripped,pathsMade,copperWaxed,copperUnwaxed,copperScraped;
     private Plan admittedEdit; // server thread only, same lifetime as an admitted use
-    // Only the server records the pre-dispatch bone meal counter.
+    private long campfireMeals,campfiresLit,campfiresOut;
+    // Only the server records the pre-dispatch use counters.
+    private long cookingPlan;
+    private int cookingUses;
     private long mealPlan;
     private int mealUses;
     public record Aim(long capturedUtcMs,long observedAtNanos,Vec3d origin,Vec3d direction,double range,
@@ -596,6 +600,10 @@ public final class GameplayBlocks {
             if(!plan.edit().equals(GameplayBlockTools.use(blockTool(player),targetState)))return false;
             admittedEdit=plan;
         }
+        if(plan.action()==BLOCK_USE&&GameplayCampfires.supported(targetState)&&cookingPlan!=plan.id()){
+            cookingPlan=plan.id();
+            cookingUses=campfireUses(player);
+        }
         if(plan.action()==ITEM_USE&&(GameplayCrops.crop(plan.expectedState())||GameplayTreeParts.growable(plan.expectedState()))&&mealPlan!=plan.id()){
             mealPlan=plan.id();
             mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
@@ -669,6 +677,8 @@ public final class GameplayBlocks {
                         switch(pending.edit().kind()){
                             case STRIP -> logsStripped++;
                             case PATH -> pathsMade++;
+                            case LIGHT -> campfiresLit++;
+                            case EXTINGUISH -> campfiresOut++;
                             case WAX -> copperWaxed++;
                             case UNWAX -> copperUnwaxed++;
                             case SCRAPE -> copperScraped++;
@@ -688,6 +698,7 @@ public final class GameplayBlocks {
                     else if(GameplayHinges.door(pending.expectedState()))doorToggles++;
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
+                    else if(GameplayCampfires.supported(pending.expectedState()))campfireMeals++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
                     else if(GameplayBlocksPalette.hopperState(pending.expectedState()))hopperOpens++;
@@ -851,7 +862,13 @@ public final class GameplayBlocks {
                 if(farmTool(player))requireFarmUse(world,player,hit,hitState);
                 else requireBlockTool(world,player,hit,hitState);
             }
-            if(action==BLOCK_USE&&!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
+            if(action==BLOCK_USE){
+                if(campfire(hitState)){
+                    var fire=fireEntity(world,hit.getBlockPos(),hitState);
+                    if(fire==null||player.getMainHandStack().isEmpty()||fire.getRecipeFor(player.getMainHandStack()).isEmpty())
+                        throw new IllegalArgumentException("campfire_no_space_or_recipe");
+                }else if(!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
+            }
             // RedstoneWireBlock.onUse may PASS even on a cross that stays
             // connected. ClientPlayerInteractionManager.interactBlockInternal
             // would then use the held item without an admitted placement.
@@ -948,12 +965,17 @@ public final class GameplayBlocks {
     // and ServerPlayerInteractionManager.tryBreakBlock (119..130) via
     // World.removeBlock (2..27) leave the fluid behind when a block breaks.
     // Waterloggable.tryDrainFluid (21..45) only clears WATERLOGGED.
+    // CampfireBlock.tryFillWithFluid (76..109) also clears LIT on a pour.
+    private static BlockState filled(BlockState state){
+        var wet=state.with(Properties.WATERLOGGED,true);
+        return campfire(state)?wet.with(Properties.LIT,false):wet;
+    }
     private static String fluidResult(World world,Selection selected,int action){
         var state=world.getBlockState(selected.target());
         if(bucket(action)){
             if(selected.lava())return action==POUR?GameplayLava.SOURCE:"minecraft:air";
             if(state.contains(Properties.WATERLOGGED))
-                return stateName(state.with(Properties.WATERLOGGED,action==POUR));
+                return stateName(action==POUR?filled(state):state.with(Properties.WATERLOGGED,false));
             return action==POUR?GameplayWater.SOURCE:"minecraft:air";
         }
         return action==0?stateName(state.getFluidState().getBlockState()):"minecraft:air";
@@ -984,7 +1006,7 @@ public final class GameplayBlocks {
             validateTarget(world,player,anchor,POUR,owned);
             if(!support.contains(Properties.WATERLOGGED)||!GameplayBlocksLedger.aboveFloor(surface,cell(anchor))||
                     !fillable.canFillWithFluid(player,world,anchor,support,net.minecraft.fluid.Fluids.WATER)||
-                    !GameplayWater.wet(stateName(support.with(Properties.WATERLOGGED,true))))
+                    !GameplayWater.wet(stateName(filled(support))))
                 throw new IllegalArgumentException("solid_bucket_face_required");
             return new Selection(anchor.toImmutable(),hit,false);
         }
@@ -1218,6 +1240,7 @@ public final class GameplayBlocks {
 
     private static GameplayBlockTools.Tool blockTool(PlayerEntity player){
         var stack=player.getMainHandStack();
+        if(ignitionItem(player))return GameplayBlockTools.Tool.IGNITER;
         if(stack.isOf(Items.HONEYCOMB))return GameplayBlockTools.Tool.HONEYCOMB;
         if(stack.getItem() instanceof net.minecraft.item.ShovelItem)return GameplayBlockTools.Tool.SHOVEL;
         // Yarn 1.21.1+build.3 AxeItem.shouldCancelStripAttempt gives a
@@ -1239,7 +1262,10 @@ public final class GameplayBlocks {
             throw new IllegalArgumentException("tool_use_unavailable");
         var edit=GameplayBlockTools.use(blockTool(player),stateName(state));
         if(edit==null)throw new IllegalArgumentException("incompatible_tool_target");
-        // ShovelItem.useOnBlock checks the hit side and the block above.
+        // ShovelItem.useOnBlock (18..25,97..166) rejects the underside
+        // for both operations. Only a path requires air above the hit.
+        if(edit.kind()==GameplayBlockTools.Kind.EXTINGUISH&&hit.getSide()==Direction.DOWN)
+            throw new IllegalArgumentException("campfire_underside");
         var above=hit.getBlockPos().up();
         if(edit.kind()==GameplayBlockTools.Kind.PATH&&(hit.getSide()==Direction.DOWN||
                 !GameplayChunks.loaded(world,above)||!world.getBlockState(above).isAir()))
@@ -1297,6 +1323,20 @@ public final class GameplayBlocks {
         catch(IllegalArgumentException rejected){return false;}
     }
     private static boolean ignitionItem(PlayerEntity player){var stack=player.getMainHandStack();return stack.isOf(Items.FLINT_AND_STEEL)||stack.isOf(Items.FIRE_CHARGE);}
+    private static boolean campfire(BlockState state){
+        return state.isOf(Blocks.CAMPFIRE)||state.isOf(Blocks.SOUL_CAMPFIRE);
+    }
+    private static CampfireBlockEntity fireEntity(World world,BlockPos pos,BlockState state){
+        return campfire(state)&&world.getBlockEntity(pos) instanceof CampfireBlockEntity fire&&
+                !fire.isRemoved()&&fire.getWorld()==world&&pos.equals(fire.getPos())&&fire.getCachedState()==state?fire:null;
+    }
+    // Yarn 1.21.1+build.3 CampfireBlock.onUseWithItem (32..100) calls
+    // CampfireBlockEntity.getRecipeFor (0..45, including available slots)
+    // and increments this stat only on a successful addItem. Comparing
+    // inventory size instead can miss a click as another portion finishes.
+    private static int campfireUses(ServerPlayerEntity player){
+        return player.getStatHandler().getStat(net.minecraft.stat.Stats.CUSTOM,net.minecraft.stat.Stats.INTERACT_WITH_CAMPFIRE);
+    }
     private static boolean furnace(BlockState state){
         return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
     }
@@ -1770,6 +1810,7 @@ public final class GameplayBlocks {
                     throw new IllegalArgumentException("chest_partner_unavailable");
             }
         }
+        if(campfire(state)&&fireEntity(world,target,state)==null)throw new IllegalArgumentException("missing_vanilla_campfire");
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
         if(state.isOf(Blocks.ENCHANTING_TABLE)&&!enchantingEntity(world,target,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_enchanting_table");
@@ -1824,6 +1865,8 @@ public final class GameplayBlocks {
                         }else if(plan.action()==BLOCK_USE){
                             if(GameplayBeds.supported(plan.expectedState())){
                                 if(bedSpawnRequest==plan.id()&&bedSpawnMatches(player,plan))confirmed=plan.id();
+                            }else if(GameplayCampfires.supported(plan.expectedState())){
+                                if(cookingPlan==plan.id()&&campfireUses(player)>cookingUses)confirmed=plan.id();
                             }else if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
                                     openedWorkstation(world,player,plan))confirmed=plan.id();
                         }else{
@@ -1969,7 +2012,7 @@ public final class GameplayBlocks {
         if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
                 GameplayPortableInventory.entity(world,position,state,entity)||
                 GameplayBedAccess.entity(world,position,state,entity)||
-                furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
+                fireEntity(world,position,state)!=null||furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
                 state.isOf(Blocks.HOPPER)&&hopperEntity(world,position,entity)||
                 state.isOf(Blocks.DROPPER)&&dropperEntity(world,position,entity)||
@@ -2079,6 +2122,7 @@ public final class GameplayBlocks {
         j.addProperty("logs_stripped",logsStripped);j.addProperty("paths_made",pathsMade);
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);
+        j.addProperty("campfire_meals",campfireMeals);j.addProperty("campfires_lit",campfiresLit);j.addProperty("campfires_out",campfiresOut);
         j.addProperty("tillings",tillings);j.addProperty("fertilizations",fertilizations);
         j.addProperty("trees_grown",treesGrown);j.addProperty("tree_cells",treeCells);j.addProperty("tree_refusals",treeRefusals);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
@@ -2108,7 +2152,8 @@ public final class GameplayBlocks {
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
             (worldBlocks&&!GameplayBlocksPalette.supportsBlock(Registries.BLOCK.getId(item.getBlock()).toString())))throw new IllegalArgumentException("unsupported_block_item");
-        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock()==Blocks.DROPPER||item.getBlock() instanceof ChestBlock||
+        if(item.getBlock()==Blocks.BREWING_STAND||item.getBlock()==Blocks.HOPPER||item.getBlock()==Blocks.DROPPER||
+                item.getBlock() instanceof net.minecraft.block.CampfireBlock||item.getBlock() instanceof ChestBlock||
            GameplayPortableInventory.block(item.getBlock())){
             // Even a factory-fresh container can carry inventory metadata.
             // Compare against the registered stack, including its empty slots.

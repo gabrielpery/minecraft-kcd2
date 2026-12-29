@@ -8,6 +8,7 @@ import net.minecraft.client.particle.BlockDustParticle;
 import net.minecraft.client.particle.DamageParticle;
 import net.minecraft.client.particle.EmotionParticle;
 import net.minecraft.client.particle.ExplosionLargeParticle;
+import net.minecraft.client.particle.CampfireSmokeParticle;
 import net.minecraft.client.particle.FireSmokeParticle;
 import net.minecraft.client.particle.FlameParticle;
 import net.minecraft.client.particle.SweepAttackParticle;
@@ -26,10 +27,10 @@ final class GameplayParticles {
     private GameplayParticles(){}
 
     // Yarn 1.21.1+build.3 ParticleManager.<clinit> 24..39 orders terrain,
-    // opaque, lit, translucent, custom. Keep the first three opaque/depth
-    // writing batches and use their own atlas and blend state. Never draw
+    // opaque, lit, translucent, custom. Keep campfire smoke last so it
+    // blends over solid particles with its own sheet state. Never draw
     // unrelated custom effects (some require their own renderer).
-    record Sheets(Queue<Particle> terrain,Queue<Particle> opaque,Queue<Particle> lit){}
+    record Sheets(Queue<Particle> terrain,Queue<Particle> opaque,Queue<Particle> lit,Queue<Particle> translucent){}
     record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts){
         static final Counts EMPTY=new Counts(0,0,0,0,0,0,0);
         int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts;}
@@ -44,8 +45,9 @@ final class GameplayParticles {
         var terrain=selected(map.get(ParticleTextureSheet.TERRAIN_SHEET));
         var opaque=selected(map.get(ParticleTextureSheet.PARTICLE_SHEET_OPAQUE));
         var lit=selected(map.get(ParticleTextureSheet.PARTICLE_SHEET_LIT));
-        if(terrain==null&&opaque==null&&lit==null)return null;
-        return new Sheets(terrain,opaque,lit);
+        var translucent=selected(map.get(ParticleTextureSheet.PARTICLE_SHEET_TRANSLUCENT));
+        if(terrain==null&&opaque==null&&lit==null&&translucent==null)return null;
+        return new Sheets(terrain,opaque,lit,translucent);
     }
     private static Queue<Particle> selected(Queue<Particle> queue){
         if(queue!=null&&!queue.isEmpty())for(var p:queue)
@@ -53,7 +55,7 @@ final class GameplayParticles {
         return null;
     }
     private static boolean supported(Particle p){
-        return p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof FlameParticle||
+        return p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle||p instanceof FlameParticle||
                 p instanceof DamageParticle||p instanceof EmotionParticle||
                 p instanceof ExplosionLargeParticle||p instanceof SweepAttackParticle;
     }
@@ -88,6 +90,7 @@ final class GameplayParticles {
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.TERRAIN_SHEET,effects.terrain(),1024);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_OPAQUE,effects.opaque(),512);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_LIT,effects.lit(),1024);
+            batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_TRANSLUCENT,effects.translucent(),512);
             return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts);
         }finally{
             stack.popMatrix();
@@ -113,7 +116,7 @@ final class GameplayParticles {
                 p.buildGeometry(vertices,camera,delta);
                 if(p instanceof ExplosionLargeParticle)blasts++;
                 else if(p instanceof BlockDustParticle)chips++;
-                else if(p instanceof FireSmokeParticle)smoke++;
+                else if(p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle)smoke++;
                 else if(p instanceof FlameParticle)fire++;
                 else if(p instanceof DamageParticle)hits++;
                 else if(p instanceof SweepAttackParticle)sweeps++;

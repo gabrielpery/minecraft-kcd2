@@ -108,6 +108,10 @@ final class GameplayBlocksLedger {
             if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
             return GameplayTreeParts.reconcile(before,after,reopening);
         }
+        if(GameplayCampfires.supported(before)||GameplayCampfires.supported(after)){
+            if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
+            return GameplayCampfires.reconcile(before,after,reopening);
+        }
         if(wetBefore||wetAfter){
             if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
             // Bucket fills, drains and ordinary placements are admitted

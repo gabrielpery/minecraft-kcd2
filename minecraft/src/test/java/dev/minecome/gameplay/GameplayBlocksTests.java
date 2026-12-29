@@ -736,7 +736,39 @@ public final class GameplayBlocksTests {
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(logged),"Wet shapes round trip as one cell each");
     }
 
+    private static void campfireTests(){
+        var shovel=GameplayBlockTools.Tool.SHOVEL;
+        var spark=GameplayBlockTools.Tool.IGNITER;
+        for(var id:List.of("minecraft:campfire","minecraft:soul_campfire")){
+            check(GameplayBlocksPalette.supportsBlock(id)&&!GameplayBlocksPalette.supportsState(id),"Campfire must have a state");
+            for(var facing:List.of("east","west","south","north"))for(var signal:List.of(false,true)){
+                var lit=id+"[facing="+facing+",lit=true,signal_fire="+signal+",waterlogged=false]";
+                var cold=lit.replace("lit=true","lit=false");
+                var wet=cold.replace("waterlogged=false","waterlogged=true");
+                for(var state:List.of(lit,cold,wet))
+                    check(GameplayBlocksPalette.supportsState(state)&&GameplayBlocksPalette.requiresBlockEntity(state)&&
+                            !GameplayBlocksPalette.containerState(state),"Campfire slot entity is not a chest");
+                check(!GameplayBlocksPalette.supportsState(lit.replace("waterlogged=false","waterlogged=true")),
+                        "A campfire cannot keep burning in water");
+                check(GameplayBlockTools.use(shovel,lit).after().equals(cold)&&GameplayBlockTools.use(spark,cold).after().equals(lit)&&
+                        GameplayBlockTools.use(shovel,cold)==null&&GameplayBlockTools.use(spark,wet)==null&&
+                        GameplayBlockTools.use(spark,lit)==null,"Only toggle a dry fire once");
+                var raised=lit.replace("signal_fire="+signal,"signal_fire="+!signal);
+                check(GameplayBlocksLedger.canReconcileChange(lit,raised,false)&&
+                        GameplayBlocksLedger.canReconcileChange(cold,lit,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(lit,cold,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(lit,wet,false)&&
+                        !GameplayBlocksLedger.canReconcileChange(cold,lit,true)&&
+                        !GameplayBlocksLedger.canReconcileChange(lit,raised,true),"Campfire transitions require a matching live cause");
+                check(!GameplayBlocksLedger.canReconcileChange(cold,lit.replace(facing,facing.equals("east")?"north":"east"),false)&&
+                        !GameplayBlocksLedger.canReconcileChange(cold,lit.replace(id,id.contains("soul")?"minecraft:campfire":"minecraft:soul_campfire"),false),
+                        "Campfire identity and direction are fixed");
+            }
+        }
+        check(GameplayBlockTools.use(spark,"minecraft:stone")==null,"No ignition against unrelated blocks");
+    }
     private static void blockToolTests(){
+        campfireTests();
         for(boolean shield:List.of(false,true))for(boolean sneaking:List.of(false,true))
             check(GameplayBlockTools.axeTakesPriority(shield,sneaking)==(sneaking||!shield),
                     "Offhand shield suppresses the axe unless sneaking");

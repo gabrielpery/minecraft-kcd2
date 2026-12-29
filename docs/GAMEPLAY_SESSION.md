@@ -2149,6 +2149,22 @@ E closes the menu. You can close Play and continue a brew on the next
 launch. Start with a normal stand. Custom prefilled or locked stand items
 are outside the current placement rules.
 
+## Campfires
+
+Place a campfire or soul campfire and right-click it with raw food.
+Each click adds one portion, up to four at once. The food sits on the
+logs and cooks while the fire is lit. Walk over the finished drops to
+pick them up. The cooking slots survive a save and restart.
+
+Use a shovel on the top or side to extinguish the fire. A water bucket
+also puts it out. Scoop the water back up before relighting the logs
+with flint and steel or a fire charge. For a taller smoke column put a
+hay bale underneath. A lit fire can hurt you if you stand on it.
+
+Run `./scripts/Test-GameplayCampfire.ps1` for the Survival cooking,
+reload and pickup check. Add `-Water` to check a soul campfire on hay
+with a bucket and fire charge in a separate disposable world.
+
 ## Furnace smelting
 
 Select a furnace, blast furnace or smoker and right-click captured ground to
