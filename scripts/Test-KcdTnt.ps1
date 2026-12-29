@@ -2,14 +2,14 @@
 [CmdletBinding(DefaultParameterSetName='Live')]
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
- [string]$JavaHome='C:/Program Files/Java/jdk-24')
+ [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native TNT check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path -Parent $PSScriptRoot;$saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -TntCheck | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -TntCheck -ScriptedWorld:$ScriptedWorld -Explore:$ScriptedWorld | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -22,6 +22,9 @@ $ready=Get-Content -LiteralPath (Join-Path $saved 'capture/stream-ready.json') -
 $aim=Get-Content -LiteralPath (Join-Path $saved 'gameplay-aim.json') -Raw|ConvertFrom-Json
 $f=$s.fixture;$m=$s.movement;$b=$s.blocks;$t=$b.tnt
 $combatCheck=$native.PSObject.Properties['tnt_combat_check'] -and $native.tnt_combat_check -eq $true
+$scripted=$native.PSObject.Properties['scripted_world'] -and $native.scripted_world -eq $true
+if($PSCmdlet.ParameterSetName -ceq 'Live' -and $ScriptedWorld.IsPresent -ne $scripted){throw 'TNT input mode changed.'}
+$stages=if($scripted){'hover|primed|after'}else{'primed|after'}
 $expectedMode=if($combatCheck){'tnt-combat-native'}else{'tnt-native'}
 if($native.kind -cne 'minecome_gameplay_kcd_session_v1' -or -not $native.tnt_check -or
  $native.run -cne $s.run -or $hostProof.Terminal.run -cne $s.run -or $f.world_id -cne $s.world_id -or
@@ -41,7 +44,7 @@ if($native.result -cne 'passed' -or -not $native.normal_client_exit -or $hostPro
  $t.failure -or -not $t.cleanup_complete -or $t.active -ne 0 -or $t.frozen_on_stop -ne 0){throw 'Native TNT camera/save/entity cleanup proof incomplete.'}
 if(-not $f.actual_minecraft -or -not $f.live_kcd_connected -or $f.standalone_scripted -or $f.native_input_verified -or $f.scripted_view_writes -ne 0 -or $f.direct_world_inventory_entity_writes -or $f.position_writes_used -or
  $b.places -ne 4 -or $b.tnt_ignitions -ne 1 -or $b.owned_count -ne 1 -or $t.primed -ne 2 -or $t.chain_primed -ne 1 -or $t.explosions -ne 2 -or $s.tnt_render_frames -lt 1 -or
- ($f.images.stage -join '|') -cne 'primed|after'){throw 'Native TNT did not use the connected world/view and production explosion path.'}
+ ($f.images.stage -join '|') -cne $stages){throw 'Native TNT did not use the connected world/view and production explosion path.'}
 $final=$f.final_state;$resistant=$f.positions.resistant;$ledger=@($b.blocks)
 if($final.primed_count -ne 0 -or $final.flint_count -ne 1 -or $final.flint_damage -ne 1 -or -not $f.protection_restored -or $f.fuse_writes_used -or
  $final.states.primary -cne 'minecraft:air' -or $final.states.chain -cne 'minecraft:air' -or $final.states.fragile -cne 'minecraft:air' -or $final.states.resistant -cne 'minecraft:obsidian' -or
@@ -66,6 +69,24 @@ if($primed.world_pixels -lt 1 -or $primed.world_with_depth_pixels -lt 1 -or
  $after.metadata.tnt_render_count -ne 0 -or @($after.metadata.tnt).Count -ne 0){throw 'Primed/exploded TNT colour/depth evidence differs.'}
 $start=[long]$f.native_tnt_started_utc_ms;$end=[long]$f.native_tnt_completed_utc_ms
 if($start -le 0 -or $end-$start -lt 11000){throw 'Native post-explosion dwell was too short to verify compositor progress.'}
+if($scripted){
+ if($combatCheck -or !$s.scripted_world -or !$s.new_world -or $s.input_connected -or $s.input_armed_seen -or
+    $s.input_events_applied -ne 0 -or !$s.owned_window_hidden -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
+    throw 'Scripted TNT requires an isolated session with no desktop input.'
+ }
+ $hover=$f.images[0];$pos=$hover.metadata.outline_position;$target=$f.positions.primary
+ if(!$f.hover_check -or !$f.native_hover_ray -or !$hover.metadata.world_block_outline -or $hover.world_with_depth_pixels -le 0 -or
+    $hover.metadata.tnt_render_count -or $pos.x -ne $target.x -or $pos.y -ne $target.y -or $pos.z -ne $target.z -or
+    $hover.metadata.captured_utc_ms -ge $primed.metadata.captured_utc_ms -or $primed.metadata.captured_utc_ms -ge $after.metadata.captured_utc_ms -or
+    $primed.metadata.world_block_outline -or $after.metadata.world_block_outline){throw 'Native hover and explosion frame progression differs.'}
+ [ordered]@{schema=1;kind='minecome_scripted_tnt_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;
+  actual_minecraft=$true;live_kcd_camera_acknowledged=$true;native_input=$false;composition_verified=$false;
+  selection=$pos;hover_file=$hover.world_file;hover_sha256=$hover.world_sha256;primed_uuid=$f.tnt_id;chain_uuid=$f.chain_tnt_id;
+  exploded=$t.explosions;active=$t.active;frozen_on_stop=$t.frozen_on_stop;dwell_ms=$end-$start;final_state=$final}|
+   ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $saved 'scripted-tnt-verification.json') -Encoding utf8NoBOM
+ Write-Output "KCD_TNT_SCRIPTED_PASS evidence=$saved explosions=$($t.explosions) hover=$($pos.x),$($pos.y),$($pos.z) input=false composition_unverified=true"
+ return
+}
 $nativeLog=Join-Path $saved 'native-hud.log';$localDay=[DateTimeOffset]::FromUnixTimeMilliseconds($start).LocalDateTime.Date
 $depthSamples=@(foreach($line in [IO.File]::ReadLines($nativeLog)){
  if($line -match '^(\d{2}:\d{2}:\d{2}:\d{3}).*\[MineComeHudInput\] (\{.*\})$'){

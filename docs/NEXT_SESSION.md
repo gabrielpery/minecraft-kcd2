@@ -19,6 +19,11 @@ pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY
 Use `/minecome mark home`, `/minecome track home` and
 `/minecome visit home` on a clear, loaded route.
 
+[TNT selection and cleanup](GAMEPLAY_SESSION.md#tnt-selection-and-cleanup)
+passed on sloping ground in standalone Minecraft. Run
+`Test-KcdTnt.ps1 -ScriptedWorld` on a fresh instance and a level KCD2
+view to check the connected camera without desktop input.
+
 [Offhand rocket boosts](GAMEPLAY_SESSION.md#offhand-flight-boosts) passed
 in standalone Survival with a main-hand sword, including landing.
 

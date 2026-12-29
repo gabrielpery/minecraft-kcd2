@@ -2875,6 +2875,21 @@ limit stays a solid block and a later blast can ignite it.
 `-LocalOnly` runs the charges with that channel off. The check never modifies the Play save. Use the connected
 NPC check for actual KCD2 damage.
 
+### TNT selection and cleanup
+
+`scripts/Test-GameplayTnt.ps1 -Hover` places a small tower on a slope.
+A level look ray selects and lights its upper charge. The test checks
+the selected block coordinates, real Minecraft colour and depth, both
+fuses, the surviving obsidian and a clean reload. The moving charge must
+lose the outline as soon as it stops being a block.
+
+With a fresh KCD2 test world open, `scripts/Test-KcdTnt.ps1 -ScriptedWorld`
+accepts the usual bundle and empty instance directories. It uses the live
+camera ray without arming input or moving the mouse. Start with a clear,
+roughly level view and space for three blocks ahead. This mode checks
+Minecraft output and the connected camera. Use the regular foreground
+check for the final KCD2 composite.
+
 ### TNT damage to native NPCs
 
 Use the existing WorldBlocks bundle with the combat profile:

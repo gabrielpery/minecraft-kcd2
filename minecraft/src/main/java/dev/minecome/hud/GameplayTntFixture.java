@@ -38,7 +38,7 @@ public final class GameplayTntFixture {
         final UUID id;final int first,firstTick;int last,lastTick,minimum;
         Fuse(Primed p,int tick){id=p.id();first=last=minimum=p.fuse();firstTick=lastTick=tick;}
     }
-    private final String mode;private final boolean nativeMode,combatCheck;private final GameplayCombat combat;
+    private final String mode;private final boolean nativeMode,combatCheck,hoverCheck;private final GameplayCombat combat;
     private final long created=System.nanoTime();private final GameplayBlocks blocks;
     private final GameplayMovement movement;private final GameplayWorld save;
     private final HudInputProtocol.Identity identity;private final Path directory,witness;
@@ -73,7 +73,8 @@ public final class GameplayTntFixture {
     public GameplayTntFixture(String mode,GameplayCombat combat,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
                               HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         combatCheck=mode.equals("tnt-combat-native");nativeMode=mode.equals("tnt-native")||combatCheck;this.combat=combat;
-        if(!Set.of("tnt","tnt-resume","tnt-native","tnt-combat-native").contains(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
+        hoverCheck=mode.equals("tnt-hover")||nativeMode&&Boolean.getBoolean("minecome.gameplayScriptedWorld");
+        if(!Set.of("tnt","tnt-hover","tnt-resume","tnt-native","tnt-combat-native").contains(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
             (nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayTntCheck"):!Boolean.getBoolean("minecome.gameplayStandalone")))
             throw new IllegalArgumentException("Explicit WorldBlocks TNT fixture required");
         if(combatCheck&&(combat==null||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayTntCombatCheck")))throw new IllegalArgumentException("Explicit connected TNT combat fixture required");
@@ -94,10 +95,14 @@ public final class GameplayTntFixture {
     public void beforeTick(MinecraftClient c){if(closing||finished||restoringFailure||begun==0)return;try{owner(c);if(!nativeMode)movement.authority(c,System.nanoTime(),true);refreshAim(c);}catch(Exception e){complete(c,false,e.toString());}}
     public GameplayWorldRenderer.View view(){
         var c=MinecraftClient.getInstance();if(begun==0||closing||finished||c.player!=player)return null;
-        var eye=c.player.getEyePos();var target=Vec3d.ofCenter(positions.get("primary"));var f=target.subtract(eye).normalize();var right=f.crossProduct(new Vec3d(0,1,0)).normalize();
+        var eye=c.player.getEyePos();var target=Vec3d.ofCenter(positions.get("primary"));var f=hoverCheck?forward:target.subtract(eye).normalize();var right=f.crossProduct(new Vec3d(0,1,0)).normalize();
         return new GameplayWorldRenderer.View(eye,f,right.crossProduct(f).normalize(),Math.toRadians(70));
     }
-    public GameplayBlocks.Aim renderAim(){return null;}
+    public GameplayBlocks.Aim renderAim(){
+        if(!hoverCheck||stage!=5||nativeMode)return null;
+        var camera=view();if(camera==null)return null;
+        return lookRay(MinecraftClient.getInstance());
+    }
     /** Omit owned block geometry only for the isolated TNT pixel capture. */
     public boolean isolateTntRender(){return !closing&&!finished&&expected==null&&(stage==6||stage==7||stage==8)&&!images.containsKey("primed");}
     public void tick(MinecraftClient c,boolean armed,GameplayAimReader.RenderSample sample){
@@ -122,18 +127,62 @@ public final class GameplayTntFixture {
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true);initial=c.player.getPos();
         if(positions.isEmpty()){
             if(nativeMode){var f=nativeSample.view().forward();var flat=new Vec3d(f.x,0,f.z);if(flat.lengthSquared()<.1)throw new IllegalStateException("Native TNT view too vertical");forward=flat.normalize();}
-            // Leave room for the vanilla priming impulse inside the captured patch.
-            // A chain cell centred at 3.5 on the standalone +/-4 patch has only
-            // 0.01 m beyond the TNT half-width, so its ordinary motion pauses there.
-            var center=initial.add(forward.multiply(1.3));int x=MathHelper.floor(center.x),z=MathHelper.floor(center.z);
-            int dx=Math.abs(forward.x)>=Math.abs(forward.z)?(forward.x>=0?1:-1):0;int dz=dx==0?(forward.z>=0?1:-1):0;
-            positions.put("primary",ground(x,z));positions.put("chain",ground(x+dx,z+dz));positions.put("fragile",ground(x-dz,z+dx));
-            // Keep the surviving block beside the farther TNT cell so it remains
-            // in the unchanged native camera's vertical view after the blast.
-            positions.put("resistant",nativeMode?ground(x+dx+dz,z+dz-dx):ground(x+dz,z-dx));
+            else if(hoverCheck)forward=new Vec3d(1,0,.14443).normalize();
+            if(hoverCheck)chooseSite(c);
+            else{
+                // Leave room for the vanilla priming impulse inside the captured patch.
+                // A chain cell centred at 3.5 on the standalone +/-4 patch has only
+                // 0.01 m beyond the TNT half-width, so its ordinary motion pauses there.
+                var center=initial.add(forward.multiply(1.3));int x=MathHelper.floor(center.x),z=MathHelper.floor(center.z);
+                int dx=Math.abs(forward.x)>=Math.abs(forward.z)?(forward.x>=0?1:-1):0;int dz=dx==0?(forward.z>=0?1:-1):0;
+                positions.put("primary",ground(x,z));positions.put("chain",ground(x+dx,z+dz));positions.put("fragile",ground(x-dz,z+dx));
+                // Keep the surviving block beside the farther TNT cell so it remains
+                // in the unchanged native camera's vertical view after the blast.
+                positions.put("resistant",nativeMode?ground(x+dx+dz,z+dz-dx):ground(x+dz,z-dx));
+            }
             for(var pos:positions.values())if(c.player.getEyePos().distanceTo(Vec3d.ofCenter(pos))>4.5)throw new IllegalStateException("TNT setup outside vanilla reach");
         }
         begun=stageAt=System.nanoTime();
+    }
+    private GameplayBlocks.Aim lookRay(MinecraftClient c){
+        return nativeMode?nativeSample.aim():new GameplayBlocks.Aim(System.currentTimeMillis(),System.nanoTime(),
+                c.player.getEyePos(),forward,4.5,true,-1,false);
+    }
+    /** Exercise the unmodified native look ray. A two- or three-cell column
+     * puts the top TNT at eye height on descending ground. The setup still
+     * places every cell through a real Survival click, bottom first. */
+    private BlockPos hoverTarget(MinecraftClient c){
+        var ray=lookRay(c);
+        if(ray==null||!ray.obstructionKnown())throw new IllegalStateException("No native line of sight for TNT");
+        BlockPos best=null;double score=-1;
+        for(double t=1.25;t<=2.9;t+=.05){
+            if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<t)break;
+            var point=ray.origin().add(ray.direction().multiply(t));var pos=BlockPos.ofFloored(point);
+            if(pos.getY()>=c.player.getEyeY()||Math.max(Math.abs(pos.getX()+.5-initial.x),Math.abs(pos.getZ()+.5-initial.z))<1.1)continue;
+            var site=ground(pos.getX(),pos.getZ());int layers=pos.getY()-site.getY();
+            if(layers<0||layers>2)continue;
+            var offset=point.subtract(Vec3d.ofCenter(pos));
+            double inside=.5-Math.max(Math.abs(offset.x),Math.max(Math.abs(offset.y),Math.abs(offset.z)));
+            double quality=inside-.06*Math.abs(t-1.9);
+            if(quality>score){score=quality;best=pos;}
+        }
+        if(best==null)throw new IllegalStateException("No reachable TNT column on current KCD2 ray");
+        return best;
+    }
+    private void chooseSite(MinecraftClient c){
+        var target=hoverTarget(c);int x=target.getX(),z=target.getZ();
+        var base=ground(x,z);
+        int dx=Math.abs(forward.x)>=Math.abs(forward.z)?(forward.x>=0?1:-1):0;
+        int dz=dx==0?(forward.z>=0?1:-1):0;
+        positions.put("primary",target);
+        positions.put("chain",target.equals(base)?ground(x+dx,z+dz):base);
+        positions.put("fragile",target.getY()==base.getY()+2?base.up():ground(x-dz,z+dx));
+        positions.put("resistant",ground(x+dx+dz,z+dz-dx));
+    }
+    private boolean exactHover(JsonObject meta){
+        if(!meta.has("outline_position")||!meta.get("world_block_outline").getAsBoolean())return false;
+        var p=meta.getAsJsonObject("outline_position");
+        return positions.get("primary").equals(new BlockPos(p.get("x").getAsInt(),p.get("y").getAsInt(),p.get("z").getAsInt()));
     }
     private BlockPos ground(int x,int z){double cx=x+.5,cz=z+.5;if(!movement.surface().containsFeet(cx,cz,.3))throw new IllegalStateException("TNT target lacks terrain");return BlockPos.ofFloored(cx,movement.surface().heightAt(cx,cz),cz);}
     private void create(MinecraftClient c,State s,long now)throws IOException{
@@ -148,7 +197,10 @@ public final class GameplayTntFixture {
             case 2->{if(placementIndex==PLACEMENT.size()){placed=true;key(c,'4');aimTarget=Vec3d.ofCenter(positions.get("primary"));terrainTarget=false;next(5,now);break;}key(c,'1'+slot(PLACEMENT.get(placementIndex)));next(3,now);}
             case 3->{
                 String label=PLACEMENT.get(placementIndex);if(s.selected()!=slot(label)||!c.player.getMainHandStack().isOf(item(label)))return;
-                var pos=positions.get(label);terrainTarget=true;aimTarget=new Vec3d(pos.getX()+.5,movement.surface().heightAt(pos.getX()+.5,pos.getZ()+.5),pos.getZ()+.5);refreshAim(c);if(dispatchRight(c,now))next(4,now);
+                var pos=positions.get(label);
+                terrainTarget=!hoverCheck||!blocks.ownedBlocks().contains(pos.down());
+                aimTarget=new Vec3d(pos.getX()+.5,terrainTarget?movement.surface().heightAt(pos.getX()+.5,pos.getZ()+.5):pos.getY(),pos.getZ()+.5);
+                refreshAim(c);if(dispatchRight(c,now))next(4,now);
             }
             case 4->{
                 if(!confirmedAction(c,s,now,false))return;
@@ -158,6 +210,10 @@ public final class GameplayTntFixture {
             case 5->{
                 if(s.selected()!=3||!c.player.getMainHandStack().isOf(Items.FLINT_AND_STEEL)||s.damage()!=0)return;
                 if(s.tnt()!=0||s.fragile()!=0||s.obsidian()!=0||blocks.ownedBlocks().size()!=4)throw new IllegalStateException("Survival TNT setup did not consume stacks");
+                if(hoverCheck){
+                    if(!images.containsKey("hover"))return;
+                    validateImage("hover");
+                }
                 refreshAim(c);if(dispatchRight(c,now))next(6,now);
             }
             case 6->{
@@ -241,7 +297,10 @@ public final class GameplayTntFixture {
     private static int slot(String label){return label.equals("fragile")?1:label.equals("resistant")?2:0;}
     private static Item item(String label){return label.equals("fragile")?Items.WHITE_WOOL:label.equals("resistant")?Items.OBSIDIAN:Items.TNT;}
     private static boolean placedState(String name,String label){return label.equals("fragile")?name.equals("minecraft:white_wool"):label.equals("resistant")?name.equals("minecraft:obsidian"):name.startsWith("minecraft:tnt[");}
-    private void refreshAim(MinecraftClient c){if(aimTarget==null||c.currentScreen!=null)return;var eye=c.player.getEyePos();var delta=aimTarget.subtract(eye);double range=delta.length();if(range<=0||range>4.5)throw new IllegalStateException("TNT target outside vanilla reach");blocks.aim(new GameplayBlocks.Aim(System.currentTimeMillis(),System.nanoTime(),eye,delta.normalize(),4.5,true,terrainTarget?range:-1,terrainTarget));}
+    private void refreshAim(MinecraftClient c){
+        if(aimTarget==null||c.currentScreen!=null)return;
+        if(hoverCheck&&stage==5){blocks.aim(lookRay(c));return;}
+        var eye=c.player.getEyePos();var delta=aimTarget.subtract(eye);double range=delta.length();if(range<=0||range>4.5)throw new IllegalStateException("TNT target outside vanilla reach");blocks.aim(new GameplayBlocks.Aim(System.currentTimeMillis(),System.nanoTime(),eye,delta.normalize(),4.5,true,terrainTarget?range:-1,terrainTarget));}
     private boolean dispatchRight(MinecraftClient c,long now){
         // The fixture runs before the production controller refreshes authority.
         // An unadmitted edge is not an action acknowledgment and may be retried;
@@ -282,18 +341,22 @@ public final class GameplayTntFixture {
     private void next(int value,long now){stage=value;stageAt=now;ticks=0;}
     public String captureStage(){
         if(closing||finished||begun==0||ticks<2||nativeMode&&(nativeSample==null||!nativeSample.fresh()))return null;
-        var s=observation.get();String name=expected!=null?"resumed":(stage==7||stage==8)&&s!=null&&!s.primed().isEmpty()&&tntId!=null?"primed":stage==9?"after":null;
+        var s=observation.get();String name=expected!=null?"resumed":hoverCheck&&stage==5?"hover":(stage==7||stage==8)&&s!=null&&!s.primed().isEmpty()&&tntId!=null?"primed":stage==9?"after":null;
         return name==null||queued.contains(name)||images.containsKey(name)?null:name;
     }
     public void captured(HudReadback.Completed frame){
         if(closing||finished)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("tnt_fixture_stage"))return;String name=meta.get("tnt_fixture_stage").getAsString();
-        if(!Set.of("primed","after","resumed").contains(name)||name.equals("primed")&&meta.get("tnt_render_count").getAsInt()<1||!queued.add(name))return;
+        if(name.equals("hover")&&(!hoverCheck||!exactHover(meta)))return;
+        if(!Set.of("hover","primed","after","resumed").contains(name)||name.equals("primed")&&meta.get("tnt_render_count").getAsInt()<1||!queued.add(name))return;
         if(!samples.offer(new Sample(name,frame)))failure.compareAndSet(null,"TNT capture queue full");
     }
     private void validateImage(String name){
         var image=images.get(name);if(image==null)throw new IllegalStateException("Missing TNT image "+name);var meta=image.getAsJsonObject("metadata");
         if(meta.get("frame_format").getAsInt()!=2||!meta.get("screen_kind").getAsString().equals("none")||image.get("hud_pixels").getAsLong()<1000||!meta.has("world_camera"))throw new IllegalStateException("TNT capture format/ownership differs");
-        if(name.equals("primed")){
+        if(name.equals("hover")){
+            if(!exactHover(meta)||image.get("world_with_depth_pixels").getAsLong()<1||
+                    meta.get("tnt_render_count").getAsInt()!=0)throw new IllegalStateException("Incorrect TNT hover target");
+        }else if(name.equals("primed")){
             if(meta.get("tnt_render_count").getAsInt()<1||meta.get("rendered_world_blocks").getAsInt()!=0||meta.get("dropped_item_render_count").getAsInt()!=0||meta.get("projectile_render_count").getAsInt()!=0||meta.get("player_pixels").getAsBoolean()||image.get("world_pixels").getAsLong()<1||image.get("world_with_depth_pixels").getAsLong()<1)throw new IllegalStateException("Isolated real TNT colour/depth pixels missing");
             boolean found=false;for(var entry:meta.getAsJsonArray("tnt")){var t=entry.getAsJsonObject();UUID id=UUID.fromString(t.get("id").getAsString());if(!fuses.containsKey(id)||t.get("fuse").getAsInt()<1||t.get("fuse").getAsInt()>80)throw new IllegalStateException("Rendered TNT not observed on server");if(id.equals(tntId))found=true;}if(!found)throw new IllegalStateException("Primed TNT UUID missing from captured frame");
         }else if(meta.get("tnt_render_count").getAsInt()!=0||meta.get("rendered_world_blocks").getAsInt()!=1||image.get("world_with_depth_pixels").getAsLong()<1)throw new IllegalStateException("Post-explosion render retained TNT or lost resistant block");
@@ -325,12 +388,12 @@ public final class GameplayTntFixture {
         if(finished)return;
         if(!passed&&!restoringFailure)try{if(requestProtectionRestore(c)){failureToReport=error;restoringFailure=true;restoreDeadline=System.nanoTime()+2_000_000_000L;movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);return;}}catch(Exception ignored){}
         finished=true;try{movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
-        var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_tnt_fixture_v1");p.addProperty("mode",mode);p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",!nativeMode);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("live_kcd_connected",nativeMode);p.addProperty("scripted_aiming",true);p.addProperty("scripted_mouse_input",true);p.addProperty("native_camera_preserved",nativeMode);p.addProperty("direct_world_inventory_entity_writes",false);p.addProperty("position_writes_used",false);p.addProperty("fuse_writes_used",false);p.addProperty("fixture_player_protection_commands",protectionCaptured);p.addProperty("protection_restored",protectionRestored);
+        var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_tnt_fixture_v1");p.addProperty("mode",mode);p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",!nativeMode);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("live_kcd_connected",nativeMode);p.addProperty("scripted_aiming",true);p.addProperty("hover_check",hoverCheck);p.addProperty("native_hover_ray",hoverCheck&&nativeMode);p.addProperty("scripted_mouse_input",true);p.addProperty("native_camera_preserved",nativeMode);p.addProperty("direct_world_inventory_entity_writes",false);p.addProperty("position_writes_used",false);p.addProperty("fuse_writes_used",false);p.addProperty("fixture_player_protection_commands",protectionCaptured);p.addProperty("protection_restored",protectionRestored);
         p.addProperty("protection_restore_requested",protectionRestoreRequested);p.addProperty("tnt_placement_verified",placed);p.addProperty("ignition_verified",ignited);p.addProperty("fuse_verified",fuseVerified);p.addProperty("chain_reaction_verified",chainVerified);p.addProperty("fragile_destruction_verified",fragileDestroyed);p.addProperty("resistant_preservation_verified",resistantPreserved);p.addProperty("tool_durability_verified",durable);p.addProperty("ledger_removal_verified",ledgerRemoved);p.addProperty("render_pixels_verified",rendered);p.addProperty("resume_verified",resumed);p.addProperty("scripted_view_writes",viewWrites);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);p.addProperty("last_stage",stage);p.addProperty("placement_count",placementIndex);p.addProperty("native_tnt_started_utc_ms",nativeStartedUtc);p.addProperty("native_tnt_completed_utc_ms",nativeCompletedUtc);p.addProperty("tnt_id",tntId==null?null:tntId.toString());p.addProperty("chain_tnt_id",chainId==null?null:chainId.toString());
         p.addProperty("combat_check",combatCheck);p.addProperty("native_actor_damage_verified",nativeDamageVerified);p.addProperty("out_of_radius_verified",outOfRadiusVerified);
         p.addProperty("scripted_action_attempts",scriptedActionAttempts);p.addProperty("scripted_unadmitted_edges",scriptedUnadmittedEdges);
         if(combatCheck){p.add("native_near_before",actorEvidence(nearActor));p.add("native_control_before",actorEvidence(controlActor));p.add("native_near_after",actorEvidence(nearAfter));p.add("native_control_after",actorEvidence(controlAfter));p.addProperty("native_near_health_after",nativeHealthAfter);p.addProperty("vanilla_blast_damage",vanillaBlastDamage);p.addProperty("combat_initial_host_sequence",initialCombatSequence);p.addProperty("combat_committed_host_sequence",committedCombatSequence);p.addProperty("combat_verified_host_sequence",verifiedCombatSequence);p.addProperty("combat_verified_utc_ms",combatVerifiedUtc);if(Double.isFinite(minimumControlBlastDistance))p.addProperty("minimum_control_blast_distance",minimumControlBlastDistance);if(blastProof!=null)p.add("blast_proof",blastProof.deepCopy());p.add("combat",combat.evidence(c));}
-        var seen=new JsonArray();for(var f:fuses.values()){var v=new JsonObject();v.addProperty("id",f.id.toString());v.addProperty("first_fuse",f.first);v.addProperty("minimum_fuse",f.minimum);v.addProperty("first_tick",f.firstTick);v.addProperty("last_tick",f.lastTick);seen.add(v);}p.add("observed_tnt",seen);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(String label:List.of("primed","after","resumed"))if(images.containsKey(label))a.add(images.get(label).deepCopy());p.add("images",a);p.add("positions",positions());p.add("final_state",state(observation.get()));p.add("blocks",blocks.evidence(c));p.add("movement",movement.evidence(c));
+        var seen=new JsonArray();for(var f:fuses.values()){var v=new JsonObject();v.addProperty("id",f.id.toString());v.addProperty("first_fuse",f.first);v.addProperty("minimum_fuse",f.minimum);v.addProperty("first_tick",f.firstTick);v.addProperty("last_tick",f.lastTick);seen.add(v);}p.add("observed_tnt",seen);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(String label:List.of("hover","primed","after","resumed"))if(images.containsKey(label))a.add(images.get(label).deepCopy());p.add("images",a);p.add("positions",positions());p.add("final_state",state(observation.get()));p.add("blocks",blocks.evidence(c));p.add("movement",movement.evidence(c));
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-tnt-fixture.json"),p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);}catch(Exception e){p.addProperty("result","failed");p.addProperty("failure",e.toString());}completed.accept(p);
     }
     private void writeLoop(){long seq=0;try{while(!closing){var sample=samples.poll();if(sample!=null)writeSample(sample);if(nativeMode){Thread.sleep(25);continue;}

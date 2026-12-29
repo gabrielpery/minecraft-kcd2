@@ -201,11 +201,11 @@ public final class GameplaySession {
         boolean reopen=Boolean.getBoolean("minecome.gameplaySavedTrip");
         boolean courtyard=Boolean.getBoolean("minecome.gameplayCourtyardCheck");
         if(scriptedWorld){
-            int checks=(nativeElytraCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0)+(courtyard?1:0);
+            int checks=(nativeElytraCheck?1:0)+(nativeTntCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0)+(courtyard?1:0);
             if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
                     !fixtureMode.isEmpty()||checks!=1||nativeWalkingCheck||combatMode||
                     nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
-                    nativeAnvilCheck||nativeGrindstoneCheck||nativeSmithingCheck||nativeRespawnCheck||nativeTntCheck)
+                    nativeAnvilCheck||nativeGrindstoneCheck||nativeSmithingCheck||nativeRespawnCheck||nativeTntCombatCheck)
                 throw new IllegalArgumentException("Scripted world requires one isolated connected check");
             if(travelMetres>0)travelCheck=new GameplayTravelCheck(parent,identity.run(),travelMetres);
             if(reopen)savedTrip=new GameplaySavedTripCheck(this.root,parent,identity.run());
@@ -766,7 +766,7 @@ public final class GameplaySession {
             if(nativeCombatFixture!=null&&!stopping)nativeCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(incomingCombatFixture!=null&&!stopping)incomingCombatFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
             if(respawnFixture!=null&&!stopping){if(nativeRespawnCheck)respawnFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else respawnFixture.tick(client);}
-            if(tntFixture!=null&&!stopping){if(nativeTntCheck)tntFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else tntFixture.tick(client);}
+            if(tntFixture!=null&&!stopping){if(nativeTntCheck)tntFixture.tick(client,scriptedWorld?scriptReady():input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else tntFixture.tick(client);}
             if(furnaceFixture!=null&&!stopping){if(nativeFurnaceCheck)furnaceFixture.tick(client,input!=null&&input.connected()&&input.hostState()==1,nativeView.current());else furnaceFixture.tick(client);}
             if(brewingFixture!=null&&!stopping)brewingFixture.tick(client);
             if(chestFixture!=null&&!stopping)chestFixture.tick(client);

@@ -1,5 +1,20 @@
 # MineCome progress — 2026-12-29
 
+## TNT hover through a chain reaction
+
+Standalone Minecraft passed the slope check and a reload in
+`gameplay-tnt-20261229-045407-c0b0353da8ed499aab65862feabb932a`. The
+same level ray selected and ignited the upper charge at (2, 65, 0).
+The world layer contained 1,636 bright pixels beside dark edges before
+ignition and none on the isolated moving charge. Both fuses ended in
+explosions. No active or frozen TNT remained. Only obsidian survived in
+the ledger after reopening. The earlier flat layout also passed.
+
+Both existing foreground TNT recordings, including the one with NPCs,
+still pass the verifier. The new unattended KCD2 mode needs a live run.
+It checks camera ownership and Minecraft frames separately from screen
+composition.
+
 ## Direct camera replies
 
 The camera worker now decodes and checks each XML reply's run and

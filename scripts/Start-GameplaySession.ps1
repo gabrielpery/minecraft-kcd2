@@ -81,11 +81,11 @@ if($PlayLaunch){
 }
 if($ResumeBackupDirectory -and !$ResumeScriptedFrom){throw 'A backup requires its source evidence.'}
 if($ScriptedWorld){
- $scriptedCount=[int][bool]$ElytraCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom+[int][bool]$CourtyardCheck
+ $scriptedCount=[int][bool]$ElytraCheck+[int][bool]$TntCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom+[int][bool]$CourtyardCheck
  if(!$Explore -or !$WorldBlocks -or $Combat -or (!$CourtyardCheck -and $SmokeSeconds) -or $HideNativeVitals -or
     $scriptedCount -ne 1 -or ($TravelMetres -gt 0 -and $TravelMetres -lt 72) -or
-    ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $_ -notin 'ElytraCheck','CourtyardCheck' -and $PSBoundParameters[$_]})){
-    throw 'Select exactly one isolated travel, courtyard, Elytra or saved trip check without desktop input.'
+    ($PSBoundParameters.Keys|Where-Object {$_ -like '*Check' -and $_ -notin 'ElytraCheck','TntCheck','CourtyardCheck' -and $PSBoundParameters[$_]})){
+    throw 'Select exactly one isolated travel, courtyard, Elytra, TNT or saved trip check without desktop input.'
  }
  if($ResumeScriptedFrom){
     if($InstanceDirectory -or $GroundPatchFile){throw 'Saved trip copies choose their own disposable instance and original terrain.'}

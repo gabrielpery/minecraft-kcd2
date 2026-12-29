@@ -1,7 +1,7 @@
 # Actual vanilla TNT ignition, fuse/chain explosion and saved construction ledger.
 [CmdletBinding(DefaultParameterSetName='Live')]
 param([Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',[Parameter(ParameterSetName='Live')][string]$ReceiverPath,
- [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory)
+ [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,[switch]$Hover)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "TNT check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
@@ -18,11 +18,22 @@ if($reuse){
  [void][IO.Directory]::CreateDirectory($directory)
 }
 $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
-if(-not $reuse){New-HudGroundMovementPatch $run -WideWalking|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM}
+if(-not $reuse){
+ $ground=New-HudGroundMovementPatch $run -WideWalking
+ if($Hover){
+  # Exercise the full three-layer site on descending ground, with a level view.
+  foreach($p in $ground.points){
+   $p.z=$ground.center.z-.1*($p.x-$ground.center.x)
+   $p.nx=.099503719;$p.ny=0;$p.nz=.99503719
+  }
+ }
+ $ground|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath $patch -Encoding utf8NoBOM
+}
 $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant();$proofs=[Collections.Generic.List[object]]::new();$passed=$false;$failure=$null
 if($reuse -and ($prior.patch_sha256 -cne $hash -or [IO.Path]::GetFullPath($prior.instance) -ine [IO.Path]::GetFullPath($instance))){throw 'Saved TNT patch or instance identity changed.'}
 try{
- foreach($phase in @('tnt','tnt-resume')){
+ $initialPhase=if($Hover){'tnt-hover'}else{'tnt'}
+ foreach($phase in @($initialPhase,'tnt-resume')){
   if($reuse){$phaseDirectory=Join-Path $directory $phase;$result=@([pscustomobject]@{EvidenceDirectory=$phaseDirectory;VerificationFile=(Join-Path $phaseDirectory 'verification.json')})}
   else{
    $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;WorldBlocks=$true;GroundPatchFile=$patch}
@@ -48,13 +59,13 @@ try{
   if($final.primed_count -ne 0 -or $final.flint_count -ne 1 -or $final.flint_damage -ne 1 -or -not $f.protection_restored -or $f.fuse_writes_used -or
    $final.states.primary -cne 'minecraft:air' -or $final.states.chain -cne 'minecraft:air' -or $final.states.fragile -cne 'minecraft:air' -or $final.states.resistant -cne 'minecraft:obsidian' -or
    $ledger.Count -ne 1 -or $ledger[0].state -cne 'minecraft:obsidian' -or $ledger[0].x -ne $resistant.x -or $ledger[0].y -ne $resistant.y -or $ledger[0].z -ne $resistant.z){throw 'Actual TNT destruction, tool damage or remaining ledger cell differs.'}
-  if($phase -ceq 'tnt'){
+  if($phase -ceq $initialPhase){
    foreach($flag in @('tnt_placement_verified','ignition_verified','fuse_verified','chain_reaction_verified','fragile_destruction_verified','resistant_preservation_verified','tool_durability_verified','ledger_removal_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing TNT capability: $flag"}}
    if(-not $s.new_world -or $b.places -ne 4 -or $b.tnt_ignitions -ne 1 -or $t.primed -ne 2 -or $t.chain_primed -ne 1 -or $t.explosions -ne 2 -or $s.tnt_render_frames -lt 1){throw 'Production placement/ignition/chain/render path was not exercised.'}
    $first=@($f.observed_tnt|Where-Object id -CEQ $f.tnt_id);$chain=@($f.observed_tnt|Where-Object id -CEQ $f.chain_tnt_id)
    if(@($f.observed_tnt).Count -ne 2 -or $f.tnt_id -ceq $f.chain_tnt_id -or $first.Count -ne 1 -or $chain.Count -ne 1 -or
     $first[0].first_fuse -lt 60 -or $first[0].first_fuse -gt 80 -or $first[0].first_fuse-$first[0].minimum_fuse -lt 10 -or $chain[0].first_fuse -lt 1 -or $chain[0].first_fuse -gt 29){throw 'Actual vanilla fuse/chain entity observations differ.'}
-   $names=@('primed','after')
+   $names=if($Hover){@('hover','primed','after')}else{@('primed','after')}
   }else{
    if($s.new_world -or -not $f.resume_verified -or $s.world_id -cne $proofs[0].session.world_id -or -not $m.resume_position_restored -or $t.explosions -ne 0 -or $b.places -ne 0){throw 'TNT reload changed its saved world or replayed destruction.'}
    foreach($field in @('player_id','mode','tnt_count','fragile_count','obsidian_count','flint_count','flint_damage','blast_resistance')){
@@ -70,7 +81,12 @@ try{
    if($capture.file -cne ('tnt-'+$capture.stage+'.png') -or (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256 -or
     $capture.world_file -cne ('tnt-'+$capture.stage+'-world.png') -or (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.world_file)).Hash.ToLowerInvariant() -cne $capture.world_sha256 -or
     $capture.metadata.world_id -cne $s.world_id -or $capture.metadata.tnt_fixture_stage -cne $capture.stage -or $capture.metadata.frame_format -ne 2){throw 'TNT capture bytes/identity differ.'}
-   if($capture.stage -ceq 'primed'){
+   if($phase -ceq 'tnt-hover' -and $capture.stage -cne 'hover' -and $capture.metadata.world_block_outline){throw 'Selection remained on spent TNT.'}
+   if($capture.stage -ceq 'hover'){
+    $where=$capture.metadata.outline_position;$primary=$f.positions.primary
+    if(!$f.hover_check -or $f.native_hover_ray -or !$capture.metadata.world_block_outline -or $capture.metadata.tnt_render_count -or
+       $capture.world_with_depth_pixels -lt 1 -or $where.x -ne $primary.x -or $where.y -ne $primary.y -or $where.z -ne $primary.z){throw 'Wrong TNT selection.'}
+   }elseif($capture.stage -ceq 'primed'){
     if($capture.metadata.tnt_render_count -lt 1 -or $capture.metadata.tnt_render_count -gt 16 -or @($capture.metadata.tnt).Count -ne $capture.metadata.tnt_render_count -or
      $capture.metadata.rendered_world_blocks -ne 0 -or $capture.metadata.dropped_item_render_count -ne 0 -or $capture.metadata.projectile_render_count -ne 0 -or $capture.metadata.player_pixels -or
      @($capture.metadata.tnt|Where-Object {$_.id -ceq $f.tnt_id -and $_.fuse -gt 0}).Count -ne 1 -or
