@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,

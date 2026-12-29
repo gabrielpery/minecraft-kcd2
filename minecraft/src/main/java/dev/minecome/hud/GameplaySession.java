@@ -415,9 +415,9 @@ public final class GameplaySession {
         var s=active;var blocks=s==null?null:s.blocks;
         return blocks!=null&&blocks.coverFloor(state,world,pos);
     }
-    public static boolean lightFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
+    public static boolean fixtureFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
-        return blocks!=null&&blocks.lightFloor(state,world,pos);
+        return blocks!=null&&blocks.fixtureFloor(state,world,pos);
     }
     public static boolean directGroundHit(net.minecraft.item.ItemPlacementContext context){
         var s=active;var blocks=s==null?null:s.blocks;
@@ -1285,7 +1285,7 @@ public final class GameplaySession {
         long cameraUtc=worldBlocksMode&&!standalone&&frameWorldCamera!=null?frameWorldCamera.get("utc_ms").getAsLong():0;
         if(output==null||!output.isReady()||client.getOverlay()!=null||!captureCadence.ready(now,cameraUtc))return;
         boolean inventory=HudVanillaUiAdapter.screenKind(client.currentScreen)==1;
-        var meta=new JsonObject();meta.addProperty("state",inventory?"inventory":HudVanillaUiAdapter.chat(client.currentScreen)?"chat":client.currentScreen==null?"hotbar":"screen");
+        var meta=new JsonObject();meta.addProperty("state",inventory?"inventory":HudVanillaUiAdapter.textEntry(client.currentScreen)?"chat":client.currentScreen==null?"hotbar":"screen");
         meta.addProperty("selected_slot",client.player.getInventory().selectedSlot);meta.addProperty("screen",client.currentScreen==null?0:1);
         meta.addProperty("screen_kind",client.currentScreen==null?"none":client.currentScreen.getClass().getSimpleName());
         meta.addProperty("captured_utc_ms",readback.captureUtc());meta.addProperty("world_id",save.id().toString());

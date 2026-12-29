@@ -1,5 +1,32 @@
 # MineCome progress — 2026-12-29
 
+## Wooden signs
+
+`Test-GameplaySign.ps1` opened the real sign editor in Survival.
+It saved three lines, re-opened the oak sign, inserted text at the
+start, applied glow ink, yellow dye and wax, and tried editing again.
+Movement while typing stayed suppressed. The oak and spruce wall
+labels matched in the client and integrated server after restarting.
+Removing the backing stone detached one spruce sign. The oak sign
+kept its text, colour, glow and seal.
+
+`Test-GameplaySignBlast.ps1` caught a rejected floor click beside
+obsidian. Minecraft chose the wall. Sign and light placement now
+check the actual winning support. The repeat run kept Home down in
+the editor with one live fuse. TNT exploded, the sign disappeared,
+two late text events were discarded, and E and slot selection worked
+again. Only the obsidian survived. The shaped-block and lamp tests
+passed, including reload. All six anvil phases passed with the shared
+keyboard handler.
+
+The editor uses the pinned Yarn 1.21.1+build.3
+`AbstractSignEditScreen.blockEntity` and `render`. The placement
+and support checks follow `VerticallyAttachableBlockItem.getPlacementState`
+and `SignBlock.canPlaceAt`. Only vanilla block entities store the text.
+The Java ledger checks cover 440 regular sign states. These runs used
+dry signs inside real Minecraft. KCD2 keyboard delivery and the
+composed view still need a paired run.
+
 ## Firing into a Minecraft wall
 
 The native combat module used to count an arrow or snowball that

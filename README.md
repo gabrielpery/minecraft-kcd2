@@ -233,6 +233,10 @@ visuals still need KCD2 checks.
 
 ## Building and survival
 
+Place a [sign](docs/GAMEPLAY_SESSION.md#signs) to label a trail or
+chest room. Type your text, press Enter for a new line and Escape to
+save. Dye, glow ink and honeycomb work on the placed sign.
+
 Stack [scaffolding](docs/GAMEPLAY_SESSION.md#scaffolding) from the
 ground, hold Space to climb and extend a platform from its top.
 

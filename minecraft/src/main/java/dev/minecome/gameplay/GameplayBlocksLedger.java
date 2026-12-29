@@ -132,6 +132,9 @@ final class GameplayBlocksLedger {
             return GameplayLava.state(before)&&GameplayLava.state(after);
         if(GameplayWater.state(before)||GameplayWater.state(after))
             return GameplayWater.state(before)&&GameplayWater.state(after);
+        // A sign can change its message and ink without changing its
+        // block state. Only an admitted bucket may change waterlogging.
+        if(GameplaySigns.supported(before)||GameplaySigns.supported(after))return false;
         if(GameplayMeadow.supported(before)||GameplayMeadow.supported(after))return false;
         if(GameplayCrops.supported(before)||GameplayCrops.supported(after))
             return GameplayCrops.reconcile(before,after,reopening);

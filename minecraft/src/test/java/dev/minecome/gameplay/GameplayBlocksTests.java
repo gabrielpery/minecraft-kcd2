@@ -154,6 +154,7 @@ public final class GameplayBlocksTests {
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
         scaffoldTests(root);
+        signTests(root);
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
         hopperOwnershipTests(root);
@@ -1263,6 +1264,39 @@ public final class GameplayBlocksTests {
             check(!GameplayBlocksPalette.supportsState(bad),"Invalid ladder rejected: "+bad);
             reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(1,64,0),bad)),"Cannot persist invalid ladder");
         }
+    }
+    private static void signTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("sign-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
+        check(GameplaySigns.ITEMS.size()==11,"All regular sign item families");
+        int i=0;
+        for(String item:GameplaySigns.ITEMS){
+            String wall=item.replace("_sign","_wall_sign");
+            check(GameplayBlocksPalette.supportsBlock(item)&&!GameplayBlocksPalette.supportsBlock(wall),
+                    "One real item for standing and wall signs");
+            for(boolean wet:List.of(false,true)){
+                String end=",waterlogged="+wet+"]";
+                for(int rotation=0;rotation<=15;rotation++){
+                    var name=item+"[rotation="+rotation+end;
+                    check(GameplayBlocksPalette.supportsState(name)&&GameplayBlocksPalette.requiresBlockEntity(name),"Standing sign");
+                    check(GameplayBlocksLedger.canReconcileChange(name,name,true)&&
+                            !GameplayBlocksLedger.canReconcileChange(name,item+"[rotation="+((rotation+1)%16)+end,false),"Standing angle is stable");
+                }
+                for(var face:List.of("north","south","east","west")){
+                    String name=wall+"[facing="+face+end;
+                    check(GameplayBlocksPalette.supportsState(name)&&GameplayBlocksPalette.requiresBlockEntity(name),"Wall sign");
+                    check(!GameplayBlocksLedger.canReconcileChange(name,item+"[rotation=0"+end,true),"Wall mount is stable");
+                }
+                layout.put(new GameplayBlocksLedger.Cell(i%6-3,65,i/6-2),wet?item+"[rotation=1"+end:wall+"[facing=east"+end);
+                i++;
+            }
+            for(String bad:List.of(item,item+"[rotation=16,waterlogged=false]",item+"[waterlogged=true,rotation=0]",
+                    wall+"[facing=up,waterlogged=false]",item+"[rotation=1]"))
+                check(!GameplayBlocksPalette.supportsState(bad),"Invalid sign "+bad);
+        }
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Signs retain their exact mount after reload");
     }
     private static void redstoneOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("redstone-instance/saves"),root);

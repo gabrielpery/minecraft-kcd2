@@ -17,6 +17,7 @@ import net.minecraft.block.entity.EnderChestBlockEntity;
 import net.minecraft.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.block.entity.BedBlockEntity;
+import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.block.entity.PistonBlockEntity;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.block.BedBlock;
@@ -323,8 +324,9 @@ public final class GameplayWorldRenderer {
                 if(state.isOf(Blocks.WATER))continue;
             }
             boolean chest=state.getBlock() instanceof ChestBlock,bed=state.getBlock() instanceof BedBlock;
-                boolean ender=state.isOf(Blocks.ENDER_CHEST),shulker=state.getBlock() instanceof ShulkerBoxBlock;
-                boolean entityModel=chest||bed||ender||shulker;
+            boolean ender=state.isOf(Blocks.ENDER_CHEST),shulker=state.getBlock() instanceof ShulkerBoxBlock;
+            boolean sign=state.getBlock() instanceof net.minecraft.block.AbstractSignBlock;
+            boolean entityModel=chest||bed||ender||shulker||sign;
             boolean moving=state.isOf(Blocks.MOVING_PISTON);
             if(!entityModel&&!moving&&state.getRenderType()!=BlockRenderType.MODEL)continue;
             // Only side tiles contain blocks alone. Keep the original terrain
@@ -337,7 +339,7 @@ public final class GameplayWorldRenderer {
             // All stained glass, including waterlogged panes, must share
             // the panel's final distance-sorted pass with water. Drawing
             // it before opaque objects behind it would write depth too soon.
-            var layer=chest||bed||moving?null:RenderLayers.getBlockLayer(state);
+            var layer=chest||bed||moving||sign?null:RenderLayers.getBlockLayer(state);
             if(layer==RenderLayer.getTranslucent()){
                 translucent.queueModel(i);
                 continue;
@@ -365,7 +367,9 @@ public final class GameplayWorldRenderer {
                     // ShulkerBoxBlockEntityRenderer uses the real box colour,
                     // orientation and lid animation, including its extended lid.
                     var entity=client.world.getBlockEntity(pos);
-                    if((chest&&entity instanceof ChestBlockEntity||bed&&entity instanceof BedBlockEntity||
+                    // Yarn 1.21.1+build.3 SignBlockEntityRenderer.render draws
+                    // the wood, both text faces, dye and glowing glyphs.
+                    if((sign&&entity instanceof SignBlockEntity||chest&&entity instanceof ChestBlockEntity||bed&&entity instanceof BedBlockEntity||
                         ender&&entity instanceof EnderChestBlockEntity||shulker&&entity instanceof ShulkerBoxBlockEntity)&&
                             drawEntity(client,entity,state,origin,matrices,tickDelta)){
                         pass.first(i);

@@ -874,6 +874,27 @@ item. The saved ownership record moves only on successful placement.
 Anvils use the same ground support and keep their own wear and damage
 rules. Suspicious sand and suspicious gravel remain unsupported.
 
+### Signs
+
+Use a regular wooden sign on captured ground or a solid block. Aim at
+a vertical face to mount it on a wall. If a wall is next to the
+ground you clicked, Minecraft may choose the wall. Check the board's
+orientation before typing.
+
+Type directly into the sign. **Enter** moves to the next row, the
+arrow keys move the cursor and **Escape** saves and closes. To revise
+it, use an empty hand on the side you want to change. Use dye for
+colour, a glow ink sac to make that side readable at night or an ink
+sac to turn off the glow. Honeycomb seals both sides against edits.
+Mine the sign to take it down. Removing a wall sign's support also
+detaches it.
+
+All eleven regular wood types are supported. Hanging signs are still
+outside this set. `Test-GameplaySign.ps1` checks both placements, a
+second text edit, dye, glow ink, wax, a restart and support removal.
+`Test-GameplaySignBlast.ps1` checks that losing the sign to TNT
+while typing releases the keyboard and restores inventory control.
+
 ### Scaffolding
 
 Place the first piece on sampled ground or a solid Minecraft support.

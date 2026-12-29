@@ -15,7 +15,7 @@ final class HudVanillaUiAdapter {
     private final Object world,player,server;
     private final boolean mouseAllowed,commandsAllowed;
     private final Set<Integer> keys=new HashSet<>(),editKeys=new HashSet<>();
-    private OwnedChatScreen ownedChat;
+    private Screen ownedText;
     private final HudAnvilInput anvilName=new HudAnvilInput();
     private boolean closedInventory;
     private final GameplayHotbarScroll hotbar=new GameplayHotbarScroll();
@@ -36,17 +36,18 @@ final class HudVanillaUiAdapter {
         // The real mouse-up may arrive after its Respawn mouse-down replaced the
         // player. Carry only canceled release edges, never a held input action.
         for(int button=0;button<2;button++)if(pointer.awaitingRelease(button))next.pointer.press(button);
-        next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedChat=null;return next;
+        next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedText=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
         screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof ShulkerBoxScreen || screen instanceof Generic3x3ContainerScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
+    static boolean textEntry(Screen screen){return chat(screen)||screen instanceof SignEditScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen;}
     static boolean transition(Screen screen){return screen instanceof DownloadingTerrainScreen;}
     private static boolean pointerScreen(Screen screen){return inventory(screen)||death(screen);}
-    static int screenKind(Screen screen){return screen==null?0:chat(screen)?2:pointerScreen(screen)||transition(screen)?1:-1;}
+    static int screenKind(Screen screen){return screen==null?0:textEntry(screen)?2:pointerScreen(screen)||transition(screen)?1:-1;}
     int inputMode(Screen screen){return screen instanceof AnvilScreen&&anvilName.active()?2:screenKind(screen);}
     boolean editingAnvil(){return anvilName.active();}
     boolean matchesAnvilName(String value){return anvilName.matches(value);}
@@ -57,11 +58,16 @@ final class HudVanillaUiAdapter {
         OwnedChatScreen(String initial){super(initial);}
         String text(){return chatField.getText();}
     }
-    String chatText(MinecraftClient client){requireOwned(client);if(client.currentScreen!=ownedChat||ownedChat==null)throw new IllegalStateException("No actual owned vanilla chat");return ownedChat.text();}
+    String chatText(MinecraftClient client){
+        requireOwned(client);
+        if(client.currentScreen!=ownedText||!(ownedText instanceof OwnedChatScreen chat))
+            throw new IllegalStateException("No actual owned vanilla chat");
+        return chat.text();
+    }
     private void requireOwned(MinecraftClient client){if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server || !client.isIntegratedServerRunning())throw new IllegalStateException("Vanilla UI owner/thread changed");}
     void apply(MinecraftClient client,HudInputProtocol.Event event){
         synchronizeScreen(client);Screen screen=client.currentScreen;
-        if(screen!=null && !pointerScreen(screen) && !transition(screen) && screen!=ownedChat)throw new IllegalStateException("Unowned screen during HUD input");
+        if(screen!=null && !pointerScreen(screen) && !transition(screen) && screen!=ownedText)throw new IllegalStateException("Unowned screen during HUD input");
         if(event.kind()==6&&event.code()==1){
             if(!commandsAllowed||!mouseAllowed)throw new IllegalStateException("Gameplay hotbar input is disabled");
             boolean worldReady=screen==null&&client.getOverlay()==null&&!client.isPaused()&&client.player.isAlive()
@@ -80,11 +86,11 @@ final class HudVanillaUiAdapter {
         if(event.kind()>=9){
             if(!commandsAllowed)throw new IllegalStateException("Live chat forwarding is disabled");
             if(anvilName.active()){anvilName.input(event);return;}
-            // A submit/cancel closes ChatScreen synchronously. Remaining input
+            // Closing chat or a sign can remove it synchronously. Remaining input
             // captured before the next screen acknowledgement must not leak.
-            if(screen==null||screen!=ownedChat){chatTailEvents++;return;}
+            if(screen==null||screen!=ownedText){chatTailEvents++;return;}
             if(event.kind()==9){for(char character:GameplayChatInput.characters(event.code()))screen.charTyped(character,0);chatTextCalls++;}
-            else if(event.kind()==10){int glfw=GameplayChatInput.glfw(event.code());editKeys.add(glfw);screen.keyPressed(glfw,0,0);chatEditDownCalls++;if(event.code()==13)chatSubmitCalls++;if(event.code()==27)chatCancelCalls++;}
+            else if(event.kind()==10){int glfw=GameplayChatInput.glfw(event.code());editKeys.add(glfw);screen.keyPressed(glfw,0,0);chatEditDownCalls++;if(chat(screen)&&event.code()==13)chatSubmitCalls++;if(chat(screen)&&event.code()==27)chatCancelCalls++;}
             else if(event.kind()==11){int glfw=GameplayChatInput.glfw(event.code());editKeys.remove(glfw);screen.keyReleased(glfw,0,0);chatEditUpCalls++;}
             else throw new IllegalArgumentException("Unexpected chat input kind");
             return;
@@ -100,10 +106,10 @@ final class HudVanillaUiAdapter {
         }
         if(event.kind()<=2){
             int glfw=event.code()==0x1b?256:event.code()==0x74?294:event.code();
-            if(screen==ownedChat && ownedChat!=null){if(event.kind()==2)keys.remove(glfw);return;}
+            if(screen==ownedText && ownedText!=null){if(event.kind()==2)keys.remove(glfw);return;}
             if(event.kind()==2){keys.remove(glfw);if(screen!=null)screen.keyReleased(glfw,0,0);return;}
             keys.add(glfw);
-            if(commandsAllowed&&GameplayChatInput.opens(event.code())){if(screen==null){ownedChat=new OwnedChatScreen(event.code()==0xbf?"/":"");client.setScreen(ownedChat);chatOpenCalls++;}}
+            if(commandsAllowed&&GameplayChatInput.opens(event.code())){if(screen==null){ownedText=new OwnedChatScreen(event.code()==0xbf?"/":"");client.setScreen(ownedText);chatOpenCalls++;}}
             else if(event.code()==0x45){if(screen==null)client.setScreen(new InventoryScreen(client.player));else closeInventory(screen);}
             else if(event.code()==0x1b){if(screen!=null)closeInventory(screen);}
             // F5 requests host camera authority; it must not change the local
@@ -116,7 +122,7 @@ final class HudVanillaUiAdapter {
             return;
         }
         if(!mouseAllowed)throw new IllegalStateException("Live mouse forwarding is disabled");
-        if(screen==ownedChat && ownedChat!=null)return;
+        if(screen==ownedText && ownedText!=null)return;
         if(screen==null&&closedInventory){
             // A server-closed handler (e.g. an anvil breaking on use) may
             // have one last batch in flight before the native ACK changes.
@@ -208,11 +214,26 @@ final class HudVanillaUiAdapter {
                     h.getInventory().size()!=rows*9||h.slots.size()!=rows*9+36)
                 throw new IllegalStateException("Storage screen handler ownership changed");
         }
-        if(ownedChat!=null&&current!=ownedChat){releaseChatKeys();ownedChat=null;}
+        if(ownedText!=null&&current!=ownedText){releaseTextKeys();ownedText=null;}
+        // Yarn 1.21.1+build.3 SignItem.postPlacement (31..82) and
+        // AbstractSignBlock.openEditScreen transfer text input to the
+        // vanilla sign editor. Do not forward text to an unrelated GUI.
+        if(commandsAllowed&&current instanceof SignEditScreen editor){
+            var owner=GameplaySession.worldController();
+            var sign=((dev.minecome.hud.mixin.HudSignScreenAccessor)editor).minecome$signEntity();
+            if(owner==null||!owner.ownsEditor(client,sign)){
+                // A blast can remove the sign between the normal screen
+                // ticks. End only an editor we previously admitted.
+                if(ownedText!=editor)throw new IllegalStateException("Unowned sign editor");
+                releaseTextKeys();ownedText=null;editor.close();
+                return;
+            }
+            ownedText=editor;
+        }
         anvilName.synchronize(current);
         if(current!=null)closedInventory=false;
         else if(pointerScreen!=null&&inventory(pointerScreen))closedInventory=true;
-        if(commandsAllowed&&current!=null&&!pointerScreen(current)&&!transition(current)&&current!=ownedChat)throw new IllegalStateException("Unowned screen during gameplay chat");
+        if(commandsAllowed&&current!=null&&!pointerScreen(current)&&!transition(current)&&current!=ownedText)throw new IllegalStateException("Unowned screen during gameplay chat");
         if(current==pointerScreen)return;
         releasePointerScreen();pointerKnown=false;
         pointerScreen=pointerScreen(current)?current:null;
@@ -226,19 +247,19 @@ final class HudVanillaUiAdapter {
     // closing the GUI, returning crafting inputs through the real server.
     // Inspected runtime/evidence/crafting-source-20261108/HandledScreen.txt.
     private void closeInventory(Screen screen){releasePointerScreen();pointerKnown=false;screen.close();}
-    private void releaseChatKeys(){if(ownedChat!=null)for(int key:editKeys)ownedChat.keyReleased(key,0,0);editKeys.clear();}
+    private void releaseTextKeys(){if(ownedText!=null)for(int key:editKeys)ownedText.keyReleased(key,0,0);editKeys.clear();}
     void releaseAndClose(MinecraftClient client){
-        if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server){pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedChat=null;anvilName.clear();closedInventory=false;return;}
+        if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server){pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedInventory=false;return;}
         Screen screen=client.currentScreen;
         try{
             releasePointerScreen();
-            releaseChatKeys();
+            releaseTextKeys();
             if(inventory(screen)){
                 for(int key:keys)screen.keyReleased(key,0,0);
                 screen.close();
             }
-            else if(screen!=null&&screen==ownedChat)screen.close();
-        }finally{pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedChat=null;anvilName.clear();closedInventory=false;}
+            else if(screen!=null&&screen==ownedText)screen.close();
+        }finally{pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedInventory=false;}
     }
     private double logicalX(Screen screen){return Math.min(screen.width-0.001,x*screen.width);}
     private double logicalY(Screen screen){return Math.min(screen.height-0.001,y*screen.height);}

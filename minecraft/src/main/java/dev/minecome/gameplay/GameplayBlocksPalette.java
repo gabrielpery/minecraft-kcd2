@@ -336,7 +336,7 @@ public final class GameplayBlocksPalette {
         if(state==null)return false;
         if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayLava.state(state)||
                 GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
-                containerState(state)||GameplayScaffolding.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
+                containerState(state)||GameplaySigns.supported(state)||GameplayScaffolding.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
                 lampState(state)||targetState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
@@ -455,7 +455,7 @@ public final class GameplayBlocksPalette {
                 GameplayChests.supported(state)||GameplayPortableStorage.supported(state);
     }
     /** The enchanting table keeps an entity, but its two slots belong to the open handler. */
-    static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||comparatorState(state)||containerState(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state);}
+    static boolean requiresBlockEntity(String state){return "minecraft:enchanting_table".equals(state)||comparatorState(state)||containerState(state)||GameplaySigns.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state);}
     public static boolean sameContainer(String before,String after){
         // Neither shulker animation nor Ender chest use changes the saved state.
         return sameFurnace(before,after)||sameHopper(before,after)||sameDropper(before,after)||sameBarrel(before,after)||
@@ -468,7 +468,7 @@ public final class GameplayBlocksPalette {
     }
     private static Set<String> blocks(){
         var ids=new TreeSet<>(MATERIALS);
-        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
+        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,GameplaySigns.ITEMS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,GameplayCampfires.IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,GameplayScaffolding.ID,"minecraft:ladder","minecraft:redstone_lamp",TARGET,REDSTONE_ORE,DEEP_REDSTONE_ORE,

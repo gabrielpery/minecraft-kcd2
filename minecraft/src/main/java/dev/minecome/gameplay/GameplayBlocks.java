@@ -12,6 +12,9 @@ import net.minecraft.block.ButtonBlock;
 import net.minecraft.block.AbstractPressurePlateBlock;
 import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.block.LadderBlock;
+import net.minecraft.block.SignBlock;
+import net.minecraft.block.WallSignBlock;
+import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.block.LanternBlock;
 import net.minecraft.state.property.Properties;
 import dev.minecome.terrain.mixin.GameplayTorchInvoker;
@@ -175,7 +178,9 @@ public final class GameplayBlocks {
     private final GameplayMobActions mobs=new GameplayMobActions();
     private boolean equipmentPress;
     private long endedAttackAt,finalStrikeAt;
-    private long bedUses,bedSpawnRequest;
+    private long bedUses,bedSpawnRequest,signUses,signPlan;
+    private net.minecraft.item.Item signItem;
+    private int signUsedBefore;
     private long finalStrikes,partialReleases;
     private long equipmentUses,equipmentRefusals,pearlUses,pearlRefusals,throwUses,throwRefusals;
     private long rodCasts,rodRetrievals,rodRefusals;
@@ -543,6 +548,7 @@ public final class GameplayBlocks {
             case "comparator_requires_owned_support" -> "Place the comparator on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
             case "scaffold_support" -> "Extend scaffolding from a supported piece or place it on the ground.";
+            case "sign_requires_support" -> "Place the sign on the ground or against a solid Minecraft block.";
             case "light_requires_support" -> "Use the ground or a solid face for this light.";
             case "chest_lid_blocked" -> "Clear the space above the chest.";
             case "chest_partner_unavailable" -> "Wait for the other chest to load.";
@@ -619,6 +625,12 @@ public final class GameplayBlocks {
         if(plan.edit()!=null){
             if(!plan.edit().equals(GameplayBlockTools.use(blockTool(player),targetState)))return false;
             admittedEdit=plan;
+        }
+        if(plan.action()==BLOCK_USE&&GameplaySigns.supported(targetState)&&signPlan!=plan.id()){
+            signPlan=plan.id();
+            var held=player.getMainHandStack().getItem();
+            signItem=held instanceof net.minecraft.item.SignChangingItem?held:null;
+            if(signItem!=null)signUsedBefore=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,signItem);
         }
         if(plan.action()==BLOCK_USE&&GameplayCampfires.supported(targetState)&&cookingPlan!=plan.id()){
             cookingPlan=plan.id();
@@ -718,6 +730,7 @@ public final class GameplayBlocks {
                     else if(GameplayHinges.door(pending.expectedState()))doorToggles++;
                     else if(GameplayHinges.gate(pending.expectedState()))gateToggles++;
                     else if(GameplayHinges.manual(pending.expectedState()))trapdoorToggles++;
+                    else if(GameplaySigns.supported(pending.expectedState())){signUses++;right=false;}
                     else if(GameplayCampfires.supported(pending.expectedState()))campfireMeals++;
                     else if(GameplayBlocksPalette.furnaceState(pending.expectedState()))furnaceOpens++;
                     else if(GameplayBlocksPalette.brewingState(pending.expectedState()))brewingOpens++;
@@ -889,6 +902,12 @@ public final class GameplayBlocks {
                     var fire=fireEntity(world,hit.getBlockPos(),hitState);
                     if(fire==null||player.getMainHandStack().isEmpty()||fire.getRecipeFor(player.getMainHandStack()).isEmpty())
                         throw new IllegalArgumentException("campfire_no_space_or_recipe");
+                }else if(signBlock(hitState)){
+                    var sign=signEntity(world,hit.getBlockPos(),hitState);
+                    if(sign==null||!player.canModifyBlocks()||
+                            sign.getEditor()!=null&&!player.getUuid().equals(sign.getEditor())||
+                            sign.getFrontText().hasRunCommandClickEvent(player)||sign.getBackText().hasRunCommandClickEvent(player))
+                        throw new IllegalArgumentException("sign_not_editable");
                 }else if(!interactiveBlock(hitState))throw new IllegalArgumentException("not_interactive_block");
             }
             // RedstoneWireBlock.onUse may PASS even on a cross that stays
@@ -929,12 +948,12 @@ public final class GameplayBlocks {
         }
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
-            boolean light=lightItem(item.getBlock());
+            boolean upright=lightItem(item.getBlock())||item.getBlock() instanceof SignBlock;
             boolean scaffold=item.getBlock()==Blocks.SCAFFOLDING;
-            if(scaffold||light||mountedSwitch(item.getBlock())||floorCover(item.getBlock())){
+            if(scaffold||upright||mountedSwitch(item.getBlock())||floorCover(item.getBlock())){
                 if(!GameplayBlocksLedger.allowed(surface,cell(target)))throw new IllegalArgumentException("outside_build_coverage_or_reach");
                 double base=surface.heightAt(target.getX()+.5,target.getZ()+.5);
-                int y=light||scaffold?GameplayBlocksLedger.surfaceBaseY(base):floorComponentY(item.getBlock(),base);
+                int y=upright||scaffold?GameplayBlocksLedger.surfaceBaseY(base):floorComponentY(item.getBlock(),base);
                 target=target.withY(y);
                 groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
             }
@@ -963,7 +982,7 @@ public final class GameplayBlocks {
                 // the floored cell. Keep vanilla half/facing and obstruction
                 // rules; use the next grid cell only for a buried candidate.
                 double ground=Math.max(point.y,surface.heightAt(point.x,point.z));
-                if(!light&&!mountedSwitch(item.getBlock())&&!floorCover(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
+                if(!upright&&!mountedSwitch(item.getBlock())&&!floorCover(item.getBlock())&&!shape.isEmpty()&&shape.getMax(Direction.Axis.Y)<1&&target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05){
                     target=target.up();
                     if(target.getY()+shape.getMax(Direction.Axis.Y)<=ground+.05)throw new IllegalArgumentException("terrain_covers_placement");
                     groundHit=new BlockHitResult(new Vec3d(point.x,target.getY(),point.z),Direction.UP,target,false);
@@ -1486,17 +1505,41 @@ public final class GameplayBlocks {
                 GameplayBlocksLedger.allowed(grid,cell(pos))&&GameplayChunks.loaded(world,pos)&&world.getBlockState(pos).isAir()&&
                 pos.getY()==GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5));
     }
+    private static boolean signBlock(BlockState state){
+        return state.getBlock() instanceof SignBlock||state.getBlock() instanceof WallSignBlock;
+    }
+    private static boolean validSign(SignBlockEntity sign,World world,BlockPos pos,BlockState state){
+        return !sign.isRemoved()&&sign.getWorld()==world&&pos.equals(sign.getPos())&&sign.getCachedState()==state;
+    }
+    private static SignBlockEntity signEntity(World world,BlockPos pos,BlockState state){
+        return signBlock(state)&&world.getBlockEntity(pos) instanceof SignBlockEntity sign&&
+                validSign(sign,world,pos,state)?sign:null;
+    }
+    /** SignItem.postPlacement can open the editor before the next build
+     * snapshot. Only that exact pending placement may precede ownership. */
+    public boolean ownsEditor(MinecraftClient client,SignBlockEntity sign){
+        if(!worldBlocks||closing||!client.isOnThread()||client.world!=clientWorld||client.player!=clientPlayer||
+                client.world==null||client.player==null||client.player.currentScreenHandler!=client.player.playerScreenHandler)
+            return false;
+        var pos=sign.getPos();
+        if(!GameplayChunks.loaded(client.world,pos)||signEntity(client.world,pos,client.world.getBlockState(pos))!=sign)
+            return false;
+        String name=stateName(sign.getCachedState());
+        return GameplaySigns.supported(name)&&(name.equals(build.states.get(cell(pos)))||
+                pending!=null&&pending.action()==1&&pending.selection().target().equals(pos)&&pending.expectedState().equals(name));
+    }
     private static boolean lightItem(Block block){
         return block==Blocks.TORCH||block==Blocks.SOUL_TORCH||block==Blocks.REDSTONE_TORCH||block instanceof LanternBlock;
     }
     private static boolean standingLight(BlockState state){
         return lightItem(state.getBlock())&&(!(state.getBlock() instanceof LanternBlock)||!state.get(LanternBlock.HANGING));
     }
-    /** A virtual floor supports only an upright torch or a standing lantern.
+    /** A virtual floor supports only upright lights and standing signs.
      * Leave real support, ceilings and walls to the vanilla neighbor checks. */
-    public boolean lightFloor(BlockState state,WorldView world,BlockPos pos){
+    public boolean fixtureFloor(BlockState state,WorldView world,BlockPos pos){
         var grid=surface;boolean host=world instanceof ServerWorld;
-        if(!worldBlocks||closing||failure.get()!=null||!standingLight(state)||
+        boolean sign=state.getBlock() instanceof SignBlock;
+        if(!worldBlocks||closing||failure.get()!=null||!(sign||standingLight(state))||
                 (host?server==null||!server.isOnThread()||world!=serverWorld:
                     !MinecraftClient.getInstance().isOnThread()||world!=clientWorld))return false;
         if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
@@ -1507,10 +1550,13 @@ public final class GameplayBlocks {
             var player=host?serverPlayer:clientPlayer;
             return player instanceof PlayerEntity owner&&owner.getMainHandStack().getItem() instanceof BlockItem item&&item.getBlock()==state.getBlock();
         }
-        if(!here.isOf(state.getBlock())||!standingLight(here))return false;
-        if(GameplayLights.supported(build.states.get(cell(pos))))return true;
+        if(!here.isOf(state.getBlock())||!sign&&!standingLight(here))return false;
+        var saved=build.states.get(cell(pos));
+        if(sign?GameplaySigns.supported(saved):GameplayLights.supported(saved))return true;
         var p=intent.get();
-        return p!=null&&p.plan().action()==1&&GameplayLights.supported(placementAt(p.plan(),pos));
+        if(p==null||p.plan().action()!=1)return false;
+        var planned=placementAt(p.plan(),pos);
+        return sign?GameplaySigns.supported(planned):GameplayLights.supported(planned);
     }
     /** Only the lower half may stand on virtual ground. Upper halves
      * always need their real matching lower, including during a reload. */
@@ -1565,7 +1611,7 @@ public final class GameplayBlocks {
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean signalGate(BlockState state){return state.isOf(Blocks.REPEATER)||state.isOf(Blocks.COMPARATOR);}
     private static boolean interactiveBlock(BlockState state){
-        return state.getBlock() instanceof BedBlock||state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
+        return signBlock(state)||state.getBlock() instanceof BedBlock||state.getBlock() instanceof DoorBlock&&!state.isOf(Blocks.IRON_DOOR)||
             state.getBlock() instanceof FenceGateBlock||
             state.getBlock() instanceof TrapdoorBlock&&!state.isOf(Blocks.IRON_TRAPDOOR)||
             mountedSwitch(state.getBlock())||state.isOf(Blocks.REDSTONE_WIRE)||signalGate(state)||state.isOf(Blocks.CRAFTING_TABLE)||state.isOf(Blocks.SMITHING_TABLE)||state.isOf(Blocks.ENCHANTING_TABLE)||anvil(state)||state.isOf(Blocks.GRINDSTONE)||state.isOf(Blocks.STONECUTTER)||furnace(state)||state.isOf(Blocks.BREWING_STAND)||state.isOf(Blocks.HOPPER)||state.isOf(Blocks.DROPPER)||state.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(state.getBlock())||state.isOf(Blocks.BARREL);
@@ -1919,6 +1965,7 @@ public final class GameplayBlocks {
                     throw new IllegalArgumentException("chest_partner_unavailable");
             }
         }
+        if(signBlock(state)&&signEntity(world,target,state)==null)throw new IllegalArgumentException("missing_vanilla_sign");
         if(campfire(state)&&fireEntity(world,target,state)==null)throw new IllegalArgumentException("missing_vanilla_campfire");
         if(furnace(state)&&!furnaceEntity(state,world.getBlockEntity(target)))throw new IllegalArgumentException("missing_vanilla_furnace");
         if(state.isOf(Blocks.BARREL)&&!(world.getBlockEntity(target) instanceof BarrelBlockEntity))throw new IllegalArgumentException("missing_vanilla_barrel");
@@ -1974,6 +2021,15 @@ public final class GameplayBlocks {
                         }else if(plan.action()==BLOCK_USE){
                             if(GameplayBeds.supported(plan.expectedState())){
                                 if(bedSpawnRequest==plan.id()&&bedSpawnMatches(player,plan))confirmed=plan.id();
+                            }else if(GameplaySigns.supported(plan.expectedState())){
+                                // Yarn 1.21.1+build.3 AbstractSignBlock.onUse opens
+                                // an editor (149). onUseWithItem increments USED
+                                // for dyes, ink and wax only on success (197..207).
+                                var at=plan.selection().target();
+                                var sign=signEntity(world,at,world.getBlockState(at));
+                                if(sign!=null&&signPlan==plan.id()&&(player.getUuid().equals(sign.getEditor())||sign.isWaxed()||
+                                        signItem!=null&&player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,signItem)>signUsedBefore))
+                                    confirmed=plan.id();
                             }else if(GameplayCampfires.supported(plan.expectedState())){
                                 if(cookingPlan==plan.id()&&campfireUses(player)>cookingUses)confirmed=plan.id();
                             }else if(GameplayBlocksPalette.circuitUse(plan.expectedState())||
@@ -2132,6 +2188,7 @@ public final class GameplayBlocks {
         if(!(state.getBlock() instanceof ChestBlock&&chestEntity(world,position,state,entity)||
                 GameplayPortableInventory.entity(world,position,state,entity)||
                 GameplayBedAccess.entity(world,position,state,entity)||
+                signBlock(state)&&entity instanceof SignBlockEntity sign&&validSign(sign,world,position,state)||
                 fireEntity(world,position,state)!=null||furnaceEntity(state,entity)||state.isOf(Blocks.BREWING_STAND)&&brewingEntity(world,position,entity)||
                 state.isOf(Blocks.COMPARATOR)&&comparatorEntity(world,position,entity)||
                 state.isOf(Blocks.HOPPER)&&hopperEntity(world,position,entity)||
@@ -2197,6 +2254,7 @@ public final class GameplayBlocks {
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
+        j.addProperty("sign_uses",signUses);
         j.addProperty("bed_uses",bedUses);j.addProperty("final_strikes",finalStrikes);j.addProperty("partial_releases",partialReleases);
         j.addProperty("crafting_opens",craftingOpens);j.addProperty("furnace_opens",furnaceOpens);j.addProperty("brewing_opens",brewingOpens);j.addProperty("hopper_opens",hopperOpens);j.addProperty("dropper_opens",dropperOpens);j.addProperty("ender_chest_opens",enderChestOpens);j.addProperty("shulker_opens",shulkerOpens);j.addProperty("chest_opens",chestOpens);j.addProperty("double_chest_opens",doubleChestOpens);j.addProperty("barrel_opens",barrelOpens);
         j.addProperty("enchanting_opens",enchantingOpens);
@@ -2457,24 +2515,33 @@ public final class GameplayBlocks {
         if(!context.canPlace())throw new IllegalArgumentException("occupied_target");
         boolean light=lightItem(item.getBlock());
         if(light&&stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_light_override");
-        var state=light&&item instanceof GameplayTorchInvoker torch?torch.minecome$torchState(context):item.getBlock().getPlacementState(context);
+        boolean sign=item.getBlock() instanceof SignBlock;
+        if(sign&&(stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null))
+            throw new IllegalArgumentException("invalid_sign_override");
+        // Yarn SignItem extends VerticallyAttachableBlockItem. Resolve
+        // the real wall/standing choice using the same vanilla entry as torches.
+        var state=(light||sign)&&item instanceof GameplayTorchInvoker attachable?
+                attachable.minecome$torchState(context):item.getBlock().getPlacementState(context);
         if(light&&state==null)throw new IllegalArgumentException("light_requires_support");
         if(item.getBlock()==Blocks.SCAFFOLDING&&(state==null||!GameplayScaffolding.supported(stateName(state))))
             throw new IllegalArgumentException("scaffold_support");
         if(state==null||!state.canPlaceAt(player.getWorld(),context.getBlockPos())||!player.getWorld().canPlace(state,context.getBlockPos(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");
-        if(light){
-            // Yarn WallTorchBlock, WallRedstoneTorchBlock and LanternBlock
-            // attach in different directions. Validate the winning state.
-            var target=selected.target();
-            if(selected.ground()){
-                if(!lightFloor(state,player.getWorld(),target))throw new IllegalArgumentException("light_requires_support");
-            }else{
+        if(sign&&(!signBlock(state)||!GameplaySigns.supported(stateName(state))))
+            throw new IllegalArgumentException("invalid_sign_state");
+        if(sign||light){
+            // VerticallyAttachableBlockItem.getPlacementState (Yarn 1.21.1+build.3,
+            // 24..119) can select the adjacent wall even for a floor hit.
+            // Validate the winning support, never infer it from the click.
+            var world=player.getWorld();var target=selected.target();
+            boolean upright=state.getBlock() instanceof SignBlock||standingLight(state);
+            if(!upright||!fixtureFloor(state,world,target)){
                 var support=state.contains(Properties.HORIZONTAL_FACING)?
                         target.offset(state.get(Properties.HORIZONTAL_FACING).getOpposite()):
-                        standingLight(state)?target.down():target.up();
-                var owner=build.states.get(cell(support));
-                if(owner==null||!GameplayChunks.loaded(player.getWorld(),support)||!owner.equals(state(player.getWorld(),support)))
-                    throw new IllegalArgumentException("light_requires_support");
+                        upright?target.down():target.up();
+                var owned=world.isClient?build.states:serverCells;
+                var owner=owned.get(cell(support));
+                if(owner==null||!GameplayChunks.loaded(world,support)||!owner.equals(state(world,support)))
+                    throw new IllegalArgumentException(sign?"sign_requires_support":"light_requires_support");
             }
         }
         if(state.isOf(Blocks.LADDER)){

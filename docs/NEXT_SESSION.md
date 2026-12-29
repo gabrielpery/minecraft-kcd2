@@ -15,6 +15,9 @@ Survival save. The test also mined stone, picked up cobblestone and
 verified a second reload. Use `/minecome survey iron` in chat. Diagonal routes have
 [sand and gravel](PROGRESS.md#gathering-sand-on-foot) and eastward
 pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY_SESSION.md#grass-and-flowers).
+[Wooden signs](GAMEPLAY_SESSION.md#signs) use the regular Minecraft
+editor. Press Escape to save your text.
+
 [Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
 
 [Concrete powder](GAMEPLAY_SESSION.md#concrete-powder) falls and hardens in water.
