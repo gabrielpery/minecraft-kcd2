@@ -31,7 +31,7 @@ public final class GameplayMode {
                 "true".equals(properties.getProperty("minecome.gameplayStandalone"))&&
                 "true".equals(properties.getProperty("minecome.gameplayCombat"))&&
                 "true".equals(properties.getProperty("minecome.gameplayWorldBlocks"))&&
-                Set.of("pearl","pearl-reopen","throwing","target").contains(properties.getProperty("minecome.gameplayFixture",""));
+                Set.of("pearl","pearl-reopen","throwing","target","range").contains(properties.getProperty("minecome.gameplayFixture",""));
     }
     public static boolean projectileFixtureEnabled(Properties properties){return bowFixtureEnabled(properties)&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileFixture","false"));}
     public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&

@@ -237,6 +237,39 @@ for step=1,11 do clock=clock+1;sample(step)end
 trace(2,nil,2,1,2);require_true(projectile_receipt('projectile_trace','rejected'):match('trajectory_changed'),'expired arrow trajectory admitted');finish()
 entities={};start();require_true(not MineCome.GameplayProjectileTrace(run,1,'not-uuid',1,0,0,1.6,0,3,1.6),'malformed arrow identity admitted')
 require_true(MineCome.GameplayProjectileTrace(run,1,arrow,1,0/0,0,1.6,0,3,1.6),'malformed vector lacked bounded refusal');projectile_receipt('projectile_trace','rejected');finish()
+-- Minecraft stopped the previous flights locally (for example, on a
+-- target block). Release them without relaxing the 16-live-flight bound.
+do
+ local function uuid(i)return string.format('%032x',i)end
+ local function launch(seq,batch,segment)
+  return MineCome.GameplayProjectileTrace(run,seq,uuid(seq),segment or 1,0,0,1.6,0,1.5,1.6,'throw',nil,nil,nil,batch)
+ end
+ entities={};start()
+ local packed=''
+ for i=1,16 do require_true(launch(i),'shot admission failed');packed=packed..uuid(i)end
+ require_true(launch(17,packed),'retirement batch failed');projectile_receipt('projectile_trace','clear')
+ require_true(launch(17,packed) and not launch(17,uuid(1)),'changed retirement replay accepted')
+ for i=18,45 do require_true(launch(i,uuid(i-1)),'sequential wall shots failed');projectile_receipt('projectile_trace','clear')end
+ for i=1,44 do require_true(MineCome._gameplay_combat.active.projectiles[uuid(i)].done,'finished shot remained active')end
+ require_true(trace(46,uuid(1),2,1.5,3),'old trajectory receipt missing')
+ require_true(projectile_receipt('projectile_trace','rejected'):match('projectile_finished'),'retired flight reused')
+ finish()
+ entities={};start();launch(1)
+ local malformed={'',uuid(1)..uuid(1),uuid(1)..uuid(89),uuid(1)..'!',string.rep('a',544),false}
+ for i,batch in ipairs(malformed)do
+  launch(i+1,batch);require_true(projectile_receipt('projectile_trace','rejected'):match('invalid_retirement'),'bad batch accepted')
+  require_true(not MineCome._gameplay_combat.active.projectiles[uuid(1)].done,'partially retired a rejected batch')
+ end
+ launch(8,uuid(1),2);projectile_receipt('projectile_trace','rejected')
+ require_true(not MineCome._gameplay_combat.active.projectiles[uuid(1)].done,'continuation retired another flight')
+ finish()
+ a=npc(1,2);entities={a};start();local calls=damage_calls
+ trace(1);projectile_receipt('projectile_trace','actor')
+ launch(2,arrow);projectile_receipt('projectile_trace','actor')
+ impact(3);projectile_receipt('projectile_impact','rejected')
+ require_true(damage_calls==calls and a.health==100,'retired actor grant dealt damage')
+ finish()
+end
 -- At most16 active flights; terminal arrows cannot reuse their UUID to launch.
 entities={};start();for i=1,16 do require_true(trace(i,string.format('%032x',i),1,0,1),'bounded arrow admission failed')end
 trace(17,string.format('%032x',17),1,0,1);require_true(projectile_receipt('projectile_trace','rejected'):match('projectile_capacity'),'active projectile bound ignored');finish()

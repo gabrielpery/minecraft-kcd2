@@ -17,6 +17,44 @@ function New-ActorContact{
     $a.actor=[pscustomobject]@{token=1;x=120.;y=$a.contact.y;z=56.;width=.6;height=1.8;health=100.;max_health=100.;alive=$true}
     return $a
 }
+function Test-GameplayProjectileRetirement{
+    $s=New-GameplayProjectilesState $id $dir
+    $r=[ordered]@{operation='trace';projectile='1'*32;segment=1;from=@{x=120.;y=2040.;z=57.6};to=@{x=120.;y=2043.;z=57.6};actor_token=0;damage_mc=0.;damage_fraction=0.}
+    $request=$r
+    $document=[ordered]@{schema=1;kind='minecome_gameplay_projectiles_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;request=$request}
+    $first=$r.projectile
+    Write-Request;$null=Get-GameplayProjectileCommands $s $now
+    Accept-GameplayProjectileReceipt $s (New-ActorContact) ($now+1)
+    $document.seq=2;$document.utc_ms=$now+2;$r.projectile='2'*32
+    foreach($bad in @(@{v=$null},@{v=@()},@{v=$first},@{v=@($first,$first)},@{v=@($first,('7'*32))},@{v=@($first+"`n")},@{v=@($r.projectile)},@{v=@(1..17|ForEach-Object {$_.ToString('x32')})})){
+        $r.retired=$bad.v;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+2)}
+    }
+    Require ($s.TraceGrants.ContainsKey($first) -and $s.Trajectories[$first].Open -and $s.LastSequence -eq 1) 'A bad list released a valid contact.'
+    $r.retired=@($first);Write-Request
+    $command=Get-GameplayProjectileCommands $s ($now+2)
+    Require ($command.EndsWith(",nil,nil,nil,nil,'$first')") -and !$s.TraceGrants.ContainsKey($first) -and
+        !$s.Trajectories[$first].Open) 'Unprofiled launch failed to release an intercepted weapon grant.'
+    Require ((Get-GameplayProjectileCommands $s ($now+3)) -ceq '') 'Retirement resent.'
+    Accept-GameplayProjectileReceipt $s (Receipt) ($now+4)
+    $document.seq=3;$document.utc_ms=$now+5;$second=$r.projectile;$r.projectile=$first
+    $r.Remove('retired');$r.operation='impact';$r.actor_token=1;$r.damage_mc=7.;$r.damage_fraction=.35
+    Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+5)}
+    $r.operation='trace';$r.actor_token=0;$r.damage_mc=0.;$r.damage_fraction=0.
+    $r.projectile='3'*32;$r.profile='throw';$r.retired=@($second)
+    Write-Request
+    Require ((Get-GameplayProjectileCommands $s ($now+5)).EndsWith(",'throw',nil,nil,nil,'$second')")) 'Profile launch retired the wrong segment.'
+    Accept-GameplayProjectileReceipt $s (Receipt) ($now+6)
+    $document.seq=4;$document.utc_ms=$now+7
+    $third=$r.projectile;$r.projectile='4'*32;$r.retired=@($third);$r.motion=@{x=.1;y=0.;z=0.}
+    Write-Request
+    Require ((Get-GameplayProjectileCommands $s ($now+7)).EndsWith(",'throw',0.1,0,0,'$third')")) 'Moving launch lost its retirement list.'
+    Accept-GameplayProjectileReceipt $s (Receipt) ($now+8)
+    $r.Remove('motion');$r.segment=2;$document.seq=5;$document.utc_ms=$now+9
+    Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+9)}
+    $r.Remove('retired');$r.projectile=$third
+    Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+9)}
+    Stop-GameplayProjectilesHost $s
+}
 function Refuse-RequestFile{Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now}}
 function Test-TraceInput{
     $r=$document.request
@@ -238,6 +276,7 @@ try{
  foreach($name in 'throw','experience','potion'){Test-TraceProfile $name}
  Test-RefusedThrow
  Test-InterleavedTrace
+ Test-GameplayProjectileRetirement
  "PASS projectile host: $checks strict identity/payload/profile/motion/immutability/ack/contact/damage/cleanup checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

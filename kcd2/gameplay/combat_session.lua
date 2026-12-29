@@ -320,7 +320,7 @@ local function projectile_request(run,request)
   local previous=p.projectile_last
   -- An invalid request can have holes in its optional motion fields. Lua's
   -- length operator would let a changed duplicate hide behind such a hole.
-  for i=1,14 do if request[i]~=previous.request[i]then return nil,'request_changed'end end
+  for i=1,15 do if request[i]~=previous.request[i]then return nil,'request_changed'end end
   emit(p,previous.event,previous.result,previous.extra);return nil,'duplicate'
  end
  if request[1]<=p.projectile_ack then return nil,'replayed_request'end
@@ -389,8 +389,22 @@ local function projectile_actor(p,origin,target,direction,length)
  end
  return true,nearest,point,normal,best
 end
-function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz)
- local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz}
+-- Minecraft can stop a projectile before native scenery or an actor.
+-- Release only known, distinct flights on a fresh launch. A closed ID
+-- remains in the session ledger and can never fly or deal damage again.
+local function retire_flights(p,id,segment,batch)
+ if segment~=1 or p.projectiles[id] or type(batch)~='string' or #batch<32 or #batch>512 or #batch%32~=0 then return false end
+ local seen={}
+ for offset=1,#batch,32 do
+  local old=batch:sub(offset,offset+31)
+  if not token(old) or old==id or seen[old] or not p.projectiles[old]then return false end
+  seen[old]=true
+ end
+ for old in pairs(seen)do projectile_close(p,old)end
+ return true
+end
+function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired)
+ local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  if profile~=nil and (type(profile)~='string' or not THROW_SPEED[profile])then return projectile_reject(p,request,'invalid_profile')end
  if mx~=nil or my~=nil or mz~=nil then
@@ -402,6 +416,7 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
  local length=distance(origin,target)
  if length<.000001 or length>4 then return projectile_reject(p,request,'invalid_segment')end
  local direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
+ if retired~=nil and not retire_flights(p,id,segment,retired)then return projectile_reject(p,request,'invalid_retirement')end
  local trajectory=p.projectiles[id]
  if trajectory then
   if trajectory.done or trajectory.collision then return projectile_reject(p,request,'projectile_finished')end

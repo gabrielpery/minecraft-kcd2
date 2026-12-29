@@ -1,5 +1,23 @@
 # MineCome progress — 2026-12-29
 
+## Firing into a Minecraft wall
+
+The native combat module used to count an arrow or snowball that
+stopped on a nearer Minecraft block as still flying. Sixteen of those
+within ten seconds could reject the next launch. New launches carry
+the IDs of flights completed locally, including unused actor contacts.
+Each layer verifies the list before consuming it. The 16 active
+flights limit, session history and one-use damage grants remain.
+
+`Test-GameplayRange.ps1` sent 20 Creative snowballs into a target in
+3.04 seconds. The actual server recorded 20 uses and 20 hits over 61
+ticks. The standalone peer accepted 40 segments, neither client nor
+server retained a projectile, and the target returned to zero power.
+The Lua test ran 45 launches with retirement and separately refused
+a seventeenth simultaneous flight and damage after retirement. The
+PowerShell projectile host passed 258 checks. A paired live firing
+range still needs KCD2.
+
 ## Faster Multishot flight
 
 `scripts/Test-GameplayCombat.ps1 -CrossbowCheck` now puts the final

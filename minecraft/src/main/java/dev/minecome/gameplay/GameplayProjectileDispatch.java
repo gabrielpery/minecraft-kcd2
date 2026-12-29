@@ -4,6 +4,8 @@ import dev.minecome.gameplay.GameplayProjectileProtocol.Request;
 import dev.minecome.gameplay.GameplayProjectileProtocol.Reply;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 
 /** One immutable offered segment per projectile. Only one numbered request
@@ -20,6 +22,9 @@ final class GameplayProjectileDispatch {
     }
     private final Map<String,Slot> slots=new HashMap<>();
     private final ArrayDeque<Slot> waiting=new ArrayDeque<>();
+    // A native clear ray may end on a nearer Minecraft block. The
+    // next launch releases those IDs without an extra round trip.
+    private final LinkedHashSet<String> open=new LinkedHashSet<>(),retired=new LinkedHashSet<>();
     private Slot sending,contact;
     private long sequence,pipelined;
     private int peak;
@@ -30,7 +35,7 @@ final class GameplayProjectileDispatch {
         // shutdown takes this lock. A closed owner never accepts work.
         if(stopped)return;
         String id=plan.projectile();
-        if(slots.containsKey(id)||slots.size()>=16||plan.seq()!=0||plan.utc()!=0)
+        if(slots.containsKey(id)||slots.size()>=16||plan.seq()!=0||plan.utc()!=0||!plan.retired().isEmpty())
             throw new IllegalStateException("Duplicate, numbered or excess projectile request");
         var slot=new Slot(plan,nano);
         if(plan.operation().equals("impact")){
@@ -55,8 +60,11 @@ final class GameplayProjectileDispatch {
         var slot=waiting.removeFirst();
         if(nano-slot.offered>TIMEOUT_NS)throw new IllegalStateException("Projectile dispatch expired");
         var p=slot.request;
+        boolean launch=p.segment()==1&&p.operation().equals("trace");
         slot.request=new Request(++sequence,utc,p.operation(),p.projectile(),p.segment(),
-                p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion());
+                p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion(),launch?List.copyOf(retired):List.of());
+        if(launch)retired.clear();
+        open.remove(p.projectile()); // this request consumes the previous grant
         sending=slot;
         return slot.request;
     }
@@ -66,7 +74,10 @@ final class GameplayProjectileDispatch {
         if(sending==null||sending.request!=request)throw new IllegalStateException("Unexpected projectile receipt");
         verify(request,reply,utc);
         var slot=sending;sending=null;
-        if(slots.get(request.projectile())!=slot)return; // drain a retired generation
+        var id=request.projectile();
+        if(reply.result().equals("clear")||reply.result().equals("actor")&&request.profile()==null)
+            open.add(id);
+        if(slots.get(id)!=slot){retire(id);return;} // drain a retired generation
         slot.reply=reply;
         // Minecraft alone decides whether a nearer block intercepted this
         // actor or damage was accepted. Save the next slot for that decision.
@@ -86,7 +97,9 @@ final class GameplayProjectileDispatch {
                 !slots.containsKey(id)&&contact.reply.token()==token&&token>0;
     }
     synchronized void finishActor(String id){
-        if(contact!=null&&contact.request.projectile().equals(id)){contact=null;notifyAll();}
+        if(contact!=null&&contact.request.projectile().equals(id)){
+            contact=null;retire(id);notifyAll();
+        }
     }
     synchronized boolean retains(int token){
         if(contact!=null&&contact.reply.token()==token)return true;
@@ -103,16 +116,21 @@ final class GameplayProjectileDispatch {
         for(var slot:slots.values())if(nano-slot.offered>TIMEOUT_NS)return true;
         return false;
     }
+    synchronized void retire(String id){
+        if(open.remove(id))retired.add(id);
+    }
     synchronized void removed(String id){
         var slot=slots.get(id);
         // A vanilla hit often discards the arrow before impact confirmation.
         if(slot!=null&&slot.request.operation().equals("impact"))return;
         if(slot!=null){slots.remove(id);waiting.remove(slot);}
-        finishActor(id);
+        finishActor(id);retire(id);
     }
     synchronized void reset(boolean stopped){
         slots.clear();waiting.clear();contact=null;
-        if(stopped){this.stopped=true;sending=null;}
+        if(stopped){this.stopped=true;sending=null;retired.clear();}
+        else retired.addAll(open);
+        open.clear();
         notifyAll();
     }
 

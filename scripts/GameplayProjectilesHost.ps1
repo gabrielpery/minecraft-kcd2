@@ -34,6 +34,18 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
             if($m.x*$m.x+$m.y*$m.y -gt .160000001 -or [Math]::Abs($m.z) -gt .65){throw 'Projectile launch motion exceeds bounds.'}
         }
     }
+    if($r.PSObject.Properties['retired']){
+        $keys+='retired'
+        if($r.retired -isnot [Array] -or $r.retired.Count -notin (1..16) -or
+           $r.operation -isnot [string] -or !$r.operation.Equals('trace') -or
+           !(Test-GameplayCombatInteger $r.segment 1 1)){throw 'Expected a bounded retirement list on launch.'}
+        $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach($old in $r.retired){
+            if($old -isnot [string] -or $old -cnotmatch '\A[0-9a-f]{32}\z' -or $old.Equals($r.projectile) -or !$seen.Add($old)){
+                throw 'Invalid retired projectile ID.'
+            }
+        }
+    }
     Assert-GameplayCombatKeys $r $keys
     if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:trace|impact)\z' -or
         $r.projectile -isnot [string] -or $r.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or
@@ -77,7 +89,18 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
             if(!$track.Profile.Equals($traceProfile) -or $track.Next -ne $r.segment){throw 'Projectile profile or segment changed or replayed.'}
         }else{
             if($r.segment -ne 1 -or $State.Trajectories.Count -ge 4096){throw 'Invalid projectile launch or exhausted trajectory capacity.'}
-            $track=@{Profile=$traceProfile;Next=0}
+            if($r.PSObject.Properties['retired']){
+                # Validate the entire batch before releasing any prior grant.
+                foreach($old in $r.retired){
+                    $prior=$State.Trajectories[$old]
+                    if(!$prior -or !$prior.Open){throw 'Unknown or closed projectile retirement.'}
+                }
+                foreach($old in $r.retired){
+                    $prior=$State.Trajectories[$old]
+                    $prior.Open=$false;$prior.Next=0;$State.TraceGrants.Remove($old)
+                }
+            }
+            $track=@{Profile=$traceProfile;Next=0;Open=$false}
             $State.Trajectories[$r.projectile]=$track
         }
         # Only an acknowledged clear segment can reopen this trajectory.
@@ -87,6 +110,7 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
         if(!$track -or $track.Profile -or !$grant -or $grant.Request.PSObject.Properties['profile'] -or
            $grant.Request.segment -ne $r.segment -or $grant.Actor -ne $r.actor_token){throw 'Projectile impact has no matching native contact.'}
         foreach($point in @('from','to')){foreach($axis in @('x','y','z')){if($r.$point.$axis -ne $grant.Request.$point.$axis){throw 'Projectile impact trajectory changed.'}}}
+        $track.Open=$false
     }
     $State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
     $State.LastPacket=New-GameplayCombatPacket $text $v
@@ -97,6 +121,11 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
         if($r.PSObject.Properties['motion']){
             $m=$r.motion
             $suffix+=[string]::Format([Globalization.CultureInfo]::InvariantCulture,',{0:R},{1:R},{2:R}',[double]$m.x,[double]$m.y,[double]$m.z)
+        }
+        if($r.PSObject.Properties['retired']){
+            if(!$traceProfile){$suffix+=',nil'}
+            if(!$r.PSObject.Properties['motion']){$suffix+=',nil,nil,nil'}
+            $suffix+=",'$($r.retired -join '')'"
         }
         return "MineCome.GameplayProjectileTrace('$run',$($values[0]),'$($r.projectile)',$([string]::Join(',',$values[1..7]))$suffix)"
     }
@@ -179,6 +208,7 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
     if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
     if($trace){
+        $State.Trajectories[$request.projectile].Open=($grantable -or $Receipt.result -ceq 'clear')
         $State.Traces++
         if($Receipt.result -ceq 'clear'){$State.Trajectories[$request.projectile].Next=$request.segment+1}
     }else{$State.Impacts++}

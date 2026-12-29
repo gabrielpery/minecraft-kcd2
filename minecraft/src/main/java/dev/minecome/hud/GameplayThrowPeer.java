@@ -17,6 +17,7 @@ final class GameplayThrowPeer {
     private final boolean wall;
     private final Map<String,Integer> segments=new HashMap<>();
     private final Map<String,String> profiles=new HashMap<>();
+    private final java.util.Set<String> active=new java.util.HashSet<>();
     private long trace;
     GameplayThrowPeer(GameplayScenarioFixture.Setup setup,boolean wall){
         if(!GameplayMode.throwingScenario(System.getProperties())||
@@ -53,7 +54,18 @@ final class GameplayThrowPeer {
                 q.get("actor_token").getAsInt()!=0||!shot.matches("[0-9a-f]{32}")||
                 segment!=segments.getOrDefault(shot,0)+1)throw new IOException("Unexpected attack or repeated segment");
         String profile=q.get("profile").getAsString();
+        var retired=new java.util.HashSet<String>();
+        if(q.has("retired")){
+            if(segment!=1||!q.get("retired").isJsonArray())throw new IOException("Retired flights outside launch");
+            for(var old:q.getAsJsonArray("retired"))
+                if(!active.contains(old.getAsString())||!retired.add(old.getAsString()))
+                    throw new IOException("Unknown or repeated flight retirement");
+            if(retired.isEmpty())throw new IOException("Empty flight retirement");
+        }
+        if(segment>1&&!active.contains(shot))throw new IOException("Flight already ended");
         if(segment==1){
+            if(active.size()-retired.size()>=16)throw new IOException("Native flight capacity exhausted");
+            if(setup.mode().equals("range")&&segments.size()>=20)throw new IOException("Extra range shot");
             if(setup.mode().equals("target")&&segments.size()>=2)throw new IOException("Extra target shot");
             String launchType=setup.mode().equals("throwing")?switch(segments.size()){
                 case 0,1 -> "throw";
@@ -84,6 +96,10 @@ final class GameplayThrowPeer {
         for(String key:new String[]{"actor","before","after"})reply.add(key,JsonNull.INSTANCE);
         var answer=header("minecome_gameplay_projectiles_host_v1",next);
         answer.add("request_utc_ms",message.get("utc_ms"));answer.add("reply",reply);
-        if(send("host-projectiles.json",answer)){segments.put(shot,segment);trace=next;}
+        if(send("host-projectiles.json",answer)){
+            active.removeAll(retired);
+            if(hit)active.remove(shot);else active.add(shot);
+            segments.put(shot,segment);trace=next;
+        }
     }
 }

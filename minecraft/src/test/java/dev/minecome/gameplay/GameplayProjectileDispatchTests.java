@@ -70,15 +70,15 @@ final class GameplayProjectileDispatchTests {
         d.offer(trace(A),12);d.offer(trace(B),12);d.removed(A);
         var old=d.next(120,13);
         check(old.seq()==5&&old.projectile().equals(B),"Unsent removal leaves no sequence gap");
-        d.reset(false);d.offer(trace(B),14);
+        d.reset(false);d.offer(trace(C),14);
         check(d.next(122,15)==old,"Drain a published request across respawn");
         d.deliver(old,receipt(old,"actor",11,END),122);
         check(!d.retains(11)&&d.poll(B,"trace",122)==null,"Old generation cannot supply a contact");
         var live=d.next(123,16);
-        check(live.seq()==6,"New life continues the sequence");
+        check(live.seq()==6&&live.retired().equals(java.util.List.of(B)),"New life retires the old contact in sequence");
         d.deliver(live,receipt(live,"scenery",0,END),124);
-        reject(()->d.poll(B,"trace",425));
-        d.removed(B);
+        reject(()->d.poll(C,"trace",425));
+        d.removed(C);
         d.offer(trace(A),20);var cancelled=d.next(130,21);
         d.removed(A);
         check(d.busy()&&!d.has(A),"In-flight removal drains the wire");
@@ -89,6 +89,22 @@ final class GameplayProjectileDispatchTests {
         check(!d.expired(1_500_000_022L)&&d.expired(1_500_000_023L),"Bounded delay includes time in queue");
         d.reset(true);
         check(!d.busy()&&d.next(200,30)==null,"Empty on close");
+        var range=new GameplayProjectileDispatch();
+        var ids=new java.util.ArrayList<String>();
+        for(int i=1;i<=16;i++){
+            String id=String.format("%032x",i);ids.add(id);
+            range.offer(trace(id),20);
+            var issued=range.next(30,21);
+            range.deliver(issued,receipt(issued,"clear",0,END),31);
+            range.poll(id,"trace",32);
+        }
+        for(var id:ids){range.retire(id);range.removed(id);}
+        range.offer(trace(A),33);
+        var shot=range.next(34,35);
+        check(shot.retired().equals(ids)&&range.next(35,36)==shot,"All retired IDs travel once on an immutable shot");
+        range.deliver(shot,receipt(shot,"clear",0,END),36);range.poll(A,"trace",36);
+        range.offer(new Request(0,0,"trace",A,2,END,ORIGIN,0,0),37);
+        check(range.next(38,38).retired().isEmpty(),"Continuation never repeats retirement");
         var closing=new GameplayProjectileDispatch();
         closing.offer(trace(A),0);
         var inFlight=closing.next(100,1);

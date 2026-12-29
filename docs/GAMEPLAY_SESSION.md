@@ -775,6 +775,10 @@ pulse, up to strength 15. Wait for the lamp to switch off before trying
 again. A snowball powers the target for eight Minecraft ticks and an
 arrow for twenty. A pulse can also ignite several adjacent TNT blocks.
 
+For a repeatable check, run `scripts/Test-GameplayRange.ps1` to fire
+20 snowballs or `scripts/Test-GameplayTarget.ps1` to test the lamp and
+TNT. Both use a separate Minecraft world with simulated native traces.
+
 ### Observers and droppers
 
 Place four blocks in a straight line. Start with a barrel to receive items,

@@ -5,17 +5,27 @@ import com.google.gson.stream.*;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.GroundSurface;
 import java.io.*;
+import java.util.List;
 import java.util.Set;
 import static dev.minecome.gameplay.GameplayCombatProtocol.*;
 
 /** Immutable one-request/one-receipt trajectory transport, separate from eye-based melee. */
 public final class GameplayProjectileProtocol {
     public record Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,
-                          int token,float damage,String profile,Point motion){
+                          int token,float damage,String profile,Point motion,List<String> retired){
+        public Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,
+                       int token,float damage,String profile,Point motion){
+            this(seq,utc,operation,projectile,segment,from,to,token,damage,profile,motion,List.of());
+        }
         public Request(long seq,long utc,String operation,String projectile,int segment,Point from,Point to,int token,float damage){
             this(seq,utc,operation,projectile,segment,from,to,token,damage,null,null);
         }
         public Request {
+            retired=List.copyOf(retired);
+            if(!retired.isEmpty()&&(!"trace".equals(operation)||segment!=1||retired.size()>16||
+                    retired.contains(projectile)||Set.copyOf(retired).size()!=retired.size()||
+                    retired.stream().anyMatch(id->!id.matches("[0-9a-f]{32}"))))
+                throw new IllegalArgumentException("Invalid retired projectile list");
             if(profile!=null&&(!"trace".equals(operation)||token!=0||damage!=0||
                     !("throw".equals(profile)||"experience".equals(profile)||"potion".equals(profile))))
                 throw new IllegalArgumentException("Invalid trace-only projectile");
@@ -32,6 +42,10 @@ public final class GameplayProjectileProtocol {
     public static JsonObject request(Request request,HudInputProtocol.Identity id,String world,GroundSurface surface){
         var j=identity(id,world,surface,"minecome_gameplay_projectiles_guest_v1");j.addProperty("seq",request.seq());j.addProperty("utc_ms",request.utc());
         var r=new JsonObject();r.addProperty("operation",request.operation());r.addProperty("projectile",request.projectile());r.addProperty("segment",request.segment());
+        if(!request.retired().isEmpty()){
+            var retired=new JsonArray();request.retired().forEach(retired::add);
+            r.add("retired",retired);
+        }
         if(request.profile()!=null)r.addProperty("profile",request.profile());
         if(request.motion()!=null)r.add("motion",point(request.motion()));
         r.add("from",point(request.from()));r.add("to",point(request.to()));r.addProperty("actor_token",request.token());r.addProperty("damage_mc",request.damage());r.addProperty("damage_fraction",request.damage()/20d);j.add("request",r);return j;

@@ -349,6 +349,8 @@ public final class GameplayProjectiles {
             if(!inGround&&hasStruck(arrow))t.struck=true;
             if(t.trace!=null&&t.trace.result().equals("actor"))s.dispatch.finishActor(t.id);
             t.trace=null;
+            if(confirmedClear&&(inGround||t.finished||arrow.isRemoved()||t.struck))
+                s.dispatch.retire(t.id);
             if(confirmedClear&&!inGround&&!t.finished&&!arrow.isRemoved()){
                 t.confirmed.add(new GameplayProjectileInterpolation.Sample(t.segment,System.nanoTime(),presentationPoint(arrow.getPos())));
                 if(t.confirmed.size()>8)t.confirmed.removeFirst();
