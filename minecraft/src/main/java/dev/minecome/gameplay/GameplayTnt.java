@@ -50,6 +50,15 @@ public final class GameplayTnt {
         if(client.world!=clientWorld||!client.player.getUuid().equals(playerId)||server!=null&&client.getServer()!=server)throw new IllegalStateException("TNT client owner changed");
     }
     public void terrain(GroundSurface next){surface=next;}
+    // Explore installs the server collision page before its save is
+    // durable. Existing charges and their children still use committed
+    // cells during that gap. A sibling or unrelated page cannot own them.
+    private boolean collisionReady(World source){
+        var committed=surface;
+        return committed instanceof dev.minecome.terrain.GameplayTerrain
+                ?GroundCollision.supports(source,committed,true)
+                :GroundCollision.matches(source,committed,true);
+    }
     enum SavedFuse { MALFORMED, FOREIGN, WRONG_CAUSE, DEFER, RESUME }
     static SavedFuse savedFuse(GameplayTntOwnership.Owner tag,UUID world,UUID player,UUID cause,int activeCount){
         if(tag==null)return SavedFuse.MALFORMED;
@@ -74,6 +83,7 @@ public final class GameplayTnt {
                 player.getX()+208,world.getTopY(),player.getZ()+208);
             world.collectEntitiesByType(TypeFilter.instanceOf(TntEntity.class),nearby,
             tnt->!tnt.isRemoved()&&hasOwnershipTag(tnt)&&!entities.containsKey(tnt.getUuid()),saved,GameplayTntOwnership.MAX_ACTIVE+1);}
+        boolean supported=collisionReady(world);
         for(var tnt:saved){
             var tag=tagOwner(tnt);var cause=tnt.getOwner();
             var decision=savedFuse(tag,save.id(),owner,cause==null?null:cause.getUuid(),liveCount());
@@ -82,16 +92,16 @@ public final class GameplayTnt {
             // beforeTick freezes tagged entities without a registered entry.
             // Revisit them on the next neighborhood scan after a slot opens.
             if(decision!=SavedFuse.RESUME||entities.containsKey(tnt.getUuid()))continue;
-            if(!covered(tnt)&&(closing||failure!=null||!GroundCollision.matches(world,surface,true)||!recoverBoundary(tnt)))continue;
+            if(!covered(tnt)&&(closing||failure!=null||!supported||!recoverBoundary(tnt)))continue;
             entities.put(tnt.getUuid(),new Entry(tnt,tag.player()));resumed++;if(cause==null)ownerlessResumed++;
         }
         entities.entrySet().removeIf(entry->entry.getValue().entity.isRemoved());
         known=Set.copyOf(entities.keySet());
-        boolean collisionReady=GroundCollision.matches(world,surface,true);var paused=new HashSet<UUID>();
-        for(var entry:entities.values())if(!collisionReady||!covered(entry.entity))paused.add(entry.entity.getUuid());
+        var paused=new HashSet<UUID>();
+        for(var entry:entities.values())if(!supported||!covered(entry.entity))paused.add(entry.entity.getUuid());
         suspended=Set.copyOf(paused);
         if(closing){for(var entry:entities.values())if(!entry.paused){entry.paused=true;frozenOnStop++;}visible=Set.of();serverClosed=true;}
-        else if(failure==null&&GroundCollision.matches(world,surface,true))visible=Set.copyOf(entities.keySet());
+        else if(failure==null&&supported)visible=Set.copyOf(entities.keySet());
         else visible=Set.of();
     }
     public boolean canPrime(){return enabled&&!closing&&failure==null&&visible.size()<GameplayTntOwnership.MAX_ACTIVE;}
@@ -117,7 +127,7 @@ public final class GameplayTnt {
     }
     private UUID lifetimeOwner(World source,BlockPos position){
         if(!ownsWorld(source)||closing||failure!=null||!blocks.worldUpdatesReady(source)||
-                !GroundCollision.matches(source,surface,true)||
+                !collisionReady(source)||
                 !surface.containsFeet(position.getX()+.5,position.getZ()+.5,.5))return null;
         return blocks.tntPlayerId();
     }
@@ -126,12 +136,12 @@ public final class GameplayTnt {
         var s=active;if(s==null)return false;
         if(source.isClient)return source==s.clientWorld&&s.blocks.tntClientOwned(position)&&!s.canPrime();
         return s.blocks.tntOwnedCell(source,position)&&(!s.ownsWorld(source)||s.closing||s.failure!=null||s.liveCount()>=GameplayTntOwnership.MAX_ACTIVE||
-            !GroundCollision.matches(source,s.surface,true)||s.blocks.tntIgniter(source,position,igniter)==null);
+            !s.collisionReady(source)||s.blocks.tntIgniter(source,position,igniter)==null);
     }
     /** Wrapped at the actual vanilla spawn call, while the original TNT block is still ledger-owned. */
     public static boolean spawn(World source,BlockPos position,TntEntity tnt,Explosion chain,BooleanSupplier original){
         var s=active;if(source.isClient||s==null||!s.blocks.tntOwnedCell(source,position))return original.getAsBoolean();
-        if(!s.ownsWorld(source)||s.closing||s.failure!=null||!GroundCollision.matches(source,s.surface,true)||!s.covered(tnt))return false;
+        if(!s.ownsWorld(source)||s.closing||s.failure!=null||!s.collisionReady(source)||!s.covered(tnt))return false;
         // Redstone has no vanilla attacker. Its tag permits continuation in
         // this save only. Never supply an attacker for native NPC damage.
         boolean powered=chain==null&&tnt.getOwner()==null&&source.isReceivingRedstonePower(position);
@@ -184,7 +194,7 @@ public final class GameplayTnt {
         if(s==null||s.closing||s.failure!=null||!s.ownsWorld(tnt.getWorld())||!tag.world().equals(s.save.id())||!tag.player().equals(s.blocks.tntPlayerId()))return true;
         var entry=s.entities.get(tnt.getUuid());if(entry==null||entry.entity!=tnt)return true;
         try{
-            if(!GroundCollision.matches(tnt.getWorld(),s.surface,true)||!s.covered(tnt)&&!s.recoverBoundary(tnt)){
+            if(!s.collisionReady(tnt.getWorld())||!s.covered(tnt)&&!s.recoverBoundary(tnt)){
                 s.suspend(tnt.getUuid(),true);return true;
             }
             s.suspend(tnt.getUuid(),false);

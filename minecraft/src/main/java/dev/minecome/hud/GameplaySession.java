@@ -147,6 +147,7 @@ public final class GameplaySession {
     private final boolean nativeSmithingCheck=Boolean.getBoolean("minecome.gameplaySmithingCheck");
     private final boolean nativeFurnaceCheck=Boolean.getBoolean("minecome.gameplayFurnaceCheck");
     private final boolean nativeElytraCheck=Boolean.getBoolean("minecome.gameplayElytraCheck");
+    private final int chainSize=Integer.parseInt(System.getProperty("minecome.gameplayTntChainSize","0"));
     private final boolean nativeTradingCheck=Boolean.getBoolean("minecome.gameplayTradingCheck");
     private final boolean nativeStorageCheck=Boolean.getBoolean("minecome.gameplayStorageCheck");
     private final boolean nativeEnchantingCheck=Boolean.getBoolean("minecome.gameplayEnchantingCheck");
@@ -203,6 +204,10 @@ public final class GameplaySession {
         Path parent=directory.getParent().toRealPath();
         boolean reopen=Boolean.getBoolean("minecome.gameplaySavedTrip");
         boolean courtyard=Boolean.getBoolean("minecome.gameplayCourtyardCheck");
+        if(chainSize!=0&&((chainSize!=10&&chainSize!=20&&chainSize!=30)||!nativeTntCheck||nativeTntCombatCheck||
+                !combatMode||scriptedWorld||courtyard||!Boolean.getBoolean("minecome.gameplayExplore")||
+                !System.getProperty("minecome.playLaunch","").isEmpty()))
+            throw new IllegalArgumentException("TNT chain requires an isolated live Explore check");
         if(nativeTradingCheck&&(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
                 !fixtureMode.isEmpty()||scriptedWorld||combatMode||courtyard||nativeWalkingCheck||nativeElytraCheck||
                 nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
@@ -371,21 +376,33 @@ public final class GameplaySession {
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
         return elapsed>=750_000_000L?"Focus KCD2 and release keys and mouse buttons":null;
     }
+    /** Never change GameOptions, the server clock or a visible window. */
+    public static int walkFrameLimit(MinecraftClient client,int limit){
+        var s=active;
+        if(limit!=GameplayCaptureCadence.RENDER_FPS||s==null||s.targetFps!=limit||s.standalone||
+                !s.worldBlocksMode||s.movement==null||!s.windowHideVerified||!s.owns(client)||
+                client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return limit;
+        return s.movement.walkFrameLimit(client,limit,s.queuedWalk(client));
+    }
+
     /** The render clock can see a queued press before START_CLIENT_TICK.
      * Never poll or acknowledge input from this callback. */
     public static double tickBudget(MinecraftClient client,int ticks,float fraction,float frame){
         var s=active;
         if(s==null||!s.worldBlocksMode||s.movement==null||!s.owns(client))return -1;
-        long queued=0;
-        if(ticks==0&&fraction>=.5f){
-            if(s.movementFixture!=null)queued=s.movementFixture.pendingWalkUtc();
-            else if(s.inputArmedSeen&&s.pendingInput(client)&&!s.input.isClosed()&&
-                    System.currentTimeMillis()-s.input.heartbeat()<=250&&
-                    System.nanoTime()-s.input.observedAt()<=250_000_000L&&
-                    System.nanoTime()-s.output.lastPublishedAt()<=250_000_000L)
-                queued=s.input.pendingWalkUtc();
-        }
+        long queued=ticks==0&&fraction>=.5f?s.queuedWalk(client):0;
         return s.movement.tickBudget(client,ticks,fraction,frame,queued);
+    }
+
+    // A press can arrive while rendering, after this frame drained its
+    // events. Peek only at a fresh first edge. Respect ordered UI input.
+    private long queuedWalk(MinecraftClient client){
+        if(movementFixture!=null)return movementFixture.pendingWalkUtc();
+        if(!inputArmedSeen||!pendingInput(client)||input.isClosed())return 0;
+        long now=System.nanoTime();
+        return System.currentTimeMillis()-input.heartbeat()<=250&&
+                now-input.observedAt()<=250_000_000L&&now-output.lastPublishedAt()<=250_000_000L
+                ?input.pendingWalkUtc():0;
     }
 
     private void beforeTick(MinecraftClient client){
@@ -614,6 +631,8 @@ public final class GameplaySession {
                 }
                 opening=true;configure(client);
                 Path saves=client.getLevelStorage().getSavesDirectory().toAbsolutePath();
+                if(chainSize!=0&&!saves.normalize().equals(root.resolve("runtime/gameplay/chain-"+identity.run()+"/saves")))
+                    throw new IOException("Wrong TNT chain instance");
                 if(nativeTradingCheck&&!saves.normalize().equals(root.resolve("runtime/gameplay/trading-"+identity.run()+"/saves")))
                     throw new IOException("Wrong trading instance");
                 if(savedTrip!=null)savedTrip.checkDestination(saves);
@@ -633,7 +652,7 @@ public final class GameplaySession {
                         if(nativeRespawnCheck||fixtureMode.startsWith("respawn"))respawnFixture=new GameplayRespawnFixture(nativeRespawnCheck?"respawn-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"respawn_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(!standalone)aimReader=new GameplayAimReader(directory.getParent(),wire,movement.surface(),save.id().toString(),worldBlocksMode);
                         if(nativeWalkingCheck)nativeWalkingFixture=new GameplayNativeWalkingFixture(movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_walking_check_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
-                        if(nativeTntCheck||fixtureMode.startsWith("tnt"))tntFixture=new GameplayTntFixture(nativeTntCombatCheck?"tnt-combat-native":nativeTntCheck?"tnt-native":fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"tnt_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
+                        if(chainSize==0&&(nativeTntCheck||fixtureMode.startsWith("tnt")))tntFixture=new GameplayTntFixture(nativeTntCombatCheck?"tnt-combat-native":nativeTntCheck?"tnt-native":fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"tnt_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeFurnaceCheck||fixtureMode.startsWith("furnace"))furnaceFixture=new GameplayFurnaceFixture(nativeFurnaceCheck?"furnace-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"furnace_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(fixtureMode.equals("brewing")||fixtureMode.equals("brewing-resume"))
                             brewingFixture=new GameplayBrewingFixture(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
@@ -655,8 +674,9 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"garden_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
-                        if(nativeTradingCheck||GameplayScenarioFixture.supports(fixtureMode))
-                            scenarioFixture=GameplayScenarioFixture.create(nativeTradingCheck?"trading-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
+                        if(chainSize!=0||nativeTradingCheck||GameplayScenarioFixture.supports(fixtureMode))
+                            scenarioFixture=GameplayScenarioFixture.create(chainSize>10?"chain-stack-native":chainSize==10?
+                                    "chain-native":nativeTradingCheck?"trading-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"scenario_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
@@ -820,7 +840,7 @@ public final class GameplaySession {
             if(hopperFixture!=null&&!stopping)hopperFixture.tick(client);
             if(gardenFixture!=null&&!stopping)gardenFixture.tick(client);
             if(scenarioFixture!=null&&!stopping){
-                if(nativeTradingCheck)scenarioFixture.tickConnected(client,inputArmedSeen&&input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
+                if(scenarioFixture.connected)scenarioFixture.tickConnected(client,inputArmedSeen&&input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
                 else scenarioFixture.tick(client);
             }
             if(comparatorFixture!=null&&!stopping)comparatorFixture.tick(client);

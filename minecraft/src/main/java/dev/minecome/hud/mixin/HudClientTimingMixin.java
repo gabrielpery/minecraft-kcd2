@@ -33,6 +33,13 @@ public abstract class HudClientTimingMixin {
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lnet/minecraft/client/gl/Framebuffer;draw(II)V",shift=At.Shift.AFTER)) private void minecome$blitEnd(CallbackInfo ci){HudStreamLab.timingStage("post_blit");}
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lnet/minecraft/client/util/Window;swapBuffers()V")) private void minecome$swapStart(CallbackInfo ci){HudStreamLab.timingStage("swap_buffers");}
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lnet/minecraft/client/util/Window;swapBuffers()V",shift=At.Shift.AFTER)) private void minecome$swapEnd(CallbackInfo ci){HudStreamLab.timingStage("post_swap");}
+    // MinecraftClient.render(Z)V 574..589 passes this frame's limit
+    // to RenderSystem after swapBuffers (named Yarn 1.21.1+build.3).
+    @ModifyArg(method="render(Z)V",index=0,at=@At(value="INVOKE",
+        target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V"))
+    private int minecome$walkFrameLimit(int limit){
+        return dev.minecome.hud.GameplaySession.walkFrameLimit((MinecraftClient)(Object)this,limit);
+    }
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V")) private void minecome$limitStart(CallbackInfo ci){HudStreamLab.timingStage("fps_limit");}
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V",shift=At.Shift.AFTER)) private void minecome$limitEnd(CallbackInfo ci){HudStreamLab.timingStage("post_limit");}
 }

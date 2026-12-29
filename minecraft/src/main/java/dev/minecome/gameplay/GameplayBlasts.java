@@ -47,6 +47,46 @@ public final class GameplayBlasts {
     private record Proof(String explosion,long prepareSeq,boolean prepared,boolean committed,boolean empty,int targets,boolean previousLife){}
     private final GameplayCombat combat;private final HudInputProtocol.Identity identity;private final String worldId;private volatile GroundSurface surface;
     private final Path hostFile,guestFile,temporary;private final boolean enabled;
+    // Server thread only. A receipt may free the native channel in
+    // the same tick that it blocked a second charge. Keep just the
+    // cancelled HEAD calls, never replay work across server ticks.
+    static final class FinalTicks<T> {
+        private final LinkedHashMap<UUID,T> due=new LinkedHashMap<>();
+        private int frame;
+        private long at;
+        void defer(int tick,long now,UUID id,T source){
+            if(tick!=frame){
+                // Earlier charges should not lose to a fresh one just
+                // because the world visits the fresh entity first.
+                // Carry only UUID order for one tick. A value is set
+                // exclusively by a cancelled call in this exact tick.
+                if(tick==frame+1){
+                    due.values().removeIf(Objects::isNull);
+                    due.replaceAll((key,value)->null);
+                }else clear();
+                frame=tick;
+                at=now;
+            }
+            if(due.isEmpty())at=now;
+            // An old rank must never consume the last live slot. Evict
+            // the newest unused rank, never a current cancellation.
+            if(due.size()>=GameplayTntOwnership.MAX_ACTIVE&&!due.containsKey(id)&&
+                    !due.reversed().values().remove(null))return;
+            due.putIfAbsent(id,source);
+        }
+        T take(int tick,long now){
+            if(tick!=frame||now-at<0||now-at>=50_000_000L)clear();
+            for(var it=due.values().iterator();it.hasNext();){
+                T value=it.next();
+                if(value!=null){it.remove();return value;}
+            }
+            return null;
+        }
+        void forget(UUID id){due.remove(id);}
+        void clear(){due.clear();}
+    }
+    private final FinalTicks<TntEntity> deferred=new FinalTicks<>();
+    private volatile long resumedFinalTicks;
     private final Map<UUID,Track> tracks=new LinkedHashMap<>(); // Server thread only.
     private final Set<UUID> failedSources=new HashSet<>(); // Sources stay frozen even if admission fails before Track creation.
     private final AtomicReference<Pending> pending=new AtomicReference<>();private final AtomicReference<GameplayBlastProtocol.Reply> delivered=new AtomicReference<>();
@@ -115,9 +155,15 @@ public final class GameplayBlasts {
         // hook. Serialize BEFORE that final vanilla tick, never refresh
         // a stale prepare or make a second native grant for one blast.
         // Other charges, including ownerless reloads, tick normally.
-        if(s.pending.get()==null||s.player==null||tnt.getOwner()!=s.player||
+        if(s.pending.get()==null){
+            if(s.server.isOnThread())s.deferred.forget(tnt.getUuid());
+            return false;
+        }
+        if(s.player==null||tnt.getOwner()!=s.player||
             !s.player.getUuid().equals(GameplayTnt.explosionOwner(tnt)))return false;
         s.channelWaitTicks++;
+        if(tnt.getFuse()==1&&s.server.isOnThread())
+            s.deferred.defer(s.server.getTicks(),System.nanoTime(),tnt.getUuid(),tnt);
         return true;
     }
     private void requireServer(Entity source){if(server==null||!server.isOnThread()||player==null||source.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=player)throw new IllegalStateException("Blast server/world owner changed");}
@@ -132,12 +178,28 @@ public final class GameplayBlasts {
             var request=new GameplayBlastProtocol.Request(++sequence,track.utc,"prepare",track.id,track.owner,0,nativePoint(track.center),List.of(),track.stars);track.prepareSeq=request.seq();pending.set(new Pending(request,track,System.nanoTime()));combat.wakeFiles();return;
         }
     }
+    private void resumeFinalTick(MinecraftServer source,ServerPlayerEntity owner){
+        if(!ready||closed||failure!=null||!combat.ready()||pending.get()!=null||!tracks.isEmpty())return;
+        var tnt=deferred.take(source.getTicks(),System.nanoTime());
+        if(tnt==null)return;
+        var world=source.getOverworld();
+        if(tnt.getWorld()!=world||tnt.isRemoved()||world.getEntityById(tnt.getId())!=tnt||
+                !world.isChunkLoaded(tnt.getBlockPos())||tnt.hasVehicle()||tnt.getFuse()!=1||
+                tnt.getOwner()!=owner||!playerId.equals(GameplayTnt.explosionOwner(tnt)))return;
+        // Yarn 1.21.1+build.3 TntEntity.tick 0..94. GroundTntMixin
+        // cancelled at HEAD before any gravity, movement or decrement.
+        // Consume the slot first and re-enter through the same guards.
+        // Only vanilla reaches discard at 77 and prepares a new UUID.
+        tnt.tick();
+        if(tracks.containsKey(tnt.getUuid()))resumedFinalTicks++;
+    }
     public void observe(MinecraftServer source,ServerPlayerEntity owner){
         if(!enabled||closed||server==null)return;
         if(source!=server||!source.isOnThread()||owner.getWorld()!=source.getOverworld()||!owner.getUuid().equals(playerId))throw new IllegalStateException("Blast server owner changed");player=owner;
         try{
             var task=pending.get();var reply=delivered.get();
-            if(task!=null&&reply!=null&&reply.seq()==task.request().seq()){
+            boolean received=task!=null&&reply!=null&&reply.seq()==task.request().seq();
+            if(received){
                 verify(task,reply);delivered.compareAndSet(reply,null);pending.compareAndSet(task,null);
                 if(reply.result().equals("rejected")){
                     rejected++;
@@ -150,6 +212,7 @@ public final class GameplayBlasts {
                 else complete(task,reply);
             }else if(task!=null&&System.nanoTime()-task.at()>1_500_000_000L)throw new IllegalStateException("Native blast reply expired; no replay");
             tracks.entrySet().removeIf(entry->entry.getValue().finished);publishHeld();queueNext();
+            if(received)resumeFinalTick(source,owner);
         }catch(Exception e){fail(e.toString());}
     }
     private void verify(Pending task,GameplayBlastProtocol.Reply reply){
@@ -296,7 +359,7 @@ public final class GameplayBlasts {
         });
     }
     public void close(){closed=true;ready=false;pending.set(null);delivered.set(null);if(server==null){serverClosed=true;if(active==this)active=null;}}
-    public void closeServer(){if(server!=null&&!server.isOnThread())throw new IllegalStateException("Blast close requires owning server thread");tracks.clear();failedSources.clear();applying=null;serverClosed=true;releaseStopped();}
+    public void closeServer(){if(server!=null&&!server.isOnThread())throw new IllegalStateException("Blast close requires owning server thread");deferred.clear();tracks.clear();failedSources.clear();applying=null;serverClosed=true;releaseStopped();}
     /** Client marks TNT ownership closed before releasing this controller's held-fuse tombstone. */
     public static void ownershipStopped(UUID world){var s=active;if(s!=null&&s.worldId.equals(world.toString())){s.ownershipStopped=true;s.releaseStopped();}}
     private void releaseStopped(){if(closed&&serverClosed&&ownershipStopped){held=Set.of();if(active==this)active=null;}}
@@ -304,6 +367,7 @@ public final class GameplayBlasts {
     private void fail(String reason){failure=reason;ready=false;combat.projectileFailure(reason);}
     public JsonObject evidence(){
         var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("empty_completed",emptyCompleted);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("channel_wait_ticks",channelWaitTicks);j.addProperty("receipt_wakes",receiptWakes);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
+        j.addProperty("resumed_final_ticks",resumedFinalTicks);
         j.addProperty("rocket_bursts",rocketBursts);j.addProperty("local_rocket_bursts",localRocketBursts);
         var rs=new JsonArray();for(var r:receipts){var v=new JsonObject();v.addProperty("explosion",r.explosion());v.addProperty("prepare_seq",r.prepareSeq());v.addProperty("actor_token",r.token());v.addProperty("damage_mc",r.damage());v.addProperty("damage_fraction",r.damage()/20d);v.addProperty("result",r.result());v.addProperty("reason",r.reason());v.addProperty("before",r.before());v.addProperty("after",r.after());rs.add(v);}j.add("receipts",rs);
         var ps=new JsonArray();for(var p:proofs){var v=new JsonObject();v.addProperty("explosion",p.explosion());v.addProperty("prepare_seq",p.prepareSeq());v.addProperty("prepared",p.prepared());v.addProperty("committed",p.committed());v.addProperty("empty",p.empty());v.addProperty("targets",p.targets());v.addProperty("previous_life",p.previousLife());ps.add(v);}j.add("explosions",ps);return j;

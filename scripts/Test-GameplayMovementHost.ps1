@@ -1186,6 +1186,27 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }
     }
     $r=[ordered]@{schema=1;run=$Identity.Run;event='';result='';seq=0;active=$true;camera_basis_valid=$true;forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.}}
+    if($WorldBlocks -and $Context.FixtureFault -in @('hud_changed','hud_lost')){
+        # Both leases ended before cleanup. There is no second terminal
+        # line for the worker to recover when it calls End.
+        if($body.Contains('GameplayMovementEnd')){return}
+        if($body.Contains('GameplayHudBegin')){
+            $clips=@('Stats','QAMWeapon','QAMFood')|ForEach-Object {
+                @{clip=$_;original_visible=$true;current_visible=$false;hidden=$true}
+            }
+            $lease=@{schema=1;run=$Identity.Run;backend='ui_movieclip';element='hud';instance=0;clip='Stats';
+                event='begin';active=$true;hidden=$true;current_visible=$false;original_visible=$true;clips=$clips}
+            $lines='[MineComeGameplayHud] '+($lease|ConvertTo-Json -Compress -Depth 4)+[Environment]::NewLine
+            $lease.event='terminal';$lease.active=$false
+            $lease.result=if($Context.FixtureFault -eq 'hud_lost'){'movement_stopped'}else{'visibility_changed'}
+            $r.event='terminal';$r.active=$false;$r.result='fixture_stopped'
+            $hudLine='[MineComeGameplayHud] '+($lease|ConvertTo-Json -Compress -Depth 4)+[Environment]::NewLine
+            $moveLine='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Compress -Depth 4)+[Environment]::NewLine
+            $lines+=if($Context.FixtureFault -eq 'hud_lost'){$moveLine+$hudLine}else{$hudLine+$moveLine}
+            [IO.File]::AppendAllText($Context.GameLog,$lines)
+            return
+        }
+    }
     if($body.Contains('GameplayMovementBegin')){
         $r.event='begin';$r.result='ready'
         if($WorldBlocks){
@@ -1468,6 +1489,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='dismount_switch';Passenger='minecart';NextMount='horse'},
         @{Perspective=0;Fault='dismount_switch';Passenger='horse';NextMount='boat'},
         @{Perspective=0;Fault='dismount_switch';Passenger='boat';NextMount='minecart'},
+        @{Perspective=0;Fault='hud_changed'},@{Perspective=0;Fault='hud_lost'},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
@@ -1542,7 +1564,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
         $flight=$case.Fault -eq 'riptide_depart' -or $context.Passenger
-        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($false).AddArgument($exchange)
+        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($case.Fault -like 'hud_*').AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
             if($shared.ContainsKey('Snapshot')){$s=$shared['Snapshot'];if($s.Stopped -or ($s.ViewCount -ge $minimumViews -and $s.PoseCount -ge $minimumPoses) -or ($case.Fault -eq 'receipt_delay' -and $s.LastView -and $s.LastView.seq -ge 2) -or ($case.Fault -eq 'prefetch_slow' -and $s.LastView)){break}}
@@ -1554,6 +1576,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         # caught it. No unhandled error is allowed in the error stream.
         $injected=$case.Fault -eq 'direct_failed_http' -and !$pipeline.Streams.Error.Count -and
             $shared['Snapshot'].Failure -ceq 'simulated camera HTTP failure'
+        if($case.Fault -like 'hud_*' -and !$pipeline.Streams.Error.Count){
+            $hudReason=if($case.Fault -eq 'hud_lost'){'Native gameplay movement stopped: fixture_stopped'}
+                       else{'Native stats visibility lease ended: visibility_changed'}
+            $injected=$shared['Snapshot'].Failure -ceq $hudReason
+        }
         if($context.FailUnpaired -and !$pipeline.Streams.Error.Count -and $shared['Snapshot'].Failure -ceq 'simulated unpaired pose timeout'){$injected=$true}
         if($context.StrideLog -and !$pipeline.Streams.Error.Count -and $shared['Snapshot'].Failure -ceq 'Native gameplay request rejected: fixture_stride'){$injected=$true}
         if($shared.ContainsKey('ExpectedTimeout') -and !$pipeline.Streams.Error.Count -and
@@ -1594,6 +1621,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                     $s.ViewTiming.DirectReplies -ge 3 -and !$s.ViewTiming.LogReplies) 'Memory fixture never exercised early validated pairs.'
             }
             $exchange.Dispose();$exchange=$null
+        }
+        if($case.Fault -like 'hud_*'){
+            Require ($injected -and $s.Hud.Begin -and $s.Hud.Terminal -and
+                $s.Terminal.result -ceq 'fixture_stopped' -and !$s.PoseCount -and !$s.ViewCount -and
+                ($commands -match 'GameplayHudEnd\(') -and ($commands -match 'GameplayMovementEnd\(')) "Simultaneous HUD and movement shutdown lost the cause: $($s.Failure)"
+            $pipeline.Dispose();$pipeline=$null;$runspace.Dispose();$runspace=$null;$cancel.Dispose();$cancel=$null;$passed++
+            continue
         }
         if($case.Fault -like 'begin_*'){
             Require ($s.Failure -ceq 'Native gameplay body suppression was not acknowledged.' -and

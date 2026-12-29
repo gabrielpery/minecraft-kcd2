@@ -11,6 +11,13 @@ the sources and compiles any changes. In the evidence folder,
 `client.log` records `GAMEPLAY_CLIENT_PREPARED` and the elapsed
 preparation time. See [launch memory](PROGRESS.md#gameplay-launch-memory).
 
+KCD2 can return player coordinates while it is still loading a map.
+During a level change Play waits for the engine's `Gameplay started`
+message and a fresh pose after it before taking over the native HUD.
+The Minecraft window can stay hidden during this wait. If the session
+exits early, check `failure` in `verification.json` for the first cause.
+The separate `cleanup_failure` field records any later shutdown problem.
+
 The default save is
 `runtime/gameplay/instance/saves/MineCome-Gameplay`. Its ownership marker holds a
 stable world UUID. By default a new world starts in Creative, Normal difficulty, with commands
@@ -1631,7 +1638,11 @@ event wakes the native worker after publication. The 5 ms polling
 fallback and all timestamp and channel checks remain in force.
 
 Play sets Minecraft to 60 FPS with VSync off and restores the prior
-options on exit. The KCD2 renderer runs independently. On OpenGL 4.4 or
+options on exit. For a fresh walking input from rest, the hidden client
+can briefly wait less between frames (120 FPS limit for up to 64 ms,
+at most once every 300 ms). Holding a key cannot extend the interval.
+The server still runs at 20 ticks per second and the KCD2 renderer runs
+independently. On OpenGL 4.4 or
 `ARB_buffer_storage`, Play can read completed images through a persistent,
 coherent mapping. Only a validated raw surround frame goes straight from
 the mapped pixel buffer to the shared payload. The writer holds the existing
@@ -3144,6 +3155,33 @@ empty scan. At most 16 charges can be lit at once. A charge beyond that
 limit stays a solid block and a later blast can ignite it.
 `-LocalOnly` runs the charges with that channel off. The check never modifies the Play save. Use the connected
 NPC check for actual KCD2 damage.
+
+### Live TNT chain checks
+
+Run `Test-KcdTnt.ps1` with `-TntChainSize 10`, `20` or `30` in a fresh
+KCD2 tools world with the gameplay compositor installed. Use one HUD
+session per KCD2 process. For example, from the repository root in
+PowerShell with `$bundle` set to the installed gameplay bundle, run
+
+```powershell
+& './scripts/Test-KcdTnt.ps1' -BundleDirectory $bundle -TntChainSize 20
+```
+
+The test creates a separate Minecraft world under `runtime/gameplay/chain-<run>`.
+It scripts Minecraft placement and ignition using the measured terrain
+and the normal block controller. Four charges start the chain. The real
+KCD2 camera, HUD and combat channel stay active. Each entity UUID must
+appear on both Minecraft sides and match a completed KCD2 blast receipt.
+The test checks that the ledger is empty and watches for reappearing
+entities and stale world pixels for at least 11 seconds. The result in
+`native-chain-verification.json` separates the time a fuse appeared
+unchanged from the number of entities left frozen at shutdown.
+
+At the last fuse tick, two charges can need the same native channel.
+Only a charge stopped before its vanilla tick began can resume that tick
+after a reply. The server rechecks its owner, world, entity and fuse.
+An older charge can keep its place in the queue across a tick boundary,
+but must be due again. The limit remains 16 active charges.
 
 ### TNT selection and cleanup
 

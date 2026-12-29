@@ -21,7 +21,42 @@ final class GameplayBlastTests {
     private static void check(boolean ok,String reason){checks++;if(!ok)throw new AssertionError(reason);}
     private static void reject(Runnable action,String reason){try{action.run();throw new AssertionError(reason);}catch(IllegalArgumentException expected){checks++;}}
     private static GameplayBlastProtocol.Reply parse(JsonObject value){return GameplayBlastProtocol.parse(value.toString(),ID,WORLD,SURFACE);}
+    private static void finalTicks(){
+        var due=new GameplayBlasts.FinalTicks<Integer>();
+        var a=new UUID(0,1);var b=new UUID(0,2);
+        due.defer(5,1,a,11);due.defer(5,2,a,12);due.defer(5,3,b,13);
+        check(due.take(5,4)==11&&due.take(5,5)==13&&due.take(5,6)==null,"Cancelled tails drain once in order");
+        due.defer(6,7,a,14);
+        check(due.take(7,8)==null,"A later server tick reclaims its normal turn");
+        due.defer(8,10,a,15);due.defer(9,11,b,16);
+        check(due.take(9,12)==16&&due.take(9,13)==null,"No previous tick inherited on enqueue");
+        due.defer(10,14,a,17);
+        check(due.take(10,50_000_014L)==null,"A paused server cannot replay a deferred tick");
+        due.defer(11,20,a,18);
+        check(due.take(11,19)==null,"Regressed clock cannot authorize a resumption");
+        for(int i=0;i<=GameplayTntOwnership.MAX_ACTIVE;i++)due.defer(12,21,new UUID(2,i),i);
+        for(int i=0;i<GameplayTntOwnership.MAX_ACTIVE;i++)check(due.take(12,22)==i,"Bounded final ticks retain identity and order");
+        check(due.take(12,23)==null,"No overflow beyond TNT ownership");
+        due.defer(13,24,b,19);due.clear();
+        check(due.take(13,25)==null,"Shutdown revokes deferred work");
+        due.defer(14,30,a,20);due.defer(14,31,b,21);
+        check(due.take(14,32)==20,"First pending source drained");
+        due.defer(15,33,a,22);due.defer(15,34,b,23);
+        check(due.take(15,35)==23&&due.take(15,36)==22,"New cancellation cannot jump an older charge");
+        due.defer(16,37,a,24);due.defer(17,38,b,25);
+        check(due.take(17,39)==25&&due.take(17,40)==null,"Absent charge has no permission to tick");
+        due.defer(18,41,b,26);due.defer(18,42,a,27);
+        check(due.take(18,43)==26,"Missing a tick drops priority");
+        due.forget(a);
+        check(due.take(18,44)==null,"Normal final tick consumes any old rank");
+        for(int i=0;i<GameplayTntOwnership.MAX_ACTIVE;i++)due.defer(19,45,new UUID(3,i),i);
+        due.defer(20,46,a,30);
+        due.defer(20,47,new UUID(3,0),31);
+        check(due.take(20,48)==31&&due.take(20,49)==30&&due.take(20,50)==null,
+                "Full previous queue preserves rank without starving fresh cancellations");
+    }
     static int run(){
+        finalTicks();
         double half=(double)(.6f/2f),height=(double)1.8f;
         var samples=GameplayBlastExposure.samples(-half,64,-half,half,64+height,half);
         check(samples.size()==45,"Pinned .6x1.8 float32 actor has45 exposure rays");

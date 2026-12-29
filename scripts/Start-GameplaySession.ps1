@@ -5,7 +5,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,[switch]$FileBridge,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [switch]$TridentCheck,[switch]$Survival,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -17,6 +17,14 @@ $root=[IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+if($TntChainSize){
+ if(!$Explore -or $PlayLaunch -or $InstanceDirectory -or $GroundPatchFile -or $SmokeSeconds -or
+    $ScriptedWorld -or $Survival -or $ResumeScriptedFrom -or
+    ($PSBoundParameters.Keys | Where-Object {$_ -like '*Check' -and $_ -ne 'TntCheck' -and $PSBoundParameters[$_]})){
+  throw 'TNT chains require their own connected Explore run in a fresh disposable world.'
+ }
+ $TntCheck=$true;$Combat=$true;$InitialTerrainRadius=1
+}
 if($TntCombatCheck){$TntCheck=$true;$Combat=$true;$InitialTerrainRadius=1}
 if($IncomingCombatCheck){$InitialTerrainRadius=1}
 elseif($IncomingWeapon -cne 'unarmed'){throw 'IncomingWeapon requires IncomingCombatCheck.'}
@@ -113,6 +121,10 @@ if($TradingCheck){
  $InstanceDirectory=Resolve-MineComeGameplayPath (Join-Path $root ('runtime/gameplay/trading-'+$run)) -InRuntime
  if(Test-Path -LiteralPath $InstanceDirectory){throw 'The isolated trading world already exists.'}
 }
+if($TntChainSize){
+ $InstanceDirectory=Resolve-MineComeGameplayPath (Join-Path $root ('runtime/gameplay/chain-'+$run)) -InRuntime
+ if(Test-Path -LiteralPath $InstanceDirectory){throw 'The isolated TNT world already exists.'}
+}
 if($ResumeScriptedFrom){$InstanceDirectory=Join-Path $root ('runtime/gameplay/saved-trip-'+$run)}
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $root 'runtime/gameplay/instance'}
 $InstanceDirectory=[IO.Path]::GetFullPath($InstanceDirectory)
@@ -207,6 +219,7 @@ try{
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
  if($RespawnCheck){$arguments+='-RespawnCheck'}
  if($TntCheck){$arguments+='-TntCheck'}
+ if($TntChainSize){$arguments+=@('-TntChainSize',[string]$TntChainSize)}
  if($TntCombatCheck){$arguments+='-TntCombatCheck'}
  if($FurnaceCheck){$arguments+=@('-FurnaceCheck','-FurnaceKind',$FurnaceKind)}
  if($TradingCheck){$arguments+='-TradingCheck'}
@@ -478,7 +491,15 @@ try{
    $r.death_ack_epoch -ne 1 -or $r.respawn_ack_epoch -ne 1 -or $r.client_rebound_epoch -ne 1 -or
    $m.death_pending -or $m.respawn_pending -or $m.server_respawns -ne 1 -or $m.client_respawns -ne 1 -or $m.death_acknowledged -ne 1 -or $m.respawn_acknowledged -ne 1){throw 'Native respawn replacement/acknowledgment proof incomplete.'}
  }
- if($TntCheck){
+ if($TntChainSize){
+  $f=$session.fixture
+  if($f.kind -cne 'minecome_gameplay_scenario_v1' -or $f.mode -cne $(if($TntChainSize -gt 10){'chain-stack-native'}else{'chain-native'}) -or
+     $f.result -cne 'passed' -or $f.failure -or !$f.actual_minecraft -or !$f.scripted_guest_input -or $f.standalone_scripted -or
+     $f.fixture_camera_writes_used -or $f.position_writes_used -or $f.direct_world_inventory_entity_writes -or
+     $session.blocks.tnt.explosions -ne $TntChainSize -or $session.blocks.tnt.frozen_on_stop -or $session.blocks.tnt.active){
+   throw 'Connected TNT chain fixture identity or result differs.'
+  }
+ }elseif($TntCheck){
   if(-not $session.PSObject.Properties['fixture']){throw "Native TNT check ended before completion: stop_reason=$($session.stop_reason). Inspect native-hud.log and gameplay-session.json."}
   $f=$session.fixture
   if($f.kind -cne 'minecome_gameplay_tnt_fixture_v1' -or $f.mode -cne $(if($TntCombatCheck){'tnt-combat-native'}else{'tnt-native'}) -or $f.result -cne 'passed' -or $f.failure -or
@@ -546,11 +567,15 @@ try{
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
 finally{
+ # The first error brought down the session. Preserve it even when shutdown
+ # also lacks an acknowledgement from a dependent subsystem.
+ $primaryFailure=$failure
  if($IncomingCombatCheck){try{Stop-IncomingCombatFixture}catch{$passed=$false;$failure=$_.Exception.Message}}
  if($helper -and -not $helper.HasExited){[IO.File]::WriteAllText((Join-Path $directory 'session.stop'),'launcher cleanup');[void]$helper.WaitForExit(10000)}
  if($hostFollower){
   try{
    $hostProof=Stop-GameplayMovementHost $hostFollower
+   if(!$primaryFailure -and $hostProof.Failure){$primaryFailure=$hostProof.Failure}
    $hostProof|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $directory 'host-movement.json') -Encoding utf8NoBOM
    if(-not $hostProof.ResourcesClosed -or -not $hostProof.Terminal -or $hostProof.PoseCount -lt 1 -or $hostProof.Failure){$passed=$false;$failure='Gameplay host cleanup/pose proof incomplete: '+$hostProof.Failure}
    if($passed -and $exchange -and ($hostProof.ViewTiming.Exchange.received -lt $hostProof.PoseCount -or
@@ -577,10 +602,12 @@ finally{
    }
   }finally{$reader.Dispose()}
  }
- [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
+ $cleanupFailure=if($primaryFailure -and $failure -and $failure -cne $primaryFailure){$failure}else{$null}
+ if($primaryFailure){$passed=$false;$failure=$primaryFailure}
+ [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;cleanup_failure=$cleanupFailure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;
-  memory_bridge=[bool]$exchange;scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;trading_check=[bool]$TradingCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;smithing_check=[bool]$SmithingCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
+  memory_bridge=[bool]$exchange;scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;trading_check=[bool]$TradingCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;smithing_check=[bool]$SmithingCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_chain_size=$TntChainSize;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }
 if(-not $passed){throw $failure}

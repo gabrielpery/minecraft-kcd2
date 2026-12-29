@@ -89,17 +89,8 @@ foreach($pair in @(@($near[0],$f.native_near_before),@($control[0],$f.native_con
 if([Math]::Abs($control[0].health-$controlEnd[0].health) -gt .01 -or [Math]::Abs($controlEnd[0].health-$f.native_control_after.health) -gt .01 -or
  [Math]::Abs($nearEnd[0].health-$f.native_near_health_after) -gt .02 -or $nearEnd[0].health -ge $near[0].health){throw 'Native final near/control health differs from the blast evidence.'}
 $ids=@($f.tnt_id.Replace('-',''),$f.chain_tnt_id.Replace('-',''));$completed=@($native.Completed)
-if($completed.Count -ne 2 -or (@($completed.reply.explosion|Sort-Object -Unique).Count -ne 2) -or
- (@($completed.reply.explosion|Sort-Object)-join '|') -cne (@($ids|Sort-Object)-join '|')){throw 'Primary and chain blast receipts are missing or duplicated.'}
-foreach($entry in $completed){
- $reply=$entry.reply
- $source=@($b.explosions|Where-Object {$_.explosion -ceq $reply.explosion -and $_.prepare_seq -eq $reply.prepare_seq})
- if($source.Count -ne 1 -or !$source[0].prepared -or $source[0].empty -eq $source[0].committed -or
-    ($source[0].empty -and ($reply.operation -cne 'prepare' -or $reply.result -cne 'empty' -or $source[0].targets -ne 0 -or $reply.actors.Count -or $reply.outcomes.Count)) -or
-    ($source[0].committed -and ($reply.operation -cne 'commit' -or $reply.result -cne 'applied' -or $source[0].targets -ne $reply.outcomes.Count))){
-  throw 'Native and Minecraft TNT completion paths differ.'
- }
-}
+. (Join-Path $PSScriptRoot 'GameplayTntDepth.ps1')
+Assert-MineComeBlastReceipts -Ids $ids -Completed $completed -Blast $b
 $receipts=@($b.receipts);$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$damage=0.0;$health=[double]$f.native_near_before.health
 foreach($receipt in $receipts){
  $key="$($receipt.explosion):$($receipt.actor_token)"

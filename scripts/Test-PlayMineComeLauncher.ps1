@@ -123,6 +123,16 @@ try{
 $pose=[ordered]@{schema=1;player=@{x=120.;y=2040.;z=56.};camera=@{x=120.;y=2040.;z=57.6};forward=@{x=0.;y=1.;z=0.};up=@{x=0.;y=0.;z=1.};fov_raw=1.26;calibrated=$false}
 function Log-Pose($Value){return "[12:00:00] [MineComePlayPose] $run begin`n[12:00:00] [MineComePose] $($Value|ConvertTo-Json -Depth 5 -Compress)`n[12:00:00] [MineComePlayPose] $run end true`n"}
 $log=Log-Pose $pose
+$loading="C_NewGameHelper::PrepareNewGame(), debug:Y, force level name:'trosecko'`r`n"
+$graphics="C_NewGameHelper::FinishNewGame() - Graphics and script ready`n"
+$started="Gameplay started`r`n[Test] Game claims it's ready`r`n"
+Require (!(Test-MineComePlayLevelStarted ($loading+$log) $run)) 'Valid player pose during the loading screen was accepted.'
+Require (!(Test-MineComePlayLevelStarted ($loading+$graphics+$log+$started) $run)) 'Later HUD readiness retroactively validated an earlier pose.'
+Require (!(Test-MineComePlayLevelStarted ($started+$loading+$log) $run)) 'Previous level supplied readiness.'
+Require (!(Test-MineComePlayLevelStarted ($loading+"[log] Gameplay started`n"+$log) $run)) 'Embedded message supplied readiness.'
+Require (!(Test-MineComePlayLevelStarted ($loading+$started+$log) ('b'*32))) 'Another pose supplied readiness.'
+Require (Test-MineComePlayLevelStarted ($loading+$graphics+$started+$log) $run) 'Post-load pose refused.'
+Require (Test-MineComePlayLevelStarted $log $run) 'Already-open game without startup history refused.'
 Require (Test-MineComePlayPoseReceipt $log $run) 'Fresh native player pose refused.'
 Require (-not(Test-MineComePlayPoseReceipt $log ('b'*32))) 'An old/foreign readiness receipt was admitted.'
 Require (-not(Test-MineComePlayPoseReceipt ($log.Replace('end true','end false')) $run)) 'Failed native pose call admitted.'

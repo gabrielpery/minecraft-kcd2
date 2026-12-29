@@ -751,7 +751,9 @@ function Get-GameplayMovementWorker {
                                 $hud.Begin=$r
                             }elseif($r.event -ceq 'terminal'){
                                 $hud.Terminal=$r
-                                if($stage -ne 'stopping'){throw ('Native stats visibility lease ended: '+$r.result)}
+                                # Finish draining this batch before ending the session.
+                                # Otherwise shutdown replays earlier terrain or combat
+                                # replies and can lose their real terminal records.
                             }
                         }
                         continue
@@ -770,6 +772,14 @@ function Get-GameplayMovementWorker {
                 $cursor.Position+=$lf+1
             }
             $cursor.LastLength=$length
+            if($HideNativeVitals -and $stage -ne 'stopping' -and $hud.Terminal){
+                # A movement terminal in the same read is already behind
+                # the cursor. Preserve it for shutdown even if End is silent.
+                foreach($reply in $result){
+                    if($reply.event -ceq 'terminal'){Set-Variable -Name terminal -Scope 1 -Value $reply}
+                }
+                throw ('Native stats visibility lease ended: '+$hud.Terminal.result)
+            }
             if($directCombat -and $stage -eq 'stopping' -and $CombatState.Stopping){
                 # Preserve a late result for diagnosis after Stop cleared
                 # the pending request. Neither stream can publish it.

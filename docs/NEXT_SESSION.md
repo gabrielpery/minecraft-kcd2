@@ -6,8 +6,24 @@ The requested scope is testing and fixes only. Wait for a request before
 starting any new gameplay features.
 
 Open Steam before running `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
-bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
-distances at 12 chunks. Keep the Play save out of replay tests.
+bundle. No reinstall is needed. Leave the Minecraft setting at 60 FPS
+and both distances at 12 chunks. Keep the Play save out of replay tests.
+
+[Play startup, movement and TNT](PROGRESS.md#play-startup-walking-response-and-tnt-cleanup)
+passed in the development game. Play now waits for a post-load pose
+before taking over the HUD. The failed launch saved normally after the
+HUD lease ended. Look at the primary failure before any cleanup errors.
+
+Across 192 scripted starts, input to the returned camera sample took
+40.2 ms median and 60.4 ms p95. The initial long run included a 224 ms
+outlier. Two repeats peaked below 69 ms. These times omit keyboard
+hardware and display. The short pacing change is automatic.
+
+The [live TNT checks](GAMEPLAY_SESSION.md#live-tnt-chain-checks) cleared
+10, 20 and 30 charges, including 30 on the slope after a long trip.
+Each test uses a separate disposable Minecraft world. If an entity
+sticks again, retain the run folder and compare the two UUID lists
+with completed blast receipts and the compositor's empty frame count.
 
 The [launcher and villager checks](PROGRESS.md#first-combined-play-and-merchant-checks)
 passed with both games. A Windows click in KCD2 selected an offer,

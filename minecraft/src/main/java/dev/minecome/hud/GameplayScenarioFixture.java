@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 
 /**
  * Disposable Play checks. Observations cross threads as immutable values.
- * Only the explicit trading check can run against the connected host.
+ * Only the explicit trading and TNT checks can run against the connected host.
  * The view writer supplies camera leases only to standalone fixtures.
  */
 abstract class GameplayScenarioFixture<S> implements AutoCloseable {
@@ -38,14 +38,19 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     }
     static GameplayScenarioFixture<?> create(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completion)throws IOException{
-        boolean connected=mode.equals("trading-native");
+        boolean connected=connectedMode(mode);
+        int chainSize=Integer.getInteger("minecome.gameplayTntChainSize",0);
+        boolean enabled=mode.equals("trading-native")?Boolean.getBoolean("minecome.gameplayTradingCheck"):
+                Boolean.getBoolean("minecome.gameplayTntCheck")&&
+                (mode.equals("chain-native")?chainSize==10:chainSize==20||chainSize==30);
         if(!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
-                (connected?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayTradingCheck")
+                (connected?Boolean.getBoolean("minecome.gameplayStandalone")||!enabled
                           :!supports(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")))
             throw new IllegalArgumentException("Scenario does not match session");
         var path=directory.toRealPath();
         save.verifyOwnership();
-        if(save.newlyCreated()==(mode.endsWith("-reopen")||mode.equals("supplies-return")||mode.equals("trail-graze"))||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
+        if(save.newlyCreated()==(mode.endsWith("-reopen")||mode.equals("supplies-return")||mode.equals("trail-graze"))||
+                (!connected&&Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS))||
                 Files.exists(path.resolve("gameplay-scenario-fixture.json"),LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Disposable scenario save and evidence folder differ");
         var setup=new Setup(mode,blocks,movement,save,identity,path,completion);
@@ -105,7 +110,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "sand", "sand-reopen" -> new GameplaySandFixture(setup);
             case "mining" -> new GameplayMiningFixture(setup);
             case "ore" -> new GameplayOreFixture(setup);
-            case "chain","chain-stack","chain-reopen" -> new GameplayChainFixture(setup);
+            case "chain","chain-stack","chain-reopen","chain-native","chain-stack-native" -> new GameplayChainFixture(setup,connected?chainSize:0);
             case "lava","lava-reopen" -> new GameplayLavaFixture(setup);
             case "bed","bed-reopen","bed-life" -> new GameplayBedFixture(setup);
             case "orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> new GameplayOrchardFixture(setup);
@@ -144,7 +149,10 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     private final Map<String,JsonObject> images=new ConcurrentHashMap<>();
     GameplayScenarioFixture(Setup setup){
         this.setup=setup;blocks=setup.blocks();movement=setup.movement();
-        connected=setup.mode().equals("trading-native");
+        connected=connectedMode(setup.mode());
+    }
+    private static boolean connectedMode(String mode){
+        return mode.equals("trading-native")||mode.equals("chain-native")||mode.equals("chain-stack-native");
     }
     /** Integrated server thread only. */
     abstract S read(ServerPlayerEntity p);
@@ -184,8 +192,8 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     final void tickConnected(MinecraftClient c,boolean armed,GameplayAimReader.RenderSample view){
         if(!connected)throw new IllegalStateException("Connected scenario required");
         if(closing||finished)return;
-        if(begun!=0&&!armed){end(c,"Trading input authority lost");return;}
-        if(System.nanoTime()-createdAt>90_000_000_000L){end(c,"Trading session timed out at "+stage);return;}
+        if(begun!=0&&!armed){end(c,setup.mode()+" input authority lost");return;}
+        if(System.nanoTime()-createdAt>90_000_000_000L){end(c,setup.mode()+" session timed out at "+stage);return;}
         if(armed&&view!=null&&view.fresh()&&view.schema()==3&&view.perspective()==0&&view.view()!=null){
             connectedView=view.view();
             tick(c);
@@ -307,7 +315,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
                 !(setup.mode().equals("chain-life")&&name.equals("returned"))&&
                 !(setup.mode().equals("display")&&name.equals("outfit"))&&
                 !(setup.mode().equals("volley-reopen")&&name.equals("landed"))&&
-                !((setup.mode().equals("chain")||setup.mode().equals("chain-stack"))&&(name.equals("cloud")||name.equals("clear")))&&
+                !(this instanceof GameplayChainFixture&&(name.equals("cloud")||name.equals("clear")))&&
                 !(setup.mode().equals("powered-tnt")&&(name.equals("clear")||name.equals("burning")))&&
                 !(setup.mode().equals("creeper")&&(name.equals("chain")||name.equals("clear")));
         if(!meta.has("scenario_fixture_stage")||!meta.get("scenario_fixture_stage").getAsString().equals(name)||

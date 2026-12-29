@@ -1,5 +1,124 @@
 # MineCome progress — 2026-12-29
 
+## Play startup, walking response and TNT cleanup
+
+### Minecraft closing at startup
+
+The failed Play run recorded a normal Minecraft stop and a completed
+save. KCD2 could return a valid player pose before the level was ready.
+When gameplay started, the game changed the visibility of the native
+HUD, ending MineCome's ownership of the three clips. The bridge then
+asked Minecraft to exit. A later terrain cleanup error obscured the cause.
+
+Play now requires a fresh pose after the current map's gameplay marker.
+Already-loaded worlds without a map transition in the recent log can
+still start. The host finishes the receipt batch before ending a lost
+HUD lease and preserves a simultaneous movement terminal. Verification
+keeps the primary error separate from a subsequent cleanup failure.
+
+A parallel Play launch and a sequential launch reopened the same
+disposable world through `Play-MineCome.cmd`. The parallel test log
+showed valid poses during loading. Only the pose after the marker led to
+HUD acquisition. Both runs activated on focus with zero input events,
+saved, restored the native HUD and shut down cleanly. The second launch
+also passed the paired save check. The regular Play world was untouched.
+
+### Walking from rest
+
+The hidden Minecraft client can use a 120 FPS limit for up to 64 ms
+after a fresh walking edge, with a 300 ms cooldown. The usual 60 FPS
+setting, 20 Hz simulation and 25 ms maximum tick advance are unchanged.
+The renderer can peek at an eligible queued edge without consuming it.
+KCD2 keeps the first camera request alive across fast callbacks while
+the native view is unchanged, up to the original 20 ms limit. A turn,
+new pose or replacement request can still supersede the wait.
+
+The timing starts at a scripted walking press in Minecraft and ends when
+Minecraft receives a changed KCD2 camera sample. It includes the bridge
+in both directions and excludes keyboard hardware and monitor delay.
+Each row contains 48 starts. The exploration fixture uses actual game
+physics and the live KCD2 camera with desktop input and HUD capture off.
+
+| Route | Guest movement median | Camera median | Camera p95 |
+| --- | ---: | ---: | ---: |
+| 96 m baseline | 18.5 ms | 51.5 ms | 69.0 ms |
+| 96 m revised | 10.4 ms | 34.9 ms | 52.5 ms |
+| 544 m baseline | 18.6 ms | 50.9 ms | 67.9 ms |
+| 544 m first revised run | 11.2 ms | 44.9 ms | 97.1 ms |
+| 544 m warm repeat | 11.1 ms | 36.0 ms | 59.6 ms |
+| 544 m cold repeat | 10.9 ms | 42.5 ms | 59.0 ms |
+
+Across the four revised runs, the median was 40.2 ms and p95 was
+60.4 ms (192 starts). A cluster in the first long run had a worst
+sample of 224.3 ms. Its host read and native camera return were both
+slow. The warm and cold repeats peaked at 59.8 and 68.3 ms. The cause
+of the outlier remains uncertain. The original two runs measured
+51.3 ms median and 69.0 ms p95 (96 starts). The long-route repeats also
+verified the circuit after unloading, scenery capture and the return.
+
+### Larger TNT chains in KCD2
+
+A charge at its final tick used to lose the rest of that tick when the
+single native blast channel was busy. A verified reply can now release
+the next due source on the Minecraft server thread. The queue stores
+only calls cancelled at the head of the tick, is bounded by the 16 active
+charges and drops stale permissions. Across adjacent ticks it preserves
+the order of waiting UUIDs. A fresh cancellation, unchanged fuse, same
+world, chunk, owner and live entity are all required to resume. Native
+prepares, grants, damage commits and timeouts retain their original
+identity and timestamps. During terrain admission TNT can also use its
+committed cells when the server has installed the direct additive
+successor. An unrelated page or uncommitted new cell remains ineligible.
+
+The [live chain test](GAMEPLAY_SESSION.md#live-tnt-chain-checks)
+uses a disposable Minecraft world with a live KCD2 camera, terrain,
+compositor and combat channel. It places the far row first on uneven
+ground, lights four charges with the normal block controller and tracks
+every primed UUID through the client, server and native blast replies.
+The aim and inputs are scripted. No operating-system keystrokes are
+required. There were no NPCs inside these blast radii.
+
+| Charges | Chain ignitions | Peak active | Explosions | Empty KCD2 frames after cleanup |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 6 | 9 | 10 | 937 |
+| 20 | 16 | 16 | 20 | 519 |
+| 30 | 26 | 16 | 30 | 513 |
+| 30 on a slope after travel | 26 | 16 | 30 | 976 |
+
+The early 20-charge trials spent up to nine client samples on one
+unchanged fuse. With ordered resumption the longest observed wait
+was three client samples at spawn and two on the slope. Brief stalls
+remain possible. Both 30-charge runs used all 16 active slots and
+cleared the server, client and saved ledger. Both stayed clear through
+11.5 seconds of observation. The frame counts are differences between
+KCD2 depth counters sampled within that interval. These checks do not
+measure visual smoothness or keyboard latency.
+
+In a separate two-charge test, both blasts committed once against
+the nearby KCD2 test NPC. Its health went from 100 to 0. The control
+actor stayed at 100. Its closest blast was 10.69 m away. The test
+confirmed both actors were gone and restored the native controls.
+The first attempt stopped before ignition because the temporary NPCs
+despawned while waiting for focus. Returning focus to KCD2 when
+Minecraft hid its window kept the repeat inside their lifetime.
+
+Two standalone Minecraft checks delayed the simulated host's replies.
+All ten charges in the damage test and all twenty in the stacked test
+finished despite 114 and 239 waits for the blast channel, respectively.
+These checks exercised delayed replies independently of the live runs.
+
+The slope also exposed two setup errors. A near cube hid a lower
+support in the row behind it. The chain now builds both layers of the
+far row first. The circuit test now looks down 38 degrees to stay
+within the original 4.5 m ray on that slope. A return to the same
+position confirmed the lamp and switch worked across unloading.
+
+The full Gradle check and all 54 native tests passed. The movement
+host passed 451 checks and the blast host passed 118. Nine negative
+checks against copies of the live evidence rejected duplicates,
+wrong identity, frozen state, bad resumption counts and invalid
+cleanup observations.
+
 ## First combined Play and merchant checks
 
 The normal launcher passed with Steam open. Two clean KCD2 starts

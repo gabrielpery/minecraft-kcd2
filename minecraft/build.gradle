@@ -85,6 +85,8 @@ loom {
                     vmArgs '-Dminecome.gameplayRespawnCheck=true'
                 if (project.hasProperty('minecomeGameplayTntCheck'))
                     vmArgs '-Dminecome.gameplayTntCheck=true'
+                if (project.hasProperty('minecomeGameplayTntChainSize'))
+                    vmArgs "-Dminecome.gameplayTntChainSize=${project.property('minecomeGameplayTntChainSize')}"
                 if (project.hasProperty('minecomeGameplayTntCombatCheck'))
                     vmArgs '-Dminecome.gameplayTntCombatCheck=true'
                 if (project.hasProperty('minecomeGameplayFurnaceCheck'))

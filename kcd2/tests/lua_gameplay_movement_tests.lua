@@ -1042,6 +1042,31 @@ test('first pose can advance feet but the original view still needs real camera 
   if mode=='close' then eq(#samples,1)end
  end
 end)
+test('fast timers cannot spend a confirmed start on the unchanged pre-step view',function()
+ for _,solo_mode in ipairs({false,true})do
+  for _,mode in ipairs({'changed','turn','deadline','replacement'})do
+   local f,samples=first_step();local read=System.GetViewCameraPos
+   System.GetViewCameraPos=function()return{x=1,y=2,z=4.61}end
+   if solo_mode then
+    eq(solo(f,1.1,3,4),true)
+    eq(MineCome.GameplayMovementSample(A,2,true),true)
+   else
+    eq(f:pose(4,150,1.1,2,3,0),true);eq(paired(f,2,4),true)
+   end
+   f:fire('tick',.005);eq(#samples,1)
+   f:fire('tick',.005);eq(#samples,1)
+   local old=copy(f.position)
+   if mode=='changed' then System.GetViewCameraPos=read end
+   if mode=='turn' then f.look={x=.02,y=math.sqrt(1-.0004),z=0} end
+   if mode=='replacement' then eq(MineCome.GameplayMovementSample(A,3,true),true) end
+   f:fire('tick',mode=='deadline' and .011 or .005);eq(#samples,2)
+   local x=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+   if mode=='changed' then assert(math.abs(x-old.x)<.000001) else eq(x,1) end
+   if mode=='replacement' then assert(samples[2]:find('"seq":3,',1,true)) end
+   f:finishPerspective();eq(f:activeTimers(),0)
+  end
+ end
+end)
 test('stale, held, special or non-matching steps never write during a sample',function()
  for _,mode in ipairs({'late','timer','duplicate','wrong','up','flight','safe','noaim','paused','clock'})do
   local f=first_step();local writes=f.writes

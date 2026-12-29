@@ -15,6 +15,21 @@ public final class GameplayMovementTests {
     private static void invalid(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(IllegalArgumentException expected){checks++;}}
     private interface Action{void run()throws Exception;}
     private static void firstStepClock(){
+        var pace=new GameplayStepClock();
+        check(pace.frameLimit(60,0)==60,"no walking edge");
+        pace.walking(0);
+        check(pace.frameLimit(60,0)==120&&pace.frameLimit(60,63_999_999L)==120,"bounded start frames");
+        check(pace.frameLimit(90,63_999_999L)==90&&pace.frameLimit(0,63_999_999L)==0,"respect other limits");
+        pace.walking(63_999_999L);
+        check(pace.frameLimit(60,64_000_000L)==60&&pace.quickFrames()==2,"repeat cannot renew");
+        pace.walking(299_999_999L);
+        check(pace.frameLimit(60,299_999_999L)==60,"no extra pacing in cooldown");
+        pace.walking(300_000_000L);
+        check(pace.frameLimit(60,300_000_000L)==120,"later press eligible");
+        pace.cancelFrames();
+        check(pace.frameLimit(60,301_000_000L)==60,"suspension cancels pacing");
+        pace.walking(600_000_000L);
+        check(pace.frameLimit(60,599_999_999L)==60,"negative elapsed fails closed");
         var clock=new GameplayStepClock();
         check(clock.adjust(0,.49f,.3f,true)==.49f&&!clock.paying(),"no early half-tick");
         check(clock.adjust(1,.8f,.3f,true)==1+(double).8f&&!clock.paying(),"never add a second tick");

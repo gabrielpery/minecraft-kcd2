@@ -36,7 +36,10 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  $end=[DateTime]::UtcNow.AddSeconds(19)
  $targetIndex=0
  Assert-MineComeProbeContext $Probe
- Invoke-MineComeProbeConsole $Probe '#player.actor:PlayerSetViewAngles({x=math.rad(-30),y=0,z=math.rad(-12)})'|Out-Null
+ # Aim nearer than the far slope. At -30 degrees the terrain can
+ # drop out of the 4.5 m ray after a previous trip. The guest still
+ # requires a measured terrain hit and the real camera for every click.
+ Invoke-MineComeProbeConsole $Probe '#player.actor:PlayerSetViewAngles({x=math.rad(-38),y=0,z=math.rad(-12)})'|Out-Null
  while([DateTime]::UtcNow -lt $end){
     if((Test-Path -LiteralPath $done) -and (Get-Item $done).Length -eq 32){
         if($targetIndex -ne $targets.Count -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}

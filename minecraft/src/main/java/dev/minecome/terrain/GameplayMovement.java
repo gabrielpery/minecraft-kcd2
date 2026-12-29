@@ -151,6 +151,21 @@ public final class GameplayMovement {
     public boolean controlHeld(){return authority&&flight&&keys.down(0x11,System.nanoTime());}
     private final GameplayStepClock stepClock=new GameplayStepClock();
 
+    public int walkFrameLimit(MinecraftClient client,int limit,long queued){
+        if(!ready()||!authority||!acceptedSteps||!worldBlocks||!flight)return limit;
+        long now=System.nanoTime();
+        if(queued>0)paceWalk(client,queued,System.currentTimeMillis(),now);
+        return stepClock.frameLimit(limit,now);
+    }
+
+    private void paceWalk(MinecraftClient client,long edge,long utc,long now){
+        if(!acceptedSteps||!worldBlocks||!flight||admission!=null||frontierBlocked||startAt!=0||
+                requestedStart.get()!=null||edge<=0||edge>utc+5||utc-edge>55)return;
+        var p=client.player;
+        if(p!=null&&p==clientPlayer&&p.isAlive()&&p.isOnGround()&&!p.hasVehicle()&&!p.getAbilities().flying&&
+                p.getVelocity().horizontalLengthSquared()<1e-6)stepClock.walking(now);
+    }
+
     /** A timing hint cannot create input, bypass its lease, or move the player.
      * All key application stays in the normal beforeTick path. */
     public double tickBudget(MinecraftClient c,int ticks,float fraction,float frame,long queued){
@@ -384,7 +399,7 @@ public final class GameplayMovement {
     }
     public boolean terrainTransition(){return admission!=null;}
     public void authority(MinecraftClient client,long now,boolean fresh){
-        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&travel==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
+        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&travel==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){stepClock.cancelFrames();inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
@@ -392,10 +407,11 @@ public final class GameplayMovement {
             events++;
             if(inputAt==0&&event.code()>='A'&&event.code()<='Z'){
                 inputAt=event.capturedUtcMs();inputDispatched=System.currentTimeMillis();
+                paceWalk(client,inputAt,inputDispatched,now);
             }
         }
     }
-    public void suspend(MinecraftClient client){authority=false;travelHint.reset();frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();keys.suspend();release(client);stopFlightDrift(client);}
+    public void suspend(MinecraftClient client){authority=false;stepClock.cancelFrames();travelHint.reset();frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();keys.suspend();release(client);stopFlightDrift(client);}
     public void beforeTick(MinecraftClient client,long now){
         walkRelay.cancel();
         if(closing)return;check();if(clientWorld==null)return;requireClient(client);
@@ -980,6 +996,7 @@ public final class GameplayMovement {
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);
         j.addProperty("server_grounded_starts",groundedStarts);
+        j.addProperty("client_start_frames",stepClock.quickFrames());
         j.addProperty("client_early_ticks",stepClock.advances());
         j.addProperty("client_total_advance_ms",stepClock.totalLeadMs());
         j.addProperty("client_advance_pending",stepClock.paying());

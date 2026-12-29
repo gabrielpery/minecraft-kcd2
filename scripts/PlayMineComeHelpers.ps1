@@ -75,6 +75,23 @@ function Publish-MineComePlayWorld([string]$Directory,[string]$Run,[string]$Owne
  try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
  [IO.File]::Move($tmp,(Join-Path $dir 'play-world.ready'),$false)
 }
+# In the supported tools build the player exists well before the load
+# screen releases the HUD. In a fresh +map log, PrepareNewGame and even
+# OnNewGamePrepared precede the engine's own "Gameplay started" line.
+# Match the last transition before this exact pose. Leave an already-open
+# world with no new-game history on its normal validated pose path.
+function Test-MineComePlayLevelStarted([string]$Text,[string]$Run){
+ if($Run -cnotmatch '^[a-f0-9]{32}$'){throw 'Invalid world readiness identity.'}
+ $at=$Text.LastIndexOf("[MineComePlayPose] $Run begin",[StringComparison]::Ordinal)
+ if($at -lt 0){return $false}
+ $transitions=[regex]'(?m)^(?:C_NewGameHelper::(?:PrepareNewGame|OnNewGamePrepared|FinishNewGame)\(\)[^\r\n]*|Gameplay started)\r?$'
+ $last=$null
+ foreach($event in $transitions.Matches($Text,0)){
+  if($event.Index -ge $at){break}
+  $last=$event
+ }
+ return $null -eq $last -or $last.Value.TrimEnd() -ceq 'Gameplay started'
+}
 function Test-MineComePlayWorldOnce($Context){
  $nonce=[guid]::NewGuid().ToString('N');$offset=(Get-Item -LiteralPath $Context.GameLog).Length
  $command="#System.LogAlways('[MineComePlayPose] $nonce begin'); local ok=MineCome and type(MineCome.SamplePose)=='function' and MineCome.SamplePose(); System.LogAlways('[MineComePlayPose] $nonce end '..tostring(ok))"
@@ -89,7 +106,12 @@ function Test-MineComePlayWorldOnce($Context){
  }
  $poseDeadline=[DateTime]::UtcNow.AddSeconds(1)
  do{
-  if(Test-MineComePlayPoseReceipt (Read-MineComeProbeLog $Context $offset) $nonce){return $true}
+  if(Test-MineComePlayPoseReceipt (Read-MineComeProbeLog $Context $offset) $nonce){
+   # The active KCD log is recreated on boot. Read a bounded window
+   # only when a fresh, well-formed pose has actually arrived.
+   $history=Read-MineComeProbeLog $Context ([math]::Max(0L,$offset-4MB))
+   return Test-MineComePlayLevelStarted $history $nonce
+  }
   Start-Sleep -Milliseconds 50
  }while([DateTime]::UtcNow -lt $poseDeadline)
  return $false

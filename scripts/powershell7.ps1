@@ -74,7 +74,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
         'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','PlayLaunch','PreloadProbe','ReceiverPath','ResumeBackupDirectory',
         'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
-        'SourceInstance','SurveyPatch','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
+        'SourceInstance','SurveyPatch','TntChainSize','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
     )
     foreach($name in @($valueNames)+@($switchNames)){
         if($BoundParameters.Keys -notcontains $name){continue}

@@ -1022,7 +1022,11 @@ function MineCome.GameplayMovementSample(run,seq,with_aim,start_pose)
     if observed then
      p.paired_writes=(p.paired_writes or 0)+1
      s=observed
-     if not step_waiting(p,s,t,request.before_step) then
+     if step_waiting(p,s,t,request.before_step) then
+      -- A high frame rate can fit two timer ticks before the camera
+      -- catches the write. Keep the original deadline for both.
+      request.check_start=request.before_step
+     else
       request.before_step=nil
       if sample_view(p,s,request) then
        p.paired_views=(p.paired_views or 0)+1
@@ -1034,6 +1038,7 @@ function MineCome.GameplayMovementSample(run,seq,with_aim,start_pose)
    end
   end
   if request.before_step or (late and step_waiting(p,s,t,late)) then
+   if not request.before_step then request.check_start=late end
    p.pending_view=request;p.deferred_steps=(p.deferred_steps or 0)+1
    return true,'camera_pending'
   end
@@ -1064,7 +1069,8 @@ function MineCome_GameplayMovementTick(data)
  end
  local after_step=s
  if p.pending_view and not leading then
-  if sample_view(p,s,p.pending_view) then p.pending_view=nil end
+  local check=p.pending_view.check_start
+  if (not check or not step_waiting(p,s,t,check)) and sample_view(p,s,p.pending_view) then p.pending_view=nil end
  elseif p.allow_perspective and p.camera_owned then admit_view(p,s) end
  if p.latest then
   local target,f=position_at(p,t)

@@ -1,6 +1,8 @@
 # Actual TNT through the live KCD camera/world pass; scripted Minecraft input.
 [CmdletBinding(DefaultParameterSetName='Live')]
-param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
+param([Parameter(Mandatory,ParameterSetName='Live')][Parameter(Mandatory,ParameterSetName='Chain')][string]$BundleDirectory,
+ [Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
+ [Parameter(Mandatory,ParameterSetName='Chain')][ValidateSet(10,20,30)][int]$TntChainSize,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
  [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -9,7 +11,9 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path -Parent $PSScriptRoot;$saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -TntCheck -ScriptedWorld:$ScriptedWorld -Explore:$ScriptedWorld | ForEach-Object {
+ $options=if($TntChainSize){@{Explore=$true;Combat=$true;HideNativeVitals=$true;TntChainSize=$TntChainSize}}
+          else{@{InstanceDirectory=$InstanceDirectory;ScriptedWorld=$ScriptedWorld;Explore=$ScriptedWorld}}
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -JavaHome $JavaHome -WorldBlocks -TntCheck @options | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -25,16 +29,16 @@ $combatCheck=$native.PSObject.Properties['tnt_combat_check'] -and $native.tnt_co
 $scripted=$native.PSObject.Properties['scripted_world'] -and $native.scripted_world -eq $true
 if($PSCmdlet.ParameterSetName -ceq 'Live' -and $ScriptedWorld.IsPresent -ne $scripted){throw 'TNT input mode changed.'}
 $stages=if($scripted){'hover|primed|after'}else{'primed|after'}
-$expectedMode=if($combatCheck){'tnt-combat-native'}else{'tnt-native'}
+$size=if($native.PSObject.Properties['tnt_chain_size']){[int]$native.tnt_chain_size}else{0}
+if($PSCmdlet.ParameterSetName -cne 'Verify' -and $size -ne $TntChainSize){throw 'TNT count changed.'}
+$expectedMode=if($size -in 20,30){'chain-stack-native'}elseif($size -eq 10){'chain-native'}elseif($combatCheck){'tnt-combat-native'}else{'tnt-native'}
+$expectedKind=if($size){'minecome_gameplay_scenario_v1'}else{'minecome_gameplay_tnt_fixture_v1'}
 if($native.kind -cne 'minecome_gameplay_kcd_session_v1' -or -not $native.tnt_check -or
  $native.run -cne $s.run -or $hostProof.Terminal.run -cne $s.run -or $f.world_id -cne $s.world_id -or
- $f.kind -cne 'minecome_gameplay_tnt_fixture_v1' -or $f.mode -cne $expectedMode -or $f.result -cne 'passed' -or $f.failure){throw 'Native TNT receipt identity/result differs.'}
+ $f.kind -cne $expectedKind -or $f.mode -cne $expectedMode -or $f.result -cne 'passed' -or $f.failure){throw 'Native TNT receipt identity/result differs.'}
 if($ready.run -cne $s.run -or $ready.target_pid -ne $native.target_pid -or $ready.target_start_filetime -cne $native.target_start_filetime -or
  $aim.run -cne $s.run -or $aim.world_id -cne $s.world_id -or $aim.target_pid -ne $native.target_pid -or $aim.target_start_filetime -cne $native.target_start_filetime -or
  $aim.patch_run -cne $m.patch_run -or $aim.patch_sha256 -cne $m.patch_sha256 -or $m.run -cne $s.run -or $m.world_id -cne $s.world_id){throw 'Native TNT renderer/camera process, world or terrain identity differs.'}
-foreach($flag in @('tnt_placement_verified','ignition_verified','fuse_verified','chain_reaction_verified','fragile_destruction_verified','resistant_preservation_verified','tool_durability_verified','ledger_removal_verified','render_pixels_verified')){
- if($f.$flag -ne $true){throw "Missing native TNT capability: $flag"}
-}
 if($native.result -cne 'passed' -or -not $native.normal_client_exit -or $hostProof.Failure -or -not $hostProof.ResourcesClosed -or
  $hostProof.Terminal.result -cne 'explicit_stop' -or ($hostProof.Terminal.camera_override_changed -and -not $hostProof.Terminal.camera_restored) -or -not $hostProof.Terminal.body_restore_dispatched -or
  $hostProof.Terminal.body_hidden -or $hostProof.ViewCount -lt 5 -or $hostProof.Terminal.applied_seq -le 0 -or
@@ -42,6 +46,15 @@ if($native.result -cne 'passed' -or -not $native.normal_client_exit -or $hostPro
  $m.failure -or -not $m.cleanup_complete -or -not $m.controls_released -or -not $m.terrain_cells_valid -or
  $b.failure -or $b.pending -or -not $b.cleanup_complete -or -not $b.controls_released -or
  $t.failure -or -not $t.cleanup_complete -or $t.active -ne 0 -or $t.frozen_on_stop -ne 0){throw 'Native TNT camera/save/entity cleanup proof incomplete.'}
+if($size){
+ . (Join-Path $PSScriptRoot 'GameplayChainProof.ps1')
+ . (Join-Path $PSScriptRoot 'GameplayTntDepth.ps1')
+ Test-MineComeKcdTntChain -Saved $saved -Session $s -NativeProof $native -HostProof $hostProof -Size $size
+ return
+}
+foreach($flag in @('tnt_placement_verified','ignition_verified','fuse_verified','chain_reaction_verified','fragile_destruction_verified','resistant_preservation_verified','tool_durability_verified','ledger_removal_verified','render_pixels_verified')){
+ if($f.$flag -ne $true){throw "Missing native TNT capability: $flag"}
+}
 if(-not $f.actual_minecraft -or -not $f.live_kcd_connected -or $f.standalone_scripted -or $f.native_input_verified -or $f.scripted_view_writes -ne 0 -or $f.direct_world_inventory_entity_writes -or $f.position_writes_used -or
  $b.places -ne 4 -or $b.tnt_ignitions -ne 1 -or $b.owned_count -ne 1 -or $t.primed -ne 2 -or $t.chain_primed -ne 1 -or $t.explosions -ne 2 -or $s.tnt_render_frames -lt 1 -or
  ($f.images.stage -join '|') -cne $stages){throw 'Native TNT did not use the connected world/view and production explosion path.'}
@@ -87,19 +100,9 @@ if($scripted){
  Write-Output "KCD_TNT_SCRIPTED_PASS evidence=$saved explosions=$($t.explosions) hover=$($pos.x),$($pos.y),$($pos.z) input=false composition_unverified=true"
  return
 }
-$nativeLog=Join-Path $saved 'native-hud.log';$localDay=[DateTimeOffset]::FromUnixTimeMilliseconds($start).LocalDateTime.Date
-$depthSamples=@(foreach($line in [IO.File]::ReadLines($nativeLog)){
- if($line -match '^(\d{2}:\d{2}:\d{2}:\d{3}).*\[MineComeHudInput\] (\{.*\})$'){
-  $time=$Matches[1];$record=$Matches[2]|ConvertFrom-Json
-  if($record.PSObject.Properties['event'] -and $record.event -ceq 'host_depth' -and $record.run -ceq $s.run){
-   $clock=[DateTime]::ParseExact($time,'HH:mm:ss:fff',[Globalization.CultureInfo]::InvariantCulture).TimeOfDay
-   $utc=[TimeZoneInfo]::ConvertTimeToUtc([DateTime]::SpecifyKind($localDay.Add($clock),[DateTimeKind]::Unspecified),[TimeZoneInfo]::Local)
-   $ms=[DateTimeOffset]::new($utc).ToUnixTimeMilliseconds()
-   if($ms -lt $start-43200000){$ms+=86400000}
-   if($ms -ge $start -and $ms -le $end){[pscustomobject]@{utc_ms=$ms;composited=[long]$record.composited;reprojected=[long]$record.reprojected;considered=[long]$record.considered}}
-  }
- }
-})
+. (Join-Path $PSScriptRoot 'GameplayTntDepth.ps1')
+$nativeLog=Join-Path $saved 'native-hud.log'
+$depthSamples=@(Get-MineComeTntDepthSamples -Saved $saved -Run $s.run -Start $start -End $end)
 if($depthSamples.Count -lt 2){throw 'Missing two native world-pass samples after TNT exploded.'}
 $composited=$depthSamples[-1].composited-$depthSamples[0].composited;$reprojected=$depthSamples[-1].reprojected-$depthSamples[0].reprojected
 if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did not advance after TNT exploded.'}

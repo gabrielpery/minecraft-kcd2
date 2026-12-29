@@ -116,6 +116,11 @@ public final class GroundCollisionOwnershipTests {
             check(!GroundCollision.replace(client,start,otherBranch,false),"Stale branch cannot replace an admitted owner");
             check(GroundCollision.merge(server,newPos,empty)==empty,"Client admission does not advance the authoritative world");
             check(GroundCollision.replace(server,start,east,true),"Server installs independent successor");
+            check(!GroundCollision.matches(server,start,true)&&GroundCollision.supports(server,start,true)&&
+                    GroundCollision.supports(server,east,true)&&!GroundCollision.supports(server,otherBranch,true),
+                    "Live fuses retain their committed server cells during persistence, never a sibling page");
+            check(start.containsFeet(.5,.5,.5)&&!start.containsFeet(8.5,.5,.5)&&east.containsFeet(8.5,.5,.5),
+                    "The collision handoff does not admit a charge outside the committed boundary");
             check(east.addedCells().size()>128,"Steep capture spans multiple full and partial vertical cells");
             for(var c:east.addedCells()){
                 var pos=new BlockPos(c.x(),c.y(),c.z());

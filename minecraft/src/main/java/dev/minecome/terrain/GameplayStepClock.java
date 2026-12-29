@@ -8,6 +8,30 @@ package dev.minecome.terrain;
  * invariant. No second advance while repaying and no catch-up burst.
  */
 public final class GameplayStepClock {
+    // The hidden client normally draws every 16.7 ms. Shorten just the
+    // first input and readback waits. One edge gets at most 64 ms of
+    // faster pacing per 300 ms, even on repeated or opposing taps.
+    private static final long WINDOW=64_000_000L, COOLDOWN=300_000_000L;
+    private long edge,quickFrames;
+    private boolean seen,pending;
+    void walking(long now){
+        if(seen&&now-edge<COOLDOWN)return;
+        edge=now;
+        pending=seen=true;
+    }
+    void cancelFrames(){pending=false;}
+    int frameLimit(int limit,long now){
+        if(!pending||limit!=60)return limit;
+        long elapsed=now-edge;
+        if(elapsed<0||elapsed>=WINDOW){
+            pending=false;
+            return limit;
+        }
+        quickFrames++;
+        return 120;
+    }
+    long quickFrames(){return quickFrames;}
+
     private float debt;
     private long advances;
     private double totalLead;
