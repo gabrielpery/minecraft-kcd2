@@ -155,7 +155,7 @@ public final class GameplayBlocks {
     private volatile GameplayDeposits deposits;
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
-        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, chest or piston");
+        if(!GameplayBlocksLedger.validPairs(serverCells))throw new IllegalStateException("Unpaired server door, bed, chest, tall plant or piston");
         build=new GameplayBuildIndex(serverCells);
     }
     // Yarn 1.21.1+build.3 ClientChunkManager.getChunk(II,ChunkStatus,Z)
@@ -181,6 +181,7 @@ public final class GameplayBlocks {
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
     private final GameplayBlockGravity gravity;
+    private final GameplayMeadowGrowth meadowGrowth;
     private long reservedPlacement; // integrated server only, scoped to the current plan
     private final AtomicReference<Intent> intent=new AtomicReference<>();private final AtomicReference<Observation> observation=new AtomicReference<>();
     private final AtomicReference<String> failure=new AtomicReference<>();
@@ -205,6 +206,7 @@ public final class GameplayBlocks {
     public GameplayBlocks(Path root,GameplayWorld save,GroundSurface surface,HudInputProtocol.Identity identity,Path evidenceDirectory,boolean worldBlocks)throws IOException {
         this.save=save;this.surface=surface;this.identity=identity;this.worldBlocks=worldBlocks;ledger=new GameplayBlocksLedger(save,surface,worldBlocks);
         serverCells.putAll(ledger.initialStates);publishBuild();revision=ledger.initialRevision;files=new GameplayBlocksFiles(root,evidenceDirectory,ledger,identity);
+        meadowGrowth=new GameplayMeadowGrowth(serverCells,ledger);
         tnt=new GameplayTnt(this,save,surface);
         gravity=worldBlocks?new GameplayBlockGravity(this,save):null;
     }
@@ -508,6 +510,9 @@ public final class GameplayBlocks {
             case "solid_bucket_face_required" -> "Use a solid face or a dry slab, stair, wall, pane, bar or fence.";
             case "water_source_required" -> "Collect water or lava from a source block.";
             case "clear_water_cell_required" -> "Pour into clear space above the ground.";
+            case "plant_requires_soil" -> "Plant on a Minecraft dirt or grass block.";
+            case "plant_needs_space" -> "Clear both spaces for a tall plant.";
+            case "clear_tall_plant" -> "Break the tall plant first.";
             case "sapling_requires_dirt" -> "Plant saplings on a Minecraft dirt block.";
             case "tree_space_required" -> "Leave clear space above and around the sapling.";
             case "bed_too_far" -> "Move closer to set your respawn point.";
@@ -558,7 +563,7 @@ public final class GameplayBlocks {
                 throw new IllegalArgumentException("chest_lid_blocked");
             int reserved=gravity==null?0:gravity.visible().size();
             boolean paired=client.player.getMainHandStack().getItem() instanceof BlockItem item&&
-                    (item.getBlock() instanceof DoorBlock||item.getBlock() instanceof BedBlock);
+                    (item.getBlock() instanceof DoorBlock||item.getBlock() instanceof BedBlock||item.getBlock() instanceof net.minecraft.block.TallPlantBlock);
             if((action==1||action==POUR)&&!snapshot.containsKey(cell(selected.target()))&&!hasBuildingRoom(ledger.capacity,snapshot.size(),reserved,paired?2:1)){
                 rejections++;lastResult="block_capacity";placementRejected(client,lastResult);return;
             }
@@ -604,7 +609,7 @@ public final class GameplayBlocks {
             cookingPlan=plan.id();
             cookingUses=campfireUses(player);
         }
-        if(plan.action()==ITEM_USE&&(GameplayCrops.crop(plan.expectedState())||GameplayTreeParts.growable(plan.expectedState()))&&mealPlan!=plan.id()){
+        if(plan.action()==ITEM_USE&&"minecraft:bone_meal".equals(plan.item())&&mealPlan!=plan.id()){
             mealPlan=plan.id();
             mealUses=player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL);
         }
@@ -683,8 +688,8 @@ public final class GameplayBlocks {
                             case UNWAX -> copperUnwaxed++;
                             case SCRAPE -> copperScraped++;
                         }
-                    }else if(GameplayCrops.tillable(pending.expectedState()))tillings++;
-                    else fertilizations++;
+                    }else if("minecraft:bone_meal".equals(pending.item()))fertilizations++;
+                    else tillings++;
                 }else if(pending.action()==BLOCK_USE){
                     if(GameplayBlocksPalette.buttonState(pending.expectedState()))buttonPresses++;
                     else if(GameplayBlocksPalette.leverState(pending.expectedState()))leverToggles++;
@@ -1092,6 +1097,33 @@ public final class GameplayBlocks {
         caneGrown++;revision++;publishBuild();
     }
 
+    // Only allow candidates from the active server-admitted meal use.
+    // GrassBlock.grow makes at most 127/16 = 7 random walk steps.
+    private boolean plantRequest(ServerWorld world,BlockPos pos,boolean seed){
+        if(!worldUpdatesReady(world)||currentPiston!=null)return false;
+        var request=intent.get();
+        if(request==null)return false;
+        var plan=request.plan();
+        if(plan.id()!=mealPlan||plan.id()<=confirmed||plan.action()!=ITEM_USE||
+                !"minecraft:bone_meal".equals(plan.item())||System.nanoTime()-plan.at()>2_000_000_000L)return false;
+        var target=plan.selection().target();
+        int held=gravity==null?0:gravity.activeCount();
+        if(!hasRoomForGrowth(held+(seed?1:0)))return false;
+        if(!GameplayCrops.GRASS.equals(plan.expectedState()))
+            return !seed&&target.equals(pos)&&GameplayMeadow.upgrade(plan.expectedState())!=null;
+        return Math.abs(target.getX()-pos.getX())<=7&&Math.abs(target.getZ()-pos.getZ())<=7&&
+                Math.abs(target.getY()+1-pos.getY())<=7&&GameplayCrops.GRASS.equals(serverCells.get(cell(target)));
+    }
+    public boolean seedGrass(ServerWorld world,BlockPos pos,net.minecraft.world.gen.feature.PlacedFeature feature,
+                             java.util.function.BooleanSupplier original){
+        if(world!=serverWorld)return original.getAsBoolean();
+        return plantRequest(world,pos,true)&&meadowGrowth.seed(world,pos,feature,original);
+    }
+    public void raisePlant(ServerWorld world,BlockPos pos,BlockState lower,Runnable original){
+        if(world!=serverWorld){original.run();return;}
+        if(plantRequest(world,pos,false))meadowGrowth.raise(world,pos,lower,original);
+    }
+
     private int treesGrown,treeCells,treeRefusals;
     public boolean growTree(ServerWorld world,BlockPos root,net.minecraft.world.gen.feature.ConfiguredFeature<?,?> feature,
                             java.util.function.BooleanSupplier generate){
@@ -1288,6 +1320,11 @@ public final class GameplayBlocks {
                     GameplayChunks.loaded(client.world,below)&&client.world.getBlockState(below).isOf(Blocks.FARMLAND);
         }catch(IllegalArgumentException miss){return false;}
     }
+    private boolean openPlantSpace(World world,BlockPos pos,Map<GameplayBlocksLedger.Cell,String> owners){
+        var c=cell(pos);
+        return GameplayBlocksLedger.aboveFloor(surface,c)&&GameplayChunks.loaded(world,pos)&&
+                !owners.containsKey(c)&&world.getBlockState(pos).isOf(Blocks.AIR);
+    }
     // Yarn 1.21.1+build.3 HoeItem.canTillFarmland/useOnBlock and
     // BoneMealItem.useOnFertilizable. Only touch owned soil and crops.
     private void requireFarmUse(World world,PlayerEntity player,BlockHitResult hit,BlockState state){
@@ -1296,6 +1333,18 @@ public final class GameplayBlocks {
             throw new IllegalArgumentException("farm_use_unavailable");
         var pos=hit.getBlockPos();
         if(player.getMainHandStack().isOf(Items.BONE_MEAL)){
+            if(GameplayMeadow.fertilizable(stateName(state))){
+                var owners=world.isClient?build.states:serverCells;
+                if(GameplayMeadow.mate(stateName(state))!=null)return; // Tall flowers drop a copy.
+                int held=gravity==null?0:world.isClient?gravity.visible().size():gravity.activeCount();
+                boolean spread=state.isOf(Blocks.GRASS_BLOCK);
+                if(!hasBuildingRoom(ledger.capacity,owners.size(),held,spread?2:1))
+                    throw new IllegalArgumentException("block_capacity");
+                if(!openPlantSpace(world,pos.up(),owners)||spread&&!openPlantSpace(world,pos.up(2),owners)||
+                        !spread&&!owners.containsKey(cell(pos.down())))
+                    throw new IllegalArgumentException("plant_needs_space");
+                return;
+            }
             if(GameplayTreeParts.growable(stateName(state))){
                 var owners=world.isClient?build.states:serverCells;
                 int held=gravity==null?0:world.isClient?gravity.visible().size():gravity.activeCount();
@@ -1668,12 +1717,13 @@ public final class GameplayBlocks {
     }
 
     private static int placementCells(String state){
-        return GameplayBeds.foot(state)?2:GameplayHinges.cells(state);
+        return GameplayBeds.foot(state)||GameplayMeadow.lower(state)?2:GameplayHinges.cells(state);
     }
     private static BlockPos breakMate(BlockPos pos,String before){
         if(GameplayBeds.supported(before))return GameplayBeds.other(pos,before);
         var piston=GameplayPistonParts.link(before);
         if(piston!=null)return piston.at(pos);
+        if(GameplayMeadow.mate(before)!=null)return GameplayMeadow.lower(before)?pos.up():pos.down();
         if(!GameplayHinges.door(before))return null;
         return GameplayHinges.lower(before)?pos.up():pos.down();
     }
@@ -1682,6 +1732,7 @@ public final class GameplayBlocks {
         if(target.equals(position))return plan.expectedState();
         if(GameplayBeds.foot(plan.expectedState())&&position.equals(GameplayBeds.other(target,plan.expectedState())))
             return GameplayBeds.mate(plan.expectedState());
+        if(GameplayMeadow.lower(plan.expectedState())&&target.up().equals(position))return GameplayMeadow.mate(plan.expectedState());
         return GameplayHinges.lower(plan.expectedState())&&target.up().equals(position)?GameplayHinges.mate(plan.expectedState()):null;
     }
     private static boolean pairedCellsConfirmed(World world,Plan plan,String actual){
@@ -1693,6 +1744,10 @@ public final class GameplayBlocks {
         if(GameplayBeds.supported(actual)){
             var other=GameplayBeds.other(target,actual);
             return GameplayChunks.loaded(world,other)&&GameplayBeds.mate(actual).equals(state(world,other));
+        }
+        if(GameplayMeadow.mate(actual)!=null){
+            var other=GameplayMeadow.lower(actual)?target.up():target.down();
+            return GameplayChunks.loaded(world,other)&&GameplayMeadow.mate(actual).equals(state(world,other));
         }
         if(!GameplayHinges.door(actual))return true;
         var mate=GameplayHinges.lower(actual)?target.up():target.down();
@@ -1717,7 +1772,11 @@ public final class GameplayBlocks {
     private static boolean expectedStateMatches(Plan plan,String actual){
         if(plan.action()==1)return GameplayBlocksPalette.placementMatches(plan.expectedState(),actual);
         if(plan.edit()!=null)return plan.edit().after().equals(actual);
-        if(plan.action()==ITEM_USE)return GameplayCrops.useResult(plan.expectedState(),actual)||GameplayTreeParts.useResult(plan.expectedState(),actual);
+        if(plan.action()==ITEM_USE){
+            if("minecraft:bone_meal".equals(plan.item())&&GameplayMeadow.fertilizable(plan.expectedState()))
+                return GameplayMeadow.mealResult(plan.expectedState(),actual);
+            return GameplayCrops.useResult(plan.expectedState(),actual)||GameplayTreeParts.useResult(plan.expectedState(),actual);
+        }
         if(plan.action()==POUR&&plan.selection().lava()&&GameplayLava.solidifies(GameplayLava.SOURCE,actual))return true;
         if(plan.action()!=BLOCK_USE)return plan.expectedState().equals(actual);
         if(GameplayHinges.supported(plan.expectedState()))
@@ -1784,6 +1843,14 @@ public final class GameplayBlocks {
                     !GameplayBedAccess.entity(world,target,state,world.getBlockEntity(target))||
                     !GameplayBedAccess.entity(world,other,world.getBlockState(other),world.getBlockEntity(other)))
                 throw new IllegalArgumentException("incomplete_bed");
+        }
+        if(state.getBlock() instanceof net.minecraft.block.TallPlantBlock){
+            if(action==1)throw new IllegalArgumentException("clear_tall_plant");
+            var actual=stateName(state);
+            var other=breakMate(target,actual);
+            if(other==null||!cells.contains(cell(other))||!GameplayChunks.loaded(world,other)||
+                    !GameplayMeadow.mate(actual).equals(state(world,other)))
+                throw new IllegalArgumentException("incomplete_plant");
         }
         if(action!=1&&state.getBlock() instanceof DoorBlock){
             var actual=stateName(state);
@@ -1859,7 +1926,7 @@ public final class GameplayBlocks {
                             // ItemStack.useOnBlock increments Stats.USED on an
                             // accepted interaction. Natural ageing alone is not
                             // a bone meal receipt. Reconcile records any change.
-                            if(plan.edit()!=null||GameplayCrops.tillable(plan.expectedState())||
+                            if(plan.edit()!=null||GameplayCrops.tillable(plan.expectedState())&&!"minecraft:bone_meal".equals(plan.item())||
                                     mealPlan==plan.id()&&player.getStatHandler().getStat(net.minecraft.stat.Stats.USED,Items.BONE_MEAL)>mealUses)
                                 confirmed=plan.id();
                         }else if(plan.action()==BLOCK_USE){
@@ -1877,7 +1944,8 @@ public final class GameplayBlocks {
                                 serverBlockEntities.remove(cell(target));
                             }else if(plan.action()==1){
                                 serverCells.put(cell(target),targetState);
-                                if(GameplayHinges.lower(targetState))serverCells.put(cell(target.up()),state(world,target.up()));
+                                if(GameplayHinges.lower(targetState)||GameplayMeadow.lower(targetState))
+                                    serverCells.put(cell(target.up()),state(world,target.up()));
                                 if(GameplayBeds.foot(targetState)){
                                     var head=GameplayBeds.other(target,targetState);
                                     serverCells.put(cell(head),state(world,head));
@@ -1908,6 +1976,10 @@ public final class GameplayBlocks {
             GameplayChests.Change joining=null;
             if(request!=null&&request.sendingPlacement()&&request.plan().chestChange()!=null&&
                     request.plan().expectedState().equals(targetState))joining=request.plan().chestChange();
+            if(meadowGrowth.changed){
+                meadowGrowth.changed=false;
+                revision++;publishBuild();
+            }
             reconcile(world,false,joining);
             if(minerals!=null&&ready()&&serverPlayer instanceof ServerPlayerEntity owner&&request==null&&currentPiston==null&&intent.get()==null){
                 var movement=dev.minecome.hud.GameplaySession.commandMovement();
@@ -2123,6 +2195,7 @@ public final class GameplayBlocks {
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);
         j.addProperty("campfire_meals",campfireMeals);j.addProperty("campfires_lit",campfiresLit);j.addProperty("campfires_out",campfiresOut);
+        j.addProperty("plants_grown",meadowGrowth.grown);j.addProperty("plants_doubled",meadowGrowth.doubled);
         j.addProperty("tillings",tillings);j.addProperty("fertilizations",fertilizations);
         j.addProperty("trees_grown",treesGrown);j.addProperty("tree_cells",treeCells);j.addProperty("tree_refusals",treeRefusals);
         j.add("food_use",foodUse.evidence(client));j.add("shield_use",shieldUse.evidence());
@@ -2165,6 +2238,23 @@ public final class GameplayBlocks {
                         throw new IllegalArgumentException("invalid_shulker_contents");
                 }else if(!Objects.equals(stack.get(type),defaults.get(type)))
                     throw new IllegalArgumentException("invalid_container_override");
+        }
+        if(GameplayMeadow.IDS.contains(Registries.BLOCK.getId(item.getBlock()).toString())){
+            if(stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null)
+                throw new IllegalArgumentException("invalid_plant_override");
+            var world=player.getWorld();
+            var owners=world.isClient?build.states:serverCells;
+            var pos=selected.target();
+            // Vanilla canPlaceAt below checks the actual substrate. A
+            // sampled host floor has no plantable Minecraft soil.
+            if(selected.ground()||!owners.containsKey(cell(pos.down()))||!GameplayChunks.loaded(world,pos.down())||
+                    !GameplayBlocksLedger.aboveFloor(surface,cell(pos)))
+                throw new IllegalArgumentException("plant_requires_soil");
+            if(item.getBlock() instanceof net.minecraft.block.TallPlantBlock){
+                if(!world.getBlockState(pos).isAir()||owners.containsKey(cell(pos))||
+                        !openPlantSpace(world,pos.up(),owners))
+                    throw new IllegalArgumentException("plant_needs_space");
+            }
         }
         if(item.getBlock()==Blocks.SUGAR_CANE){
             if(!stack.isOf(Items.SUGAR_CANE)||stack.get(DataComponentTypes.BLOCK_STATE)!=null||

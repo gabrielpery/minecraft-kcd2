@@ -35,8 +35,8 @@ final class GameplayCrops {
     static boolean tillable(String state){return DIRT.equals(state)||COARSE.equals(state)||PATH.equals(state)||GRASS.equals(state);}
     // EatGrassGoal.tick 91..168 turns grass into dirt. SpreadableBlock.randomTick
     // 3..17 / 89..144 replaces grass under cover or converts existing dirt.
-    // Neither operation adds a cell. Grass is deliberately excluded from
-    // canGrow so bone meal cannot grow untracked plants in adjacent air.
+    // Neither operation adds a cell. Bone meal on grass uses the
+    // separate, per-candidate ownership checks in GameplayMeadowGrowth.
     static boolean grassChange(String before,String after){
         return DIRT.equals(before)&&GRASS.equals(after)||GRASS.equals(before)&&DIRT.equals(after);
     }

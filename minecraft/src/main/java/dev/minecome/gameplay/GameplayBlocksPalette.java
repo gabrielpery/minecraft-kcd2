@@ -325,7 +325,7 @@ public final class GameplayBlocksPalette {
     public static boolean supportsState(String state){
         if(state==null)return false;
         if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayLava.state(state)||
-                GameplayTreeParts.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
+                GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
                 containerState(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
                 lampState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
@@ -452,7 +452,7 @@ public final class GameplayBlocksPalette {
     }
     private static Set<String> blocks(){
         var ids=new TreeSet<>(MATERIALS);
-        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
+        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,GameplayCampfires.IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",REDSTONE_ORE,DEEP_REDSTONE_ORE,

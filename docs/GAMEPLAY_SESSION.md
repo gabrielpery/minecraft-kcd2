@@ -2523,6 +2523,22 @@ irrigation.
 `./scripts/Test-GameplayGarden.ps1` uses a new Survival save, grows
 wheat, reopens it, harvests the crop and replants a carrot.
 
+## Grass and flowers
+
+Right-click a Minecraft grass block with bone meal to grow a patch. Leave
+two spaces clear above the grass. The outcome depends on Minecraft's
+random choices and the growth stays within the loaded build area. Only
+Minecraft grass supports this spread. The scenery in KCD2 is unchanged.
+
+You can plant flowers, ferns, short grass and two-block plants on suitable
+Minecraft soil. Bone meal grows a fern into a large fern and short grass
+into tall grass. On a sunflower, lilac, rose bush or peony it drops a
+duplicate flower. Either half can be harvested. Clear a tall plant before
+building in its place.
+
+Use `./scripts/Test-GameplayMeadow.ps1` to run a Survival growth,
+reload and harvest check in an isolated world.
+
 ## Sugar cane
 
 Place a dirt or grass block next to Minecraft water at the same height.

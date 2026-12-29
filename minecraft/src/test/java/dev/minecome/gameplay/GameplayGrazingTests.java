@@ -51,7 +51,11 @@ final class GameplayGrazingTests {
         check(GameplayBlocksPalette.supportsBlock("minecraft:grass_block")&&GameplayBlocksPalette.supportsState(turf),"canonical turf");
         check(GameplayBlocksPalette.placementMatches(turf,dirt)&&GameplayBlocksPalette.placementMatches(dirt,turf),
                 "natural grass changes between placement and acknowledgement");
-        for(String bad:List.of("minecraft:grass_block","minecraft:grass_block[snowy=true]","minecraft:grass_block[age=0]","minecraft:short_grass"))
+        String plant="minecraft:short_grass";
+        check(GameplayBlocksPalette.supportsState(plant)&&!GameplayBlocksPalette.placementMatches(dirt,plant)&&
+                !GameplayBlocksPalette.placementMatches(plant,dirt)&&!GameplayBlocksPalette.placementMatches(plant,turf),
+                "Short grass is a separate cell, never a grazing or spread result for the soil");
+        for(String bad:List.of("minecraft:grass_block","minecraft:grass_block[snowy=true]","minecraft:grass_block[age=0]","minecraft:short_grass[age=0]"))
             check(!GameplayBlocksPalette.supportsState(bad)&&!GameplayBlocksPalette.placementMatches(dirt,bad)&&
                     !GameplayBlocksPalette.placementMatches(bad,dirt),"untracked grass variant "+bad);
         for(boolean reload:List.of(false,true)){
@@ -63,7 +67,7 @@ final class GameplayGrazingTests {
         }
         check(GameplayCrops.tillable(turf)&&GameplayCrops.useResult(turf,"minecraft:farmland[moisture=0]"),"till grass");
         check(GameplayBlockTools.use(GameplayBlockTools.Tool.SHOVEL,turf).after().equals(GameplayCrops.PATH),"path grass");
-        check(!GameplayCrops.canGrow(turf)&&!GameplayTreeParts.growable(turf),"no bone meal plant spread");
+        check(!GameplayCrops.canGrow(turf)&&!GameplayTreeParts.growable(turf)&&GameplayMeadow.fertilizable(turf),"grass uses guarded spread, never crop or tree growth");
         return checks;
     }
 }

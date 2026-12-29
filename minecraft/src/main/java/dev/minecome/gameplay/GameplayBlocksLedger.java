@@ -53,7 +53,7 @@ final class GameplayBlocksLedger {
             for(var element:blocks){var b=element.getAsJsonObject();var c=new Cell(integer(b,"x"),integer(b,"y"),integer(b,"z"));
                 var state=string(b,"state");
                 if(!b.keySet().equals(Set.of("x","y","z","state"))||!supports(state)||!allowedState(surface,c,state)||cells.putIfAbsent(c,state)!=null)throw new IOException("Invalid, unsupported or duplicate owned block");}
-            if(!validPairs(cells))throw new IOException("Unpaired saved door, bed, chest or piston");
+            if(!validPairs(cells))throw new IOException("Unpaired door, bed, chest, tall plant or piston");
             initialStates=Map.copyOf(cells);initial=Set.copyOf(cells.keySet());persistedRevision=initialRevision;
         }catch(RuntimeException error){throw new IOException("Invalid persistent block ledger",error);}
     }
@@ -125,6 +125,7 @@ final class GameplayBlocksLedger {
             return GameplayLava.state(before)&&GameplayLava.state(after);
         if(GameplayWater.state(before)||GameplayWater.state(after))
             return GameplayWater.state(before)&&GameplayWater.state(after);
+        if(GameplayMeadow.supported(before)||GameplayMeadow.supported(after))return false;
         if(GameplayCrops.supported(before)||GameplayCrops.supported(after))
             return GameplayCrops.reconcile(before,after,reopening);
         String window=GameplayBlocksPalette.windowKind(before);
@@ -174,6 +175,11 @@ final class GameplayBlocksLedger {
     static boolean validPairs(Map<Cell,String> cells){
         for(var entry:cells.entrySet()){
             String name=entry.getValue(),mate=GameplayHinges.mate(name);
+            var plant=GameplayMeadow.mate(name);
+            if(plant!=null){
+                var p=entry.getKey().pos();
+                if(!plant.equals(cells.get(new Cell(GameplayMeadow.lower(name)?p.up():p.down()))))return false;
+            }
             var piston=GameplayPistonParts.link(name);
             if(piston!=null&&!piston.other().equals(cells.get(new Cell(piston.at(entry.getKey().pos())))))return false;
             if(GameplayBeds.supported(name)){

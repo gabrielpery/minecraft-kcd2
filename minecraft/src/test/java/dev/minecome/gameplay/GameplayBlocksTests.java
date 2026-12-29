@@ -736,6 +736,41 @@ public final class GameplayBlocksTests {
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(logged),"Wet shapes round trip as one cell each");
     }
 
+    private static void meadowTests(){
+        var soil=GameplayCrops.GRASS;
+        check(GameplayMeadow.fertilizable(soil)&&GameplayMeadow.mealResult(soil,soil)&&
+                !GameplayMeadow.mealResult(soil,GameplayCrops.DIRT),"Grass spread does not modify its origin");
+        var lowerCell=new GameplayBlocksLedger.Cell(1,65,1);
+        var upperCell=new GameplayBlocksLedger.Cell(1,66,1);
+        for(var id:GameplayMeadow.IDS){
+            check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.blockIds().contains(id),"Plant item supported");
+            if(GameplayMeadow.supported(id)){
+                check(GameplayBlocksPalette.supportsState(id)&&GameplayMeadow.mate(id)==null&&
+                        !GameplayBlocksPalette.supportsState(id+"[half=lower]"),"Single plant has no half");
+                continue;
+            }
+            var low=id+"[half=lower]";var high=id+"[half=upper]";
+            check(!GameplayBlocksPalette.supportsState(id)&&GameplayBlocksPalette.supportsState(low)&&
+                    GameplayBlocksPalette.supportsState(high)&&GameplayMeadow.lower(low)&&!GameplayMeadow.lower(high)&&
+                    GameplayMeadow.mate(low).equals(high)&&GameplayMeadow.mate(high).equals(low),"Vertical plant parts");
+            check(GameplayBlocksLedger.validPairs(java.util.Map.of(lowerCell,low,upperCell,high))&&
+                    !GameplayBlocksLedger.validPairs(java.util.Map.of(upperCell,high))&&
+                    !GameplayBlocksLedger.validPairs(java.util.Map.of(lowerCell,high,upperCell,low))&&
+                    !GameplayBlocksLedger.validPairs(java.util.Map.of(lowerCell,low,upperCell,"minecraft:fern")),"Plant partners required");
+            boolean flower=java.util.Set.of("minecraft:sunflower","minecraft:lilac","minecraft:peony","minecraft:rose_bush").contains(id);
+            check(GameplayMeadow.mealResult(low,low)==flower&&GameplayMeadow.mealResult(high,high)==flower,
+                    "Only tall flowers can drop a copy");
+        }
+        var shortGrass="minecraft:short_grass";var tall="minecraft:tall_grass[half=lower]";
+        check(GameplayMeadow.mealResult(shortGrass,tall)&&!GameplayMeadow.mealResult("minecraft:fern",tall)&&
+                !GameplayMeadow.mealResult(shortGrass,shortGrass)&&!GameplayMeadow.mealResult(shortGrass,GameplayMeadow.mate(tall)),
+                "An upgrade needs a matching result");
+        for(boolean reopening:List.of(false,true))
+            check(!GameplayBlocksLedger.canReconcileChange(shortGrass,tall,reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:stone","minecraft:poppy",reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:poppy","minecraft:dandelion",reopening),
+                    "Only confirmed growth may add or raise a plant");
+    }
     private static void campfireTests(){
         var shovel=GameplayBlockTools.Tool.SHOVEL;
         var spark=GameplayBlockTools.Tool.IGNITER;
@@ -768,6 +803,7 @@ public final class GameplayBlocksTests {
         check(GameplayBlockTools.use(spark,"minecraft:stone")==null,"No ignition against unrelated blocks");
     }
     private static void blockToolTests(){
+        meadowTests();
         campfireTests();
         for(boolean shield:List.of(false,true))for(boolean sneaking:List.of(false,true))
             check(GameplayBlockTools.axeTakesPriority(shield,sneaking)==(sneaking||!shield),

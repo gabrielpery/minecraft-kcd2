@@ -1,5 +1,24 @@
 # MineCome progress — 2026-12-29
 
+## Grass and flower growth
+
+Minecraft's own grass and flower selection now runs over owned grass
+blocks. Candidate cells must be clear, loaded, inside the captured
+terrain and within the remaining build budget. Both halves of a tall
+plant must agree before the bridge publishes them. A grass meal needs a
+server use receipt even though the block under the crosshair stays turf.
+
+- **Compiled and checked** with 154,678 block checks and 326 movement
+  checks. Grazing still changes the soil independently of plants above.
+- **Isolated Minecraft** passed `Test-GameplayMeadow.ps1` in
+  `gameplay-meadow-20261229-010725-c8d3f3eecf1e4fbd979a242d8f0c6f70`.
+  Grass spread to two roots. Both grew taller, as did a manually planted
+  fern. A sunflower dropped a copy, survived a relaunch and dropped
+  again after a single upper-half break. The world layer went from
+  6,494 yellow petal pixels on reload to zero above the stem after cutting.
+  The two drops and all eleven remaining cells matched the saved world.
+- **Live KCD2** composition remains untested for the new plants.
+
 ## Cooking on campfires
 
 Both campfire types use Minecraft's block entity, food recipes, shovel,
