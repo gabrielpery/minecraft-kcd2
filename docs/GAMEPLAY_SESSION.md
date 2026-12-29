@@ -1100,7 +1100,7 @@ Horizontal movement is clipped at the edge of the available collision
 data while vertical speed is preserved. This does not add a barrier
 between adjacent captured tiles.
 
-The building palette covers 478 materials. It includes tuff, deepslate,
+The building palette covers 479 materials. It includes tuff, deepslate,
 blackstone, prismarine, clay, terracotta, plain and glazed colours,
 wood, pillars, wool, concrete and ore blocks. The exact list is in
 [`GameplayBlocksPalette.java`](../minecraft/src/main/java/dev/minecome/gameplay/GameplayBlocksPalette.java).
@@ -2470,6 +2470,43 @@ Minecraft's particle setting controls the bubbles, ripples and splash.
 world, casts, changes slots and casts again. It waits for the server's
 normal bite window and checks the line, float, rod damage and experience.
 
+## Villagers and trading
+
+A fletching table is a job site. Place it beside a reachable, unemployed
+adult villager during Minecraft work hours. Right-click the **villager**
+with an empty hand once it becomes a fletcher. The table itself has no
+crafting screen. Select a row, check the price and take the result to
+complete the trade. Press E to close. Minecraft returns unused payment
+and keeps the merchant's stock, experience and trade history in the save.
+Leave access to the job site for restocking. Offers vary by villager.
+
+To start with eggs, use `/give @s villager_spawn_egg` and
+`/give @s fletching_table`. Plain wandering trader eggs also work.
+Custom entity data is refused. KCD2 towns do not generate Minecraft shops.
+
+### Curing a zombie villager
+
+[Survival night encounters](#night-encounters) can bring a zombie villager.
+Keep it sheltered from Minecraft sunlight and away from other hostiles.
+Splash it with Weakness, then right-click it with a regular golden apple.
+The apple stays in your hand if the zombie villager does not have Weakness.
+Keep your distance during conversion. The patient remains hostile and
+gains Strength. A normal cure takes three to five minutes of loaded
+Minecraft time and can be saved midway.
+
+For a controlled trial, supply the items in Minecraft chat. This also
+works if you have no brewing fuel.
+
+```text
+/give @s zombie_villager_spawn_egg
+/give @s splash_potion[potion_contents={potion:"minecraft:weakness"}]
+/give @s golden_apple
+```
+
+The standalone checks are `scripts/Test-GameplayTrading.ps1` and
+`scripts/Test-GameplayCuring.ps1`. Each creates its own disposable world.
+The second check waits out the normal cure after reopening.
+
 ## Livestock
 
 In a [Survival start](#survival-start) world, explore on foot to find
@@ -2581,7 +2618,8 @@ In a world created with `Play-Survival.cmd`, try these commands in Minecraft cha
 | `/minecome encounters off` | Stop new encounters. Mobs already present keep their normal behaviour. |
 
 Encounters start off. Enabling them allows real Creepers, skeletons,
-spiders and zombies with normal AI, combat and drops. A Creeper can
+spiders, zombies and [zombie villagers](#curing-a-zombie-villager)
+with normal AI, combat and drops. A Creeper can
 damage your build. The Minecraft clock and block lighting govern
 spawns. KCD2 can look bright while it is night in Minecraft.
 
@@ -2629,7 +2667,8 @@ the same arrow at spawn, render submission and impact on a test save.
 
 ## Creepers and skeletons
 
-Use plain creeper, skeleton, spider or zombie spawn eggs on open ground.
+Use plain creeper, skeleton, spider, zombie or zombie villager spawn
+eggs on open ground.
 Custom entity data is refused. For a controlled demonstration in Creative,
 use `/give @s minecraft:creeper_spawn_egg` and right-click the creeper
 with flint and steel or a fire charge. Its explosion can destroy a build

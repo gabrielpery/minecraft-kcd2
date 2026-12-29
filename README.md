@@ -298,6 +298,11 @@ with the rod, wait for the float to dip and right-click again.
 [Row a boat or raft](docs/GAMEPLAY_SESSION.md#boats) on a Minecraft pond.
 Use a chest boat for cargo. Press E aboard to reach its storage.
 
+[Trade with villagers](docs/GAMEPLAY_SESSION.md#villagers-and-trading)
+by right-clicking a merchant and selecting an offer. A fletching table
+gives an unemployed adult a job. Zombie villagers can appear during
+optional night encounters. Use Weakness and a golden apple to cure one.
+
 In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
 W, surface with Space and dive with Shift. Use water to harden
 [concrete powder](docs/GAMEPLAY_SESSION.md#concrete-powder) in all 16

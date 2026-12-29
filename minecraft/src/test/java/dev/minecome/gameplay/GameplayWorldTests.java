@@ -72,7 +72,7 @@ public final class GameplayWorldTests {
         var thrown=new java.util.Properties();
         for(String name:new String[]{"gameplay","gameplayStandalone","gameplayWorldBlocks","gameplayCombat"})
             thrown.setProperty("minecome."+name,"true");
-        for(String scenario:new String[]{"pearl","pearl-reopen","throwing","target","range"}){
+        for(String scenario:new String[]{"pearl","pearl-reopen","throwing","curing","target","range"}){
             thrown.setProperty("minecome.gameplayFixture",scenario);
             check(GameplayMode.throwingScenario(thrown)&&!GameplayMode.projectileFixtureEnabled(thrown),
                     "Dedicated throw peer for "+scenario);

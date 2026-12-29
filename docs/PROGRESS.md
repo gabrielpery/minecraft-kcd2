@@ -1,5 +1,34 @@
 # MineCome progress — 2026-12-29
 
+## Villagers and trading
+
+Plain villager, wandering trader and zombie villager eggs are accepted.
+Reach, terrain, nearer obstacles and ownership checks still apply.
+A fletching table is a placeable job site. Only an active, matching
+merchant handler can take pointer input through the HUD. Minecraft
+owns the offers, both inputs, sale, experience and refunds.
+
+Standalone Survival tests built a stall and let an adult acquire the
+fletcher profession. One roll traded 32 sticks for an emerald. Another
+took an emerald and ten gravel for ten flint. Each save reopened with
+the same villager, one used offer and the same experience. Selecting a
+second offer and closing it with E returned the unused payment.
+The Java checks passed. Minecraft verified 479 dry materials and 7,412
+dry states. The first wall image also caught six flying block particles.
+The standalone shape check now waits for a frame with no block debris
+before comparing the post and open space. Its deadlines and 2% mismatch
+limit are unchanged.
+
+Night encounters now split the existing zombie chance between zombies
+and zombie villagers. The encounter regression rolled a spider.
+A separate Survival test used an egg to isolate curing. It kept the
+first apple before Weakness, threw a real splash potion, consumed one
+apple and saved during conversion. The same zombie villager resumed.
+Minecraft completed the cure after 4,103 more ticks with no timer edits.
+The potion trace used a standalone peer. Commands supplied the items.
+Natural zombie villager encounters, wandering trader offers and the
+composited merchant controls are still unverified in KCD2.
+
 ## Steam startup
 
 A fresh KCD2-only launch showed `SteamApi_Init failed` and then

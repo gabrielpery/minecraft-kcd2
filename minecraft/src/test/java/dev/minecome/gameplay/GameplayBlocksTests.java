@@ -151,6 +151,7 @@ public final class GameplayBlocksTests {
         grindstoneOwnershipTests(root);
         stonecutterTests(root);
         smithingOwnershipTests(root);
+        fletchingOwnershipTests(root);
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
         scaffoldTests(root);
@@ -1038,7 +1039,8 @@ public final class GameplayBlocksTests {
     }
     private static void materialTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.materialIds();
-        check(ids.size()==478&&ids.containsAll(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel"))&&
+        check(ids.size()==479&&ids.containsAll(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel",
+                "minecraft:fletching_table"))&&
                 GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
         for(var family:Map.of("_wall",25,"_stairs",56,"_slab",60,"_glazed_terracotta",16,"_wood",16).entrySet())
             check(ids.stream().filter(k->k.endsWith(family.getKey())).count()==family.getValue(),"All dry "+family.getKey()+" items");
@@ -2064,6 +2066,24 @@ public final class GameplayBlocksTests {
         reject(()->new GameplayBlocksLedger(save,SURFACE),"Legacy stone renderer cannot adopt an enchanting setup");
         layout.remove(tableCell);reopened.persist(2,layout);
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Removing the table preserves every bookshelf");
+    }
+    private static void fletchingOwnershipTests(Path root)throws Exception{
+        String id="minecraft:fletching_table";
+        check(GameplayBlocksPalette.supportsBlock(id)&&GameplayBlocksPalette.supportsState(id)&&
+                !GameplayBlocksPalette.requiresBlockEntity(id)&&!GameplayBlocksPalette.containerState(id),
+                "Fletching table is a plain workstation");
+        var save=GameplayWorld.prepare(root.resolve("fletcher/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var cell=new GameplayBlocksLedger.Cell(0,64,0);
+        var table=Map.of(cell,id);
+        ledger.persist(1,table);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(table),"Fletching table reopens");
+        reject(()->ledger.persist(2,Map.of(cell,id+"[facing=east]")),"No invented workstation properties");
+        for(boolean reopening:List.of(false,true)){
+            check(GameplayBlocksLedger.canReconcileChange(id,id,reopening),"A fletcher can use the workstation repeatedly");
+            check(!GameplayBlocksLedger.canReconcileChange(id,"minecraft:stone",reopening)&&
+                    !GameplayBlocksLedger.canReconcileChange("minecraft:stone",id,reopening),"No implicit fletching table swaps");
+        }
     }
     private static void smithingOwnershipTests(Path root)throws Exception{
         String id="minecraft:smithing_table";

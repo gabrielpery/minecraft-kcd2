@@ -36,7 +36,7 @@ Invoke-MineComeGameplayScenario -Phase encounters -JavaHome $JavaHome -ReceiverP
     $night.tick -le $day.tick -or $night.encounter_checks -le $day.encounter_checks -or
     $night.hostiles_spawned -ne 1 -or $b.hostiles_spawned -ne 1 -or !$b.encounters_enabled -or
     $night.server_id -cne $night.client_id -or $night.server_id -cne $b.last_hostile_id -or
-    $night.type -cne $b.last_hostile_type -or $night.type -cnotin 'minecraft:creeper','minecraft:skeleton','minecraft:spider','minecraft:zombie' -or
+    $night.type -cne $b.last_hostile_type -or $night.type -cnotin 'minecraft:creeper','minecraft:skeleton','minecraft:spider','minecraft:zombie','minecraft:zombie_villager' -or
     $b.last_hostile_x -lt 24 -or $b.last_hostile_x -ge 33 -or [Math]::Abs($b.last_hostile_y-64) -gt .05 -or
     [Math]::Abs($b.last_hostile_z) -ge 4 -or $checks.saved.time -ne 6000 -or !$checks.saved.encounters_enabled){
   throw 'Expected one attributed nighttime hostile on the admitted eastern terrain.'

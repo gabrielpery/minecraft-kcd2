@@ -57,7 +57,9 @@ final class GameplayEncounters {
             case 0->EntityType.CREEPER;
             case 1->EntityType.SKELETON;
             case 2->EntityType.SPIDER;
-            default->EntityType.ZOMBIE;
+            // Split the existing zombie roll. Adult villagers can be
+            // cured in Survival without generating Minecraft villages.
+            default->random.nextBoolean()?EntityType.ZOMBIE:EntityType.ZOMBIE_VILLAGER;
         };
         var site=GameplayEncounterLayout.find(terrain,player.getX(),player.getZ(),random.nextInt(32),
                 25+random.nextInt(7),type==EntityType.SPIDER,spot->allowed(world,player,spot,owned));

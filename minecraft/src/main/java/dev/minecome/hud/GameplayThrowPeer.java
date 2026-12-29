@@ -76,7 +76,8 @@ final class GameplayThrowPeer {
                 case 2 -> "potion";
                 case 3 -> "experience";
                 default -> throw new IOException("Unexpected extra projectile");
-            }:volley?"arrow":"throw";
+            }:setup.mode().equals("curing")?"potion":volley?"arrow":"throw";
+            if(setup.mode().equals("curing")&&!segments.isEmpty())throw new IOException("Unexpected second splash");
             if(!launchType.equals(profile))throw new IOException("Incorrect projectile launch type");
             if(q.has("motion")){
                 var m=q.getAsJsonObject("motion");

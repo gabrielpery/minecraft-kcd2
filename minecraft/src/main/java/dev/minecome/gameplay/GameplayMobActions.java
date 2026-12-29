@@ -74,7 +74,8 @@ final class GameplayMobActions {
     private static EntityType<?> plainEgg(ItemStack stack){
         if(!(stack.getItem() instanceof SpawnEggItem egg)||stack.contains(DataComponentTypes.ENTITY_DATA))return null;
         var type=egg.getEntityType(stack);
-        return livestock(type)||type==EntityType.HORSE||type==EntityType.WOLF||type==EntityType.ARMADILLO||
+        return livestock(type)||type==EntityType.VILLAGER||type==EntityType.WANDERING_TRADER||
+                type==EntityType.ZOMBIE_VILLAGER||type==EntityType.HORSE||type==EntityType.WOLF||type==EntityType.ARMADILLO||
                 type==EntityType.HUSK||type==EntityType.PILLAGER||
                 type==EntityType.CREEPER||type==EntityType.SKELETON||type==EntityType.SPIDER||
                 type==EntityType.ZOMBIE?type:null;
@@ -129,6 +130,15 @@ final class GameplayMobActions {
             care=egg||wolf.isOwner(player)||wolf.isTamed()&&wolf.isBreedingItem(stack)||
                     !wolf.isTamed()&&!wolf.hasAngerTime()&&stack.isOf(Items.BONE);
         }
+        // Yarn 1.21.1+build.3 VillagerEntity.interactMob 2..129 and
+        // WanderingTraderEntity.interactMob 0..102 decide whether a
+        // customer can open this merchant's actual server-side offers.
+        // The matching egg must reach the same method for offspring.
+        if(e.getType()==EntityType.VILLAGER||e.getType()==EntityType.WANDERING_TRADER)
+            care=true;
+        // ZombieVillagerEntity.interactMob 7..63 consumes a normal golden
+        // apple only when the target has Weakness, then starts conversion.
+        if(e.getType()==EntityType.ZOMBIE_VILLAGER&&stack.isOf(Items.GOLDEN_APPLE))care=true;
         if(e instanceof HorseEntity horse){
             // Yarn 1.21.1+build.3 HorseEntity.interactMob 1..102 and
             // AbstractHorseEntity.interactMob use this same interaction

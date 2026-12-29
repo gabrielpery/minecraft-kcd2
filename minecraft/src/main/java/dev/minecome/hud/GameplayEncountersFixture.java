@@ -17,7 +17,7 @@ import java.util.Set;
 /** Only the clock and the encounters option are controlled via player chat.
  * The production spawner chooses the living actor, position and identity. */
 final class GameplayEncountersFixture extends GameplayScenarioFixture<GameplayEncountersFixture.State> {
-    private static final Set<String> TYPES=Set.of("minecraft:creeper","minecraft:skeleton","minecraft:zombie","minecraft:spider");
+    private static final Set<String> TYPES=Set.of("minecraft:creeper","minecraft:skeleton","minecraft:zombie","minecraft:zombie_villager","minecraft:spider");
     private final GameplayTrailAdmission admission;
     private int baseline;
     private Mob subject;

@@ -28,7 +28,7 @@ public final class GameplayMode {
      * no actors and cannot acknowledge a damage transaction. */
     public static boolean throwingScenario(Properties properties){
         return controlledRange(properties)&&
-                Set.of("pearl","pearl-reopen","throwing","target","range","volley","volley-reopen","riptide","riptide-hit").contains(properties.getProperty("minecome.gameplayFixture",""));
+                Set.of("pearl","pearl-reopen","throwing","curing","target","range","volley","volley-reopen","riptide","riptide-hit").contains(properties.getProperty("minecome.gameplayFixture",""));
     }
     public static boolean rocketScenario(Properties properties){
         return controlledRange(properties)&&Set.of("rocket","rocket-life").contains(properties.getProperty("minecome.gameplayFixture",""));

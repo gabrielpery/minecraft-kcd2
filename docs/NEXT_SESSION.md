@@ -6,6 +6,12 @@ Open Steam before running `Play-MineCome.cmd` with the installed `runtime/hud-pl
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Villager trading and curing](GAMEPLAY_SESSION.md#villagers-and-trading)
+passed standalone testing. Paired verification is on hold. Once authorised,
+use a fresh test world for the automatic startup check. In a separate
+paired session, confirm that the merchant screen opens in KCD2, the mouse
+selects offers and E closes the menu and restores camera control.
+
 [Crossbow rockets](GAMEPLAY_SESSION.md#crossbow-rockets) passed a single
 slot-switch and shot followed by death in flight, one burst across
 respawn and no leftover projectile. The host reply was simulated.

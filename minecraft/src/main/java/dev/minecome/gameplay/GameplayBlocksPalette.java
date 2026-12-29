@@ -87,6 +87,9 @@ public final class GameplayBlocksPalette {
     private static final List<String> ANVIL_IDS=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
     private static final Map<String,String> ANVIL_WEAR;
     static {
+        // Yarn 1.21.1+build.3 PointOfInterestTypes 97..100 maps this
+        // property-free table to FLETCHER. FletchingTableBlock.onUse
+        // 0..3 returns PASS, so the table itself opens no crafting menu.
         var plain=new HashSet<String>();
         for(var name:List.of("stone","cobblestone","dirt","coarse_dirt","granite","polished_granite",
                 "diorite","polished_diorite","andesite","polished_andesite","bricks","stone_bricks",
@@ -94,7 +97,7 @@ public final class GameplayBlocksPalette {
                 "cut_sandstone","chiseled_sandstone","smooth_sandstone","red_sandstone","cut_red_sandstone",
                 "chiseled_red_sandstone","smooth_red_sandstone","iron_block","gold_block","diamond_block",
                 "emerald_block","lapis_block","coal_block","netherite_block","quartz_block","redstone_block",
-                "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table","smithing_table"))plain.add("minecraft:"+name);
+                "chiseled_quartz_block","smooth_quartz","obsidian","crafting_table","fletching_table","smithing_table"))plain.add("minecraft:"+name);
         // Minecraft 1.21.1 blockstates/enchanting_table.json and bookshelf.json
         // each have one property-free variant. Only the regular bookshelf occurs
         // in data/minecraft/tags/block/enchantment_power_provider.json.

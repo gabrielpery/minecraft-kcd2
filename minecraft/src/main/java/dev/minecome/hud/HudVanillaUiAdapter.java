@@ -41,7 +41,7 @@ final class HudVanillaUiAdapter {
         for(int button=0;button<2;button++)if(pointer.awaitingRelease(button))next.pointer.press(button);
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedText=null;return next;
     }
-    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof HorseScreen || screen instanceof CraftingScreen ||
+    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof HorseScreen || screen instanceof MerchantScreen || screen instanceof CraftingScreen ||
         screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof ShulkerBoxScreen || screen instanceof Generic3x3ContainerScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
@@ -213,6 +213,15 @@ final class HudVanillaUiAdapter {
                 closeInventory(container);closedInventory=true;current=client.currentScreen;
             }
         }else if(current!=null||!client.player.hasVehicle())rideRequest.clear();
+        // MerchantScreenHandler.<init> 26..208: two inputs, the trade
+        // output and the player's 36 inventory slots. MerchantScreen
+        // syncRecipeIndex 11..46 uses the server's SelectMerchantTrade
+        // packet. Let the vanilla buttons handle scrolling and selection.
+        if(current instanceof MerchantScreen merchant){
+            var h=merchant.getScreenHandler();
+            if(h!=client.player.currentScreenHandler||h.syncId<=0||h.slots.size()!=39)
+                throw new IllegalStateException("Merchant screen handler ownership changed");
+        }
         // Pinned Yarn1.21.1 CraftingScreen wraps the server-opened handler.
         // Keep cursor routing and native movement suppression on the existing
         // inventory state, but never admit a detached/stale crafting screen.

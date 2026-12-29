@@ -31,7 +31,7 @@ try{
    $b.failure -or $b.pending -or -not $b.cleanup_complete -or -not $b.controls_released -or $b.minecraft_blocks_removed_on_stop -ne 0 -or $b.persisted_revision -ne $b.revision){throw 'Shape/collision ownership or cleanup failed.'}
   $fence='minecraft:oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]'
   $wall='minecraft:cobblestone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]'
-  if($f.registry_blocks_verified -ne 37 -or $f.registry_states_verified -ne 4242 -or $f.materials_verified -ne 478 -or $f.material_states_verified -ne 7411 -or
+  if($f.registry_blocks_verified -ne 37 -or $f.registry_states_verified -ne 4242 -or $f.materials_verified -ne 479 -or $f.material_states_verified -ne 7412 -or
      $f.waterlogged_states_verified -ne 6890 -or $f.waterlogged_doubles_rejected -ne 60){throw 'Actual registry states were not verified.'}
   if($phase -ceq 'connected'){
    if(-not $session.new_world -or $b.owned_count -ne 2 -or $b.places -ne 4 -or $b.breaks -ne 2 -or
@@ -62,7 +62,7 @@ try{
     $capture.metadata.world_blocks_fixture_stage -cne $capture.stage){throw 'Shape PNG bytes/identity differ.'}
    $count=switch($capture.stage){'empty'{0};'cleared'{0};'fence_single'{1};'fence_restored'{1};'mined_fence'{1};'wall_connected'{3};default{2}}
    if($capture.metadata.rendered_world_blocks -ne $count -or [bool]$capture.metadata.world_block_pixels -ne ($count -gt 0) -or
-      $capture.metadata.screen -ne 0 -or -not $capture.metadata.hand_pass_rendered -or [bool]$capture.metadata.world_block_outline -ne ($count -gt 0)){throw 'Actual connected render/outline pass missing.'}
+      $capture.metadata.block_particles -ne 0 -or $capture.metadata.screen -ne 0 -or -not $capture.metadata.hand_pass_rendered -or [bool]$capture.metadata.world_block_outline -ne ($count -gt 0)){throw 'Actual connected render/outline pass missing.'}
    if($count -gt 0 -and ($capture.occupied_samples -lt 20 -or $capture.occupied_mismatches -gt $capture.occupied_samples*.02 -or
       $capture.empty_samples -lt 20 -or $capture.empty_mismatches -gt $capture.empty_samples*.02)){throw 'Opaque post or open space pixels differ.'}
   }

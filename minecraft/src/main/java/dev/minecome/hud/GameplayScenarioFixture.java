@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","rocket-life","boat","boat-reopen","chain-life","display","display-reopen","hitch","hitch-reopen","scute","scute-reopen","wolf","wolf-reopen","pasture","pasture-reopen","horse","horse-reopen","air-wall","ride-edge","ride-edge-reopen","ride","ride-reopen","cart","cart-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","curing","curing-reopen","trading","trading-reopen","rocket-life","boat","boat-reopen","chain-life","display","display-reopen","hitch","hitch-reopen","scute","scute-reopen","wolf","wolf-reopen","pasture","pasture-reopen","horse","horse-reopen","air-wall","ride-edge","ride-edge-reopen","ride","ride-reopen","cart","cart-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,8 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "campfire","campfire-reopen" -> new GameplayCampfireFixture(setup);
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
+            case "curing","curing-reopen" -> new GameplayCuringFixture(setup);
+            case "trading","trading-reopen" -> new GameplayTradingFixture(setup);
             case "rocket-life" -> new GameplayRocketLifeFixture(setup);
             case "boat","boat-reopen" -> new GameplayBoatFixture(setup);
             case "chain-life" -> new GameplayBlastLifeFixture(setup);
@@ -185,7 +187,11 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             var sample=previous.get();observe();long now=System.nanoTime();
             // Vanilla's random wait for a bite can exceed the normal UI timeout.
             long limit=stage.equals("bite")&&setup.mode().equals("fishing")?50_000_000_000L:18_000_000_000L;
-            if(now-begun>72_000_000_000L||now-stageAt>limit)
+            // Only this isolated resume waits for the unmodified 3600..6000
+            // tick conversion. No change to live or other scenario deadlines.
+            boolean cure=setup.mode().equals("curing-reopen");
+            if(cure&&stage.equals("conversion"))limit=340_000_000_000L;
+            if(now-begun>(cure?360_000_000_000L:72_000_000_000L)||now-stageAt>limit)
                 throw new IllegalStateException("Timeout at "+stage+" action="+blocks.evidence(c).get("last_result")+
                         " server="+sample+" "+detail(c));
             if(sample==null||sample.tick()==tick||sample.at()<stageAt||now<sample.at()||
@@ -233,7 +239,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         float x=(origin.minecome$originX()+slot.x+8f)/screen.width,y=(origin.minecome$originY()+slot.y+8f)/screen.height;
         clickAt(c,button,x,y);
     }
-    private void clickAt(MinecraftClient c,int button,float x,float y){
+    final void clickAt(MinecraftClient c,int button,float x,float y){
         if(!(x>0&&x<1&&y>0&&y<1))throw new IllegalStateException("Control center outside screen");
         for(int kind=4;kind<=5;kind++)
             ui.apply(c,new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,button,x,y,0));

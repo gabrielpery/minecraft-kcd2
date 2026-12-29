@@ -157,7 +157,24 @@ public final class GameplayConnectedBlocksFixture {
     private void command(MinecraftClient c,String command){movement.suspend(c);key(c,0xbf);if(!HudVanillaUiAdapter.chat(c.currentScreen))throw new IllegalStateException("Shape command screen absent");command.codePoints().forEach(cp->ui.apply(c,event(9,cp)));if(!ui.chatText(c).equals("/"+command))throw new IllegalStateException("Shape command text differs");ui.apply(c,event(10,13));ui.apply(c,event(11,13));if(c.currentScreen!=null)throw new IllegalStateException("Shape command did not submit");commands.add("/"+command);}
     private List<String> names(){var names=new ArrayList<String>();names.add(expected==null?"empty":"resumed");steps.forEach(s->names.add(s.name()));return names;}
     public String captureStage(){if(closing||finished||result!=null||begun==0||ticks<12)return null;String name=stage==0?(expected==null?"empty":"resumed"):stage==3?steps.get(index).name():null;return name==null||queued.contains(name)||images.containsKey(name)?null:name;}
-    public void captured(HudReadback.Completed frame){if(closing||finished||result!=null)return;var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("world_blocks_fixture_stage"))return;String name=meta.get("world_blocks_fixture_stage").getAsString();if(!names().contains(name)||!queued.add(name))return;var c=MinecraftClient.getInstance();var shapes=new ArrayList<Box>();for(var cell:blocks.ownedBlocks())for(var box:c.world.getBlockState(cell).getOutlineShape(c.world,cell,ShapeContext.of(c.player)).getBoundingBoxes())shapes.add(box.offset(cell));if(!samples.offer(new Sample(name,frame,view(),cells.get(focus()),List.copyOf(shapes))))failure.compareAndSet(null,"Shape image queue full");}
+    public void captured(HudReadback.Completed frame){
+        if(closing||finished||result!=null)return;
+        var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
+        if(!meta.has("world_blocks_fixture_stage"))return;
+        // Destruction debris can cross the empty-space rays after mining.
+        // Keep requesting this stage until a clean frame or the existing
+        // deadline. Never mask pixels or alter particle rendering in Play.
+        if(meta.get("block_particles").getAsInt()!=0)return;
+        String name=meta.get("world_blocks_fixture_stage").getAsString();
+        if(!names().contains(name)||!queued.add(name))return;
+        var c=MinecraftClient.getInstance();
+        var shapes=new ArrayList<Box>();
+        for(var cell:blocks.ownedBlocks())
+            for(var box:c.world.getBlockState(cell).getOutlineShape(c.world,cell,ShapeContext.of(c.player)).getBoundingBoxes())
+                shapes.add(box.offset(cell));
+        if(!samples.offer(new Sample(name,frame,view(),cells.get(focus()),List.copyOf(shapes))))
+            failure.compareAndSet(null,"Shape image queue full");
+    }
     private int countFor(String name){return switch(name){case "empty","cleared"->0;case "fence_single","fence_restored","mined_fence"->1;case "wall_connected"->3;default->2;};}
     private void validateImages(){for(var name:names()){var p=images.get(name);if(p==null)throw new IllegalStateException("Missing connected image: "+name);var meta=p.getAsJsonObject("metadata");int count=countFor(name);
         if(meta.get("rendered_world_blocks").getAsInt()!=count||meta.get("screen").getAsInt()!=0||!meta.get("hand_pass_rendered").getAsBoolean()||meta.get("world_block_outline").getAsBoolean()!=(count>0))throw new IllegalStateException("Connected render/hover metadata differs: "+name);
