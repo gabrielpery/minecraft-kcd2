@@ -2,7 +2,7 @@
 # Read-only live capture with a scripted frontier request. No Minecraft input,
 # native movement, HUD installation or save modification is performed.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$GroundPatchFile,[ValidateRange(-1,1)][int]$Tx=1,[ValidateRange(-1,1)][int]$Tz=0)
+param([Parameter(Mandatory)][string]$GroundPatchFile,[ValidateRange(-1,1)][int]$Tx=1,[ValidateRange(-1,1)][int]$Tz=0,[switch]$Scenery)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if([Math]::Abs($Tx)+[Math]::Abs($Tz) -ne 1){throw 'Choose one cardinal neighbor.'}
 . (Join-Path $PSScriptRoot 'GameplayTerrainHost.ps1')
@@ -12,7 +12,7 @@ $run=[guid]::NewGuid().ToString('N');$world=[guid]::NewGuid().ToString()
 $directory=Join-Path $root ('runtime/evidence/gameplay-terrain-capture-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
 [void][IO.Directory]::CreateDirectory($directory)
 $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-$state=New-GameplayTerrainHost -Context $context -Run $run -WorldId $world -Patch $patch -CacheFile (Join-Path $directory 'unused-coverage.json') -AdmissionFile (Join-Path $directory 'terrain-admission.json') -AckFile (Join-Path $directory 'terrain-ack.json') -ExpiresUtcMs ($now+15000)
+$state=New-GameplayTerrainHost -Context $context -Run $run -WorldId $world -Patch $patch -CacheFile (Join-Path $directory 'unused-coverage.json') -AdmissionFile (Join-Path $directory 'terrain-admission.json') -AckFile (Join-Path $directory 'terrain-ack.json') -ExpiresUtcMs ($now+15000) -Scenery:$Scenery
 $watch=[Diagnostics.Stopwatch]::StartNew();$received=0;$passed=$false;$failure=$null;$tile=$null
 function Send-Capture([string]$Code){
  Assert-MineComeProbeContext $context
@@ -36,12 +36,13 @@ try{
  Send-Capture (Get-GameplayTerrainCommands $state ($now+1) $pose)
  do{
   Receive-Capture
-  if($state.Pending -and $state.Pending.Tile){$tile=$state.Pending.Tile;break}
+  if($state.Pending -and $state.Pending.Tile){$tile=$state.Pending.Tile;if(!$Scenery -or $state.ScenerySamples -gt 0){break}}
   if($state.LastRefusal){throw ('Terrain neighbor refused: '+$state.LastRefusal)}
   Start-Sleep -Milliseconds 30
   $code=Get-GameplayTerrainCommands $state ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
   Send-Capture $(if($code){$code}else{"System.LogAlways('[MineComeTerrainCapturePoll] $run')"})
  }while($watch.ElapsedMilliseconds -lt 5000)
+ if($Scenery -and !$state.ScenerySamples){throw "No static scenery sample received ($($state.SceneryRefusals) refused)."}
  if(-not $tile -or $tile.Tx -ne $Tx -or $tile.Tz -ne $Tz -or $state.Captures -ne 1 -or $state.Generation -ne 0){throw 'Live terrain capture did not publish exactly one unacknowledged tile.'}
  [IO.File]::WriteAllText((Join-Path $directory 'captured-tile.json'),$tile.Json,[Text.UTF8Encoding]::new($false))
  $passed=$true

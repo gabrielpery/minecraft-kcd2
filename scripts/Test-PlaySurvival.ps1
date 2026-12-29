@@ -13,6 +13,7 @@ function Assert-SurvivalPlan([hashtable]$Options,[string]$Expected,[bool]$Start)
     $plan=$output[0]
     if($output[-1] -cne 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true' -or $plan.kind -cne 'minecome_play_preflight_v1' -or
        $plan.instance -ine $Expected -or $plan.survival_start -isnot [bool] -or $plan.survival_start -ne $Start -or
+       $plan.scenery_collision -isnot [bool] -or $plan.scenery_collision -eq [bool]$Options['NoSceneryCollision'] -or
        !$plan.automatic_activation -or !$plan.combat -or !$plan.explore -or !$plan.hide_native_vitals -or
        $plan.files_changed -or $plan.game_launched){throw 'Unexpected MineCome launch plan.'}
 }
@@ -33,6 +34,7 @@ foreach($path in @($play,$play.ToUpperInvariant(),($play+'\'),($play+'/.'),($pla
     }
 }
 Assert-SurvivalPlan @{} $play $false
+Assert-SurvivalPlan @{NoSceneryCollision=$true} $play $false
 Assert-SurvivalPlan @{Survival=$true} $survival $true
 Assert-SurvivalPlan @{Survival=$true;InstanceDirectory=$isolated} $isolated $true
 if(Test-Path -LiteralPath $isolated){throw 'A preflight created the test instance.'}

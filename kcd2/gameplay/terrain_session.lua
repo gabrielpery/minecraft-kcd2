@@ -4,6 +4,9 @@
 -- kcd2-mod-docs9cb0675 script_bind_2025_01_14 and installed PressurizedObject.lua
 --308-310. Script timers use the existing gameplay movement/blocks binding.
 -- Fixed world anchor, three nine-ray rows per frame, no player/world writes.
+-- Optional static rays: Entity.GetWorldPos (script_bind_2025_01_14,
+-- also probes/ground_extension.lua:55-56), installed Data/Scripts.pak
+-- Cloth.lua:82 ent_static and PressurizedObject.lua:308-310 range/skip IDs.
 MineCome = MineCome or {}
 MineCome._gameplay_terrain = MineCome._gameplay_terrain or {}
 local state=MineCome._gameplay_terrain
@@ -16,7 +19,11 @@ local function clock()local ok,v=pcall(System.GetCurrTime);if ok and finite(v) a
 local function number(v)return finite(v) and string.format('%.17g',v) or 'null'end
 local function emit(p,event,result,job,first)
  local s='[MineComeGameplayTerrain] {"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)
- if job then
+ if event=='scenery' then
+  local c=job.center
+  s=s..',"sample":'..job.sample..',"center":{"x":'..number(c.x)..',"y":'..number(c.y)..',"z":'..number(c.z)..'}'
+  s=s..',"mask":'..number(job.mask)..',"ray_count":64,"lower":"'..job.lower..'","upper":"'..job.upper..'"'
+ elseif job then
   s=s..',"request":'..job.id..',"tx":'..job.tx..',"tz":'..job.tz..',"ray_count":'..job.rays..',"mask":'..number(p.mask)
   if event=='captured' then
    s=s..',"anchor":{"x":'..number(p.x)..',"y":'..number(p.y)..',"z":'..number(p.z)..'}'
@@ -50,14 +57,18 @@ local function valid(p)
  if player~=p.player or player.id~=p.player_id then return false,'player_changed'end
  p.last_clock=t;return true,nil,t
 end
-function MineCome.GameplayTerrainBegin(run,duration_ms,x,y,z)
+function MineCome.GameplayTerrainBegin(run,duration_ms,x,y,z,scenery)
  if not token(run) or not integer(duration_ms,1000,86400000) or not vector({x=x,y=y,z=z}) or math.abs(x)>9991803 or math.abs(y)>9991803 or math.abs(z)>9999746 then return false,'invalid_identity_or_anchor'end
+ if scenery~=nil and scenery~=1 then return false,'invalid_scenery'end
  if state.active then return false,'session_owned'end
  if not System or type(System.LogAlways)~='function' or type(System.GetCurrTime)~='function' or not Physics or type(Physics.RayWorldIntersection)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' then return false,'api_unavailable'end
  if not player or player.id==nil then return false,'player_unavailable'end
  if not integer(ent_terrain,1,2147483647) then return false,'terrain_mask_unavailable'end
  local t=clock();if not t then return false,'clock_unavailable'end
  local p={run=run,x=x,y=y,z=z,deadline=t+duration_ms/1000,received=t,last_clock=t,player=player,player_id=player.id,mask=ent_terrain,seen={['0:0']=true},tiles=1,sequence=0}
+ if scenery==1 and integer(ent_static,1,2147483647) and ent_static~=p.mask and type(player.GetWorldPos)=='function'then
+  p.scenery={mask=ent_static,sample=0,checked=t}
+ end
  state.active=p;if not schedule(p,100)then state.active=nil;return false,'timer_unavailable'end
  emit(p,'begin','ready');return true
 end
@@ -107,6 +118,52 @@ local function ray(p,job,index)
  if col>0 and math.abs(q.z-job.points[index-1].z)>8 or row>0 and math.abs(q.z-job.points[index-9].z)>8 then return nil,'terrain_step_invalid'end
  return q
 end
+local function squared_distance(a,b)
+ return (a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2
+end
+local function scenery_owned(p)
+ return state.active==p and player==p.player and player.id==p.player_id and ent_static==p.scenery.mask
+end
+local function scenery_ring(p,center,height)
+ local z=center.z+height;local ring={}
+ for i=0,31 do
+  local theta=2*math.pi*i/32;local dx,dy=math.cos(theta),math.sin(theta)
+  local hits={};local count=Physics.RayWorldIntersection({x=center.x,y=center.y,z=z},{x=3.5*dx,y=3.5*dy,z=0},16,p.scenery.mask,p.player_id,nil,hits)
+  -- A full buffer may hide a nearer contact. Discard the entire scan if
+  -- the count, the returned entries, or any native contact is ambiguous.
+  if not scenery_owned(p) or not integer(count,0,15)then return nil end
+  for key in pairs(hits)do if not integer(key,1,count)then return nil end end
+  local nearest
+  for j=1,count do
+   local h=hits[j]
+   if type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>3.5 or not vector(h.pos) or not vector(h.normal)then return nil end
+   local n,d=h.normal,h.dist
+   if math.abs(n.x*n.x+n.y*n.y+n.z*n.z-1)>.05 or
+    squared_distance(h.pos,{x=center.x+dx*d,y=center.y+dy*d,z=z})>.03^2 then return nil end
+   if d>=.05 and math.abs(n.z)<=.55 and dx*n.x+dy*n.y<0 and (not nearest or d<nearest)then nearest=d end
+  end
+  ring[i+1]=string.format('%03x',math.floor((nearest or 0)*1000+.5))
+ end
+ return table.concat(ring)
+end
+local function sample_scenery(p,t)
+ local s=p.scenery
+ if t-s.checked<.1-1e-9 then return end
+ s.checked=t
+ if not scenery_owned(p) or type(p.player.GetWorldPos)~='function'then return end
+ local feet=p.player:GetWorldPos()
+ if not scenery_owned(p) or not vector(feet) or s.center and t-s.time<.8-1e-9 and squared_distance(feet,s.center)<.2^2-1e-9 then return end
+ local center={x=feet.x,y=feet.y,z=feet.z}
+ local lower=scenery_ring(p,center,.85);if not lower then return end
+ local upper=scenery_ring(p,center,1.55);if not upper then return end
+ local again=p.player:GetWorldPos();local ended=clock()
+ if not vector(again) or squared_distance(center,again)>.03^2 or not ended or ended<t or ended-t>.1 or
+  ended>=p.deadline or ended-p.received>LEASE or not scenery_owned(p)then return end
+ local sample=s.sample+1
+ if emit(p,'scenery','sampled',{sample=sample,center=center,mask=s.mask,lower=lower,upper=upper})then
+  s.sample=sample;s.center=center;s.time=t
+ end
+end
 function MineCome_GameplayTerrainTick(data)
  if type(data)~='table' then return end;local p=data.owner
  if not p or state.active~=p or p.timer_data~=data then return end;p.timer=nil;p.timer_data=nil
@@ -131,7 +188,10 @@ function MineCome_GameplayTerrainTick(data)
    end
   end
  end
- if not schedule(p,p.job and 1 or 100)then stop(p,'timer_unavailable')end
+ -- Optional native failures must not cancel a tile, renew the lease or
+ -- prevent the existing timer from being scheduled or stopped.
+ if p.scenery then pcall(sample_scenery,p,p.last_clock)end
+ if state.active==p and not schedule(p,p.job and 1 or 100)then stop(p,'timer_unavailable')end
 end
 function MineCome.GameplayTerrainEnd(run)
  local p=state.active

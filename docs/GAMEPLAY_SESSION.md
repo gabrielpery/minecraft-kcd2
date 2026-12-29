@@ -157,6 +157,28 @@ No administrator mode or manual PowerShell installation is needed on the configu
 machine. For another computer, complete [setup](SETUP.md) first; the launcher checks
 existing prerequisites and does not download game assets or dependencies.
 
+## Nearby static scenery
+
+Play and Survival now request two horizontal rings of static KCD2 collision
+samples while exploring. Walking into a measured wall or tree should stop
+your forward movement and still let you slide sideways. The client and
+integrated server use the same temporary points. They never become blocks,
+a floor, a saved tile or a command destination.
+
+The first version covers near-vertical static faces at 0.85 and 1.55 m above
+the player, within 3.5 m. Small gaps, narrow objects and low obstacles can
+escape the rays. The readings expire after 1.5 seconds and stop applying
+after a move of 2.5 m from the sample. Mounted movement, Creative flight,
+Elytra, spectators and other actors skip this layer. A quiet or unavailable
+sensor leaves the captured ground and Minecraft block collisions intact.
+
+To isolate an unexpected obstruction, close the session normally and run
+`& '.\scripts\Play-MineCome.ps1' -NoSceneryCollision` from the project
+folder. Include `-Survival` to use the separate Survival world. Use
+`scripts/Test-GameplayScenery.ps1` for the standalone movement check with
+a simulated wall and `scripts/Test-KcdExploration.ps1 -Scenery` with its
+bundle argument for a paired terrain and movement run.
+
 ## Run the standalone guest
 
 From the repository root on the configured development machine:

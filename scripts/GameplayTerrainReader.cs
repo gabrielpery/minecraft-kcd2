@@ -68,6 +68,73 @@ namespace MineCome.Probes {
             }
             if (seen != (1 << names.Length)-1) throw new FormatException("Missing terrain field.");
         }
+        // The camera worker also drains these log lines. Decode them once,
+        // before PowerShell JSON conversion would discard duplicate keys.
+        public sealed class SceneryRelay {
+            readonly string path, temp, run, world, patch, hash, start;
+            readonly int pid;
+            readonly double bx, by, bz;
+            int last, mask;
+            long writtenAt;
+            public int Published {get; private set;}
+            public int Nonempty {get; private set;}
+
+            public SceneryRelay(string path,string run,string world,string patch,string hash,int pid,string start,
+                                 double bx,double by,double bz) {
+                this.path=path; this.run=run; this.world=world; this.patch=patch; this.hash=hash;
+                this.pid=pid; this.start=start; this.bx=bx; this.by=by; this.bz=bz;
+                temp=path+"."+run+".tmp";
+            }
+
+            static bool Contacts(string ring) {
+                if(!Token(ring,96)) throw new FormatException("Invalid scenery ring.");
+                bool found=false;
+                for(int i=0;i<96;i+=3) {
+                    int mm=int.Parse(ring.AsSpan(i,3),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture);
+                    if(mm==0) continue;
+                    if(mm<50||mm>3500) throw new FormatException("Invalid scenery distance.");
+                    found=true;
+                }
+                return found;
+            }
+
+            public void Publish(string text,long now) {
+                if(text.Length>4096||now<writtenAt) throw new FormatException("Invalid scenery envelope.");
+                using var doc=JsonDocument.Parse(text,Options);
+                var r=doc.RootElement;
+                Fields(r,"schema","run","event","result","active","timers_cancelled","sample","center","mask","ray_count","lower","upper");
+                Integer(r.GetProperty("schema"),1,1);
+                Integer(r.GetProperty("ray_count"),64,64);
+                r.GetProperty("timers_cancelled").GetBoolean();
+                int sample=Integer(r.GetProperty("sample"),1,int.MaxValue);
+                int category=Integer(r.GetProperty("mask"),1,int.MaxValue);
+                if(sample<=last||mask!=0&&category!=mask||!r.GetProperty("active").GetBoolean()||
+                   Text(r.GetProperty("run"))!=run||Text(r.GetProperty("event"))!="scenery"||
+                   Text(r.GetProperty("result"))!="sampled") throw new FormatException("Stale or unrelated scenery receipt.");
+                var origin=r.GetProperty("center");
+                Fields(origin,"x","y","z");
+                double x=Number(origin.GetProperty("x")),y=Number(origin.GetProperty("y")),z=Number(origin.GetProperty("z"));
+                if(Math.Abs(x-bx)>8196||Math.Abs(y-by)>8196||Math.Abs(z-bz)>256)
+                    throw new FormatException("Scenery origin outside session bounds.");
+                string lower=Text(r.GetProperty("lower")), upper=Text(r.GetProperty("upper"));
+                bool found=Contacts(lower) | Contacts(upper);
+                // Consume the sequence before I/O. A sharing conflict should
+                // skip a reading, never refresh a dropped packet on replay.
+                last=sample; mask=category; writtenAt=now;
+                var bytes=JsonSerializer.SerializeToUtf8Bytes(new {
+                    schema=1,kind="minecome_gameplay_scenery_v1",run,world_id=world,patch_run=patch,patch_sha256=hash,
+                    target_pid=pid,target_start_filetime=start,sample,utc_ms=now,center=new{x,y,z},lower,upper
+                });
+                var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                try {
+                    using(stream) stream.Write(bytes);
+                    File.Move(temp,path,Published!=0);
+                } catch { File.Delete(temp); throw; }
+                Published++;
+                if(found) Nonempty++;
+            }
+        }
+
         static void Unique(JsonElement value, bool skipPoints = false) {
             if (value.ValueKind == JsonValueKind.Object) {
                 var fields = new HashSet<string>(StringComparer.Ordinal);

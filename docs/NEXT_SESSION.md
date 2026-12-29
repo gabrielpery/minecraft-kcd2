@@ -19,6 +19,11 @@ pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY
 Use `/minecome mark home`, `/minecome track home` and
 `/minecome visit home` on a clear, loaded route.
 
+[Nearby static scenery](GAMEPLAY_SESSION.md#nearby-static-scenery) is on
+in interactive Play. Both Minecraft owners passed the synthetic wall test.
+Check native publication and timing with `Test-KcdExploration.ps1 -Scenery`
+and verify a real wall before claiming live collision.
+
 [Wooden signs](GAMEPLAY_SESSION.md#signs) use the regular Minecraft
 editor. Press Escape to save your text.
 

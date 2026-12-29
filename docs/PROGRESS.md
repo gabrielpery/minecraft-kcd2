@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-29
 
+## Walking against static scenery
+
+Implemented and compiled KCD2 static ray sampling on the exploration timer,
+the temporary host snapshot and player-only vanilla movement collisions.
+The existing 9×9 ground captures and their saved coverage stay independent.
+The inspected Minecraft 1.21.1 Yarn build 3 `Entity.adjustMovementForCollisions(Vec3d)`
+reuses the entity collision list for ordinary and step-up resolution. The
+new mixin adds only vertical contacts that overlap the moving body.
+The Lua service uses the same inspected physics binding as ground capture
+with the static category from the installed `Cloth.lua`.
+
+Verified in standalone Minecraft with simulated sensors. In
+`gameplay-scenery-20261229-042742-43a2e95e52244f3691d90ff5ca2821d2`
+both players stopped at x=1.060 m before a plane at x=1.400 m.
+Holding forward while strafing moved 0.926 m sideways. Reverse, each
+height independently, explicit clear and sensor timeout all passed. A
+separate Lua → PowerShell → Java replay with simulated native physics gave
+40 packets and 1,072 points within 0.47 mm of that plane. Median host time
+for parsing and file publication on that replay dropped from 1.94 to
+0.82 ms. The real KCD2 mask, actual scenery contact, frame cost and camera
+latency still need paired verification.
+
 ## Crossbow fireworks
 
 Six trigger pulls launched eight rockets, including a Multishot volley.

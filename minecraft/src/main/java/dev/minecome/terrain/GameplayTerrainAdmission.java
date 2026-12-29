@@ -14,10 +14,12 @@ import java.util.concurrent.atomic.AtomicReference;
 final class GameplayTerrainAdmission implements AutoCloseable {
     record Pending(GameplayTerrain expected,GameplayTerrain next,int tx,int tz,String tileHash,String tileJson){}
     private static final Set<String> KEYS=Set.of("schema","kind","run","world_id","patch_run","patch_sha256","target_pid","target_start_filetime","generation","tx","tz","tile_sha256","tile_json","utc_ms");
+    final GameplayScenery scenery;
     private final Path file,ack;private final GameplayTerrainStore store;private final HudInputProtocol.Identity identity;private final String world;
     private final AtomicReference<Pending> accepted=new AtomicReference<>();
     private volatile Pending pending;private volatile long persistedGeneration;private volatile boolean closing,finished;private volatile String failure;
     GameplayTerrainAdmission(Path directory,GameplayTerrainStore store,HudInputProtocol.Identity identity,String world){
+        scenery=new GameplayScenery(directory);
         this.store=store;this.identity=identity;this.world=world;file=directory.resolve("terrain-admission.json");ack=directory.resolve("terrain-ack.json");persistedGeneration=store.surface().generation();
         var worker=new Thread(this::run,"MineComeTerrainAdmission");worker.setDaemon(true);worker.start();
     }
@@ -30,18 +32,20 @@ final class GameplayTerrainAdmission implements AutoCloseable {
     // the actual bytes, since a replacement may have the same size and time.
     // This reader belongs to the admission worker only.
     static final class TileReader {
-        private static final int LIMIT=100_000;
-        private final byte[] scratch=new byte[LIMIT+1];
+        private final int limit;
+        private final byte[] scratch;
+        TileReader(){this(100_000);}
+        TileReader(int limit){this.limit=limit;scratch=new byte[limit+1];}
         private byte[] previous;
         boolean seen(){return previous!=null;}
         String changed(Path file)throws IOException{
             var a=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
-            if(!a.isRegularFile()||a.isSymbolicLink()||a.size()>LIMIT)throw new IOException("Invalid terrain admission file");
+            if(!a.isRegularFile()||a.isSymbolicLink()||a.size()>limit)throw new IOException("Invalid terrain admission file");
             int length;
             try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){
                 length=in.readNBytes(scratch,0,scratch.length);
             }
-            if(length>LIMIT)throw new IOException("Terrain admission oversized");
+            if(length>limit)throw new IOException("Terrain admission oversized");
             if(previous!=null&&previous.length==length&&java.util.Arrays.equals(previous,0,length,scratch,0,length))return null;
             String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(scratch,0,length)).toString();
@@ -57,6 +61,7 @@ final class GameplayTerrainAdmission implements AutoCloseable {
             synchronized(this){done=accepted.getAndSet(null);if(done==null&&closing)break;}
             if(done!=null){store.persist(done.expected(),done.next(),done.tileJson());writeAck(done);pending=null;persistedGeneration=done.next().generation();}
             if(closing)continue;
+            scenery.read(store.surface(),identity,world);
             if(pending==null){
                 String text=null;
                 try{
@@ -69,7 +74,7 @@ final class GameplayTerrainAdmission implements AutoCloseable {
             // Only the client can acknowledge a pending tile. Wake immediately
             // when it does. The same lock protects the check and shutdown.
             synchronized(this){
-                if(!closing&&accepted.get()==null)wait(pending==null?10:0);
+                if(!closing&&accepted.get()==null)wait(pending==null?10:40);
             }
         }
     }catch(Exception e){failure=e.toString();}finally{finished=true;}}
@@ -102,5 +107,5 @@ final class GameplayTerrainAdmission implements AutoCloseable {
     }
     private static String string(JsonObject j,String k)throws IOException{var p=j.getAsJsonPrimitive(k);if(p==null||!p.isString())throw new IOException("Terrain string required");return p.getAsString();}
     private static long integer(JsonObject j,String k)throws IOException{var p=j.getAsJsonPrimitive(k);if(p==null||!p.isNumber())throw new IOException("Terrain number required");return p.getAsBigDecimal().longValueExact();}
-    @Override public synchronized void close(){closing=true;notifyAll();}
+    @Override public synchronized void close(){scenery.close();closing=true;notifyAll();}
 }

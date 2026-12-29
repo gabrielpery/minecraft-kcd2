@@ -20,6 +20,104 @@ function New-State([int]$InitialTerrainRadius=0){
 }
 function Pose([int]$seq,[double]$x,[double]$z){[pscustomobject]@{seq=$seq;utc_ms=$now+50*$seq;position=@{x=120+$x;y=2040-$z;z=56}}}
 function Write-Json([string]$file,$object){[IO.File]::WriteAllText($file,($object|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))}
+function Test-DroppedScenery($State,$Sample,[long]$At){
+ $published=$State.ScenerySamples;$refusals=$State.SceneryRefusals
+ Accept-GameplayTerrainReceipt $State $Sample $At
+ Require ($State.ScenerySamples -eq $published -and $State.SceneryRefusals -eq $refusals+1 -and !$State.Failure) 'Invalid scenery advanced publication or stopped terrain.'
+}
+function Test-SceneryHost{
+ # Exercise the real constructor and evidence path checks in a temporary tree.
+ # Only the process check and the native module loader are offline substitutes.
+ function Assert-MineComeProbeContext($Context){Require ($Context.ProjectRoot -eq $directory) 'Unexpected offline probe context.'}
+ function New-MineComeProbeRun($Context,$Prefix,$Module,$EntryPoint){
+    Require ($EntryPoint -ceq 'GameplayTerrainBegin') 'Unexpected terrain entry point.'
+    [pscustomobject]@{SourceHash='e'*64}
+ }
+ $root=$script:mcGameplayRoot;$plain=$null;$s=$null
+ try{
+    $script:mcGameplayRoot=$directory
+    $folder=Join-Path $directory 'runtime/evidence/offline-session';[void][IO.Directory]::CreateDirectory($folder)
+    $patch=Join-Path $folder 'base.json';[IO.File]::WriteAllText($patch,$base.Json,[Text.UTF8Encoding]::new($false))
+    $at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $options=@{Context=[pscustomobject]@{GameHash='d'*64;ProjectRoot=$directory;GamePid=$id.Pid;GameStartedUtc=[DateTime]::FromFileTimeUtc([long]$id.Start)}
+        Run=$id.Run;WorldId=$id.WorldId;Patch=[pscustomobject]@{Path=$patch;Run=$id.PatchRun;Hash=$id.PatchHash};ExpiresUtcMs=$at+60000
+        CacheFile=(Join-Path $folder 'coverage.json');AdmissionFile=(Join-Path $folder 'admission.json');AckFile=(Join-Path $folder 'ack.json')}
+    $file=Join-Path $folder 'host-scenery.json';$temp=$file+'.'+$id.Run+'.tmp'
+    $sample=[pscustomobject]@{schema=1;run=$id.Run;event='scenery';result='sampled';active=$true;timers_cancelled=$true;sample=1;
+        center=[pscustomobject]@{x=120.125;y=2040.;z=56.};mask=2;ray_count=64;lower=('032'+'000'*30+'dac');upper=('abc'*32)}
+    $plain=New-GameplayTerrainHost @options
+    Require ((Get-GameplayTerrainCommands $plain $at).Equals("MineCome.GameplayTerrainBegin('$($id.Run)',60000,120,2040,56)")) 'Opt-out begin wire changed.'
+    Accept-GameplayTerrainReceipt $plain $sample ($at+1)
+    Require (![IO.File]::Exists($file) -and !(Get-GameplayTerrainHostState $plain).PSObject.Properties['ScenerySamples']) 'Opt-out emitted scenery.'
+    foreach($conflict in $file,$temp){
+        [IO.File]::WriteAllText($conflict,'another session')
+        Refuses {New-GameplayTerrainHost @options -Scenery}
+        Require ([IO.File]::ReadAllText($conflict) -ceq 'another session') 'Initial file ownership conflict overwrote data.'
+        [IO.File]::Delete($conflict)
+    }
+    $s=New-GameplayTerrainHost @options -Scenery
+    Require ($s.SceneryFile -ceq $file -and (Get-GameplayTerrainCommands $s $at).Equals("MineCome.GameplayTerrainBegin('$($id.Run)',60000,120,2040,56,1)")) 'Scenery option did not reach the terrain module.'
+    Test-DroppedScenery $s $sample ($at+1)
+    Accept-GameplayTerrainReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='begin';result='ready';active=$true}) ($at+2)
+    Accept-GameplayTerrainReceipt $s $sample ($at+3)
+    $first=Read-GameplayTerrainJsonFile $file 2048
+    Assert-GameplayTerrainFields $first @('schema','kind','run','world_id','patch_run','patch_sha256','target_pid','target_start_filetime','sample','utc_ms','center','lower','upper')
+    Require ($first.schema -eq 1 -and $first.kind -ceq 'minecome_gameplay_scenery_v1' -and $first.run -ceq $id.Run -and $first.world_id -ceq $id.WorldId -and
+        $first.target_pid -eq $id.Pid -and $first.target_start_filetime -is [string] -and $first.target_start_filetime -ceq $id.Start -and
+        $first.patch_run -ceq $id.PatchRun -and $first.patch_sha256 -ceq $id.PatchHash -and $first.sample -eq 1 -and $first.utc_ms -eq $at+3 -and
+        $first.center.x -eq 120.125 -and $first.lower -ceq $sample.lower -and $first.upper -ceq $sample.upper) 'Wrong scenery identity, positions, or sample clock.'
+    $original=[IO.File]::ReadAllText($file)
+    Test-DroppedScenery $s $sample ($at+4)
+    $sample.sample=3
+    # Feed the same raw line the camera loop receives. ConvertFrom-Json
+    # would silently overwrite a repeated field before validation.
+    $raw=$sample | ConvertTo-Json -Depth 4 -Compress
+    foreach($broken in $raw.Replace('"sample":3','"sample":3,"sample":3'),$raw.Replace('"center":{','"center":{"x":120,'),$raw.Substring(0,$raw.Length-1),($raw+' '*4096)){
+        $before=$s.SceneryRefusals
+        Publish-GameplayTerrainScenery $s $broken ($at+4)
+        Require ($s.SceneryRefusals -eq $before+1 -and $s.ScenerySamples -eq 1) 'Corrupt scenery wire was accepted.'
+    }
+    Test-DroppedScenery $s $sample ($at+2)
+    Test-DroppedScenery $s $sample ($at+2001)
+    Test-DroppedScenery $s $sample $s.ExpiresUtcMs
+    $invalid=@{schema=@('1',2);run=@(('f'*32),($id.Run+[char]0));event=@('Scenery');result=@('sampling',"sampled$([char]10)");active=@($false,1);timers_cancelled=@('false');
+        sample=@(0,-1,'2',2.01,$true,2147483648L);mask=@(0,'2',3,1.5);ray_count=@(63,65,'64');
+        lower=@(('0'*95),('1'*97),('031'+'000'*31),('000'*31+'dad'),('DEF'*32),('000'*32+[char]10),$null);upper=@(('00f'*32),('aaa'*31),('Abc'*32),$true)}
+    foreach($field in $invalid.Keys){foreach($value in $invalid[$field]){
+        $bad=$sample.PSObject.Copy();$bad.$field=$value;Test-DroppedScenery $s $bad ($at+5)
+    }}
+    foreach($field in $sample.PSObject.Properties.Name){
+        $bad=$sample.PSObject.Copy();$bad.PSObject.Properties.Remove($field);Test-DroppedScenery $s $bad ($at+5)
+    }
+    $bad=$sample.PSObject.Copy();$bad|Add-Member -NotePropertyName points -NotePropertyValue @();Test-DroppedScenery $s $bad ($at+5)
+    foreach($badCenter in @(@{x=8316.1;y=2040.;z=56.},@{x=120.;y=-6156.1;z=56.},@{x=120.;y=2040.;z=312.1},@{x=120.;y=2040.;z=-200.1},
+        @{x=[double]::NaN;y=2040.;z=56.},@{x=120.;y=[double]::PositiveInfinity;z=56.},@{x=120.;y=2040.;z='56'},@{x=120.;y=2040.;z=56.;w=1})){
+        $bad=$sample.PSObject.Copy();$bad.center=[pscustomobject]$badCenter;Test-DroppedScenery $s $bad ($at+5)
+    }
+    Require ([IO.File]::ReadAllText($file).Equals($original)) 'Dropped sample refreshed the last snapshot.'
+    [void](Get-GameplayTerrainCommands $s ($at+50) (Pose 1 1.4 0))
+    Require ((Get-GameplayTerrainCommands $s ($at+100) (Pose 2 1.6 0)) -like '*Capture*1,1,0*') 'Scenery blocked normal tile acquisition.'
+    $pending=$s.Pending;$sample.upper='000'*32;$sample.timers_cancelled=$false
+    Publish-GameplayTerrainScenery $s ($sample|ConvertTo-Json -Depth 4 -Compress) ($at+101)
+    $next=Read-GameplayTerrainJsonFile $file 2048
+    Require ($next.sample -eq 3 -and $next.upper -ceq $sample.upper -and $next.utc_ms -eq $at+101 -and ![IO.File]::Exists($temp)) 'A valid gap did not atomically replace the scenery snapshot.'
+    $sample.sample=2;Test-DroppedScenery $s $sample ($at+102)
+    $sample.sample=4
+    $locked=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{Test-DroppedScenery $s $sample ($at+103)}finally{$locked.Dispose()}
+    Test-DroppedScenery $s $sample ($at+104)
+    Require (![IO.File]::Exists($temp) -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 3) 'Failed publication leaked a temporary file or replayed.'
+    $sample.sample=5;Accept-GameplayTerrainReceipt $s $sample ($at+105)
+    [void](Get-GameplayTerrainStopCommand $s);$sample.sample=6;Test-DroppedScenery $s $sample ($at+106)
+    $report=Get-GameplayTerrainHostState $s
+    Require ($report.ScenerySamples -eq 3 -and $report.SceneryNonempty -eq 3 -and $report.SceneryRefusals -gt 0 -and !$s.Failure -and $s.Pending -eq $pending -and !$pending.Points.Count -and
+        !$s.Captures -and !$s.Admissions -and !$s.Generation -and !$s.Refused.Count -and $s.Known.Count -eq 1 -and
+        ![IO.File]::Exists($s.CacheFile) -and ![IO.File]::Exists($s.AckFile) -and ![IO.File]::Exists($s.AdmissionFile)) 'Temporary scenery changed terrain state or durable files.'
+ }finally{
+    $script:mcGameplayRoot=$root
+    if($plain){$plain.Known.Dispose()};if($s){$s.Known.Dispose()}
+ }
+}
 function Test-TravelForecast([double]$angle){
  # A deterministic scheduler check, not a claim about native frame rates.
  # Model a 200 ms handoff and the same two-tick safety rectangle as the
@@ -182,6 +280,7 @@ try{
  [void]$s.Refused.Add('1,0');$frontier=Find-GameplayTerrainInitialFrontier $s;$status=Get-GameplayTerrainHostState $s
  Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $s.InitialCoverageComplete -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
  foreach($angle in 0,6.72,-6.72,30,120,-150,-60){Test-TravelForecast $angle;$passed++}
+ Test-SceneryHost;$passed++
  Write-Output "PASS $passed gameplay terrain host checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($directory);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

@@ -18,7 +18,8 @@ function Test-GameplayTerrainCoordinate([double]$Observed,[double]$Expected){
     return [Math]::Abs($Observed-$Expected) -le .0001 -or $Observed -eq [double][single]$Expected
 }
 function Assert-GameplayTerrainFields($Value,[string[]]$Names){
-    if($Value -isnot [pscustomobject] -or (($Value.PSObject.Properties.Name|Sort-Object -CaseSensitive)-join ',') -cne (($Names|Sort-Object -CaseSensitive)-join ',')){throw 'Terrain record fields differ.'}
+    $expected=[Collections.Generic.HashSet[string]]::new($Names,[StringComparer]::Ordinal)
+    if($Value -isnot [pscustomobject] -or !$expected.SetEquals([string[]]@($Value.PSObject.Properties.Name))){throw 'Terrain record fields differ.'}
 }
 function ConvertFrom-GameplayTerrainJson([string]$Text,[int]$MaxBytes=65536){
     [MineCome.Probes.GameplayTerrainReader]::ValidateJson($Text,$MaxBytes)
@@ -58,22 +59,33 @@ function Read-GameplayTerrainCoverage([string]$Path,$Identity,$Base){
     [pscustomobject]@{Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=$coverage.Generation;Digest=$coverage.Digest}
 }
 function New-GameplayTerrainHost {
-    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$CacheFile,[string]$AdmissionFile,[string]$AckFile,[long]$ExpiresUtcMs,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
+    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$CacheFile,[string]$AdmissionFile,[string]$AckFile,[long]$ExpiresUtcMs,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,[switch]$Scenery)
     if($Run -cnotmatch '^[a-f0-9]{32}$' -or $WorldId -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' -or $Patch.Run -cnotmatch '^[a-f0-9]{32}$' -or $Patch.Hash -cnotmatch '^[a-f0-9]{64}$'){throw 'Gameplay terrain identity differs.'}
     Assert-MineComeProbeContext $Context
     $AdmissionFile=Resolve-HudMovementEvidencePath $AdmissionFile $Context.ProjectRoot;$AckFile=Resolve-HudMovementEvidencePath $AckFile $Context.ProjectRoot
     $CacheFile=Resolve-MineComeGameplayPath $CacheFile -InRuntime
     if([IO.File]::Exists($AdmissionFile) -or [IO.File]::Exists($AckFile) -or [IO.File]::Exists($AdmissionFile+'.'+$Run+'.tmp')){throw 'Terrain session transport already exists.'}
+    $sceneryFile=$null
+    if($Scenery){
+        $sceneryFile=Join-Path ([IO.Path]::GetDirectoryName($AdmissionFile)) 'host-scenery.json'
+        foreach($path in $sceneryFile,($sceneryFile+'.'+$Run+'.tmp')){
+            $resolved=Resolve-HudMovementEvidencePath $path $Context.ProjectRoot
+            if($resolved -in @($CacheFile,$AdmissionFile,$AckFile) -or [IO.File]::Exists($resolved) -or [IO.Directory]::Exists($resolved)){throw 'Scenery session transport already exists.'}
+        }
+    }
     $json=[IO.File]::ReadAllText($Patch.Path,[Text.UTF8Encoding]::new($false,$true));if((Get-GameplayTerrainHash $json) -cne $Patch.Hash){throw 'Base terrain bytes changed.'}
     $data=ConvertFrom-GameplayTerrainJson $json
     if($data.run -cne $Patch.Run -or $data.provenance.kind -cne 'live_kcd_ground_patch' -or $data.provenance.game_exe_hash -ine $Context.GameHash){throw 'Base terrain is not a capture of the pinned game.'}
     $base=[pscustomobject]@{Tx=0;Tz=0;Json=$json;Sha256=$Patch.Hash;Data=$data};$base=ConvertTo-GameplayTerrainTile 0 0 $json $Patch.Hash $base
     $identity=[pscustomobject]@{Run=$Run;WorldId=$WorldId;Pid=$Context.GamePid;Start=$Context.GameStartedUtc.ToFileTimeUtc().ToString();PatchRun=$Patch.Run;PatchHash=$Patch.Hash}
+    $sceneryRelay=if($Scenery){[MineCome.Probes.GameplayTerrainReader+SceneryRelay]::new(
+        $sceneryFile,$Run,$WorldId,$Patch.Run,$Patch.Hash,$identity.Pid,$identity.Start,$data.center.x,$data.center.y,$data.center.z)}
     $coverage=Read-GameplayTerrainCoverage $CacheFile $identity $base
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();if($ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Gameplay terrain expiry differs.'}
     $probe=New-MineComeProbeRun $Context 'gameplay-terrain' (Join-Path $Context.ProjectRoot 'kcd2/gameplay/terrain_session.lua') 'GameplayTerrainBegin'
     [pscustomobject]@{Identity=$identity;Context=$Context;Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=$coverage.Generation;Digest=$coverage.Digest;
         CacheFile=$CacheFile;AdmissionFile=$AdmissionFile;AckFile=$AckFile;ExpiresUtcMs=$ExpiresUtcMs;Probe=$probe;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
+        SceneryFile=$sceneryFile;ScenerySamples=0L;SceneryRefusals=0L;SceneryRelay=$sceneryRelay;
         LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Get-GameplayTerrainInitialCoverage($State){
@@ -162,7 +174,8 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     if(-not $State.BeginSent){
         $State.BeginSent=$true;$State.LastSendUtcMs=$Now;$duration=[Math]::Min(86400000,$State.ExpiresUtcMs-$Now)
         $values=@($duration,$State.Base.Data.center.x,$State.Base.Data.center.y,$State.Base.Data.center.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
-        return "MineCome.GameplayTerrainBegin('$run',$([string]::Join(',',$values)))"
+        $suffix=if($State.PSObject.Properties['SceneryFile'] -and $State.SceneryFile){',1'}else{''}
+        return "MineCome.GameplayTerrainBegin('$run',$([string]::Join(',',$values))$suffix)"
     }
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Terrain begin acknowledgement expired.'};return ''}
     if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State}
@@ -188,7 +201,26 @@ function Publish-GameplayTerrainAdmission($State,[string]$Text){
         $cause=$_.Exception.GetBaseException();if(($cause -isnot [IO.IOException] -and $cause -isnot [UnauthorizedAccessException]) -or ($cause.HResult -band 0xffff) -notin @(5,32,33) -or $watch.ElapsedMilliseconds -ge 100){throw};Start-Sleep -Milliseconds 5
     }}
 }
+function Publish-GameplayTerrainScenery($State,[string]$Text,[long]$Now){
+    # A rejected or contended scan cannot disrupt the durable terrain lease.
+    if(!$State.PSObject.Properties['SceneryFile'] -or !$State.SceneryFile){return}
+    if(!$State.BeginSent -or !$State.Begin -or $State.Stopping -or $State.Terminal -or $State.Failure -or
+       $Now -le 0 -or $Now -ge $State.ExpiresUtcMs -or $Now -lt $State.LastSendUtcMs -or
+       $Now-$State.LastSendUtcMs -gt 2000){$State.SceneryRefusals++;return}
+    try{
+        $State.SceneryRelay.Publish($Text,$Now)
+        $State.ScenerySamples=$State.SceneryRelay.Published
+    }catch{$State.SceneryRefusals++}
+}
 function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
+    # Recognize a malformed sensor packet even when its event is absent.
+    # Neither ring field belongs to the durable terrain protocol.
+    if($Receipt.PSObject.Properties['lower'] -or $Receipt.PSObject.Properties['upper'] -or $Receipt.event -eq 'scenery'){
+        if($State.PSObject.Properties['SceneryFile'] -and $State.SceneryFile){
+            try{Publish-GameplayTerrainScenery $State ($Receipt|ConvertTo-Json -Depth 6 -Compress) $Now}catch{$State.SceneryRefusals++}
+        }
+        return
+    }
     if(-not(Test-GameplayTerrainInteger $Receipt.schema 1 1) -or $Receipt.run -cne $State.Identity.Run){throw 'Native terrain receipt identity differs.'}
     switch -CaseSensitive ($Receipt.event){
         'begin'{if($State.Begin -or $Receipt.result -cne 'ready' -or $Receipt.active -ne $true){throw 'Native terrain begin differs.'};$State.Begin=$Receipt}
@@ -229,8 +261,12 @@ function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
 function Get-GameplayTerrainStopCommand($State){$State.Stopping=$true;return "MineCome.GameplayTerrainEnd('$($State.Identity.Run)')"}
 function Get-GameplayTerrainHostState($State){
     $initial=Get-GameplayTerrainInitialCoverage $State
-    [pscustomobject]@{Run=$State.Identity.Run;Failure=$State.Failure;Generation=$State.Generation;CoverageDigest=$State.Digest;TileCount=$State.Known.Count;Captures=$State.Captures;Admissions=$State.Admissions;
+    $report=[pscustomobject]@{Run=$State.Identity.Run;Failure=$State.Failure;Generation=$State.Generation;CoverageDigest=$State.Digest;TileCount=$State.Known.Count;Captures=$State.Captures;Admissions=$State.Admissions;
         InitialTerrainRadius=$initial.Radius;InitialCaptureComplete=$initial.Complete;InitialCaptureMissing=$initial.Missing;InitialCaptureRefused=$initial.RefusedCount;
         RefusedCount=$State.Refused.Count;LastRefusal=$State.LastRefusal;CapacityReached=$State.CapacityReached;Pending=($null -ne $State.Pending);Begin=$State.Begin;Terminal=$State.Terminal;
         CleanupComplete=(-not $State.BeginSent -or ($State.Terminal -and $State.Terminal.result -ceq 'explicit_stop' -and -not $State.Terminal.active -and $State.Terminal.timers_cancelled))}
+    if($State.PSObject.Properties['SceneryFile'] -and $State.SceneryFile){
+        $report|Add-Member -NotePropertyMembers @{ScenerySamples=$State.ScenerySamples;SceneryRefusals=$State.SceneryRefusals;SceneryNonempty=$State.SceneryRelay.Nonempty}
+    }
+    return $report
 }

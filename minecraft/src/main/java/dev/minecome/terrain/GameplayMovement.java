@@ -132,6 +132,9 @@ public final class GameplayMovement {
         growth=binding.coverage()==null?null:new GameplayTerrainAdmission(evidenceDirectory,binding.coverage(),identity,save.id().toString());
     }
     public GroundSurface surface(){return surface;}
+    public long scenerySamples(){return growth==null?0:growth.scenery.samples();}
+    public long scenerySteps(){return growth==null?0:growth.scenery.contacts();}
+    public long sceneryServerSteps(){return growth==null?0:growth.scenery.serverContacts();}
     /** Additive collision may already have the next page. Spawn and support
      * decisions still require terrain confirmed on disk and on both owners. */
     public GroundSurface committedSurface(){return committedSurface;}
@@ -461,6 +464,7 @@ public final class GameplayMovement {
             if(!GroundCollision.available(false)||!allAir(client.world))throw new IllegalStateException("Gameplay collision cells already occupied");
             if(aerialResume()&&joiningPlayer!=client.player)throw new IllegalStateException("Missing owned aerial join player");
             GroundCollision.install(client.world,surface,false);clientInstalled=true;
+            if(growth!=null)growth.scenery.attach(entity->ready()&&(entity==clientPlayer||entity==serverPlayer));
             if(flight&&joiningPlayer==null)GameplayGlideSafety.install(client.player,surface);
         }
         if(!teleportRequested){
@@ -842,6 +846,7 @@ public final class GameplayMovement {
     public boolean cleanupComplete(){return shutdownPrepared()&&serverReleased.get();}
     public JsonObject evidence(MinecraftClient client){
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_movement_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
+        if(growth!=null)growth.scenery.evidence(j);
         j.addProperty("aerial_join_confirmed",aerialConfirmed);
         j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
         j.add("capture_to_dispatch",dispatchTiming.json());j.add("dispatch_to_direction_tick",sampleTiming.json());

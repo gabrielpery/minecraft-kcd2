@@ -21,6 +21,7 @@ public final class GameplayTerrainAdmissionTests {
         Path root=Files.createTempDirectory("minecome-gameplay-admission-").toRealPath();var save=GameplayWorld.prepare(root.resolve("instance/saves"),root);
         Files.createDirectory(save.directory().resolve("minecome-terrain"));var base=GroundPatch.parse(GameplayTerrainTests.patch(0,0).toString().getBytes(StandardCharsets.UTF_8),true);
         var store=GameplayTerrainStore.open(save,base);var current=store.surface();String world=save.id().toString();var valid=admission(current,id,world,1,0,now);
+        scenery(current,id,world,now);
         var parsed=GameplayTerrainAdmission.parse(valid.toString(),current,id,world,now);check(parsed.expected()==current&&parsed.next().generation()==1&&parsed.next().hasTile(1,0),"Fresh matching next tile produces immutable candidate");
         for(String field:List.of("kind","run","world_id","patch_run","patch_sha256","target_start_filetime")){
             var j=valid.deepCopy();j.addProperty(field,"foreign");reject(()->GameplayTerrainAdmission.parse(j.toString(),current,id,world,now),"Foreign identity refused: "+field);
@@ -91,6 +92,65 @@ public final class GameplayTerrainAdmissionTests {
             check(cancelled.failure()==null&&store.surface().generation()==2&&!Files.exists(cancelledDirectory.resolve("terrain-ack.json")),"Close before apply does not persist or acknowledge uninstalled collision");
         }finally{cancelled.close();}
         System.out.println("GameplayTerrainAdmissionTests: "+checks+" checks passed; no games");
+    }
+    private static void scenery(GroundSurface surface,HudInputProtocol.Identity id,String world,long now)throws Exception{
+        var packet=new JsonObject();packet.addProperty("schema",1);packet.addProperty("kind","minecome_gameplay_scenery_v1");
+        packet.addProperty("run",id.run());packet.addProperty("world_id",world);packet.addProperty("patch_run",surface.run());
+        packet.addProperty("patch_sha256",surface.sha256());packet.addProperty("target_pid",id.targetPid());
+        packet.addProperty("target_start_filetime",Long.toUnsignedString(id.targetStart()));
+        packet.addProperty("sample",7);packet.addProperty("utc_ms",now);
+        var center=new JsonObject();center.addProperty("x",surface.centerX()+1.25);center.addProperty("y",surface.centerY()+3.25);
+        center.addProperty("z",surface.centerZ()+.25);packet.add("center",center);
+        String clear="000".repeat(32);
+        packet.addProperty("lower",new StringBuilder(clear).replace(0,3,"032").replace(24,27,"3e8").replace(48,51,"dac").toString());
+        packet.addProperty("upper",new StringBuilder(clear).replace(12,15,"3e8").replace(72,75,"7d0").toString());
+        String text=packet.toString();
+        var sample=GameplayScenerySample.parse(text,surface,id,world,now);
+        check(sample.sample()==7&&sample.utcMs()==now&&sample.x()==1.25&&sample.y()==64.25&&sample.z()==-3.25,
+                "Scenery feet use the base terrain anchor and native north maps to negative Z");
+        var points=sample.points();check(points.size()==5,"Clear rays produce no collision points");
+        point(points.get(0),1.30,65.10,-3.25);point(points.get(1),1.25,65.10,-4.25);point(points.get(2),-2.25,65.10,-3.25);
+        double diagonal=Math.sqrt(.5);
+        point(points.get(3),1.25+diagonal,65.80,-3.25-diagonal);point(points.get(4),1.25,65.80,-1.25);
+        try{points.clear();throw new AssertionError("Mutable scenery contacts");}catch(UnsupportedOperationException expected){checks++;}
+        var edges=packet.deepCopy();edges.addProperty("lower",clear);edges.addProperty("upper",clear);
+        var edge=edges.getAsJsonObject("center");edge.addProperty("x",surface.centerX()-8196);
+        edge.addProperty("y",surface.centerY()+8196);edge.addProperty("z",surface.centerZ()-256);
+        for(long clock:List.of(now+1500,now-50))
+            check(GameplayScenerySample.parse(edges.toString(),surface,id,world,clock).points().isEmpty(),"Inclusive scenery bounds");
+        for(long clock:List.of(now+1501,now-51))
+            reject(()->GameplayScenerySample.parse(text,surface,id,world,clock),"Stale or future scenery");
+        for(String key:packet.keySet()){
+            var missing=packet.deepCopy();missing.remove(key);
+            reject(()->GameplayScenerySample.parse(missing.toString(),surface,id,world,now),"Missing scenery field "+key);
+        }
+        for(String key:List.of("kind","run","world_id","patch_run","patch_sha256","target_start_filetime")){
+            var changed=packet.deepCopy();changed.addProperty(key,"foreign");
+            reject(()->GameplayScenerySample.parse(changed.toString(),surface,id,world,now),"Foreign scenery identity "+key);
+        }
+        for(String raw:List.of("0","-7","7.0","7e0","\"7\"","null","true","9223372036854775808"))
+            reject(()->GameplayScenerySample.parse(text.replace("\"sample\":7","\"sample\":"+raw),surface,id,world,now),"Invalid scenery sample "+raw);
+        for(String bad:List.of(text+"{}",text.substring(0,text.length()-1),"{\"schema\":1,"+text.substring(1),
+                "{\"unknown\":1,"+text.substring(1),text.replace("\"center\":{","\"center\":{\"z\":1,"),
+                text.replace("\"center\":{","\"center\":{\"w\":1,"),text.replace("\"target_pid\":"+id.targetPid(),"\"target_pid\":1"),
+                text.replace("\"target_start_filetime\":\""+id.targetStart()+"\"","\"target_start_filetime\":"+id.targetStart())))
+            reject(()->GameplayScenerySample.parse(bad,surface,id,world,now),"Malformed scenery packet");
+        for(String axis:List.of("x","y","z")){
+            var bad=edges.deepCopy();var position=bad.getAsJsonObject("center");
+            double value=position.remove(axis).getAsDouble();
+            reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Missing scenery coordinate");
+            position.addProperty(axis,value+(axis.equals("y")?.01:-.01));
+            reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Out-of-range scenery coordinate");
+            position.addProperty(axis,Double.toString(value));
+            reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Quoted scenery coordinate");
+        }
+        for(String ring:List.of("lower","upper"))for(String suffix:List.of("00","0000","001","031","dad","fff","DAC","0g0","+50")){
+            var bad=packet.deepCopy();bad.addProperty(ring,"000".repeat(31)+suffix);
+            reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Invalid scenery "+ring+" ray "+suffix);
+        }
+    }
+    private static void point(GameplayScenerySample.Point p,double x,double y,double z){
+        check(Math.abs(p.x()-x)<1e-10&&Math.abs(p.y()-y)<1e-10&&Math.abs(p.z()-z)<1e-10,"Scenery ray endpoint differs: "+p);
     }
     private static JsonObject admission(GameplayTerrain surface,HudInputProtocol.Identity id,String world,int tx,int tz,long utc)throws IOException{
         String raw=GameplayTerrainTests.patch(tx,tz).toString();var tile=GroundPatch.parse(raw.getBytes(StandardCharsets.UTF_8),true);var j=new JsonObject();

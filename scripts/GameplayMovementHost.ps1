@@ -703,6 +703,11 @@ function Get-GameplayMovementWorker {
             if($lf -ge 0){
                 $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes,0,$lf+1)
                 foreach($m in [regex]::Matches($text,'\[MineComeGameplay(Movement|Blocks|Terrain|Combat|Incoming|Hud)\] (\{[^\r\n]*\})\r?\n')){
+                    if($m.Groups[1].Value -ceq 'Terrain' -and $m.Groups[2].Value.Contains('"event":"scenery"')){
+                        if($TerrainState){Publish-GameplayTerrainScenery $TerrainState $m.Groups[2].Value ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}
+                        if($pendingViewTiming){$pendingViewTiming.ReceiptParseCount++}
+                        continue
+                    }
                     if($m.Groups[2].Length -gt 4096){throw 'Gameplay native receipt exceeded bound.'}
                     $r=ConvertFrom-Json -InputObject $m.Groups[2].Value -Depth 6
                     if($pendingViewTiming){
@@ -1233,10 +1238,11 @@ function Get-GameplayMovementWorker {
     }
 }
 function Start-GameplayMovementHost {
-    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,$Bounds,[switch]$Blocks,[switch]$Explore,[string]$TerrainCacheFile,[switch]$Flight,[switch]$WorldBlocks,[switch]$Combat,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,[switch]$HideNativeVitals,$Exchange=$null)
+    param($Context,[string]$Run,[string]$WorldId,$Patch,[string]$PoseFile,[string]$ViewFile,[long]$ExpiresUtcMs,$Bounds,[switch]$Blocks,[switch]$Explore,[string]$TerrainCacheFile,[switch]$Flight,[switch]$WorldBlocks,[switch]$Combat,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,[switch]$HideNativeVitals,$Exchange=$null,[switch]$Scenery)
     if($Exchange -and (!$WorldBlocks -or $Exchange.Run -cne $Run)){throw 'Gameplay exchange run differs.'}
     if($Combat){$WorldBlocks=$true}
     if($Flight -or $WorldBlocks){$Blocks=$true}
+    if($Scenery -and !$Explore){throw 'Scenery sampling requires an owned exploration session.'}
     if($InitialTerrainRadius -gt 0 -and -not $Explore){throw 'Initial terrain capture requires Explore and its owned terrain cache.'}
     if($Explore){$Blocks=$true;if(-not $TerrainCacheFile){throw 'Explore requires the owned terrain cache path.'}}
     $root=$Context.ProjectRoot
@@ -1256,7 +1262,7 @@ function Start-GameplayMovementHost {
     $probe=New-MineComeProbeRun $Context 'gameplay-movement' (Join-Path $root 'kcd2/gameplay/movement_session.lua') 'GameplayMovementBegin'
     if($HideNativeVitals){$null=New-MineComeProbeRun $Context 'gameplay-hud-visibility' (Join-Path $root 'kcd2/gameplay/hud_session.lua') 'GameplayHudBegin'}
     $evidenceDirectory=Split-Path -Parent $PoseFile
-    $terrainState=if($Explore){New-GameplayTerrainHost -Context $Context -Run $Run -WorldId $WorldId -Patch $Patch -CacheFile $TerrainCacheFile -AdmissionFile (Join-Path $evidenceDirectory 'terrain-admission.json') -AckFile (Join-Path $evidenceDirectory 'terrain-ack.json') -ExpiresUtcMs $ExpiresUtcMs -InitialTerrainRadius $InitialTerrainRadius}else{$null}
+    $terrainState=if($Explore){New-GameplayTerrainHost -Context $Context -Run $Run -WorldId $WorldId -Patch $Patch -CacheFile $TerrainCacheFile -AdmissionFile (Join-Path $evidenceDirectory 'terrain-admission.json') -AckFile (Join-Path $evidenceDirectory 'terrain-ack.json') -ExpiresUtcMs $ExpiresUtcMs -InitialTerrainRadius $InitialTerrainRadius -Scenery:$Scenery}else{$null}
     $blocksState=if($Blocks -and -not $WorldBlocks){New-GameplayBlocksHost -Context $Context -Run $Run -WorldId $WorldId -Patch $Patch -SnapshotFile (Join-Path $evidenceDirectory 'gameplay-blocks.json') -ExpiresUtcMs $ExpiresUtcMs -TerrainState $terrainState}else{$null}
     $identity=[pscustomobject]@{Run=$Run;WorldId=$WorldId;Pid=$Context.GamePid;Start=$Context.GameStartedUtc.ToFileTimeUtc().ToString();PatchRun=$Patch.Run;PatchHash=$Patch.Hash}
     if($WorldBlocks){

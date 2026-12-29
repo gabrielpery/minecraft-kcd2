@@ -6,6 +6,7 @@ param(
  [Parameter(ParameterSetName='Live')][switch]$Effects,
  [Parameter(ParameterSetName='Live')][switch]$Circuit,
  [Parameter(ParameterSetName='Live')][switch]$MeasureStarts,
+ [Parameter(ParameterSetName='Live')][switch]$Scenery,
  [Parameter(ParameterSetName='Live')][switch]$FileBridge,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
  [Parameter(ParameterSetName='Live')][string]$JavaHome='C:/Program Files/Java/jdk-24',
@@ -213,7 +214,7 @@ if($PSCmdlet.ParameterSetName -eq 'Verify'){
  $instance=Join-Path $root ('runtime/gameplay/travel-'+[guid]::NewGuid().ToString('N'))
  $saved=$null
  & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $instance `
-    -JavaHome $JavaHome -WorldBlocks -Explore -ScriptedWorld -TravelMetres $Metres -GameplaySounds:$Effects -FileBridge:$FileBridge | ForEach-Object {
+    -JavaHome $JavaHome -WorldBlocks -Explore -Scenery:$Scenery -ScriptedWorld -TravelMetres $Metres -GameplaySounds:$Effects -FileBridge:$FileBridge | ForEach-Object {
     if($_ -match '^GAMEPLAY_READY run=([a-f0-9]{32}) stop_file=(.+)$'){
         $id=$Matches[1];$dir=Split-Path -Parent $Matches[2]
         Test-MineComeTravelView $probe $dir $id
@@ -252,6 +253,12 @@ if($hostState.Failure -or !$hostState.ResourcesClosed -or $hostState.Terminal.ru
    $hostState.Terminal.result -cne 'explicit_stop' -or !$hostState.Terminal.timers_cancelled -or !$hostState.Terminal.camera_restored -or
    $hostState.Terrain.CoverageDigest -cne $m.terrain_digest -or !$hostState.Terrain.CleanupComplete -or
    $hostState.Terrain.TileCount -ne $m.terrain_tiles){throw 'KCD motion, terrain digest or cleanup differs.'}
+if($Scenery -or $hostState.Terrain.PSObject.Properties['ScenerySamples']){
+    if($hostState.Terrain.ScenerySamples -lt 2 -or $m.scenery_samples -lt 2 -or $m.scenery_samples -gt $hostState.Terrain.ScenerySamples){
+        throw 'Missing paired native scenery samples.'
+    }
+    Write-Output "KCD_STATIC_SCENERY published=$($hostState.Terrain.ScenerySamples) accepted=$($m.scenery_samples) host_refusals=$($hostState.Terrain.SceneryRefusals) guest_refusals=$($m.scenery_refusals) contact_steps=$($m.scenery_steps)"
+}
 $hasCircuit=$Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))
 $commandRequest=Join-Path $saved 'travel-command.request'
 $hasCommands=Test-Path -LiteralPath $commandRequest
