@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -61,7 +61,7 @@ function Invoke-MineComeGameplayScenario {
    $tile|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath (Join-Path $directory "trail-$i.json") -Encoding utf8NoBOM
   }
  }
- if($Phase -ceq 'travel'){
+ if($Phase -cin 'travel','waypoint'){
   # Raise one vertex away from spawn. The four-corner average of
   # (-2,1) now gives an uneven column at Y=64.1175.
   $vertex=@($capture.points|Where-Object {$_.x -eq 118 -and $_.y -eq 2038})

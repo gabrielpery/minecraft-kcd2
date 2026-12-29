@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-29
 
+## Waypoints in Play
+
+`Test-GameplayWaypoint.ps1` saved three named positions through
+Minecraft chat. It rejected a duplicate, visited the original, added
+a stone over another mark and reloaded at Y 64.1175. The reopened
+world retained the names and started with guidance off. Visiting the
+blocked mark left the player at home and preserved the previous trip.
+After mining the obstruction the visit succeeded. The two sessions
+completed eight trips with matching departure and arrival receipts.
+
+The HUD showed 764 guide pixels while tracking, zero in inventory,
+440 on arrival and zero after turning guidance off. This is a real
+Minecraft capture. Check the position below the KCD2 compass in a
+future paired run. The guide is a straight bearing, without pathfinding.
+
+Storage uses Yarn 1.21.1+build.3 `DataCommandStorage.get/set` under
+`minecome:waypoints`. All writes run on the integrated server.
+Visits pass through the existing Play teleport code. The movement
+suite covers malformed and foreign storage, name collisions, capacity,
+wrapped yaw, vertical differences and removal of the active mark.
+
 ## Wooden signs
 
 `Test-GameplaySign.ps1` opened the real sign editor in Survival.

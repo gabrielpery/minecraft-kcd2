@@ -193,6 +193,27 @@ public final class GameplayMovement {
                     net.minecraft.text.Text.literal("Wait for your world to be ready.")).create();
         return blocks;
     }
+    private final GameplayWaypointGuide waypointGuide=new GameplayWaypointGuide();
+    GameplayWaypoints waypoints(ServerPlayerEntity player)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        commandBlocks(player);
+        return GameplayWaypoints.decode(server.getDataCommandStorage().get(GameplayWaypoints.ID),save.id(),player.getUuid());
+    }
+    Vec3d waypointPosition(ServerPlayerEntity player)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        var pos=player.getPos();
+        String reason=travelOriginRefusal(player,player.getServerWorld());
+        if(reason==null)reason=GameplayCommandTravel.refusal(player,committedSurface,blocks,pos);
+        if(reason!=null)throw GameplayWaypoints.error(reason);
+        return pos;
+    }
+    void selectWaypoint(ServerPlayerEntity player,GameplayWaypoints.Point point)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+        commandBlocks(player);waypointGuide.select(point);
+    }
+    void removedWaypoint(String name){waypointGuide.removed(name);}
+    public String waypointHint(MinecraftClient client){
+        if(!waypointGuide.active()||!authority||!ready()||client.player==null||client.player!=clientPlayer||
+                client.world!=clientWorld||!client.player.isAlive()||travel!=null||deathAnchor!=null||respawnStep!=null)return null;
+        return waypointGuide.text(client.player.getPos(),client.player.getYaw());
+    }
     String survey(ServerPlayerEntity player,String kind)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
         return commandBlocks(player).survey(player,kind);
     }

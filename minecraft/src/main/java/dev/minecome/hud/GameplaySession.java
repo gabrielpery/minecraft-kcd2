@@ -69,7 +69,7 @@ public final class GameplaySession {
     private final java.util.List<java.util.function.Consumer<HudReadback.Completed>> captureObservers=new java.util.ArrayList<>();
     private HudLayerPixels.ReadbackPool readbackPool;
     private HudInputReader input;
-    private long travelHintFrames;
+    private long travelHintFrames,waypointFrames;
     private GameplayPreload preload;
     private boolean startupHint;
     private long controlsAt,startupHintFrames,startupReadyFrames;
@@ -292,7 +292,7 @@ public final class GameplaySession {
             });
             // Fabric rendering v1 5.2.1+f44c2eea19, InGameHudMixin:30-32
             // dispatches after the vanilla HUD and before the guest capture.
-            if(session.movementMode&&Boolean.getBoolean("minecome.gameplayExplore"))
+            if(session.movementMode&&(session.worldBlocksMode||Boolean.getBoolean("minecome.gameplayExplore")))
                 net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(
                         (context,ticks)->session.drawTravelHint(context));
             ClientTickEvents.START_CLIENT_TICK.register(session::beforeTick);
@@ -340,17 +340,23 @@ public final class GameplaySession {
             startup=text!=null;
             if(inputArmedSeen&&!startup)startupHint=false;
         }
-        if(text==null)return;
+        boolean waypoint=text==null;
         var client=MinecraftClient.getInstance();
+        if(waypoint){
+            text=controller==null?null:controller.waypointHint(client);
+            if(text==null)return;
+        }
         if(!owns(client)||client.options.hudHidden||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return;
-        int x=context.getScaledWindowWidth()/2,y=Math.max(5,context.getScaledWindowHeight()-94);
+        int x=context.getScaledWindowWidth()/2;
+        int y=waypoint?Math.max(28,context.getScaledWindowHeight()/12):Math.max(5,context.getScaledWindowHeight()-94);
         int half=(client.textRenderer.getWidth(text)+1)/2+5;
         context.fill(x-half,y-3,x+half,y+client.textRenderer.fontHeight+2,0xB0101010);
-        context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,startup&&inputArmedSeen?0xFFC2FFC5:0xFFFFE6A8);
+        context.drawCenteredTextWithShadow(client.textRenderer,text,x,y,waypoint?0xFF8DEEE4:startup&&inputArmedSeen?0xFFC2FFC5:0xFFFFE6A8);
         if(startup){
             startupHintFrames++;
             if(inputArmedSeen)startupReadyFrames++;
-        }else travelHintFrames++;
+        }else if(waypoint)waypointFrames++;
+        else travelHintFrames++;
     }
     static String startupMessage(boolean active,long elapsed){
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
@@ -1417,6 +1423,7 @@ public final class GameplaySession {
         if(motion!=null)e.add("movement",motion);
         if(respawn!=null)e.add("respawn",respawn.evidence());
         e.addProperty("travel_hint_frames",travelHintFrames);
+        e.addProperty("waypoint_frames",waypointFrames);
         if(blocks!=null)e.add("blocks",blocks.evidence(client));
         e.addProperty("blocks_enabled",blocksMode);
         e.addProperty("chat_enabled",chatMode);

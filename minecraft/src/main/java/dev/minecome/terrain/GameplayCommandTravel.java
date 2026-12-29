@@ -10,6 +10,8 @@ import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import dev.minecome.hud.GameplaySession;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.command.argument.ColumnPosArgumentType;
+import net.minecraft.command.CommandSource;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.ColumnPos;
@@ -37,6 +39,16 @@ public final class GameplayCommandTravel {
                 query.then(literal(kind).executes(ctx->survey(ctx.getSource(),kind)));
             dispatcher.register(literal("minecome")
                 .then(query)
+                .then(literal("mark").then(argument("name",StringArgumentType.word()).executes(ctx->
+                    waypoint(ctx.getSource(),WaypointAction.MARK,StringArgumentType.getString(ctx,"name")))))
+                .then(literal("marks").executes(ctx->waypoint(ctx.getSource(),WaypointAction.LIST,null)))
+                .then(literal("unmark").then(savedName().executes(ctx->
+                    waypoint(ctx.getSource(),WaypointAction.REMOVE,StringArgumentType.getString(ctx,"name")))))
+                .then(literal("track").then(savedName().executes(ctx->
+                    waypoint(ctx.getSource(),WaypointAction.TRACK,StringArgumentType.getString(ctx,"name")))))
+                .then(literal("untrack").executes(ctx->waypoint(ctx.getSource(),WaypointAction.STOP,null)))
+                .then(literal("visit").requires(source->source.hasPermissionLevel(2)).then(savedName().executes(ctx->
+                    waypoint(ctx.getSource(),WaypointAction.VISIT,StringArgumentType.getString(ctx,"name")))))
                 .then(literal("encounters").requires(source->source.hasPermissionLevel(2))
                     .executes(ctx->encounters(ctx.getSource(),null))
                     .then(literal("status").executes(ctx->encounters(ctx.getSource(),null)))
@@ -54,6 +66,52 @@ public final class GameplayCommandTravel {
                 .then(literal("back").requires(source->source.hasPermissionLevel(2))
                     .executes(ctx->jump(ctx.getSource(),null))));
         });
+    }
+    private static com.mojang.brigadier.builder.RequiredArgumentBuilder<ServerCommandSource,String> savedName(){
+        return argument("name",StringArgumentType.word()).suggests((ctx,builder)->{
+            var source=ctx.getSource();var owner=GameplaySession.commandMovement();
+            if(owner==null||!source.getServer().isOnThread())return builder.buildFuture();
+            try{
+                return CommandSource.suggestMatching(owner.waypoints(source.getPlayerOrThrow()).names().stream(),builder);
+            }catch(CommandSyntaxException unavailable){return builder.buildFuture();}
+        });
+    }
+
+    private enum WaypointAction { MARK, LIST, REMOVE, TRACK, STOP, VISIT }
+    private static int waypoint(ServerCommandSource source,WaypointAction action,String name)throws CommandSyntaxException{
+        var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();
+        if(owner==null||!owner.ready()||source.getWorld()!=player.getServerWorld())
+            throw GameplayWaypoints.error("Wait for the captured Overworld.");
+        String answer;
+        if(action==WaypointAction.STOP){
+            owner.selectWaypoint(player,null);answer="Waypoint guide off.";
+        }else{
+            var book=owner.waypoints(player);
+            switch(action){
+                case LIST->answer=book.names().isEmpty()?"No waypoints. Save one with /minecome mark home.":
+                        "Waypoints ("+book.names().size()+"/"+GameplayWaypoints.LIMIT+")  "+String.join(", ",book.names());
+                case MARK->{
+                    var point=book.mark(name,owner.waypointPosition(player));
+                    book.save(player.getServer().getDataCommandStorage());
+                    answer="Marked "+point.name()+" at "+coordinates(point.pos())+". Use /minecome track "+point.name()+".";
+                }
+                case REMOVE->{
+                    var point=book.remove(name);
+                    book.save(player.getServer().getDataCommandStorage());
+                    owner.removedWaypoint(point.name());
+                    answer="Removed waypoint "+point.name()+".";
+                }
+                case TRACK->{
+                    var point=book.get(name);
+                    owner.selectWaypoint(player,point);
+                    answer="Tracking "+point.name()+" at "+coordinates(point.pos())+". Use /minecome untrack to stop.";
+                }
+                case VISIT->{return jump(source,owner,player,book.get(name).pos());}
+                default->throw new IllegalStateException("Unexpected waypoint operation");
+            }
+        }
+        source.sendFeedback(()->Text.literal(answer),false);
+        return 1;
     }
     private static int encounters(ServerCommandSource source,Boolean enabled)throws CommandSyntaxException{
         var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();
@@ -79,7 +137,10 @@ public final class GameplayCommandTravel {
         var owner=GameplaySession.commandMovement();
         if(owner==null||!owner.ready()||source.getWorld()!=player.getServerWorld())
             throw new SimpleCommandExceptionType(Text.literal("Wait for the captured Overworld.")).create();
-        var to=owner.travelDestination(column);
+        return jump(source,owner,player,owner.travelDestination(column));
+    }
+    private static int jump(ServerCommandSource source,GameplayMovement owner,ServerPlayerEntity player,Vec3d to)
+            throws CommandSyntaxException{
         // Yarn 1.21.1+build.3 ServerPlayerEntity.teleport, bytes 34 and 77,
         // adds the normal ticket and sends requestTeleport for this world.
         if(!owner.commandTeleport(player,player.getServerWorld(),to,()->player.teleport(player.getServerWorld(),

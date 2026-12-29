@@ -15,6 +15,7 @@ public final class GameplayMovementTests {
     private static void invalid(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(IllegalArgumentException expected){checks++;}}
     private interface Action{void run()throws Exception;}
     public static void main(String[] args)throws Exception{
+        checks+=GameplayWaypointTests.run();
         var atRest=new GameplayBoundary.Motion(0,64,0,0,0,0,true);
         var firstMove=new GameplayBoundary.Motion(.098,64,0,.05,0,0,true);
         var start=new GameplayMovement.StartRequest(1000,1_000_000_000L,atRest);

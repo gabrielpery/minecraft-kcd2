@@ -618,6 +618,33 @@ server with a disposable save. On a fresh supported KCD2 world, add
 -Metres 96 -MeasureStarts` to check both cameras after landing and
 return. Run the circuit check separately.
 
+### Waypoints
+
+Save up to 32 places per MineCome world. Stand still on a safe, dry
+surface to mark your exact position. Use a short name (1–24 letters or
+digits, with hyphens and underscores allowed after the first character).
+Names ignore case. A duplicate name leaves the original position intact.
+
+| Command | What happens |
+| --- | --- |
+| `/minecome mark home` | Save your position as `home`. |
+| `/minecome marks` | List the names in this save. |
+| `/minecome track home` | Show distance and direction while you travel. |
+| `/minecome untrack` | Hide the guide. The saved location remains. |
+| `/minecome visit home` | Teleport to the saved position if allowed. |
+| `/minecome unmark home` | Delete this name and stop tracking it. |
+
+The guide below the compass shows horizontal distance, a compass
+heading and how far to turn. It also shows height differences of
+three metres or more. Follow the indicated direction around obstacles.
+The guide hides while you use a menu. Start tracking again after a
+restart.
+
+Only `visit` requires teleport permission. It uses the same checks as
+other Play trips. If the destination is far away, track it on foot
+until Minecraft has loaded the area. Clear any new obstruction before
+visiting. A successful visit works with `/minecome back`.
+
 ## Throwing items
 
 Right-click once with a snowball, egg, splash potion or bottle o' enchanting in

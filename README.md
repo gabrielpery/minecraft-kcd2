@@ -203,6 +203,11 @@ commands, text editing, movement suppression and saved game mode/inventory.
 An automated live KCD2 check also typed and submitted `/gamemode survival` through
 the native bridge. Minecraft confirmed the command and displayed the hearts and hunger bars.
 
+Save [waypoints](docs/GAMEPLAY_SESSION.md#waypoints) with
+`/minecome mark home`. Use `/minecome track home` for a distance
+and direction guide, or `/minecome visit home` to return to a clear,
+loaded destination. Names survive a restart.
+
 In Play, stand still on dry ground and use
 [`/minecome where`, `/minecome ground X Z` and `/minecome back`](docs/GAMEPLAY_SESSION.md#travel-commands-in-play)
 to find your coordinates, land on captured terrain and return. Minecraft
