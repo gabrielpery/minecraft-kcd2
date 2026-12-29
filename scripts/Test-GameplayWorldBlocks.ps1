@@ -46,6 +46,10 @@ try{
    if($capture.file -cne ('world-blocks-'+$capture.stage+'.png') -or -not (Test-Path -LiteralPath $file -PathType Leaf) -or
     (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $capture.sha256 -or $capture.metadata.world_id -cne $session.world_id -or
     $capture.metadata.world_blocks_fixture_stage -cne $capture.stage){throw 'World model PNG bytes/identity differ.'}
+   if($phase -ceq 'world-blocks' -and $capture.stage -cin @('outline_stale','outline_hover')){
+    $raw=Get-Item -LiteralPath (Join-Path $result[0].EvidenceDirectory ('world-blocks-'+$capture.stage+'.raw'))
+    if($raw.Length -ne (12L*$capture.width*$capture.height) -or (Get-FileHash -LiteralPath $raw.FullName).Hash.ToLowerInvariant() -cne $capture.outline_layers_sha256){throw 'Outline replay layers differ from the captured Minecraft frame.'}
+   }
    $inventory=$capture.stage -ceq 'inventory'
    if([bool]$capture.metadata.hand_pass_rendered -eq $inventory -or $capture.metadata.screen -ne $(if($inventory){1}else{0}) -or
     $capture.metadata.screen_kind -cne $(if($inventory){'CreativeInventoryScreen'}else{'none'})){throw 'Inventory did not hide hands/restore the world view.'}

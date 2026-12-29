@@ -884,6 +884,97 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
   if(capacity)check(s.recent_sharp>.97&&s.recent_aligned>.85,"recent turning view holds sharp checker edges");
  }
 }
+// Reproject the same real Minecraft scene twice. The only world change is a
+// stale or live crosshair. The HUD plane is omitted to isolate the wireframe.
+void replay_outline(effect &e,const std::filesystem::path &stale,const std::filesystem::path &hover,float fov){
+    using namespace minecome::host_depth;
+    check(std::isfinite(fov)&&fov>.05f&&fov<3.f,"bounded guest field of view");
+    const auto n=e.width*e.height;
+    const auto read=[&](const std::filesystem::path &file){
+        const auto length=e.atlas.size()*sizeof(std::uint32_t);
+        check(std::filesystem::is_regular_file(file)&&std::filesystem::file_size(file)==length,"three exact outline planes");
+        std::vector<std::uint8_t> raw(length);
+        std::ifstream input(file,std::ios::binary);
+        check(bool(input.read(reinterpret_cast<char*>(raw.data()),length)),"complete outline capture");
+        minecome::hud::stream::depth_check depth{};
+        check(minecome::hud::stream::decode_bottom_up(raw,
+            std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(e.atlas.data()),length),depth)&&
+            depth!=minecome::hud::stream::depth_check::invalid,"valid world depth");
+        std::fill_n(e.atlas.begin(),n,0u);
+        return e.atlas;
+    };
+    const auto off=read(stale),on=read(hover);
+    const float ty=std::tan(fov*.5f),tx=ty*e.width/e.height;
+    const auto metres=[](std::uint32_t bits){
+        float d;std::memcpy(&d,&bits,sizeof(d));
+        return d>0.f&&d<1.f?.05f*512.f/(512.f-d*(512.f-.05f)):0.f;
+    };
+    const auto light=[](std::uint32_t rgba){
+        return int((54*(rgba&255)+183*((rgba>>8)&255)+19*((rgba>>16)&255)+128)>>8);
+    };
+    struct stroke {vec3 point;bool bright;};
+    std::vector<stroke> strokes;
+    // Find high-contrast changes over the existing solid block, never the
+    // silhouette against transparent sky or an unrelated change in depth.
+    for(unsigned i=0;i<n;++i){
+        const auto a=off[n+i],b=on[n+i];
+        if((a>>24)<240||(b>>24)<192||a==b)continue;
+        const float d=metres(on[2*n+i]),before=metres(off[2*n+i]);
+        if(d<.6f||d>6.f||std::abs(d-before)>.03f)continue;
+        const int old=light(a),now=light(b);
+        if(!(now<=72&&old-now>=20)&&!(now>=160&&now-old>=40))continue;
+        const float x=2*((i%e.width+.5f)/e.width)-1,y=1-2*((i/e.width+.5f)/e.height);
+        strokes.push_back({{x*d*tx,d,y*d*ty},now>=160});
+    }
+    const auto white=std::count_if(strokes.begin(),strokes.end(),[](const stroke &s){return s.bright;});
+    std::cout<<"OUTLINE_SOURCE dark="<<strokes.size()-white<<" bright="<<white<<'\n';
+    check(white>=40&&strokes.size()-white>=40,"both wireframe strokes present");
+    const auto run=[&](float yaw,float pitch,float slide){
+        const float sy=std::sin(yaw),cy=std::cos(yaw),sp=std::sin(pitch),cp=std::cos(pitch);
+        const vec3 right{cy,-sy,0},forward{sy*cp,cy*cp,sp},up{-sy*sp,-cy*sp,cp};
+        e.defaults();
+        e.f("McWarpSourceTanHalf",{tx,ty});
+        e.f("McWarpClipX",{1/tx,0,0,0});e.f("McWarpClipY",{0,1/ty,0,0});
+        e.set("McWarpTargetRight",right.data(),12);e.set("McWarpTargetForward",forward.data(),12);
+        e.set("McWarpTargetUp",up.data(),12);e.f("McWarpTargetOrigin",{slide,0,0});
+        const auto draw=[&](const auto &frame){
+            e.atlas=frame;e.compact=false;e.rotation(slide==0);
+            if(slide!=0&&e.bounds().compact())e.compact_pass();
+            return e.render();
+        };
+        std::fill(e.host_depth.begin(),e.host_depth.end(),1.f);
+        const auto before=draw(off),after=draw(on);
+        const int w=int(e.output_width),h=int(e.output_height);
+        unsigned total[2]{},match[2]{};
+        for(auto edge:strokes){
+            edge.point[0]-=slide;
+            const float z=dot(edge.point,forward);
+            if(z<=0)continue;
+            const int x=int((.5f+.5f*dot(edge.point,right)/(tx*z))*w);
+            const int y=int((.5f-.5f*dot(edge.point,up)/(ty*z))*h);
+            if(x<1||y<1||x>=w-1||y>=h-1)continue;
+            ++total[edge.bright];bool found=false;
+            // At most one output pixel of rasterisation error is allowed.
+            for(int v=y-1;v<=y+1&&!found;++v)for(int u=x-1;u<=x+1;++u){
+                const auto a=before[v*w+u],b=after[v*w+u];
+                const float delta=(54*(b.r-a.r)+183*(b.g-a.g)+19*(b.b-a.b))/256;
+                if(edge.bright?delta>.14f:delta<-.06f){found=true;break;}
+            }
+            if(found)++match[edge.bright];
+        }
+        std::fill(e.host_depth.begin(),e.host_depth.end(),100.f/99.9f-10.f/99.9f/.5f);
+        const auto hidden=draw(on);
+        const auto leaks=std::count_if(hidden.begin(),hidden.end(),[](pixel p){return !same(p,background);});
+        std::cout<<"OUTLINE_TARGET yaw="<<yaw<<" pitch="<<pitch<<" slide="<<slide
+                 <<" dark="<<match[0]<<'/'<<total[0]<<" bright="<<match[1]<<'/'<<total[1]<<" leaks="<<leaks<<'\n';
+        for(int tone:{0,1})check(total[tone]>=40&&match[tone]*10>=total[tone]*9,"projected outline matches the visible block");
+        check(leaks==0,"no wireframe or block behind nearer scenery");
+    };
+    run(0,0,0);run(.3f,.12f,0);run(-.3f,-.12f,0);
+    run(.24f,-.1f,.075f);run(-.24f,.1f,-.075f);
+    std::cout<<"OUTLINE_REPLAY_PASS views=5 width="<<e.output_width<<" height="<<e.output_height<<'\n';
+}
+
 void gpu_cases(effect &e){
  const unsigned w=e.width;const float shift=40*e.tanx/w;
  e.clear();e.patch(32,18,4,4,10,red8);const auto identity=e.render();check(count(identity,red)==16,"identity preserves all16 source pixels");hud(identity,w);const float baseline=centroid(identity,w,red);
@@ -1085,6 +1176,12 @@ void hardware_benchmark(const std::filesystem::path &path){
 }
 int wmain(int argc,wchar_t **argv){try{
  if(argc==2&&std::wstring(argv[1])==L"--clock-timing"){clock_compare();return 0;}
+ if(argc==6&&std::wstring_view(argv[2])==L"--outline"){
+  const auto fx=std::filesystem::absolute(argv[1]);
+  check(std::filesystem::is_regular_file(fx)&&std::filesystem::file_size(fx)<1024*1024,"bounded actual shader source");
+  effect e(fx,1280,720,true,D3D_DRIVER_TYPE_WARP,false,2);
+  replay_outline(e,argv[3],argv[4],std::stof(argv[5]));return 0;
+ }
  if(argc==5&&std::wstring(argv[2])==L"--hardware-compare"){
   hardware_compare(std::filesystem::absolute(argv[1]),std::filesystem::absolute(argv[3]),argv[4]);return 0;
  }

@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-29
 
+## Selection outline in the world compositor
+
+`Test-GameplayWorldBlocks.ps1` saved the raw colour and depth layers from
+a matching stale and live aim at an oak log in Minecraft. The visible edge
+had 904 paired light and dark samples, zero after an obstruction or miss,
+and 904 again after a save and reopen.
+
+Run `scripts/Test-GameplayOutlineReplay.ps1 -EvidenceDirectory <world-blocks run root>`
+with the Release `minecome_world_reprojection_tests` target. The production
+shader on D3D11 WARP matched every in-frame reference sample to within
+one output pixel at 2560×1440. The five views included two opposing
+camera turns and two lateral steps while turning. A synthetic surface
+at 0.5 m hid all five views without leaks. Passing the stale frame twice
+failed as expected. All 53 native tests passed. This replay uses real
+guest layers and simulated host depth. A fresh live Play run is pending.
+
 ## First movement between camera requests
 
 The mapped worker can now tag a solo, server-confirmed first step when

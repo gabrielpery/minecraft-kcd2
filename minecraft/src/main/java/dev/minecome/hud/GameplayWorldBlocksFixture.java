@@ -215,6 +215,13 @@ public final class GameplayWorldBlocksFixture {
     private void outlinePixels(Sample sample,byte[] rgba,JsonObject proof)throws Exception{
         String name=sample.stage();if(!name.startsWith("outline_")&&!name.equals("restored"))return;
         var frame=sample.frame();var v=sample.view();var view=new JsonObject();view.add("origin",json(v.origin()));view.add("forward",json(v.forward()));view.add("up",json(v.up()));view.addProperty("fov",v.verticalFovRadians());proof.add("outline_view",view);
+        // Retain only the controlled A/B pair, off the render thread, for the
+        // D3D11 test of the installed effect's rotation and translated paths.
+        if(expected==null&&(name.equals("outline_stale")||name.equals("outline_hover"))){
+            var layers=frame.layersBottomUp();HudLayerPixels.require(layers,frame.width(),frame.height());
+            Files.write(directory.resolve("world-blocks-"+name+".raw"),layers,StandardOpenOption.CREATE_NEW);
+            proof.addProperty("outline_layers_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(layers)));
+        }
         if(name.equals("outline_stale")){outlineBaseline=rgba.clone();outlineWidth=frame.width();outlineHeight=frame.height();outlineMask=edgeMask(v,sample.outlineCell(),outlineWidth,outlineHeight);}
         if(outlineBaseline==null||outlineWidth!=frame.width()||outlineHeight!=frame.height())throw new IllegalStateException("Missing/mismatched outline baseline");
         long edges=0,changed=0,darkened=0;var digest=MessageDigest.getInstance("SHA-256");
