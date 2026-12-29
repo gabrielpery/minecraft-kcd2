@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-29
 
+## Repeated movement input reads
+
+A Play input poll used to rebuild all 64 retained events even when
+only the camera changed. The reader now validates every header, compares
+the already-consumed bytes against a private snapshot and parses each
+new event. Any change to the retained part triggers a full check. The
+reader reuses its acknowledgement buffer. No allowances changed for
+timing, ring capacity, activation or process identity.
+
+In a warm JDK 24 replay with one W event every 50 reads, the median
+cost per poll went from 509 to 118 ns and allocation from 3,354 to
+116 bytes. The replay used 21 batches of 10,000 polls per case. With
+a new event on every read it went from 548 to 169 ns. Measurements
+cover Java decoding alone. They do not predict end-to-end camera delay.
+
+The Win32 test delivered 70 events in order across a wrap, updated
+the camera without replaying a key and verified all acknowledgement
+fields at shutdown. The input, stream and gameplay wire suites passed
+963, 873 and 13,984 checks respectively.
+
 ## Waypoints in Play
 
 `Test-GameplayWaypoint.ps1` saved three named positions through

@@ -143,10 +143,55 @@ public final class HudStreamTests {
                 },"updated guest ACK");
                 check(reader.poll()==null,"camera feedback creates no input event");
             }
-            reader.acknowledge(new HudInputReader.Acknowledgement(0,System.currentTimeMillis(),2,0,1));
+            // Keep the same reader and mapping. Fill the ring, commit a
+            // second batch across the wrap, then change only the view.
+            long delivered=0;
+            var records=ByteBuffer.allocate(HudInputProtocol.MAPPING_BYTES-256).order(ByteOrder.LITTLE_ENDIAN);
+            for(int added:new int[]{64,6,0}){
+                long stamp=System.currentTimeMillis();
+                long end=delivered+added;
+                for(long seq=delivered+1;seq<=end;seq++){
+                    int off=(int)((seq-1)%64)*40;
+                    records.putLong(off,seq).putLong(off+8,stamp).putInt(off+16,(seq&1)==1?1:2).putInt(off+20,'W');
+                }
+                b.putLong(80,end).putLong(88,stamp).putInt(100,64).putLong(108,stamp);
+                b.putShort(116,(short)(added==0?32767:-32767));
+                check(api.WaitForSingleObject(mutex,100)==WinBase.WAIT_OBJECT_0,"ring test writer lock");
+                try{
+                    view.write(0,b.array(),0,128);
+                    view.write(256,records.array(),0,records.capacity());
+                }finally{api.ReleaseMutex(mutex);}
+                var events=new java.util.ArrayList<HudInputProtocol.Event>();
+                waitFor(()->{
+                    HudInputProtocol.Event event;
+                    while((event=reader.poll())!=null)events.add(event);
+                    var orientation=reader.orientation();
+                    return events.size()==added&&orientation!=null&&orientation.capturedUtcMs()==stamp&&
+                            orientation.fx()==(added==0?1:-1);
+                },"reader consumed exactly the new input and camera");
+                for(var event:events){
+                    delivered++;
+                    check(event.sequence()==delivered&&event.code()=='W'&&event.kind()==((delivered&1)==1?1:2)&&
+                            event.capturedUtcMs()==stamp,"ordered W press and release");
+                }
+                int screen=added==0?0:2,selected=added==0?0:8;
+                long ack=System.currentTimeMillis();
+                reader.acknowledge(new HudInputReader.Acknowledgement(end,ack,1,screen,selected));
+                waitFor(()->{
+                    if(api.WaitForSingleObject(mutex,100)!=WinBase.WAIT_OBJECT_0)return false;
+                    try{return view.getLong(128)==end&&view.getLong(136)==ack&&view.getInt(144)==1&&
+                            view.getInt(148)==screen&&view.getInt(152)==selected;}
+                    finally{api.ReleaseMutex(mutex);}
+                },"all fields in the reused ACK buffer were updated");
+                check(!reader.hasEvents(),"camera refresh cannot replay consumed W");
+            }
+            reader.acknowledge(new HudInputReader.Acknowledgement(70,System.currentTimeMillis(),2,0,1));
             reader.close();
             waitFor(reader::isFinished,"camera reader shutdown");
-            check(reader.orientation()==null&&reader.closedAcknowledgementPublished()&&reader.cleanupComplete()&&view.getInt(144)==2,"camera discarded on acknowledged clean close");
+            check(reader.orientation()==null&&reader.closedAcknowledgementPublished()&&reader.cleanupComplete()&&
+                    view.getLong(128)==70&&view.getInt(144)==2&&view.getInt(148)==0&&view.getInt(152)==1,
+                    "camera discarded on acknowledged clean close");
+            for(int i=156;i<256;i++)check(view.getByte(i)==0,"reserved ACK byte "+i);
         }finally{
             reader.close();
             if(view!=null)api.UnmapViewOfFile(view);

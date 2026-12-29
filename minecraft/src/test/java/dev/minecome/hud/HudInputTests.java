@@ -206,6 +206,60 @@ public final class HudInputTests {
         rejects(() -> HudInputProtocol.decode(one, ID, 0, EXPIRES, 1), "lease expires at exact deadline");
     }
 
+    private static void incrementalPolls() {
+        var decoder=new HudInputProtocol.Decoder(ID,true,true,true,true);
+        byte[] bytes=decoder.bytes;
+        long last=0;
+        System.arraycopy(mapping(0,1),0,bytes,0,bytes.length);
+        buffer(bytes).put(7,(byte)'6').putInt(8,6);
+        for(int n=1;n<=196;n++){
+            buffer(bytes).putLong(80,n).putInt(100,Math.min(n,64));
+            record(bytes,n,NOW,1,'W',0,0,0);
+            var expected=HudInputProtocol.decode(bytes,ID,last,NOW,1,true,true,true,true);
+            check(decoder.poll(last,NOW,1).equals(expected),"Ordered rolling window "+n);
+            last=n;
+            check(decoder.poll(last,NOW,1).events().isEmpty(),"Idle repeat "+n);
+        }
+        // Acknowledgement, orientation and heartbeat never use past bytes.
+        var b=buffer(bytes);
+        b.putInt(104,0x3156434d).putLong(108,NOW).putShort(116,Short.MAX_VALUE).putShort(124,Short.MAX_VALUE);
+        check(decoder.poll(196,NOW,1).orientation().fx()==1,"Camera changes without input");
+        check(decoder.poll(196,NOW+101,1).orientation()==null,"Same camera expires");
+        rejects(()->decoder.poll(196,NOW+251,1),"history cannot extend heartbeat");
+        b.putLong(128,197).putLong(136,NOW).putInt(144,1);
+        rejects(()->decoder.poll(196,NOW,1),"acknowledgement beyond retained history");
+        b.putLong(128,196).putInt(148,3);
+        rejects(()->decoder.poll(196,NOW,1),"changed screen mode");
+        b.putInt(148,0).putInt(156,1);
+        rejects(()->decoder.poll(196,NOW,1),"reserved guest byte");
+        b.putInt(156,0).putShort(124,Short.MIN_VALUE);
+        rejects(()->decoder.poll(196,NOW,1),"bad camera during idle poll");
+        b.putShort(124,Short.MAX_VALUE);
+        // Damage every old slot in turn. Never treat a failed poll as proof.
+        for(int n=133;n<=196;n++){
+            int off=recordOffset(n)+36;b.putInt(off,1);
+            rejects(()->decoder.poll(196,NOW,1),"changed retained word "+n);
+            rejects(()->decoder.poll(196,NOW,1),"repeated bad retained word "+n);
+            b.putInt(off,0);
+        }
+        b.putLong(80,197);record(bytes,197,NOW,2,'W',0,0,0);
+        for(int n=134;n<=196;n++){
+            int off=recordOffset(n)+8;b.putLong(off,0);
+            rejects(()->decoder.poll(196,NOW,1),"damaged prefix with a new event "+n);
+            b.putLong(off,NOW);
+        }
+        record(bytes,197,NOW-251,2,'W',0,0,0);
+        rejects(()->decoder.poll(196,NOW,1),"stale release after wrap");
+        record(bytes,197,NOW,2,'W',0,0,0);
+        check(decoder.poll(196,NOW,1).events().getFirst().kind()==2,"valid release after rejected samples");
+        // A consuming cursor cannot authorize a different caller's stale event.
+        rejects(()->decoder.poll(196,NOW-101,1),"future event or heartbeat after rewinding cursor");
+        b.putLong(88,NOW+300).putLong(108,NOW+300);
+        rejects(()->decoder.poll(196,NOW+300,1),"rewind rechecks event freshness");
+        b.putInt(96,2).putLong(104,0).putLong(112,0).putLong(120,0);
+        check(decoder.poll(197,NOW+300,1).events().isEmpty(),"closed idle mapping cannot replay keys");
+    }
+
     private static void waitingRecovery() {
         for (long age : new long[]{251, 1_000}) {
             byte[] waiting = mapping(0, 0);
@@ -369,6 +423,7 @@ public final class HudInputTests {
         headerAndIdentity();
         acknowledgement();
         ringAndFreshness();
+        incrementalPolls();
         waitingRecovery();
         recordValidation();
         clientGate();

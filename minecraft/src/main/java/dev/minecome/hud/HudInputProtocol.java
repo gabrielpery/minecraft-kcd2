@@ -1,7 +1,6 @@
 package dev.minecome.hud;
 
 import java.nio.*;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /** Pure, bounded reverse-input wire validation; no native or game calls. */
@@ -85,15 +84,58 @@ public final class HudInputProtocol {
     public static Snapshot decode(byte[] bytes,Identity id,long lastFetched,long now,int previousHostState,boolean movement,boolean gameplay,boolean blocks) {
         return decode(bytes,id,lastFetched,now,previousHostState,movement,gameplay,blocks,false);
     }
+    /** Per-reader snapshot history. A consumed record's validity depends
+     * only on its bytes and the fixed profile. Live fields, including
+     * orientation, sequence, acknowledgement and heartbeat, are rechecked
+     * on every poll. Never retain the caller's writable mapping as proof. */
+    static final class Decoder {
+        final byte[] bytes=new byte[MAPPING_BYTES];
+        private final ByteBuffer buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        private final byte[] history=new byte[MAPPING_BYTES-HEADER_BYTES];
+        private final Identity id;
+        private final boolean movement,gameplay,blocks,chat;
+        private long validated=-1;
+
+        Decoder(Identity id,boolean movement,boolean gameplay,boolean blocks,boolean chat){
+            this.id=id;this.movement=movement;this.gameplay=gameplay;this.blocks=blocks;this.chat=chat;
+        }
+        Snapshot poll(long lastFetched,long now,int previousHostState){
+            return decode(bytes,id,lastFetched,now,previousHostState,movement,gameplay,blocks,chat,this);
+        }
+        private boolean unchanged(int from,int to){
+            return Arrays.equals(bytes,HEADER_BYTES+from,HEADER_BYTES+to,history,from,to);
+        }
+        private int reusable(long lastFetched,long first,int count){
+            if(count==0||validated!=lastFetched)return 0;
+            if(count==CAPACITY)return unchanged(0,history.length)?count:0;
+            // A wrapped history can straddle the last and first ring slots.
+            int start=(int)((first-1)%CAPACITY)*RECORD_BYTES;
+            int end=start+count*RECORD_BYTES;
+            if(!unchanged(start,Math.min(end,history.length)))return 0;
+            return end<=history.length||unchanged(0,end-history.length)?count:0;
+        }
+        private void remember(long last){
+            System.arraycopy(bytes,HEADER_BYTES,history,0,history.length);
+            validated=last;
+        }
+    }
+    private static boolean matches(byte[] bytes,int start,String ascii){
+        for(int i=0;i<ascii.length();i++)if(bytes[start+i]!=ascii.charAt(i))return false;
+        return true;
+    }
     public static Snapshot decode(byte[] bytes,Identity id,long lastFetched,long now,int previousHostState,boolean movement,boolean gameplay,boolean blocks,boolean chat) {
+        return decode(bytes,id,lastFetched,now,previousHostState,movement,gameplay,blocks,chat,null);
+    }
+    private static Snapshot decode(byte[] bytes,Identity id,long lastFetched,long now,int previousHostState,
+                                   boolean movement,boolean gameplay,boolean blocks,boolean chat,Decoder decoder) {
         if(blocks&&(!movement||!gameplay))throw new IllegalArgumentException("World buttons require gameplay movement");
         if(chat&&(!blocks||!movement||!gameplay))throw new IllegalArgumentException("Chat requires gameplay block controls");
         if(bytes.length!=MAPPING_BYTES || lastFetched<0 || previousHostState<0 || previousHostState>2 || now<=250 || now>Long.MAX_VALUE-180_000 || now>=id.expires())
             throw new IllegalArgumentException("Invalid input mapping/time/lease");
-        var b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        var b=decoder==null?ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN):decoder.buffer;
         int profile=chat?6:blocks?5:gameplay?(movement?4:3):(movement?2:1);
-        if(!new String(bytes,0,8,StandardCharsets.US_ASCII).equals("MCHUDI0"+profile) || b.getInt(8)!=profile || b.getInt(12)!=MAPPING_BYTES ||
-                !new String(bytes,16,32,StandardCharsets.US_ASCII).equals(id.run()) || b.getInt(48)!=id.producerPid() || b.getInt(52)!=id.targetPid() ||
+        if(!matches(bytes,0,"MCHUDI0") || bytes[7]!='0'+profile || b.getInt(8)!=profile || b.getInt(12)!=MAPPING_BYTES ||
+                !matches(bytes,16,id.run()) || b.getInt(48)!=id.producerPid() || b.getInt(52)!=id.targetPid() ||
                 b.getLong(56)!=id.producerStart() || b.getLong(64)!=id.targetStart() || b.getLong(72)!=id.expires())throw new IllegalArgumentException("Input mapping identity differs");
         for(int i=156;i<256;i++)if(bytes[i]!=0)throw new IllegalArgumentException("Nonzero guest reserved bytes");
         long last=b.getLong(80),heartbeat=b.getLong(88);int state=b.getInt(96),retained=b.getInt(100);
@@ -107,15 +149,20 @@ public final class HudInputProtocol {
         if(guest<0 || guest>2 || screen<0 || screen>(chat?2:1) || slot<0 || slot>8 || acknowledged<0 || acknowledged>last ||
                 (guest==0 && (acknowledged!=0 || ackTime!=0 || screen!=0 || slot!=0)) || (guest!=0 && (ackTime<=0 || ackTime>now+100)))
             throw new IllegalArgumentException("Invalid guest acknowledgement");
-        var events=new ArrayList<Event>();
+        int unseen=(int)(last-lastFetched);
+        List<Event> events=state==1&&unseen!=0?new ArrayList<>(unseen):List.of();
         long first=last-retained+1;
-        for(int i=0;i<retained;i++) {
+        int skip=decoder==null?0:decoder.reusable(lastFetched,first,retained-unseen);
+        for(int i=skip;i<retained;i++) {
             long seq=first+i;int at=HEADER_BYTES+(int)((seq-1)%CAPACITY)*RECORD_BYTES;
             var event=new Event(b.getLong(at),b.getLong(at+8),b.getInt(at+16),b.getInt(at+20),b.getFloat(at+24),b.getFloat(at+28),b.getInt(at+32));
             if(event.sequence()!=seq || b.getInt(at+36)!=0)throw new IllegalArgumentException("Missing/replaced input sequence or reserved record");
             validateEvent(event,now,state!=2 && seq>lastFetched,movement,blocks,chat);
             if(state==1 && seq>lastFetched)events.add(event);
         }
+        // Commit only a complete, validated poll. A rejected mapping
+        // cannot become the trusted history of a subsequent read.
+        if(decoder!=null&&skip!=retained)decoder.remember(last);
         return new Snapshot(last,heartbeat,state,List.copyOf(events),orientation);
     }
 }

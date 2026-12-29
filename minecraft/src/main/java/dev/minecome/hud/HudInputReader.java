@@ -108,7 +108,8 @@ public final class HudInputReader implements AutoCloseable {
             target=api.OpenProcess(WinNT.PROCESS_QUERY_LIMITED_INFORMATION|WinNT.SYNCHRONIZE,false,identity.targetPid());
             if(producer==null || target==null || creation(api,producer)!=identity.producerStart() || creation(api,target)!=identity.targetStart())throw new IllegalStateException("Input peer process identity differs");
             long initial=System.nanoTime();
-            byte[] bytes=new byte[HudInputProtocol.MAPPING_BYTES];
+            var decoder=new HudInputProtocol.Decoder(identity,movement,gameplay,blocks,chat);
+            byte[] bytes=decoder.bytes;
             Acknowledgement written=null;
             while(!stopping.get()) {
                 long now=System.currentTimeMillis(),mono=System.nanoTime();
@@ -135,7 +136,7 @@ public final class HudInputReader implements AutoCloseable {
                 // or possible OS descheduling. Fresh host data must not look future.
                 now=System.currentTimeMillis();mono=System.nanoTime();
                 if(now>=identity.expires() || mono>=deadline)throw new IllegalStateException("Input immutable lease expired");
-                var snapshot=HudInputProtocol.decode(bytes,identity,lastFetched,now,state,movement,gameplay,blocks,chat);state=snapshot.hostState();
+                var snapshot=decoder.poll(lastFetched,now,state);state=snapshot.hostState();
                 if(snapshot.heartbeat()<heartbeat)throw new IllegalStateException("Host heartbeat regressed");
                 maxHostAgeMs=Math.max(maxHostAgeMs,now-snapshot.heartbeat());
                 if(state==0 && now-snapshot.heartbeat()>250)prearmOldHeartbeatPolls++;
@@ -192,5 +193,12 @@ public final class HudInputReader implements AutoCloseable {
     }
     private static boolean lock(Kernel32 api,WinNT.HANDLE mutex){int result=api.WaitForSingleObject(mutex,5);if(result==WinBase.WAIT_OBJECT_0)return true;if(result==WinError.WAIT_TIMEOUT)return false;if(result==WinBase.WAIT_ABANDONED)api.ReleaseMutex(mutex);throw new IllegalStateException("Input mutex failed/abandoned: "+result);}
     private static void unlock(Kernel32 api,WinNT.HANDLE mutex){if(!api.ReleaseMutex(mutex))throw new IllegalStateException("Input mutex release failed");}
-    private static void writeAck(Pointer view,Acknowledgement ack){var bytes=ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN).putLong(ack.sequence()).putLong(ack.utcMs()).putInt(ack.state()).putInt(ack.screen()).putInt(ack.selected()).array();view.write(128,bytes,0,bytes.length);}
+    // Only the mapping worker writes this fixed-size guest region. Preserve
+    // all zero reserved bytes while replacing all five fields on each ACK.
+    private final ByteBuffer ackBytes=ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+    private void writeAck(Pointer view,Acknowledgement ack){
+        ackBytes.putLong(0,ack.sequence()).putLong(8,ack.utcMs()).putInt(16,ack.state())
+                .putInt(20,ack.screen()).putInt(24,ack.selected());
+        view.write(128,ackBytes.array(),0,ackBytes.capacity());
+    }
 }
