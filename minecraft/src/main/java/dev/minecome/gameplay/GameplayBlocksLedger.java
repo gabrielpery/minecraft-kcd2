@@ -102,6 +102,9 @@ final class GameplayBlocksLedger {
     static boolean canReconcileChange(String before,String after,boolean reopening){
         if(!GameplayBlocksPalette.supportsState(before)||!GameplayBlocksPalette.supportsState(after))return false;
         if(before.equals(after))return true;
+        // Granular blocks have no mutable state. Only a witnessed vanilla
+        // powder reaction or a tracked landing may change their material.
+        if(GameplayBlocksPalette.granular(before)||GameplayBlocksPalette.granular(after))return false;
         if(GameplayPistonParts.supported(before)||GameplayPistonParts.supported(after))return false;
         boolean wetBefore=GameplayWater.wet(before),wetAfter=GameplayWater.wet(after);
         if(GameplayTreeParts.supported(before)||GameplayTreeParts.supported(after)){

@@ -90,12 +90,13 @@ public final class GameplayBlocks {
     private static final int TNT_IGNITE=3;
     private static final int ITEM_USE=4,POUR=5,SCOOP=6;
     private Plan servingBucket;
-    private volatile long bucketDone,waterFlows,lavaFlows,cooledLava;
+    private volatile long bucketDone,waterFlows,lavaFlows,cooledLava,hardenedPowder;
     private boolean fluidChanged;
     private long waterPours,waterPickups,lavaPours,lavaPickups;
     // Existing, owned cells only. Consumed by the same server tick's
     // ledger reconciliation. Newly flowing cells are accounted at flow return.
     private final Map<GameplayBlocksLedger.Cell,String> cooled=new HashMap<>();
+    private final Map<GameplayBlocksLedger.Cell,String> hardened=new HashMap<>();
     private long tillings,fertilizations,logsStripped,pathsMade,copperWaxed,copperUnwaxed,copperScraped;
     private Plan admittedEdit; // server thread only, same lifetime as an admitted use
     private long campfireMeals,campfiresLit,campfiresOut;
@@ -1270,6 +1271,18 @@ public final class GameplayBlocks {
             cooled.put(c,result);
     }
 
+    /** A live neighbour update may replace one dry, owned block. Never
+     * infer hydration from a changed save or from a nearby bucket alone. */
+    public void powderReaction(WorldAccess level,BlockPos pos,BlockState before,BlockState after){
+        if(before==after||level!=serverWorld||!worldUpdatesReady((World)level))return;
+        var c=cell(pos);
+        var tracked=serverCells.get(c);
+        if(tracked!=null&&tracked.equals(stateName(before))&&level.getBlockState(pos)==before){
+            var result=stateName(after);
+            if(GameplayBlocksPalette.hardens(tracked,result))hardened.put(c,result);
+        }
+    }
+
     private static GameplayBlockTools.Tool blockTool(PlayerEntity player){
         var stack=player.getMainHandStack();
         if(ignitionItem(player))return GameplayBlockTools.Tool.IGNITER;
@@ -1390,7 +1403,8 @@ public final class GameplayBlocks {
         return state.isOf(Blocks.FURNACE)||state.isOf(Blocks.BLAST_FURNACE)||state.isOf(Blocks.SMOKER);
     }
     public static boolean granular(BlockState state){
-        return state.isOf(Blocks.SAND)||state.isOf(Blocks.RED_SAND)||state.isOf(Blocks.GRAVEL);
+        return state.isOf(Blocks.SAND)||state.isOf(Blocks.RED_SAND)||state.isOf(Blocks.GRAVEL)||
+                state.getBlock() instanceof net.minecraft.block.ConcretePowderBlock&&GameplayBlocksPalette.powder(stateName(state));
     }
     public static boolean falling(BlockState state){return granular(state)||anvil(state);}
     static boolean anvil(BlockState state){
@@ -1426,7 +1440,14 @@ public final class GameplayBlocks {
                 placementAt(request.plan(),pos)!=null)return false;
         return canResumeFall(0)&&!serverCells.containsKey(c)&&GameplayBlocksLedger.allowed(surface,c);
     }
-    void landedBlock(BlockPos pos,BlockState state){
+    boolean powderWaterDestination(BlockPos pos){
+        var c=cell(pos);
+        var request=intent.get();
+        return GameplayWater.state(serverCells.get(c))&&GameplayBlocksLedger.aboveFloor(surface,c)&&
+                (request==null||confirmed>=request.plan().id()||placementAt(request.plan(),pos)==null);
+    }
+    void landedBlock(BlockPos pos,BlockState state,boolean solidified){
+        if(solidified)hardenedPowder++;
         serverCells.put(cell(pos),stateName(state));
         revision++;
         publishBuild();
@@ -1944,6 +1965,7 @@ public final class GameplayBlocks {
                                 serverBlockEntities.remove(cell(target));
                             }else if(plan.action()==1){
                                 serverCells.put(cell(target),targetState);
+                                if(GameplayBlocksPalette.hardens(plan.item(),targetState))hardenedPowder++;
                                 if(GameplayHinges.lower(targetState)||GameplayMeadow.lower(targetState))
                                     serverCells.put(cell(target.up()),state(world,target.up()));
                                 if(GameplayBeds.foot(targetState)){
@@ -2068,6 +2090,10 @@ public final class GameplayBlocks {
                         GameplayLava.solidifies(entry.getValue(),value)){
                     edited=true;cooledLava++;
                 }
+                if(changed&&!hardened.isEmpty()&&!reopening&&!returned&&value.equals(hardened.get(c))&&
+                        GameplayBlocksPalette.hardens(entry.getValue(),value)){
+                    edited=true;hardenedPowder++;
+                }
                 if(changed&&!edited&&!GameplayBlocksLedger.canReconcileChange(entry.getValue(),value,reopening||returned))
                     throw new IllegalStateException("Invalid owned block type, orientation or wear transition");
                 if((info.signalGate||info.wire)&&!circuitSupport(world,position,serverCells,info.signalGate))
@@ -2077,6 +2103,7 @@ public final class GameplayBlocks {
             }
         }
         if(!cooled.isEmpty())cooled.clear();
+        if(!hardened.isEmpty())hardened.clear();
         if(reconciled){revision++;publishBuild();}
     }
     private void retainBlockEntity(World world,GameplayBlocksLedger.Cell cell){
@@ -2191,6 +2218,7 @@ public final class GameplayBlocks {
         j.addProperty("water_flows",waterFlows);
         j.addProperty("lava_pours",lavaPours);j.addProperty("lava_pickups",lavaPickups);
         j.addProperty("lava_flows",lavaFlows);j.addProperty("fluid_solids",cooledLava);
+        j.addProperty("powder_hardened",hardenedPowder);
         j.addProperty("logs_stripped",logsStripped);j.addProperty("paths_made",pathsMade);
         j.addProperty("copper_waxed",copperWaxed);j.addProperty("copper_unwaxed",copperUnwaxed);
         j.addProperty("copper_scraped",copperScraped);

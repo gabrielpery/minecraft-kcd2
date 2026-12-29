@@ -974,7 +974,7 @@ public final class GameplayBlocksTests {
     }
     private static void materialTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.materialIds();
-        check(ids.size()==462&&ids.containsAll(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel"))&&
+        check(ids.size()==478&&ids.containsAll(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel"))&&
                 GameplayBlocksPalette.blockIds().containsAll(ids),"Dry material catalogue must be placeable");
         for(var family:Map.of("_wall",25,"_stairs",56,"_slab",60,"_glazed_terracotta",16,"_wood",16).entrySet())
             check(ids.stream().filter(k->k.endsWith(family.getKey())).count()==family.getValue(),"All dry "+family.getKey()+" items");
@@ -1665,7 +1665,27 @@ public final class GameplayBlocksTests {
                 readSnapshot(output).get("seq").getAsLong()==3,"Shutdown drains the final revision and receipt");
     }
     private static void worldBlockStateTests(Path root)throws Exception{
-        var granular=List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel");
+        var granular=new java.util.ArrayList<>(List.of("minecraft:sand","minecraft:red_sand","minecraft:gravel"));
+        for(String colour:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
+                "light_gray","cyan","purple","blue","brown","green","red","black")){
+            String concrete="minecraft:"+colour+"_concrete",powder=concrete+"_powder";
+            granular.add(powder);
+            check(GameplayBlocksPalette.powder(powder)&&GameplayBlocksPalette.hardens(powder,concrete)&&
+                    !GameplayBlocksPalette.hardens(concrete,powder)&&!GameplayBlocksPalette.granular(concrete),
+                    "Only matching solid concrete may replace "+powder);
+            check(!GameplayBlocksLedger.canReconcileChange(powder,concrete,true)&&
+                    !GameplayBlocksLedger.canReconcileChange(powder,concrete,false)&&
+                    !GameplayBlocksPalette.placementMatches(powder,concrete),
+                    "A save or unrelated edit cannot stand in for a real water reaction");
+        }
+        for(String before:granular)for(String after:granular){
+            String solid=after.replace("_powder","");
+            check(GameplayBlocksPalette.hardens(before,solid)==(before.equals(after)&&after.endsWith("_powder")),
+                    "Never recolour or replace a different falling material");
+        }
+        check(!GameplayBlocksPalette.hardens(null,null)&&!GameplayBlocksPalette.hardens("foreign:cyan_concrete_powder","minecraft:cyan_concrete")&&
+                !GameplayBlocksPalette.hardens("minecraft:cyan_concrete_powder",null),"Invalid powder identity");
+
         for(String id:granular){
             check(GameplayBlocksPalette.supportsState(id)&&GameplayBlocksPalette.supportsBlock(id)&&
                     GameplayBlocksPalette.granular(id)&&GameplayBlocksPalette.fallingState(id)&&
@@ -1675,7 +1695,7 @@ public final class GameplayBlocksTests {
             check(!GameplayBlocksPalette.supportsState(id+"[waterlogged=true]"),"No unsupported grain data");
         }
         for(String id:List.of("minecraft:suspicious_sand","minecraft:suspicious_gravel","minecraft:stone",
-                "minecraft:air","minecraft:sandstone","minecraft:blue_concrete_powder","foreign:sand"))
+                "minecraft:air","minecraft:sandstone","minecraft:blue_concrete_powder[wet=true]","minecraft:clear_concrete_powder","foreign:sand"))
             check(!GameplayBlocksPalette.fallingState(id),"Do not adopt other falling states");
         check(!GameplayBlocksPalette.fallingState(null),"Missing falling state");
         for(var state:List.of("minecraft:stone","minecraft:dirt","minecraft:oak_planks","minecraft:bricks","minecraft:crafting_table",

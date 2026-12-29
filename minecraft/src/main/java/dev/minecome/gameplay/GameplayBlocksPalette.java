@@ -78,6 +78,7 @@ public final class GameplayBlocksPalette {
     private static final Set<String> LAMP_STATES=Set.of("minecraft:redstone_lamp[lit=false]","minecraft:redstone_lamp[lit=true]");
     // ColoredFallingBlock has one state for each of these three blocks.
     private static final Set<String> GRANULAR=Set.of("minecraft:sand","minecraft:red_sand","minecraft:gravel");
+    private static final Map<String,String> POWDER_CONCRETE;
     private static final List<String> ANVIL_IDS=List.of("minecraft:anvil","minecraft:chipped_anvil","minecraft:damaged_anvil");
     private static final Map<String,String> ANVIL_WEAR;
     static {
@@ -116,9 +117,11 @@ public final class GameplayBlocksPalette {
         }
         for(String coral:List.of("tube","brain","bubble","fire","horn"))plain.add("minecraft:dead_"+coral+"_coral_block");
         var glazed=new HashSet<String>();var carpets=new HashSet<String>();
+        var powders=new HashMap<String,String>();
         for(var color:List.of("white","orange","magenta","light_blue","yellow","lime","pink","gray",
                 "light_gray","cyan","purple","blue","brown","green","red","black")){
             plain.add("minecraft:"+color+"_wool");plain.add("minecraft:"+color+"_concrete");
+            powders.put("minecraft:"+color+"_concrete_powder","minecraft:"+color+"_concrete");
             carpets.add("minecraft:"+color+"_carpet");
             plain.add("minecraft:"+color+"_stained_glass");
             panes.add("minecraft:"+color+"_stained_glass_pane");
@@ -161,6 +164,8 @@ public final class GameplayBlocksPalette {
                 else plain.add(block);
             }
         }
+        POWDER_CONCRETE=Map.copyOf(powders);
+        plain.addAll(POWDER_CONCRETE.keySet());
         PLAIN=Set.copyOf(plain);COPPER=Map.copyOf(copper);
         for(var material:List.of("oak","spruce","birch","jungle","acacia","dark_oak","mangrove","cherry",
                 "bamboo","crimson","warped","stone","cobblestone","granite","polished_granite","diorite",
@@ -418,7 +423,11 @@ public final class GameplayBlocksPalette {
         return PANES.contains(id)?id:null;
     }
     static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
-    public static boolean granular(String state){return state!=null&&GRANULAR.contains(state);}
+    static boolean powder(String state){return state!=null&&POWDER_CONCRETE.containsKey(state);}
+    static boolean hardens(String before,String after){
+        return before!=null&&after!=null&&after.equals(POWDER_CONCRETE.get(before));
+    }
+    public static boolean granular(String state){return state!=null&&(GRANULAR.contains(state)||powder(state));}
     public static boolean fallingState(String state){return granular(state)||anvilState(state);}
     public static boolean anvilState(String state){return state!=null&&ANVIL_WEAR.containsKey(state);}
     public static boolean anvilWear(String before,String after){

@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-29
 
+## Concrete powder
+
+The Play palette now has all 16 powder colours. Dry powder uses the
+existing falling-block support and rendering. A colour change needs the
+matching vanilla neighbour update, placement or landing. Falling powder
+may replace a tracked water cell. The final write check covers the fast
+water hit that can bypass the normal support test in Yarn 1.21.1+build.3
+`FallingBlockEntity.tick` at 77–228 and 326–446. The mixins observe
+`ConcretePowderBlock.getStateForNeighborUpdate` and `onLanding`.
+
+- **Standalone Minecraft** passed `Test-GameplayPowder.ps1`. Cyan powder
+  fell after mining a dirt support and hardened on a bucket pour. A red
+  diagonal remained dry. After reopening, magenta powder replaced the
+  saved source with matching concrete. A pickaxe cleared the centre and
+  lime powder fell from a ledge into the refilled pool. All seven owned
+  states matched with zero rejected actions and no lingering entity.
+- `Test-GameplayConnectedBlocks.ps1` checked the registered palette of
+  478 materials and 7,411 states. `Test-GameplaySand.ps1` passed both
+  launches. The block and movement suites passed 155,473 and 326 checks.
+  KCD2 has not been run with powder.
+
 ## Selection outline in the world compositor
 
 `Test-GameplayWorldBlocks.ps1` saved the raw colour and depth layers from

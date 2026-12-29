@@ -860,15 +860,22 @@ Build a column on a dirt support and mine the dirt to let them fall.
 Minecraft simulates the entity and decides whether to land or drop an
 item. The saved ownership record moves only on successful placement.
 Anvils use the same ground support and keep their own wear and damage
-rules. The new check is `scripts/Test-GameplaySand.ps1`.
-Suspicious sand, suspicious gravel and concrete powder are unsupported.
+rules. Suspicious sand and suspicious gravel remain unsupported.
+
+### Concrete powder
+
+All 16 colours fall like sand. Pour Minecraft water beside a dry wall,
+place powder into a water source, or drop it into a pool to make solid
+concrete of the same colour. A diagonal neighbour stays dry. To collect
+the hardened block in Survival, mine it with a pickaxe. The checks are
+`scripts/Test-GameplaySand.ps1` and `scripts/Test-GameplayPowder.ps1`.
 
 A blast can throw drops, experience orbs, falling blocks and lit TNT.
 Horizontal movement is clipped at the edge of the available collision
 data while vertical speed is preserved. This does not add a barrier
 between adjacent captured tiles.
 
-The building palette covers 462 materials. It includes tuff, deepslate,
+The building palette covers 478 materials. It includes tuff, deepslate,
 blackstone, prismarine, clay, terracotta, plain and glazed colours,
 wood, pillars, wool, concrete and ore blocks. The exact list is in
 [`GameplayBlocksPalette.java`](../minecraft/src/main/java/dev/minecome/gameplay/GameplayBlocksPalette.java).

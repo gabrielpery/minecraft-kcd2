@@ -47,9 +47,19 @@ public abstract class GroundFallingAnvilMixin {
         boolean vanilla=original.call(state);
         return owner==null?vanilla:owner.canFallThrough((FallingBlockEntity)(Object)this,vanilla);
     }
+    // Yarn 1.21.1+build.3 FallingBlockEntity.tick 77..228 replaces the
+    // landing cell on a fast powder/water hit. 326..346 lets that hit
+    // bypass canFallThrough. At 446 the final cell and flags are available.
+    @WrapOperation(method="tick",at=@At(value="INVOKE",target="Lnet/minecraft/world/World;setBlockState(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;I)Z"))
+    private boolean minecome$writeLanding(World world,BlockPos pos,BlockState state,int flags,Operation<Boolean> original){
+        var owner=GameplaySession.gravity();
+        if(owner!=null&&!owner.allowPowderLanding(world,pos,state,(FallingBlockEntity)(Object)this))return false;
+        return original.call(world,pos,state,flags);
+    }
     // Yarn 1.21.1+build.3 FallingBlockEntity.tick 446..512 only reaches
     // LandingBlock.onLanding after a successful world write. The three
     // ColoredFallingBlock variants inherit the interface's empty method.
+    // ConcretePowderBlock.onLanding may then replace powder with concrete.
     @WrapOperation(method="tick",at=@At(value="INVOKE",target="Lnet/minecraft/block/LandingBlock;onLanding(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;Lnet/minecraft/block/BlockState;Lnet/minecraft/entity/FallingBlockEntity;)V"))
     private void minecome$landGranular(LandingBlock landing,World world,BlockPos pos,BlockState state,
             BlockState previous,FallingBlockEntity entity,Operation<Void> original){

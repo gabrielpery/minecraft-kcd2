@@ -255,7 +255,9 @@ a stone basin, irrigate farmland or waterlog a single slab, stair, fence,
 wall, glass pane or iron bars. Right-click with an empty bucket to collect
 the source. Mining the waterlogged block leaves the water behind.
 In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
-W, surface with Space and dive with Shift.
+W, surface with Space and dive with Shift. Use water to harden
+[concrete powder](docs/GAMEPLAY_SESSION.md#concrete-powder) in all 16
+colours, including powder falling into a pool.
 
 **[Lava and cobblestone](docs/GAMEPLAY_SESSION.md#lava-and-cobblestone)**
 work with Minecraft buckets. Pour into a stone basin, recover the source,

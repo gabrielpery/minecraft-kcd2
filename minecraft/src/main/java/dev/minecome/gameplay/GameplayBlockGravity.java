@@ -3,6 +3,8 @@ package dev.minecome.gameplay;
 import com.google.gson.JsonObject;
 import dev.minecome.terrain.GroundCollision;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.ConcretePowderBlock;
 import net.minecraft.block.FallingBlock;
 import net.minecraft.entity.FallingBlockEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -118,10 +120,23 @@ public final class GameplayBlockGravity {
                 !blocks.fallDestination(pos))return true;
         return vanilla&&!supported(pos);
     }
+    /** Concrete powder can intercept water along a fast swept ray. Validate
+     * the position vanilla actually chose, including when it ignores support. */
+    public boolean allowPowderLanding(World world,BlockPos pos,BlockState state,FallingBlockEntity entity){
+        if(!(state.getBlock() instanceof ConcretePowderBlock)||falling.get(entity.getUuid())!=entity)return true;
+        if(entity.getWorld()!=world||!ready(world)||!world.isChunkLoaded(pos))return false;
+        var existing=world.getBlockState(pos);
+        return existing.isAir()?blocks.fallDestination(pos):
+                existing.isOf(Blocks.WATER)&&blocks.powderWaterDestination(pos);
+    }
     public void landed(World world,BlockPos pos,BlockState state,FallingBlockEntity entity){
         if(falling.get(entity.getUuid())!=entity||entity.getWorld()!=world||!owns(world)||
-                !GameplayBlocks.falling(state)||world.getBlockState(pos)!=state||!blocks.fallDestination(pos))return;
-        blocks.landedBlock(pos,state);
+                !GameplayBlocks.falling(state))return;
+        var actual=world.getBlockState(pos);
+        boolean solid=actual!=state&&state.getBlock() instanceof ConcretePowderBlock&&
+                GameplayBlocksPalette.hardens(GameplayBlocks.stateName(state),GameplayBlocks.stateName(actual));
+        if(actual!=state&&!solid||!blocks.fallDestination(pos)&&!(solid&&blocks.powderWaterDestination(pos)))return;
+        blocks.landedBlock(pos,actual,solid);
         falling.remove(entity.getUuid());
         counts(state).landed++;
     }
