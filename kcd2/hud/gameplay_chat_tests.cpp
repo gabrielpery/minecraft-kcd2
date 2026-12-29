@@ -47,8 +47,64 @@ void wheel_resolution(){
     frame.flags=0;
     check(steps.consume(-310,frame,161)==-2&&steps.consume(-50,frame,162)==0,"unowned ReShade wheel behavior unchanged");
 }
+void pick_block(){
+    constexpr auto profile=ui::Profile::gameplay_chat;
+    for(auto kind:{ui::Kind::world_button_down,ui::Kind::world_button_up}){
+        const ui::Event edge{1000,kind,2};
+        check(ui::valid_event(edge,1250,profile)&&!ui::valid_event(edge,1251,profile),"middle world edge freshness");
+        for(unsigned i=1;i<=5;++i)check(!ui::valid_event(edge,1000,static_cast<ui::Profile>(i)),"middle is Play only");
+        check(!ui::valid_event({1000,kind,3},1000,profile)&&!ui::valid_event({1000,kind,2,.2f},1000,profile)&&
+              !ui::valid_event({1000,kind,2,0,.2f},1000,profile)&&!ui::valid_event({1000,kind,2,0,0,1},1000,profile),
+              "world edges reject extra buttons, pointer coordinates and wheel data");
+    }
+    for(auto kind:{ui::Kind::button_down,ui::Kind::button_up})
+        check(!ui::valid_event({1000,kind,2},1000,profile),"middle cannot enter inventory");
+    struct Mouse {
+        unsigned queried=0;
+        bool is_mouse_button_down(unsigned button){queried|=1u<<button;return button==2;}
+    } mouse;
+    ui::GameplayWorldButtons world{profile},legacy;
+    check(!legacy.sample(mouse)&&mouse.queried==3,"blocks profile polls only left and right");
+    mouse.queried=0;
+    check(world.sample(mouse)==4&&mouse.queried==7,"Play polls actual middle button index");
+    world.update(true,0,1000);
+    check(!world.update(true,4,1001).count&&!world.update(true,0,1002).count&&!world.active(),"held middle resets neutral entry");
+    world.update(true,0,1003);
+    check(world.update(true,7,1004).count==3,"all three can start together");
+    auto release=world.update(false,7,1005);
+    check(release.count==3&&!world.held()&&!world.active(),"screen transition releases all three");
+    for(unsigned b=0;b<3;++b)check(release.events[b].kind==ui::Kind::world_button_up&&release.events[b].code==b,
+                                    "ordered transition releases");
+    release.add({1005,ui::Kind::key_down,'E'});
+    check(release.count==4&&release.events[3].code=='E',"all three releases fit before the inventory toggle");
+    check(!world.update(false,4,1006).count&&!world.update(true,4,1007).count&&!world.update(true,0,1008).count&&
+          !world.active(),"held middle cannot leak across re-entry");
+    world.update(true,0,1009);
+    check(world.update(true,4,1010).count==1&&!world.update(true,4,1011).count,"one fresh pick per press");
+    release=world.update(true,8,1012);
+    check(release.count==1&&release.events[0].code==2&&release.events[0].kind==ui::Kind::world_button_up&&
+          !world.active()&&!world.held(),"unknown mask drains middle and disarms");
+    minecome::selective::ModeGate mode;
+    using Mode=minecome::selective::Mode;
+    check(mode.update(true,false,0,0,false,0,false)==Mode::full&&mode.update(true,false,0,0,false,4,false)==Mode::full&&
+          mode.update(true,false,0,0,false,0,false)==Mode::full&&mode.update(true,false,0,0,false,0,false)==Mode::buttons&&
+          mode.update(true,false,0,0,false,4,true)==Mode::buttons,"held middle delays world re-entry but preserves an active lease");
+    for(unsigned from=0;from<8;++from)for(unsigned to=0;to<8;++to){
+        ui::GameplayWorldButtons combo{profile};
+        combo.update(true,0,1100);combo.update(true,0,1101);combo.update(true,from,1102);
+        const auto batch=combo.update(true,to,1103);
+        unsigned expected=0;
+        for(unsigned b=0;b<3;++b)if((from^to)&(1u<<b)){
+            const auto &edge=batch.events[expected++];
+            check(edge.code==b&&edge.kind==((to&(1u<<b))?ui::Kind::world_button_down:ui::Kind::world_button_up)&&
+                  edge.captured==1103&&ui::valid_event(edge,1103,profile),"button deltas arrive in index order");
+        }
+        check(batch.count==expected&&combo.held()==to&&!combo.update(true,to,1104).count,"bounded batch without repeated holds");
+    }
+}
 void contract(){
     wheel_resolution();
+    pick_block();
     constexpr auto profile=ui::Profile::gameplay_chat;
     for(int n=-18;n<=18;++n){
         auto delta=ui::hotbar_scroll(true,n);
@@ -253,8 +309,8 @@ void automatic_start(){
     namespace s=minecome::selective;
     // The first two captured neutral observations must be consecutive. Press
     // every key and mouse combination during each half of the handoff.
-    for(unsigned key=0;key<ui::gameplay_capture_keys.size();++key)for(unsigned buttons=0;buttons<4;++buttons){
-        ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world;
+    for(unsigned key=0;key<ui::gameplay_capture_keys.size();++key)for(unsigned buttons=0;buttons<8;++buttons){
+        ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world{ui::Profile::gameplay_chat};
         auto ready=[&](bool valid,unsigned keys=0,unsigned mouse=0){
             return ui::prime_gameplay_controls(movement,world,valid,keys,mouse,1000);
         };
@@ -272,7 +328,7 @@ void automatic_start(){
         check(movement.update(false,1).up==1&&world.update(false,1,1030).count==1,"ownership loss drains both");
     }
     s::ModeGate mode;
-    ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world;
+    ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world{ui::Profile::gameplay_chat};
     for(unsigned i=0;i<5;++i){
         const auto next=mode.update(i>0,false,0,0,false,0,i>=3);
         const bool ready=ui::prime_gameplay_controls(movement,world,i>=3&&next==s::Mode::buttons,0,0,1100+i);
@@ -300,7 +356,7 @@ void ownership(){
     check(frame(true,0,false,21,1999)==Step::idle&&frame(true,0,false,21,2099)==Step::starting,"stable focus starts automatically");
     check(frame(false,0,false,22,2115)==Step::closed&&frame(true,0,false,22,2200)==Step::closed,
           "ownership loss after activation still closes immediately and permanently");
-    ui::MovementGate movement;ui::GameplayWorldButtons world;
+    ui::MovementGate movement;ui::GameplayWorldButtons world{ui::Profile::gameplay_chat};
     movement.update(true,0);movement.update(true,0);world.update(true,0,1000);world.update(true,0,1001);
     check(movement.update(true,1).down==1,"world movement begins");
     check(world.update(true,1,1002).count==1,"world action begins");

@@ -879,6 +879,21 @@ the models and terrain. They move with the selected block during camera
 reprojection. The displaced third-person camera cannot select another block.
 The outline also accepts visible block-entity models such as chests.
 
+#### Pick Block
+
+Middle-click the outlined block to select its item. If you already have
+it, Minecraft selects its hotbar slot or swaps it in from storage. Survival
+requires a matching stack. In Creative, a missing item can be created
+when a slot is available. A full hotbar can displace an item into storage.
+If every slot is full, free one before picking a missing item.
+
+This uses Minecraft's normal block pick result. It never copies container
+contents or custom data with Ctrl, which is sprint in Play. An open inventory
+still accepts only left and right clicks. The old two-button HUD profiles
+keep their original controls.
+
+#### Breaking feedback
+
 In Survival, hold the attack button on a normal block model to see
 Minecraft's cracking texture spread as you mine. Letting go early
 clears the cracks. The texture follows the actual break stage, including

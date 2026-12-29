@@ -2,9 +2,13 @@
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-frame-20261228`
+Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
+
+[Pick Block](GAMEPLAY_SESSION.md#pick-block) uses middle-click in the
+world. Both launchers found the new add-on. The client and server agreed
+in Survival and Creative. Physical middle-click still needs a live check.
 
 [Play-Survival.cmd](../Play-Survival.cmd) starts a separate world with
 [one-time supplies](GAMEPLAY_SESSION.md#survival-start). Both launchers

@@ -720,6 +720,22 @@ public final class GameplayWireTests {
         b.putLong(3).putLong(1000).putInt(11).putInt(13).putFloat(0).putFloat(0).putInt(0).putInt(0);
         var snapshot=HudInputProtocol.decode(b.array(),id,0,1000,0,true,true,true,true);
         renderOrientation(id,b.array().clone());
+        var middle=ByteBuffer.wrap(b.array().clone()).order(ByteOrder.LITTLE_ENDIAN);
+        int k=HudInputProtocol.HEADER_BYTES+16;
+        middle.putInt(k,7).putInt(k+4,2).putInt(k+40,8).putInt(k+44,2);
+        middle.putInt(k+80,9).putInt(k+84,'T');
+        var buttonEvents=HudInputProtocol.decode(middle.array(),id,0,1000,0,true,true,true,true).events();
+        var mouseGate=new HudInputGate(true,true,true);
+        mouseGate.apply(buttonEvents.getFirst(),1000);check(mouseGate.heldButtonCount()==1);
+        rejects(()->mouseGate.apply(new HudInputProtocol.Event(2,1000,7,2,0,0,0),1000));
+        mouseGate.apply(buttonEvents.get(1),1000);check(mouseGate.heldButtonCount()==0);
+        rejects(()->HudInputProtocol.decode(middle.array(),id,0,1251,0,true,true,true,true));
+        for(int kind:new int[]{4,5,7,8}){
+            middle.putInt(k,kind).putInt(k+4,kind<7?2:3);
+            rejects(()->HudInputProtocol.decode(middle.array(),id,0,1000,0,true,true,true,true));
+        }
+        middle.putInt(k,7).putInt(k+4,2).putFloat(k+8,.5f);
+        rejects(()->HudInputProtocol.decode(middle.array(),id,0,1000,0,true,true,true,true));
         check(snapshot.events().size()==3&&snapshot.events().getFirst().code()==0x1f642&&snapshot.events().getLast().kind()==11);
         check(HudInputProtocol.decode(b.array(),id,3,1000,1,true,true,true,true).events().isEmpty());
         for(boolean movement:new boolean[]{false,true})for(boolean gameplay:new boolean[]{false,true})for(boolean blocks:new boolean[]{false,true}){

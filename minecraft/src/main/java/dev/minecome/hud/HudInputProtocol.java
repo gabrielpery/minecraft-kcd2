@@ -68,7 +68,7 @@ public final class HudInputProtocol {
         }else if(e.kind()>=10){
             if(!chat||!GameplayChatInput.editKey(e.code())||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid chat edit key");
         }else if(e.kind()>=7){
-            if(!blocks||e.code()<0||e.code()>1||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid world button");
+            if(!blocks||e.code()<0||e.code()>(chat?2:1)||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid world button");
         }else if((e.code()!=0&&!(chat&&e.code()==1&&e.x()==0&&e.y()==0))||
                 e.value()==0||e.value()< -16||e.value()>16)throw new IllegalArgumentException("Invalid wheel");
     }

@@ -98,6 +98,11 @@ namespace api = reshade::api;
 namespace hud = minecome::hud;
 namespace st = minecome::hud::stream;
 namespace ui = minecome::hud::input;
+#if defined(MINECOME_HUD_GAMEPLAY_CHAT)
+constexpr auto world_input_profile=ui::Profile::gameplay_chat;
+#elif defined(MINECOME_HUD_GAMEPLAY_BLOCKS)
+constexpr auto world_input_profile=ui::Profile::gameplay_blocks;
+#endif
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
 namespace depth = minecome::host_depth;
 namespace fp = minecome::frame_profile;
@@ -678,11 +683,7 @@ struct Service {
             ui::Writer inputs;
             bool input_created=inputs.create(identity
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
-                #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-                ,ui::Profile::gameplay_chat
-                #else
-                ,ui::Profile::gameplay_blocks
-                #endif
+                ,world_input_profile
 #elif defined(MINECOME_HUD_GAMEPLAY_MOVEMENT)
                 ,ui::Profile::gameplay_movement
 #elif defined(MINECOME_HUD_GAMEPLAY)
@@ -1052,7 +1053,7 @@ struct RuntimeState {
     api::effect_uniform_variable cursor_visible{},cursor{};
     ui::PointerForwarder pointer;
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
-    ui::GameplayWorldButtons world_buttons;
+    ui::GameplayWorldButtons world_buttons{world_input_profile};
 #endif
     hud::Rect rectangle;
     std::uint32_t target_width=0,target_height=0,uploaded_screen=0;
@@ -1161,8 +1162,12 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     const auto now=st::steady_ms();
     const auto utc=st::utc_ms();const bool f8=runtime->is_key_down(VK_F8);
 #ifdef MINECOME_HUD_LIVE_MOUSE
+#ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
+    const auto mouse_buttons=state.world_buttons.sample(*runtime);
+#else
     unsigned mouse_buttons=0;
     for(unsigned i=0;i<2;++i)if(runtime->is_mouse_button_down(i))mouse_buttons|=1u<<i;
+#endif
     mouse::Snapshot mouse_status;
     const auto mouse_query=mouse_api->query(reinterpret_cast<std::uintptr_t>(state.window),0,&mouse_status);
     const bool mouse_capable=mouse_query==mouse::Result::ok&&(mouse_status.flags&mouse::eligible)!=0;
@@ -1706,7 +1711,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     const auto point=ui::pointer_point(static_cast<float>(static_cast<std::int32_t>(x)),static_cast<float>(static_cast<std::int32_t>(y)),
         static_cast<float>(client.right-client.left),static_cast<float>(client.bottom-client.top),state.rectangle);
     if(!point.valid){close_keyboard(runtime,ui::CloseCause::mouse_capture);release_mouse(runtime,state);return;}
-    const auto batch=state.pointer.update(true,true,mouse_buttons,point,wheel,utc);
+    // Inventory still accepts only left and right, including its neutral gate.
+    const auto batch=state.pointer.update(true,true,mouse_buttons&3u,point,wheel,utc);
     if(!queue_pointer(state,batch)){close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;}
     if(state.pointer.active()&&point.inside){
         runtime->set_uniform_value_float(state.cursor,(state.rectangle.x+point.x*state.rectangle.width)*state.target_width,

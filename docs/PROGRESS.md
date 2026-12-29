@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-29
 
+## Pick Block in Play
+
+The current chat profile sends middle-click in the world. The inventory
+pointer and legacy profiles keep two buttons. A closer KCD2 actor suppresses
+both picking and the hover outline. See [controls](GAMEPLAY_SESSION.md#pick-block).
+
+- Native Release built and 53 CTests passed. The camera, block and input
+  JVM tests passed. ReShade's input implementation determines the index.
+- In standalone Minecraft, `Test-GameplayPickBlock.ps1` passed in
+  `gameplay-pick-20261229-053110-588662e1d71d4325b749b804e2ef3cb3`. The guest
+  and server matched on hotbar selection, moving seven slabs out of
+  storage, refusing a missing Survival item and keeping 2,240 stones
+  when Creative used a free storage slot. A nearer simulated obstruction,
+  an immediate drop during the swap and a completely full inventory all
+  prevented changes. The first run caught an acknowledgement left pending
+  after a rapid command. The fix observes the hand and slot each tick.
+  `Test-GameplayItemKeys.ps1` also passed.
+- The add-on upgrade verified both profiles, preserved the previous backup
+  chain and replaced one unarmed add-on. All five companion files kept
+  their timestamps and hashes. The normal and add-on rollback preflights
+  and both launchers passed. A synthetic test exercised both rollback paths.
+  Physical middle-click capture and any simultaneous KCD2 response remain
+  unverified. No paired game was started for this result.
+
 ## Riptide contact
 
 The standalone Survival check `Test-GameplayRiptide.ps1 -Contact` passed

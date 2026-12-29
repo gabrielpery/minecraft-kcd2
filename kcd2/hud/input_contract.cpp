@@ -36,7 +36,7 @@ bool valid_event(const Event &e,std::uint64_t now,Profile profile) noexcept {
     case Kind::wheel:
         return (e.code==0||(profile==Profile::gameplay_chat&&e.code==1&&e.x==0&&e.y==0))
             &&e.wheel>=-16&&e.wheel<=16&&e.wheel!=0;
-    case Kind::world_button_down:case Kind::world_button_up:return (profile==Profile::gameplay_blocks||profile==Profile::gameplay_chat)&&e.code<=1&&e.x==0&&e.y==0&&e.wheel==0;
+    case Kind::world_button_down:case Kind::world_button_up:return e.code<world_button_count(profile)&&e.x==0&&e.y==0&&e.wheel==0;
     case Kind::text:return profile==Profile::gameplay_chat&&valid_text(e.code)&&e.x==0&&e.y==0&&e.wheel==0;
     case Kind::edit_down:case Kind::edit_up:return profile==Profile::gameplay_chat&&valid_edit(e.code)&&e.x==0&&e.y==0&&e.wheel==0;
     default:return false;

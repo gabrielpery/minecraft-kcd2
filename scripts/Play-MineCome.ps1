@@ -179,7 +179,7 @@ if($preloadUntil){Write-Host 'Loading Minecraft alongside KCD2. Your save will o
 else{Write-Host 'World ready. Loading Minecraft in the background.'}
 if($interactive){
  Write-Host 'Keep KCD2 in front, close menus and release the controls. Wait for MineCome ready.'
- Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place'
+ Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place | middle-click pick block'
  Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
  Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
  Write-Host 'F8 saves and stops MineCome.'

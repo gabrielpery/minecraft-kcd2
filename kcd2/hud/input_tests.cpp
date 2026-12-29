@@ -381,7 +381,7 @@ void play_activation() {
     ui::GameplayStartup startup;
     ui::KeyboardGate keyboard(true);
     ui::MovementGate movement{127u,true};
-    ui::GameplayWorldButtons buttons;
+    ui::GameplayWorldButtons buttons{ui::Profile::gameplay_chat};
     using Step=ui::KeyboardGate::Step;
     auto frame=[&](std::uint64_t now,unsigned keys=0,unsigned mouse=0,bool capture=true){
         const bool stable=keyboard.consumed()||startup.ready(!keys&&!mouse,1,now);
@@ -398,27 +398,30 @@ void play_activation() {
     check(!frame(1000,1)&&!frame(1100)&&!frame(1200)&&!frame(1300)&&keyboard.consumed(),
           "held key delays automatic capture");
     check(!frame(1310,1)&&!frame(1320)&&!frame(1330)&&!frame(1340,0,0,false)&&
-          !frame(1350)&&!frame(1360,0,2)&&!frame(1370)&&frame(1380),"capture waits for two neutral samples after click");
+          !frame(1350)&&!frame(1360,0,4)&&!frame(1370)&&frame(1380),"capture waits for two neutral samples after middle click");
     check(guest.bytes[96]==1&&guest.bytes[100]==0&&WaitForSingleObject(wake.value,0)==WAIT_OBJECT_0,
           "first wake is automatic readiness, with no phantom input");
     for(unsigned down:{1u,0u}){
         const auto now=st::utc_ms();
         const auto keys=movement.update(true,down);
-        const auto mouse=buttons.update(true,down*2,now);
-        check(keys.down==down&&keys.up==1-down&&mouse.count==1,"first movement and right click are paired");
-        const std::array<ui::Event,2> batch{{{now,down?ui::Kind::key_down:ui::Kind::key_up,0x57},mouse.events[0]}};
+        const auto mouse=buttons.update(true,down*6,now);
+        check(keys.down==down&&keys.up==1-down&&mouse.count==2,"first movement, right and middle clicks are paired");
+        const std::array<ui::Event,3> batch{{{now,down?ui::Kind::key_down:ui::Kind::key_up,0x57},mouse.events[0],mouse.events[1]}};
         check(host.append(batch)&&WaitForSingleObject(wake.value,0)==WAIT_OBJECT_0,"first Play edges wake the reader");
-        const auto offset=ui::header_bytes+(1-down)*2*ui::record_bytes;
-        check(guest.bytes[offset+20]==0x57&&guest.bytes[offset+ui::record_bytes+20]==1&&
-              guest.bytes[offset+ui::record_bytes+16]==static_cast<unsigned>(down?ui::Kind::world_button_down:ui::Kind::world_button_up),
-              "guest sees W and the correct right button edge");
+        const auto offset=ui::header_bytes+(1-down)*batch.size()*ui::record_bytes;
+        check(guest.bytes[offset+20]==0x57,"guest sees W first");
+        for(unsigned button:{1u,2u}){
+            const auto at=offset+button*ui::record_bytes;
+            check(guest.bytes[at+20]==button&&guest.bytes[at+16]==static_cast<unsigned>(down?ui::Kind::world_button_down:ui::Kind::world_button_up),
+                  "guest sees distinct right and middle edges");
+        }
         guest.write(host.status().sequence);
         check(host.poll(),"Play guest acknowledged controls");
     }
     check(keyboard.update(true,true,0,1420)==Step::closed&&keyboard.close_reason()==ui::KeyboardGate::Close::second_f8,
           "first F8 in Play requests stop");
-    host.finish("explicit_stop");guest.write(4,2);
-    check(host.poll()&&guest.bytes[96]==2&&host.status().ack.state==2&&host.status().sequence==4,
+    host.finish("explicit_stop");guest.write(6,2);
+    check(host.poll()&&guest.bytes[96]==2&&host.status().ack.state==2&&host.status().sequence==6,
           "stopped cleanly without forwarding F8");
 }
 void channels() {

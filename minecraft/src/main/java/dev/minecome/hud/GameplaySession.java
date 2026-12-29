@@ -367,6 +367,7 @@ public final class GameplaySession {
         try{
             if(input!=null&&stopForClosedInput(client))return;
             if(!reconcileRespawn(client))return;
+            itemKeys.observe(client.player);
             // END_CLIENT_TICK is too late to affect this movement sample. Drain
             // the same ordered queue before vanilla polls keys, including any
             // UI transition that must cancel an earlier world press.
@@ -475,6 +476,19 @@ public final class GameplaySession {
         var s=active;var client=MinecraftClient.getInstance();
         if(s==null||s.standalone||!s.worldBlocksMode||!client.isOnThread()||!s.owns(client)||client.currentScreen!=null)return false;
         s.desiredPerspective=(s.desiredPerspective+1)%3;return true;
+    }
+    static void worldButton(MinecraftClient client,HudInputProtocol.Event event){
+        var s=active;
+        if(s==null||s.blocks==null||!client.isOnThread()||!s.owns(client))return;
+        if(event.code()==2){
+            if(event.kind()==7&&s.worldBlocksMode&&s.chatMode&&s.movement!=null){
+                boolean ready=s.blockAuthorityFresh()&&s.blocks.itemKeyReady(client);
+                s.itemKeys.pick(client,ready?s.blocks.pickTarget(client,s.combat):null,ready);
+            }
+        }else if(event.kind()==7&&s.itemKeys.picking(client.player)){
+            // The server may still hold the previous item until the selection receipt.
+            return;
+        }else if(s.combat==null||!s.combat.event(client,event))s.blocks.event(client,event,s.combat);
     }
     static void itemAction(MinecraftClient client,int key){
         var s=active;
@@ -924,7 +938,7 @@ public final class GameplaySession {
                     ui.apply(client,event);
                     if(nativeAnvilCheck&&anvilFixture!=null)anvilFixture.nativeEdit(event);
                 }
-                else if(blocks!=null&&(event.kind()==7||event.kind()==8)){if(combat==null||!combat.event(client,event))blocks.event(client,event,combat);}
+                else if(blocks!=null&&(event.kind()==7||event.kind()==8))worldButton(client,event);
                 else if(movement!=null&&event.kind()<=2&&GameplayMovementKeys.movement(event.code())){
                     if(flightMode||HudMovementKeys.movement(event.code()))movement.event(client,event,System.nanoTime());
                 }
@@ -1124,7 +1138,7 @@ public final class GameplaySession {
         }
         boolean isolateTnt=s.tntFixture!=null&&s.tntFixture.isolateTntRender();
         var states=isolateTnt?java.util.Map.<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState>of():s.blocks.ownedBlockStates(client);
-        var hover=states.isEmpty()?null:s.blocks.hoveredBlock(client,ray);
+        var hover=states.isEmpty()?null:s.blocks.hoveredBlock(client,ray,s.combat);
         // Read the latest presentation axes after client updates. Keep the
         // admitted eye and ray fixed, and pack and draw with this one lens.
         if(admitted!=null){

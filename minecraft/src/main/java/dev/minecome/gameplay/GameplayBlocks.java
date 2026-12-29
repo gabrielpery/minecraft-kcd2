@@ -343,6 +343,13 @@ public final class GameplayBlocks {
         int stage=client.interactionManager.getBlockBreakingProgress();
         return stage>=0&&stage<10?stage:-1;
     }
+    public BlockHitResult pickTarget(MinecraftClient client,GameplayCombat combat){
+        return hoveredBlock(client,aim,combat);
+    }
+    public BlockHitResult hoveredBlock(MinecraftClient client,Aim ray,GameplayCombat combat){
+        var hit=hoveredBlock(client,ray);
+        return hit!=null&&combat!=null&&combat.aimedTargetDistance(client,ray)>=0?null:hit;
+    }
     /** Read-only render selection, with the same reach, shape and obstruction checks as mining. */
     public BlockHitResult hoveredBlock(MinecraftClient client,Aim ray){
         if(!ready()||!actions||ray==null||!client.isOnThread()||client.world!=clientWorld||client.player!=clientPlayer||

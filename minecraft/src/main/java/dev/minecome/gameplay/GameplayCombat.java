@@ -117,7 +117,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     }
     public double aimedTargetDistance(MinecraftClient c,GameplayBlocks.Aim ray){if(c.world==null||c.player==null)return -1;var s=select(c.world,c.player,ray,-1);return s==null?-1:s.distance();}
     private Selection select(World world,PlayerEntity player,GameplayBlocks.Aim ray,double blockDistance){
-        var s=snapshot;if(s==null||!s.fresh(System.currentTimeMillis())||ray==null||!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime())||ray.origin().distanceTo(player.getEyePos())>.35)return null;
+        var s=snapshot;if(s==null||s.actors().isEmpty()||!s.fresh(System.currentTimeMillis())||ray==null||!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime())||ray.origin().distanceTo(player.getEyePos())>.35)return null;
         double range=Math.min(ray.range(),player.getEntityInteractionRange());var end=ray.origin().add(ray.direction().multiply(range));
         double limit=blockDistance>=0?Math.min(range,blockDistance):range;
         var worldHit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,player));

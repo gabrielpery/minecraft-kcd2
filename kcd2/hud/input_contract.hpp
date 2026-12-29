@@ -9,6 +9,9 @@ inline constexpr std::size_t header_bytes=256, ring_count=64, record_bytes=40, m
 inline constexpr std::uint64_t fresh_ms=250, activation_ms=30000;
 using Identity=stream::Identity;
 enum class Profile : std::uint32_t { ui=1, movement=2, gameplay=3, gameplay_movement=4, gameplay_blocks=5, gameplay_chat=6 };
+constexpr unsigned world_button_count(Profile profile) noexcept {
+    return profile==Profile::gameplay_chat?3u:profile==Profile::gameplay_blocks?2u:0u;
+}
 enum class Kind : std::uint32_t { key_down=1,key_up=2,move=3,button_down=4,button_up=5,wheel=6,world_button_down=7,world_button_up=8,text=9,edit_down=10,edit_up=11 };
 struct Event {
     std::uint64_t captured=0;
