@@ -16,6 +16,7 @@ verified a second reload. Use `/minecome survey iron` in chat. Diagonal routes h
 [sand and gravel](PROGRESS.md#gathering-sand-on-foot) and eastward
 pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY_SESSION.md#grass-and-flowers).
 [Concrete powder](GAMEPLAY_SESSION.md#concrete-powder) falls and hardens in water.
+[Fish in a player-built pond](GAMEPLAY_SESSION.md#fishing) with a rod.
 [Campfires](GAMEPLAY_SESSION.md#campfires) cook four portions outdoors and preserve their contents on reload. Optional [night encounters](GAMEPLAY_SESSION.md#night-encounters)
 now persist in Survival-start saves. Recheck the [target border](PROGRESS.md#a-visible-border-on-the-current-mining-target)
 and [bursting charges](PROGRESS.md#tnt-bursts-at-terrain-boundaries) in the

@@ -11,6 +11,7 @@ import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PillagerEntity;
 import net.minecraft.entity.mob.SkeletonEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
+import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
 import dev.minecome.gameplay.GameplayThrows;
@@ -54,7 +55,8 @@ public final class GameplayProjectileRenderer {
         // A tracked mob can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
         world.collectEntitiesByType(TypeFilter.instanceOf(ProjectileEntity.class),bounds,
-            projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null)&&
+            projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null||
+                        projectile instanceof FishingBobberEntity&&projectile==player.fishHook)&&
                         projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
                         projectile instanceof ArrowEntity&&projectile.getOwner() instanceof MobEntity mob&&
@@ -70,7 +72,10 @@ public final class GameplayProjectileRenderer {
         for(var projectile:candidates){
             var owner=projectile.getOwner();
             if(owner==null)continue;
-            var presentation=owner==player?GameplayProjectiles.renderPosition(projectile):null;
+            // FishingBobberEntityRenderer.render draws both the bobber and
+            // its line to the owner's hand. No native damage trace is needed.
+            var presentation=owner==player&&!(projectile instanceof FishingBobberEntity)?
+                    GameplayProjectiles.renderPosition(projectile):null;
             if(presentation!=null&&!presentation.visible())continue;
             double x=MathHelper.lerp(tickDelta,projectile.lastRenderX,projectile.getX());
             double y=MathHelper.lerp(tickDelta,projectile.lastRenderY,projectile.getY());

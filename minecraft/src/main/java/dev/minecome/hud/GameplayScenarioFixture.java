@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "campfire","campfire-reopen" -> new GameplayCampfireFixture(setup);
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
+            case "fishing" -> new GameplayFishingFixture(setup);
             case "powder","powder-reopen" -> new GameplayPowderFixture(setup);
             case "trail","trail-reopen","trail-graze" -> new GameplayTrailFixture(setup);
             case "supplies","supplies-reopen","supplies-return" -> new GameplaySuppliesFixture(setup);
@@ -154,7 +155,9 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             }
             requireOwner(c);
             var sample=previous.get();observe();long now=System.nanoTime();
-            if(now-begun>72_000_000_000L||now-stageAt>18_000_000_000L)
+            // Vanilla's random wait for a bite can exceed the normal UI timeout.
+            long limit=stage.equals("bite")&&setup.mode().equals("fishing")?50_000_000_000L:18_000_000_000L;
+            if(now-begun>72_000_000_000L||now-stageAt>limit)
                 throw new IllegalStateException("Timeout at "+stage+" action="+blocks.evidence(c).get("last_result")+
                         " server="+sample+" "+detail(c));
             if(sample==null||sample.tick()==tick||sample.at()<stageAt||now<sample.at()||

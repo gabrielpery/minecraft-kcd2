@@ -6,6 +6,9 @@ import java.util.Queue;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.particle.BlockDustParticle;
 import net.minecraft.client.particle.DamageParticle;
+import net.minecraft.client.particle.FishingParticle;
+import net.minecraft.client.particle.WaterBubbleParticle;
+import net.minecraft.client.particle.WaterSplashParticle;
 import net.minecraft.client.particle.EmotionParticle;
 import net.minecraft.client.particle.ExplosionLargeParticle;
 import net.minecraft.client.particle.CampfireSmokeParticle;
@@ -31,9 +34,9 @@ final class GameplayParticles {
     // blends over solid particles with its own sheet state. Never draw
     // unrelated custom effects (some require their own renderer).
     record Sheets(Queue<Particle> terrain,Queue<Particle> opaque,Queue<Particle> lit,Queue<Particle> translucent){}
-    record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts){
-        static final Counts EMPTY=new Counts(0,0,0,0,0,0,0);
-        int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts;}
+    record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts,int water){
+        static final Counts EMPTY=new Counts(0,0,0,0,0,0,0,0);
+        int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts+water;}
     }
 
     // These are live client queues. They are consumed synchronously in the
@@ -57,7 +60,8 @@ final class GameplayParticles {
     private static boolean supported(Particle p){
         return p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle||p instanceof FlameParticle||
                 p instanceof DamageParticle||p instanceof EmotionParticle||
-                p instanceof ExplosionLargeParticle||p instanceof SweepAttackParticle;
+                p instanceof ExplosionLargeParticle||p instanceof SweepAttackParticle||
+                p instanceof FishingParticle||p instanceof WaterBubbleParticle||p instanceof WaterSplashParticle;
     }
 
     // BillboardParticle.buildGeometry 4..55 reads the rotation and emits
@@ -91,7 +95,7 @@ final class GameplayParticles {
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_OPAQUE,effects.opaque(),512);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_LIT,effects.lit(),1024);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_TRANSLUCENT,effects.translucent(),512);
-            return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts);
+            return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts,batch.water);
         }finally{
             stack.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -104,7 +108,7 @@ final class GameplayParticles {
     // Independent budgets keep dense debris from crowding out a fuse or hit.
     // Dropping geometry here never removes particles from Minecraft.
     private static final class Batch {
-        int blasts,chips,smoke,fire,hits,sweeps,hearts;
+        int blasts,chips,smoke,fire,hits,sweeps,hearts,water;
         void draw(MinecraftClient client,Camera camera,float delta,ParticleTextureSheet sheet,
                   Queue<Particle> particles,int budget){
             if(particles==null)return;
@@ -121,6 +125,7 @@ final class GameplayParticles {
                 else if(p instanceof DamageParticle)hits++;
                 else if(p instanceof SweepAttackParticle)sweeps++;
                 else if(p instanceof EmotionParticle)hearts++;
+                else if(p instanceof FishingParticle||p instanceof WaterBubbleParticle||p instanceof WaterSplashParticle)water++;
                 if(--budget==0)break;
             }
             var mesh=vertices.endNullable();

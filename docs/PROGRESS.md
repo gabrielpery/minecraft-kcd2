@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-29
 
+## Fishing in a player-built pond
+
+Rod clicks use Yarn 1.21.1+build.3 `FishingRodItem.use`, with the
+bobber's movement clipped only at the edge of captured ground. The
+registered renderer draws the line and float. The effect pass now
+includes Minecraft's fishing, splash and bubble particles.
+
+Two isolated Survival runs of `Test-GameplayFishing.ps1` caught cod
+and awarded 5 and 4 XP. A slot change cleared the first cast each time.
+The second run measured 455 red float pixels and 684 dark line pixels
+with depth on the first cast, zero on release, then 353 and 681 on the
+second cast. A bite followed by retrieval used one point of durability
+and cleared the hook. Water effects appeared in 702 frames.
+`Test-GameplayThrowing.ps1` also passed four throws. Live KCD2 fishing,
+native rivers and hooking native actors are outside these results.
+
 ## Concrete powder
 
 The Play palette now has all 16 powder colours. Dry powder uses the

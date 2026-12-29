@@ -164,7 +164,7 @@ public final class GameplaySession {
     private int renderedMiningStage=-1;
     private long miningFrames;
     private GameplayParticles.Counts renderedParticles=GameplayParticles.Counts.EMPTY;
-    private int renderedTnt;private long tntRenderFrames,blastParticleFrames;
+    private int renderedTnt;private long tntRenderFrames,blastParticleFrames,waterParticleFrames;
     private java.util.List<GameplayTntRenderer.Tnt> renderedTntDetails=java.util.List.of();
     private int renderedProjectiles;private long projectileRenderFrames;
     private java.util.List<GameplayProjectileRenderer.Projectile> renderedProjectileDetails=java.util.List.of();
@@ -1169,6 +1169,7 @@ public final class GameplaySession {
         if(s.renderedTnt>0)s.tntRenderFrames++;
         s.renderedParticles=result.particles();
         if(s.renderedParticles.blasts()>0)s.blastParticleFrames++;
+        if(s.renderedParticles.water()>0)s.waterParticleFrames++;
         if(s.renderedProjectiles>0)s.projectileRenderFrames++;
         if(s.renderedWorldBlocks>0)s.worldBlockFrames++;
         if(s.outlinedBlock!=null)s.worldOutlineFrames++;
@@ -1314,6 +1315,7 @@ public final class GameplaySession {
         meta.addProperty("block_particles",renderedParticles.chips());meta.addProperty("smoke_particles",renderedParticles.smoke());
         meta.addProperty("fire_particles",renderedParticles.fire());meta.addProperty("hit_particles",renderedParticles.hits());
         meta.addProperty("sweep_particles",renderedParticles.sweeps());meta.addProperty("heart_particles",renderedParticles.hearts());
+        if(renderedParticles.water()>0)meta.addProperty("water_particles",renderedParticles.water());
         meta.addProperty("effect_particles",renderedParticles.total());
             meta.addProperty("projectile_render_count",renderedProjectiles);
             GameplayFrameDetails.add(meta,renderedDropDetails,renderedTntDetails,renderedProjectileDetails);
@@ -1425,6 +1427,7 @@ public final class GameplaySession {
         e.addProperty("dropped_item_render_frames",droppedItemRenderFrames);
         e.addProperty("mob_render_frames",mobRenderFrames);
         e.addProperty("tnt_render_frames",tntRenderFrames);e.addProperty("blast_particle_frames",blastParticleFrames);
+        e.addProperty("water_particle_frames",waterParticleFrames);
         e.addProperty("projectile_render_frames",projectileRenderFrames);
         e.addProperty("player_render_frames",playerRenderFrames);e.addProperty("native_perspective_connected",nativePerspectiveObserved);
         e.addProperty("native_perspective_requested",desiredPerspective);if(nativePerspectiveObserved)e.addProperty("native_perspective_last_acknowledged",lastAcknowledgedPerspective);

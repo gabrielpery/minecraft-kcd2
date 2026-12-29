@@ -254,6 +254,8 @@ brewing stands have passed save and reload checks in isolated Minecraft worlds.
 a stone basin, irrigate farmland or waterlog a single slab, stair, fence,
 wall, glass pane or iron bars. Right-click with an empty bucket to collect
 the source. Mining the waterlogged block leaves the water behind.
+To [fish](docs/GAMEPLAY_SESSION.md#fishing) in a Minecraft pond, right-click
+with the rod, wait for the float to dip and right-click again.
 In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
 W, surface with Space and dive with Shift. Use water to harden
 [concrete powder](docs/GAMEPLAY_SESSION.md#concrete-powder) in all 16

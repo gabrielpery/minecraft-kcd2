@@ -178,6 +178,7 @@ public final class GameplayBlocks {
     private long bedUses,bedSpawnRequest;
     private long finalStrikes,partialReleases;
     private long equipmentUses,equipmentRefusals,pearlUses,pearlRefusals,throwUses,throwRefusals;
+    private long rodCasts,rodRetrievals,rodRefusals;
     private final GameplayRangedUse rangedUse=new GameplayRangedUse();
     private final GameplayRocketUse rocketUse=new GameplayRocketUse();
     private final GameplayTnt tnt;
@@ -459,14 +460,17 @@ public final class GameplayBlocks {
         // EnderPearlItem.use (1.21.1+build.3, 0..137) owns cooldown,
         // sound, projectile creation, usage stat and Survival decrement.
         boolean pearl=stack.isOf(Items.ENDER_PEARL),throwable=GameplayThrows.usable(stack);
-        if(stack.isEmpty()||!(throwable||stack.isOf(Items.ELYTRA)||
+        // Yarn 1.21.1+build.3 FishingRodItem.use 8..90 reels the current
+        // hook. 99..215 spawns it on the server using the actual rod.
+        boolean rod=stack.isOf(Items.FISHING_ROD);
+        if(stack.isEmpty()||!(rod||throwable||stack.isOf(Items.ELYTRA)||
                 stack.getItem() instanceof ArmorItem armor&&armor.getSlotType()!=EquipmentSlot.BODY))return false;
         equipmentPress=true;
         if(!allowed||c.interactionManager==null||!c.player.isAlive()||c.player.isSpectator()||c.player.isUsingItem()||
                 c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||
                 throwable&&(!GameplayProjectiles.readyForDraw(c)||
                 c.player.getItemCooldownManager().isCoolingDown(stack.getItem()))){
-            if(pearl)pearlRefusals++;else if(throwable)throwRefusals++;else equipmentRefusals++;
+            if(rod)rodRefusals++;else if(pearl)pearlRefusals++;else if(throwable)throwRefusals++;else equipmentRefusals++;
             return true;
         }
         if(throwable){
@@ -478,8 +482,17 @@ public final class GameplayBlocks {
                 return true;
             }
         }
+        var hook=rod?c.player.fishHook:null;
+        if(rod&&(c.player.getItemCooldownManager().isCoolingDown(stack.getItem())||
+                hook!=null&&(hook.isRemoved()||hook.getWorld()!=c.world||hook.getPlayerOwner()!=c.player||
+                        c.world.getEntityById(hook.getId())!=hook))){
+            rodRefusals++;return true;
+        }
         var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
-        if(pearl){if(result.isAccepted())pearlUses++;else pearlRefusals++;}
+        if(rod){
+            if(!result.isAccepted())rodRefusals++;
+            else if(hook==null)rodCasts++;else rodRetrievals++;
+        }else if(pearl){if(result.isAccepted())pearlUses++;else pearlRefusals++;}
         else if(throwable){if(result.isAccepted())throwUses++;else throwRefusals++;}
         else if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
         if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
@@ -2211,6 +2224,7 @@ public final class GameplayBlocks {
         j.addProperty("new_mineral_sites",minerals==null?0:minerals.generated());
         j.addProperty("mineral_blocks",minerals==null?0:minerals.blocks());
         j.addProperty("mineral_attempts_deferred",minerals==null?0:minerals.deferred());
+        j.addProperty("rod_casts",rodCasts);j.addProperty("rod_retrievals",rodRetrievals);j.addProperty("rod_refusals",rodRefusals);
         j.addProperty("throw_uses",throwUses);j.addProperty("throw_refusals",throwRefusals);
         j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
         j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);

@@ -2226,6 +2226,24 @@ Both automatic storage checks pass, including exact saved contents and mining
 drops. The native run recorded 160 composition/reprojection advances during the
 storage dwell; see [the evidence](PROGRESS.md#persistent-storage-barrels).
 
+## Fishing
+
+Select a fishing rod in the hotbar, aim into a pond filled from Minecraft
+water buckets and right-click once. Watch the float. When it dips amid
+splashes, right-click again to reel in. Holding the button leaves the
+line out. Switching to a different item clears the line if neither hand
+holds a rod. Right-clicking a workstation still opens it.
+
+Minecraft checks the water, rolls the catch and applies enchantments,
+durability and XP. A small pool can produce food or junk. Treasure uses
+Minecraft's open-water rules. KCD2 rivers and native NPCs are outside
+the fishing simulation. The line and float share the scene depth test.
+Minecraft's particle setting controls the bubbles, ripples and splash.
+
+`scripts/Test-GameplayFishing.ps1` builds a basin in an isolated Survival
+world, casts, changes slots and casts again. It waits for the server's
+normal bite window and checks the line, float, rod damage and experience.
+
 ## Livestock
 
 In a [Survival start](#survival-start) world, explore on foot to find
