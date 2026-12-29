@@ -490,7 +490,8 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $spinCall="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $spin $true))"
     Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 @($spinCall,$sampleCall) $spin 1010 1170)) 'Camera proof acknowledged Riptide as an ordinary stride.'
     $passed++
-    foreach($mount in 'minecart','horse'){
+    $mountSuffix=[ordered]@{minecart=',nil,nil,nil,true';horse=',nil,nil,nil,nil,true';boat=',nil,nil,nil,nil,nil,true'}
+    foreach($mount in $mountSuffix.Keys){
         $rider=$one.PSObject.Copy();$rider|Add-Member -NotePropertyName $mount -NotePropertyValue $true
         $riderCall="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $rider $true))"
         Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 @($riderCall,$sampleCall) $rider 1010 1170)) "Camera proof acknowledged a $mount pose as an ordinary stride."
@@ -617,8 +618,8 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
     }
     # A passenger supplies its actual eye. A dismounted player omits the flag entirely.
-    foreach($mount in 'minecart','horse'){
-        $suffix=if($mount -eq 'horse'){',nil,nil,nil,nil,true'}else{',nil,nil,nil,true'}
+    foreach($mount in $mountSuffix.Keys){
+        $suffix=$mountSuffix[$mount]
         $mountedPose=Copy-WorldPose;$mountedPose.perspective_request=0;$mountedPose[$mount]=$true;$mountedPose.gliding=$false
         foreach($height in .35,1.7,1.62){
             $mountedPose.eyeHeight=$height;Write-Pose $mountedPose
@@ -639,7 +640,14 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
             $v=$mountedPose.Clone();$v.Remove($field);Write-Pose $v
             Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
         }
-        foreach($change in @(@{$mount=$false},@{$mount='true'},@{$mount=1},@{$mount=$null},@{$mount=@($true)},@{minecart=$true;horse=$true},
+        foreach($other in $mountSuffix.Keys){
+            if($other -eq $mount){continue}
+            $mixed=$mountedPose.Clone();$mixed[$other]=$true;Write-Pose $mixed
+            Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}
+            Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run ([pscustomobject]$mixed) $true}
+            $passed+=2
+        }
+        foreach($change in @(@{$mount=$false},@{$mount='true'},@{$mount=1},@{$mount=$null},@{$mount=@($true)},
             @{gliding=$true;eyeHeight=.4},@{falling=$true},@{grounded_start=$true},@{riptide=$true},@{solo_start=1},
             @{eyeHeight=.349},@{eyeHeight=1.701},@{eyeHeight='1.62'},@{lifecycle='dead';respawn_epoch=1},
             @{lifecycle='depart';respawn_epoch=1},@{lifecycle='respawn';respawn_epoch=1;respawn_from=$mountedPose.position},
@@ -648,7 +656,11 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
             Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
         }
         $json=$mountedPose|ConvertTo-Json -Depth 6 -Compress
-        $badKeys=if($mount -ceq 'horse'){'"Horse":','"horse\u0000":','"horse":true,"h\u006frse":'}else{'"Minecart":','"minecart\u0000":','"minecart":true,"minec\u0061rt":'}
+        $badKeys=switch($mount){
+            'minecart' {'"Minecart":','"minecart\u0000":','"minecart":true,"minec\u0061rt":'}
+            'horse' {'"Horse":','"horse\u0000":','"horse":true,"h\u006frse":'}
+            'boat' {'"Boat":','"boat\u0000":','"boat":true,"bo\u0061t":'}
+        }
         foreach($key in $badKeys){
             [IO.File]::WriteAllText($poseFile,$json.Replace('"'+$mount+'":',$key))
             Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
@@ -1358,7 +1370,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($Context.Passenger -and $body.Contains('GameplayMovementPose(')){$Shared['MountReady']=$true}
         if($Context.Passenger -and $Shared.ContainsKey('MountReady')){
             $firstMount=$Context.Passenger
-            $tag=if($firstMount -eq 'horse'){',1.62,false,nil,nil,nil,nil,true)'}else{',1.62,false,nil,nil,nil,true)'}
+            $tag=',1.62,false'+$Context.MountSuffix[$firstMount]+')'
             if($body.Contains($tag)){$Shared['SentMount']=$true}
             if($Context.FixtureFault -eq 'mounted_depart' -and $Shared.ContainsKey('SentMount')){
                 $p.lifecycle='depart';$p.respawn_epoch=1
@@ -1367,7 +1379,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 if($Context.FixtureFault -in 'mount_switch','dismount_switch' -and $Shared.ContainsKey('SentMount')){
                     if($body.Contains(',1.62,false)')){$Shared['Dismounted']=$true}
                     if($Context.FixtureFault -eq 'mount_switch' -or $Shared.ContainsKey('Dismounted')){
-                        if($firstMount -eq 'horse'){$p.minecart=$true}else{$p.horse=$true}
+                        $p[$Context.NextMount]=$true
                     }
                 }else{$p[$firstMount]=$true}
                 $p.position.x=1.0+.125*[Math]::Min(6,[int]$p.seq-1)
@@ -1447,8 +1459,15 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='direct_memory';Memory=$true;Passenger='minecart'},
         @{Perspective=0;Fault='mounted_depart';Passenger='horse'},@{Perspective=0;Fault='direct_fallback';Passenger='horse'},
         @{Perspective=0;Fault='direct_memory';Memory=$true;Passenger='horse'},
-        @{Perspective=0;Fault='mount_switch';Passenger='minecart'},@{Perspective=0;Fault='mount_switch';Passenger='horse'},
-        @{Perspective=0;Fault='dismount_switch';Passenger='minecart'},
+        @{Perspective=0;Fault='mounted_depart';Passenger='boat'},@{Perspective=2;Fault='direct_fallback';Passenger='boat'},
+        @{Perspective=1;Fault='direct_memory';Memory=$true;Passenger='boat'},
+        @{Perspective=1;Fault='';Passenger='boat';CameraFault='mutate'},
+        @{Perspective=0;Fault='mount_switch';Passenger='minecart';NextMount='horse'},@{Perspective=0;Fault='mount_switch';Passenger='horse';NextMount='minecart'},
+        @{Perspective=0;Fault='mount_switch';Passenger='minecart';NextMount='boat'},@{Perspective=0;Fault='mount_switch';Passenger='horse';NextMount='boat'},
+        @{Perspective=0;Fault='mount_switch';Passenger='boat';NextMount='minecart'},@{Perspective=0;Fault='mount_switch';Passenger='boat';NextMount='horse'},
+        @{Perspective=0;Fault='dismount_switch';Passenger='minecart';NextMount='horse'},
+        @{Perspective=0;Fault='dismount_switch';Passenger='horse';NextMount='boat'},
+        @{Perspective=0;Fault='dismount_switch';Passenger='boat';NextMount='minecart'},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
@@ -1517,6 +1536,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
+        $context|Add-Member -NotePropertyName MountSuffix -NotePropertyValue $mountSuffix
+        $context|Add-Member -NotePropertyName NextMount -NotePropertyValue $case['NextMount']
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
@@ -1601,11 +1622,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }
         if($case.Fault -eq 'mounted_depart'){
             Require (!($commands -match "'depart'") -and $s.Failure -ceq 'Command travel follows a mounted pose.') "Mount allowed command travel: $($s.Failure)"
-        }elseif($case.Fault -eq 'mount_switch'){
-            $other=if($context.Passenger -eq 'horse'){',false,nil,nil,nil,true\)'}else{',false,nil,nil,nil,nil,true\)'}
-            Require (!($commands -match $other) -and $s.Failure -ceq 'Changing mounts requires an unmounted pose.') "Direct mount switch dispatched: $($s.Failure)"
-        }elseif($case.Fault -eq 'dismount_switch'){
-            Require (!$s.Failure -and $shared.ContainsKey('Dismounted') -and ($commands -match ',false,nil,nil,nil,nil,true\)')) "Dismount failed to release the previous mount: $($s.Failure)"
+        }elseif($case.Fault -in 'mount_switch','dismount_switch'){
+            $other=[regex]::Escape(',false'+$mountSuffix[$context.NextMount]+')')
+            if($case.Fault -eq 'mount_switch'){
+                Require (!($commands -match $other) -and $s.Failure -ceq 'Changing mounts requires an unmounted pose.') "Direct mount switch dispatched: $($s.Failure)"
+            }else{
+                Require (!$s.Failure -and $shared.ContainsKey('Dismounted') -and ($commands -match $other)) "Dismount failed to release the previous mount: $($s.Failure)"
+            }
         }elseif($case.Fault -eq 'riptide_depart'){
             Require ($shared.ContainsKey('SentRiptide') -and !($commands -match "'depart'") -and
                 $s.Failure -ceq 'Command travel follows an aerial pose.') "Riptide incorrectly allowed immediate command travel: $($s.Failure)"

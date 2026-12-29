@@ -25,7 +25,7 @@ public final class GameplayScenery {
     private volatile Frame current;
     private long nextRead;
     private volatile long samples,refusals,contacts,serverContacts;
-    private volatile long flightContacts,glideContacts,glideSamples,horseContacts;
+    private volatile long flightContacts,glideContacts,glideSamples,horseContacts,boatContacts;
 
     GameplayScenery(Path directory){file=directory.resolve("host-scenery.json");}
     void attach(Predicate<Entity> owns){
@@ -43,7 +43,7 @@ public final class GameplayScenery {
         j.addProperty("scenery_samples",samples);j.addProperty("scenery_refusals",refusals);
         j.addProperty("scenery_steps",contacts);j.addProperty("scenery_server_steps",serverContacts);
         j.addProperty("scenery_flight_steps",flightContacts);j.addProperty("scenery_glide_steps",glideContacts);
-        j.addProperty("scenery_glide_samples",glideSamples);j.addProperty("scenery_horse_steps",horseContacts);
+        j.addProperty("scenery_glide_samples",glideSamples);j.addProperty("scenery_horse_steps",horseContacts);j.addProperty("scenery_boat_steps",boatContacts);
     }
 
     // A stopped or late optional sensor must never stop terrain admission,
@@ -77,8 +77,9 @@ public final class GameplayScenery {
         if(active==null||move.x==0&&move.z==0)return original;
         // Yarn 1.21.1+build.3 Entity.getFirstPassenger (8460) includes an
         // unsaddled rider. Only the installed local player can lend the
-        // sweep to their current horse. The rider no longer moves separately.
-        boolean mounted=entity instanceof HorseEntity;
+        // sweep to their current horse or boat. The rider no longer moves separately.
+        boolean boat=entity instanceof net.minecraft.entity.vehicle.BoatEntity;
+        boolean mounted=boat||entity instanceof HorseEntity;
         if(!((mounted?entity.getFirstPassenger():entity) instanceof PlayerEntity player)||
                 !active.owns.test(player)||player.getVehicle()!=(mounted?entity:null))return original;
         var frame=active.current;
@@ -95,7 +96,7 @@ public final class GameplayScenery {
         if(dx*dx+dz*dz>(glide?49:6.25)||Math.abs(body.minY-sample.y())>1.75)return original;
         // The scan centre follows the saddle. Compare freshness and
         // distance against the rider, then test the combined body's width
-        // and height. Only the horse consumes the lateral displacement.
+        // and height. Only the mount consumes the lateral displacement.
         if(mounted)body=body.union(entity.getBoundingBox());
         // Named Yarn 1.21.1+build.3, Entity.adjustMovementForCollisions
         // (Vec3d,Box,List) 35..59. Y is resolved before lateral travel.
@@ -126,7 +127,7 @@ public final class GameplayScenery {
         if(result==null)return original;
         if(player.getWorld().isClient){
             active.contacts++;
-            if(mounted)active.horseContacts++;else if(glide)active.glideContacts++;else if(fly)active.flightContacts++;
+            if(boat)active.boatContacts++;else if(mounted)active.horseContacts++;else if(glide)active.glideContacts++;else if(fly)active.flightContacts++;
         }else active.serverContacts++;
         return result;
     }

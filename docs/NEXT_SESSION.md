@@ -6,6 +6,11 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Boats](GAMEPLAY_SESSION.md#boats) passed placement, chest access from
+shore and aboard, rowing, water dismount, mounted quit, cargo recovery
+and hull removal in standalone Minecraft. Verify the KCD2 view on water
+when memory permits. Native lakes do not supply the Minecraft fluid.
+
 [Survival TNT across respawn](GAMEPLAY_SESSION.md#charges-still-lit-at-respawn)
 now keeps the original igniter and remembers arrival before knockback.
 In the next paired walk, check

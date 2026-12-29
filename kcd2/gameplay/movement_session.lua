@@ -670,7 +670,7 @@ local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,ri
  -- different seats and the shorter move to safe feet on dismount.
  -- Neither edge borrows or earns elapsed movement credit.
  if not lifecycle and not p.lifecycle and mount_change then
-  local limit=mount=='horse' and 6.55 or mount=='minecart' and 5.6 or 3.1
+  local limit=mount=='horse' and 6.55 or (mount=='minecart' or mount=='boat') and 5.6 or 3.1
   return d<=limit,0,false
  end
  -- The first ordinary observation can include the last boosted tick.
@@ -770,21 +770,22 @@ local function write_start(p,s,t)
  p.writes=p.writes+1;p.last_owned=copy(observed.position);p.segment.leading=nil
  return observed,safe(observed,p)
 end
-function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling,solo_start,riptide,minecart,horse)
+function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling,solo_start,riptide,minecart,horse,boat)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
  local life=p.lifecycle;local from={x=from_x,y=from_y,z=from_z};local relocate=false;local new_epoch=false
- local mount=minecart==true and 'minecart' or horse==true and 'horse' or nil
- local mounted_before=p.latest and (p.latest.minecart==true or p.latest.horse==true)
+ local mount=minecart==true and 'minecart' or horse==true and 'horse' or boat==true and 'boat' or nil
+ local supplied=(minecart~=nil and 1 or 0)+(horse~=nil and 1 or 0)+(boat~=nil and 1 or 0)
+ local mounted_before=p.latest and (p.latest.minecart==true or p.latest.horse==true or p.latest.boat==true)
  local mount_change=p.latest and (mount~=nil)~=mounted_before
  if p.stopping then return false,'stopping' end
  if eye_height~=nil and (not finite(eye_height) or eye_height<.35 or eye_height>1.7) then reason='eye_height_invalid'
  elseif gliding~=nil and type(gliding)~='boolean' then reason='gliding_mode_invalid'
  elseif falling~=nil and (type(falling)~='boolean' or falling and (gliding or not p.flight or not p.allow_perspective or lifecycle~=nil)) then reason='falling_mode_invalid'
  elseif gliding==true and (not p.flight or not finite(eye_height) or math.abs(eye_height-.4)>.0001) then reason='gliding_profile_invalid'
- elseif (minecart~=nil or horse~=nil) and (not mount or minecart~=nil and horse~=nil or not p.flight or not p.allow_perspective or
+ elseif supplied>0 and (not mount or supplied~=1 or not p.flight or not p.allow_perspective or
         gliding~=false or not finite(eye_height) or falling~=nil or lifecycle~=nil or solo_start~=nil or riptide~=nil) then
-  reason=horse~=nil and 'horse_profile_invalid' or 'minecart_profile_invalid'
+  reason=boat~=nil and 'boat_profile_invalid' or horse~=nil and 'horse_profile_invalid' or 'minecart_profile_invalid'
  elseif mount and p.last_mount and p.last_mount~=mount then reason='mount_transition_invalid'
  elseif riptide~=nil and (riptide~=true or not p.flight or not p.allow_perspective or gliding~=false or
         not finite(eye_height) or falling~=nil or lifecycle~=nil or solo_start~=nil) then reason='riptide_profile_invalid' end
@@ -917,7 +918,9 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    scan_z=target.z+math.max(-1.5,math.min(1.5,(target.z-p.latest.target.z)*150/dt))
   end
  end
- p.latest={seq=seq,source_ms=source_ms,target=copy(target),scan_z=scan_z,received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,riptide=riptide==true,minecart=minecart==true,horse=horse==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
+ p.latest={seq=seq,source_ms=source_ms,target=copy(target),scan_z=scan_z,received=t,first=first,camera_generation=camera_generation,
+  gliding=gliding==true,riptide=riptide==true,minecart=minecart==true,horse=horse==true,boat=boat==true,
+  falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  -- An accepted ground start can arrive alone before the next view is
  -- due. Do not issue a second command or take a camera sample here.
@@ -947,7 +950,8 @@ function MineCome.GameplayMovementSceneryMode(run,entity,id,feet)
    not p.stopping and not p.terminal and not p.lifecycle and p.entity==entity and p.id==id and
    player==entity and field(player,'id')==id and distance(position,p.last_owned)<=.35 and
    t~=nil and t>=p.last_clock and t<p.deadline and t>=pose.received and t-pose.received<=LEASE and
-   pose.gliding==glide and (not glide or p.flight==true and same_eye(p.eye_height,.4) and not pose.falling and not pose.riptide and not pose.minecart and not pose.horse)
+   pose.gliding==glide and (not glide or p.flight==true and same_eye(p.eye_height,.4) and not pose.falling and
+   not pose.riptide and not pose.minecart and not pose.horse and not pose.boat)
  end
  if current(feet) then
   local scan_z=glide and (pose.scan_z or pose.target.z) or nil

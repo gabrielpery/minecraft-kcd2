@@ -870,6 +870,29 @@ For a quick sandbox ride, try `/give @s horse_spawn_egg`,
 `/give @s iron_horse_armor`. These controls apply to Minecraft
 horses. KCD2 horses use their own game systems.
 
+### Boats
+
+Build a pond with Minecraft water. Pour another bucket onto flowing
+water to fill gaps. Allow enough room for a boat and keep the top
+surface clear. Aim at the water and right-click with a boat or bamboo
+raft, then right-click the empty seat to board. Hold W to row, use A
+and D to steer and S to reverse. Press Shift to get out. A passenger
+needs a clear landing beside the hull.
+
+For cargo, use a boat or raft with a chest. Shift and right-click it
+from outside or press E while aboard. Close the inventory to row
+again. To break a boat, get out first and attack the empty hull.
+The world layer draws up to 32 boats and minecarts combined within
+48 blocks, with your own ride first.
+
+If you stop Play aboard, the bridge parks the boat and looks for
+safe ground or open water beside it. When you return, you may have
+to swim. The hull and cargo stay in the Minecraft save. KCD2's own
+rivers and lakes do not supply Minecraft water yet.
+
+`scripts/Test-GameplayBoats.ps1` builds a pool and exercises a chest
+boat across two launches of a disposable world.
+
 ### Minecarts
 
 Right-click an empty rail with a minecart in your main hand. Leave room
@@ -882,9 +905,8 @@ get off.
 
 A chest or hopper minecart opens its own inventory when you right-click
 it. The cart, its contents and its position belong to the Minecraft
-save. You can attack a cart from outside to break it. The world layer
-draws up to 32 nearby carts within 48 blocks. Ordinary, chest and
-hopper minecarts are the supported variants.
+save. You can attack a cart from outside to break it. Ordinary, chest and hopper
+minecarts share the rendering limit with [boats](#boats).
 
 Run `scripts/Test-GameplayCart.ps1` for cargo and
 `scripts/Test-GameplayRide.ps1` for a powered journey and reload.

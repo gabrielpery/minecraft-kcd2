@@ -12,7 +12,7 @@ import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
-import net.minecraft.entity.vehicle.AbstractMinecartEntity;
+import net.minecraft.entity.vehicle.VehicleEntity;
 import dev.minecome.gameplay.GameplayThrows;
 import java.util.WeakHashMap;
 
@@ -22,8 +22,8 @@ import java.util.WeakHashMap;
  * ClientEntityManager index size. If accounting disagrees, use the original
  * bounded spatial queries until the index agrees again. */
 final class GameplayRenderEntities {
-    static final int ORB=1,ITEM=2,ARROW=4,TNT=8,FALLING=16,MOB=32,CART=64,DISPLAY=128;
-    private static final int SPATIAL=ORB|ITEM|ARROW|TNT|MOB|CART|DISPLAY;
+    static final int ORB=1,ITEM=2,ARROW=4,TNT=8,FALLING=16,MOB=32,VEHICLE=64,DISPLAY=128;
+    private static final int SPATIAL=ORB|ITEM|ARROW|TNT|MOB|VEHICLE|DISPLAY;
     static final int ALL=SPATIAL|FALLING;
     private static final WeakHashMap<ClientWorld,Counts> worlds=new WeakHashMap<>();
     private static long frames,fallback,empty,skips,limited;
@@ -56,7 +56,7 @@ final class GameplayRenderEntities {
         if(e instanceof FallingBlockEntity)return FALLING;
         if(e instanceof MobEntity)return MOB;
         if(GameplayDisplayRenderer.supported(e))return DISPLAY;
-        if(e instanceof AbstractMinecartEntity cart&&GameplayCartRenderer.supported(cart))return CART;
+        if(e instanceof VehicleEntity vehicle&&GameplayVehicleRenderer.supported(vehicle))return VEHICLE;
         return 0;
     }
     private static void track(ClientWorld w,Entity entity,int delta){

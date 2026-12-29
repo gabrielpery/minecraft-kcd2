@@ -185,6 +185,7 @@ public final class GameplayBlocks {
     private final GameplayMobActions mobs=new GameplayMobActions();
     private final GameplayDecorations decorations=new GameplayDecorations();
     private final GameplayCartActions carts=new GameplayCartActions();
+    private final GameplayBoatActions boats=new GameplayBoatActions();
     private boolean equipmentPress;
     private long endedAttackAt,finalStrikeAt;
     private long bedUses,bedSpawnRequest,signUses,signPlan;
@@ -241,6 +242,22 @@ public final class GameplayBlocks {
     public GameplayTnt tnt(){return tnt;}
     public GameplayBlockGravity gravity(){return gravity;}
     UUID tntPlayerId(){return playerId;}
+    public boolean ownedWater(World world,BlockPos pos){
+        if(world.isClient)return world==clientWorld&&MinecraftClient.getInstance().isOnThread()&&
+                GameplayWater.state(build.states.get(cell(pos)));
+        return world==serverWorld&&server!=null&&server.isOnThread()&&serverInitialized&&
+                GameplayWater.state(serverCells.get(cell(pos)));
+    }
+    public BlockHitResult boatAim(World world,PlayerEntity p,RaycastContext.FluidHandling handling,Hand hand){
+        if(!worldBlocks||world!=(world.isClient?clientWorld:serverWorld))return null;
+        if(ready()&&hand==Hand.MAIN_HAND&&handling==RaycastContext.FluidHandling.ANY&&
+                (world.isClient?MinecraftClient.getInstance().isOnThread()&&p==clientPlayer:
+                        server!=null&&server.isOnThread()&&p==serverPlayer)){
+            var approved=boats.verify(this,surface,world,p);
+            if(approved!=null)return approved;
+        }
+        return BlockHitResult.createMissed(p.getEyePos(),Direction.UP,p.getBlockPos());
+    }
     boolean tntClientOwned(BlockPos position){return GameplayBlocksPalette.tntState(build.states.get(cell(position)));}
     boolean tntOwnedCell(World source,BlockPos position){return tntOwnedCell(source,position,true);}
     boolean tntOwnedCell(World source,BlockPos position,boolean onlyTnt){
@@ -266,7 +283,7 @@ public final class GameplayBlocks {
                 oldPlayer.getWorld()!=serverWorld||newPlayer.getWorld()!=serverWorld||!oldPlayer.getUuid().equals(playerId)||!newPlayer.getUuid().equals(playerId)||
                 oldPlayer.networkHandler!=newPlayer.networkHandler||serverRespawns!=clientRespawns)
             throw new IllegalStateException("Block respawn ownership changed");
-        intent.set(null);observation.set(null);serverPlayer=newPlayer;serverRespawns++;
+        intent.set(null);boats.reset();observation.set(null);serverPlayer=newPlayer;serverRespawns++;
     }
     /** Does not reload the ledger or reinstall terrain/furnaces. No old action crosses replacement. */
     public void clientRespawn(MinecraftClient client,ClientPlayerEntity oldPlayer){
@@ -453,23 +470,30 @@ public final class GameplayBlocks {
         if(!down&&event.code()==0)releaseMining(client);
     }
     private boolean mobPress(MinecraftClient c,boolean attack,GameplayCombat combat){
+        boolean boat=!attack&&c.player!=null&&c.player.getMainHandStack().getItem() instanceof net.minecraft.item.BoatItem;
         boolean cart=!attack&&c.player!=null&&GameplayCartActions.type(c.player.getMainHandStack())!=null;
         boolean display=!attack&&c.player!=null&&GameplayDecorations.item(c.player.getMainHandStack());
         boolean egg=!attack&&c.player!=null&&c.player.getMainHandStack().getItem() instanceof net.minecraft.item.SpawnEggItem;
         if(!actions||pending!=null||left||!freshClientOwner(c)||c.interactionManager==null||
                 c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||!c.player.isAlive()||c.player.isSpectator()||
                 c.player.currentScreenHandler!=c.player.playerScreenHandler)
-            return display?decorations.refuse("not_ready"):cart?carts.refuse("not_ready"):egg&&mobs.refuse("not_ready");
+            return boat?boats.refuse("not_ready"):display?decorations.refuse("not_ready"):cart?carts.refuse("not_ready"):egg&&mobs.refuse("not_ready");
         var hit=GameplayMobActions.target(c.world,c.player,surface,aim,-1);
         if(hit!=null){
             if(!attack&&combat!=null&&combat.aimedTargetDistance(c,aim)>=0)return mobs.refuse("actor_in_front");
             if(attack)suspendItems(c);
             if(GameplayDecorations.entity(hit.getEntity()))return decorations.interact(c,hit,attack);
             if(display)return decorations.refuse("mob_in_front");
+            if(hit.getEntity() instanceof net.minecraft.entity.vehicle.BoatEntity hull)return boats.interact(c,hull,attack);
+            if(boat)return boats.refuse("entity_in_front");
             if(GameplayCartActions.supported(hit.getEntity()))return carts.interact(c,hit.getEntity(),attack);
             return cart?carts.refuse("mob_in_front"):mobs.interact(c,hit,attack);
         }
         if(!attack&&mobs.canHitch(c.player)&&mobs.hitch(c,pickTarget(c,combat)))return true;
+        if(boat&&!blockUseTarget(c)){
+            if(combat!=null&&aim!=null&&combat.aimedTargetDistance(c,aim)>=0)return boats.refuse("actor_in_front");
+            return boats.place(c,this,surface,aim);
+        }
         if(cart&&!blockUseTarget(c))return carts.place(c,surface,pickTarget(c,combat));
         if(!(egg||display)||blockUseTarget(c))return false;
         if(display){
@@ -1119,8 +1143,14 @@ public final class GameplayBlocks {
             throw new IllegalArgumentException("solid_bucket_face_required");
         var dest=anchor.offset(hit.getSide());
         if(!GameplayBlocksLedger.aboveFloor(surface,cell(dest))||!GameplayChunks.loaded(world,dest)||
-                !player.canInteractWithBlockAt(dest,0)||!world.getBlockState(dest).isAir()||owned.contains(cell(dest)))
-            throw new IllegalArgumentException("clear_water_cell_required");
+                !player.canInteractWithBlockAt(dest,0))throw new IllegalArgumentException("clear_water_cell_required");
+        // BucketItem.placeFluid 46,369 and AbstractBlock.canBucketPlace
+        // 0..19 permit a source bucket to replace a flowing water cell.
+        // Reject existing sources, lava, and changes outside the ledger.
+        var existing=world.getBlockState(dest);
+        boolean refill=!lava&&existing.isOf(Blocks.WATER)&&!existing.getFluidState().isStill()&&
+                existing.canBucketPlace(net.minecraft.fluid.Fluids.WATER)&&owned.contains(cell(dest))&&ownedWater(world,dest);
+        if(!refill&&(!existing.isAir()||owned.contains(cell(dest))))throw new IllegalArgumentException("clear_water_cell_required");
         return new Selection(dest.toImmutable(),hit,ground,lava);
     }
 
@@ -2357,7 +2387,7 @@ public final class GameplayBlocks {
         j.addProperty("rod_casts",rodCasts);j.addProperty("rod_retrievals",rodRetrievals);j.addProperty("rod_refusals",rodRefusals);
         j.addProperty("throw_uses",throwUses);j.addProperty("throw_refusals",throwRefusals);
         j.addProperty("pearl_uses",pearlUses);j.addProperty("pearl_refusals",pearlRefusals);
-        j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);carts.evidence(j);decorations.evidence(j);
+        j.addProperty("equipment_press",equipmentPress);mobs.evidence(j);carts.evidence(j);boats.evidence(j);decorations.evidence(j);
         j.addProperty("water_pours",waterPours);j.addProperty("water_pickups",waterPickups);
         j.addProperty("water_flows",waterFlows);
         j.addProperty("lava_pours",lavaPours);j.addProperty("lava_pickups",lavaPickups);

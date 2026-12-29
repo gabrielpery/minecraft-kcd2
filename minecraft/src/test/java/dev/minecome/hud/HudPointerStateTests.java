@@ -10,8 +10,8 @@ public final class HudPointerStateTests {
         boolean rejected=false;try{action.run();}catch(IllegalArgumentException|IllegalStateException expected){rejected=true;}
         check(rejected,"invalid edge must be rejected");
     }
-    private static void horseInventory(){
-        var request=new HudVanillaUiAdapter.HorseInventoryRequest();
+    private static void rideInventory(){
+        var request=new HudVanillaUiAdapter.RideInventoryRequest();
         var horse=new Object();var other=new Object();
         check(request.toggle(horse)&&!request.opened(horse),"One E opens the server's horse menu");
         check(request.toggle(horse)&&!request.toggle(horse)&&request.opened(horse),"Two E presses close one delayed menu");
@@ -26,7 +26,7 @@ public final class HudPointerStateTests {
         check(!request.opened(null)&&request.toggle(other),"Cleanup drops canceled requests");
     }
     public static void main(String[] args){
-        horseInventory();
+        rideInventory();
         check(!HudMousePolicy.enabled(false,false,false),"ordinary stream has no mouse input");
         check(!HudMousePolicy.enabled(true,false,false),"live keyboard default refuses mouse");
         check(HudMousePolicy.enabled(true,true,false),"existing standalone fixture mouse remains enabled");

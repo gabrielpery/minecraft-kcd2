@@ -661,6 +661,33 @@ end
 local function horse_pose(seq,x,z)
  return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z or 3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,nil,true)
 end
+local function boat_pose(seq,x,z)
+ return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z or 3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,nil,nil,true)
+end
+test('a boat uses the cart boarding and dismount limits without walk lead or borrowed speed',function()
+ local f=first_step();local p=MineCome._gameplay_movement.active
+ eq(p.latest.spare,50);eq(boat_pose(4,6.6),true);eq(p.latest.spare,0)
+ eq(p.latest.boat,true);eq(p.latest.minecart,false);eq(p.latest.horse,false)
+ f:fire('tick',.11);eq(f.position.x,6.6)
+ eq(boat_pose(5,6.6),true);eq(boat_pose(6,6.7),true)
+ eq(p.segment.leading,nil);eq(p.segment.reserve,nil);eq(p.segment.descend,false)
+ f:fire('tick',.11);eq(f.position.x,6.7)
+ eq(boat_pose(7,6.7),true);eq(p.latest.spare,50)
+ eq(cart_pose(8,6.7,nil,true,-.1),true);eq(p.latest.boat,false);eq(p.latest.spare,0)
+ eq(cart_pose(9,4.99,nil,false,-.1),false);f:lastReason('source_velocity_invalid')
+ for _,edge in ipairs({'board','row','up','down','exit'})do
+  f=first_step()
+  if edge=='board' then eq(boat_pose(4,6.601),false)
+  else
+   eq(boat_pose(4,1),true)
+   if edge=='row' then eq(boat_pose(5,2.701),false)
+   elseif edge=='up' then eq(boat_pose(5,1,4.701),false)
+   elseif edge=='down' then eq(boat_pose(5,1,-.92),false)
+   else eq(cart_pose(5,1,nil,true,-.101),false)end
+  end
+  f:lastReason('source_velocity_invalid');eq(f:activeTimers(),0)
+ end
+end)
 test('horse boarding, holding and dismounting cannot transfer time or start a walk',function()
  local f,samples=first_step();local p=MineCome._gameplay_movement.active
  eq(p.latest.spare,50);eq(horse_pose(4,7.55),true);eq(p.latest.spare,0)
@@ -695,33 +722,32 @@ test('only horse-to-horse descent permits faster vertical motion with a strict l
   f:lastReason('source_velocity_invalid');eq(f:activeTimers(),0)
  end
 end)
-test('only an ordinary unmounted observation permits switching horse and cart',function()
- for _,from_horse in ipairs({false,true})do
-  local function mount(seq,horse)
-   if horse then return horse_pose(seq,1)end
-   return cart_pose(seq,1,true)
-  end
+test('only an ordinary unmounted observation permits switching between cart, horse and boat',function()
+ local function cart(seq,x)return cart_pose(seq,x,true)end
+ for _,pair in ipairs({{cart,horse_pose},{horse_pose,cart},{cart,boat_pose},{boat_pose,cart},{horse_pose,boat_pose},{boat_pose,horse_pose}})do
   for _,via in ipairs({'direct','spin','glide','fall','ordinary'})do
-   local f=first_step();eq(mount(4,from_horse),true)
+   local f=first_step();eq(pair[1](4,1),true)
    if via=='spin' then eq(spin(5,200,1,.4),true)
    elseif via=='glide' then eq(f:pose(5,200,1,2,3,0,1,.4,true),true)
    elseif via=='fall' then eq(cart_pose(5,1,nil,true),true)
    elseif via=='ordinary' then eq(cart_pose(5,1,nil),true)end
-   eq(mount(6,not from_horse),via=='ordinary')
+   eq(pair[2](6,1),via=='ordinary')
    if via=='ordinary' then f:finishPerspective()else f:lastReason('mount_transition_invalid')end
   end
  end
 end)
-test('horse poses clear spin and glide authority and cannot precede command travel',function()
+test('horse and boat poses clear spin and glide authority and cannot precede command travel',function()
+ for _,mount in ipairs({horse_pose,boat_pose})do
  local f=first_step();eq(spin(4,150,1,.4),true)
  local spin_valid=MineCome.GameplayMovementTakeRiptide(A,player,17,{x=1,y=2,z=3});eq(spin_valid(),true)
- eq(horse_pose(5,1),true);eq(spin_valid(),false);eq(MineCome._gameplay_movement.active.spin,nil)
+ eq(mount(5,1),true);eq(spin_valid(),false);eq(MineCome._gameplay_movement.active.spin,nil)
  eq(f:pose(6,250,1,2,3,0,1,.4,true),true)
  local mode=MineCome.GameplayMovementSceneryMode
  local glide,current=mode(A,player,17,f.position);eq(glide,true)
- eq(horse_pose(7,1),true);eq(current(f.position),false)
+ eq(mount(7,1),true);eq(current(f.position),false)
  local grounded,valid,scan_z=mode(A,player,17,f.position);eq(grounded,false);eq(valid(f.position),true);eq(scan_z,nil)
  eq(MineCome.GameplayMovementPose(A,8,350,1,2,3,0,1,'depart',1),false);f:lastReason('travel_pose_invalid')
+ end
 end)
 test('minecart boarding and exit each admit one bounded segment and no stored stride',function()
  local f,samples=first_step();local p=MineCome._gameplay_movement.active
@@ -759,7 +785,7 @@ test('minecart transition bounds do not extend to steady riding, walking or fall
  f:finishPerspective()
 end)
 test('only explicit ordinary Play rider poses are accepted',function()
- for _,riding_horse in ipairs({false,true})do
+ for _,mount in ipairs({'minecart','horse','boat'})do
  for _,v in ipairs({{flag=false},{flag=1},{flag='true'},{glide=true},{missing_glide=true},{missing_eye=true},
     {eye=.34},{eye=1.71},{eye=0/0},{fall=true},{fall=false},{life='dead'},{solo=1},{spin=true},{spin=false},
     {no_flight=true},{diagnostic=true}})do
@@ -771,15 +797,15 @@ test('only explicit ordinary Play rider poses are accepted',function()
   if v.missing_glide then glide=nil end
   if v.missing_eye then eye=nil end
   if v.diagnostic then mode=nil;generation=nil end
-  local cart,horse
-  if riding_horse then horse=marker else cart=marker end
-  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,v.spin,cart,horse),false)
+  local flags={[mount]=marker}
+  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,v.spin,flags.minecart,flags.horse,flags.boat),false)
   eq(f.writes,0);eq(f:activeTimers(),0)
  end
  end
- for _,pair in ipairs({{true,true},{true,false},{false,true}})do
+ for _,pair in ipairs({{true,true},{true,false},{false,true},{true,nil,true},{nil,true,true},{true,true,true},
+   {false,nil,true},{nil,false,true},{nil,true,false},{true,nil,false}})do
   local f=first_step()
-  eq(MineCome.GameplayMovementPose(A,4,150,1,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,pair[1],pair[2]),false)
+  eq(MineCome.GameplayMovementPose(A,4,150,1,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,pair[1],pair[2],pair[3]),false)
   eq(f:activeTimers(),0)
  end
 end)

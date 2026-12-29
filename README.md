@@ -294,6 +294,9 @@ wall, glass pane or iron bars. Right-click with an empty bucket to collect
 the source. Mining the waterlogged block leaves the water behind.
 To [fish](docs/GAMEPLAY_SESSION.md#fishing) in a Minecraft pond, right-click
 with the rod, wait for the float to dip and right-click again.
+[Row a boat or raft](docs/GAMEPLAY_SESSION.md#boats) on a Minecraft pond.
+Use a chest boat for cargo. Press E aboard to reach its storage.
+
 In Minecraft water, [swim](docs/GAMEPLAY_SESSION.md#swimming) with Ctrl and
 W, surface with Space and dive with Shift. Use water to harden
 [concrete powder](docs/GAMEPLAY_SESSION.md#concrete-powder) in all 16

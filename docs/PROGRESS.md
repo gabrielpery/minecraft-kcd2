@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-29
 
+## Riding and saving boats
+
+Boats and rafts now use the same world layer and movement bridge as
+minecarts. Placement requires a fresh, unobstructed water hit on both
+sides. Minecraft owns rowing, steering, chest contents and drops.
+A dismount can land in water when there is no clear dry spot. Play
+waits for matching water contact on reload before releasing movement.
+
+`Test-GameplayBoats.ps1` built a pool with 20 deep cells in an isolated
+world. A Survival chest boat accepted five diamonds, opened the same
+chest with E aboard, rowed 2.95 blocks and turned 33 degrees. The player
+got out in water, boarded again and stopped Play in the seat. The next
+launch found the same boat, recovered all five diamonds and broke the
+hull. Swimming, water, horse, cargo cart and terrain-edge rides passed.
+The Windows and Lua movement checks used simulated engine calls. The
+mounted camera and actual scenery contact in KCD2 remain unverified.
+
 ## Survival charges and respawning
 
 The Survival check reproduced a session stop with `Prepared TNT changed`

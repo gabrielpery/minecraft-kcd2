@@ -139,17 +139,17 @@ public final class GameplayWireTests {
         check(c.active(0)==GameplayRenderEntities.ALL);
         c.change(0,1); // player
         check(c.active(1)==0&&c.active(2)==GameplayRenderEntities.ALL);
-        for(int bit=1;bit<=GameplayRenderEntities.CART;bit<<=1){
+        for(int bit=1;bit<=GameplayRenderEntities.VEHICLE;bit<<=1){
             c.change(bit,1);c.change(bit,1);
             check(c.active(3)==bit);
             c.change(bit,-1);check(c.active(2)==bit);
             c.change(bit,-1);check(c.active(1)==0);
         }
         c.change(2,1);c.change(8,1);check(c.active(3)==10);
-        c.change(GameplayRenderEntities.CART,1);check(c.active(4)==(10|GameplayRenderEntities.CART));
-        c.change(GameplayRenderEntities.CART,-1);check(c.active(3)==10);
+        c.change(GameplayRenderEntities.VEHICLE,1);check(c.active(4)==(10|GameplayRenderEntities.VEHICLE));
+        c.change(GameplayRenderEntities.VEHICLE,-1);check(c.active(3)==10);
         c.change(1,-1);check(c.active(2)==GameplayRenderEntities.ALL);
-        var cart=new GameplayCartRenderer.Cart(java.util.UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"),
+        var cart=new GameplayVehicleRenderer.Vehicle(java.util.UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"),
                 35,"minecraft:chest_minecart",1.25,64.0625,-2.5);
         var frame=new com.google.gson.JsonObject();
         check(GameplaySession.worldFrameDetails(frame,java.util.List.of(cart)).withinLimit());
@@ -157,8 +157,21 @@ public final class GameplayWireTests {
         check(frame.get("world_carts").getAsInt()==1&&detail.get("entity_id").getAsInt()==35&&
                 detail.get("id").getAsString().equals(cart.id().toString())&&detail.get("type").getAsString().equals(cart.type())&&
                 detail.get("x").getAsDouble()==1.25&&detail.get("y").getAsDouble()==64.0625&&detail.get("z").getAsDouble()==-2.5);
+        var boat=new GameplayVehicleRenderer.Vehicle(java.util.UUID.fromString("11234567-89ab-cdef-0123-456789abcdef"),
+                42,"minecraft:chest_boat",1.0,64.5,-1);
+        var mixed=new com.google.gson.JsonObject();
+        check(GameplaySession.worldFrameDetails(mixed,java.util.List.of(boat,cart)).withinLimit());
+        check(mixed.get("world_boats").getAsInt()==1&&mixed.get("world_carts").getAsInt()==1&&
+                mixed.getAsJsonArray("world_boat_details").get(0).getAsJsonObject().get("entity_id").getAsInt()==42&&
+                mixed.getAsJsonArray("world_cart_details").get(0).getAsJsonObject().get("entity_id").getAsInt()==35);
+        var fleet=new com.google.gson.JsonObject();
+        fleet.addProperty("other_details","x".repeat(HudFrameMetadata.LIMIT-1000));
+        check(GameplaySession.worldFrameDetails(fleet,java.util.Collections.nCopies(32,boat)).withinLimit()&&
+                fleet.get("world_boats").getAsInt()==32&&fleet.get("world_boat_details_truncated").getAsBoolean()&&
+                fleet.getAsJsonArray("world_boat_details").size()>0);
         var emptyFrame=new com.google.gson.JsonObject();
         check(GameplaySession.worldFrameDetails(emptyFrame,java.util.List.of()).withinLimit()&&
+                emptyFrame.get("world_boats").getAsInt()==0&&!emptyFrame.has("world_boat_details")&&
                 emptyFrame.get("world_carts").getAsInt()==0&&emptyFrame.getAsJsonArray("world_cart_details").size()==0);
         var crowded=new com.google.gson.JsonObject();
         crowded.addProperty("other_details","x".repeat(HudFrameMetadata.LIMIT-1000));

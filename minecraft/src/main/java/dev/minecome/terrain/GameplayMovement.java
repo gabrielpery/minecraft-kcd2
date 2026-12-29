@@ -6,6 +6,7 @@ import dev.minecome.gameplay.GameplayBlocks;
 import dev.minecome.gameplay.GameplayPassengerLanding;
 import dev.minecome.gameplay.GameplayLanding;
 import net.minecraft.entity.vehicle.MinecartEntity;
+import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.entity.passive.HorseEntity;
 import dev.minecome.gameplay.GameplayCameraCollision;
 import dev.minecome.hud.HudInputProtocol;
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.*;
 
 /** Ongoing vanilla movement on ephemeral host collision; inventory/mode/player state stay vanilla. */
 public final class GameplayMovement {
-    private record Observation(Object world,Object player,long seq,long at,long utc,GameplayBoundary.Motion motion,float yaw,float pitch,boolean grounded,boolean flying,boolean falling,float fallDistance,boolean alive,boolean gliding,boolean riptide,boolean minecart,boolean horse,float eyeHeight){}
+    private record Observation(Object world,Object player,long seq,long at,long utc,GameplayBoundary.Motion motion,float yaw,float pitch,boolean grounded,boolean flying,boolean falling,float fallDistance,boolean alive,boolean gliding,boolean riptide,boolean minecart,boolean horse,boolean boat,float eyeHeight){}
     private record RespawnStep(long epoch,GameplayBoundary.Motion from,GameplayBoundary.Motion target,long at){}
     private final GameplayWorld save;private volatile GroundSurface surface,serverSurface,committedSurface;
     private final GameplayTerrainBinding binding;private final GameplayTerrainBinding.Position resume;
@@ -73,8 +74,8 @@ public final class GameplayMovement {
     private volatile boolean aerialConfirmed;
     private GameplayBoundary.Motion startFrom;
     private long sourcePauses,heldSourcePauses;private JsonObject lastSourcePause,lastHeldSourcePause;
-    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks,serverCartTicks,serverHorseTicks;
-    private volatile boolean passengerCheckpoint,horseCheckpoint;
+    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks,serverCartTicks,serverHorseTicks,serverBoatTicks;
+    private volatile boolean passengerCheckpoint,horseCheckpoint,boatCheckpoint,waterResume;
     private int spinTick=-1;private double maxClientAltitude,maxServerAltitude;
     private volatile boolean resumeFallRestored,resumeFallLanded;
     private volatile float resumeFallDistanceMax,resumeFallLandingHealth;
@@ -169,7 +170,7 @@ public final class GameplayMovement {
                 c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||!blocks.ready()||
                 blocks.hasPendingAction()||views.current(utc,now)==null)return -1;
         var o=fresh(readObservation());
-        if(o==null||!o.grounded()||!o.alive()||o.minecart()||o.horse()||o.flying()||o.riptide())return -1;
+        if(o==null||!o.grounded()||!o.alive()||o.minecart()||o.horse()||o.boat()||o.flying()||o.riptide())return -1;
         var at=motion(p);
         if(Math.hypot(at.vx(),at.vz())>=.001||distance(at,o.motion())>=.001)return -1;
         return stepClock.adjust(ticks,fraction,frame,true);
@@ -413,7 +414,9 @@ public final class GameplayMovement {
             // ClientPlayerEntity.tick (Yarn 1.21.1+build.3, 60..89) sends
             // seated controls in PlayerInputC2SPacket. AbstractHorseEntity
             // getControlledMovementInput and tickControlled use vanilla
-            // steering and charged jumps. Shift works even at a frontier.
+            // steering and charged jumps. ClientPlayerEntity.tickRiding 55
+            // sends both lateral and forward inputs to BoatEntity.setInputs.
+            // Shift works even at a frontier.
             inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();travelHint.reset();
             frontierBlocked=false;controlsOwned=true;paused="none";
             client.options.forwardKey.setPressed(forward>0);client.options.backKey.setPressed(forward<0);
@@ -526,6 +529,13 @@ public final class GameplayMovement {
                     var v=views.current(System.currentTimeMillis(),System.nanoTime());float yaw=resume!=null?resume.yaw():v==null?p.getYaw():v.view().yaw();
                     float pitch=resume!=null?resume.pitch():v==null?p.getPitch():v.view().pitch();
                     double x=resume==null?0:resume.x(),y=resume==null?surface.groundForFeet(0,0,.3)+.05:resume.y(),z=resume==null?0:resume.z();
+                    // A stopped rider can be standing just above water.
+                    // Keep the normal fall checkpoint and velocity hold. Allow
+                    // attachment only where the saved, loaded water still exists.
+                    if(resume!=null&&resume.falling()&&worldBlocks&&blocks!=null&&resume.fallDistance()==0){
+                        var below=BlockPos.ofFloored(x,y-.001,z);
+                        waterResume=blocks.ownedWater(p.getWorld(),below)&&p.getWorld().getBlockState(below).isOf(net.minecraft.block.Blocks.WATER);
+                    }
                     p.teleport(server.getOverworld(),x,y,z,yaw,pitch);p.setVelocity(Vec3d.ZERO);p.fallDistance=resume!=null&&resume.falling()?resume.fallDistance():0;
                     if(resume!=null&&resume.falling()){resumeFallDistanceMax=p.fallDistance;resumeFallRestored=true;}teleported.set(true);
                 }catch(Exception e){failure.set("Gameplay attachment: "+e);}
@@ -542,7 +552,7 @@ public final class GameplayMovement {
                 if(now-setupAt>10_000_000_000L)throw new IllegalStateException("Aerial position acknowledgement did not arrive");
                 return;
             }
-            GameplayGlideSafety.finishJoining(joiningPlayer);joiningPlayer=null;
+            if(!waterResume){GameplayGlideSafety.finishJoining(joiningPlayer);joiningPlayer=null;}
         }
         if(!ready){
             boolean aerial=resume!=null&&(resume.flying()||resume.gliding());
@@ -550,10 +560,16 @@ public final class GameplayMovement {
             // client travel hold keeps position stable. Glide readiness is the
             // acknowledged pose/position, not Creative's zero-inertia condition.
             boolean deadAttached=!client.player.isAlive()&&o!=null&&!o.alive()&&surface.containsFeet(current.x(),current.z(),.31)&&client.world.isSpaceEmpty(client.player,client.player.getBoundingBox());
-            boolean stable=teleported.get()&&o!=null&&(deadAttached||(aerial?(resume.gliding()?client.player.isFallFlying()&&o.gliding():creativeFlight(client.player)&&o.flying()&&Math.abs(current.vy())<.01&&Math.abs(current.vx())<.01&&Math.abs(current.vz())<.01):grounded(current,(BlockView)clientWorld)&&o.grounded()))&&distance(current,o.motion())<.01&&views.current(System.currentTimeMillis(),now)!=null;
+            // Deep water has no stationary grounded pose near the surface.
+            // The exact teleport, client block and server position must
+            // agree throughout the hold before releasing vanilla swimming.
+            boolean waterAttached=waterResume&&joiningPlayer==client.player&&client.player.isAlive()&&o!=null&&o.alive()&&
+                    client.world.getBlockState(BlockPos.ofFloored(current.x(),current.y()-.001,current.z())).isOf(net.minecraft.block.Blocks.WATER);
+            boolean stable=teleported.get()&&o!=null&&(deadAttached||waterAttached||(aerial?(resume.gliding()?client.player.isFallFlying()&&o.gliding():creativeFlight(client.player)&&o.flying()&&Math.abs(current.vy())<.01&&Math.abs(current.vx())<.01&&Math.abs(current.vz())<.01):grounded(current,(BlockView)clientWorld)&&o.grounded()))&&distance(current,o.motion())<.01&&views.current(System.currentTimeMillis(),now)!=null;
             if(!stable)stableAt=0;else if(stableAt==0)stableAt=now;else if(now-stableAt>=250_000_000L){
                 // Publish the anchor before the volatile ready flag exposes it to
                 // the integrated server's flight observations and pose writer.
+                if(joiningPlayer!=null){GameplayGlideSafety.finishJoining(joiningPlayer);joiningPlayer=null;}
                 anchor=o.motion();ready=true;var proof=evidence(client);proof.addProperty("ready",true);files.ready(proof);
             }
             if(now-setupAt>12_000_000_000L)throw new IllegalStateException("Gameplay attachment did not settle");return;
@@ -605,7 +621,7 @@ public final class GameplayMovement {
             }else if(!walkRelay.available(now,collision)||blocks.cameraActionPending()||!walkRelay.claim(walk))return;
             if(closing)return;
             var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),p.isOnGround(),
-                false,falling(p),p.fallDistance,true,false,false,false,false,(float)(p.getEyeY()-p.getY()));
+                false,falling(p),p.fallDistance,true,false,false,false,false,false,(float)(p.getEyeY()-p.getY()));
             var timing=request!=null?PoseTiming.FIRST:walk.heightChanged(m)?PoseTiming.SLOPE:PoseTiming.WALK;
             publish(o,timing,collision);
             if(request!=null){acceptedUtc=utc;earlyStarts++;}
@@ -664,6 +680,7 @@ public final class GameplayMovement {
             if(ready&&o.riptide())serverRiptideTicks++;
             if(ready&&o.minecart())serverCartTicks++;
             if(ready&&o.horse())serverHorseTicks++;
+            if(ready&&o.boat())serverBoatTicks++;
             if(ready&&o.flying()){serverFlightTicks++;maxServerAltitude=Math.max(maxServerAltitude,m.y()-anchor.y());}
             if(o.alive()&&o.grounded()&&serverSurface.containsFeet(m.x(),m.z(),.31))lastGrounded.set(o);
             if(ready&&!closing)publish(o,PoseTiming.TICK,collisionSnapshot());
@@ -672,10 +689,11 @@ public final class GameplayMovement {
     private Observation verifiedSample(ServerPlayerEntity p,GameplayBoundary.Motion m,boolean spin){
         boolean mounted=worldBlocks&&flight&&p.isAlive()&&supportedSeat(p.getVehicle());
         boolean horse=mounted&&p.getVehicle() instanceof HorseEntity;
+        boolean boat=mounted&&p.getVehicle() instanceof BoatEntity;
         return new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),
                 !p.hasVehicle()&&grounded(m,(BlockView)serverWorld),flight&&!mounted&&creativeFlight(p),flight&&falling(p),p.fallDistance,
                 p.isAlive(),flight&&!mounted&&p.isFallFlying(),flight&&worldBlocks&&!mounted&&(p.isUsingRiptide()||spin)&&!p.isFallFlying(),
-                mounted&&!horse,horse,(float)(p.getEyeY()-p.getY()));
+                mounted&&!horse&&!boat,horse,boat,(float)(p.getEyeY()-p.getY()));
     }
     private GameplayCameraCollision.Snapshot collisionSnapshot(){
         if(!worldBlocks)return null;
@@ -731,6 +749,7 @@ public final class GameplayMovement {
                 // on completion/contact. Only send the server-observed spin.
                 if(camera.minecart())j.addProperty("minecart",true);
                 else if(camera.horse())j.addProperty("horse",true);
+                else if(camera.boat())j.addProperty("boat",true);
                 else if(camera.riptide())j.addProperty("riptide",true);
                 else if(camera.falling())j.addProperty("falling",true);
             }
@@ -866,7 +885,7 @@ public final class GameplayMovement {
         controlsOwned=false;
     }
     private static boolean supportedSeat(Entity seat){
-        return seat instanceof MinecartEntity||seat instanceof HorseEntity;
+        return seat instanceof MinecartEntity||seat instanceof HorseEntity||seat instanceof BoatEntity;
     }
     public Vec3d passengerLanding(Entity seat,ServerPlayerEntity p){
         if(!ready||!flight||!worldBlocks||p!=serverPlayer||server==null||!server.isOnThread()||
@@ -878,7 +897,11 @@ public final class GameplayMovement {
         if(landing==null)throw new IllegalStateException("No safe passenger checkpoint near mount");
         boolean inAir=seat instanceof HorseEntity&&
                 landing.y>blocks.groundForFeet(p.getWorld(),landing.x,landing.y+.1,landing.z,.3)+.001;
-        if(seat instanceof MinecartEntity)seat.setVelocity(Vec3d.ZERO);
+        if(seat instanceof BoatEntity){
+            inAir=blocks.ownedWater(p.getWorld(),BlockPos.ofFloored(landing.x,landing.y-.001,landing.z));
+            ((BoatEntity)seat).setPaddleMovings(false,false);
+        }
+        if(seat instanceof MinecartEntity||seat instanceof BoatEntity)seat.setVelocity(Vec3d.ZERO);
         // Yarn 1.21.1+build.3 ServerPlayerEntity.stopRiding and
         // LivingEntity.onDismounted normally choose a position on exit.
         // Verify that exact result before the server saves both entities.
@@ -888,8 +911,10 @@ public final class GameplayMovement {
             if(!GameplayLanding.clear(p,landing,landing.y))throw new IllegalStateException("Passenger landing changed");
             p.teleport(server.getOverworld(),landing.x,landing.y,landing.z,p.getYaw(),p.getPitch());
         }
-        p.setVelocity(Vec3d.ZERO);p.fallDistance=inAir?Math.max(p.fallDistance,seat.fallDistance):0;
-        if(seat instanceof HorseEntity)horseCheckpoint=true;else passengerCheckpoint=true;
+        p.setVelocity(Vec3d.ZERO);p.fallDistance=inAir&&seat instanceof HorseEntity?Math.max(p.fallDistance,seat.fallDistance):0;
+        if(seat instanceof HorseEntity)horseCheckpoint=true;
+        else if(seat instanceof BoatEntity)boatCheckpoint=true;
+        else passengerCheckpoint=true;
         return new GameplayTerrainBinding.Position(landing.x,landing.y,landing.z,p.getYaw(),p.getPitch(),false,inAir,p.fallDistance,false);
     }
     public void close(MinecraftClient client){
@@ -971,6 +996,8 @@ public final class GameplayMovement {
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());
         if(flight)j.add("glide_safety",finalGlideSafety==null?GameplayGlideSafety.evidence():finalGlideSafety.deepCopy());
         j.addProperty("server_cart_ticks",serverCartTicks);j.addProperty("cart_checkpoint",passengerCheckpoint);
+        j.addProperty("server_boat_ticks",serverBoatTicks);j.addProperty("boat_checkpoint",boatCheckpoint);
+        j.addProperty("water_resume",waterResume);
         j.addProperty("server_horse_ticks",serverHorseTicks);j.addProperty("horse_checkpoint",horseCheckpoint);
         j.addProperty("server_riptide_ticks",serverRiptideTicks);j.addProperty("flight_enabled",flight);j.addProperty("client_flying",client.player!=null&&client.player==clientPlayer&&creativeFlight(client.player));j.addProperty("server_flying",observation.get()!=null&&observation.get().flying());j.addProperty("client_flight_ticks",clientFlightTicks);j.addProperty("server_flight_ticks",serverFlightTicks);j.addProperty("max_client_altitude",maxClientAltitude);j.addProperty("max_server_altitude",maxServerAltitude);
         if(resume!=null&&resume.falling()){j.addProperty("resume_fall_restored",resumeFallRestored);j.addProperty("resume_fall_distance_max",resumeFallDistanceMax);j.addProperty("resume_fall_landed",resumeFallLanded);j.addProperty("resume_fall_landing_health",resumeFallLandingHealth);j.addProperty("resume_fall_landing_age",resumeFallLandingAge);}

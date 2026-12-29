@@ -265,17 +265,19 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
     $tail=if($WorldBlocks -and $Pose.PSObject.Properties['falling'] -and $Pose.falling){',true'}else{''}
     $cart=$Pose.PSObject.Properties['minecart']
     $horse=$Pose.PSObject.Properties['horse']
+    $boat=$Pose.PSObject.Properties['boat']
     $spin=$Pose.PSObject.Properties['riptide']
-    if($spin -or $cart -or $horse){
-        $flag=if($horse){$horse}elseif($cart){$cart}else{$spin}
-        if(!$WorldBlocks -or $SoloStart -or ($spin -and ($cart -or $horse)) -or ($horse -and $cart) -or
+    if($spin -or $cart -or $horse -or $boat){
+        $flags=@($spin,$cart,$horse,$boat) -ne $null
+        $flag=$flags[0]
+        if(!$WorldBlocks -or $SoloStart -or $flags.Count -ne 1 -or
            $flag.Value -isnot [bool] -or !$flag.Value -or
            $Pose.PSObject.Properties['lifecycle'] -or $Pose.PSObject.Properties['falling'] -or $Pose.PSObject.Properties['grounded_start'] -or
            !$Pose.PSObject.Properties['gliding'] -or $Pose.gliding -isnot [bool] -or $Pose.gliding -or
            !$Pose.PSObject.Properties['eyeHeight'] -or !(Test-GameplayHostNumber $Pose.eyeHeight) -or
            $Pose.eyeHeight -lt .35 -or $Pose.eyeHeight -gt 1.7){throw "Incompatible $($flag.Name) pose."}
-        # falling, solo_start, riptide, minecart, horse. Omit absent trailing arguments.
-        $tail=if($horse){',nil,nil,nil,nil,true'}elseif($cart){',nil,nil,nil,true'}else{',nil,nil,true'}
+        # falling, solo_start, riptide, minecart, horse, boat. Omit absent trailing arguments.
+        $tail=if($boat){',nil,nil,nil,nil,nil,true'}elseif($horse){',nil,nil,nil,nil,true'}elseif($cart){',nil,nil,nil,true'}else{',nil,nil,true'}
     }elseif($SoloStart){
         if(!$WorldBlocks -or !$Pose.PSObject.Properties['grounded_start'] -or $Pose.grounded_start -isnot [bool] -or
            !$Pose.grounded_start -or $tail){throw 'Solo start requires an admitted grounded first step.'}
@@ -398,7 +400,8 @@ function Test-GameplayTimeoutReceipt([string]$File,[string]$Run,[long]$ViewSeque
     if($Bodies[-1] -cne "MineCome.GameplayMovementCheck('$Run',$sample)"){return $false}
     if($Bodies.Count -eq 2){
         if(!$Pose -or $Pose.PSObject.Properties['lifecycle'] -or $Pose.PSObject.Properties['riptide'] -or
-           $Pose.PSObject.Properties['minecart'] -or $Pose.PSObject.Properties['horse'] -or $Pose.seq -le $PoseSequence -or
+           $Pose.PSObject.Properties['minecart'] -or $Pose.PSObject.Properties['horse'] -or $Pose.PSObject.Properties['boat'] -or
+           $Pose.seq -le $PoseSequence -or
            $Now-$Pose.utc_ms -gt 250 -or $Pose.utc_ms -gt $Now+50){return $false}
         $call=ConvertTo-GameplayMovementPoseCommand $Run $Pose $true
         if($Bodies[0] -cne "MineCome.GameplayMovementCheck('$Run',$call)"){return $false}
@@ -969,7 +972,11 @@ function Get-GameplayMovementWorker {
                 if($Token.IsCancellationRequested){break}
                 if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 if($pose -and $utc-$pose.utc_ms -gt 250){$pose=$null}
-                $mount=if($pose -and $pose.PSObject.Properties['minecart']){'minecart'}elseif($pose -and $pose.PSObject.Properties['horse']){'horse'}
+                $mount=if($pose){
+                    if($pose.PSObject.Properties['minecart']){'minecart'}
+                    elseif($pose.PSObject.Properties['horse']){'horse'}
+                    elseif($pose.PSObject.Properties['boat']){'boat'}
+                }
                 if($mount -and $lastMount -and $mount -cne $lastMount){throw 'Changing mounts requires an unmounted pose.'}
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
@@ -1013,7 +1020,8 @@ function Get-GameplayMovementWorker {
                         # predecessor without an aerial speed allowance.
                         if(!$recentPoses.Count){throw 'Command travel lacks a prior live pose.'}
                         $previous=$recentPoses.ToArray()[-1]
-                        if($previous.PSObject.Properties['minecart'] -or $previous.PSObject.Properties['horse']){throw 'Command travel follows a mounted pose.'}
+                        if($previous.PSObject.Properties['minecart'] -or $previous.PSObject.Properties['horse'] -or
+                           $previous.PSObject.Properties['boat']){throw 'Command travel follows a mounted pose.'}
                         if($previous.gliding -or $previous.PSObject.Properties['falling'] -or $previous.PSObject.Properties['riptide']){throw 'Command travel follows an aerial pose.'}
                     }
                     if($pose.lifecycle -cin 'respawn','arrive' -and -not $TerrainState -and

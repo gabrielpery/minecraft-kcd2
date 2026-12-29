@@ -255,15 +255,17 @@ namespace MineCome.Probes {
             }
             bool minecart = root.TryGetProperty("minecart", out var cart);
             bool horse = root.TryGetProperty("horse", out var riding);
-            if (minecart || horse) {
-                if (!worldBlocks || !flight || (minecart && horse) || !Flag(minecart ? cart : riding) ||
+            bool boat = root.TryGetProperty("boat", out var sailing);
+            int mounts = (minecart ? 1 : 0) + (horse ? 1 : 0) + (boat ? 1 : 0);
+            if (mounts != 0) {
+                if (!worldBlocks || !flight || mounts != 1 || !Flag(minecart ? cart : horse ? riding : sailing) ||
                     !hasGlide || gliding || !hasHeight || falling || transition || riptide)
                     throw new FormatException("Incompatible mounted pose.");
                 expected++;
             }
             if (root.TryGetProperty("grounded_start", out var start)) {
                 if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
-                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide || minecart || horse)
+                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide || mounts != 0)
                     throw new FormatException("Invalid grounded first step.");
                 expected++;
             }
