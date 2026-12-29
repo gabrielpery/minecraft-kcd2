@@ -3030,7 +3030,19 @@ and fires only on a later click. The input path waits for authoritative charge
 consumption before accepting another shot. The bridge refuses Piercing
 levels above IV, mixed ammunition and oversized loads before firing.
 
-#### Crossbow rockets
+#### Offhand flight boosts
+
+While gliding with an Elytra, put firework rockets in your offhand and
+right-click with the main hand empty or holding a sword, mace, mining tool
+or ordinary non-food item. A compatible block or tool interaction keeps
+priority. A bow or crossbow still uses its own input path. The game owns
+the projectile, acceleration, durability and Survival inventory changes.
+
+`scripts/Test-GameplayElytra.ps1 -Offhand` checks a Survival glide with
+an iron sword, a repeated press, an inventory pause, a natural landing and
+a grounded click. The regular check still exercises the main hand.
+
+## Crossbow rockets
 
 Put a rocket in your offhand and hold a crossbow in your main hand.
 Hold right-click to draw, release to load and right-click again to fire.

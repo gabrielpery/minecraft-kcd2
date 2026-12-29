@@ -19,6 +19,9 @@ pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY
 Use `/minecome mark home`, `/minecome track home` and
 `/minecome visit home` on a clear, loaded route.
 
+[Offhand rocket boosts](GAMEPLAY_SESSION.md#offhand-flight-boosts) passed
+in standalone Survival with a main-hand sword, including landing.
+
 [Nearby static scenery](GAMEPLAY_SESSION.md#nearby-static-scenery) is on
 in interactive Play. Both Minecraft owners passed the synthetic wall test.
 Check native publication and timing with `Test-KcdExploration.ps1 -Scenery`

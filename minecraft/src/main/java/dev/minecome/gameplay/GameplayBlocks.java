@@ -420,7 +420,7 @@ public final class GameplayBlocks {
         // Vanilla block use precedes item use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
         boolean blockPress=down&&event.code()==1&&actions&&pending==null&&!left&&blockUseTarget(client);
-        if(!blockPress&&down&&event.code()==1&&actions&&pending==null&&!left&&(ediblePlantTarget(client)||toolBeforeShield(client)))
+        if(!blockPress&&down&&event.code()==1&&actions&&pending==null&&!left&&(ediblePlantTarget(client)||toolBeforeOffhand(client)))
             blockPress=true;
         if(!blockPress&&event.code()==1){
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
@@ -1335,9 +1335,10 @@ public final class GameplayBlocks {
             return GameplayBlockTools.Tool.AXE;
         return null;
     }
-    private boolean toolBeforeShield(MinecraftClient client){
+    private boolean toolBeforeOffhand(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null||
-                !client.player.getOffHandStack().isOf(Items.SHIELD)||
+                !(client.player.getOffHandStack().isOf(Items.SHIELD)||
+                    client.player.isFallFlying()&&client.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET))||
                 !farmTool(client.player)&&blockTool(client.player)==null)return false;
         try{select(client.world,client.player,aim,ITEM_USE,build.states.keySet());return true;}
         catch(IllegalArgumentException miss){return false;}

@@ -9,6 +9,7 @@ import dev.minecome.terrain.GameplayMovement;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.Items;
+import net.minecraft.util.Hand;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.math.Vec3d;
 import java.io.IOException;
@@ -21,10 +22,12 @@ import java.util.function.Consumer;
 /** Real jump-edge gliding, steering, UI handoff and landing; never writes a flight flag or position. */
 public final class GameplayElytraFixture {
     private record State(long at,Vec3d position,Vec3d velocity,String mode,boolean flying,boolean gliding,
-                         boolean grounded,boolean elytra,int damage,float health,double eyeHeight,float yaw,float pitch,int rockets,int rocketUses,int tick){}
+                         boolean grounded,boolean elytra,int damage,float health,double eyeHeight,float yaw,float pitch,boolean sword,int rockets,int rocketUses,int tick){}
     private static final String WITNESS="minecome-elytra-fixture.json";
     private final String mode;
     private final boolean nativeMode;
+    private final Hand rocketHand;
+    private boolean offhandIssued;
     private final long created=System.nanoTime();
     private final JsonObject expected;
     private final Path witness;
@@ -62,7 +65,8 @@ public final class GameplayElytraFixture {
     public GameplayElytraFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,
                                  Path directory,Consumer<JsonObject> completed)throws IOException {
         nativeMode=mode.equals("elytra-native");
-        if(!Set.of("elytra","elytra-save","elytra-resume","elytra-native").contains(mode)||(nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayElytraCheck"):!Boolean.getBoolean("minecome.gameplayStandalone"))
+        rocketHand=mode.equals("elytra-offhand")?Hand.OFF_HAND:Hand.MAIN_HAND;
+        if(!Set.of("elytra","elytra-offhand","elytra-save","elytra-resume","elytra-native").contains(mode)||(nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayElytraCheck"):!Boolean.getBoolean("minecome.gameplayStandalone"))
                 ||!Boolean.getBoolean("minecome.gameplayFlight")||!Boolean.getBoolean("minecome.gameplayChat"))
             throw new IllegalArgumentException("Explicit standalone Elytra/flight/chat fixture required");
         this.mode=mode;this.blocks=Objects.requireNonNull(blocks);this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;
@@ -124,14 +128,25 @@ public final class GameplayElytraFixture {
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();
         ui=new HudVanillaUiAdapter(c,true,true);begun=stageAt=System.nanoTime();
     }
-    private void run(MinecraftClient c,State s,long now){switch(stage){
+    private void run(MinecraftClient c,State s,long now){
+        if(offhandIssued&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
+            throw new IllegalStateException("Offhand boost changed the main hand");
+        switch(stage){
         case 0 -> {command(c,"item replace entity @s armor.chest with minecraft:elytra");next(now);}
         case 1 -> {
             if(s.at()<=stageAt||!s.elytra()||!c.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA)||!s.grounded())return;
-            if(!"creative".equals(s.mode()))throw new IllegalStateException("Fixture did not begin in Creative");point("equipped",s);command(c,"item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
+            if(!"creative".equals(s.mode()))throw new IllegalStateException("Fixture did not begin in Creative");point("equipped",s);
+            command(c,rocketHand==Hand.OFF_HAND?"item replace entity @s weapon.mainhand with minecraft:iron_sword":
+                    "item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
         }
         case 2 -> {
-            if(s.rockets()!=3||!c.player.getMainHandStack().isOf(Items.FIREWORK_ROCKET)||c.player.getMainHandStack().getCount()!=3){stageTicks=0;return;}
+            if(rocketHand==Hand.OFF_HAND&&!offhandIssued){
+                stageTicks=0;
+                if(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD))return;
+                command(c,"item replace entity @s weapon.offhand with minecraft:firework_rocket 3");
+                offhandIssued=true;return;
+            }
+            if(s.rockets()!=3||!c.player.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)||c.player.getStackInHand(rocketHand).getCount()!=3){stageTicks=0;return;}
             keys(c,stageTicks<=2||stageTicks>=5&&stageTicks<=6?new int[]{0x20}:new int[0]);
             if(stageTicks>=10&&s.flying()&&c.player.getAbilities().flying){takeoffVerified=true;next(now);}
         }
@@ -171,12 +186,14 @@ public final class GameplayElytraFixture {
             requireGlide(c,s);
             if(stageTicks>=3&&Math.abs(c.player.getPitch()-78)<.1){
                 rocketBaseline=s.rockets();rocketUseBaseline=s.rocketUses();baseline=s.position();
-                blocks.event(c,event(7,1));blocks.event(c,event(8,1));next(now);
+                blocks.event(c,event(7,1));
+                if(offhandIssued)blocks.event(c,event(7,1)); // duplicate down without release
+                blocks.event(c,event(8,1));next(now);
             }
         }
         case 9 -> {
             requireGlide(c,s);
-            if(s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1&&c.player.getMainHandStack().getCount()==s.rockets()
+            if(s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1&&c.player.getStackInHand(rocketHand).getCount()==s.rockets()
                     &&c.player.getVelocity().y<-.3&&baseline.y-s.position().y>.1){
                 rocketVerified=true;point("rocket_boost",s);movement.suspend(c);inventory(c);next(now);
             }
@@ -381,10 +398,10 @@ public final class GameplayElytraFixture {
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);
         if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Elytra fixture server identity changed");
         var chest=p.getEquippedStack(EquipmentSlot.CHEST);
-        observed.set(new State(System.nanoTime(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),p.getAbilities().flying,p.isFallFlying(),p.isOnGround(),chest.isOf(Items.ELYTRA),chest.getDamage(),p.getHealth(),p.getEyeHeight(p.getPose()),p.getYaw(),p.getPitch(),p.getMainHandStack().isOf(Items.FIREWORK_ROCKET)?p.getMainHandStack().getCount():0,p.getStatHandler().getStat(Stats.USED,Items.FIREWORK_ROCKET),p.age));
+        observed.set(new State(System.nanoTime(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),p.getAbilities().flying,p.isFallFlying(),p.isOnGround(),chest.isOf(Items.ELYTRA),chest.getDamage(),p.getHealth(),p.getEyeHeight(p.getPose()),p.getYaw(),p.getPitch(),p.getMainHandStack().isOf(Items.IRON_SWORD),p.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)?p.getStackInHand(rocketHand).getCount():0,p.getStatHandler().getStat(Stats.USED,Items.FIREWORK_ROCKET),p.age));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private void requireOwner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Elytra fixture owner changed");}
-    private void point(String name,State s){var j=json(s.position());j.addProperty("gliding",s.gliding());j.addProperty("flying",s.flying());j.addProperty("grounded",s.grounded());j.addProperty("health",s.health());j.addProperty("elytra_damage",s.damage());j.addProperty("eye_height",s.eyeHeight());j.addProperty("yaw",s.yaw());j.addProperty("pitch",s.pitch());j.addProperty("rockets",s.rockets());j.addProperty("rocket_uses",s.rocketUses());j.add("velocity",json(s.velocity()));points.add(name,j);}
+    private void point(String name,State s){var j=json(s.position());j.addProperty("gliding",s.gliding());j.addProperty("flying",s.flying());j.addProperty("grounded",s.grounded());j.addProperty("health",s.health());j.addProperty("elytra_damage",s.damage());j.addProperty("eye_height",s.eyeHeight());j.addProperty("yaw",s.yaw());j.addProperty("pitch",s.pitch());j.addProperty("sword",s.sword());j.addProperty("rockets",s.rockets());j.addProperty("rocket_uses",s.rocketUses());j.add("velocity",json(s.velocity()));points.add(name,j);}
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
     private static double horizontal(Vec3d a,Vec3d b){return Math.hypot(a.x-b.x,a.z-b.z);}
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}

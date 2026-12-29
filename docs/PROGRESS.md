@@ -1,5 +1,16 @@
 # MineCome progress — 2026-12-29
 
+## Offhand flight boosts
+
+The selected hand, slot, player, main item, rocket count and rocket components
+must agree with the integrated server before the normal use packet is sent.
+In standalone Survival run `gameplay-elytra-20261229-043645-4c815b72efcd4c959abef90f25f0ee4f`,
+a repeated down edge spent one of three offhand rockets and recorded one
+vanilla use. The main-hand iron sword remained equipped through landing.
+The inventory held for 18 ticks, walking resumed and a grounded click
+consumed nothing. Main-hand flight and crossbow rockets also passed.
+The offhand boost has yet to run through live KCD2 input.
+
 ## Walking against static scenery
 
 Implemented and compiled KCD2 static ray sampling on the exploration timer,

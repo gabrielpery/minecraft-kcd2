@@ -1,11 +1,12 @@
 # Actual vanilla Elytra input/physics in an isolated save, including UI hold and natural landing.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$Persistence,[string]$VerifyEvidenceDirectory)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$Persistence,[switch]$Offhand,[string]$VerifyEvidenceDirectory)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Gameplay Elytra check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
+if($Offhand -and $Persistence){throw 'Offhand checks need a complete glide and landing in one session.'}
 $verifyOnly=-not [string]::IsNullOrWhiteSpace($VerifyEvidenceDirectory)
 if($verifyOnly){
  $directory=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path
@@ -23,7 +24,7 @@ if($verifyOnly){
 }
 $patchHash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant();$passed=$false;$failure=$null;$session=$null;$guestDirectory=$null;$proofs=[Collections.Generic.List[object]]::new()
 try{
- foreach($phase in $(if($Persistence){@('elytra-save','elytra-resume')}else{@('elytra')})){
+ foreach($phase in $(if($Persistence){@('elytra-save','elytra-resume')}elseif($Offhand){@('elytra-offhand')}else{@('elytra')})){
  if($verifyOnly){
   $guestDirectory=Join-Path $directory $phase
   $verificationFile=Join-Path $guestDirectory 'verification.json'
@@ -48,11 +49,19 @@ try{
   $f.world_id -cne $session.world_id -or $session.kcd_movement_connected -or $session.host_command_typing_verified -or
   $f.game_mode -cne 'survival' -or -not $session.flight_enabled){throw 'Elytra fixture scope/state differs.'}
  if(-not $Persistence){
+ $loadout=if($Offhand){'/item replace entity @s weapon.mainhand with minecraft:iron_sword|/item replace entity @s weapon.offhand with minecraft:firework_rocket 3'}else{'/item replace entity @s weapon.mainhand with minecraft:firework_rocket 3'}
+ if($Offhand){
+    $rockets=$session.blocks.rocket_use
+    if($rockets.offhand_uses -ne 1 -or $rockets.accepted -ne 1 -or !$rockets.controls_released -or
+       $rockets.direct_velocity_or_stack_writes -or !$f.points.rocket_boost.sword -or !$f.points.landed.sword -or
+       $f.points.glide_started.rockets -ne 3 -or $f.points.rocket_boost.rockets -ne 2 -or $f.points.landed.rockets -ne 2 -or
+       $f.points.rocket_boost.rocket_uses -ne ($f.points.glide_started.rocket_uses+1)){throw 'Offhand boost or held sword evidence differs.'}
+ }
  foreach($flag in @('creative_takeoff_verified','glide_verified','steering_verified','glide_pose_verified','inventory_hold_verified','glide_resumed_verified','landing_verified','walking_after_landing_verified','missing_elytra_rejected','rocket_boost_verified','ground_rocket_rejected')){
   if($f.$flag -ne $true){throw "Missing actual Elytra capability: $flag"}
  }
  if($f.glide_ticks -lt 10 -or $f.inventory_ticks -lt 10 -or $f.max_altitude -lt 9 -or $f.health -le 0 -or
-  ($f.submitted_commands -join '|') -cne '/item replace entity @s armor.chest with minecraft:elytra|/item replace entity @s weapon.mainhand with minecraft:firework_rocket 3|/gamemode survival|/item replace entity @s armor.chest with minecraft:air'){
+  ($f.submitted_commands -join '|') -cne "/item replace entity @s armor.chest with minecraft:elytra|$loadout|/gamemode survival|/item replace entity @s armor.chest with minecraft:air"){
   throw 'Actual gliding/input/command evidence is incomplete.'
  }
  foreach($point in @('glide_started','forward_glide','steered','held_inventory')){
@@ -99,7 +108,7 @@ try{
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
 finally{
- [ordered]@{schema=1;kind='minecome_gameplay_elytra_verification_v1';run=$run;persistence=[bool]$Persistence;verified_existing_evidence=$verifyOnly;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
+ [ordered]@{schema=1;kind='minecome_gameplay_elytra_verification_v1';run=$run;persistence=[bool]$Persistence;offhand=[bool]$Offhand;verified_existing_evidence=$verifyOnly;result=$(if($passed){'passed'}else{'failed'});failure=$failure;
   actual_minecraft=$true;scripted_flight_input=$true;direct_command_api_used=$false;ability_writes_used=$false;position_writes_used=$false;
   glide_flag_writes_used=$false;kcd_connected=$false;native_input_verified=$false;instance=$instance;patch_sha256=$patchHash;guest_directory=$guestDirectory;session=$session;launches=$proofs.ToArray()
  }|ConvertTo-Json -Depth 24|Set-Content -LiteralPath (Join-Path $directory $(if($verifyOnly){'reverification.json'}else{'verification.json'})) -Encoding utf8NoBOM
