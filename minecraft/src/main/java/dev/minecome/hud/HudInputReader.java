@@ -49,6 +49,12 @@ public final class HudInputReader implements AutoCloseable {
     }
     public synchronized void start(){if(worker!=null)throw new IllegalStateException("Input reader cannot restart");worker=new Thread(this::read,"MineComeHudInputReader");worker.start();}
     public boolean hasEvents(){return !queue.isEmpty();}
+    /** Non-consuming hint only. The ordered consumer still validates and applies the event. */
+    public long pendingWalkUtc(){
+        var e=queue.peek();
+        if(e==null||e.kind()!=1)return 0;
+        return switch(e.code()){case 'W','A','S','D' -> e.capturedUtcMs();default -> 0;};
+    }
     public HudInputProtocol.Event poll(){return queue.poll();}
     public HudInputProtocol.Orientation orientation(){
         var sample=orientation;

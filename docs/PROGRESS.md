@@ -1,5 +1,40 @@
 # MineCome progress — 2026-12-29
 
+## Earlier walking from rest
+
+A fresh direction edge can use the next client tick up to 25 ms early.
+The render clock repays up to one eighth of each following frame until
+the full lead has been returned. The server rate, normal client tick
+path, key ownership, input acknowledgements and movement packets remain
+unchanged. Reversals during movement cannot earn another advance.
+
+**Standalone Minecraft with an independent Windows event reader.** Each
+run scheduled 48 alternating W and S starts at 837 ms intervals. Times
+are median / p95 in milliseconds, rounded down. The last column measures
+from the server observation to receipt of the first-step wake in Windows.
+
+| Run | Press to server | Wait after input dispatch | Windows wake |
+| --- | --- | --- | --- |
+| Before | 26 / 48 | 17 / 34 | 1 / 2 |
+| First run | 12 / 28 | 0 / 17 | 1 / 2 |
+| Repeat | 11 / 29 | 0 / 17 | 1 / 2 |
+
+All three runs produced 48 matching grounded starts and 48 Windows
+events with no source or boundary pauses. The new runs advanced 35 and
+32 ticks respectively. Both repaid all advances. The test excludes
+physical keys, KCD2 and the display.
+
+- Baseline `gameplay-movement-20261229-061338-8f5fe5858fc74c49a82e3b6d2345f0fa`
+- First `gameplay-movement-20261229-061808-fcdb2ba5fe184ccd81f6232b6940248a`
+- Repeat `gameplay-movement-20261229-062144-ddebc3a407ff4ff08d0fc1318799b37b`
+
+In `gameplay-movement-20261229-062002-aac36d20007341aea2d537cffcacf265`, ten
+walking reversals, both sub-tick taps, inventory suppression and reload
+passed. All 141 early walking observations matched, including 17 slope
+steps. The fixed patch still applied the old air braking distance during
+21 input ticks. The clock tests cover 15 through 360 FPS, repayment,
+stalls, pause, overlap and elapsed time after release.
+
 ## Minecarts
 
 Play now sends normal use, attack, board and inventory interactions to

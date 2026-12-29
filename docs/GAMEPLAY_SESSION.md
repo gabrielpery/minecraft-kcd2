@@ -275,6 +275,14 @@ Run `./scripts/Test-GameplayMovementHost.ps1 -MeasureWaits` in PowerShell 7
 to compare ordinary Windows waits with the movement worker on your PC.
 It runs without either game. The private timer needs no system setting.
 
+A fresh W, A, S or D press from rest can advance the next local tick
+by up to 25 ms in Play. This requires a healthy camera feed, agreement
+between both players on the ground and an unobstructed input state.
+The client repays the time over at most four ticks. It cannot advance
+another tick until then. The normal input checks and server collision
+still decide whether the player moves. Inventory, flight and mounted
+movement do not request this adjustment.
+
 To isolate the guest, run `./scripts/Test-GameplayMovement.ps1 -MeasureStarts`.
 It starts one disposable Minecraft world, queues 48 one-tick walks from
 rest on a separate timer, then checks the first client displacement and

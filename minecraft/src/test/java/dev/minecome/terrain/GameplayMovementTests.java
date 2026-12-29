@@ -14,7 +14,42 @@ public final class GameplayMovementTests {
     private static void reject(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(java.io.IOException expected){checks++;}}
     private static void invalid(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(IllegalArgumentException expected){checks++;}}
     private interface Action{void run()throws Exception;}
+    private static void firstStepClock(){
+        var clock=new GameplayStepClock();
+        check(clock.adjust(0,.49f,.3f,true)==.49f&&!clock.paying(),"no early half-tick");
+        check(clock.adjust(1,.8f,.3f,true)==1+(double).8f&&!clock.paying(),"never add a second tick");
+        check(clock.adjust(0,.75f,.2f,false)==.75&&!clock.paying(),"no request");
+        check(clock.adjust(0,.75f,0,true)==.75&&!clock.paying(),"paused");
+        check(clock.adjust(0,.5f,.25f,true)==1&&clock.advances()==1&&clock.paying(),"grant at most 25 ms");
+        check(clock.adjust(0,0,0,true)==0&&clock.paying(),"pause preserves clock lead");
+        for(int i=0;i<16;i++){
+            check(clock.adjust(0,.75f,.25f,true)==.71875,"repay even while held");
+            check(clock.advances()==1,"no overlapping grant");
+        }
+        check(!clock.paying()&&clock.totalLeadMs()==25,"repayment complete");
+        for(int hz:new int[]{15,21,30,45,60,90,120,144,240,360}){
+            var run=new GameplayStepClock();
+            float partial=0;long delivered=0;double elapsed=0;
+            for(int i=0;i<hz*20;i++){
+                // Include stalls. The following frame still gets vanilla's
+                // complete count minus only the exact outstanding advance.
+                float frame=i%197==0?2.5f:20f/hz;
+                double old=delivered+partial;
+                elapsed+=frame;
+                float budget=partial+frame;
+                int count=(int)budget;
+                double adjusted=run.adjust(count,budget-count,frame,i%hz<hz/2);
+                check(adjusted>=0&&adjusted<count+2,"no fabricated burst or negative frame");
+                int tick=(int)adjusted;delivered+=tick;partial=(float)(adjusted-tick);
+                double current=delivered+(double)partial;
+                check(current>=old-.001&&current>=elapsed-.001&&current<=elapsed+.501,"monotonic bounded phase");
+                if(!run.paying())check(Math.abs(current-elapsed)<.001,"client fully returns to original timeline");
+            }
+            check(!run.paying()&&Math.abs(delivered+partial-elapsed)<.001,"no extra time after a quiet period");
+        }
+    }
     public static void main(String[] args)throws Exception{
+        firstStepClock();
         checks+=GameplayWaypointTests.run();
         var atRest=new GameplayBoundary.Motion(0,64,0,0,0,0,true);
         var firstMove=new GameplayBoundary.Motion(.098,64,0,.05,0,0,true);

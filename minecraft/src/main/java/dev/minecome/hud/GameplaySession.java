@@ -364,6 +364,23 @@ public final class GameplaySession {
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
         return elapsed>=750_000_000L?"Focus KCD2 and release keys and mouse buttons":null;
     }
+    /** The render clock can see a queued press before START_CLIENT_TICK.
+     * Never poll or acknowledge input from this callback. */
+    public static double tickBudget(MinecraftClient client,int ticks,float fraction,float frame){
+        var s=active;
+        if(s==null||!s.worldBlocksMode||s.movement==null||!s.owns(client))return -1;
+        long queued=0;
+        if(ticks==0&&fraction>=.5f){
+            if(s.movementFixture!=null)queued=s.movementFixture.pendingWalkUtc();
+            else if(s.inputArmedSeen&&s.pendingInput(client)&&!s.input.isClosed()&&
+                    System.currentTimeMillis()-s.input.heartbeat()<=250&&
+                    System.nanoTime()-s.input.observedAt()<=250_000_000L&&
+                    System.nanoTime()-s.output.lastPublishedAt()<=250_000_000L)
+                queued=s.input.pendingWalkUtc();
+        }
+        return s.movement.tickBudget(client,ticks,fraction,frame,queued);
+    }
+
     private void beforeTick(MinecraftClient client){
         if(stopping||movement==null)return;
         try{

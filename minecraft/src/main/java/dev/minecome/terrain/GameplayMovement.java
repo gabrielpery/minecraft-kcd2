@@ -144,6 +144,32 @@ public final class GameplayMovement {
      * decisions still require terrain confirmed on disk and on both owners. */
     public GroundSurface committedSurface(){return committedSurface;}
     public boolean controlHeld(){return authority&&flight&&keys.down(0x11,System.nanoTime());}
+    private final GameplayStepClock stepClock=new GameplayStepClock();
+
+    /** A timing hint cannot create input, bypass its lease, or move the player.
+     * All key application stays in the normal beforeTick path. */
+    public double tickBudget(MinecraftClient c,int ticks,float fraction,float frame,long queued){
+        if(stepClock.paying())return stepClock.adjust(ticks,fraction,frame,false);
+        if(!stepClock.eligible(ticks,fraction,frame)||!acceptedSteps||!worldBlocks||!flight||
+                !authority||!ready()||c.player!=clientPlayer||c.world!=clientWorld||
+                startAt!=0||requestedStart.get()!=null||deathAnchor!=null||respawnStep!=null||travel!=null||
+                admission!=null||frontierBlocked||blocks==null)return -1;
+        long pressed=inputAt!=0?inputAt:queued;
+        if(pressed<=0)return -1;
+        long utc=System.currentTimeMillis(),now=System.nanoTime();
+        var p=c.player;
+        if(pressed>utc+5||utc-pressed>55||!p.isAlive()||!p.isOnGround()||p.hasVehicle()||
+                p.isSpectator()||p.isSneaking()||p.isUsingItem()||p.isUsingRiptide()||p.isFallFlying()||
+                p.isTouchingWater()||p.isClimbing()||p.getAbilities().flying||p.isInLava()||
+                c.world.getTickManager().getTickRate()!=20||c.world.getTickManager().isFrozen()||
+                c.currentScreen!=null||c.getOverlay()!=null||c.isPaused()||!blocks.ready()||
+                blocks.hasPendingAction()||views.current(utc,now)==null)return -1;
+        var o=fresh(readObservation());
+        if(o==null||!o.grounded()||!o.alive()||o.minecart()||o.flying()||o.riptide())return -1;
+        var at=motion(p);
+        if(Math.hypot(at.vx(),at.vz())>=.001||distance(at,o.motion())>=.001)return -1;
+        return stepClock.adjust(ticks,fraction,frame,true);
+    }
     public boolean ready(){return ready&&!closing;}
     public long respawnEpoch(){return lifecycleEpoch;}
     public boolean deathPending(){return deathAnchor!=null&&respawnStep==null;}
@@ -915,6 +941,9 @@ public final class GameplayMovement {
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);
         j.addProperty("server_grounded_starts",groundedStarts);
+        j.addProperty("client_early_ticks",stepClock.advances());
+        j.addProperty("client_total_advance_ms",stepClock.totalLeadMs());
+        j.addProperty("client_advance_pending",stepClock.paying());
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());

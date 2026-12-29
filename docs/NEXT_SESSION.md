@@ -6,6 +6,11 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[First-step timing](PROGRESS.md#earlier-walking-from-rest) improved
+in isolated Minecraft. The latest 48-start comparison measured 12 ms
+median to the first confirmed step and 28 ms at p95. Run the connected
+96 m route to measure KCD2 camera follow-through.
+
 [Minecarts](GAMEPLAY_SESSION.md#minecarts) passed a powered ride,
 Shift dismount, boarding again and stopping Play in the seat. A second
 route ended at the terrain edge. Both reopened beside the same cart.
@@ -93,9 +98,7 @@ Record `KCD_WALK_VIEWS` alongside
 Include `-CommandTravel` to check the new
 [travel commands](PROGRESS.md#travel-commands) after landing. Keep the
 same heading for comparisons.
-For the client alone, the [latest 48 starts](PROGRESS.md#first-movement-in-a-paired-camera-request)
-measured 26 ms to the first changed server position at the median and
-47 ms at p95. The next live route reports `KCD_START_WAKE` including the
+The next live route reports `KCD_START_WAKE` including the
 [first-step follow-up](PROGRESS.md#first-step-camera-follow-up) and
 `KCD_WALK_WAKE` for [continuing strides](PROGRESS.md#walking-after-a-camera-request) with the
 [worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).

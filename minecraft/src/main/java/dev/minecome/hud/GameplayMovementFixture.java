@@ -71,6 +71,10 @@ public final class GameplayMovementFixture {
         timer.setDaemon(true);timer.start();
     }
 
+    long pendingWalkUtc(){
+        var edge=due.get();
+        return timer==null||closing||finished||result!=null||edge==null?0:edge.utc();
+    }
     void sampleStart(MinecraftClient c){
         if(timer==null||closing||finished||result!=null||due.get()==null)return;
         requireOwner(c);
