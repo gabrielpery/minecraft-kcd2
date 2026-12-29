@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-29
 
+## Riptide launches
+
+Minecraft Survival recorded a 26.57-block launch and a stop at Z = -3.6899999
+on the second cast. The player retained the trident with two points of wear.
+The dry attempt and three-tick release cost nothing. The guest recorded
+38 spinning ticks and no thrown trident in
+`gameplay-riptide-20261229-050514-d27c7b323f354bf0bc08c83afbd2b763`.
+Four real terrain admissions used synthetic surfaces. A local replay sent
+all 140 recorded positions through the Windows validator, command formatter
+and Lua movement session with simulated engine bindings. Neither KCD2
+camera motion nor a native actor hit has been verified for this action.
+
+The terrain guard retains the covered portion of a step that reaches a
+missing tile. It checks the entire footprint again before movement,
+including inside corners. The rapid movement allowance requires a server
+spin, with one transition back to ordinary movement. Walking, glide and
+command travel keep their own checks.
+
+Java movement, block, combat and glide tests passed along with 294 host
+checks and the Lua movement suite. The regular throw regression recorded
+four throws, three Loyalty returns and the same in-flight trident after
+a reload. A plain trident still landed and could be picked up.
+
 ## TNT hover through a chain reaction
 
 Standalone Minecraft passed the slope check and a reload in

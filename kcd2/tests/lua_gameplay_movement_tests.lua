@@ -271,6 +271,56 @@ test('a short sample after a longer one keeps the measured speed envelope',funct
  eq(f:pose(3,100,3.16,2,3,0),true);f:fire('tick',.02)
  eq(f:pose(4,120,4.24,2,3,0),false);f:lastReason('source_velocity_invalid')
 end)
+local function spin(seq,ms,x,eye)
+ return MineCome.GameplayMovementPose(A,seq,ms,x,2,3,0,1,nil,nil,nil,nil,nil,eye,false,nil,nil,true)
+end
+test('Riptide accepts standing launch, low spin and one boosted exit without gliding',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.01)
+ eq(spin(2,50,5,1.62),true);f:fire('tick',.11);eq(f.position.x,5)
+ eq(spin(3,100,1,.4),true);f:fire('tick',.11);eq(f.position.x,1)
+ local p=MineCome._gameplay_movement.active
+ eq(p.latest.riptide,true);eq(p.latest.gliding,false);eq(p.latest.falling,false)
+ eq(MineCome.GameplayMovementCombatView(A).origin.z,3.4)
+ eq(spin(4,150,1.2,1.27),true);eq(p.segment.reserve,nil);f:fire('tick',.11)
+ eq(f:pose(5,200,5.2,2,3,0,1,1.62,false),true);eq(p.latest.riptide,false);f:fire('tick',.11)
+ local ok,why=f:pose(6,250,1.2,2,3,0,1,1.62,false)
+ eq(ok,false);eq(why,'source_velocity_invalid');eq(f.position.x,5.2)
+end)
+test('Riptide requires an explicit active gameplay profile and excludes other pose flags',function()
+ for _,v in ipairs({{flag=false},{flag=1},{flag='true'},{glide=true},{missing_glide=true},{missing_eye=true},
+   {eye=.34},{eye=1.71},{fall=true},{fall=false},{life='dead'},{solo=1},{no_flight=true},{diagnostic=true}})do
+  local f=perspective_fixture()
+  if v.diagnostic then eq(MineCome.GameplayMovementBegin(A,86400000,-10,10,-10,10,-10,10,true),true)
+  else eq(f:beginPerspective(not v.no_flight),true)end
+  local marker,glide,eye,mode,generation=true,v.glide or false,v.eye or .4,0,1
+  if v.flag~=nil then marker=v.flag end
+  if v.missing_glide then glide=nil end
+  if v.missing_eye then eye=nil end
+  if v.diagnostic then mode=nil;generation=nil end
+  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,marker),false)
+  eq(f.writes,0);eq(f:activeTimers(),0)
+ end
+ local f=perspective_fixture();eq(f:beginPerspective(true),true);eq(spin(1,0,1,1.62),true)
+ eq(MineCome.GameplayMovementPose(A,2,50,1,2,3,0,1,'depart',1),false);f:lastReason('travel_pose_invalid')
+end)
+test('Riptide speed is bounded and spare ticks cannot cross launch, glide or exit',function()
+ for _,pair in ipairs({{'ground','spin'},{'spin','ground'},{'glide','spin'},{'spin','glide'}})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local function pose(kind,seq,x)
+   if kind=='spin'then return spin(seq,(seq-1)*50,x,.4)end
+   return f:pose(seq,(seq-1)*50,x,2,3,0,1,kind=='glide' and .4 or 1.62,kind=='glide')
+  end
+  eq(pose(pair[1],1,1),true);eq(pose(pair[1],2,1),true)
+  eq(MineCome._gameplay_movement.active.latest.spare,50)
+  eq(pose(pair[2],3,5.51),false);f:lastReason('source_velocity_invalid')
+ end
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0),true);eq(spin(2,50,1,1.62),true)
+ eq(MineCome._gameplay_movement.active.latest.spare,0)
+ eq(spin(3,100,1,.4),true);eq(spin(4,150,8,.4),true)
+ eq(spin(5,200,1,.4),false);f:lastReason('source_velocity_invalid')
+end)
 test('fast vanilla gravity is vertical and only applies to an identified fall or its landing',function()
  local function falling(seq,x,z,flag,glide)
   return MineCome.GameplayMovementPose(A,seq,50*(seq-1),x,2,z,0,1,nil,nil,nil,nil,nil,glide and .4 or 1.62,glide or false,flag)

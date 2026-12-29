@@ -31,12 +31,14 @@ final class GameplayTrailAdmission {
 
     void pump()throws IOException{
         if(complete())return;
-        if(!("trail".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        boolean riptide=setup.mode().equals("riptide");
+        if(!(riptide||"trail".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");
         // The scenario writer can start before GameplayWorld.open selects the game mode.
         if(!setup.movement().ready())return;
-        if(!setup.save().survivalStart())throw new IOException("Trail requires a new Survival save");
+        // The trident scenario uses chat to switch a fresh sandbox to Survival.
+        if(setup.save().survivalStart()==riptide)throw new IOException("Wrong new world profile for terrain check");
         if(expected==null){initialize();return;}
         if(published){checkReceipt();return;}
         if(expectedAck==null)stage();

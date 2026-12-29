@@ -66,6 +66,12 @@ public final class GameplayGlideSafety {
         var own=owner;
         return own!=null&&own.player==entity&&entity.getWorld()==own.world?own:null;
     }
+    /** Only the exploratory terrain owner clips every post-impulse move,
+     * including drift after the spin flag has ended. */
+    public static boolean canUseRiptide(ClientPlayerEntity player){
+        var own=owned(player);
+        return own!=null&&!own.joining&&!own.held&&own.surface instanceof GameplayTerrain;
+    }
     static String lastRefusal(ClientPlayerEntity player){
         var own=owned(player);
         return own==null||own.held?"none":own.lastReason;
@@ -114,9 +120,21 @@ public final class GameplayGlideSafety {
         // Each remaining axis must be safe together with the other one, even
         // at an inside corner. Never add speed or drop gravity on a refused step.
         double dx=step.x,dz=step.z;
+        if(!covered(terrain,pos,dx,0))dx=toEdge(pos.x,dx);
         if(!covered(terrain,pos,dx,0))dx=0;
+        if(!covered(terrain,pos,dx,dz))dz=toEdge(pos.z,dz);
         if(!covered(terrain,pos,dx,dz))dz=0;
         return new Vec3d(dx,dy,dz);
+    }
+    /** A launch may reach an unobserved tile in one tick. Keep the safe part
+     * up to the first seam. A normal step is shorter than one tile. Recheck
+     * the whole swept footprint including any diagonal hole after clipping. */
+    private static double toEdge(double center,double delta){
+        if(delta==0||Math.abs(delta)>MAX_STEP)return 0;
+        double sign=Math.signum(delta),width=GameplayTerrain.TILE_SIZE;
+        double face=sign*center+RADIUS+width*.5;
+        double gap=Math.ceil(face/width)*width-face;
+        return sign*Math.clamp(gap-1e-7,0,Math.abs(delta));
     }
     private static boolean covered(GameplayTerrain terrain,Vec3d p,double x,double z){
         return terrain.containsRectangle(p.x+Math.min(0,x)-RADIUS,p.z+Math.min(0,z)-RADIUS,

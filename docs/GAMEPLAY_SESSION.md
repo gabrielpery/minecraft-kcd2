@@ -3022,8 +3022,7 @@ To throw a trident, hold right-click for at least half a second and release.
 A short press or opening inventory cancels the throw. Minecraft owns the weapon,
 its wear and Loyalty. After an ordinary hit the trident can fall onto captured
 ground for pickup. With Loyalty the returning weapon passes through walls and
-can enter your inventory normally. Riptide propulsion is unavailable. Melee
-attacks still use left-click.
+can enter your inventory normally. Melee attacks still use left-click.
 
 A save during flight keeps the projectile. The next session checks the pending
 segment again. KCD2 may reject it if the throw is already far from the player
@@ -3044,6 +3043,24 @@ opens or authority is lost. A loaded crossbow remains loaded through inventory
 and fires only on a later click. The input path waits for authoritative charge
 consumption before accepting another shot. The bridge refuses Piercing
 levels above IV, mixed ammunition and oversized loads before firing.
+
+#### Riptide
+
+In Play or Survival, hold a trident with Riptide I, II or III in your main
+hand. Stand in player-placed water, aim, hold right-click for at least
+half a second and release. Aim a little upward for distance. Minecraft
+keeps the trident in hand and spends one durability on a Survival launch.
+An early release costs nothing. A dry start shows a hint.
+
+Minecraft decides whether you are wet. Rain and rivers drawn by KCD2
+alone do not qualify. Use a water bucket for a reliable launch point.
+At the edge of mapped terrain you can reach the last safe footing and
+slide along the edge. If a second boost would exceed the camera speed
+limit, MineCome cancels that cast. Spin attacks against KCD2 NPCs
+have no damage bridge yet.
+
+Run `./scripts/Test-GameplayRiptide.ps1` to check real Survival launches
+in a separate Minecraft world with synthetic terrain and no native NPCs.
 
 #### Offhand flight boosts
 

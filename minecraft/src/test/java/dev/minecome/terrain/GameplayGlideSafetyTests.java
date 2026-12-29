@@ -35,7 +35,20 @@ public final class GameplayGlideSafetyTests {
         var corner=east.admit(0,1,patch(0,1));
         check(corner.containsFeet(5,3,.31)&&corner.containsFeet(3,5,.31),"hole test endpoints are both individually covered");
         check("unknown_terrain".equals(refusal(corner,5,68,3,-2,0,2)),"sweep cannot cut missing corner despite covered endpoints");
+        var across=new Vec3d(-2,.1,2);
+        var safe=GameplayGlideSafety.clip(corner,new Vec3d(5,68,3),across);
+        check(safe.x==-2&&safe.y==.1&&safe.z>.68999&&safe.z<=.69,"slide to missing inside corner without cutting across it");
+        check(refusal(corner,5,68,3,safe.x,safe.y,safe.z)==null,"clipped step owns the whole swept area");
+        for(int sign:new int[]{-1,1}){
+            var shore=new Vec3d(0,64,sign*1.1);
+            var cast=GameplayGlideSafety.clip(terrain,shore,new Vec3d(.22,.03,sign*2.98));
+            check(cast.x==.22&&cast.y==.03&&sign*cast.z>2.58999&&sign*cast.z<=2.59,"fast wet launch reaches exact margin");
+            var at=shore.add(cast);
+            var next=GameplayGlideSafety.clip(terrain,at,new Vec3d(.1,-.1,sign*2.1));
+            check(Math.abs(next.z)<1e-7&&next.x==.1&&next.y==-.1,"later drift cannot advance past the edge");
+        }
         var filled=corner.admit(1,1,patch(1,1));
+        check(GameplayGlideSafety.clip(filled,new Vec3d(5,68,3),across)==across,"same cast clears after admission");
         check(refusal(filled,5,68,3,-2,0,2)==null,"same sweep works after missing tile is captured");
         check(refusal(base,0,68,0,1,-.1,0)==null,"single-patch gameplay remains supported");
         System.out.println("GameplayGlideSafetyTests: "+checks+" checks passed; no games");

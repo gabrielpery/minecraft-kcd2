@@ -19,6 +19,8 @@ import net.minecraft.item.CrossbowItem;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ChargedProjectilesComponent;
 import net.minecraft.enchantment.Enchantments;
+import net.minecraft.enchantment.EnchantmentHelper;
+import dev.minecome.terrain.GameplayGlideSafety;
 import net.minecraft.text.Text;
 import net.minecraft.item.Items;
 import net.minecraft.network.RegistryByteBuf;
@@ -43,7 +45,7 @@ public final class GameplayRangedUse {
             (value,buf)->buf.writeUuid(value.id()),buf->new Cancel(buf.readUuid()));
         @Override public Id<Cancel> getId(){return ID;}
     }
-    private record ServerOwner(long at,ServerPlayerEntity player,Object world,int slot,ItemStack stack,JsonElement identity,String unsupported){}
+    private record ServerOwner(long at,ServerPlayerEntity player,Object world,int slot,ItemStack stack,JsonElement identity,String unsupported,boolean wet){}
     private static final class Cancellation {
         final ServerOwner owner;final long at=System.nanoTime();
         volatile boolean done;volatile String failure;
@@ -82,7 +84,7 @@ public final class GameplayRangedUse {
 
     private Object world,server;private ClientPlayerEntity player;private ClientPlayerInteractionManager interaction;
     private GameMode mode;private int slot=-1;private ItemStack selected=ItemStack.EMPTY;
-    private boolean held,active,fired,firePending;private long firedAt;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,tridentReleases,unsupported;
+    private boolean held,active,fired,firePending;private long firedAt;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,tridentReleases,unsupported,riptideReleases,dryStarts,unsafeReleases;
     private String result="idle";private volatile ServerOwner observed;private ServerOwner drawOwner;
     private Cancellation cancellation;private UUID cancellationId;
 
@@ -97,11 +99,16 @@ public final class GameplayRangedUse {
                 // BowItem fires; CrossbowItem loads. Vanilla owns ammunition,
                 // Quick Charge, Multishot, durability and the charged component.
                 boolean crossbow=selected.isOf(Items.CROSSBOW);
+                boolean spin=riptideLevel(selected)>0;
+                if(spin&&!safeSpinRelease()){
+                    suspend(client);unsafeReleases++;result="riptide_cancelled";return true;
+                }
                 interaction.stopUsingItem(player);releases++;held=false;active=false;
                 if(crossbow){crossbowLoadReleases++;result="released_vanilla_crossbow_charge";}
                 // Yarn 1.21.1+build.3 TridentItem.onStoppedUsing, bytecode 17..210:
                 // vanilla checks charge and durability, damages the weapon, spawns
                 // its exact stack in the projectile and removes it in Survival.
+                else if(spin){riptideReleases++;result="released_vanilla_riptide";}
                 else if(selected.isOf(Items.TRIDENT)){tridentReleases++;result="released_vanilla_trident";}
                 else result="released_vanilla_bow";
             }else suspend(client);
@@ -117,13 +124,26 @@ public final class GameplayRangedUse {
             !ClientPlayNetworking.canSend(Cancel.ID)){
             rejected++;result="bow_unavailable";return true;
         }
+        int level=riptideLevel(client.player.getMainHandStack());
         String unsupportedReason=unsupportedUse(client.player);
         if(unsupportedReason==null)unsupportedReason=owner.unsupported();
+        if(unsupportedReason==null&&level>0&&!GameplayGlideSafety.canUseRiptide(client.player))
+            unsupportedReason="trident_riptide_requires_exploration";
         if(unsupportedReason!=null){
             rejected++;unsupported++;result=unsupportedReason;
-            client.player.sendMessage(Text.literal(unsupportedReason.equals("trident_riptide_unsupported")?
-                "MineCome: Riptide propulsion isn't available yet.":unsupportedReason.equals("crossbow_piercing_unsupported")?
-                "MineCome: crossbows support Piercing I to IV.":"MineCome: load arrows or standard flight 1–3 fireworks with up to seven stars."),true);
+            client.player.sendMessage(Text.literal(switch(unsupportedReason){
+                case "trident_riptide_requires_exploration" -> "MineCome: Riptide needs an active exploration session.";
+                case "trident_riptide_unsupported" -> "MineCome: tridents support Riptide I to III.";
+                case "crossbow_piercing_unsupported" -> "MineCome: crossbows support Piercing I to IV.";
+                default -> "MineCome: load arrows or standard flight 1–3 fireworks with up to seven stars.";
+            }),true);
+            return true;
+        }
+        // Yarn 1.21.1+build.3 TridentItem.use (24..47) declines a dry start.
+        // Check both owners to avoid starting a predicted use across a dry edge.
+        if(level>0&&(!client.player.isTouchingWaterOrRain()||!owner.wet())){
+            dryStarts++;rejected++;result="trident_riptide_dry";
+            client.player.sendMessage(Text.literal("MineCome: stand in water or rain to use Riptide."),true);
             return true;
         }
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
@@ -203,11 +223,12 @@ public final class GameplayRangedUse {
         if(!ranged(player.getMainHandStack())){observed=null;return;}
         var stack=player.getMainHandStack().copy();
         observed=new ServerOwner(System.nanoTime(),player,player.getWorld(),player.getInventory().selectedSlot,stack,
-            componentIdentity(stack,player.getWorld().getRegistryManager()),unsupportedUse(player));
+            componentIdentity(stack,player.getWorld().getRegistryManager()),unsupportedUse(player),stack.isOf(Items.TRIDENT)&&player.isTouchingWaterOrRain());
     }
     public JsonObject evidence(){
         var j=new JsonObject();j.addProperty("experimental_fixture_only",GameplayMode.bowFixtureEnabled(System.getProperties()));j.addProperty("enabled",enabled());j.addProperty("held",held);j.addProperty("active",active);
         j.addProperty("crossbow_fire_pending",firePending);j.addProperty("crossbow_load_releases",crossbowLoadReleases);j.addProperty("crossbow_fires",crossbowFires);j.addProperty("unsupported",unsupported);
+        j.addProperty("riptide_releases",riptideReleases);j.addProperty("riptide_dry",dryStarts);j.addProperty("riptide_cancelled",unsafeReleases);
         j.addProperty("trident_releases",tridentReleases);j.addProperty("starts",starts);j.addProperty("vanilla_releases",releases);j.addProperty("cancellations",cancelled);j.addProperty("rejected",rejected);j.addProperty("preserved_ticks",preserved);
         j.addProperty("cancel_pending",cancellation!=null&&!cancellation.done);j.addProperty("last_result",result);j.addProperty("synthetic_use_key",false);j.addProperty("projectiles_created_directly",false);return j;
     }
@@ -231,14 +252,27 @@ public final class GameplayRangedUse {
     private static boolean ranged(MinecraftClient client){return client.player!=null&&ranged(client.player.getMainHandStack());}
     private static boolean ranged(ItemStack stack){return stack.isOf(Items.BOW)||stack.isOf(Items.CROSSBOW)||stack.isOf(Items.TRIDENT);}
     private static boolean arrow(ItemStack stack){return stack.isOf(Items.ARROW)||stack.isOf(Items.SPECTRAL_ARROW)||stack.isOf(Items.TIPPED_ARROW);}
+    private static int riptideLevel(ItemStack stack){
+        if(stack.isOf(Items.TRIDENT))for(var e:stack.getEnchantments().getEnchantmentEntries())
+            if(e.getKey().matchesKey(Enchantments.RIPTIDE))return e.getIntValue();
+        return 0;
+    }
+    /** Yarn 1.21.1+build.3 TridentItem.onStoppedUsing (30..404) checks
+     * ten ticks and wetness, applies durability, adds the spin velocity, and
+     * lifts grounded players. Do not simulate any of those actions here. */
+    private boolean safeSpinRelease(){
+        var snapshot=observed;
+        if(snapshot==null||snapshot.player()!=drawOwner.player()||snapshot.slot()!=slot||!snapshot.wet()||
+                !snapshot.identity().equals(drawOwner.identity())||!player.isTouchingWaterOrRain()||
+                !GameplayGlideSafety.canUseRiptide(player))return false;
+        long age=System.nanoTime()-snapshot.at();
+        float strength=EnchantmentHelper.getTridentSpinAttackStrength(selected,player);
+        return age>=0&&age<500_000_000L&&strength>0&&
+                player.getVelocity().length()+strength<=GameplayGlideSafety.MAX_STEP;
+    }
     private static String unsupportedUse(net.minecraft.entity.player.PlayerEntity player){
         var stack=player.getMainHandStack();
-        // TridentItem uses Riptide to launch the player instead of a projectile.
-        // That movement requires independent validation of the terrain handoff.
-        if(stack.isOf(Items.TRIDENT)){
-            for(var e:stack.getEnchantments().getEnchantmentEntries())
-                if(e.getKey().matchesKey(Enchantments.RIPTIDE)&&e.getIntValue()>0)return "trident_riptide_unsupported";
-        }
+        if(riptideLevel(stack)>3)return "trident_riptide_unsupported";
         if(!stack.isOf(Items.CROSSBOW))return null;
         var ammunition=player.getProjectileType(stack);
         for(var enchantment:stack.getEnchantments().getEnchantmentEntries())

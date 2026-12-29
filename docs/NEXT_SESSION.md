@@ -19,6 +19,11 @@ pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY
 Use `/minecome mark home`, `/minecome track home` and
 `/minecome visit home` on a clear, loaded route.
 
+[Riptide](GAMEPLAY_SESSION.md#riptide) passed a 26.57-block crossing
+and a launch to the coverage edge in standalone Minecraft. The Windows
+bridge and Lua accepted the full recording with simulated engine calls.
+Live camera and native spin damage are outstanding.
+
 [TNT selection and cleanup](GAMEPLAY_SESSION.md#tnt-selection-and-cleanup)
 passed on sloping ground in standalone Minecraft. Run
 `Test-KcdTnt.ps1 -ScriptedWorld` on a fresh instance and a level KCD2

@@ -460,6 +460,10 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $one.position.z=4.
     Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 $pair $one 1010 1170)) 'Incorrect position accepted.'
     $one.position.z=3.
+    $spin=$one.PSObject.Copy();$spin|Add-Member -NotePropertyName riptide -NotePropertyValue $true
+    $spinCall="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $spin $true))"
+    Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 @($spinCall,$sampleCall) $spin 1010 1170)) 'Camera proof acknowledged Riptide as an ordinary stride.'
+    $passed++
     $one|Add-Member -NotePropertyName lifecycle -NotePropertyValue dead
     $one|Add-Member -NotePropertyName respawn_epoch -NotePropertyValue 1
     foreach($phase in 'dead','depart','respawn','arrive'){
@@ -543,6 +547,43 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     foreach($flag in @('true',1,$false,$null)){$v.falling=$flag;Write-Pose $v;Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}}
     $v.falling=$true;$v.gliding=$true;$v.eyeHeight=.4;Write-Pose $v
     Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed+=7
+    # Riptide can start upright, then move through intermediate eye heights.
+    # It has a dedicated argument after the two optional falling/start slots.
+    $spin=Copy-WorldPose;$spin.perspective_request=0;$spin.riptide=$true;$spin.gliding=$false
+    foreach($height in 1.62,1.27,.4000000059604645,.4){
+        $spin.eyeHeight=$height;Write-Pose $spin
+        $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+        $eye=$height.ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+        $expected="MineCome.GameplayMovementPose('$($identity.Run)',1,0,1,2,3,0,1,nil,nil,nil,nil,nil,$eye,false,nil,nil,true)"
+        Require ($read.riptide -is [bool] -and $read.riptide -and !$read.gliding -and
+            (ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true).Equals($expected)) 'Riptide shifted optional arguments or eye height.'
+        $passed++
+    }
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true $true}
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $read $false}
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $false}
+    $legacy=Copy-Pose;$legacy.riptide=$true;$legacy.gliding=$false;$legacy.eyeHeight=.4;Write-Pose $legacy
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $false $true}
+    $passed+=4
+    foreach($bad in @($false,$null,1,'true',@($true),@{value=$true})){
+        $v=$spin.Clone();$v.riptide=$bad;Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    foreach($field in 'gliding','eyeHeight'){
+        $v=$spin.Clone();$v.Remove($field);Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    foreach($change in @(@{gliding=$true},@{falling=$true},@{grounded_start=$true;eyeHeight=1.62},@{eyeHeight=.349},@{eyeHeight=1.701},
+        @{lifecycle='dead';respawn_epoch=1},@{lifecycle='respawn';respawn_epoch=1;respawn_from=$spin.position},
+        @{lifecycle='depart';respawn_epoch=1},@{lifecycle='arrive';respawn_epoch=1;respawn_from=$spin.position})){
+        $v=$spin.Clone();foreach($key in $change.Keys){$v[$key]=$change[$key]};Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    $json=$spin|ConvertTo-Json -Depth 6 -Compress
+    foreach($key in '"Riptide":','"riptide\u0000":','"riptide":true,"ript\u0069de":'){
+        [IO.File]::WriteAllText($poseFile,$json.Replace('"riptide":',$key))
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
     $v=Copy-WorldPose;$v.eyeHeight=.4000000059604645;$v.gliding=$true;Write-Pose $v
     $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true
     Require $read.gliding 'World-block flight rejected float32 eye height.'
@@ -1209,6 +1250,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     $p=[ordered]@{schema=1;kind='minecome_gameplay_pose_v1';run=$Identity.Run;world_id=$Identity.WorldId;target_pid=$Identity.Pid;target_start_filetime=$Identity.Start;patch_run=$Identity.PatchRun;patch_sha256=$Identity.PatchHash;seq=$script:fixtureSequence;utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();source_ms=$script:fixtureSequence*10;position=@{x=1.;y=2.;z=3.}}
     if($WorldBlocks){
         $p.perspective_request=$Context.FixturePerspective
+        if($Context.FixtureFault -eq 'riptide_depart' -and $p.seq -gt 1){
+            if($body.Contains(',1.62,false,nil,nil,true)')){$Shared['SentRiptide']=$true}
+            if($Shared.ContainsKey('SentRiptide')){$p.lifecycle='depart';$p.respawn_epoch=1}
+            else{$p.riptide=$true;$p.gliding=$false;$p.eyeHeight=1.62}
+        }
         if($Context.FixtureFault -like 'travel*' -and $p.seq -gt 1){
             # The simulated guest advances only on the actual published ACK.
             if([IO.File]::Exists($respawnFile)){
@@ -1276,7 +1322,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     # Run the production worker in all three requested perspectives. Deliberately
     # distinct eye/render rays catch accidental use of the orbit camera for reach.
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
-        @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},
+        @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},@{Perspective=0;Fault='riptide_depart'},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
@@ -1337,7 +1383,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
-        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($false).AddArgument($true).AddArgument($combatState).AddArgument($false).AddArgument($exchange)
+        $flight=$case.Fault -eq 'riptide_depart'
+        $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($false).AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
             if($shared.ContainsKey('Snapshot')){$s=$shared['Snapshot'];if($s.Stopped -or ($s.ViewCount -ge $minimumViews -and $s.PoseCount -ge $minimumPoses) -or ($case.Fault -eq 'receipt_delay' -and $s.LastView -and $s.LastView.seq -ge 2) -or ($case.Fault -eq 'prefetch_slow' -and $s.LastView)){break}}
@@ -1411,7 +1458,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }})
         Require ($geometry.Count -gt 0) 'WorldBlocks never dispatched camera geometry.'
         foreach($chunk in $geometry){Require ($chunk.Boxes.Length -le 768 -and $chunk.Boxes.Length%24 -eq 0) 'Camera dispatch split a box or exceeded32 boxes.'}
-        if($case.Fault -like 'travel*'){
+        if($case.Fault -eq 'riptide_depart'){
+            Require ($shared.ContainsKey('SentRiptide') -and !($commands -match "'depart'") -and
+                $s.Failure -ceq 'Command travel follows an aerial pose.') "Riptide incorrectly allowed immediate command travel: $($s.Failure)"
+        }elseif($case.Fault -like 'travel*'){
             $identity.PSObject.Properties.Remove('RespawnCoverage')
             Require ($shared.ContainsKey('Native-depart') -and [IO.File]::Exists($ackFile)) "Departure was not acknowledged: $($s.Failure)"
             $ack=[IO.File]::ReadAllText($ackFile)|ConvertFrom-Json

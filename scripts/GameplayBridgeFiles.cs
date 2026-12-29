@@ -245,9 +245,17 @@ namespace MineCome.Probes {
                     throw new FormatException("Incompatible falling pose.");
                 expected++;
             }
+            // The launch may precede the spin pose. Require the actual eye
+            // height throughout the transition, without inferring a glide.
+            bool riptide = root.TryGetProperty("riptide", out var spin);
+            if (riptide) {
+                if (!worldBlocks || !flight || !Flag(spin) || !hasGlide || gliding || !hasHeight || falling || transition)
+                    throw new FormatException("Incompatible Riptide pose.");
+                expected++;
+            }
             if (root.TryGetProperty("grounded_start", out var start)) {
                 if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
-                    Math.Abs(height - 1.62) >= .0001 || falling || transition)
+                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide)
                     throw new FormatException("Invalid grounded first step.");
                 expected++;
             }

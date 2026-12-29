@@ -125,8 +125,10 @@ at a KCD2 character without dealing weapon damage.
 
 To throw a [trident](docs/PROGRESS.md#thrown-tridents), hold right-click
 for at least half a second and release. Collect it where it lands or use
-Loyalty to bring it back. Riptide is unavailable. Throws, damage, pickup
-and a save during flight passed in Minecraft with simulated host contacts.
+Loyalty to bring it back. [Riptide](docs/GAMEPLAY_SESSION.md#riptide)
+launches you along your aim while wet. Wet launches passed in Minecraft,
+and throws, damage, pickup and a save during flight passed with simulated
+host contacts. The connected Riptide camera still needs a live check.
 
 To use a bow, hold right-click to draw and
 release to fire. Arrows test their actual flight segments against KCD2 scenery

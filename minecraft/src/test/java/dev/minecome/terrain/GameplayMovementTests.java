@@ -125,13 +125,15 @@ public final class GameplayMovementTests {
         walkRelay(surface,explore,atRest,firstMove);
         slopeRelay();
         var coast=new Vec3d(.32,-.28,-.11);
-        check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast).equals(new Vec3d(0,-.28,-.11)),
+        var skim=GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast);
+        check(skim.x>.03999&&skim.x<=.04&&skim.y==-.28&&skim.z==-.11,
             "falling after Creative flight cannot coast beyond a missing tile, and keeps its strafe");
         check(GameplayGlideSafety.clip(explore,new Vec3d(0,95,1),coast)==coast,
             "the normal travel path leaves vanilla displacement untouched");
         var retreat=new Vec3d(-.2,0,0);
         check(GameplayGlideSafety.clip(explore,new Vec3d(3.69,90,0),retreat)==retreat,"safe retreat preserves vanilla displacement");
-        check(GameplayGlideSafety.clip(explore,new Vec3d(3.65,90,-3.65),coast).equals(new Vec3d(0,-.28,0)),
+        var stop=GameplayGlideSafety.clip(explore,new Vec3d(3.65,90,-3.65),coast);
+        check(stop.x>.03999&&stop.x<=.04&&stop.z<-.03999&&stop.z>=-.04&&stop.y==-.28,
             "inside corner cannot lose the vertical step");
         check(GameplayGlideSafety.clip(explore,new Vec3d(0,316,0),new Vec3d(.2,.3,.1)).equals(new Vec3d(.2,0,.1)),
             "extended ceiling still permits horizontal movement");

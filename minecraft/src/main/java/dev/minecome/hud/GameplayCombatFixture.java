@@ -397,7 +397,7 @@ public final class GameplayCombatFixture {
             case 81->{
                 if(!hasTrident(c,s,0)||!delay(s,4))return;
                 crossbowFire(c);
-                if(!blocks.evidence(c).getAsJsonObject("ranged_use").get("last_result").getAsString().equals("trident_riptide_unsupported"))
+                if(!blocks.evidence(c).getAsJsonObject("ranged_use").get("last_result").getAsString().equals("trident_riptide_requires_exploration"))
                     throw new IllegalStateException("Riptide entered the regular throw path");
                 send(c,"item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]");
                 next(82,now);
