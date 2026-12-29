@@ -2407,6 +2407,9 @@ public final class GameplayBlocks {
         if(item.getBlock()==Blocks.OBSERVER&&(!stack.isOf(Items.OBSERVER)||
                 stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null))
             throw new IllegalArgumentException("invalid_observer_override");
+        if(item.getBlock()==Blocks.TARGET&&(!stack.isOf(Items.TARGET)||
+                stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null))
+            throw new IllegalArgumentException("invalid_target_override");
         if(item.getBlock()==Blocks.DROPPER&&!stack.isOf(Items.DROPPER))
             throw new IllegalArgumentException("invalid_dropper_item");
         if(item.getBlock() instanceof net.minecraft.block.PistonBlock){

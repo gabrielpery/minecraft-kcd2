@@ -75,6 +75,11 @@ public final class GameplayBlocksPalette {
     static final Map<String,String> REDSTONE_ORES=Map.of(
             REDSTONE_ORE+"[lit=false]",REDSTONE_ORE,REDSTONE_ORE+"[lit=true]",REDSTONE_ORE,
             DEEP_REDSTONE_ORE+"[lit=false]",DEEP_REDSTONE_ORE,DEEP_REDSTONE_ORE+"[lit=true]",DEEP_REDSTONE_ORE);
+    // Yarn 1.21.1+build.3 TargetBlock.appendProperties uses only
+    // Properties.POWER. trigger and scheduledTick own pulses and reset.
+    private static final String TARGET="minecraft:target";
+    private static final Set<String> TARGET_STATES=java.util.stream.IntStream.rangeClosed(0,15)
+            .mapToObj(power->TARGET+"[power="+power+"]").collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static final Set<String> LAMP_STATES=Set.of("minecraft:redstone_lamp[lit=false]","minecraft:redstone_lamp[lit=true]");
     // ColoredFallingBlock has one state for each of these three blocks.
     private static final Set<String> GRANULAR=Set.of("minecraft:sand","minecraft:red_sand","minecraft:gravel");
@@ -333,7 +338,7 @@ public final class GameplayBlocksPalette {
                 GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
                 containerState(state)||GameplayScaffolding.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
-                lampState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
+                lampState(state)||targetState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
         if(properties>0){var block=state.substring(0,properties);var suffix=state.substring(properties);
             return AXIS.contains(block)&&AXIS_SUFFIXES.contains(suffix)||GLAZED.contains(block)&&HORIZONTAL_SUFFIXES.contains(suffix)||
@@ -408,7 +413,8 @@ public final class GameplayBlocksPalette {
                 GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
                 samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
                 GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||
-                sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual)||sameRedstoneOre(predicted,actual));
+                sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual)||
+                targetState(predicted)&&targetState(actual)||sameRedstoneOre(predicted,actual));
     }
     static boolean sameRedstoneOre(String before,String after){
         String id=before==null?null:REDSTONE_ORES.get(before);
@@ -422,6 +428,7 @@ public final class GameplayBlocksPalette {
         String id=state.substring(0,bracket);
         return PANES.contains(id)?id:null;
     }
+    static boolean targetState(String state){return state!=null&&TARGET_STATES.contains(state);}
     static boolean lampState(String state){return state!=null&&LAMP_STATES.contains(state);}
     static boolean powder(String state){return state!=null&&POWDER_CONCRETE.containsKey(state);}
     static boolean hardens(String before,String after){
@@ -464,7 +471,7 @@ public final class GameplayBlocksPalette {
         for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,GameplayCampfires.IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,GameplayScaffolding.ID,"minecraft:ladder","minecraft:redstone_lamp",REDSTONE_ORE,DEEP_REDSTONE_ORE,
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,GameplayScaffolding.ID,"minecraft:ladder","minecraft:redstone_lamp",TARGET,REDSTONE_ORE,DEEP_REDSTONE_ORE,
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }

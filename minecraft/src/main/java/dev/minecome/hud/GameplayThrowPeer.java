@@ -54,6 +54,7 @@ final class GameplayThrowPeer {
                 segment!=segments.getOrDefault(shot,0)+1)throw new IOException("Unexpected attack or repeated segment");
         String profile=q.get("profile").getAsString();
         if(segment==1){
+            if(setup.mode().equals("target")&&segments.size()>=2)throw new IOException("Extra target shot");
             String launchType=setup.mode().equals("throwing")?switch(segments.size()){
                 case 0,1 -> "throw";
                 case 2 -> "potion";

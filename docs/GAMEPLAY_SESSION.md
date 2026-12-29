@@ -767,6 +767,14 @@ and subtract modes. The direction, mode and analog output survive a restart.
 Run `./scripts/Test-GameplayComparator.ps1` to exercise the circuit,
 reopen it powered, then remove the stack and check that the lamp turns off.
 
+### Target blocks
+
+Build a shooting range by placing a redstone lamp above a target block.
+Throw a snowball at the target. A hit near the centre gives a stronger
+pulse, up to strength 15. Wait for the lamp to switch off before trying
+again. A snowball powers the target for eight Minecraft ticks and an
+arrow for twenty. A pulse can also ignite several adjacent TNT blocks.
+
 ### Observers and droppers
 
 Place four blocks in a straight line. Start with a barrel to receive items,

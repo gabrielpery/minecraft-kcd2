@@ -426,6 +426,7 @@ clear, stained and tinted glass, plain and colored panes, iron bars,
 slabs and stairs, fences, gates,
 doors, trapdoors, ladders, walls, torches, lanterns,
 buttons, levers, pressure plates, carpets, redstone blocks, lamps,
+[target blocks](docs/GAMEPLAY_SESSION.md#target-blocks),
 repeaters, comparators and redstone dust. Right-click a wooden gate, wooden
 or copper door, or wooden or copper trapdoor to toggle it. Iron panels
 need redstone. A full-height door uses two cells. Place dust on solid Minecraft supports. See

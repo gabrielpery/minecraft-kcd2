@@ -1270,6 +1270,25 @@ public final class GameplayBlocksTests {
         var layout=new TreeMap<GameplayBlocksLedger.Cell,String>();
         var ids=GameplayBlocksPalette.blockIds();
         String power="minecraft:redstone_block",lamp="minecraft:redstone_lamp",lit=lamp+"[lit=true]",dark=lamp+"[lit=false]";
+        String target="minecraft:target",idle=target+"[power=0]";
+        check(ids.contains(target)&&GameplayBlocksPalette.supportsBlock(target),"Target block is available to builders");
+        for(int strength=0;strength<16;strength++){
+            String pulse=target+"[power="+strength+"]";
+            check(GameplayBlocksPalette.supportsState(pulse)&&!GameplayBlocksPalette.requiresBlockEntity(pulse),"Canonical target model");
+            check(GameplayBlocksPalette.placementMatches(idle,pulse)&&GameplayBlocksPalette.placementMatches(pulse,idle),
+                    "Projectile impact before placement confirmation preserves ownership");
+            check(GameplayBlocksPalette.samePlacementRequest(idle,pulse)==(strength==0),"No command-provided pulse");
+            for(boolean reopen:List.of(false,true)){
+                check(GameplayBlocksLedger.canReconcileChange(idle,pulse,reopen)&&GameplayBlocksLedger.canReconcileChange(pulse,idle,reopen),
+                        "Target hit and scheduled reset");
+                for(String other:List.of(lit,power,"minecraft:heavy_weighted_pressure_plate[power="+strength+"]",target,
+                        target+"[power=-1]",target+"[power=16]",target+"[power=01]",target+"[power=0,lit=false]"))
+                    check(!GameplayBlocksLedger.canReconcileChange(pulse,other,reopen)&&
+                            !GameplayBlocksLedger.canReconcileChange(other,pulse,reopen)&&
+                            !GameplayBlocksPalette.placementMatches(pulse,other),"Reject target substitution "+other);
+            }
+            layout.put(new GameplayBlocksLedger.Cell(strength%8-4,68,strength/8-1),pulse);
+        }
         check(ids.contains(power)&&ids.contains(lamp)&&GameplayBlocksPalette.supportsBlock(power)&&GameplayBlocksPalette.supportsBlock(lamp),"Redstone source and receiver admitted");
         check(!GameplayBlocksPalette.samePlacementRequest(lit,dark)&&GameplayBlocksPalette.samePlacementRequest(lit,lit),
                 "Lock races do not weaken other placement requests");

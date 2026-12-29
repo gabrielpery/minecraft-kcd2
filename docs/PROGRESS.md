@@ -1,5 +1,16 @@
 # MineCome progress — 2026-12-29
 
+## Redstone target practice
+
+Compiled and verified in isolated Minecraft with an empty synthetic
+host. `Test-GameplayTarget.ps1` placed a target and lamp, then used a
+snowball. The server recorded a hit at strength 15 and the lit lamp
+was visible to the renderer. Both reset. A second hit primed two
+adjacent TNT blocks together. Both exploded. No fuses or blocks
+remained 26 ticks later. Four clear projectile segments and zero
+native damage receipts were recorded. The block and world tests
+also passed. The composed KCD2 view has not been checked here.
+
 ## Climbing a scaffold
 
 Implemented, compiled and checked in a separate Minecraft Survival
