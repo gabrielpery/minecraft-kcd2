@@ -3008,6 +3008,19 @@ and fires only on a later click. The input path waits for authoritative charge
 consumption before accepting another shot. Firework ammunition and
 Piercing levels above IV are refused before charge or ammo is consumed.
 
+#### Crowded targets
+
+Arrows stuck in a wall remain ordinary pickups. Only the next 16 flight
+requests can be on the wire. A larger volley waits at the launch point
+until a slot opens. The renderer gives live shots and the fishing line
+priority when more than 64 projectiles are nearby. Removing an arrow's
+support lets it fall onto a lower block or captured ground. A falling
+pickup cannot request another hit on a KCD2 character, including on reload.
+
+`Test-GameplayVolley.ps1` fills a target with 68 server-spawned arrows,
+uses a charged crossbow, breaks the target and removes the lower stone
+after reopening the same isolated save. The clear-ray responder is local.
+
 #### Piercing
 
 Use a crossbow with Piercing I–IV and line up targets. Level I can damage

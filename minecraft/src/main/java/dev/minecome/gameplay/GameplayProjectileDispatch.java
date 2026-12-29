@@ -21,6 +21,7 @@ final class GameplayProjectileDispatch {
         boolean advanceOnImpact;
         Slot(Request request,long offered){this.request=request;this.offered=offered;}
     }
+    private static final int CAPACITY=16;
     private final Map<String,Slot> slots=new HashMap<>();
     private final ArrayDeque<Slot> waiting=new ArrayDeque<>();
     // A native clear ray may end on a nearer Minecraft block. The
@@ -36,7 +37,7 @@ final class GameplayProjectileDispatch {
         // shutdown takes this lock. A closed owner never accepts work.
         if(stopped)return;
         String id=plan.projectile();
-        if(slots.containsKey(id)||slots.size()>=16||plan.seq()!=0||plan.utc()!=0||!plan.retired().isEmpty())
+        if(slots.containsKey(id)||slots.size()>=CAPACITY||plan.seq()!=0||plan.utc()!=0||!plan.retired().isEmpty())
             throw new IllegalStateException("Duplicate, numbered or excess projectile request");
         var slot=new Slot(plan,nano);
         if(plan.operation().equals("impact")){
@@ -125,6 +126,9 @@ final class GameplayProjectileDispatch {
         }
         return false;
     }
+    // The server tick is the only producer. A queued launch may wait at
+    // its confirmed origin, without consuming a wire sequence or a grant.
+    synchronized boolean roomForLaunch(){return !stopped&&slots.size()<CAPACITY;}
     synchronized boolean has(String id){return slots.containsKey(id);}
     synchronized boolean busy(){return sending!=null||contact!=null||!slots.isEmpty();}
     synchronized int peak(){return peak;}

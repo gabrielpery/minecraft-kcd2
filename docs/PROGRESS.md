@@ -1,5 +1,19 @@
 # MineCome progress — 2026-12-29
 
+## Crowded targets and falling arrows
+
+A 65th arrow could end the session while older shafts were still embedded.
+The native queue now counts outstanding traces and impacts separately from
+settled arrows. The client reuses immutable poses until they change.
+Dislodged arrows stay on approved ground and keep their spent state when
+a saved wall breaks.
+
+The [range test](GAMEPLAY_SESSION.md#crowded-targets) delivered 69 hits
+from 69 traces, kept a maximum of 16 requests in flight, then released
+all 69 arrows. All survived reloading, and removing the lower block moved
+the remaining 41 onto terrain without another trace. This used Minecraft
+and a local responder. Native gameplay remains a separate check.
+
 ## Piercing crossbows
 
 The bridge now returns ordered contacts up to the next wall. Minecraft

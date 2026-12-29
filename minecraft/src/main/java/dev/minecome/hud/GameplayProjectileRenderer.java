@@ -54,8 +54,8 @@ public final class GameplayProjectileRenderer {
         // The bounded spatial query includes only actual client-tracked entities.
         // A tracked mob can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
-        world.collectEntitiesByType(TypeFilter.instanceOf(ProjectileEntity.class),bounds,
-            projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null||
+        TypeFilter<net.minecraft.entity.Entity,ProjectileEntity> type=TypeFilter.instanceOf(ProjectileEntity.class);
+        java.util.function.Predicate<ProjectileEntity> visible=projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null||
                         projectile instanceof FishingBobberEntity&&projectile==player.fishHook)&&
                         projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
@@ -64,8 +64,23 @@ public final class GameplayProjectileRenderer {
                         !mob.isRemoved()&&world.getEntityById(mob.getId())==mob)&&
                 finite(projectile.getPos())&&
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
-                GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0),
-            candidates,MAX_PROJECTILES);
+                GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0);
+        world.collectEntitiesByType(type,bounds,visible,candidates,MAX_PROJECTILES+1);
+        if(candidates.size()>MAX_PROJECTILES){
+            // Only a crowded range needs a second bounded pass. Preserve
+            // live shots and the fishing line even behind rows of pickups.
+            var urgent=new ArrayList<ProjectileEntity>();
+            world.collectEntitiesByType(type,bounds,p->(p==player.fishHook||
+                    p instanceof PersistentProjectileEntity a&&a.isNoClip()||
+                    GameplayProjectiles.inFlight(p))&&visible.test(p),urgent,MAX_PROJECTILES);
+            var selected=new java.util.LinkedHashSet<>(urgent);
+            for(var old:candidates){
+                if(selected.size()>=MAX_PROJECTILES)break;
+                selected.add(old);
+            }
+            candidates.clear();
+            candidates.addAll(selected);
+        }
         candidates.sort(Comparator.comparingDouble((ProjectileEntity projectile)->projectile.squaredDistanceTo(origin))
             .thenComparingInt(ProjectileEntity::getId));
         var submitted=new ArrayList<Projectile>(candidates.size());var dispatcher=client.getEntityRenderDispatcher();

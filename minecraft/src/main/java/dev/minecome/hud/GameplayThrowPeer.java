@@ -53,7 +53,11 @@ final class GameplayThrowPeer {
         if(!q.get("operation").getAsString().equals("trace")||q.get("damage_mc").getAsDouble()!=0||
                 q.get("actor_token").getAsInt()!=0||!shot.matches("[0-9a-f]{32}")||
                 segment!=segments.getOrDefault(shot,0)+1)throw new IOException("Unexpected attack or repeated segment");
-        String profile=q.get("profile").getAsString();
+        if(setup.mode().equals("volley-reopen"))throw new IOException("Saved arrow reopened a native flight");
+        boolean volley=setup.mode().equals("volley");
+        if(volley&&(q.has("profile")||q.has("motion")||segment!=1||segments.size()>=GameplayVolleyFixture.COUNT+1))
+            throw new IOException("Unexpected range arrow, repeated flight or motion");
+        String profile=volley?"arrow":q.get("profile").getAsString();
         var retired=new java.util.HashSet<String>();
         if(q.has("retired")){
             if(segment!=1||!q.get("retired").isJsonArray())throw new IOException("Retired flights outside launch");
@@ -72,7 +76,7 @@ final class GameplayThrowPeer {
                 case 2 -> "potion";
                 case 3 -> "experience";
                 default -> throw new IOException("Unexpected extra projectile");
-            }:"throw";
+            }:volley?"arrow":"throw";
             if(!launchType.equals(profile))throw new IOException("Incorrect projectile launch type");
             if(q.has("motion")){
                 var m=q.getAsJsonObject("motion");

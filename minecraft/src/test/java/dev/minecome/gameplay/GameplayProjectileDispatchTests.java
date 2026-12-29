@@ -85,10 +85,14 @@ final class GameplayProjectileDispatchTests {
         d.deliver(cancelled,receipt(cancelled,"clear",0,END),131);
         check(!d.busy(),"Retired response cannot rearm projectile");
         for(int i=0;i<16;i++)d.offer(trace(String.format("%032x",i)),22);
+        check(!d.roomForLaunch(),"Saturated dispatch defers new launches");
         reject(()->d.offer(trace(A),23));
+        d.removed(String.format("%032x",0));
+        check(d.roomForLaunch(),"Unsent cancellation releases one launch slot");
+        d.offer(trace(A),22);
         check(!d.expired(1_500_000_022L)&&d.expired(1_500_000_023L),"Bounded delay includes time in queue");
         d.reset(true);
-        check(!d.busy()&&d.next(200,30)==null,"Empty on close");
+        check(!d.roomForLaunch()&&!d.busy()&&d.next(200,30)==null,"Empty on close");
         var range=new GameplayProjectileDispatch();
         var ids=new java.util.ArrayList<String>();
         for(int i=1;i<=16;i++){
