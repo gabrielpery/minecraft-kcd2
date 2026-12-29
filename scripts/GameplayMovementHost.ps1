@@ -295,7 +295,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     }
     return $p
 }
-function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBlocks=$false){
+function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBlocks=$false,[bool]$SoloStart=$false){
     # Positional optional arguments retain the existing lifecycle contract.
     # Missing legacy fields keep the standing eye/native camera behavior.
     $culture=[Globalization.CultureInfo]::InvariantCulture
@@ -313,6 +313,11 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
     $eye=if($Pose.PSObject.Properties['eyeHeight']){([double]$Pose.eyeHeight).ToString('R',$culture)}else{'nil'}
     $glide=if($Pose.PSObject.Properties['gliding']){([string]$Pose.gliding).ToLowerInvariant()}else{'nil'}
     $fall=if($WorldBlocks -and $Pose.PSObject.Properties['falling'] -and $Pose.falling){',true'}else{''}
+    if($SoloStart){
+        if(!$WorldBlocks -or !$Pose.PSObject.Properties['grounded_start'] -or $Pose.grounded_start -isnot [bool] -or
+           !$Pose.grounded_start -or $fall){throw 'Solo start requires an admitted grounded first step.'}
+        $fall=",nil,$([long]$Pose.seq)"
+    }
     $p=$Pose.position
     return [string]::Format($culture,"MineCome.GameplayMovementPose('$Run',$($Pose.seq),{0:R},{1:R},{2:R},{3:R},$view,$life,$eye,$glide$fall)",
         [object[]]@([double]$Pose.source_ms,[double]$p.x,[double]$p.y,[double]$p.z))
@@ -1013,6 +1018,16 @@ function Get-GameplayMovementWorker {
                     $startView=$true;$viewTiming.AdvancedFollowViews++
                 }
                 $viewCall=''
+                # Only the mapped, server-confirmed ground start may carry
+                # its own sequence. Preserve the normal camera schedule.
+                $leadStart=$pose -and $stepCadence -and $stepCadence.StartsWalk -and $WorldBlocks -and
+                    $pose.PSObject.Properties['grounded_start'] -and $viewTiming.DirectReplies -and
+                    !$viewTiming.LogReplies -and $parts.Count -eq 1
+                if($leadStart -and !$startView){
+                    # One pose, no new view. The tools callback can apply
+                    # its first fraction if there is no deferred camera.
+                    $parts[0]=RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $true $true)
+                }
                 if($startView){
                     $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0
                     # Timing observations never participate in expiry/authority.
@@ -1020,13 +1035,7 @@ function Get-GameplayMovementWorker {
                     # ViewReceiptParsed identifies the matching sequence exactly.
                     $wire.Timing=New-ViewTiming
                     $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''}
-                    # Give the first view only its own confirmed pose number.
-                    # A split request, supersession or later frame can fall
-                    # back to the ordinary timer without new movement.
-                    if($pose -and $stepCadence -and $stepCadence.StartsWalk -and $WorldBlocks -and $pose.PSObject.Properties['grounded_start'] -and
-                       $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $parts.Count -eq 1){
-                        $aimArgument+=",$([long]$pose.seq)"
-                    }
+                    if($leadStart){$aimArgument+=",$([long]$pose.seq)"}
                     $viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)"
                     $parts.Add((RejectWrapper $viewCall));$wire.LastViewAt=$elapsed
                 }

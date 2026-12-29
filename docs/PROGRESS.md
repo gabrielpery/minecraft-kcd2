@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-29
 
+## First movement between camera requests
+
+The mapped worker can now tag a solo, server-confirmed first step when
+the next camera request is not due. KCD2 uses the same first fraction
+as a [paired step](#first-movement-in-a-paired-camera-request).
+Only the next legitimate camera reply can report movement. The solo
+path issues no additional request and preserves the original motion
+segment, timer and endpoint. It leaves pending views alone.
+
+- **Standalone** passed 248 simulated transport checks and all 53 CTest
+  cases. The worker emitted one matching pose-only marker, one matching
+  paired marker and no marker on the legacy file route in separate runs.
+  Pre-write and post-write checks reject unsafe input, failed position
+  writes and inconsistent readbacks. Old 104 m travel evidence still
+  passed verification.
+- **Simulated timing** in `runtime/evidence/latency-20261229/solo-sweep.log`
+  used 121 arrival offsets per rate at 60, 83, 100, 114 and 144 Hz, with
+  camera readback one engine frame behind position. Of 605 trials, the
+  first sample showing movement arrived earlier in 456 and tied in 149.
+  At 100 Hz the mean delay from pose delivery to that sample fell from
+  15.868 to 10.868 ms. This excludes input, dispatch and presentation.
+- **Pending live** measurement in KCD2. Record `solo_writes` and
+  `paired_writes` on the 48-start route before claiming a change in play.
+
 ## Grass and flower growth
 
 Minecraft's own grass and flower selection now runs over owned grass

@@ -492,6 +492,12 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $v=Copy-WorldPose;$v.perspective_request=0;$v.eyeHeight=1.62;$v.gliding=$false;$v.grounded_start=$true;Write-Pose $v
     $start=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
     Require ($start.grounded_start -is [bool] -and $start.grounded_start) 'Grounded server start missing.'
+    $plain=ConvertTo-GameplayMovementPoseCommand $identity.Run $start $true
+    $solo=ConvertTo-GameplayMovementPoseCommand $identity.Run $start $true $true
+    Require ($plain.EndsWith(',1.62,false)') -and $solo -ceq ($plain.Substring(0,$plain.Length-1)+",nil,$($start.seq))")) 'Start token shifted pose arguments.'
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $start $false $true}
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true $true}
+    $passed+=3
     $passed++
     foreach($case in 'third','fall','glide','crouch','height','type','ignored','null','missing_glide','life'){
         $v=Copy-WorldPose;$v.perspective_request=0;$v.eyeHeight=1.62;$v.gliding=$false;$v.grounded_start=$true
@@ -824,7 +830,14 @@ function Read-GameplayMovementPose {
         $Shared['FixtureCancel'].Cancel()
     }
     $pose=& $script:originalPoseRead @args
-    if($WorldBlocks -and $Context.FixtureFault -eq 'direct_memory' -and $pose -and $views -eq 2 -and !$Shared.ContainsKey('ForcedUnpaired')){
+    if($Exchange -and $Context.FixtureFault -eq 'direct_start' -and $Context.SoloStart -and
+           $pose -and $pose.PSObject.Properties['grounded_start']){
+            # Model the marked frame arriving immediately after a
+            # completed camera request, independent of machine load.
+            $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
+            $stepCadence.Dispatched($wire.LastViewAt)
+        }
+        if($WorldBlocks -and $Context.FixtureFault -eq 'direct_memory' -and $pose -and $views -eq 2 -and !$Shared.ContainsKey('ForcedUnpaired')){
         # Force one newly available position between samples even on a
         # busy machine. The next camera is still sent on the normal gate.
         $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
@@ -1159,10 +1172,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             if($viewSequence -ge 4){
                 $p.position.x=1.1
                 if(!$Shared.ContainsKey('StartPose')){
-                    # Make the next view due before the marked pose is read.
+                    # Usually make the next view due. Also run the registered
+                # pose immediately after a fresh camera reply.
                     $Shared['StartPose']=[long]$p.seq
                     $p.grounded_start=$true;$p.eyeHeight=1.62;$p.gliding=$false
-                    Start-Sleep -Milliseconds 25
+                    if(!$Context.SoloStart){Start-Sleep -Milliseconds 25}
                 }
             }
         }
@@ -1219,6 +1233,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='direct_stride';Memory=$true;CancelStride=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;StrideLog=$true},
         @{Perspective=0;Fault='direct_start';Memory=$true},@{Perspective=0;Fault='direct_start'},
+        @{Perspective=0;Fault='direct_start';Memory=$true;SoloStart=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
         @{Perspective=0;Fault='direct_memory';Memory=$true;FailUnpaired=$true},
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
@@ -1264,7 +1279,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
@@ -1291,11 +1306,17 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($case.Fault -eq 'direct_start'){
             $starts=@($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',\d+,true,\d+\)"})
             $tag=[long]$shared['StartPose']
-            Require ($tag -gt 0 -and $starts.Count -eq [int]($null -ne $exchange)) "Wrong paired start count $($starts.Count) on $tag"
-            if($exchange){
+            $solo=@($commands|Where-Object {$_ -match "GameplayMovementPose\('[a-f0-9]+',\d+,[^)]*,1\.62,false,nil,\d+\)"})
+            Require ($tag -gt 0 -and $starts.Count+$solo.Count -eq [int]($null -ne $exchange)) "Wrong first step count on $tag"
+            if($context.SoloStart){Require ($solo.Count -eq 1) 'An immediate start waited for a camera.'}
+            if($solo.Count){
+                Require ($context.SoloStart -and $solo[0].Contains("GameplayMovementPose('$($identity.Run)',$tag,") -and
+                    $solo[0].Contains(",false,nil,$tag)") -and !$solo[0].Contains('GameplayMovementSample(')) 'Unexpected unpaired start.'
+            }elseif($exchange){
                 Require ($starts[0].Contains("GameplayMovementPose('$($identity.Run)',$tag,") -and
-                         $starts[0].Contains(",true,$tag)")) 'Paired sample and step identities differ.'
+                    $starts[0].Contains(",true,$tag)")) 'Paired sample and step identities differ.'
             }
+            Write-Output "START_DISPATCH mapped=$($null -ne $exchange) immediate=$($context.SoloStart) solo=$($solo.Count) paired=$($starts.Count)"
         }
         if($exchange){
             $stats=$s.ViewTiming.Exchange

@@ -334,7 +334,10 @@ if($extended){
         })
         $count=$joined.Count
         if($count){
-            Write-Output "KCD_START_MATCHES transport=$(if($v.memory_bridge){'memory'}else{'files'}) count=$count paired=$(@($joined|Where-Object paired).Count) deferred=$($hostState.Terminal.deferred_step_views) same_tick=$($hostState.Terminal.same_tick_step_views) paired_writes=$($hostState.Terminal.paired_start_writes) paired_views=$($hostState.Terminal.paired_start_views)"
+            $markers=foreach($name in 'paired_start_writes','paired_start_views','solo_start_writes'){
+                if($hostState.Terminal.PSObject.Properties[$name]){$hostState.Terminal.$name}else{'n/a'}
+            }
+            Write-Output "KCD_START_MATCHES transport=$(if($v.memory_bridge){'memory'}else{'files'}) count=$count paired=$(@($joined|Where-Object paired).Count) deferred=$($hostState.Terminal.deferred_step_views) same_tick=$($hostState.Terminal.same_tick_step_views) paired_writes=$($markers[0]) paired_views=$($markers[1]) solo_writes=$($markers[2])"
             $timing=$hostState.ViewTiming
             if($timing.PSObject.Properties['AdvancedTurnViews'] -and $timing.PSObject.Properties['PoseWake']){
                 $wake=$timing.PoseWake

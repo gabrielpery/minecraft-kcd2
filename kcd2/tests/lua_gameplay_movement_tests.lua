@@ -513,9 +513,9 @@ test('turning, stopping, stepping up and flying cannot inherit a horizontal arri
   f:finishPerspective()
  end
 end)
--- The paired sample is an explicit game-thread callback. Keep the
+-- Opt in only for the two explicit game-thread callbacks. Keep the
 -- timer-only assertion in the ordinary fixture for all other invocations.
-local function paired(f,seq,pose)
+local function early_call(f,pose,call)
  local original=player.SetWorldPos
  player.SetWorldPos=function(who,v)
   eq(who,player);eq(f.callback,false)
@@ -525,10 +525,74 @@ local function paired(f,seq,pose)
   if f.wrong then f.position.x=f.position.x+.2 end
   if f.unsafe_after then f.velocity.x=1 end
  end
- local ok,why=MineCome.GameplayMovementSample(A,seq,true,pose)
+ local ok,why=call()
  player.SetWorldPos=original
  return ok,why
 end
+local function paired(f,seq,pose)
+ return early_call(f,pose,function()return MineCome.GameplayMovementSample(A,seq,true,pose)end)
+end
+local function solo(f,x,z,tag,mode,eye,gliding,falling)
+ return early_call(f,4,function()
+  return MineCome.GameplayMovementPose(A,4,150,x,2,z,mode or 0,1,nil,nil,nil,nil,nil,eye or 1.62,gliding or false,falling,tag)
+ end)
+end
+test('an unpaired confirmed start advances only the original stride and never emits a view',function()
+ for _,x in ipairs({.902,1.098})do for _,z in ipairs({2.9375,3,3.0625})do
+  local f,samples=first_step();local writes,timers=f.writes,f.serial
+  local ok,why=solo(f,x,z,4)
+  eq(ok,true);eq(why,'queued');eq(#samples,1);eq(f.serial,timers)
+  eq(f.writes,writes+1);local now=copy(f.position)
+  local ratio=(now.x-1)/(x-1)
+  assert(ratio>0 and ratio<.25 and math.abs(now.z-(3+ratio*(z-3)))<.000001)
+  f:fire('tick',0);eq(f.writes,writes+1);eq(#samples,1)
+  f:fire('tick',.01);assert(math.abs(f.position.x-1)>math.abs(now.x-1))
+  f:fire('tick',.06);eq(f.position.x,x);eq(f.position.z,z)
+  f:finishPerspective()
+  assert(f.logs[#f.logs]:find('"solo_start_writes":1,"paired_start_writes":0',1,true))
+ end end
+end)
+test('separate view after a solo start observes a real camera and turns stay live',function()
+ for _,mode in ipairs({'lag','updated','turn','duplicate'})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  if mode~='updated' then System.GetViewCameraPos=function()return{x=1,y=2,z=4.61}end end
+  eq(solo(f,1.1,3,4),true)
+  if mode=='duplicate' then eq(f:pose(5,152,1.1,2,3,0),true) end
+  if mode=='turn' then System.GetViewCameraDir=function()return{x=1,y=0,z=0}end end
+  local ok,why=MineCome.GameplayMovementSample(A,2,true);eq(ok,true)
+  if mode=='updated' or mode=='turn' then eq(why,'sampled')
+  else
+   eq(why,'camera_pending');eq(#samples,1)
+   System.GetViewCameraPos=read;f:fire('tick',.01)
+  end
+  eq(#samples,2)
+  local x=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+  if mode=='turn' then eq(x,1) else assert(x>1.005 and x<=1.1) end
+  f:finishPerspective()
+ end
+end)
+test('unpaired timing hints cannot advance another sequence, an aerial pose or a late timer',function()
+ for _,mode in ipairs({'missing','wrong','up','fall','glide','crouch','timer','third','pending','displaced'})do
+  local f,samples=first_step();local writes=f.writes
+  if mode=='timer' then f.time=f.time+.035 end
+  if mode=='pending' then MineCome._gameplay_movement.active.pending_view={seq=1,with_aim=true}end
+  if mode=='displaced' then f.position.x=1.02 end
+  local tag=4;if mode=='wrong' then tag=3 elseif mode=='missing' then tag=nil end
+  local ok=solo(f,1.1,mode=='up' and 3.12 or 3,tag,mode=='third' and 1 or 0,
+   mode=='glide' and .4 or mode=='crouch' and 1.27 or 1.62,mode=='glide',mode=='fall')
+  eq(ok,true);eq(f.writes,writes);eq(#samples,1);f:finishPerspective()
+ end
+end)
+test('a solo write checks the player before and after moving',function()
+ for _,fault in ipairs({'wrong','write_error','unsafe_after','unsafe_before'})do
+  local f,samples=first_step();local count=f.writes
+  if fault=='unsafe_before' then f.velocity.y=1 else f[fault]=true end
+  local ok,why=solo(f,1.1,3,4);eq(ok,false)
+  eq(why,fault:find('unsafe') and 'native_input_or_velocity' or 'position_write_failed')
+  if fault=='unsafe_before' then eq(f.writes,count) end
+  eq(#samples,1);f:finishPerspective();eq(f:activeTimers(),0)
+ end
+end)
 test('first view can start only its own accepted segment with the original timer and interpolation',function()
  for _,x in ipairs({.902,1.098})do for _,z in ipairs({2.9375,3,3.0625})do
   local f,samples=first_step();local writes,timers=f.writes,f.serial

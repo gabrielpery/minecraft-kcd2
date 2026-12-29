@@ -27,7 +27,9 @@ with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
 and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
 Use the disposable session test for activation, and a scripted 96 m route
-with 48 starts for timing. Record `paired_writes` and `paired_views` for the
+with 48 starts for timing. Record `solo_writes` for
+[steps between camera samples](PROGRESS.md#first-movement-between-camera-requests)
+and `paired_writes` and `paired_views` for the
 [paired first step](PROGRESS.md#first-movement-in-a-paired-camera-request).
 Record `KCD_WALK_VIEWS` alongside
 [the camera request schedule](PROGRESS.md#joining-a-walking-update-and-a-camera-request).
