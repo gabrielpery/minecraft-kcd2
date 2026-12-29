@@ -275,6 +275,10 @@ Run `./scripts/Test-GameplayMovementHost.ps1 -MeasureWaits` in PowerShell 7
 to compare ordinary Windows waits with the movement worker on your PC.
 It runs without either game. The private timer needs no system setting.
 
+At the edge of a capture, you can reverse or slide along the edge
+even if the player is still coasting towards it. The movement guard
+limits the remaining drift to keep the player inside sampled ground.
+
 A fresh W, A, S or D press from rest can advance the next local tick
 by up to 25 ms in Play. This requires a healthy camera feed, agreement
 between both players on the ground and an unobstructed input state.

@@ -21,7 +21,7 @@ final class GameplayBoundary {
     GameplayBoundary(GroundSurface surface){this(surface,false);}
     GameplayBoundary(GroundSurface surface,boolean stepGuard){
         this.surface=surface;
-        swept=stepGuard&&surface instanceof GameplayTerrain;
+        swept=stepGuard&&(surface instanceof GameplayTerrain||surface instanceof GroundPatch);
     }
     // Yarn 1.21.1+build.3 LivingEntity.tickMovement (337..425) uses
     // swimUpward (2..16) here. Only jump() can add the forward sprint kick.
@@ -96,8 +96,13 @@ final class GameplayBoundary {
     // glide or save can legally stop there. Reserve extra braking distance only
     // on a side we can move towards, or even a retreat would fail forever.
     private double coast(double velocity,double acceleration,double impulse){
+        if(!Double.isFinite(velocity)||!Double.isFinite(acceleration)||!Double.isFinite(impulse))return Double.NaN;
+        // Momentum on release cannot veto a retreat or a slide along the
+        // boundary. That drift is clipped independently by limitStep.
+        // The tolerance only removes sin/cos roundoff on a cardinal axis.
+        if(swept&&acceleration<=1e-12&&impulse<=1e-12)return 0;
         double outward=velocity+Math.max(0,acceleration)+Math.max(0,impulse);
-        // Explore's flight profile also validates the final swept displacement
+        // The installed movement guard validates the final swept displacement
         // at Entity.move, including drift, knockback and key-up. Retain two
         // ticks of headroom there, avoiding a full stop 12 m before each seam.
         // Profiles without that guard still need the full air-braking path.

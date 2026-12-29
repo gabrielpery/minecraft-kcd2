@@ -66,8 +66,7 @@ public final class GameplayGlideSafety {
         var own=owner;
         return own!=null&&own.player==entity&&entity.getWorld()==own.world?own:null;
     }
-    /** Only the exploratory terrain owner clips every post-impulse move,
-     * including drift after the spin flag has ended. */
+    /** Riptide still requires expandable coverage and its native travel profile. */
     public static boolean canUseRiptide(ClientPlayerEntity player){
         var own=owned(player);
         return own!=null&&!own.joining&&!own.held&&own.surface instanceof GameplayTerrain;
@@ -103,14 +102,32 @@ public final class GameplayGlideSafety {
      * flight changes to ordinary falling. Let vanilla resolve all solid hits. */
     public static Vec3d limitStep(ClientPlayerEntity player,Vec3d step){
         var own=owned(player);
-        if(own==null||!(own.surface instanceof GameplayTerrain terrain))return step;
-        var safe=clip(terrain,player.getPos(),step);
+        if(own==null)return step;
+        Vec3d safe;
+        if(own.surface instanceof GameplayTerrain terrain)safe=clip(terrain,player.getPos(),step);
+        else if(own.surface instanceof GroundPatch patch)safe=clipFixed(patch,player.getPos(),step);
+        else return step;
         if(safe!=step){
             own.clippedSteps++;
             var v=player.getVelocity();
             player.setVelocity(step.x==safe.x?v.x:0,step.y==safe.y?v.y:0,step.z==safe.z?v.z:0);
         }
         return safe;
+    }
+    static Vec3d clipFixed(GroundPatch patch,Vec3d pos,Vec3d step){
+        if(!finite(step)||!finite(pos))return Vec3d.ZERO;
+        // A fixed patch is one rectangle. Bound both axes independently,
+        // including drift on key-up, without inventing an inward push.
+        double edge=patch.halfExtent()-RADIUS;
+        double dx=bounded(pos.x,step.x,edge),dz=bounded(pos.z,step.z,edge);
+        double dy=Math.min(step.y,Math.max(0,GameplayBoundary.ceiling(patch)-pos.y));
+        return dx==step.x&&dy==step.y&&dz==step.z?step:new Vec3d(dx,dy,dz);
+    }
+    private static double bounded(double position,double delta,double edge){
+        if(delta==0)return 0;
+        double room=edge-Math.copySign(1,delta)*position;
+        if(Math.abs(delta)<=room)return delta;
+        return Math.copySign(Math.max(0,room-1e-7),delta);
     }
     static Vec3d clip(GameplayTerrain terrain,Vec3d pos,Vec3d step){
         if(!finite(step)||!finite(pos))return Vec3d.ZERO;

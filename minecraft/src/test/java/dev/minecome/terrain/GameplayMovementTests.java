@@ -138,6 +138,29 @@ public final class GameplayMovementTests {
         var binding=GameplayTerrainBinding.open(world,patchFile,true);check(binding.resume()==null,"first attach has no old location");
         motionFiles(root,binding);
         var surface=binding.surface();var gate=new GameplayBoundary(surface);
+        var sweptFixed=new GameplayBoundary(surface,true);
+        var walking=new GameplayBoundary.Motion(1.17,64,0,.119,0,0,true);
+        check(!gate.allows(walking,1,0,false,-90,.13001)&&sweptFixed.allows(walking,1,0,false,-90,.13001),
+                "Only a guarded player can walk at speed past the old full-coast cutoff");
+        var momentum=new GameplayBoundary.Motion(3.62,64,0,.11,0,0,true);
+        check(!sweptFixed.allows(momentum,1,0,false,-90,.13),"no thrust through fixed edge");
+        check(sweptFixed.allows(momentum,-1,0,false,-90,.13)&&sweptFixed.allows(momentum,0,1,false,-90,.13),
+                "retreat and strafe despite outward momentum");
+        check(!gate.allows(momentum,-1,0,false,-90,.13),"unattached profile keeps coast envelope");
+        check(!sweptFixed.allows(momentum,-1,0,true,-90,.13),"jump kick still needs room");
+        for(double sign:new double[]{-1,1}){
+            var at=new Vec3d(3.62*sign,64,0);
+            var clip=GameplayGlideSafety.clipFixed(surface,at,new Vec3d(.11*sign,-.08,.2));
+            check(clip.z==.2&&clip.y==-.08&&clip.x*sign>.0699&&surface.containsFeet(at.x+clip.x,clip.z,.31),
+                    "release momentum clips one axis and preserves gravity");
+            var change=new Vec3d(-sign*.15,-.05,0);
+            check(GameplayGlideSafety.clipFixed(surface,at,change)==change,"inward step passes unchanged");
+            var corner=GameplayGlideSafety.clipFixed(surface,new Vec3d(3.6,81.99,sign*3.6),new Vec3d(2,1,sign*1.5));
+            check(surface.containsFeet(3.6+corner.x,sign*3.6+corner.z,.31)&&corner.x<=.09&&Math.abs(corner.z)<=.09&&
+                    81.99+corner.y<=82,"simultaneous wall, corner and ceiling contact");
+        }
+        check(GameplayGlideSafety.clipFixed(surface,Vec3d.ZERO,new Vec3d(Double.NaN,0,0))==Vec3d.ZERO,
+                "no invalid displacement");
         var explore=GameplayTerrain.initial(surface);
         for(GroundSurface ground:new GroundSurface[]{surface,explore}){
             check(GameplayNavigation.supports(ground,0,63,0)&&GameplayNavigation.supports(ground,-4,63,3),

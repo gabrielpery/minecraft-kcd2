@@ -92,6 +92,9 @@ try{
   $mapped=[pscustomobject]@{x=120+[double]$movement.server_position.x;y=2040-[double]$movement.server_position.z;z=56+[double]$movement.server_position.y-64}
   if((Get-GameplayPositionDistance $pose.position $mapped) -gt .04){throw 'Host pose does not match the authoritative Minecraft position transform.'}
   if($WorldBlocks){
+   if($phase -ceq 'walking' -and $movement.boundary_pauses -ne 0){
+    throw "Short walking route hit the terrain guard $($movement.boundary_pauses) times."
+   }
    if(($phase -ceq 'walking' -and ($fixture.sustained_reversals -lt 5 -or $movement.server_walk_matches -lt 70 -or
       $fixture.first_tap_z -ge -.005 -or $fixture.reverse_tap_z -le .005)) -or
       -not $session.world_blocks_enabled -or $session.blocks.failure -or $session.blocks.pending -or

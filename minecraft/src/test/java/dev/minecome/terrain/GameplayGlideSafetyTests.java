@@ -15,6 +15,26 @@ public final class GameplayGlideSafetyTests {
     }
     public static void main(String[] args)throws Exception{
         var base=patch(0,0);var terrain=GameplayTerrain.initial(base);
+        var guarded=new GameplayBoundary(terrain,true);
+        var turn=new GameplayBoundary.Motion(3.61,79,0,.84,0,0,false);
+        check(guarded.allowsFlight(turn,-1,0,0,-90,.05,true),"reverse immediately with residual sprint flight");
+        check(!guarded.allowsFlight(turn,1,0,0,-90,.05,true),"outward thrust remains blocked");
+        var skim=guarded.filter(turn,new GameplayBoundary.Controls(1,1,false,false),true,-90,.05,true);
+        check(skim!=null&&skim.forward()==0&&skim.side()==1,"slide parallel to unloaded tile under outward drift");
+        var brake=GameplayGlideSafety.clip(terrain,new Vec3d(3.61,79,0),new Vec3d(.74,-.11,-.09));
+        check(brake.x>0&&brake.x<.081&&brake.y==-.11&&brake.z==-.09&&terrain.containsFeet(3.61+brake.x,brake.z,.31),
+            "vanilla brake can still have one outgoing displacement, clipped at the seam");
+        check(!guarded.allows(new GameplayBoundary.Motion(0,64,0,Double.NaN,0,0,true),-1,0,false,-90,.13),
+            "a retreat never grants invalid momentum");
+        var samples=new java.util.Random(20371);
+        for(int i=0;i<8192;i++){
+            var p=new Vec3d(samples.nextDouble(-3.69,3.69),samples.nextDouble(64,82),samples.nextDouble(-3.69,3.69));
+            var d=new Vec3d(samples.nextDouble(-4,4),samples.nextDouble(-2,2),samples.nextDouble(-4,4));
+            var v=GameplayGlideSafety.clipFixed(base,p,d);
+            check(base.containsFeet(p.x+v.x,p.z+v.z,.31)&&p.y+v.y<=82&&
+                    v.x*d.x>=0&&v.z*d.z>=0&&Math.abs(v.x)<=Math.abs(d.x)&&Math.abs(v.z)<=Math.abs(d.z)&&
+                    (d.y<0?v.y==d.y:v.y>=0&&v.y<=d.y),"bounded sweep keeps direction, speed, gravity and coverage");
+        }
         check(refusal(terrain,0,68,0,1.5,-.2,0)==null,"ordinary vanilla glide admitted");
         check(refusal(terrain,-1,68,0,4,0,0)==null,"bounded80m/s step admitted inside known terrain");
         check("speed_cap".equals(refusal(terrain,0,68,0,4.00001,0,0)),"step cannot exceed native glide profile");

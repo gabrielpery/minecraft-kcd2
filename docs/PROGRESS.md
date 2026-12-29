@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-29
 
+## Walking near a capture edge
+
+The sweep at vanilla movement now also covers fixed rectangular captures
+with the flight controller installed. These runs no longer reserve a full
+air coast for ordinary ground input. Both fixed and expanding terrain
+can admit a retreat or lateral input while clipping outward drift.
+The unguarded profiles still reserve the full coast.
+
+- The Java suite passed, including 8,192 seeded step vectors and tests
+  for turning, jumping, flying, corners and release momentum.
+- On the same short walking route in a disposable game,
+  the slope test recorded zero boundary pauses, down from 21. Nine
+  reversals, the inventory check, both sub-tick taps, reload and later
+  walking passed. The Windows and Lua replay accepted all 693 recorded
+  positions. Engine functions were simulated.
+  Evidence `gameplay-movement-20261229-062456-73a28a489aef4a9d8c7788067e64526a`.
+- Creative flight and resume passed in
+  `gameplay-flight-20261229-062727-4d3bed8a75084d7f92b29f7b03d8a43a`.
+  Offhand-boosted Elytra passed in
+  `gameplay-elytra-20261229-062826-800bc8abdc8941019b7c0d8bbfd5b16c`.
+
+These are standalone Minecraft checks. The fixed-patch count does not
+measure Explore's route length or the KCD2 camera.
+
 ## Earlier walking from rest
 
 A fresh direction edge can use the next client tick up to 25 ms early.
