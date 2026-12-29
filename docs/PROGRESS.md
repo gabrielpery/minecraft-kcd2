@@ -1,5 +1,18 @@
 # MineCome progress — 2026-12-29
 
+## Share the next camera sample with the walking step
+
+The movement worker now releases a direct camera request as soon as
+it has validated and published its reply on a stride wake. The worker
+can include the next due sample with that stride. A pending reply never
+holds up movement. A simultaneous rejection still stops the request.
+
+The regression first reproduced a stride sent without its due sample.
+All 398 simulated worker checks passed after the change. In a paired
+run, compare `ViewTiming.JoinedAfterReply` with `PosesWithView` and
+the input-to-camera percentiles. The counter describes scheduling.
+The transport can still split a long URL.
+
 ## Armour stands and item frames
 
 The world renderer now submits armour stands and both item frames

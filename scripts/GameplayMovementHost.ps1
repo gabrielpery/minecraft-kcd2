@@ -441,6 +441,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
+        $viewTiming.JoinedAfterReply=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
@@ -450,7 +451,7 @@ function Get-GameplayMovementWorker {
             $projectileFile=Join-Path $Identity.CameraDirectory 'projectile-reply.xml'
             $blastFile=Join-Path $Identity.CameraDirectory 'blast-reply.xml'
         }
-        $pendingViewRequest=$null
+        $pendingViewRequest=$null;$acceptedBeforePose=$false
         $cameraConnection=[MineCome.Probes.GameplayToolsConnection]::new()
         $lastValidated=@{Skipped=0L}
         # Layered captures can consume a new camera between 20 Hz game ticks.
@@ -595,7 +596,7 @@ function Get-GameplayMovementWorker {
                 Assert-MineComeProbeContext $Context
                 # Gate both the camera batch and any stride sent while its
                 # timer is pending. Explicit cleanup must still run on stop.
-                if($stage -eq 'running' -and $directFile -and !$viewTiming.LogReplies -and ($ViewCall -or $pendingViewRequest)){
+                if($stage -eq 'running' -and $directFile -and !$viewTiming.LogReplies -and ($ViewCall -or $pendingViewRequest -or $acceptedBeforePose)){
                     if($Token.IsCancellationRequested){$wire.DispatchCancelled=$true;return}
                     if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $ExpiresUtcMs -or
                        $stopwatch.Elapsed.TotalMilliseconds -ge $limit){throw 'Gameplay host identity expired.'}
@@ -866,6 +867,49 @@ function Get-GameplayMovementWorker {
                 $wire.Timing=$null
             }
         }
+        # Both completion sites run this in the worker scope. Retire each
+        # accepted sequence once, keeping the cadence and telemetry together.
+        $finishView={
+            $accepted=$pendingViewRequest;$ackUtc=$accepted.AckUtcMs
+            $latestView=$r=$accepted.Receipt
+            $pendingViewRequest=$null;$requestView=$false
+            $aimPublicationUtc=$accepted.AimPublicationUtcMs;$viewPublicationUtc=0L
+            # Only buffered log replies benefit from a standalone
+            # prefetch overlapping publication. Direct replies
+            # already published both files and can batch with poses.
+            if(!$Exchange -and !$accepted.Timing['Direct']){
+                $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$wire.LastViewAt -ge $viewInterval){
+                    $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0;$wire.Timing=New-ViewTiming
+                    $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$wire.LastViewAt=$prefetchAt
+                    Send (RejectWrapper $nextCall) $nextCall { Publish-AcceptedView $accepted }
+                    $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
+                }else{Publish-AcceptedView $accepted}
+            }
+            $viewPublicationUtc=$accepted.ViewPublicationUtcMs
+            $published=$viewPublicationUtc -gt 0
+            if($published){
+                if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
+                $views++
+            }
+            if($stepCadence){
+                $viewInterval=20.0
+                if($published -and $accepted.Timing['Direct'] -and !$viewTiming.LogReplies){
+                    $forward=$r.camera_forward
+                    $viewInterval=$stepCadence.AfterView($stopwatch.Elapsed.TotalMilliseconds,$forward.x,$forward.y,$forward.z)
+                }
+            }
+            $publishedUtc=if($published){[Math]::Max($viewPublicationUtc,$aimPublicationUtc)}else{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+            $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
+            $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
+            $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
+            if($cameraTiming){$cameraTiming.Add($accepted.RequestedUtcMs,$accepted.ViewHttpCompletedUtcMs,$aimPublicationUtc,$viewPublicationUtc)}
+            if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
+            $timing=$accepted.Timing
+            $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
+                FirstLogBytesUtcMs=$timing.FirstLogBytesUtcMs;ViewReceiptParsedUtcMs=$timing.ViewReceiptParsedUtcMs;ReceiptReadCalls=$timing.ReceiptReadCalls;ReceiptReadBytes=$timing.ReceiptReadBytes;ReceiptReadMs=$timing.ReceiptReadMs;ReceiptParseCount=$timing.ReceiptParseCount;ReceiptParseMs=$timing.ReceiptParseMs;
+                AckUtcMs=$ackUtc;AimPublicationUtcMs=$aimPublicationUtc;AimPublished=($aimPublicationUtc -gt 0);ViewPublicationUtcMs=$viewPublicationUtc;PublicationUtcMs=$publishedUtc;Published=$published})
+        }
         try{
             $log=[IO.FileStream]::new($Context.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete),1,[IO.FileOptions]::None)
             $remaining=[Math]::Min(86400000,$limit)
@@ -991,6 +1035,12 @@ function Get-GameplayMovementWorker {
                 # An early receipt must only acknowledge a previous batch.
                 # Validate the next lifecycle transition before dispatch.
                 if($pose){Update-GameplayRespawnHostPose $respawnState $pose $utc}
+                # A stride can interrupt a pending camera wait. If its reply
+                # was already published during the pose pass, release the
+                # slot before scheduling this batch. Never wait for it here.
+                $acceptedBeforePose=$pose -and $pendingViewRequest -and $pendingViewRequest.ViewPublicationUtcMs -gt 0 -and
+                    $pendingViewRequest.Timing['Direct'] -and !$viewTiming.LogReplies
+                if($acceptedBeforePose){. $finishView}
                 # When a direct reply has already landed, include a due
                 # camera in this pose batch even if it only became due
                 # during preparation. Never wait on a camera to send a pose.
@@ -1057,7 +1107,10 @@ function Get-GameplayMovementWorker {
                         $sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed
                         # Count scheduling decisions, including batches that
                         # the encoded URL limit later splits into two calls.
-                        if($startView){$viewTiming.PosesWithView++}
+                        if($startView){
+                            $viewTiming.PosesWithView++
+                            if($acceptedBeforePose){$viewTiming.JoinedAfterReply++}
+                        }
                         elseif(!$pendingViewRequest -and $viewInterval-($sampleAt-$wire.LastViewAt) -le 3){
                             $viewTiming.PosesJustBeforeView++
                         }
@@ -1072,47 +1125,7 @@ function Get-GameplayMovementWorker {
                     if($requestView -and -not $pendingViewRequest.Receipt -and -not $Token.IsCancellationRequested -and $stopwatch.Elapsed.TotalMilliseconds -ge $until){throw 'Native gameplay camera acknowledgement expired.'}
                     $receiptFailure=Accept-MovementReceipts @(Receipts)
                     if($receiptFailure){throw $receiptFailure}
-                    if($requestView -and $pendingViewRequest.Receipt){
-                        $accepted=$pendingViewRequest;$ackUtc=$accepted.AckUtcMs
-                        $latestView=$r=$accepted.Receipt
-                        $pendingViewRequest=$null;$requestView=$false
-                        $aimPublicationUtc=$accepted.AimPublicationUtcMs;$viewPublicationUtc=0L
-                        # Only buffered log replies benefit from a standalone
-                        # prefetch overlapping publication. Direct replies
-                        # already published both files and can batch with poses.
-                        if(!$Exchange -and !$accepted.Timing['Direct']){
-                            $prefetchAt=$stopwatch.Elapsed.TotalMilliseconds;$prefetchUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                            if($WorldBlocks -and -not $Token.IsCancellationRequested -and $prefetchUtc -lt $ExpiresUtcMs -and $prefetchAt -lt $limit -and $prefetchAt-$wire.LastViewAt -ge $viewInterval){
-                                $viewSequence++;$wire.RequestedUtc=$null;$wire.ViewHttpCompletedUtc=0L;$wire.ViewHttpElapsedMs=0.0;$wire.Timing=New-ViewTiming
-                                $nextCall="MineCome.GameplayMovementSample('$run',$viewSequence,true)";$wire.LastViewAt=$prefetchAt
-                                Send (RejectWrapper $nextCall) $nextCall { Publish-AcceptedView $accepted }
-                                $pendingViewRequest=Capture-ViewRequest $prefetchUtc ($stopwatch.Elapsed.TotalMilliseconds-$prefetchAt)
-                            }else{Publish-AcceptedView $accepted}
-                        }
-                        $viewPublicationUtc=$accepted.ViewPublicationUtcMs
-                        $published=$viewPublicationUtc -gt 0
-                        if($published){
-                            if($BlocksState -and -not $WorldBlocks){$aimPublicationUtc=Publish-Aim $r $accepted}
-                            $views++
-                        }
-                        if($stepCadence){
-                            $viewInterval=20.0
-                            if($published -and $accepted.Timing['Direct'] -and !$viewTiming.LogReplies){
-                                $forward=$r.camera_forward
-                                $viewInterval=$stepCadence.AfterView($stopwatch.Elapsed.TotalMilliseconds,$forward.x,$forward.y,$forward.z)
-                            }
-                        }
-                        $publishedUtc=if($published){[Math]::Max($viewPublicationUtc,$aimPublicationUtc)}else{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
-                        $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
-                        $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
-                        $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
-                        if($cameraTiming){$cameraTiming.Add($accepted.RequestedUtcMs,$accepted.ViewHttpCompletedUtcMs,$aimPublicationUtc,$viewPublicationUtc)}
-                        if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
-                        $timing=$accepted.Timing
-                        $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
-                            FirstLogBytesUtcMs=$timing.FirstLogBytesUtcMs;ViewReceiptParsedUtcMs=$timing.ViewReceiptParsedUtcMs;ReceiptReadCalls=$timing.ReceiptReadCalls;ReceiptReadBytes=$timing.ReceiptReadBytes;ReceiptReadMs=$timing.ReceiptReadMs;ReceiptParseCount=$timing.ReceiptParseCount;ReceiptParseMs=$timing.ReceiptParseMs;
-                            AckUtcMs=$ackUtc;AimPublicationUtcMs=$aimPublicationUtc;AimPublished=($aimPublicationUtc -gt 0);ViewPublicationUtcMs=$viewPublicationUtc;PublicationUtcMs=$publishedUtc;Published=$published})
-                    }
+                    if($requestView -and $pendingViewRequest.Receipt){. $finishView}
                     if(-not $requestView){break}
                     # Flight must not wait for a camera ACK before asking native
                     # collision. Reuse this sole console owner and its identity

@@ -993,6 +993,19 @@ function Read-GameplayMovementPose {
         $Shared['FixtureCancel'].Cancel()
     }
     $pose=& $script:originalPoseRead @args
+    if($WorldBlocks -and $Context.ReadyStride -and $pendingViewRequest -and $pendingViewRequest.Sequence -eq 2){
+        # Complete the old timer synchronously during pose validation,
+        # after the outer XML poll and with the next 20 ms sample due.
+        if(!$pose -or $pose.seq -ne $script:strideSequence){throw 'Expected the signalled stride.'}
+        [Threading.Thread]::Sleep(21)
+        $Shared['ReadyPose']=$pose.seq
+        [IO.File]::WriteAllText($directFile,$script:strideReply)
+        if($Context.StrideLog){
+            $rejection=@{schema=1;run=$Identity.Run;event='rejected';result='fixture_stride'}
+            [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayMovement] '+($rejection|ConvertTo-Json -Compress)+[Environment]::NewLine))
+            $Shared['StrideEarly']=$Exchange.Counters().published
+        }
+    }
     if($Exchange -and $Context.FixtureFault -eq 'direct_start' -and $Context.SoloStart -and
            $pose -and $pose.PSObject.Properties['grounded_start']){
             # Model the marked frame arriving immediately after a
@@ -1065,6 +1078,11 @@ $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
 function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds,[scriptblock]$AfterDispatch,$GameplayConnection=$null){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
+    if($WorldBlocks -and $Context.ReadyStride -and $Shared.ContainsKey('ReadyPose') -and
+       $body.Contains("GameplayMovementPose('$($Identity.Run)',$script:strideSequence,")){
+        $Shared['StrideCommand']=$body
+        $Shared['StrideEarly']=$Exchange.Counters().published
+    }
     if($GameplayConnection -and !$body.Contains('GameplayMovementSample(')){
         if($TimeoutMilliseconds -ne 150 -or ($AfterDispatch -and (!$Exchange -or !$pendingViewRequest -or $pendingViewRequest.Receipt)) -or !$body.Contains('GameplayMovementPose(') -or
            ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){throw 'Unpaired pose request contract differs.'}
@@ -1436,6 +1454,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
         @{Perspective=1;Fault='direct_failed_http'},
         @{Perspective=0;Fault='direct_stride'},@{Perspective=0;Fault='direct_stride';Memory=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;ReadyStride=$true},
+        @{Perspective=0;Fault='direct_stride';Memory=$true;ReadyStride=$true;StrideLog=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;GuardStride=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;GuardStride=$true;StrideLog=$true},
         @{Perspective=0;Fault='direct_stride';Memory=$true;CancelStride=$true},
@@ -1495,6 +1515,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
+        $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
@@ -1679,9 +1700,16 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require ($s.Failure -ceq 'Native gameplay request rejected: fixture_stride' -and
                 $shared['StrideEarly'] -eq 1 -and $s.ViewTiming.Exchange.published -eq 1 -and
                 !$s.ViewTiming.ViewsDuringPose) "Rejection did not take precedence over the pending camera: $($s.Failure)"
+            if($context.ReadyStride){
+                Require (!$shared.ContainsKey('StrideCommand') -and !$shared['FixtureSamples'].ContainsKey('3')) 'Rejected stride still sent a pose or next sample.'
+            }
         }elseif($case.Fault -eq 'direct_stride'){
             $sample=@($s.ViewTiming.Samples|Where-Object Sequence -eq 2)
-            if($case.ContainsKey('Memory')){
+            if($context.ReadyStride){
+                Require ($shared['StrideEarly'] -eq 2 -and $shared['StrideCommand'].Contains("GameplayMovementSample('$($identity.Run)',3,true)") -and
+                    $s.ViewTiming.JoinedAfterReply -eq 1 -and !$s.ViewTiming.ViewsDuringPose -and
+                    $s.ViewTiming.Exchange.published -eq $s.ViewCount) "A published camera held the due next sample behind the stride: $($shared['StrideCommand'])"
+            }elseif($case.ContainsKey('Memory')){
                 Require ($shared['StrideEarly'] -eq 2 -and $s.ViewTiming.ViewsDuringPose -eq 1) "Before stride HTTP completed expected two pairs, saw $($shared['StrideEarly']) failure=$($s.Failure)"
             }
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and $shared.ContainsKey('StrideCommand') -and
