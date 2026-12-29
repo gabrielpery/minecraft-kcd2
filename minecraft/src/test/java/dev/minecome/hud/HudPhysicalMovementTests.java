@@ -362,11 +362,17 @@ public final class HudPhysicalMovementTests {
                 Files.write(temp,bytes(view(seq,utc)));
                 long before=System.nanoTime();
                 check(HudFixtureCameraFiles.replace(temp,file),"bounded camera publication");
-                waitFor(()->{
-                    var s=reader.current(System.currentTimeMillis(),System.nanoTime());
-                    return s!=null&&s.view().sequence()==seq;
-                });
-                var s=reader.current(System.currentTimeMillis(),System.nanoTime());
+                HudMovementViewReader.Sample s;
+                long end=System.nanoTime()+3_000_000_000L;
+                while(true){
+                    s=reader.current(System.currentTimeMillis(),System.nanoTime());
+                    if(s!=null&&s.view().sequence()==seq)break;
+                    if(reader.failure()!=null||System.nanoTime()>=end)
+                        throw new AssertionError("Camera delivery gameplay="+gameplay+" seq="+seq+
+                                " sent="+utc+" "+reader.diagnostics(System.currentTimeMillis(),System.nanoTime()));
+                    Thread.sleep(2);
+                }
+                check(s.view().sequence()==seq,"camera delivery acknowledges the requested sequence");
                 check(s.view().utcMs()==utc,"file delivery keeps original camera capture time");
                 delays[i]=s.publishedAtNs()-before;
             }
@@ -552,6 +558,11 @@ public final class HudPhysicalMovementTests {
         }
     }
     public static void main(String[] args)throws Exception{
+        if(Arrays.equals(args,new String[]{"delivery-stress"})){
+            for(int i=0;i<10;i++){cameraDelivery(false);cameraDelivery(true);}
+            System.out.println("Camera delivery: 1280 snapshots across 20 independent workers");
+            return;
+        }
         if(Arrays.equals(args,new String[]{"camera-stress"})){HudCameraFileTests.stress();return;}
         checks+=HudCameraFileTests.run();
         modes();wire();holds();extendedHolds();views();reader();readerRaces();fixturePublication();fixtureAimingGeometry();checks+=HudMovementTimingTests.run();checks+=dev.minecome.terrain.HudMovementBoundaryTests.run();System.out.println("HudPhysicalMovementTests: "+checks+" checks passed");}
