@@ -2470,7 +2470,8 @@ from random AI timing.
 
 Spawn eggs also work in Play.
 
-Select a plain cow, mooshroom, sheep, pig, chicken, rabbit or goat egg.
+Select a plain cow, mooshroom, sheep, pig, chicken, rabbit, goat, horse,
+[wolf or armadillo](#wolves-and-armadillos) egg.
 Right-click clear captured ground or the face of a placed block with
 enough room for the animal. In Survival you can get a cow egg with
 `/give @s minecraft:cow_spawn_egg`. Use `/give @s minecraft:bucket`
@@ -2486,6 +2487,31 @@ The guest draws up to 64 tracked vanilla mobs within 48 blocks in the
 main view. The superflat world beneath captured terrain is excluded.
 [Horses](#horses) can be ridden. Other mounts and custom entity data
 on eggs are unsupported. See the [Survival test](PROGRESS.md#livestock).
+
+## Wolves and armadillos
+
+In [Survival](#survival-start), walk about 16 blocks east or west of
+spawn and 24 north or south to look for wolves. For armadillos, try
+24 blocks east or west and 16 north or south. The same pattern repeats
+every 48 blocks. Both need suitable open terrain. A sandbox also
+accepts plain wolf and armadillo spawn eggs.
+
+Right-click a calm wolf with bones until hearts appear. A successful
+tame leaves it seated. Right-click empty-handed to have it follow you
+or sit again. Dye changes its collar. Meat can heal it. A standing
+wolf can defend you against Minecraft mobs. It does not fight KCD2
+NPCs through the native damage bridge.
+
+Brush adult armadillos to collect scutes. Bring two fresh brushes
+for six scutes. At a crafting table, put one scute in the top left,
+three across the middle and one in each bottom corner. Right-click
+your adult wolf with the armour. To repair worn armour, make the wolf
+sit and use more scutes. Use shears to remove the armour.
+
+`scripts/Test-GameplayWolf.ps1` exercises taming, repairs, following,
+travel, save, reload and defence. `scripts/Test-GameplayScute.ps1`
+checks drops, brush breakage and crafting. The pasture and sand-bank
+checks find both species by walking in fresh Survival worlds.
 
 ## Night encounters
 

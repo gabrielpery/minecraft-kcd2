@@ -98,6 +98,15 @@ final class GameplayMineralLayoutTests {
             check(x%3!=0||z%3!=0,"Pastures do not occupy mineral sites");
         check(GameplayPasture.kind(1,3)==GameplayPasture.Species.HORSE&&
                 GameplayPasture.kind(-1,-3)==GameplayPasture.Species.HORSE,"Horses in both directions");
+        check(GameplayPasture.kind(2,3)==GameplayPasture.Species.WOLF&&
+                GameplayPasture.kind(-2,-3)==GameplayPasture.Species.WOLF,"Wolf packs away from sheep");
+        check(GameplayPasture.kind(3,2)==GameplayPasture.Species.ARMADILLO&&
+                GameplayPasture.kind(-3,-2)==GameplayPasture.Species.ARMADILLO,"Scutes in both directions");
+        int pack=GameplaySurvivalSites.pastureIndex(-2,-3);
+        copy.populate(pack);
+        var packs=GameplaySurvivalSites.read(copy.writeNbt(new net.minecraft.nbt.NbtCompound(),null),WORLD);
+        check(packs.populated(pack)&&packs.populated(id)&&packs.pastures()==2,"Wild wolves and sheep persist separately");
+        invalid(()->packs.populate(pack));
         var horses=GameplayPasture.choose(new Tile(1,3,(x,z)->x%2==0?64.23:64.48),1,3,8,14,s->true);
         check(horses!=null&&horses.first().y()==64.48&&horses.second().y()==64.48&&
                 horses.second().x()-horses.first().x()>=2,"Wide horse feet use highest touched slab");

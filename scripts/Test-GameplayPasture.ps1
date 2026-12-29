@@ -10,18 +10,19 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayScenario.ps1')
 
 Invoke-MineComeGameplayScenario -Phase pasture -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands @() `
- -Stages pasture -ResumeStages pasture -Verify {
+ -Stages pasture,pack -ResumeStages pasture,pack -Verify {
  param($Session,$Fixture,$Checks,$Blocks,$Folder)
- if($Checks.acknowledged -ne 4 -or $Blocks.pastures -ne 1 -or $Blocks.herds_created -ne 1 -or
+ if($Checks.acknowledged -ne 5 -or $Blocks.pastures -ne 2 -or $Blocks.herds_created -ne 2 -or
+    ($Checks.wolves -split ',').Count -ne 2 -or
     $Blocks.egg_uses -or $Checks.z -lt 16 -or !$Session.mob_render_frames -or ($Checks.ids -split ',').Count -ne 2){
-    throw 'Exploration failed to produce exactly one pair of wild horses.'
+    throw 'Exploration failed to produce exactly one pair each of wild horses and wolves.'
  }
 } -Reopen {
  param($Session,$Fixture,$Checks,$Blocks,$Folder,$First)
  $before=$First.fixture.checks
  if($Checks.acknowledged -ne 0 -or $Checks.digest -cne $before.digest -or $Checks.ids -cne $before.ids -or
-    $Blocks.pastures -ne 1 -or $Blocks.herds_created -or !$Session.mob_render_frames -or
+     $Checks.wolves -cne $before.wolves -or $Blocks.pastures -ne 2 -or $Blocks.herds_created -or !$Session.mob_render_frames -or
     [Math]::Abs($Checks.z-$before.z) -gt .025 -or [Math]::Abs($Checks.x-$before.x) -gt .025){
-    throw 'Saved pasture, horse identities or player position changed during reload.'
+    throw 'Saved pasture, animal identities or player position changed during reload.'
  }
 }

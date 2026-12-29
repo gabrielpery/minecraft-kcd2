@@ -1350,6 +1350,7 @@ public final class GameplaySession {
             if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||
                     scenarioFixture instanceof GameplayTrailFixture||scenarioFixture instanceof GameplayCreeperFixture||
                     scenarioFixture instanceof GameplayHorseFixture||scenarioFixture instanceof GameplayPastureFixture||
+                    scenarioFixture instanceof GameplayWolfFixture||scenarioFixture instanceof GameplayScuteFixture||
                     scenarioFixture instanceof GameplayEncountersFixture){
                 var details=new com.google.gson.JsonArray();
                 for(var actor:renderedMobDetails){

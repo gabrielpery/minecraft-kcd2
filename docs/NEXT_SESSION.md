@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Wolves and armadillos](PROGRESS.md#wolves-and-armadillos) passed the
+standalone Survival walks, crafting, travel, defence and reload checks.
+The latest standalone 48-start movement run after the shared host signal
+measured 10 ms median and 26 ms p95 to the server. Measure the camera
+end of the route with both games when memory permits.
+
 [Combat reply timing](PROGRESS.md#combat-reply-timing) passed Java, native,
 Windows and simulated host tests. In a connected bow and TNT run compare
 the host's direct and log reply totals, the guest's host wake count and

@@ -62,6 +62,8 @@ final class GameplayWildlife {
                 case CHICKEN -> EntityType.CHICKEN;
                 case PIG -> EntityType.PIG;
                 case HORSE -> EntityType.HORSE;
+                case WOLF -> EntityType.WOLF;
+                case ARMADILLO -> EntityType.ARMADILLO;
             };
             var first=animal(world,type,pair.first());
             var second=animal(world,type,pair.second());

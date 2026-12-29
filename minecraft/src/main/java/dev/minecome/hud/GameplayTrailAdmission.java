@@ -14,9 +14,8 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 
-/** Four synthetic eastward or southeast admissions. Only the scenario I/O thread touches the transport. */
+/** Synthetic eastward or southeast admissions. Only the scenario I/O thread touches the transport. */
 final class GameplayTrailAdmission {
-    private static final int COUNT=4;
     private final GameplayScenarioFixture.Setup setup;
     private Path source,request,temporary,receipt;
     private GameplayTerrain expected;
@@ -26,19 +25,19 @@ final class GameplayTrailAdmission {
     private volatile int acknowledged;
 
     GameplayTrailAdmission(GameplayScenarioFixture.Setup setup){this.setup=setup;}
-    boolean complete(){return acknowledged==COUNT;}
+    boolean complete(){return acknowledged==(setup.mode().equals("pasture")||setup.mode().equals("bank")?5:4);}
     int acknowledged(){return acknowledged;}
 
     void pump()throws IOException{
         if(complete())return;
-        boolean riptide=setup.mode().equals("riptide")||setup.mode().equals("riptide-hit");
-        if(!(riptide||"trail".equals(setup.mode())||"pasture".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        boolean sandbox=setup.mode().equals("riptide")||setup.mode().equals("riptide-hit")||setup.mode().equals("wolf");
+        if(!(sandbox||"trail".equals(setup.mode())||"pasture".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");
         // The scenario writer can start before GameplayWorld.open selects the game mode.
         if(!setup.movement().ready())return;
-        // The trident scenario uses chat to switch a fresh sandbox to Survival.
-        if(setup.save().survivalStart()==riptide)throw new IOException("Wrong new world profile for terrain check");
+        // Sandbox scenarios use chat to switch a fresh sandbox to Survival.
+        if(setup.save().survivalStart()==sandbox)throw new IOException("Wrong new world profile for terrain check");
         if(expected==null){initialize();return;}
         if(published){checkReceipt();return;}
         if(expectedAck==null)stage();
@@ -79,7 +78,7 @@ final class GameplayTrailAdmission {
         int seq=acknowledged+1;
         boolean diagonal=setup.mode().equals("bank");
         int tx=diagonal?(seq+1)/2:seq,tz=diagonal?seq/2:0;
-        if(setup.mode().equals("pasture")){tx=1;tz=seq-1;}
+        if(setup.mode().equals("pasture")){tx=seq==5?2:1;tz=Math.min(seq-1,3);}
         byte[] bytes=read(source.resolve("trail-"+seq+".json"),GroundPatch.MAX_BYTES);
         var patch=GroundPatch.parse(bytes,true);
         // The immutable preview checks provenance, exact (8*tx,-8*tz,0) offset

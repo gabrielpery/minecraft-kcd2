@@ -99,6 +99,11 @@ in Survival or use a horse spawn egg. Right-click empty-handed to
 mount. Once tamed, press E to equip a saddle and horse armour.
 Hold and release Space to jump. Shift dismounts.
 
+Find [wolves and armadillos](docs/GAMEPLAY_SESSION.md#wolves-and-armadillos)
+on foot. Tame a wolf with bones, then right-click empty-handed to
+have it follow or stay. Brush adult armadillos for scutes to craft
+and repair wolf armour. Wolves can defend you against Minecraft mobs.
+
 [Livestock](docs/GAMEPLAY_SESSION.md#livestock) can appear as you walk
 in a Survival start. Look east of spawn for sheep, shear them and leave
 grass for regrowth. You can also use a cow spawn egg on clear ground,

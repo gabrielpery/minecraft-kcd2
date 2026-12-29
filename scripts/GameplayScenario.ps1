@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','pasture','horse','air-wall','ride-edge','ride','cart','rail','wall','pick','riptide','riptide-hit','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','scute','wolf','pasture','horse','air-wall','ride-edge','ride','cart','rail','wall','pick','riptide','riptide-hit','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -45,15 +45,17 @@ function Invoke-MineComeGameplayScenario {
    }
   }
  }
- if($Phase -cin 'trail','bank','encounters','pasture','riptide','riptide-hit'){
-  # Four successive exploration admissions, each on its original 8 m lattice.
-  for($i=1;$i -le 4;$i++){
+ if($Phase -cin 'trail','bank','encounters','pasture','riptide','riptide-hit','wolf'){
+  # The extra eastward tiles cover wolves beyond the horses
+  # and armadillos beyond the sand bank.
+  $tileCount=if($Phase -cin 'pasture','bank'){5}else{4}
+  for($i=1;$i -le $tileCount;$i++){
    $tile=New-HudGroundMovementPatch ([Guid]::NewGuid().ToString('N')) -WideWalking
    $dx=8*$i
    $dy=0
    if($Phase -ceq 'pasture'){
-    $dx=8
-    $dy=-8*($i-1)
+    $dx=if($i -eq 5){16}else{8}
+    $dy=-8*[Math]::Min(3,($i-1))
    }elseif($Phase -ceq 'bank'){
     $dx=8*[Math]::Ceiling($i/2.0)
     $dy=-8*[Math]::Floor($i/2.0)
@@ -89,7 +91,7 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
-  if($Phase -cin 'trail','bank','encounters','pasture','scenery','air-wall','riptide','riptide-hit','horse'){$arguments.Explore=$true}
+  if($Phase -cin 'trail','bank','encounters','pasture','scenery','air-wall','riptide','riptide-hit','horse','wolf'){$arguments.Explore=$true}
   if($Phase -cin 'pearl','throwing','target','range','piercing','volley','rocket','riptide','riptide-hit' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
@@ -122,7 +124,7 @@ function Invoke-MineComeGameplayScenario {
    $name=$image.stage;$meta=$image.metadata
    if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$currentPhase-$name.png" -or
       $image.world_file -cne "$currentPhase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
-      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cnotin 'throwing','scenery','air-wall','horse','horse-reopen' -and !($currentPhase -ceq 'volley-reopen' -and $name -ceq 'landed') -and !($currentPhase -cin 'chain','chain-stack' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cnotin 'throwing','scenery','air-wall','horse','horse-reopen','wolf','wolf-reopen' -and !($currentPhase -ceq 'volley-reopen' -and $name -ceq 'landed') -and !($currentPhase -cin 'chain','chain-stack' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
         !($currentPhase -ceq 'creeper' -and $name -cin 'chain','clear')) -or
       $image.hud_pixels -lt 1000 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or

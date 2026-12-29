@@ -9,7 +9,7 @@ import java.util.function.Predicate;
 /** Two separated, supported feet on the interior of a single admitted tile. */
 final class GameplayPasture {
     private GameplayPasture(){}
-    enum Species { SHEEP, COW, CHICKEN, PIG, HORSE }
+    enum Species { SHEEP, COW, CHICKEN, PIG, HORSE, WOLF, ARMADILLO }
     record Spot(double x,double y,double z){}
     record Pair(Spot first,Spot second){}
     record Meadow(Pair sheep,List<Spot> supports){}
@@ -21,6 +21,10 @@ final class GameplayPasture {
         if(tx< -limit||tx>limit||tz< -limit||tz>limit)return null;
         int x=Math.floorMod(tx,6),z=Math.floorMod(tz,6);
         if(z==3&&(x==1||x==5))return Species.HORSE;
+        // The closest sheep site is three tiles away. Wild wolves
+        // retain vanilla hunting behaviour on reachable terrain.
+        if(z==3&&(x==2||x==4))return Species.WOLF;
+        if(x==3&&(z==2||z==4))return Species.ARMADILLO;
         if(z==0)return x==2?Species.SHEEP:x==4?Species.COW:null;
         if(x==0)return z==2?Species.PIG:z==4?Species.CHICKEN:null;
         return null;

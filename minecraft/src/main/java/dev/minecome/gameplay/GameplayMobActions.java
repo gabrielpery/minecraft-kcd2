@@ -7,7 +7,9 @@ import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.passive.AnimalEntity;
+import net.minecraft.entity.passive.ArmadilloEntity;
 import net.minecraft.entity.passive.HorseEntity;
+import net.minecraft.entity.passive.WolfEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.ProjectileUtil;
 import net.minecraft.item.BlockItem;
@@ -68,7 +70,8 @@ final class GameplayMobActions {
     private static EntityType<?> plainEgg(ItemStack stack){
         if(!(stack.getItem() instanceof SpawnEggItem egg)||stack.contains(DataComponentTypes.ENTITY_DATA))return null;
         var type=egg.getEntityType(stack);
-        return livestock(type)||type==EntityType.HORSE||type==EntityType.HUSK||type==EntityType.PILLAGER||
+        return livestock(type)||type==EntityType.HORSE||type==EntityType.WOLF||type==EntityType.ARMADILLO||
+                type==EntityType.HUSK||type==EntityType.PILLAGER||
                 type==EntityType.CREEPER||type==EntityType.SKELETON||type==EntityType.SPIDER||
                 type==EntityType.ZOMBIE?type:null;
     }
@@ -91,6 +94,19 @@ final class GameplayMobActions {
         boolean care=e instanceof AnimalEntity animal&&livestock(e.getType())&&
                 (animal.isBreedingItem(stack)||stack.isOf(Items.BUCKET)||stack.isOf(Items.SHEARS)||
                  stack.isOf(Items.BOWL)||egg);
+        // Yarn 1.21.1+build.3 ArmadilloEntity.interactMob 2..59 and
+        // brushScute 0..39. Vanilla checks age, drops a real item,
+        // emits its game event and damages the brush by 16.
+        if(e instanceof ArmadilloEntity animal)
+            care=egg||animal.isBreedingItem(stack)||stack.isOf(Items.BRUSH);
+        // Yarn 1.21.1+build.3 WolfEntity.interactMob 23..94,99..588.
+        // The owner can also toggle sitting with ordinary held items.
+        // Keep the normal interaction packet so the server alone decides
+        // anger, taming, food, collar colour, armour and sit/follow state.
+        if(e instanceof WolfEntity wolf){
+            care=egg||wolf.isOwner(player)||wolf.isTamed()&&wolf.isBreedingItem(stack)||
+                    !wolf.isTamed()&&!wolf.hasAngerTime()&&stack.isOf(Items.BONE);
+        }
         if(e instanceof HorseEntity horse){
             // Yarn 1.21.1+build.3 HorseEntity.interactMob 1..102 and
             // AbstractHorseEntity.interactMob use this same interaction

@@ -6,6 +6,7 @@ import dev.minecome.terrain.GameplayTerrain;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.passive.ArmadilloEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -30,7 +31,12 @@ final class GameplayBankFixture extends GameplayScenarioFixture<GameplayBankFixt
     private boolean pressing;
 
     record Scene(Vec3d feet,boolean grounded,Map<BlockPos,String> cells,boolean targetAir,int slot,boolean empty,int sand){}
-    record State(Scene scene,boolean survival,Vec3d look,int mined,int drops){}
+    record State(Scene scene,boolean survival,Vec3d look,int mined,int drops,String animals){}
+    private String animals(PlayerEntity p){
+        var adults=p.getWorld().getEntitiesByClass(ArmadilloEntity.class,p.getBoundingBox().expand(32),
+                a->a.isAlive()&&!a.isBaby()&&a.getY()>=63.99);
+        return adults.stream().map(ArmadilloEntity::getUuidAsString).sorted().collect(java.util.stream.Collectors.joining(","));
+    }
     GameplayBankFixture(Setup setup){
         super(setup);admission=setup.mode().equals("bank")?new GameplayTrailAdmission(setup):null;
     }
@@ -49,7 +55,7 @@ final class GameplayBankFixture extends GameplayScenarioFixture<GameplayBankFixt
         for(var e:p.getServerWorld().getEntitiesByClass(ItemEntity.class,new Box(TARGET).expand(6),
                 item->!item.isRemoved()&&item.getStack().isOf(Items.SAND)))drops+=e.getStack().getCount();
         return new State(scene(p),p.interactionManager.getGameMode()==GameMode.SURVIVAL,p.getRotationVector(),
-                p.getStatHandler().getStat(Stats.MINED,Blocks.SAND),drops);
+                p.getStatHandler().getStat(Stats.MINED,Blocks.SAND),drops,animals(p));
     }
     @Override String detail(MinecraftClient c){return "leg="+leg+" client="+scene(c.player)+" heading="+heading;}
     @Override void inputTick(MinecraftClient c){
@@ -85,6 +91,7 @@ final class GameplayBankFixture extends GameplayScenarioFixture<GameplayBankFixt
     }
     private void record(String name,State state,GameplayTerrain terrain){
         var s=state.scene;var j=new JsonObject();var cells=new JsonObject();
+        j.addProperty("armadillos",state.animals);
         j.addProperty("tick",tick);j.addProperty("survival",state.survival);
         j.addProperty("x",s.feet.x);j.addProperty("y",s.feet.y);j.addProperty("z",s.feet.z);
         j.addProperty("generation",terrain.generation());j.addProperty("tiles",terrain.tileCount());
@@ -100,8 +107,8 @@ final class GameplayBankFixture extends GameplayScenarioFixture<GameplayBankFixt
         if(pressing){blocks.event(c,event(8,0));pressing=false;}
         if(!state.survival||c.currentScreen!=null||c.interactionManager.getCurrentGameMode()!=GameMode.SURVIVAL||
                 movement.terrainTransition()||admission!=null&&!admission.complete()||
-                !(movement.surface() instanceof GameplayTerrain terrain)||terrain.generation()!=4||terrain.tileCount()!=5)return;
-        for(int i=0;i<=4;i++)if(!terrain.hasTile((i+1)/2,i/2))throw new IllegalStateException("Missing bank route tile");
+                !(movement.surface() instanceof GameplayTerrain terrain)||terrain.generation()!=5||terrain.tileCount()!=6)return;
+        for(int i=0;i<=5;i++)if(!terrain.hasTile((i+1)/2,i/2))throw new IllegalStateException("Missing bank route tile");
         if(stage.equals("walk")){
             if(leg==3)next("stop");
             return;
@@ -127,7 +134,8 @@ final class GameplayBankFixture extends GameplayScenarioFixture<GameplayBankFixt
             record(stage,state,terrain);aim(c,AIM,false);pressing=true;blocks.event(c,event(7,0));next("mined");return;
         }
         if(admission==null&&!movement.evidence(c).get("resume_position_restored").getAsBoolean())return;
-        if(elapsed()<25||!landscape(s,3)||s.sand+state.drops!=1||admission!=null&&state.mined!=1||!image(stage))return;
+        if(elapsed()<25||state.animals.split(",").length!=2||!state.animals.equals(animals(c.player))||
+                !landscape(s,3)||s.sand+state.drops!=1||admission!=null&&state.mined!=1||!image(stage))return;
         record(stage,state,terrain);pass(c);
     }
 }

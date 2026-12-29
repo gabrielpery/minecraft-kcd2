@@ -1,5 +1,35 @@
 # MineCome progress — 2026-12-29
 
+## Wolves and armadillos
+
+Play now accepts plain wolf and armadillo eggs. In Survival-start worlds
+both species also generate in pairs on clear captured ground. The
+existing herd ledger prevents duplicates. Minecraft owns the taming
+roll, sitting, follow AI, gear, defence, drops and crafting.
+
+Standalone Minecraft checks used a disposable world and ordinary
+inputs. Item scenarios used chat for initial supplies. The two walks
+used no commands. Each checked the save in a second launch.
+
+- `gameplay-wolf-20261229-073108-43b20a3f334c49dba35bb145afafea47` used
+  four bones, lime dye and two scutes. The wolf followed on foot,
+  caught up after travel to X 30.5 and stayed seated across reload.
+  Shearing removed its armour. A husk then hurt the player. Minecraft
+  identified the wolf as the attacker that reduced the husk to 16.064.
+- `gameplay-scute-20261229-073617-7842cd849f914c19b8de66818da2604c` brushed an
+  adult six times, broke one brush and used 32 durability on the next.
+  Six dropped scutes produced one server-recorded set of wolf armour.
+- `gameplay-pasture-20261229-073249-c09b2a114f6845ed89971f1c70d93eab` reached
+  two horses and two wolves. The renderer and server agreed on all four
+  identities before and after reopening.
+- `gameplay-bank-20261229-073826-bd9ef150ebea45fdbd6c80de96d9393c` found the
+  same two armadillos on both launches. The player kept the mined sand
+  and the bank remained depleted.
+
+The composed KCD2 view has not been tested for these interactions.
+Native NPCs are outside the wolf target set. Animals use Minecraft
+terrain navigation and can still pass through native props.
+
 ## Combat reply timing
 
 New projectiles request their first native trace as soon as vanilla
