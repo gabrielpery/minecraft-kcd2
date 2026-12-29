@@ -1,5 +1,27 @@
 # MineCome progress — 2026-12-29
 
+## Firing on a slot change and dying during a shot
+
+A Survival test selected a loaded crossbow and clicked in the same tick.
+It first lost the click. The bridge now checks a fresh server snapshot
+of that exact hotbar slot. It reuses the weapon component key until the
+stack changes and rechecks ammunition, wetness and player ownership.
+
+The same test reproduced a session stop when the shooter died in flight
+and another when respawn discarded a rocket awaiting its blast reply.
+The first fix keeps already launched shots under the same server player
+until replacement. A rocket already at its hit point keeps its original
+entity through respawn. Its final burst cannot credit a KCD2 hit to the
+new life.
+
+`Test-GameplayRocketLife.ps1` passed in standalone Minecraft with one
+shot, two confirmed segments, one respawn, one burst and zero surviving
+rockets. The simulated host granted two actors and received no damage.
+The ordinary eight-rocket range, Piercing, the 69-arrow volley and reload,
+Riptide contact and the two-charge TNT respawn checks also passed.
+The delayed native response was simulated. Actual KCD2 timing remains
+to be measured.
+
 ## Riding and saving boats
 
 Boats and rafts now use the same world layer and movement bridge as

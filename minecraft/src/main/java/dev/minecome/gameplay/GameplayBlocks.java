@@ -284,6 +284,7 @@ public final class GameplayBlocks {
                 oldPlayer.networkHandler!=newPlayer.networkHandler||serverRespawns!=clientRespawns)
             throw new IllegalStateException("Block respawn ownership changed");
         intent.set(null);boats.reset();observation.set(null);serverPlayer=newPlayer;serverRespawns++;
+        rangedUse.observe(newPlayer); // Never admit a slot snapshot from the previous life.
     }
     /** Does not reload the ledger or reinstall terrain/furnaces. No old action crosses replacement. */
     public void clientRespawn(MinecraftClient client,ClientPlayerEntity oldPlayer){

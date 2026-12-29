@@ -3291,6 +3291,11 @@ the actor, cover and maximum possible damage again before applying a hit.
 Minecraft handles the fuse, damage, sound and particles. Elytra boosters
 stay on their separate vanilla path.
 
+You can switch to a loaded crossbow and fire immediately. If you die
+after a rocket reaches its target, the pending explosion can finish
+across respawn. It cannot award a native hit to your new life.
+`Test-GameplayRocketLife.ps1` checks this with a delayed host reply.
+
 `Test-GameplayCrossbowRockets.ps1` covers a loaded shot, a wall, an
 occluded target, a plain rocket, duration III and Survival Multishot.
 It runs Minecraft with a simulated host. Live KCD2 acceptance is pending.

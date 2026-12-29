@@ -20,11 +20,13 @@ final class GameplayRocketPeer {
     private final Set<String> retired=new HashSet<>();
     private final JsonArray hits=new JsonArray(),events=new JsonArray();
     private long traces,blasts,flightAt;
-    volatile boolean seen;
+    private final boolean acrossLife;
+    volatile boolean seen,holdingBurst,replaced;
     private int commits;
     private volatile String proof="{}";
     GameplayRocketPeer(GameplayScenarioFixture.Setup setup){
-        if(!"rocket".equals(setup.mode())||!GameplayMode.rocketScenario(System.getProperties()))
+        acrossLife="rocket-life".equals(setup.mode());
+        if((!acrossLife&&!"rocket".equals(setup.mode()))||!GameplayMode.rocketScenario(System.getProperties()))
             throw new IllegalArgumentException("Rocket peer requires the standalone range");
         this.setup=setup;
     }
@@ -58,8 +60,13 @@ final class GameplayRocketPeer {
         var q=j.getAsJsonObject("request");
         var trace="projectiles".equals(channel);
         if(trace&&!seen&&seq==2){
+            if(acrossLife)return; // Wait for the actual death before confirming contact.
             if(flightAt==0)flightAt=System.nanoTime();
             if(System.nanoTime()-flightAt<550_000_000L)return;
+        }
+        if(acrossLife&&!trace&&seq==1&&!replaced){
+            // Hold only the prepare receipt. Keep publishing the host heartbeat.
+            holdingBurst=true;return;
         }
         var reply=trace?trace(q):blast(q,seq);
         var answer=header("minecome_gameplay_"+channel+"_host_v1",seq);
@@ -182,6 +189,10 @@ final class GameplayRocketPeer {
                     !"commit".equals(q.get("operation").getAsString()))throw new IOException("Burst changed before commit");
             var expected=i==0?new HashSet<>(Set.of(1,2)):i==2?new HashSet<>(Set.of(4)):new HashSet<Integer>();
             if(expected.isEmpty())throw new IOException("Extraneous rocket commit");
+            if(acrossLife){
+                if(i!=0||!holdingBurst||!replaced)throw new IOException("Unconfirmed life transition");
+                expected.clear();
+            }
             for(var value:q.getAsJsonArray("targets")){
                 var target=value.getAsJsonObject();int token=target.get("actor_token").getAsInt();
                 double damage=target.get("damage_mc").getAsDouble();

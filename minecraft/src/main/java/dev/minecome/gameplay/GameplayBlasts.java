@@ -169,9 +169,11 @@ public final class GameplayBlasts {
                 track.igniter.getWorld()!=player.getWorld()||track.igniter.networkHandler!=player.networkHandler))
             throw new IllegalStateException("Unreconciled prepared igniter");
         if(track.source instanceof FireworkRocketEntity rocket){
-            if(rocket.getOwner()!=player||!rocket.wasShotAtAngle()||GameplayCrossbowRockets.stars(rocket.getStack())!=track.stars||
-                    rocket.getPos().squaredDistanceTo(track.center)>1e-12)
-                throw new IllegalStateException("Prepared rocket changed");
+            if(rocket.getOwner()!=player)throw new IllegalStateException("Prepared rocket owner changed");
+            if(!rocket.wasShotAtAngle()||GameplayCrossbowRockets.stars(rocket.getStack())!=track.stars)
+                throw new IllegalStateException("Prepared rocket payload changed");
+            if(rocket.getPos().squaredDistanceTo(track.center)>1e-12)
+                throw new IllegalStateException("Prepared rocket moved by "+rocket.getPos().distanceTo(track.center));
         }else{
             var tnt=(TntEntity)track.source;var owner=GameplayTnt.explosionOwner(tnt);
             if(owner==null||!compact(owner).equals(track.owner)||tnt.getOwner()!=track.igniter||tnt.getFuse()>0||

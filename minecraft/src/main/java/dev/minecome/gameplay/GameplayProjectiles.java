@@ -283,6 +283,12 @@ public final class GameplayProjectiles {
         }
     }
     private boolean serverTick(ProjectileEntity arrow,boolean inGround){
+        if(arrow instanceof FireworkRocketEntity&&server!=null&&server==arrow.getServer()&&server.isOnThread()){
+            // Respawn can precede the projectile's owner lookup catching
+            // up. This terminal object must never get another vanilla move.
+            var hit=tracks.get(arrow.getUuid());
+            if(hit!=null&&hit.burst&&hit.arrow==arrow)return true;
+        }
         if(arrow instanceof TridentEntity trident){
             if(trident.isNoClip()){
                 // Pinned TridentEntity.tick 37..227 sets noClip before calling
@@ -330,7 +336,7 @@ public final class GameplayProjectiles {
             if(limited!=motion)arrow.setVelocity(limited);
             return false;
         }
-        if(track.burst||track.finished||confirming.contains(track)&&track.piercing!=null)return true;
+        if(track.finished||confirming.contains(track)&&track.piercing!=null)return true;
         if(track.parkedRocket)return false;
         if(!flightReady(track))return true;
         // A damaged trident cannot strike again. Native actor contact has
@@ -359,7 +365,11 @@ public final class GameplayProjectiles {
         queueTrace(track);waitTicks++;return true;
     }
     private boolean flightReady(Track track){
-        if(!ready||!player.isAlive()||server.getPlayerManager().getPlayer(player.getUuid())!=player)throw new IllegalStateException("Projectile authority unavailable");
+        if(!ready||server.getPlayerManager().getPlayer(player.getUuid())!=player)throw new IllegalStateException("Projectile authority unavailable");
+        // A Survival death can happen between two sweeps. Finish flights
+        // already launched by this same server player up to replacement.
+        // A corpse cannot initiate a new trace.
+        if(track.segment==0&&!player.isAlive()){rejectFlight(track);return false;}
         if(System.nanoTime()-track.created>10_000_000_000L){rejectFlight(track);return false;}
         return true;
     }
@@ -673,19 +683,28 @@ public final class GameplayProjectiles {
         }
     }
     public void filesClosed(){if(!enabled){workerClosed=true;return;}try{Files.deleteIfExists(temporary);}catch(IOException e){fail(e.toString());}workerClosed=true;}
-    public void closeServer(){
-        if(!enabled){serverClosed=true;return;}
-        for(var t:tracks.values()){
+    public void closeServer(){releaseServer(false);serverClosed=true;}
+    private void releaseServer(boolean respawning){
+        if(!enabled)return;
+        for(var it=tracks.values().iterator();it.hasNext();){
+            var t=it.next();
+            // holdRocketBurst marks a terminal hit already owned by
+            // GameplayBlasts. Preserve its exact entity and frozen track
+            // until that grant resolves. Yarn 1.21.1+build.3
+            // ProjectileEntity.getOwner 22..63 rebinds the stored UUID.
+            // A real shutdown still discards it like any other rocket.
+            if(respawning&&t.burst&&!t.arrow.isRemoved())continue;
+            it.remove();
             if(t.embedded||t.arrow.isRemoved())continue;
             // Keep the entity itself for the integrated server's chunk save.
             // Manufacturing a second copy here would duplicate weapons on reload.
             if(t.arrow instanceof TridentEntity){tridentsSaved++;continue;}
             t.arrow.discard();removedOnStop++;
         }
-        tracks.clear();confirming.clear();poses.clear();embeddedCount=0;serverClosed=true;
+        confirming.clear();poses.clear();embeddedCount=0;
     }
     public void close(){closed=true;ready=false;visuals.clear();dispatch.reset(true);if(server==null){serverClosed=true;if(active==this)active=null;}}
-    public void respawn(){if(!enabled)return;closeServer();resetVisuals=true;serverClosed=false;player=null;clientPlayer=null;clientWorld=null;ready=false;dispatch.reset(false);}
+    public void respawn(){if(!enabled)return;releaseServer(true);resetVisuals=true;player=null;clientPlayer=null;clientWorld=null;ready=false;dispatch.reset(false);}
     public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("traces",traces);j.addProperty("clear_segments",clear);j.addProperty("scenery_hits",scenery);j.addProperty("actor_hits",actorHits);j.addProperty("impacts",impacts);j.addProperty("damage",minecraftDamage);j.addProperty("native_damage",damage);j.addProperty("rejected",rejected);j.addProperty("wait_ticks",waitTicks);j.addProperty("prequeued_segments",prequeuedSegments);j.addProperty("client_mirror_ticks",mirroredTicks);j.addProperty("pending",dispatch.busy());j.addProperty("peak_queue",dispatch.peak());j.addProperty("pipelined",dispatch.pipelined());j.addProperty("cleanup_complete",!enabled||closed&&workerClosed&&serverClosed);j.addProperty("removed_on_stop",removedOnStop);if(failure!=null)j.addProperty("failure",failure);
         j.addProperty("rockets",rockets);j.addProperty("rocket_actor_contacts",rocketActorContacts);
         j.addProperty("rocket_scenery_contacts",rocketSceneryContacts);j.addProperty("rocket_local_contacts",rocketLocalContacts);

@@ -31,7 +31,7 @@ public final class GameplayMode {
                 Set.of("pearl","pearl-reopen","throwing","target","range","volley","volley-reopen","riptide","riptide-hit").contains(properties.getProperty("minecome.gameplayFixture",""));
     }
     public static boolean rocketScenario(Properties properties){
-        return controlledRange(properties)&&"rocket".equals(properties.getProperty("minecome.gameplayFixture"));
+        return controlledRange(properties)&&Set.of("rocket","rocket-life").contains(properties.getProperty("minecome.gameplayFixture",""));
     }
     public static boolean rocketUseEnabled(Properties properties){
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false")))return rocketScenario(properties);

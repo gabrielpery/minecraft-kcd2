@@ -6,6 +6,10 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Crossbow rockets](GAMEPLAY_SESSION.md#crossbow-rockets) passed a single
+slot-switch and shot followed by death in flight, one burst across
+respawn and no leftover projectile. The host reply was simulated.
+
 [Boats](GAMEPLAY_SESSION.md#boats) passed placement, chest access from
 shore and aboard, rowing, water dismount, mounted quit, cargo recovery
 and hull removal in standalone Minecraft. Verify the KCD2 view on water
