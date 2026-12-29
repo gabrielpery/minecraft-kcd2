@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-29
 
+## Riptide contact
+
+The standalone Survival check `Test-GameplayRiptide.ps1 -Contact` passed
+in `gameplay-riptide-hit-20261229-051738-e4675244876146c59d46e90fbb3e5ead`.
+Minecraft applied 8 damage to the temporary actor, with two points of wear
+for the launch and hit together. The ordinary melee regression also passed.
+
+Inspected Yarn 1.21.1 build 3 `LivingEntity.tickRiptide` calls
+`attackLivingEntity` at byte 72 and clears the spin flag at byte 135.
+The bridge observes that specific call and its actual pre-travel box.
+Sampling only at the end of a tick had combined two displacements and
+prematurely reported walking. The first recording reproduced the KCD2
+velocity rejection at position update 61. The corrected recording passed
+all 82 updates and the hit through both Windows readers and both Lua
+modules. The replay bound the recording to the test session and its first
+actor. Its simulated health went from 100 to 60 once, even on duplicate
+delivery. Real KCD2 contact remains unverified.
+
+Native checks require a matching spin less than 300 ms old, overlap with
+the same actor in the old and current sample, and a clear scenery ray.
+They consume contact once per spin. The regular camera-directed melee
+check stays separate.
+
 ## Riptide launches
 
 Minecraft Survival recorded a 26.57-block launch and a stop at Z = -3.6899999

@@ -27,6 +27,7 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
         }
     }
     private final GameplayThrowPeer peer;
+    private final GameplayRiptidePeer contact;
     private final GameplayTrailAdmission tiles;
     private int issued,launches,expectedSlot=-1;
     private double highest,farthest;
@@ -34,9 +35,13 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
     private Vec3d start;
     GameplayRiptideFixture(Setup setup){
         super(setup);
-        tiles=new GameplayTrailAdmission(setup);peer=new GameplayThrowPeer(setup,false);
+        tiles=new GameplayTrailAdmission(setup);
+        contact=setup.mode().equals("riptide-hit")?new GameplayRiptidePeer(setup):null;
+        peer=contact==null?new GameplayThrowPeer(setup,false):null;
     }
-    @Override void publishServices(long seq)throws Exception{tiles.pump();peer.step(seq);}
+    @Override void publishServices(long seq)throws Exception{
+        tiles.pump();if(contact==null)peer.step(seq);else contact.step(seq);
+    }
     @Override Body read(ServerPlayerEntity p){
         return Body.read(p,p.interactionManager.getGameMode().getName().equals("survival"));
     }
@@ -84,7 +89,7 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
             }
             case "pool" -> {
                 if(!s.wet()||!local.wet()||s.empty()!=1+launches||!select(c,s,0))return;
-                heading=launches==0?new Vec3d(1,.18,0).normalize():new Vec3d(0,.045,-1).normalize();
+                heading=launches==0?new Vec3d(1,contact==null?.18:.01,0).normalize():new Vec3d(0,.045,-1).normalize();
                 next("wet");
             }
             case "wet" -> {
@@ -111,11 +116,18 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
                 highest=Math.max(highest,at.y-start.y);
                 farthest=Math.max(farthest,at.subtract(start).horizontalLength());
                 spinSeen|=s.spinning();clientSpin|=local.spinning();
+                // TridentItem.postDamageEntity also spends one durability on contact.
+                int expectedWear=launches+(contact==null?1:2);
                 if(!spinSeen||!clientSpin||elapsed()<24||s.spinning()||local.spinning()||!s.grounded()||!local.grounded()||
-                        s.wear()!=launches+1||local.wear()!=s.wear()||at.distanceTo(local.position())>.1)return;
+                        s.wear()!=expectedWear||local.wear()!=s.wear()||at.distanceTo(local.position())>.1)return;
                 String key=launches==0?"boost":"edge";
                 checks.addProperty(key+"_rise",highest);checks.addProperty(key+"_distance",farthest);
                 checks.addProperty(key+"_damage",s.wear());checks.addProperty(key+"_land_z",at.z);
+                if(contact!=null){
+                    if(contact.hit()==null||farthest<3)throw new IllegalStateException("Expected a real Riptide hit at distance "+farthest);
+                    checks.add("contact",contact.hit().deepCopy());checks.addProperty("tiles",tiles.acknowledged());
+                    pass(c);return;
+                }
                 if(launches++==0){
                     if(farthest<8||at.x<8)throw new IllegalStateException("Launch failed to cross the original patch");
                     next("pour");

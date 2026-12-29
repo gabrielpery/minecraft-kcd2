@@ -31,7 +31,7 @@ final class GameplayTrailAdmission {
 
     void pump()throws IOException{
         if(complete())return;
-        boolean riptide=setup.mode().equals("riptide");
+        boolean riptide=setup.mode().equals("riptide")||setup.mode().equals("riptide-hit");
         if(!(riptide||"trail".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");

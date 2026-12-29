@@ -1,6 +1,6 @@
 -- Standalone native API simulations: no actual-game claim.
 local clock,logs,timers,next_timer,damage_calls,ray_hits,entities=0,{}, {},0,0,{},{}
-local last_ray,last_mask,on_ray
+local last_ray,last_origin,last_mask,on_ray
 local lock_names={'wh_cs_playermaxopponentdistancetolock','wh_cs_playermaxopponentdistancetounlock','wh_cs_playerunlocktimeout'}
 local defaults={4,7,3};local cvars,writes={},{};local cvar_behavior
 for i,name in ipairs(lock_names)do cvars[name]=defaults[i]end
@@ -32,7 +32,7 @@ System.SetCVar=function(name,value)
 end
 Script={SetTimerForFunction=function(ms,name,data)next_timer=next_timer+1;timers[next_timer]={name=name,data=data};return next_timer end,KillTimer=function(id)timers[id]=nil end}
 Physics={RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
- last_ray=direction;last_mask=mask
+ last_ray=direction;last_origin=origin;last_mask=mask
  require_true(skip1==player.id and skip2~=player.id,'ray excluded wrong entities')
  if on_ray then on_ray()end
  for i,h in ipairs(ray_hits)do out[i]=h end;return #ray_hits
@@ -91,6 +91,60 @@ require_true(not ok and why=='player_changed' and damage_calls==before and next(
 entities={npc(1,2)};start();sample(1);before=damage_calls
 on_ray=function()player.this.id='replacement-wuid'end;ok,why=hit(1);on_ray=nil
 require_true(ok and why=='target_changed' and damage_calls==before,'WUID changed during ray was used');player.this.id=saved_wuid;finish()
+-- A spin hit uses previous and contact feet. The movement fixture separately
+-- exercises the one-use grant and its ownership recheck.
+do
+ local saved_view=MineCome.GameplayMovementCombatView
+ MineCome.GameplayMovementCombatView=function()error('spin used camera aim')end
+ local ready,owned,taken
+ MineCome.GameplayMovementTakeRiptide=function(id,e,handle,origin)
+  require_true(id==run and e==player and handle==player.id and origin.x==0 and origin.y==0 and origin.z==0,'wrong movement owner or feet')
+  taken=taken+1;if not ready then return nil end
+  ready=false;return function()return owned end
+ end
+ local function spin_hit(seq,y,z,flag)
+  return MineCome.GameplayCombatHit(run,seq,1,1,.25,0,0,0,0,y or 1.5,z or 0,flag)
+ end
+ local function setup(y)
+  a=npc(1,y or 2);entities={a};ready=true;owned=true;taken=0;last_ray=nil;before=damage_calls;start()
+ end
+ setup();sample(1);require_true(spin_hit(1,1.5,0,true),'spin contact failed')
+ require_true(a.health==75 and damage_calls==before+1 and last_mask==ent_all and last_origin.z==.3 and
+  math.abs(last_ray.y-1.7)<.000001 and last_ray.z==0,'spin did not ray from body centre to real actor bounds')
+ local receipt=logs[#logs];require_true(spin_hit(1,1.5,0,true) and logs[#logs]==receipt and taken==1,'duplicate spin reacquired movement')
+ ok,why=spin_hit(2,1.5,0,true);require_true(ok and why=='view_changed' and damage_calls==before+1,'same spin damaged twice');finish()
+ for _,bad in ipairs({false,1,'true'})do
+  setup();sample(1);ok,why=spin_hit(1,1.5,0,bad)
+  require_true(ok and why=='invalid_hit' and taken==0 and a.health==100,'nonliteral spin flag accepted');finish()
+ end
+ for _,fault in ipairs({'unmarked','stale','too_far','sample_miss','current_miss','face','above','below','width','blocked','malformed','changed','replaced','lost_owner','setter'})do
+  setup(fault=='too_far' and 4.2 or 2);local y,z,expected=1.5,0,'out_of_reach'
+  if fault=='sample_miss'then a.pos.y=3
+  elseif fault=='width'then function a:GetWorldBBox()return{x=.31,y=1,z=0},{x=.5,y=2,z=1.8}end end
+  sample(1)
+  if fault=='unmarked'then ready=false;expected='view_changed'
+  elseif fault=='stale'then clock=clock+.301;expected='stale_target'
+  elseif fault=='too_far'then y=4.011
+  elseif fault=='sample_miss'then a.pos.y=2
+  elseif fault=='current_miss'then a.pos.y=3
+  elseif fault=='face'then y=1.4
+  elseif fault=='above'then z=1.8
+  elseif fault=='below'then z=-.6
+  elseif fault=='blocked'then ray_hits={{dist=1,pos={x=0,y=1,z=.3}}};expected='occluded'
+  elseif fault=='malformed'then ray_hits={{dist=1,pos={x=0,y=1,z=1.6}}};expected='occlusion_unknown'
+  elseif fault=='changed'then on_ray=function()a.pos.y=3 end;expected='target_changed'
+  elseif fault=='replaced'then on_ray=function()entities={npc(1,2)}end;expected='target_changed'
+  elseif fault=='lost_owner'then on_ray=function()owned=false end;expected='view_changed'
+  elseif fault=='setter'then expected='damage_unconfirmed';function a.soul:DealDamage(_,amount)damage_calls=damage_calls+1;a.health=a.health-amount;error('changed then failed')end end
+  ok,why=spin_hit(1,y,z,true);on_ray=nil;ray_hits={}
+  require_true(ok and why==expected,'wrong spin refusal for '..fault..': '..tostring(why))
+  spin_hit(1,y,z,true)
+  if fault=='blocked' or fault=='setter'then spin_hit(2,y,z,true)end
+  require_true(a.health==(fault=='setter' and 75 or 100) and damage_calls==before+(fault=='setter' and 1 or 0),'rejected or ambiguous spin replayed: '..fault)
+  finish()
+ end
+ MineCome.GameplayMovementTakeRiptide=nil;MineCome.GameplayMovementCombatView=saved_view
+end
 -- Maximum actor snapshots fit the engine's4095-byte log ceiling.
 entities={};for i=1,8 do entities[i]=npc(i,2+i*.1)end;start();sample(1);require_true(#logs[#logs]<4000,'native log truncation risk');finish()
 -- Baselines and all three APIs are required before any write or timer.

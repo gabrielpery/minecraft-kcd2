@@ -321,6 +321,32 @@ test('Riptide speed is bounded and spare ticks cannot cross launch, glide or exi
  eq(spin(3,100,1,.4),true);eq(spin(4,150,8,.4),true)
  eq(spin(5,200,1,.4),false);f:lastReason('source_velocity_invalid')
 end)
+test('one Riptide contact can use a recent marked origin after a later ordinary pose',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local take=MineCome.GameplayMovementTakeRiptide;local origin={x=1.09,y=2,z=3}
+ eq(f:pose(1,0,1,2,3,0),true);eq(take(A,player,17,origin),nil)
+ eq(spin(2,50,1,1.62),true);eq(spin(3,100,3,.4),true)
+ eq(f:pose(4,150,4,2,3,0),true);f.time=f.time+.25
+ eq(take(B,player,17,origin),nil);eq(take(A,{id=17},17,origin),nil);eq(take(A,player,18,origin),nil)
+ eq(take(A,player,17,{x=1.101,y=2,z=3}),nil)
+ local valid=take(A,player,17,origin);eq(valid(),true)
+ eq(take(A,player,17,{x=3,y=2,z=3}),nil)
+ eq(spin(5,200,4,1.62),true);eq(valid(),false)
+ local next_valid=take(A,player,17,{x=4,y=2,z=3});eq(next_valid(),true)
+ eq(spin(6,250,5,.4),true);eq(take(A,player,17,{x=5,y=2,z=3}),nil)
+ f:finishPerspective();eq(next_valid(),false);eq(MineCome._gameplay_movement.last.spin,nil)
+end)
+test('stale, unsafe and lifecycle-cleared Riptide origins never authorize contact',function()
+ for _,fault in ipairs({'expired','during','unsafe','dead'})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true);eq(spin(1,0,1,.4),true)
+  local function take()return MineCome.GameplayMovementTakeRiptide(A,player,17,{x=1,y=2,z=3})end
+  if fault=='expired'then f.time=f.time+.301
+  elseif fault=='during'then local valid=take();f.time=f.time+.301;eq(valid(),false)
+  elseif fault=='unsafe'then f.velocity.x=3
+  else eq(MineCome.GameplayMovementPose(A,2,50,1,2,3,0,1,'dead',1),true);eq(MineCome._gameplay_movement.active.spin,nil)end
+  eq(take(),nil);f:finishPerspective()
+ end
+end)
 test('fast vanilla gravity is vertical and only applies to an identified fall or its landing',function()
  local function falling(seq,x,z,flag,glide)
   return MineCome.GameplayMovementPose(A,seq,50*(seq-1),x,2,z,0,1,nil,nil,nil,nil,nil,glide and .4 or 1.62,glide or false,flag)

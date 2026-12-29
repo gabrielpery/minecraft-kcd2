@@ -3056,11 +3056,14 @@ Minecraft decides whether you are wet. Rain and rivers drawn by KCD2
 alone do not qualify. Use a water bucket for a reliable launch point.
 At the edge of mapped terrain you can reach the last safe footing and
 slide along the edge. If a second boost would exceed the camera speed
-limit, MineCome cancels that cast. Spin attacks against KCD2 NPCs
-have no damage bridge yet.
+limit, MineCome cancels that cast. A spin can also hit a KCD2 NPC. An actual body
+collision, clear path and recent matching positions in both games are
+required. Minecraft determines the damage and charges one more point
+of durability on contact. The NPC path has passed simulated host tests.
 
 Run `./scripts/Test-GameplayRiptide.ps1` to check real Survival launches
 in a separate Minecraft world with synthetic terrain and no native NPCs.
+Add `-Contact` for one simulated actor and the real vanilla damage path.
 
 #### Offhand flight boosts
 

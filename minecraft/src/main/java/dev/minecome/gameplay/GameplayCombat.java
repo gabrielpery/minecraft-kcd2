@@ -37,7 +37,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private record Plan(long id,int token,int entityId,GameplayBlocks.Aim aim,int slot,String weapon,long at){}
     private record Selection(GameplayActorEntity entity,Vec3d point,double distance,long sourceSeq){}
     private record Accepted(long planId,int token,long sourceSeq,Vec3d point){}
-    private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target){}
+    private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target,boolean riptide){}
+    private record SpinContact(int token,long sourceSeq,Vec3d from,Vec3d to){}
     private record Rejection(String reason,long planId,int token,long utc,long planAgeMs,long aimAgeMs,long hostAgeMs,long hostSequence,int proxies,Vec3d rayOrigin,Vec3d rayDirection,double obstruction,Box targetBox,boolean intersects){}
     private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag,int blockedTenths){}
     private record NativeDamage(boolean accepted,String type,boolean projectileTag){}
@@ -51,9 +52,17 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private volatile long incomingArrowsCreated,incomingArrowsRemoved;private volatile int incomingArrowsActive;
     /** Written only by the server's synchronous damage call, never the file/client threads. */
     private Accepted accepted;
+    private SpinContact contact;
+    private Vec3d spinFeet;
+    private long spinAt;
+    private boolean spentSpin;
+    private int spinHitTick;
+    private volatile boolean deferSpin;
+    private volatile long spinAttempts,spinHits;
+    private volatile JsonObject lastSpin;
     private volatile GameplayCombatProtocol.Snapshot snapshot;
     private volatile MinecraftServer server;private volatile UUID playerId;private Object clientWorld,clientPlayer;private volatile ServerPlayerEntity serverPlayer;
-    private volatile boolean closing,workerClosed,serverClosed,ready;private boolean enabled,leftConsumed;private GameplayBlocks.Aim aim;private double blockingDistance=-1;
+    private volatile boolean closing,workerClosed,serverClosed,ready,enabled;private boolean leftConsumed;private GameplayBlocks.Aim aim;private double blockingDistance=-1;
     private volatile long admitted,handled,dispatched,hostAck,hurtAck,hits,hurts,serverRespawns,clientRespawns,serverRejected;private long planSeq;private final AtomicInteger rejected=new AtomicInteger();private int attacks;
     private volatile Rejection lastRejection;
     private volatile int proxyCount;private volatile double serverDamage,playerDamage;private volatile long lastHostAt;
@@ -95,7 +104,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(event.kind()==8){boolean consumed=leftConsumed;leftConsumed=false;return consumed;}
         if(!enabled||!ready()||c.player==null||c.world==null||c.interactionManager==null||c.currentScreen!=null||c.getOverlay()!=null||c.isPaused())return false;
         requireClient(c);
-        if(GameplayShieldUse.using(c)){leftConsumed=true;return true;}
+        if(GameplayShieldUse.using(c)||c.player.isUsingRiptide()){leftConsumed=true;return true;}
         var selected=select(c.world,c.player,aim,blockingDistance);if(selected==null)return false;
         leftConsumed=true;
         if(intent.get()!=null||outgoing.get()!=null){rejected.incrementAndGet();return true;}
@@ -137,6 +146,14 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(closing){projectiles.closeServer();blasts.closeServer();closeIncoming();removeAll();serverClosed=true;return;}
             check();var player=source.getPlayerManager().getPlayer(playerId);if(player==null||player.getServerWorld()!=source.getOverworld())throw new IllegalStateException("Combat player/world unavailable");
             if(serverPlayer==null)serverPlayer=player;if(serverPlayer!=player)throw new IllegalStateException("Unreconciled combat player replacement");
+            // The first contact can occur on the launch tick itself. Check
+            // continuity from the previous real feet even if it was grounded.
+            spinFeet=player.isAlive()&&!player.hasVehicle()?player.getPos():null;
+            spinAt=System.nanoTime();
+            if(!player.isUsingRiptide())spentSpin=false;
+            // Let the movement worker receive the contact origin before the
+            // damage request. The native receipt still checks its own deadline.
+            if(deferSpin&&source.getTicks()!=spinHitTick)deferSpin=false;
             projectiles.observe(source,player);
             blasts.observe(source,player);
             long utc=System.currentTimeMillis();var s=snapshot;
@@ -205,8 +222,40 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(values.size()>64)values.removeFirst();hurtReceipts=List.copyOf(values);
     }
     private void closeIncoming(){incoming.close();incomingPending=0;}
+    private boolean spinContact(GameplayActorEntity target,DamageSource source){
+        spinAttempts++;
+        var player=serverPlayer;var state=snapshot;
+        var proof=new JsonObject();proof.add("start",point(target.spinStart()));proof.add("end",point(player.getPos()));
+        if(spinFeet!=null)proof.add("observed",point(spinFeet));
+        proof.addProperty("active",player.isUsingRiptide());proof.addProperty("contact",target.getBoundingBox().intersects(player.getBoundingBox()));
+        proof.addProperty("enabled",enabled);proof.addProperty("weapon",player.getWeaponStack().isOf(net.minecraft.item.Items.TRIDENT));
+        proof.addProperty("damage_type",source.isOf(DamageTypes.PLAYER_ATTACK));lastSpin=proof;
+        if(spinFeet==null||spentSpin||server==null||!server.isOnThread()||!enabled||!ready()||
+                !player.isUsingRiptide()||player.isFallFlying()||player.hasVehicle()||!player.isAlive()||
+                player.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=player||
+                player.currentScreenHandler!=player.playerScreenHandler||source.getSource()!=player||source.getAttacker()!=player||
+                !source.isOf(DamageTypes.PLAYER_ATTACK)||!player.getWeaponStack().isOf(net.minecraft.item.Items.TRIDENT)||
+                intent.get()!=null||outgoing.get()!=null||target!=proxies.get(target.token())||
+                state==null||!state.fresh(System.currentTimeMillis()))return false;
+        // Yarn 1.21.1+build.3 LivingEntity.tickRiptide chooses one living entity.
+        // Consume even a blocked attempt to prevent a later target in this spin.
+        spentSpin=true;
+        var actor=find(state,target.token());long age=System.nanoTime()-spinAt;
+        var from=target.spinStart();var end=player.getPos();
+        if(age<0||age>250_000_000L||actor==null||!actor.alive()||position(actor).squaredDistanceTo(target.getPos())>.01||
+                spinFeet.squaredDistanceTo(from)>4.01*4.01||from.squaredDistanceTo(end)>4.01*4.01||!target.getBoundingBox().intersects(player.getBoundingBox()))return false;
+        // Limit the bridge to actual body contact. A diagonal broad-phase box
+        // or a camera ray alone cannot authorize damage through a solid block.
+        var start=from.add(0,.3,0);var finish=end.add(0,.3,0);
+        var sight=player.getWorld().raycast(new RaycastContext(start,finish,RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,player));
+        if(sight.getType()==HitResult.Type.BLOCK)return false;
+        contact=new SpinContact(target.token(),state.seq(),nativePoint(from),nativePoint(end));
+        return true;
+    }
     @Override public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
-        accepted=null;
+        accepted=null;contact=null;
+        if(target.spinContact(serverPlayer))return spinContact(target,source);
         if(source.getSource() instanceof PersistentProjectileEntity)return projectiles.accepts(target,source,amount);
         if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity)return blasts.accepts(target,source,amount);
         var p=intent.get();var s=snapshot;
@@ -232,14 +281,23 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     @Override public void applied(GameplayActorEntity target,DamageSource source,float amount){
         if(source.getSource() instanceof PersistentProjectileEntity){projectiles.applied(target,source,amount);return;}
         if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity){blasts.applied(target,source,amount);return;}
+        var spin=contact;
+        if(spin!=null&&target.spinContact(serverPlayer)){
+            contact=null;
+            if(spin.token()!=target.token()||target!=proxies.get(spin.token())||outgoing.get()!=null||
+                    !Float.isFinite(amount)||amount<=0||amount>1000)throw new IllegalStateException("Riptide damage ownership changed");
+            spinHitTick=server.getTicks();deferSpin=true;
+            outgoing.set(new Hit(++hits,spin.sourceSeq(),spin.token(),amount,"minecraft:trident",spin.from(),spin.to(),true));
+            serverDamage+=amount;spinHits++;return;
+        }
         var p=intent.get();var selected=accepted;
         if(p==null||selected==null||selected.planId()!=p.id()||selected.token()!=target.token()||target!=proxies.get(selected.token())||!Float.isFinite(amount)||amount<=0||amount>1000||outgoing.get()!=null)throw new IllegalStateException("Combat damage publication ownership changed");
         // Forward the exact snapshot/contact accepted by vanilla damage on the
         // server, not the earlier client-click sample. Never retimestamp it.
-        outgoing.set(new Hit(++hits,selected.sourceSeq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point())));serverDamage+=amount;
+        outgoing.set(new Hit(++hits,selected.sourceSeq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false));serverDamage+=amount;
     }
     @Override public void attempted(GameplayActorEntity target,DamageSource source,boolean wasAccepted){
-        accepted=null;var p=intent.get();
+        accepted=null;contact=null;var p=intent.get();
         if(p!=null&&target.token()==p.token()&&dispatched==p.id()&&source.getAttacker()==serverPlayer&&source.getSource()==serverPlayer){
             if(!wasAccepted){var diagnostic=lastRejection;if(diagnostic==null||diagnostic.planId()!=p.id())reject("vanilla_damage_rejected",p);serverRejected++;rejected.incrementAndGet();}
             handled=p.id();
@@ -278,6 +336,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 !oldPlayer.getUuid().equals(playerId)||!next.getUuid().equals(playerId)||oldPlayer.getServer()!=server||next.getServer()!=server||
                 oldPlayer.getWorld()!=server.getOverworld()||next.getWorld()!=server.getOverworld()||oldPlayer.networkHandler!=next.networkHandler||serverRespawns!=clientRespawns)
             throw new IllegalStateException("Combat server respawn ownership changed");
+        spinFeet=null;contact=null;spentSpin=false;
         for(var entry:incoming.newLife(System.currentTimeMillis())){recordHurt(entry,next.getHealth(),next.getHealth(),false,"old_life",serverRespawns+1,"not_applied",false,0);oldLifeHurts++;hurts++;}
         hurtAck=incoming.ack();incomingPending=0;
         projectiles.respawn();intent.set(null);admitted=dispatched=0;serverPlayer=next;serverRespawns++;
@@ -293,7 +352,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     public void close(MinecraftClient c){if(closing)return;suspend(c);projectiles.close();blasts.close();closing=true;if(server==null)serverClosed=true;else server.execute(()->{projectiles.closeServer();blasts.closeServer();closeIncoming();removeAll();serverClosed=true;});}
     public boolean cleanupComplete(){return closing&&serverClosed&&workerClosed;}
     public JsonObject evidence(MinecraftClient c){
-        var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
+        var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("riptide_attempts",spinAttempts);j.addProperty("riptide_hits",spinHits);if(lastSpin!=null)j.add("last_spin",lastSpin);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
         j.add("projectiles",projectiles.evidence());
         j.add("blasts",blasts.evidence());
         j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0);
@@ -338,7 +397,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                     }
                 }
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
-                var h=outgoing.get();if(h==null)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
+                var h=outgoing.get();if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());if(h.riptide())v.addProperty("riptide",true);v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
                 publisher.publish(j,System.currentTimeMillis(),System.nanoTime());
                 projectiles.pollUntilCombatUpdate();
             }

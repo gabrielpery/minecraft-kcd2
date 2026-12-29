@@ -69,7 +69,8 @@ public final class GameplayMovement {
     private volatile boolean aerialConfirmed;
     private GameplayBoundary.Motion startFrom;
     private long sourcePauses,heldSourcePauses;private JsonObject lastSourcePause,lastHeldSourcePause;
-    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks;private double maxClientAltitude,maxServerAltitude;
+    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks;
+    private int spinTick=-1;private double maxClientAltitude,maxServerAltitude;
     private volatile boolean resumeFallRestored,resumeFallLanded;
     private volatile float resumeFallDistanceMax,resumeFallLandingHealth;
     private volatile int resumeFallLandingAge;
@@ -567,6 +568,12 @@ public final class GameplayMovement {
         double x=current.x()-from.x(),z=current.z()-from.z(),d2=x*x+z*z;
         return d2>.005*.005&&d2<=.32*.32;
     }
+    /** A vanilla hit clears isUsingRiptide before END_SERVER_TICK. Keep
+     * the contact step marked, without extending the lease into later ticks. */
+    public void observeSpin(ServerPlayerEntity p){
+        if(flight&&worldBlocks&&ready()&&server!=null&&server.isOnThread()&&p==serverPlayer&&p.isUsingRiptide()&&
+                p.isAlive()&&!p.hasVehicle()&&p.getWorld()==serverWorld)spinTick=server.getTicks();
+    }
     /** May run before the client joins, preventing a saved player falling before collision appears. */
     public void observe(MinecraftServer source){
         if(closing)return;
@@ -579,7 +586,7 @@ public final class GameplayMovement {
             }
             if(playerId==null)return;var p=source.getPlayerManager().getPlayer(playerId);requireServer(source,p);
             if(!teleported.get())return;
-            var m=motion(p);var o=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),flight&&worldBlocks&&p.isUsingRiptide()&&!p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(o);
+            var m=motion(p);var o=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),flight&&worldBlocks&&(p.isUsingRiptide()||spinTick==source.getTicks())&&!p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(o);
             var trip=travel;
             if(trip!=null){
                 if(!o.alive()||distance(trip.target(),m)>.2||o.at()-trip.at()>8_000_000_000L)

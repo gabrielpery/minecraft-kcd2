@@ -61,19 +61,30 @@ function Read-GameplayCombatSnapshot([string]$Path,$Identity,[long]$Now){
 function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     $doc=[Text.Json.JsonDocument]::Parse($Json)
     try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
-    $v=$Json|ConvertFrom-Json -Depth 8
+    $v=$Json|ConvertFrom-Json -Depth 8 -NoEnumerate
     Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
     if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_combat_guest_v1' -or
         -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_start_filetime -isnot [string]){throw 'Combat snapshot identity differs.'}
     Assert-GameplayCombatGuestIdentity $v $Identity
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50)) -or -not(Test-GameplayCombatInteger $v.hurt_ack 0 10000000)){throw 'Combat clock/sequence invalid.'}
     if($null -ne $v.hit){
-        $h=$v.hit;Assert-GameplayCombatKeys $h @('seq','token','damage_mc','damage_fraction','weapon','source_seq','origin','target')
+        $h=$v.hit;$keys=@('seq','token','damage_mc','damage_fraction','weapon','source_seq','origin','target')
+        $spin=$h.PSObject.Properties['riptide']
+        if($spin){$keys+='riptide'}
+        Assert-GameplayCombatKeys $h $keys
         if(-not(Test-GameplayCombatInteger $h.seq 1 10000000) -or -not(Test-GameplayCombatToken $h.token) -or -not(Test-GameplayCombatInteger $h.source_seq 1 10000000) -or
             -not(Test-GameplayCombatNumber $h.damage_mc) -or $h.damage_mc -le 0 -or $h.damage_mc -gt 1000 -or -not(Test-GameplayCombatNumber $h.damage_fraction) -or
             $h.damage_fraction -le 0 -or $h.damage_fraction -gt 50 -or [Math]::Abs($h.damage_mc/20-$h.damage_fraction) -gt .00001 -or
             $h.weapon -isnot [string] -or $h.weapon -cnotmatch '^[a-z0-9_.-]+:[a-z0-9_./-]+$' -or $h.weapon.Length -gt 160){throw 'Combat melee payload invalid.'}
         foreach($point in @($h.origin,$h.target)){Assert-GameplayCombatKeys $point @('x','y','z');foreach($axis in @('x','y','z')){if(-not(Test-GameplayCombatNumber $point.$axis) -or [Math]::Abs($point.$axis) -ge 10000000){throw 'Combat vector invalid.'}}}
+        if($spin){
+            if($h.riptide -isnot [bool] -or !$h.riptide -or !$h.weapon.Equals('minecraft:trident')){throw 'Invalid Riptide contact profile.'}
+            # Native coordinates from previous feet to contact feet. Overlap
+            # can produce a zero-length step, unlike an aimed melee ray.
+            $stepSquared=0.
+            foreach($axis in 'x','y','z'){$delta=$h.target.$axis-$h.origin.$axis;$stepSquared+=$delta*$delta}
+            if($stepSquared -gt 4.01*4.01){throw 'Riptide contact step outside bounds.'}
+        }
     }
     if($Now-$v.utc_ms -gt 500){return $null}
     return $v
@@ -158,7 +169,8 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied){
                 else{
                     $State.PendingHit=$h;$State.PendingSinceUtcMs=$Now
                     $values=@($h.seq,$h.token,$h.source_seq,$h.damage_fraction,$h.origin.x,$h.origin.y,$h.origin.z,$h.target.x,$h.target.y,$h.target.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
-                    $commands.Add("MineCome.GameplayCombatHit('$run',$([string]::Join(',',$values)))")
+                    $suffix=if($h.PSObject.Properties['riptide']){',true'}else{''}
+                    $commands.Add("MineCome.GameplayCombatHit('$run',$([string]::Join(',',$values))$suffix)")
                 }
             }
         }

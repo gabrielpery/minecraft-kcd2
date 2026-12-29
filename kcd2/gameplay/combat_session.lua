@@ -232,7 +232,25 @@ local function contact(origin,direction,a)
  if entry<.05 or entry>4.5 then return nil end
  return{x=origin.x+direction.x*entry,y=origin.y+direction.y*entry,z=origin.z+direction.z*entry},entry
 end
-function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction,ox,oy,oz,tx,ty,tz)
+local function spin_contact(feet,a)
+ -- Only the final 0.6m cube can hit. Native Z is up. A shared face without
+ -- volume, a wider square proxy or a pass through an earlier box is a miss.
+ if feet.x+.3<=a.lo.x or feet.x-.3>=a.hi.x or feet.y+.3<=a.lo.y or feet.y-.3>=a.hi.y or
+    feet.z+.6<=a.lo.z or feet.z>=a.hi.z then return nil end
+ return {x=math.max(a.lo.x,math.min(feet.x,a.hi.x)),y=math.max(a.lo.y,math.min(feet.y,a.hi.y)),
+         z=math.max(a.lo.z,math.min(feet.z+.3,a.hi.z))}
+end
+local function hit_obstruction(p,current,origin,target,direction,length)
+ local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=target.x-origin.x,y=target.y-origin.y,z=target.z-origin.z},16,ent_all,p.player_id,current.id,hits)
+ if not ok or not integer(count,0,15)then return 'occlusion_unknown'end
+ for i=1,16 do local h=hits[i]
+  if i>count then if h~=nil then return 'occlusion_unknown'end
+  elseif type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>length+.01 or not vector(h.pos) or distance(h.pos,{x=origin.x+direction.x*h.dist,y=origin.y+direction.y*h.dist,z=origin.z+direction.z*h.dist})>.03 then return 'occlusion_unknown'
+  elseif h.dist<length-.05 then return 'occluded'end
+ end
+ if hits[17]~=nil then return 'occlusion_unknown'end
+end
+function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction,ox,oy,oz,tx,ty,tz,riptide)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return false,why end
  if not integer(sequence,1,10000000)then return false,'invalid_sequence'end
@@ -242,32 +260,43 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  -- or exception never permits the same attack to be applied a second time.
  p.hit_ack=sequence;p.received=t
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
- if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
+ if riptide~=nil and riptide~=true or not integer(actor_token,1,MAX_ACTOR_TOKEN) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
  local sample=p.samples[source_seq];local old=sample and sample.actors[actor_token]
  if not sample or t-sample.time>FRESH or not old or not old.alive then return reject(p,sequence,'stale_target')end
  local list=nearby(p);local current
  for _,a in ipairs(list or {})do if same(old,a)then current=a;break end end
  if not current or not same(p.actors[actor_token],current) or not current.alive then return reject(p,sequence,'target_changed')end
- local view_ok,view=pcall(function()return MineCome.GameplayMovementCombatView(run)end)
- if not view_ok or type(view)~='table' or view.entity~=p.player or view.id~=p.player_id or not vector(view.origin) or not vector(view.direction) or distance(origin,view.origin)>.35 then return reject(p,sequence,'view_changed')end
- local length=distance(origin,target)
- if length<.05 or length>4.5 or not in_proxy(target,current)then return reject(p,sequence,'out_of_reach')end
- local direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
- local norm=math.sqrt(view.direction.x^2+view.direction.y^2+view.direction.z^2)
- if math.abs(norm-1)>.01 or (direction.x*view.direction.x+direction.y*view.direction.y+direction.z*view.direction.z)<.985 then return reject(p,sequence,'aim_changed')end
- local actual,actual_length=contact(origin,direction,current)
- if not actual then return reject(p,sequence,'out_of_reach')end
- target=actual;tx,ty,tz=target.x,target.y,target.z;length=actual_length
- local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=tx-ox,y=ty-oy,z=tz-oz},16,ent_all,p.player_id,current.id,hits)
- if not ok or not integer(count,0,15)then return reject(p,sequence,'occlusion_unknown')end
- for i=1,16 do local h=hits[i]
-  if i>count then if h~=nil then return reject(p,sequence,'occlusion_unknown')end
-  elseif type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>length+.01 or not vector(h.pos) or distance(h.pos,{x=ox+direction.x*h.dist,y=oy+direction.y*h.dist,z=oz+direction.z*h.dist})>.03 then return reject(p,sequence,'occlusion_unknown')
-  elseif h.dist<length-.05 then return reject(p,sequence,'occluded')end
+ local length=distance(origin,target);local direction,spin_valid,feet
+ if riptide then
+  if length>4.01 then return reject(p,sequence,'out_of_reach')end
+  local ok,check=pcall(MineCome.GameplayMovementTakeRiptide,run,p.player,p.player_id,origin)
+  if not ok or type(check)~='function'then return reject(p,sequence,'view_changed')end
+  spin_valid=check;feet=target;target=spin_contact(feet,current)
+  if not target or not spin_contact(feet,old)then return reject(p,sequence,'out_of_reach')end
+  origin.z=oz+.3;length=distance(origin,target)
+  if length>0 then direction={x=(target.x-ox)/length,y=(target.y-oy)/length,z=(target.z-origin.z)/length}end
+ else
+  local view_ok,view=pcall(function()return MineCome.GameplayMovementCombatView(run)end)
+  if not view_ok or type(view)~='table' or view.entity~=p.player or view.id~=p.player_id or not vector(view.origin) or not vector(view.direction) or distance(origin,view.origin)>.35 then return reject(p,sequence,'view_changed')end
+  if length<.05 or length>4.5 or not in_proxy(target,current)then return reject(p,sequence,'out_of_reach')end
+  direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
+  local norm=math.sqrt(view.direction.x^2+view.direction.y^2+view.direction.z^2)
+  if math.abs(norm-1)>.01 or (direction.x*view.direction.x+direction.y*view.direction.y+direction.z*view.direction.z)<.985 then return reject(p,sequence,'aim_changed')end
+  target,length=contact(origin,direction,current)
+  if not target then return reject(p,sequence,'out_of_reach')end
  end
- if hits[17]~=nil then return reject(p,sequence,'occlusion_unknown')end
+ local obstacle=direction and hit_obstruction(p,current,origin,target,direction,length)
+ if obstacle then return reject(p,sequence,obstacle)end
  if not lock_policy_owned(p)then stop(p,'lock_policy_changed');return false,'lock_policy_changed'end
- local ended=clock();local again=actor(current.entity)
+ local again
+ if riptide then
+  again=current_actor(current)
+  local point=again and spin_contact(feet,again)
+  if not point or distance(point,target)>.03 then return reject(p,sequence,'target_changed')end
+  local ok,owned=pcall(spin_valid)
+  if not ok or owned~=true then return reject(p,sequence,'view_changed')end
+ else again=actor(current.entity)end
+ local ended=clock()
  if not ended or ended<t or ended-t>.1 or ended-sample.time>FRESH or not same(current,again) or not again.alive or player~=p.player or player.id~=p.player_id or wuid(player)~=p.player_wuid then return reject(p,sequence,'target_changed')end
  local before=again.health;local damage=math.min(before,fraction*again.max_health)
  -- Observe the real native lock state; the owned player-only CVar policy above

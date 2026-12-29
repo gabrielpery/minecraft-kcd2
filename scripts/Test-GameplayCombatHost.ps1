@@ -9,7 +9,48 @@ function Refuses([scriptblock]$action){$bad=$false;try{& $action|Out-Null}catch{
 $hit=[ordered]@{seq=1;token=1;damage_mc=2.;damage_fraction=.1;weapon='minecraft:iron_sword';source_seq=1;origin=@{x=0.;y=0.;z=1.6};target=@{x=0.;y=1.7;z=1.6}}
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;hurt_ack=0;hit=$hit}
 function Write-Snapshot($v){[IO.File]::WriteAllText($file,($v|ConvertTo-Json -Depth 8 -Compress))}
+function Test-RiptideContact{
+ $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
+ $spin=$packet.hit;$spin.weapon='minecraft:trident';$spin|Add-Member -NotePropertyName riptide -NotePropertyValue $true
+ $spin.origin=[pscustomobject]@{x=0.;y=2040.;z=56.};$spin.target=$spin.origin.PSObject.Copy()
+ foreach($delta in 0.,4.01){
+    $spin.target.x=$delta;Write-Snapshot $packet
+    Require ((Read-GameplayCombatSnapshot $file $id $now).hit.riptide -is [bool]) 'Valid Riptide step rejected.'
+ }
+ $spin.target.x=4.01001;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ $spin.target.x=3.;$spin.target.y=2042.;$spin.target.z=58.;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ $spin.target.z=57.25
+ foreach($bad in @($false,'true',1,$null,@($true),@{value=$true})){
+    $spin.riptide=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $spin.riptide=$true
+ foreach($bad in 'minecraft:iron_sword','minecraft:Trident','custom:trident',"minecraft:trident$([char]10)","minecraft:tri$([char]0)dent"){
+    $spin.weapon=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $spin.weapon='minecraft:trident';$spin.damage_fraction=.2;Write-Snapshot $packet
+ Refuses {Read-GameplayCombatSnapshot $file $id $now};$spin.damage_fraction=.1
+ $raw=$packet|ConvertTo-Json -Depth 8 -Compress
+ foreach($bad in @($raw.Replace('"riptide":','"Riptide":'),$raw.Replace('"riptide":','"riptide\u0000":'),
+     $raw.Replace('"riptide":','"riptide":true,"ript\u0069de":'),$raw.Replace('"riptide":','"extra":true,"riptide":'),('['+$raw+']'))){
+    [IO.File]::WriteAllText($file,$bad);Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ $s.BeginSent=$true;$s.Begin=[pscustomobject]@{result='ready'};$s.LastSendUtcMs=$now;$s.SampleTimes[1L]=$now
+ Write-Snapshot $packet
+ $contact="MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,2040,56,3,2042,57.25,true)"
+ Require ((Get-GameplayCombatCommands $s $now).Equals($contact)) 'Riptide feet positions or final argument shifted.'
+ Require ((Get-GameplayCombatCommands $s ($now+1)) -ceq '') 'Riptide hit replayed while pending.'
+ $spin.PSObject.Properties.Remove('riptide');Write-Snapshot $packet
+ Refuses {Get-GameplayCombatCommands $s ($now+2)}
+ $packet.seq=2;Write-Snapshot $packet;Refuses {Get-GameplayCombatCommands $s ($now+3)}
+ Accept-GameplayCombatReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='hit';result='damaged';active=$true;seq=1;hit_ack=1;before=100.;after=90.}) ($now+4)
+ $packet.seq=3;$spin|Add-Member -NotePropertyName riptide -NotePropertyValue $true;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+5)) -ceq '' -and $s.DamageCount -eq 1) 'Acknowledged spin was retried.'
+ $packet.seq=4;$spin.seq=2;$packet.utc_ms=$now+301;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*Hit*' -and $s.LastHit.result -ceq 'stale_source') 'Stale Riptide source applied damage.'
+}
 try{
+ Test-RiptideContact
  Assert-GameplayCombatKeys ([pscustomobject]@{b=1;a=2}) @('a','b')
  foreach($fields in @(@{a=1},@{a=1;b=2;c=3},@{A=1;b=2},@{'a,b'=1})){
      Refuses {Assert-GameplayCombatKeys ([pscustomobject]$fields) @('a','b')}
@@ -60,7 +101,7 @@ try{
  Accept-GameplayCombatReceipt $state ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=1;actors=@($actor);hit_ack=0}) ($now+100)
  $published=Get-Content -LiteralPath $state.HostFile -Raw|ConvertFrom-Json;Require ($published.actors.Count -eq 1 -and $published.hurts.Count -eq 0) 'Native snapshot/unsupported hurt differs.'
  $valid.utc_ms=$now+101;Write-Snapshot $valid
- Require ((Get-GameplayCombatCommands $state ($now+101)) -like '*Hit*0.1*') 'Fresh attributed hit missing.'
+ Require ((Get-GameplayCombatCommands $state ($now+101)).Equals("MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,0,1.6,0,1.7,1.6)")) 'Legacy melee command changed.'
  Require ((Get-GameplayCombatCommands $state ($now+102)) -eq '') 'Pending attack repeated.'
  Accept-GameplayCombatReceipt $state ([pscustomobject]@{schema=1;run=$id.Run;event='hit';result='damaged';active=$true;seq=1;hit_ack=1;before=100.;after=90.}) ($now+110)
  Require ($state.DamageCount -eq 1 -and $state.HitAck -eq 1) 'Native damage unacknowledged.'
@@ -166,7 +207,7 @@ try{
  Require ($history.Count -le 130 -and !$history[2] -and $history[321] -and $history[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Incoming history grew unbounded, dropped a current attacker or lost its GUID.'
  $route.Incoming.Identity=[pscustomobject]@{seq=321;actors=@([pscustomobject]@{token=321;name='Impostor';first_seen_ms=$clock})}
  Refuses {Bind-GameplayIncomingActors $route ([pscustomobject]@{seq=321})}
- 'PASS combat host strict identity, numeric bounds, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
+ 'PASS combat host strict identity, numeric bounds, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-combat-*'){throw 'Unexpected test cleanup directory.'}

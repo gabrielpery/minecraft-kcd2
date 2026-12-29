@@ -14,6 +14,7 @@ import net.minecraft.util.Arm;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import net.minecraft.server.network.ServerPlayerEntity;
 import java.util.List;
 
 /** Ephemeral, invisible actor target. Native code owns its position/lifetime;
@@ -33,6 +34,16 @@ public final class GameplayActorEntity extends LivingEntity {
             .dimensions(.6f,1.8f).disableSaving().disableSummon().maxTrackingRange(10).trackingTickInterval(1).build("minecome:host_actor");
     private static boolean registered;
     private DamageSink sink;
+    private ServerPlayerEntity spinSource;
+    private Vec3d spinStart;
+    /** Marks just the nested vanilla attack call on the integrated server. */
+    public void duringSpin(ServerPlayerEntity source,net.minecraft.util.math.Box before,Runnable vanilla){
+        var previous=spinSource;var priorFeet=spinStart;
+        spinSource=source;spinStart=new Vec3d((before.minX+before.maxX)*.5,before.minY,(before.minZ+before.maxZ)*.5);
+        try{vanilla.run();}finally{spinSource=previous;spinStart=priorFeet;}
+    }
+    Vec3d spinStart(){return spinStart;}
+    boolean spinContact(ServerPlayerEntity source){return source!=null&&spinSource==source;}
     public static void register(){
         if(registered)return;registered=true;
         Registry.register(Registries.ENTITY_TYPE,Identifier.of("minecome","host_actor"),TYPE);

@@ -287,6 +287,7 @@ end
 finish=function(p,reason)
  if state.active~=p or p.terminal then return false end
  if p.stopping then return true end
+ p.spin=nil
  if not p.camera_owned and not p.body_restore_needed then return terminal(p,reason) end
  p.stopping=true;p.stop_reason=reason;p.cleanup_started=clock();p.cleanup_attempts=0;cancel(p)
  return cleanup(p)
@@ -796,6 +797,17 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   if step and step.seq==p.sequence then step.seq=seq end
   if p.step_readback and p.step_readback.seq==p.sequence then p.step_readback.seq=seq end
  end
+ -- A hit can arrive after the pose reporting the end of a spin. Keep a
+ -- bounded history of accepted feet, with one contact per contiguous spin.
+ if lifecycle then p.spin=nil
+ elseif riptide then
+  if not p.latest or not p.latest.riptide then p.spin={poses={}}end
+  local poses=p.spin.poses
+  if poses then
+   while #poses>0 and (#poses>=16 or t-poses[1].at>.3)do table.remove(poses,1)end
+   poses[#poses+1]={at=t,feet=copy(target)}
+  end
+ end
  p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,riptide=riptide==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  -- An accepted ground start can arrive alone before the next view is
@@ -812,6 +824,26 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   end
  end
  return true,'queued'
+end
+-- Spend a matching spin before the combat ray. The caller checks the same
+-- ownership and pose age again immediately before the native damage setter.
+function MineCome.GameplayMovementTakeRiptide(run,entity,id,origin)
+ local p=state.active;local spin=p and p.spin
+ if not token(run) or not spin or not spin.poses or p.run~=run or p.entity~=entity or p.id~=id or
+    not p.flight or not p.allow_perspective or not vector(origin) or safe(snapshot(),p)then return nil end
+ for i=#spin.poses,1,-1 do
+  local pose=spin.poses[i]
+  if distance(origin,pose.feet)<=.1 then
+   local function current()
+    local t=clock()
+    return state.active==p and p.spin==spin and not p.stopping and not p.lifecycle and
+     player==entity and field(player,'id')==id and t~=nil and t>=p.last_clock and t<p.deadline and t>=pose.at and t-pose.at<=.3
+   end
+   if not current()then return nil end
+   spin.poses=nil
+   return current
+  end
+ end
 end
 -- Read-only combat view from the same owned player/eye model as block aiming.
 -- Never expose the rendered third-person camera as the melee reach origin.

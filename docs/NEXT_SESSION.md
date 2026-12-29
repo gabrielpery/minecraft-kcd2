@@ -22,7 +22,8 @@ Use `/minecome mark home`, `/minecome track home` and
 [Riptide](GAMEPLAY_SESSION.md#riptide) passed a 26.57-block crossing
 and a launch to the coverage edge in standalone Minecraft. The Windows
 bridge and Lua accepted the full recording with simulated engine calls.
-Live camera and native spin damage are outstanding.
+[Spin contact](PROGRESS.md#riptide-contact) passed with a simulated
+actor. The live camera and actual KCD2 NPC damage still need verification.
 
 [TNT selection and cleanup](GAMEPLAY_SESSION.md#tnt-selection-and-cleanup)
 passed on sloping ground in standalone Minecraft. Run

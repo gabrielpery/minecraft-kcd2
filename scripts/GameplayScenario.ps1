@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','riptide','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','riptide','riptide-hit','scenery','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -45,7 +45,7 @@ function Invoke-MineComeGameplayScenario {
    }
   }
  }
- if($Phase -cin 'trail','bank','encounters','riptide'){
+ if($Phase -cin 'trail','bank','encounters','riptide','riptide-hit'){
   # Four successive exploration admissions, each on its original 8 m lattice.
   for($i=1;$i -le 4;$i++){
    $tile=New-HudGroundMovementPatch ([Guid]::NewGuid().ToString('N')) -WideWalking
@@ -86,8 +86,8 @@ function Invoke-MineComeGameplayScenario {
   }
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
-  if($Phase -cin 'trail','bank','encounters','scenery','riptide'){$arguments.Explore=$true}
-  if($Phase -cin 'pearl','throwing','target','range','piercing','volley','rocket','riptide' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
+  if($Phase -cin 'trail','bank','encounters','scenery','riptide','riptide-hit'){$arguments.Explore=$true}
+  if($Phase -cin 'pearl','throwing','target','range','piercing','volley','rocket','riptide','riptide-hit' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
