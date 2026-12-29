@@ -142,9 +142,10 @@ continued HUD rendering.
 Player-fired crossbow arrows now use the same native NPC/scenery collision path.
 Hold right-click to charge, release to load, then right-click again to fire.
 Minecraft owns Quick Charge, Multishot, ammunition, durability and the loaded
-state. Inventory or lost authority cancels a partial charge; a loaded crossbow
-stays loaded. Piercing and firework ammunition are refused with an on-screen
-explanation. Tipped/spectral arrows use the collision path, but their special
+state. Opening inventory cancels a partial charge and preserves a loaded crossbow.
+[Piercing I–IV](docs/GAMEPLAY_SESSION.md#piercing) can hit several targets in
+one shot. This was tested with real Minecraft arrows and simulated NPCs.
+Firework ammunition is still unavailable. Tipped and spectral arrows use the collision path, but their special
 effects are not transferred to KCD2 NPCs. Automatic two-game acceptance passed
 crossbow NPC damage, native scenery collision, later walking and continued HUD
 rendering. Separate actual-Minecraft checks passed Quick Charge III and Multishot I

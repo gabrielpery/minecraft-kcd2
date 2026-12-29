@@ -54,10 +54,13 @@ public final class GameplayCombatProtocol {
     }
     static JsonElement element(JsonReader r,int depth)throws IOException{return element(r,depth,false);}
     static JsonElement element(JsonReader r,int depth,boolean allowNull)throws IOException{
-        if(depth>4)throw new IOException("Combat nesting limit");
+        return element(r,depth,allowNull,4);
+    }
+    static JsonElement element(JsonReader r,int depth,boolean allowNull,int maxDepth)throws IOException{
+        if(depth>maxDepth)throw new IOException("Combat nesting limit");
         return switch(r.peek()){
-            case BEGIN_OBJECT->{r.beginObject();var j=new JsonObject();while(r.hasNext()){var key=r.nextName();if(key.length()>64||j.has(key)||j.size()>=32)throw new IOException("Duplicate/oversized combat object");j.add(key,element(r,depth+1,allowNull));}r.endObject();yield j;}
-            case BEGIN_ARRAY->{r.beginArray();var a=new JsonArray();while(r.hasNext()){if(a.size()>=32)throw new IOException("Oversized combat array");a.add(element(r,depth+1,allowNull));}r.endArray();yield a;}
+            case BEGIN_OBJECT->{r.beginObject();var j=new JsonObject();while(r.hasNext()){var key=r.nextName();if(key.length()>64||j.has(key)||j.size()>=32)throw new IOException("Duplicate/oversized combat object");j.add(key,element(r,depth+1,allowNull,maxDepth));}r.endObject();yield j;}
+            case BEGIN_ARRAY->{r.beginArray();var a=new JsonArray();while(r.hasNext()){if(a.size()>=32)throw new IOException("Oversized combat array");a.add(element(r,depth+1,allowNull,maxDepth));}r.endArray();yield a;}
             case STRING->{var s=r.nextString();if(s.length()>128)throw new IOException("Oversized combat string");yield new JsonPrimitive(s);}
             case NUMBER->{var s=r.nextString();if(s.length()>64)throw new IOException("Oversized combat number");yield new JsonPrimitive(new LazilyParsedNumber(s));}
             case BOOLEAN->new JsonPrimitive(r.nextBoolean());

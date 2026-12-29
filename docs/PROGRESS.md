@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-29
 
+## Piercing crossbows
+
+The bridge now returns ordered contacts up to the next wall. Minecraft
+chooses the actual hits, including nearer local entities. A single-use
+reply carries the damage for that part of the flight. KCD2 rechecks
+identity, age, geometry and cover before every health change. A failed
+target stops further changes in that batch.
+
+`Test-GameplayPiercing.ps1` fired three real charged crossbows in a
+disposable world. Piercing I hit two targets and spared the third. A
+Piercing IV arrow hit three across two ticks and stopped at 5.53 m.
+Piercing II hit one and powered a target at 1.95 m, shielding the NPC
+behind it. The six Minecraft rolls totalled 58 damage. Offline replay of
+those four segments and four impact batches through Lua, the PowerShell
+host and the Java reader confirmed 290 HP across 100-HP simulated targets.
+
+The bow, Multishot and trident checks passed, including an actual trident
+save and pickup on reload. Fixed a fixture aim that could put its wall
+outside the capture after a few centimetres of recoil. The projectile host
+passed 352 checks and Java combat and world suites passed 737 and 114.
+The Lua combat test covers contact order, changing cover, moving actors,
+partial failures and old grants. KCD2 physics and live Piercing hits
+remain unverified.
+
 ## Larger TNT chains
 
 The native scan now spends the explosion ID immediately if it finds no

@@ -88,6 +88,7 @@ public final class GameplayCombatProtocolTests {
         projectileReplies();snapshotFiles();guestHeartbeat();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayProjectileDispatchTests.run();
+        checks+=new GameplayPiercingTests(ID,WORLD,SURFACE).run();
         checks+=GameplayBlastTests.run();
         checks+=GameplayIncomingDamageTests.run();
         System.out.println("GameplayCombatProtocolTests: "+checks+" checks passed; no games");

@@ -23,11 +23,17 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
     $r=$v.request;$keys=@('operation','projectile','segment','from','to','actor_token','damage_mc','damage_fraction')
     # These strings reach Lua. Avoid culture-sensitive equality (which can
     # ignore embedded NULs) and the newline exception of the regex $ anchor.
+    if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:trace|impact)\z'){throw 'Invalid projectile operation.'}
+    $piercing=$false
     if($r.PSObject.Properties['profile']){
         $keys+='profile'
-        if($r.profile -isnot [string] -or $r.profile -cnotmatch '\A(?:throw|experience|potion)\z' -or
-           $r.operation -isnot [string] -or !$r.operation.Equals('trace')){throw 'Invalid projectile trace profile.'}
-        if($r.PSObject.Properties['motion']){
+        if($r.profile -isnot [string]){throw 'Invalid projectile profile.'}
+        $piercing=$r.profile -cmatch '\Apierce[1-4]\z'
+        if($piercing){
+            if($r.operation -ceq 'impact'){$keys+='targets'}
+        }elseif($r.profile -cnotmatch '\A(?:throw|experience|potion)\z' -or !$r.operation.Equals('trace')){
+            throw 'Invalid projectile trace profile.'
+        }elseif($r.PSObject.Properties['motion']){
             $keys+='motion'
             if(!(Test-GameplayCombatInteger $r.segment 1 1)){throw 'Only a profiled launch may supply player motion.'}
             $m=$r.motion;Assert-GameplayProjectilePoint $m
@@ -47,8 +53,7 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
         }
     }
     Assert-GameplayCombatKeys $r $keys
-    if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:trace|impact)\z' -or
-        $r.projectile -isnot [string] -or $r.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or
+    if($r.projectile -isnot [string] -or $r.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or
         -not(Test-GameplayCombatInteger $r.segment 1 4096) -or -not(Test-GameplayCombatToken $r.actor_token 0) -or
         -not(Test-GameplayCombatNumber $r.damage_mc) -or $r.damage_mc -lt 0 -or $r.damage_mc -gt 1000 -or
         -not(Test-GameplayCombatNumber $r.damage_fraction) -or $r.damage_fraction -lt 0 -or $r.damage_fraction -gt 50 -or
@@ -56,8 +61,21 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
     Assert-GameplayProjectilePoint $r.from;Assert-GameplayProjectilePoint $r.to
     $lengthSquared=0.;foreach($axis in @('x','y','z')){$d=$r.to.$axis-$r.from.$axis;$lengthSquared+=$d*$d}
     if($lengthSquared -le 0 -or $lengthSquared -gt 16.000001){throw 'Projectile segment length invalid.'}
-    if(($r.operation -ceq 'trace' -and ($r.actor_token -ne 0 -or $r.damage_mc -ne 0 -or $r.damage_fraction -ne 0)) -or
-        ($r.operation -ceq 'impact' -and ($r.actor_token -lt 1 -or $r.damage_mc -le 0 -or $r.damage_fraction -le 0))){throw 'Projectile operation payload differs.'}
+    if($r.operation -ceq 'trace' -or $piercing){
+        if($r.actor_token -ne 0 -or $r.damage_mc -ne 0 -or $r.damage_fraction -ne 0){throw 'Unexpected single-target projectile damage.'}
+    }elseif($r.actor_token -lt 1 -or $r.damage_mc -le 0 -or $r.damage_fraction -le 0){throw 'Projectile impact payload missing.'}
+    if($piercing -and $r.operation -ceq 'impact'){
+        if($r.targets -isnot [Array] -or !$r.targets.Count -or $r.targets.Count -gt 1+[int]$r.profile.Substring(6)){throw 'Invalid Piercing target count.'}
+        $seen=[Collections.Generic.HashSet[long]]::new()
+        foreach($target in $r.targets){
+            Assert-GameplayCombatKeys $target @('actor_token','damage_mc','damage_fraction')
+            # Minecraft serializes damage as a float and its fraction as a double.
+            if(!(Test-GameplayCombatToken $target.actor_token) -or !$seen.Add([long]$target.actor_token) -or
+               !(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt 1000 -or
+               !(Test-GameplayCombatNumber $target.damage_fraction) -or $target.damage_fraction -le 0 -or $target.damage_fraction -gt 50 -or
+               [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt 1e-7*$target.damage_fraction){throw 'Invalid Piercing target damage.'}
+        }
+    }
     return $v
 }
 function New-GameplayProjectilesState($Identity,[string]$Directory){
@@ -101,15 +119,30 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
                 }
             }
             $track=@{Profile=$traceProfile;Next=0;Open=$false}
+            if($traceProfile -cmatch '\Apierce[1-4]\z'){
+                $track.Limit=1+[int]$traceProfile.Substring(6)
+                $track.Hits=[Collections.Generic.HashSet[long]]::new()
+            }
             $State.Trajectories[$r.projectile]=$track
         }
         # Only an acknowledged clear segment can reopen this trajectory.
         $track.Next=0
     }else{
         $grant=$State.TraceGrants[$r.projectile]
-        if(!$track -or $track.Profile -or !$grant -or $grant.Request.PSObject.Properties['profile'] -or
+        $impactProfile=if($r.PSObject.Properties['profile']){$r.profile}else{''}
+        if(!$track -or !$track.Open -or !$track.Profile.Equals($impactProfile) -or !$grant -or
            $grant.Request.segment -ne $r.segment -or $grant.Actor -ne $r.actor_token){throw 'Projectile impact has no matching native contact.'}
         foreach($point in @('from','to')){foreach($axis in @('x','y','z')){if($r.$point.$axis -ne $grant.Request.$point.$axis){throw 'Projectile impact trajectory changed.'}}}
+        if($impactProfile){
+            if($r.targets.Count -gt $grant.Tokens.Count -or $track.Hits.Count+$r.targets.Count -gt $track.Limit){throw 'Piercing impact exceeds its grant.'}
+            for($i=0;$i -lt $r.targets.Count;$i++){
+                if($r.targets[$i].actor_token -ne $grant.Tokens[$i]){throw 'Piercing impact skipped or reordered a contact.'}
+            }
+            # Consume the whole segment grant before dispatch, even for a
+            # prefix. An ambiguous native setter must never be replayed.
+            foreach($target in $r.targets){[void]$track.Hits.Add([long]$target.actor_token)}
+            $State.TraceGrants.Remove($r.projectile)
+        }
         $track.Open=$false
     }
     $State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
@@ -129,8 +162,77 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
         }
         return "MineCome.GameplayProjectileTrace('$run',$($values[0]),'$($r.projectile)',$([string]::Join(',',$values[1..7]))$suffix)"
     }
+    if($impactProfile){
+        $pairs=foreach($target in $r.targets){
+            [string]::Format([Globalization.CultureInfo]::InvariantCulture,'{0}:{1:R}',[long]$target.actor_token,[double]$target.damage_fraction)
+        }
+        return "MineCome.GameplayProjectileImpact('$run',$($v.seq),'$($r.projectile)',$($r.segment),0,0,'$impactProfile','$($pairs -join ';')')"
+    }
     $fraction=([double]$r.damage_fraction).ToString('R',[Globalization.CultureInfo]::InvariantCulture)
     return "MineCome.GameplayProjectileImpact('$run',$($v.seq),'$($r.projectile)',$($r.segment),$($r.actor_token),$fraction)"
+}
+function Assert-GameplayProjectileActor($a,[bool]$Live){
+    Assert-GameplayCombatKeys $a @('token','x','y','z','width','height','health','max_health','alive')
+    if(!(Test-GameplayCombatToken $a.token) -or $a.alive -isnot [bool] -or ($Live -and !$a.alive)){throw 'Projectile actor identity invalid.'}
+    foreach($field in @('x','y','z','width','height','health','max_health')){if(!(Test-GameplayCombatNumber $a.$field)){throw 'Projectile actor numeric field invalid.'}}
+    if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 8 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Projectile actor bounds invalid.'}
+}
+function Get-GameplayProjectileProgress($Request,$Point,[bool]$ActorContact=$false){
+    $lengthSquared=0.;$along=0.
+    foreach($axis in @('x','y','z')){$d=$Request.to.$axis-$Request.from.$axis;$lengthSquared+=$d*$d;$along+=($Point.$axis-$Request.from.$axis)*$d}
+    $progress=$along/$lengthSquared
+    if($progress -lt -.01 -or $progress -gt 1.01){throw 'Projectile contact leaves its segment.'}
+    # Native actor intersections are calculated directly on the ray. Clamp
+    # the projection and allow only endpoint float conversion and log rounding.
+    if($ActorContact){$progress=[Math]::Clamp($progress,0.,1.)}
+    $offRay=0.;$rounding=0.
+    foreach($axis in @('x','y','z')){
+        $a=$Request.from.$axis;$b=$Request.to.$axis
+        $delta=$Point.$axis-($a+$progress*($b-$a));$offRay+=$delta*$delta
+        if($ActorContact){
+            $error=[Math]::Max([Math]::Abs([double][float]$a-$a),[Math]::Abs([double][float]$b-$b))+5.01e-12*[Math]::Max(1.,[Math]::Abs([double]$Point.$axis))
+            $rounding+=$error*$error
+        }
+    }
+    if($offRay -gt .0025 -or ($ActorContact -and $offRay -gt $rounding)){throw 'Projectile contact is not on its segment.'}
+    return $progress
+}
+function Assert-GameplayPiercingContacts($Request,$Receipt,$Track,$EndProgress){
+    # The extra contact lets vanilla stop the bolt after spending its final hit.
+    if($Receipt.contacts -isnot [Array] -or $Receipt.contacts.Count -gt $Track.Limit+1-$Track.Hits.Count){throw 'Piercing contact count exceeds allowance.'}
+    $seen=[Collections.Generic.HashSet[long]]::new()
+    $previous=-.01
+    foreach($entry in $Receipt.contacts){
+        Assert-GameplayCombatKeys $entry @('actor','contact')
+        Assert-GameplayProjectileActor $entry.actor $true
+        $token=[long]$entry.actor.token
+        if(!$seen.Add($token) -or $Track.Hits.Contains($token)){throw 'Piercing actor repeated.'}
+        Assert-GameplayProjectilePoint $entry.contact
+        $progress=Get-GameplayProjectileProgress $Request $entry.contact $true
+        if($progress -lt $previous -or ($Receipt.result -ceq 'scenery' -and $progress -ge $EndProgress)){throw 'Piercing contact out of order or occluded.'}
+        $previous=$progress
+    }
+}
+function Assert-GameplayPiercingOutcomes($Request,$Receipt){
+    if($Receipt.outcomes -isnot [Array] -or $Receipt.outcomes.Count -ne $Request.targets.Count){throw 'Piercing outcome count differs.'}
+    $failed=$false
+    for($i=0;$i -lt $Request.targets.Count;$i++){
+        $outcome=$Receipt.outcomes[$i]
+        Assert-GameplayCombatKeys $outcome @('actor_token','result','reason','before','after')
+        if(!(Test-GameplayCombatToken $outcome.actor_token) -or $outcome.actor_token -ne $Request.targets[$i].actor_token -or
+           $outcome.result -isnot [string] -or $outcome.result -cnotmatch '\A(?:damaged|no_damage|rejected)\z' -or
+           $outcome.reason -isnot [string] -or $outcome.reason -cnotmatch '\A[a-z_]{0,80}\z'){throw 'Piercing outcome identity differs.'}
+        foreach($hp in @($outcome.before,$outcome.after)){
+            if($null -ne $hp -and (!(Test-GameplayCombatNumber $hp) -or $hp -lt 0 -or $hp -gt 1000000)){throw 'Piercing health outcome invalid.'}
+        }
+        if($outcome.result -ceq 'rejected'){
+            if(!$outcome.reason -or ($failed -and $outcome.reason -ceq 'damage_unconfirmed') -or
+               ($outcome.reason -cne 'damage_unconfirmed' -and ($null -ne $outcome.before -or $null -ne $outcome.after))){throw 'Invalid Piercing rejection.'}
+            $failed=$true
+        }elseif($failed -or $outcome.reason -or $null -eq $outcome.before -or $null -eq $outcome.after -or
+               ($outcome.result -ceq 'damaged' -and $outcome.after -ge $outcome.before) -or
+               ($outcome.result -ceq 'no_damage' -and $outcome.after -ne $outcome.before)){throw 'Piercing damage outcome invalid.'}
+    }
 }
 function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
@@ -157,25 +259,44 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     Assert-GameplayProjectilePoint $Receipt.contact;Assert-GameplayProjectilePoint $Receipt.normal
     foreach($axis in @('x','y','z')){if([Math]::Abs($Receipt.normal.$axis) -gt 1.00001){throw 'Projectile normal invalid.'}}
     $trace=$request.operation -ceq 'trace'
-    $allowed=if($trace){'\A(?:clear|scenery|actor|rejected)\z'}else{'\A(?:damaged|no_damage|rejected)\z'}
+    $track=$State.Trajectories[$request.projectile]
+    $piercing=$request.PSObject.Properties['profile'] -and $request.profile -cmatch '\Apierce[1-4]\z'
+    $allowed=if($piercing){
+        if($trace){'\A(?:clear|scenery|rejected)\z'}else{'\A(?:applied|rejected)\z'}
+    }elseif($trace){'\A(?:clear|scenery|actor|rejected)\z'}else{'\A(?:damaged|no_damage|rejected)\z'}
     if($Receipt.result -isnot [string] -or $Receipt.result -cnotmatch $allowed -or
         ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason) -or
-        ($trace -and $Receipt.result -ceq 'rejected' -and ($Receipt.reason -ceq 'damage_unconfirmed' -or $Receipt.actor_token -ne 0))){throw 'Projectile result differs.'}
+        (($trace -or $piercing) -and $Receipt.result -ceq 'rejected' -and ($Receipt.reason -ceq 'damage_unconfirmed' -or $Receipt.actor_token -ne 0))){throw 'Projectile result differs.'}
+    $batch=$piercing -and $Receipt.result -cne 'rejected'
+    $keys=@('schema','run','event','active','seq','projectile','segment','result','reason','actor_token','contact','normal','actor','before','after')
+    # The combat logger adds these fields to every native event. They stay
+    # on the log side of the bridge, including for an empty contacts array.
+    foreach($name in 'timers_cancelled','lock_policy_active','lock_policy_restored','hit_ack'){if($Receipt.PSObject.Properties[$name]){$keys+=$name}}
+    if($batch){if($trace){$keys+='contacts'}else{$keys+='outcomes'}}
+    Assert-GameplayCombatKeys $Receipt $keys
     if($Receipt.result -cne 'rejected'){
-        $lengthSquared=0.;$along=0.;foreach($axis in @('x','y','z')){$d=$request.to.$axis-$request.from.$axis;$lengthSquared+=$d*$d;$along+=($Receipt.contact.$axis-$request.from.$axis)*$d}
-        $progress=$along/$lengthSquared;if($progress -lt -.01 -or $progress -gt 1.01){throw 'Projectile contact leaves its segment.'}
-        $offRay=0.;foreach($axis in @('x','y','z')){$closest=$request.from.$axis+$progress*($request.to.$axis-$request.from.$axis);$delta=$Receipt.contact.$axis-$closest;$offRay+=$delta*$delta}
-        if($offRay -gt .0025){throw 'Projectile contact is not on its segment.'}
+        $progress=Get-GameplayProjectileProgress $request $Receipt.contact
         $normalSquared=$Receipt.normal.x*$Receipt.normal.x+$Receipt.normal.y*$Receipt.normal.y+$Receipt.normal.z*$Receipt.normal.z
-        if(($Receipt.result -ceq 'clear' -and ([Math]::Abs($progress-1) -gt .01 -or $normalSquared -gt .00001)) -or
-            ($Receipt.result -cne 'clear' -and [Math]::Abs($normalSquared-1) -gt .05)){throw 'Projectile contact normal or clear endpoint differs.'}
+        if($batch -and $Receipt.result -cne 'scenery'){
+            # The console can round arguments to binary32 and Lua logs %.12g.
+            # The applied batch echoes the TRACE target even on a scenery hit.
+            foreach($axis in 'x','y','z'){
+                $end=$request.to.$axis;$rounded=[double][float]$end
+                if($Receipt.normal.$axis -ne 0 -or ($Receipt.contact.$axis -ne $end -and
+                    [Math]::Abs($Receipt.contact.$axis-$rounded) -gt 5.01e-12*[Math]::Abs($rounded))){throw 'Piercing endpoint differs.'}
+            }
+        }elseif(($Receipt.result -ceq 'clear' -and ([Math]::Abs($progress-1) -gt .01 -or $normalSquared -gt .00001)) -or
+                ($Receipt.result -cne 'clear' -and [Math]::Abs($normalSquared-1) -gt .05)){throw 'Projectile contact normal or clear endpoint differs.'}
+    }
+    if($batch){
+        if($Receipt.actor_token -ne 0){throw 'Piercing batch identifies a single actor.'}
+        if($trace){Assert-GameplayPiercingContacts $request $Receipt $track $progress}
+        else{Assert-GameplayPiercingOutcomes $request $Receipt}
     }
     $hasActor=$Receipt.result -ceq 'actor' -or $Receipt.result -cin @('damaged','no_damage') -or ($Receipt.result -ceq 'rejected' -and $Receipt.reason -ceq 'damage_unconfirmed')
     if($hasActor){
-        $a=$Receipt.actor;Assert-GameplayCombatKeys $a @('token','x','y','z','width','height','health','max_health','alive')
-        if(-not(Test-GameplayCombatToken $a.token) -or $a.token -ne $Receipt.actor_token -or $a.alive -isnot [bool] -or ($Receipt.result -ceq 'actor' -and -not $a.alive)){throw 'Projectile actor identity invalid.'}
-        foreach($field in @('x','y','z','width','height','health','max_health')){if(-not(Test-GameplayCombatNumber $a.$field)){throw 'Projectile actor numeric field invalid.'}}
-        if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 8 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Projectile actor bounds invalid.'}
+        Assert-GameplayProjectileActor $Receipt.actor ($Receipt.result -ceq 'actor')
+        if($Receipt.actor.token -ne $Receipt.actor_token){throw 'Projectile actor identity invalid.'}
     }elseif($null -ne $Receipt.actor){throw 'Unexpected projectile actor snapshot.'}
     if($Receipt.result -cin @('clear','scenery') -and $Receipt.actor_token -ne 0){throw 'Scenery/clear projectile response identifies an actor.'}
     if($request.operation -ceq 'impact' -and $hasActor -and $Receipt.actor_token -ne $request.actor_token){throw 'Projectile impact actor changed.'}
@@ -188,9 +309,10 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
         if($Receipt.result -cne 'rejected' -or $Receipt.reason -cne 'damage_unconfirmed'){throw 'Unexpected projectile health outcome.'}
         foreach($value in @($Receipt.before,$Receipt.after)){if($null -ne $value -and (-not(Test-GameplayCombatNumber $value) -or $value -lt 0 -or $value -gt 1000000)){throw 'Unconfirmed projectile health invalid.'}}
     }
-    $grantable=$trace -and $Receipt.result -ceq 'actor' -and !$request.PSObject.Properties['profile']
+    $grantable=$trace -and (($Receipt.result -ceq 'actor' -and !$request.PSObject.Properties['profile']) -or ($batch -and $Receipt.contacts.Count))
     if($grantable -and $State.TraceGrants.Count -ge 16){throw 'Projectile native-contact capacity exceeded.'}
     $reply=[ordered]@{operation=$request.operation;projectile=$request.projectile;segment=$request.segment;result=$Receipt.result;reason=$Receipt.reason;actor_token=$Receipt.actor_token;contact=$Receipt.contact;normal=$Receipt.normal;actor=$Receipt.actor;before=$Receipt.before;after=$Receipt.after}
+    if($batch){if($trace){$reply.contacts=$Receipt.contacts}else{$reply.outcomes=$Receipt.outcomes}}
     $id=$State.Identity;$value=[ordered]@{schema=1;kind='minecome_gameplay_projectiles_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=$pending.seq;utc_ms=$Now;request_utc_ms=$pending.utc_ms;reply=$reply}
     $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
     $published=$value|ConvertTo-Json -Depth 8 -Compress
@@ -208,14 +330,27 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
     if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
     if($trace){
-        $State.Trajectories[$request.projectile].Open=($grantable -or $Receipt.result -ceq 'clear')
+        $track.Open=($grantable -or $Receipt.result -ceq 'clear')
         $State.Traces++
-        if($Receipt.result -ceq 'clear'){$State.Trajectories[$request.projectile].Next=$request.segment+1}
-    }else{$State.Impacts++}
-    # A profiled contact informs vanilla item behavior only. Never convert
-    # its actor identity into authority to send GameplayProjectileImpact.
+        if(!$grantable -and $Receipt.result -ceq 'clear'){$track.Next=$request.segment+1}
+        if($batch){$State.Actors+=$Receipt.contacts.Count;$track.Scenery=$Receipt.result -ceq 'scenery'}
+    }else{
+        $State.Impacts++
+        if($batch){
+            $resume=!$track.Scenery
+            foreach($outcome in $Receipt.outcomes){
+                if($outcome.result -ceq 'damaged'){$State.Damaged++}
+                elseif($outcome.result -ceq 'rejected'){$State.Rejected++;$resume=$false}
+            }
+            if($resume){$track.Open=$true;$track.Next=$request.segment+1}
+        }
+    }
+    # Keep a detached prefix of eligible tokens. Thrown item profiles still
+    # carry no authority to send damage, even when an actor was reported.
     if($grantable){
-        $State.TraceGrants[$request.projectile]=[pscustomobject]@{Request=$request;Actor=$Receipt.actor_token;At=$Now}
+        $grant=@{Request=$request;Actor=$Receipt.actor_token;At=$Now}
+        if($batch){$grant.Tokens=@(foreach($entry in $Receipt.contacts){[long]$entry.actor.token})}
+        $State.TraceGrants[$request.projectile]=[pscustomobject]$grant
     }else{$State.TraceGrants.Remove($request.projectile)}
     switch -CaseSensitive ($Receipt.result){'scenery'{$State.Scenery++};'actor'{$State.Actors++};'damaged'{$State.Damaged++};'rejected'{$State.Rejected++}}
 }

@@ -479,7 +479,10 @@ public final class GameplayCombatFixture {
         // Aim inward from the observed position; never move the player or extend
         // terrain simply to make this isolated ranged fixture fit.
         var inward=new Vec3d(-s.position().x,0,-s.position().z);
-        forward=inward.lengthSquared()>.01?inward.normalize():new Vec3d(1,0,0);
+        // At the exact centre (or after a few cm of recoil), a +X shot
+        // floors to cell +3 and loses the margin for the three-wide wall.
+        // Use an interior diagonal for that case. Preserve the range.
+        forward=inward.lengthSquared()>.01?inward.normalize():new Vec3d(1,0,1).normalize();
         bowWall=BlockPos.ofFloored(s.position().add(forward.multiply(3)));
         if(!movement.surface().containsFeet(bowWall.getX()+.5,bowWall.getZ()+.5,1.1))throw new IllegalStateException("Ranged backstop outside captured coverage");
     }

@@ -1,6 +1,6 @@
 -- Standalone native API simulations: no actual-game claim.
 local clock,logs,timers,next_timer,damage_calls,ray_hits,entities=0,{}, {},0,0,{},{}
-local last_ray,on_ray
+local last_ray,last_mask,on_ray
 local lock_names={'wh_cs_playermaxopponentdistancetolock','wh_cs_playermaxopponentdistancetounlock','wh_cs_playerunlocktimeout'}
 local defaults={4,7,3};local cvars,writes={},{};local cvar_behavior
 for i,name in ipairs(lock_names)do cvars[name]=defaults[i]end
@@ -32,7 +32,7 @@ System.SetCVar=function(name,value)
 end
 Script={SetTimerForFunction=function(ms,name,data)next_timer=next_timer+1;timers[next_timer]={name=name,data=data};return next_timer end,KillTimer=function(id)timers[id]=nil end}
 Physics={RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
- last_ray=direction
+ last_ray=direction;last_mask=mask
  require_true(skip1==player.id and skip2~=player.id,'ray excluded wrong entities')
  if on_ray then on_ray()end
  for i,h in ipairs(ray_hits)do out[i]=h end;return #ray_hits
@@ -387,6 +387,168 @@ do
  end
  require_true(damage_calls==before and a.health==100,'repeated throws damaged a native actor');finish()
 end
+-- Piercing keeps vanilla's actor ordering, hit allowance and final discard
+-- collision. A successful native trace need not imply a hit in Minecraft.
+do
+ local function sweep(seq,profile,segment,from,to,...)
+  return MineCome.GameplayProjectileTrace(run,seq,arrow,segment or 1,0,from or 0,1.6,0,to or 3,1.6,profile or 'pierce1',...)
+ end
+ local function apply(seq,packed,profile,segment,...)
+  return MineCome.GameplayProjectileImpact(run,seq,arrow,segment or 1,0,0,profile or 'pierce1',packed,...)
+ end
+ local function receipt(event,result)
+  local line=projectile_receipt('projectile_'..event,result)
+  require_true(line:find('"event":"projectile_'..event..'","result":"'..result..'"',1,true) and
+   line:find('"actor_token":0,"actor":null,"before":null,"after":null',1,true),'wrong top-level piercing receipt')
+  require_true((line:find('"contacts":',1,true)~=nil)==(event=='trace' and result~='rejected') and
+   (line:find('"outcomes":',1,true)~=nil)==(result=='applied'),'piercing arrays in wrong receipt')
+  return line
+ end
+ local function check_contacts(result,expected)
+  local line=receipt('trace',result);local ids={}
+  for id in line:gmatch('"actor":{"token":(%d+)')do ids[#ids+1]=id end
+  require_true(table.concat(ids,',')==expected,'wrong ordered contacts: '..line)
+  if expected==''then require_true(line:find('"contacts":[]',1,true),'empty contacts omitted')end
+  return line
+ end
+ local function wall(y)return {dist=y,pos={x=0,y=y,z=1.6},normal={x=0,y=-1,z=0}}end
+ local function flight()return MineCome._gameplay_combat.active.projectiles[arrow]end
+ -- A missing, zero, composite or absent-from-ent_all living mask must fail
+ -- closed. Ordinary projectiles continue to use the original full mask.
+ for _,bit in ipairs({false,0,3,8})do
+  ent_living=bit or nil;entities={npc(1,1)};start();last_ray=nil;sweep(1)
+  require_true(receipt('trace','rejected'):match('scenery_unknown') and not last_ray,'unknown physics mask passed')
+  trace(2);require_true(receipt('trace','rejected'):match('projectile_finished'),'failed piercing launch rearmed');finish()
+ end
+ ent_living=2
+ entities={};start();trace(1);require_true(last_mask==ent_all and not projectile_receipt('projectile_trace','clear'):match('contacts'),'ordinary mask or shape changed');finish()
+ local first,second,third=npc(4,1),npc(1,2),npc(2,2.8);local dead=npc(3,.8);dead.dead=true
+ second.health=500;second.max_health=500;entities={second};start();sample(1)
+ entities={second,third,first,dead,first,player,{id=55}};before=damage_calls
+ local rays=0;on_ray=function()rays=rays+1 end
+ require_true(sweep(1),'piercing launch failed')
+ local line=check_contacts('clear','2,1,3')
+ require_true(last_mask==5 and math.abs(flight().collision.contacts[1].point.y-.4)<.000001 and
+  line:find('"contact":{"x":0,"y":3,"z":1.6}',1,true) and damage_calls==before,'wrong piercing mask, margin or endpoint')
+ require_true(sweep(1) and logs[#logs]==line and rays==1 and not sweep(1,'pierce2'),'duplicate piercing trace changed')
+ local packed='2:0.25;1:1e-1'
+ require_true(apply(2,packed),'piercing impact failed');line=receipt('impact','applied')
+ require_true(line:find('"contact":{"x":0,"y":3,"z":1.6},"normal":{"x":0,"y":0,"z":0}',1,true) and
+  line:find('"outcomes":[{"actor_token":2,"result":"damaged","reason":"","before":100,"after":75},{"actor_token":1,"result":"damaged","reason":"","before":500,"after":450}]',1,true),'ordered normalized outcomes differ')
+ require_true(first.health==75 and second.health==450 and third.health==100 and damage_calls==before+2 and rays==3,'wrong piercing hits or no revalidation')
+ require_true(apply(2,packed) and logs[#logs]==line and rays==3 and not apply(2,'2:0.5') and not apply(2,packed,nil,nil,nil),'duplicate impact changed');on_ray=nil
+ first.pos.y=3.6;second.pos.y=4;third.pos.y=4.4;entities={first,second,third,npc(5,5)}
+ MineCome.GameplayMovementCombatView=function()error('continued piercing used current eye')end
+ sweep(3,'pierce1',2,3,6);check_contacts('clear','3');MineCome.GameplayMovementCombatView=view_get
+ apply(4,'3:0.5','pierce1',2);receipt('impact','rejected')
+ require_true(flight().done and third.health==100 and damage_calls==before+2,'per-flight maximum reset or prior actors hit twice');finish()
+ -- At level IV six contacts fit the native log. Equal distances break by
+ -- raw ID, five setters are allowed, and a confirmed no-op also spends a hit.
+ entities={};for i=8,1,-1 do entities[#entities+1]=npc(i,1.5)end
+ entities[6].soul.DealDamage=function()damage_calls=damage_calls+1 end
+ start();before=damage_calls;sweep(1,'pierce4');check_contacts('clear','1,2,3,4,5,6')
+ for i,row in ipairs(flight().collision.contacts)do require_true(row.actor.raw==i,'unstable piercing tie break')end
+ apply(2,'1:0.1;2:0.1;3:0.1;4:0.1;5:0.1','pierce4');line=receipt('impact','applied')
+ require_true(damage_calls==before+5 and line:find('"actor_token":3,"result":"no_damage","reason":"","before":100,"after":100',1,true),'no-damage outcome or full batch failed')
+ entities={};sweep(3,'pierce4',2,3,6);check_contacts('clear','');finish()
+ -- Scenery suppresses every actor at or behind it. A nearer Minecraft
+ -- collision can reduce the actual native batch to a strict prefix.
+ first,second,third=npc(1,1),npc(2,1.6),npc(3,2.6);entities={third,second,first}
+ ray_hits={wall(2.4),wall(2)};start();sweep(1,'pierce2');line=check_contacts('scenery','1,2')
+ require_true(line:find('"contact":{"x":0,"y":2,"z":1.6}',1,true) and not flight().done,'wall lost held contacts')
+ apply(2,'1:0.25','pierce2');line=receipt('impact','applied')
+ require_true(line:find('"contact":{"x":0,"y":3,"z":1.6}',1,true) and flight().done and first.health==75 and second.health==100 and third.health==100,'scenery impact did not close at original endpoint')
+ sweep(3,'pierce2',2,3,6);receipt('trace','rejected');finish()
+ ray_hits={wall(.2)};start();sweep(1);check_contacts('scenery','');require_true(flight().done,'empty wall held grant');ray_hits={};finish()
+ -- Even with unspent allowance a hit actor is excluded from future
+ -- segments. A later launch may retire a grant that Minecraft never used.
+ first=npc(1,2.9);entities={first};start();sample(1);sweep(1,'pierce3');apply(2,'1:0.1','pierce3')
+ entities={};for seq=2,33 do sample(seq)end
+ entities={first,npc(2,4.5)};sample(34);sweep(3,'pierce3',2,3,6);check_contacts('clear','3')
+ require_true(MineCome.GameplayProjectileTrace(run,4,string.rep('c',32),1,0,0,1.6,0,3,1.6,'pierce2',nil,nil,nil,arrow),'piercing retirement failed')
+ check_contacts('clear','2');require_true(flight().done,'abandoned grant still live')
+ apply(5,'3:0.1','pierce3',2);receipt('impact','rejected');require_true(entities[2].health==100,'retired grant spent');finish()
+ for _,bad in ipairs({'pierce0','pierce5','pierce01','Pierce1','pierce1 '})do
+  entities={};start();sweep(1,bad);require_true(receipt('trace','rejected'):match('invalid_profile'),'invalid piercing level admitted');finish()
+ end
+ start();sweep(1,'pierce1',1,0,3,0,0,0);require_true(receipt('trace','rejected'):match('invalid_motion'),'piercing inherited throw motion');finish()
+ start();sweep(1,'pierce1',1,0,-3);require_true(receipt('trace','rejected'):match('launch_changed'),'backward piercing launch admitted');finish()
+ start();sweep(1);check_contacts('clear','');sweep(2,'pierce2',2,3,6);require_true(receipt('trace','rejected'):match('profile_changed'),'piercing level changed in flight');finish()
+ entities={npc(1,1)};entities[1].GetWorldBBox=nil;start();sweep(1);require_true(receipt('trace','rejected'):match('actors_unknown'),'unreadable living body ignored');finish()
+ entities={npc(1,1),npc(2,2),npc(3,2.5)};before=damage_calls
+ for _,bad in ipairs({'','1:0','1:-1','1:50.01','1:1e999','1:NaN','1:0.1;','1:0.1;2:0','2:0.1','2:0.1;1:0.1','1:0.1;1:0.1','1:0.1;3:0.1','1:0.1;2:0.1;3:0.1',string.rep('0',513)})do
+  start();sweep(1);apply(2,bad);receipt('impact','rejected');apply(3,'1:0.25');receipt('impact','rejected')
+  require_true(flight().done and damage_calls==before,'bad batch changed health or preserved a grant');finish()
+ end
+ for _,fault in ipairs({'stale','level','segment','suffix','motion','token','fraction','plain','skip','ordinary'})do
+  start();if fault=='ordinary'then trace(1)else sweep(1)end
+  if fault=='stale'then clock=clock+.301;apply(2,'1:0.25')
+  elseif fault=='level'then apply(2,'1:0.25','pierce4')
+  elseif fault=='segment'then apply(2,'1:0.25','pierce1',2)
+  elseif fault=='suffix'then apply(2,'1:0.25',nil,nil,nil,nil,1);require_true(not apply(2,'1:0.25',nil,nil,nil,nil,2),'changed duplicate hidden after suffix holes')
+  elseif fault=='motion'then apply(2,'1:0.25',nil,nil,0,0)
+  elseif fault=='token'then MineCome.GameplayProjectileImpact(run,2,arrow,1,1,0,'pierce1','1:0.25')
+  elseif fault=='fraction'then MineCome.GameplayProjectileImpact(run,2,arrow,1,0,.25,'pierce1','1:0.25')
+  elseif fault=='plain'then impact(2)
+  elseif fault=='skip'then sweep(2,'pierce1',2,3,6)
+  else apply(2,'1:0.25')end
+  receipt(fault=='skip' and 'trace' or 'impact','rejected')
+  require_true(flight().done and damage_calls==before,'invalid piercing request survived: '..fault);finish()
+ end
+ -- Walking a few centimetres during the round trip is fine only when
+ -- the same actor is still first and the new entry is close to the old one.
+ for _,travel in ipairs({.10,.16})do
+  first=npc(6,1);entities={first};start();sweep(1);check_contacts('clear','1')
+  clock=clock+.09;first.pos.y=first.pos.y+travel
+  apply(2,'1:0.25');receipt('impact','applied')
+  require_true(first.health==(travel<.15 and 75 or 100),'moving piercing target tolerance differs')
+  finish()
+ end
+ -- A setter can alter a later target or throw after mutating. Never replay
+ -- the successful prefix, and never invoke a setter beyond the first failure.
+ for _,fault in ipairs({'dead','moved','replacement','during_ray','new_actor','wall','bad_ray','expiry','setter','invalid_health'})do
+  first,second,third=npc(1,1),npc(2,2),npc(3,2.8);entities={first,second,third};start();before=damage_calls
+  sweep(1,'pierce2');local expected='target_changed';local original=first.soul.DealDamage
+  function first.soul:DealDamage(...)
+   original(self,...)
+   if fault=='dead'then second.dead=true
+   elseif fault=='moved'then second.pos.x=.7
+   elseif fault=='replacement'then entities[2]=npc(2,2)
+   elseif fault=='during_ray'then on_ray=function()entities[2]=npc(2,2)end
+   elseif fault=='new_actor'then entities[4]=npc(4,1.3)
+   elseif fault=='wall'then ray_hits={wall(1.1)};expected='occluded'
+   elseif fault=='bad_ray'then ray_hits={wall(1)};ray_hits[1].normal.y=2;expected='scenery_unknown'
+   elseif fault=='expiry'then clock=clock+.301;expected='stale_impact'
+   elseif fault=='invalid_health'then
+    expected='damage_unconfirmed'
+    function second.soul:DealDamage()damage_calls=damage_calls+1;second.health=-1 end
+   elseif fault=='setter'then
+    expected='damage_unconfirmed'
+    function second.soul:DealDamage(_,amount)damage_calls=damage_calls+1;second.health=second.health-amount;error('changed then failed')end
+   end
+  end
+  packed='1:0.25;2:0.25;3:0.25';apply(2,packed,'pierce2');line=receipt('impact','applied');ray_hits={};on_ray=nil
+  require_true(line:find('"actor_token":2,"result":"rejected","reason":"'..expected..'"',1,true) and
+   line:find('"actor_token":3,"result":"rejected","reason":"prior_rejected","before":null,"after":null',1,true),'incorrect partial failure: '..line)
+  require_true(apply(2,packed,'pierce2') and logs[#logs]==line,'partial receipt not replayed')
+  apply(3,packed,'pierce2');receipt('impact','rejected')
+  if fault=='invalid_health'then require_true(line:find('"reason":"damage_unconfirmed","before":100,"after":null',1,true),'invalid health leaked into receipt')end
+  local remaining=fault=='setter' and 75 or fault=='invalid_health' and -1 or 100
+  require_true(flight().done and first.health==75 and second.health==remaining and third.health==100 and damage_calls==before+(remaining==100 and 1 or 2),'partial batch replayed or continued: '..fault);finish()
+ end
+ -- Force collection both while assembling and while holding a long grant.
+ entities={};start()
+ for seq=1,32 do
+  entities={};for i=1,(seq==32 and 6 or 8)do entities[i]=npc(1000+seq*10+i,i+1)end
+  sample(seq)
+ end
+ local group={};for i=1,6 do group[i]=npc(i,1+i*.2)end
+ entities=group;sweep(1,'pierce4');check_contacts('clear','255,256,257,258,259,260')
+ for seq=33,60 do entities={};for i=1,8 do entities[i]=npc(1000+seq*10+i,i+1)end;sample(seq)end
+ entities=group;apply(2,'255:0.1;256:0.1;257:0.1;258:0.1;259:0.1','pierce4');receipt('impact','applied')
+ for i=1,6 do require_true(group[i].health==(i==6 and 100 or 90),'registry lost a piercing contact')end
+ finish();ent_living=nil
+end
 -- TNT prepares native exposure around a remote centre, then commits actual
 -- vanilla damage. Neither phase may consult the player's current melee eye.
 local explosion,owner=string.rep('b',32),string.rep('c',32)
@@ -521,4 +683,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon and thrown trajectories, TNT blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Piercing and thrown trajectories, TNT blast prepare/commit (simulated engine)')

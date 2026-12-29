@@ -27,14 +27,20 @@ public final class GameplayMode {
     /** The isolated throwing scenario uses the live trace protocol. It has
      * no actors and cannot acknowledge a damage transaction. */
     public static boolean throwingScenario(Properties properties){
+        return controlledRange(properties)&&
+                Set.of("pearl","pearl-reopen","throwing","target","range").contains(properties.getProperty("minecome.gameplayFixture",""));
+    }
+    public static boolean piercingScenario(Properties properties){
+        return controlledRange(properties)&&"piercing".equals(properties.getProperty("minecome.gameplayFixture"));
+    }
+    private static boolean controlledRange(Properties properties){
         return "true".equals(properties.getProperty("minecome.gameplay"))&&
                 "true".equals(properties.getProperty("minecome.gameplayStandalone"))&&
                 "true".equals(properties.getProperty("minecome.gameplayCombat"))&&
-                "true".equals(properties.getProperty("minecome.gameplayWorldBlocks"))&&
-                Set.of("pearl","pearl-reopen","throwing","target","range").contains(properties.getProperty("minecome.gameplayFixture",""));
+                "true".equals(properties.getProperty("minecome.gameplayWorldBlocks"));
     }
     public static boolean projectileFixtureEnabled(Properties properties){return bowFixtureEnabled(properties)&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileFixture","false"));}
-    public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&
+    public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||piercingScenario(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&!Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"));}
     public static void requireExclusive(Properties properties){
         survivalStart(properties);

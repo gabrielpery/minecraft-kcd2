@@ -22,6 +22,10 @@ Use `/minecome mark home`, `/minecome track home` and
 [Wooden signs](GAMEPLAY_SESSION.md#signs) use the regular Minecraft
 editor. Press Escape to save your text.
 
+[Piercing I–IV](GAMEPLAY_SESSION.md#piercing) passed the standalone
+Minecraft range and the simulated native exchange. Check the living-body
+mask with live KCD2 when memory allows.
+
 [Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
 
 [Concrete powder](GAMEPLAY_SESSION.md#concrete-powder) falls and hardens in water.

@@ -138,7 +138,7 @@ function Test-TraceProfile([string]$Name){
         $bad=$contact.PSObject.Copy();$bad.$key=$true;Refuses {Accept-GameplayProjectileReceipt $s $bad ($now+15)}
         $bad.$key=([string]$contact.$key)+[char]0;Refuses {Accept-GameplayProjectileReceipt $s $bad ($now+15)}
     }
-    foreach($key in 'profile','motion'){
+    foreach($key in 'profile','motion','targets','contacts','outcomes'){
         $bad=$contact.PSObject.Copy();$bad|Add-Member -NotePropertyName $key -NotePropertyValue $Name
         Refuses {Accept-GameplayProjectileReceipt $s $bad ($now+15)}
     }
@@ -177,6 +177,163 @@ function Test-RefusedThrow{
     $document.seq=2;$document.utc_ms=$now+5
     Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+5)}
     $r.Remove('profile');Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+5)}
+    Stop-GameplayProjectilesHost $s
+}
+function New-PiercingTrace([int[]]$Tokens,[string]$Result='clear'){
+    $reply=Receipt $Result
+    $reply.contact.y=$request.to.y
+    if($Result -ceq 'scenery'){$reply.contact.y-=.25;$reply.normal.y=-1.}
+    $entries=@();$y=$request.from.y
+    foreach($token in $Tokens){
+        $y+=.4;$hit=New-ActorContact
+        $hit.actor.token=$token;$hit.actor.y=$y;$hit.contact.y=$y
+        $entries+=[pscustomobject]@{actor=$hit.actor;contact=$hit.contact}
+    }
+    $reply|Add-Member -NotePropertyName contacts -NotePropertyValue $entries
+    return $reply
+}
+function New-PiercingTarget([int]$Token){
+    [pscustomobject]@{actor_token=$Token;damage_mc=5.;damage_fraction=.25}
+}
+function New-PiercingOutcome([int]$Token){
+    [pscustomobject]@{actor_token=$Token;result='damaged';reason='';before=100.;after=75.}
+}
+function New-PiercingDocument([string]$Name){
+    $doc=[ordered]@{}
+    foreach($key in $script:document.Keys){$doc[$key]=$script:document[$key]}
+    $doc.seq=1;$doc.utc_ms=$now
+    $doc.request=[ordered]@{operation='trace';profile=$Name;projectile='5'*32;segment=1;from=@{x=120.;y=2040.;z=57.6};to=@{x=120.;y=2043.;z=57.6};actor_token=0;damage_mc=0.;damage_fraction=0.}
+    return $doc
+}
+function Test-PiercingGrant{
+    $s=New-GameplayProjectilesState $id $dir
+    $document=New-PiercingDocument 'pierce1';$request=$document.request;$bolt=$request.projectile
+    foreach($bad in 'pierce0','pierce5','pierce01','Pierce1','pierce1 ',"pierce1$([char]10)","pierce$([char]0)1","pierce1');"){
+        $request.profile=$bad;Refuse-RequestFile
+    }
+    $request.profile='pierce1';$request.motion=@{x=0;y=0;z=0};Refuse-RequestFile;$request.Remove('motion')
+    $request.targets=@();Refuse-RequestFile;$request.Remove('targets')
+    Write-Request
+    Require ((Get-GameplayProjectileCommands $s $now).Equals("MineCome.GameplayProjectileTrace('$($id.Run)',1,'$bolt',1,120,2040,57.6,120,2043,57.6,'pierce1')")) 'Piercing launch command differs.'
+    foreach($bad in @((Receipt),(New-ActorContact),(New-PiercingTrace (1..4)),(New-PiercingTrace @(1,1)))){
+        Refuses {Accept-GameplayProjectileReceipt $s $bad ($now+1)}
+    }
+    $trace=New-PiercingTrace (1..3);$first=$trace.contacts[0]
+    $first.actor.alive=$false;Refuses {Accept-GameplayProjectileReceipt $s $trace ($now+1)};$first.actor.alive=$true
+    $first.contact.x=120.001;Refuses {Accept-GameplayProjectileReceipt $s $trace ($now+1)};$first.contact.x=120.
+    $first.contact.y=2039.999;Refuses {Accept-GameplayProjectileReceipt $s $trace ($now+1)};$first.contact.y=2040.4
+    $first.contact.y++;Refuses {Accept-GameplayProjectileReceipt $s $trace ($now+1)};$first.contact.y--
+    $trace.actor_token=1;Refuses {Accept-GameplayProjectileReceipt $s $trace ($now+1)};$trace.actor_token=0
+    $trace|Add-Member -NotePropertyMembers @{timers_cancelled=$false;lock_policy_active=$true;lock_policy_restored=$false;hit_ack=0}
+    $trace=$trace|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json -Depth 6
+    Accept-GameplayProjectileReceipt $s $trace ($now+1);Accept-GameplayProjectileReceipt $s $trace ($now+2)
+    $trace.contacts[0].actor.token=9
+    $track=$s.Trajectories[$bolt]
+    Require ($track.Open -and !$track.Next -and $s.Actors -eq 3 -and $s.TraceGrants.Count -eq 1 -and
+        $s.LastReply.reply.contacts[0].actor.token -eq 1 -and !$s.LastReply.reply.PSObject.Properties['hit_ack']) 'Piercing grant or detached contact evidence differs.'
+    $document.seq=2;$request.segment=2;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+3)}
+    $request.segment=1;$request.operation='impact';Refuse-RequestFile
+    $one=New-PiercingTarget 1;$two=New-PiercingTarget 2;$two.damage_mc=10.;$two.damage_fraction=.5
+    foreach($bad in @($null,$one,@(),@($one,$one),@($one,$two,(New-PiercingTarget 3)),@(@{actor_token=1;damage_mc=5.;damage_fraction=.25;extra=1}))){
+        $request.targets=$bad;Refuse-RequestFile
+    }
+    $request.targets=@($one)
+    foreach($key in 'actor_token','damage_mc','damage_fraction'){
+        $value=$one.$key
+        foreach($bad in $null,$false,0,-1,10000001,[string]$value){$one.$key=$bad;Refuse-RequestFile}
+        $one.$key=$value
+        $request[$key]=$value;Refuse-RequestFile;$request[$key]=0
+    }
+    $one.damage_fraction=.251;Refuse-RequestFile;$one.damage_fraction=.25
+    $request.retired=@('a'*32);Refuse-RequestFile;$request.Remove('retired')
+    $request.motion=@{x=0;y=0;z=0};Refuse-RequestFile;$request.Remove('motion')
+    $request.Remove('profile');Refuse-RequestFile
+    $request.profile='pierce2';Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+3)}
+    $request.profile='pierce1';$request.from.x+=.01;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+3)};$request.from.x=120.
+    $request.targets=@($two,$one);Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+3)}
+    $request.targets=@($two);Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+3)}
+    $request.targets=@($one);Write-Request
+    Require ((Get-GameplayProjectileCommands $s ($now+3)).Equals("MineCome.GameplayProjectileImpact('$($id.Run)',2,'$bolt',1,0,0,'pierce1','1:0.25')") -and
+        !$s.TraceGrants.Count -and !$track.Open -and (Get-GameplayProjectileCommands $s ($now+4)) -ceq '') 'Piercing prefix was not consumed exactly once.'
+    $applied=Receipt 'applied';Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+5)}
+    $applied|Add-Member -NotePropertyName outcomes -NotePropertyValue @((New-PiercingOutcome 1))
+    $applied.contact.y-=.001;Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+5)};$applied.contact.y=2043.
+    $applied.normal.y=.001;Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+5)};$applied.normal.y=0.
+    $applied.outcomes[0].actor_token=2;Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+5)};$applied.outcomes[0].actor_token=1
+    $applied.outcomes[0].after=101.;Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+5)};$applied.outcomes[0].after=75.
+    $applied.contact.z=57.5999984741 # %.12g of the console's binary32 destination
+    Accept-GameplayProjectileReceipt $s $applied ($now+5);Accept-GameplayProjectileReceipt $s $applied ($now+6)
+    $applied.outcomes[0].after=1.
+    Require ($track.Open -and $track.Next -eq 2 -and $s.Impacts -eq 1 -and $s.Damaged -eq 1 -and
+        $s.LastImpact.reply.outcomes -is [Array] -and $s.LastImpact.reply.outcomes[0].after -eq 75.) 'Clear Piercing impact did not advance once.'
+    $document.seq=3;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+7)}
+    $request.operation='trace';$request.Remove('targets');$request.segment=2;$request.from.y=2043.;$request.to.y=2046.
+    Write-Request;$null=Get-GameplayProjectileCommands $s ($now+7)
+    Refuses {Accept-GameplayProjectileReceipt $s (New-PiercingTrace @(1)) ($now+8)}
+    Refuses {Accept-GameplayProjectileReceipt $s (New-PiercingTrace (2..4)) ($now+8)}
+    $wall=New-PiercingTrace @(2,3) 'scenery';$wall.contact.y=2043.75
+    Refuses {Accept-GameplayProjectileReceipt $s $wall ($now+8)}
+    $wall.contact.y=2045.;Accept-GameplayProjectileReceipt $s $wall ($now+8)
+    Require ($track.Open -and !$track.Next -and $s.LastScenery.reply.contacts.Count -eq 2) 'Scenery lost the nearer Piercing grant.'
+    $document.seq=4;$request.operation='impact';$request.targets=@($two,(New-PiercingTarget 3));Write-Request
+    Refuses {Get-GameplayProjectileCommands $s ($now+9)}
+    $request.targets=@($two);Write-Request;$null=Get-GameplayProjectileCommands $s ($now+9)
+    $applied=Receipt 'applied';$applied.contact.y=2046.;$outcome=New-PiercingOutcome 2;$outcome.result='no_damage';$outcome.after=100.
+    $applied|Add-Member -NotePropertyName outcomes -NotePropertyValue @($outcome)
+    Accept-GameplayProjectileReceipt $s $applied ($now+10)
+    Require (!$track.Open -and !$track.Next -and !$s.TraceGrants.Count -and $s.Damaged -eq 1 -and $s.Impacts -eq 2 -and $s.Scenery -eq 1) 'Wall did not end Piercing after a no-damage outcome.'
+    $request.operation='trace';$request.Remove('targets');$request.segment=3;$document.seq=5;Write-Request
+    Refuses {Get-GameplayProjectileCommands $s ($now+11)}
+    Stop-GameplayProjectilesHost $s
+}
+function Test-PiercingEnd{
+    $s=New-GameplayProjectilesState $id $dir
+    $document=New-PiercingDocument 'pierce4';$request=$document.request;$bolt=$request.projectile
+    Write-Request;$null=Get-GameplayProjectileCommands $s $now
+    $trace=New-PiercingTrace (1..6)
+    Accept-GameplayProjectileReceipt $s $trace ($now+1)
+    Require ($s.LastReply.reply.contacts.Count -eq 6 -and ([IO.FileInfo]$s.HostFile).Length -lt 8192) 'Piercing IV overflow contact was lost.'
+    $document.seq=2;$request.operation='impact';$request.targets=@(1..5|ForEach-Object {New-PiercingTarget $_});Write-Request
+    $culture=[Globalization.CultureInfo]::CurrentCulture
+    try{
+        [Globalization.CultureInfo]::CurrentCulture=[Globalization.CultureInfo]::GetCultureInfo('fr-FR')
+        $command=Get-GameplayProjectileCommands $s ($now+2)
+    }finally{[Globalization.CultureInfo]::CurrentCulture=$culture}
+    Require ($command.EndsWith(",1,0,0,'pierce4','1:0.25;2:0.25;3:0.25;4:0.25;5:0.25')")) 'Piercing sequence localized or reordered.'
+    $applied=Receipt 'applied';$applied|Add-Member -NotePropertyName outcomes -NotePropertyValue @()
+    Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+3)}
+    $applied.outcomes=@(1..5|ForEach-Object {New-PiercingOutcome $_})
+    $second=$applied.outcomes[1];$second.result='rejected';$second.reason='damage_unconfirmed';$second.after=$null
+    Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+3)}
+    foreach($skipped in $applied.outcomes[2..4]){
+        $skipped.result='rejected';$skipped.reason='prior_rejected';$skipped.before=$null;$skipped.after=$null
+    }
+    $second.reason='target_changed';Refuses {Accept-GameplayProjectileReceipt $s $applied ($now+3)};$second.reason='damage_unconfirmed'
+    Accept-GameplayProjectileReceipt $s $applied ($now+3)
+    Require ($s.Rejected -eq 4 -and $s.Damaged -eq 1 -and $s.Impacts -eq 1 -and !$s.Trajectories[$bolt].Open -and
+        !$s.TraceGrants.Count -and $s.LastImpact.reply.outcomes[1].before -eq 100.) 'Partial failure reopened the bolt or lost ambiguous damage evidence.'
+    $document.seq=3;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+4)}
+    $request.operation='trace';$request.Remove('targets');Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+4)}
+
+    $old='6'*32;$request.projectile=$old;$request.profile='pierce2';Write-Request;$null=Get-GameplayProjectileCommands $s ($now+4)
+    Accept-GameplayProjectileReceipt $s (New-PiercingTrace @(1) 'scenery') ($now+5)
+    $document.seq=4;$request.projectile='7'*32;$request.retired=@($old);$request.profile='pierce3';Write-Request
+    Require ((Get-GameplayProjectileCommands $s ($now+6)).EndsWith(",'pierce3',nil,nil,nil,'$old')") -and
+        !$s.Trajectories[$old].Open -and !$s.TraceGrants.Count) 'Intercepted Piercing bolt retained a grant.'
+    Accept-GameplayProjectileReceipt $s (New-PiercingTrace @()) ($now+7)
+    Require ($s.LastReply.reply.contacts -is [Array] -and !$s.LastReply.reply.contacts.Count -and
+        $s.Trajectories[$request.projectile].Next -eq 2) 'Empty Piercing contacts were lost or blocked a clear flight.'
+    $request.Remove('retired');$request.segment=2;$request.from.y=2043.;$request.to.y=2046.;$document.seq=5;Write-Request
+    $null=Get-GameplayProjectileCommands $s ($now+8)
+    Accept-GameplayProjectileReceipt $s (New-PiercingTrace @(8)) ($now+9)
+    $document.seq=6;$request.operation='impact';$request.targets=@((New-PiercingTarget 8));Write-Request
+    $null=Get-GameplayProjectileCommands $s ($now+10)
+    $denied=Receipt 'rejected';$denied.reason='stale_impact'
+    $bad=$denied.PSObject.Copy();$bad|Add-Member -NotePropertyName outcomes -NotePropertyValue @()
+    Refuses {Accept-GameplayProjectileReceipt $s $bad ($now+11)}
+    Accept-GameplayProjectileReceipt $s $denied ($now+11)
+    Require (!$s.Trajectories[$request.projectile].Open -and !$s.TraceGrants.Count -and $s.Rejected -eq 5 -and
+        !$s.LastImpact.reply.PSObject.Properties['outcomes']) 'Stale Piercing impact reopened the bolt or enlarged the rejection schema.'
     Stop-GameplayProjectilesHost $s
 }
 function Test-InterleavedTrace{
@@ -277,7 +434,9 @@ try{
  Test-RefusedThrow
  Test-InterleavedTrace
  Test-GameplayProjectileRetirement
- "PASS projectile host: $checks strict identity/payload/profile/motion/immutability/ack/contact/damage/cleanup checks (no game/network)"
+ Test-PiercingGrant
+ Test-PiercingEnd
+ "PASS projectile host: $checks strict identity/payload/profile/motion/immutability/ack/contact/Piercing/damage/cleanup checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-projectiles-*'){throw 'Unexpected projectile test cleanup directory.'}

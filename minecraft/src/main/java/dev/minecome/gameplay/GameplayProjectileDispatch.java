@@ -18,6 +18,7 @@ final class GameplayProjectileDispatch {
         Request request;
         Reply reply;
         final long offered;
+        boolean advanceOnImpact;
         Slot(Request request,long offered){this.request=request;this.offered=offered;}
     }
     private final Map<String,Slot> slots=new HashMap<>();
@@ -39,9 +40,15 @@ final class GameplayProjectileDispatch {
             throw new IllegalStateException("Duplicate, numbered or excess projectile request");
         var slot=new Slot(plan,nano);
         if(plan.operation().equals("impact")){
-            if(!permits(id,plan.segment(),plan.token())||!plan.from().equals(contact.request.from())||
-                    !plan.to().equals(contact.request.to()))
+            if(contact==null||!plan.from().equals(contact.request.from())||!plan.to().equals(contact.request.to()))
                 throw new IllegalStateException("Projectile impact has no active trace");
+            if(!plan.targets().isEmpty()){
+                if(!plan.profile().equals(contact.request.profile()))throw new IllegalStateException("Piercing level changed");
+                for(int i=0;i<plan.targets().size();i++)
+                    if(!permitsPiercing(id,plan.segment(),i,plan.targets().get(i).token()))
+                        throw new IllegalStateException("Piercing impact changed contact order");
+                slot.advanceOnImpact=contact.reply.result().equals("clear");
+            }else if(!permits(id,plan.segment(),plan.token()))throw new IllegalStateException("Projectile contact differs");
             contact=null;
             waiting.addFirst(slot);
         }else{
@@ -62,7 +69,7 @@ final class GameplayProjectileDispatch {
         var p=slot.request;
         boolean launch=p.segment()==1&&p.operation().equals("trace");
         slot.request=new Request(++sequence,utc,p.operation(),p.projectile(),p.segment(),
-                p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion(),launch?List.copyOf(retired):List.of());
+                p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion(),launch?List.copyOf(retired):List.of(),p.targets());
         if(launch)retired.clear();
         open.remove(p.projectile()); // this request consumes the previous grant
         sending=slot;
@@ -75,13 +82,14 @@ final class GameplayProjectileDispatch {
         verify(request,reply,utc);
         var slot=sending;sending=null;
         var id=request.projectile();
-        if(reply.result().equals("clear")||reply.result().equals("actor")&&request.profile()==null)
-            open.add(id);
+        boolean contacts=reply.batch()!=null&&!reply.batch().contacts().isEmpty();
+        if(reply.result().equals("clear")||reply.result().equals("actor")&&request.profile()==null||contacts||
+                slot.advanceOnImpact&&reply.batch()!=null&&!reply.batch().failed())open.add(id);
         if(slots.get(id)!=slot){retire(id);return;} // drain a retired generation
         slot.reply=reply;
         // Minecraft alone decides whether a nearer block intercepted this
         // actor or damage was accepted. Save the next slot for that decision.
-        if(reply.result().equals("actor"))contact=slot;
+        if(reply.result().equals("actor")||contacts)contact=slot;
         else if(!waiting.isEmpty())pipelined++;
     }
 
@@ -93,8 +101,14 @@ final class GameplayProjectileDispatch {
         return slot.reply;
     }
     synchronized boolean permits(String id,int segment,int token){
-        return contact!=null&&contact.request.projectile().equals(id)&&contact.request.segment()==segment&&
+        return contact!=null&&contact.request.profile()==null&&contact.request.projectile().equals(id)&&contact.request.segment()==segment&&
                 !slots.containsKey(id)&&contact.reply.token()==token&&token>0;
+    }
+    synchronized boolean permitsPiercing(String id,int segment,int index,int token){
+        if(contact==null||!contact.request.projectile().equals(id)||contact.request.segment()!=segment||
+                slots.containsKey(id)||contact.reply.batch()==null||index<0)return false;
+        var hits=contact.reply.batch().contacts();
+        return index<hits.size()&&hits.get(index).actor().token()==token;
     }
     synchronized void finishActor(String id){
         if(contact!=null&&contact.request.projectile().equals(id)){
@@ -103,7 +117,12 @@ final class GameplayProjectileDispatch {
     }
     synchronized boolean retains(int token){
         if(contact!=null&&contact.reply.token()==token)return true;
-        for(var slot:slots.values())if(slot.request.token()==token)return true;
+        if(contact!=null&&contact.reply.batch()!=null)
+            for(var hit:contact.reply.batch().contacts())if(hit.actor().token()==token)return true;
+        for(var slot:slots.values()){
+            if(slot.request.token()==token)return true;
+            for(var target:slot.request.targets())if(target.token()==token)return true;
+        }
         return false;
     }
     synchronized boolean has(String id){return slots.containsKey(id);}
@@ -157,6 +176,7 @@ final class GameplayProjectileDispatch {
                 !reply.projectile().equals(request.projectile())||reply.segment()!=request.segment()||reply.utc()<request.utc()-50)
             throw new IllegalStateException("Projectile receipt identity differs");
         if(reply.result().equals("rejected"))return;
+        GameplayPiercingProtocol.verify(request,reply);
         if(request.operation().equals("impact")){
             if(reply.token()!=request.token())throw new IllegalStateException("Projectile impact actor changed");
             return;

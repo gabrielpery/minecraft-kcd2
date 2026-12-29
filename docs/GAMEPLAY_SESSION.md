@@ -2999,15 +2999,29 @@ for the connected check. It creates a disposable save and one test NPC.
 It verifies both Loyalty returns, wear, damage and scenery contact.
 The connected check still needs a live result.
 
-Crossbows use the same native collision path: hold right-click to charge,
+Crossbows use the same native collision path. Hold right-click to charge,
 release to load, then right-click again to fire. Releasing a charge never fires
 an arrow. Vanilla owns Quick Charge timing, Multishot arrows, ammunition,
 durability and the charged item component. Partial loading cancels when inventory
-opens or authority is lost; a loaded crossbow remains loaded through inventory
+opens or authority is lost. A loaded crossbow remains loaded through inventory
 and fires only on a later click. The input path waits for authoritative charge
-consumption before accepting another shot. Piercing crossbows and firework
-ammunition are refused before use with an actionbar explanation; neither ammo
-nor charge is consumed by that refusal.
+consumption before accepting another shot. Firework ammunition and
+Piercing levels above IV are refused before charge or ammo is consumed.
+
+#### Piercing
+
+Use a crossbow with Piercing I–IV and line up targets. Level I can damage
+two targets, level IV up to five. The arrow may keep flying after the last
+damage roll. Minecraft discards it at the next entity. Blocks and scenery
+stop the arrow even when it hits an entity in the same tick. Each NPC
+can be struck once per arrow. The native side rechecks the same actor,
+position and clear line of sight before applying each hit.
+
+`Test-GameplayPiercing.ps1` checks three actual shots, including a two-tick
+flight and a working target block shielding a simulated NPC. The KCD2
+living-body mask and effects on several live NPCs still need a paired test.
+
+#### Crossbow checks
 
 Automatic crossbow acceptance passes a real KCD2 NPC hit (health 100→60 from
 8 vanilla damage), actual scenery collision with 756 arrow colour/depth pixels,
@@ -3039,7 +3053,7 @@ Limits are 16 active flights, 4 metres per segment, 64 metres of cumulative trav
 and 10 seconds per flight, with 64 retained arrow records. Existing embedded arrows retain vanilla aging, save
 and pickup. Standard bow arrows are covered by live checks. Standard, spectral
 and tipped crossbow arrows share the collision path; spectral/tipped effects are
-not transferred to native NPCs. Piercing and crossbow fireworks remain unsupported.
+not transferred to native NPCs. Crossbow fireworks remain unsupported.
 Incoming events keep their original source timestamps and identities through
 acknowledgement. The log transport adds delay (roughly0.6–1s in current live hits);
 it does not reset vanilla hurt cooldowns. Death/respawn discards old-life pending
@@ -3055,6 +3069,7 @@ Automated checks use isolated saves and require no manual attack sequence:
 & './scripts/Test-GameplayCombat.ps1' -ProjectileCheck
 # Crossbow charging/cancellation/firing and explicitly synthetic native contacts:
 & './scripts/Test-GameplayCombat.ps1' -CrossbowCheck
+& './scripts/Test-GameplayPiercing.ps1'
 # Throw, save during flight, reopen and verify Loyalty and ordinary pickup.
 & './scripts/Test-GameplayCombat.ps1' -TridentCheck
 # Installed WorldBlocks bundle and a fresh, loaded KCD2 tools world:

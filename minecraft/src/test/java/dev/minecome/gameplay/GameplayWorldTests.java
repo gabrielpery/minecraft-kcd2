@@ -82,6 +82,13 @@ public final class GameplayWorldTests {
                 check(!GameplayMode.throwingScenario(incomplete),"Throw peer needs "+name);
             }
         }
+        thrown.setProperty("minecome.gameplayFixture","piercing");
+        check(GameplayMode.piercingScenario(thrown)&&GameplayMode.rangedUseEnabled(thrown)&&
+                !GameplayMode.throwingScenario(thrown),"Isolated piercing range enables weapon controls");
+        for(String key:thrown.stringPropertyNames()){
+            var partial=(java.util.Properties)thrown.clone();partial.remove(key);
+            check(!GameplayMode.piercingScenario(partial),"Piercing peer needs "+key);
+        }
         thrown.setProperty("minecome.gameplayFixture","combat");
         check(!GameplayMode.throwingScenario(thrown),"Throw peer unavailable to the combat fixture");
         var starter=new java.util.Properties();

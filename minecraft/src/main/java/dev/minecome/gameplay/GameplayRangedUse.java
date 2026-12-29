@@ -123,7 +123,7 @@ public final class GameplayRangedUse {
             rejected++;unsupported++;result=unsupportedReason;
             client.player.sendMessage(Text.literal(unsupportedReason.equals("trident_riptide_unsupported")?
                 "MineCome: Riptide propulsion isn't available yet.":unsupportedReason.equals("crossbow_piercing_unsupported")?
-                "MineCome: Piercing crossbows are not supported yet.":"MineCome: crossbows currently support arrows, not firework rockets."),true);
+                "MineCome: crossbows support Piercing I to IV.":"MineCome: crossbows currently support arrows, not firework rockets."),true);
             return true;
         }
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
@@ -241,10 +241,8 @@ public final class GameplayRangedUse {
         }
         if(!stack.isOf(Items.CROSSBOW))return null;
         var ammunition=player.getProjectileType(stack);
-        // Native swept impacts currently end at the first contact; accepting
-        // Piercing would silently change vanilla's multiple-contact behavior.
         for(var enchantment:stack.getEnchantments().getEnchantmentEntries())
-            if(enchantment.getKey().matchesKey(Enchantments.PIERCING)&&enchantment.getIntValue()>0)return "crossbow_piercing_unsupported";
+            if(enchantment.getKey().matchesKey(Enchantments.PIERCING)&&enchantment.getIntValue()>GameplayPiercingProtocol.MAX_LEVEL)return "crossbow_piercing_unsupported";
         var charged=stack.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT);
         if(!charged.isEmpty()){
             for(var projectile:charged.getProjectiles())if(!arrow(projectile))return "crossbow_projectile_unsupported";

@@ -133,16 +133,19 @@ local function current_actor(old)
  if not ok or entity~=old.entity then return nil end
  local current=actor(entity);return same(old,current) and current.alive and current or nil
 end
--- Only sweep at capacity. Five eight-actor samples, sixteen outstanding
--- arrow contacts and sixteen eight-actor explosions (including the one
--- being prepared) cannot fill the registry. Never recycle a wire token.
+-- Only sweep at capacity. Keep all actionable contacts, including up to
+-- six on a Piercing IV flight and any grant currently being assembled.
+-- Never recycle a wire token.
 local function retain_targets(p,t,preparing)
  local live={}
  local function pin(actors)for id in pairs(actors)do live[id]=p.actors[id]end end
  for _,sample in pairs(p.samples)do pin(sample.actors)end
  for _,trajectory in pairs(p.projectiles)do
   local c=trajectory.collision
-  if c and t-c.time<=FRESH then local id=c.actor.token;live[id]=p.actors[id]end
+  if c and t-c.time<=FRESH then
+   if c.contacts then for _,row in ipairs(c.contacts)do local id=row.actor.token;live[id]=p.actors[id]end
+   else local id=c.actor.token;live[id]=p.actors[id]end
+  end
  end
  for _,grant in pairs(p.blasts)do if not grant.done and t-grant.time<=1 then pin(grant.actors)end end
  if preparing then pin(preparing)end
@@ -159,7 +162,11 @@ local function actor_token(p,a,t,sampled,preparing)
   count=count+1
  end
  if p.next_token>MAX_ACTOR_TOKEN then return nil end
- if count>=MAX_LIVE_ACTORS then retain_targets(p,t,preparing)end
+ if count>=MAX_LIVE_ACTORS then
+  retain_targets(p,t,preparing)
+  count=0;for _ in pairs(p.actors)do count=count+1 end
+  if count>=MAX_LIVE_ACTORS then return nil end
+ end
  local id=p.next_token;p.next_token=id+1
  if sampled then a.first_seen=t;a.last_sample=p.sequence end
  p.actors[id]=a;return id
@@ -283,10 +290,11 @@ end
 -- ProjectileEntity.txt:218-255,305-364 normalizes before the independent
 -- component dispersion, scales by speed, then adds the owner's movement.
 local THROW_SPEED={throw=1.5,potion=.5,experience=.7}
+local PIERCE_LEVEL={pierce1=1,pierce2=2,pierce3=3,pierce4=4}
 local DISPERSION=math.sqrt(3)*.0172275
 local LOB_COS,LOB_SIN=math.cos(math.rad(20)),math.sin(math.rad(20))
 local function launch_matches(view,direction,profile,origin,target,mx,my,mz)
- if not profile then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
+ if not profile or PIERCE_LEVEL[profile] then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
  -- Remove inherited motion only for checking launch. The native ray always
  -- follows the complete displacement, including the shooter's contribution.
  local dx,dy,dz=target.x-origin.x-(mx or 0),target.y-origin.y-(my or 0),target.z-origin.z-(mz or 0)
@@ -305,9 +313,13 @@ local function actor_json(a)
  if not a then return 'null'end
  return '{"token":'..a.token..',"x":'..number(a.x)..',"y":'..number(a.y)..',"z":'..number(a.z)..',"width":'..number(a.width)..',"height":'..number(a.height)..',"health":'..number(a.health)..',"max_health":'..number(a.max_health)..',"alive":'..tostring(a.alive)..'}'
 end
-local function projectile_reply(p,request,result,reason,point,normal,a,before,after)
+local function projectile_reply(p,request,result,reason,point,normal,a,before,after,rows)
  point=point or {x=0,y=0,z=0};normal=normal or {x=0,y=0,z=0}
  local extra=',"seq":'..request[1]..',"projectile":"'..request[3]..'","segment":'..request[4]..',"reason":"'..(reason or '')..'","contact":'..point_json(point)..',"normal":'..point_json(normal)..',"actor_token":'..(a and a.token or 0)..',"actor":'..actor_json(a)..',"before":'..number(before)..',"after":'..number(after)
+ if rows then
+  local key=request[2]=='projectile_trace' and 'contacts' or 'outcomes'
+  extra=extra..',"'..key..'":['..table.concat(rows,',')..']'
+ end
  p.projectile_last={request=request,event=request[2],result=result,extra=extra}
  if not emit(p,request[2],result,extra)then stop(p,'log_failed');return false,'log_failed'end
  return true,result
@@ -320,7 +332,8 @@ local function projectile_request(run,request)
   local previous=p.projectile_last
   -- An invalid request can have holes in its optional motion fields. Lua's
   -- length operator would let a changed duplicate hide behind such a hole.
-  for i=1,15 do if request[i]~=previous.request[i]then return nil,'request_changed'end end
+  local fields=request[2]=='projectile_impact' and 8+request[8] or 15
+  for i=1,fields do if request[i]~=previous.request[i]then return nil,'request_changed'end end
   emit(p,previous.event,previous.result,previous.extra);return nil,'duplicate'
  end
  if request[1]<=p.projectile_ack then return nil,'replayed_request'end
@@ -360,9 +373,9 @@ local function segment_contact(origin,direction,length,a)
  if entry<0 or entry>length then return nil end
  return{x=origin.x+direction.x*entry,y=origin.y+direction.y*entry,z=origin.z+direction.z*entry},entry,normal
 end
-local function projectile_scenery(p,origin,direction,length,skip)
+local function projectile_scenery(p,origin,direction,length,skip,mask)
  if length<.000001 then return true,nil end
- local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=direction.x*length,y=direction.y*length,z=direction.z*length},16,ent_all,p.player_id,skip,hits)
+ local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=direction.x*length,y=direction.y*length,z=direction.z*length},16,mask or ent_all,p.player_id,skip,hits)
  if not ok or not integer(count,0,15)then return false end
  local nearest
  for i=1,16 do local h=hits[i]
@@ -375,19 +388,69 @@ local function projectile_scenery(p,origin,direction,length,skip)
  if hits[17]~=nil then return false end
  return true,nearest
 end
-local function projectile_actor(p,origin,target,direction,length)
+local function projectile_contacts(origin,target,direction,length,prior)
  local center={x=(origin.x+target.x)/2,y=(origin.y+target.y)/2,z=(origin.z+target.z)/2}
  local ok,entities=pcall(System.GetEntitiesInSphere,center,length/2+5)
- if not ok or type(entities)~='table'then return false end
- local nearest,point,normal,best;local count=0
+ if not ok or type(entities)~='table'then return nil end
+ local contacts,seen={},prior and {};local count=0
  for _,entity in pairs(entities)do
-  count=count+1;if count>128 then return false end
+  count=count+1;if count>128 then return nil end
   local a=actor(entity)
-  if a and a.alive then local hit,dist,n=segment_contact(origin,direction,length,a)
-   if hit and (not best or dist<best or dist==best and a.raw<nearest.raw)then nearest,point,normal,best=a,hit,n,dist end
+  -- Piercing checks living bodies here, so a malformed native actor cannot
+  -- be treated as empty space by the subsequent non-living scenery ray.
+  if prior and entity~=player and not a and (type(entity)~='table' or entity.actor~=nil or entity.soul~=nil)then return nil end
+  if a and a.alive and (not seen or not seen[entity])then
+   if seen then seen[entity]=true end
+   local point,dist,normal=segment_contact(origin,direction,length,a)
+   if point and prior then
+    for _,old in ipairs(prior)do if same(old,a)then point=nil;break end end
+   end
+   if point then contacts[#contacts+1]={actor=a,point=point,dist=dist,normal=normal}end
   end
  end
- return true,nearest,point,normal,best
+ if #contacts>1 then table.sort(contacts,function(a,b)if a.dist==b.dist then return a.actor.raw<b.actor.raw end;return a.dist<b.dist end)end
+ return contacts
+end
+-- Installed Scripts.pak, Cloth.lua:83-84 uses ent_living, ent_rigid and
+-- ent_sleeping_rigid as mask bits. Only subtract a single verified living
+-- bit from ent_all, retaining terrain and every other native obstacle class.
+local function pierce_sweep(p,origin,target,direction,length,prior)
+ if not integer(ent_all,1,2147483647) or not integer(ent_living,1,ent_all-1) or math.floor(ent_all/ent_living)%2~=1 then return nil,'scenery_unknown'end
+ local bit=ent_living;while bit%2==0 do bit=bit/2 end
+ if bit~=1 then return nil,'scenery_unknown'end
+ local mask=ent_all-ent_living
+ local contacts=projectile_contacts(origin,target,direction,length,prior)
+ if not contacts then return nil,'actors_unknown'end
+ local ok,scenery=projectile_scenery(p,origin,direction,length,nil,mask)
+ if not ok then return nil,'scenery_unknown'end
+ return contacts,scenery
+end
+local function matching_box(old,current,margin)
+ margin=margin or .03
+ return same(old,current) and distance(old.lo,current.lo)<=margin and distance(old.hi,current.hi)<=margin
+end
+local function pierce_trace(p,request,t,trajectory,origin,target,direction,length,level)
+ local contacts,scenery=pierce_sweep(p,origin,target,direction,length,trajectory.hit)
+ if not contacts then return projectile_reject(p,request,scenery)end
+ local rows,granted,preparing={},{},{}
+ -- Include the first actor beyond the damage allowance. Vanilla uses that
+ -- collision to discard the arrow, even if nearer Minecraft hits spent slots.
+ for _,row in ipairs(contacts)do
+  if #granted>=level+2-#trajectory.hit or scenery and scenery.dist<=row.dist+.001 then break end
+  local current=current_actor(row.actor)
+  if not matching_box(row.actor,current)then return projectile_reject(p,request,'target_changed')end
+  local found=actor_token(p,current,t,false,preparing)
+  if not found or preparing[found]then return projectile_reject(p,request,'actor_capacity')end
+  row.actor.token=found;preparing[found]=row.actor;granted[#granted+1]=row
+  rows[#rows+1]='{"actor":'..actor_json(row.actor)..',"contact":'..point_json(row.point)..'}'
+ end
+ local ended,why=valid(p);if not ended then stop(p,why);return false,why end
+ if ended-t>.1 then return projectile_reject(p,request,'trace_expired')end
+ trajectory.segment=request[4];trajectory.distance=trajectory.distance+length;trajectory.endpoint=target
+ if #granted>0 then
+  trajectory.collision={time=t,contacts=granted,origin=origin,direction=direction,length=length,scenery=scenery~=nil}
+ elseif scenery then projectile_close(p,request[3])end
+ return projectile_reply(p,request,scenery and 'scenery' or 'clear','',scenery and scenery.pos or target,scenery and scenery.normal,nil,nil,nil,rows)
 end
 -- Minecraft can stop a projectile before native scenery or an actor.
 -- Release only known, distinct flights on a fresh launch. A closed ID
@@ -406,9 +469,10 @@ end
 function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired)
  local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
- if profile~=nil and (type(profile)~='string' or not THROW_SPEED[profile])then return projectile_reject(p,request,'invalid_profile')end
+ local level=PIERCE_LEVEL[profile]
+ if profile~=nil and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
  if mx~=nil or my~=nil or mz~=nil then
-  if not profile or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
+  if not THROW_SPEED[profile] or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
    mx*mx+my*my>.160000001 or math.abs(mz)>.65 then return projectile_reject(p,request,'invalid_motion')end
  end
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
@@ -435,37 +499,110 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
    not launch_matches(view.direction,direction,profile,origin,target,mx,my,mz)then return projectile_reject(p,request,'launch_changed')end
   trajectory={started=t,segment=0,distance=0,profile=profile};p.projectiles[id]=trajectory;p.projectile_count=p.projectile_count+1
  end
- local ok,a,point,normal,actor_distance=projectile_actor(p,origin,target,direction,length)
- if not ok then return projectile_reject(p,request,'actors_unknown')end
+ if level then
+  trajectory.hit=trajectory.hit or {}
+  return pierce_trace(p,request,t,trajectory,origin,target,direction,length,level)
+ end
+ local contacts=projectile_contacts(origin,target,direction,length)
+ if not contacts then return projectile_reject(p,request,'actors_unknown')end
+ local nearest=contacts[1];local a=nearest and nearest.actor
  local scene_ok,scenery=projectile_scenery(p,origin,direction,length,a and a.id or nil)
  if not scene_ok then return projectile_reject(p,request,'scenery_unknown')end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
  if ended-t>.1 then return projectile_reject(p,request,'trace_expired')end
  trajectory.segment=segment;trajectory.distance=trajectory.distance+length;trajectory.endpoint=copy(target)
- if scenery and (not actor_distance or scenery.dist<=actor_distance+.001)then
+ if scenery and (not nearest or scenery.dist<=nearest.dist+.001)then
   projectile_close(p,id);return projectile_reply(p,request,'scenery','',scenery.pos,scenery.normal)
  end
  if a then
   local current=actor(a.entity)
-  if not same(a,current) or not current.alive or distance(a.lo,current.lo)>.03 or distance(a.hi,current.hi)>.03 then return projectile_reject(p,request,'target_changed')end
+  if not matching_box(a,current) or not current.alive then return projectile_reject(p,request,'target_changed')end
   local found=actor_token(p,current,ended)
   if not found then return projectile_reject(p,request,'actor_capacity')end
   current.token=found
   if profile then projectile_close(p,id)
-  else trajectory.collision={time=ended,actor=current,point=point,normal=normal,origin=copy(origin),direction=direction,length=length}end
-  return projectile_reply(p,request,'actor','',point,normal,current)
+  else trajectory.collision={time=ended,actor=current,point=nearest.point,normal=nearest.normal,origin=copy(origin),direction=direction,length=length}end
+  return projectile_reply(p,request,'actor','',nearest.point,nearest.normal,current)
  end
  return projectile_reply(p,request,'clear','',target,{x=0,y=0,z=0})
 end
-function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,fraction,profile,mx,my,mz)
+local function pierce_targets(trajectory,packed)
+ if type(packed)~='string' or #packed==0 or #packed>512 then return nil end
+ local limit=PIERCE_LEVEL[trajectory.profile]+1-#trajectory.hit
+ local targets={}
+ -- Validate the complete ordered prefix before the first native write.
+ for pair in (packed..';'):gmatch('(.-);')do
+  local id,fraction=pair:match('^([1-9]%d*):([%d%.eE%+%-]+)$');id,fraction=tonumber(id),tonumber(fraction)
+  local row=trajectory.collision.contacts[#targets+1]
+  if #targets>=limit or not row or id~=row.actor.token or not finite(fraction) or fraction<=0 or fraction>50 then return nil end
+  targets[#targets+1]={row=row,fraction=fraction}
+ end
+ return targets
+end
+local function pierce_current(p,trajectory,row)
+ local c=trajectory.collision
+ local initial=current_actor(row.actor)
+ -- Match the ordinary arrow's 15 cm contact tolerance between requests.
+ -- Keep the tighter 3 cm stability guard within a single physics query.
+ if not matching_box(row.actor,initial,.15) or not same(p.actors[row.actor.token],initial)then return nil,'target_changed'end
+ -- Re-sweep in order before each setter. Earlier hit reactions can move
+ -- the next body, and new bodies or scenery can enter the granted segment.
+ local contacts,scenery=pierce_sweep(p,c.origin,trajectory.endpoint,c.direction,c.length,trajectory.hit)
+ if not contacts then return nil,scenery end
+ local first=contacts[1]
+ if not first or not matching_box(initial,first.actor)then return nil,'target_changed'end
+ local current=current_actor(row.actor)
+ if not matching_box(first.actor,current) or not matching_box(row.actor,current,.15) or not same(p.actors[row.actor.token],current)then return nil,'target_changed'end
+ local point,dist=segment_contact(c.origin,c.direction,c.length,current)
+ if not point or distance(point,row.point)>.15 then return nil,'target_changed'end
+ if scenery and scenery.dist<=dist+.001 then return nil,'occluded'end
+ return current
+end
+local function pierce_impact(p,request,t,trajectory)
+ local c=trajectory.collision
+ if request[5]~=0 or request[6]~=0 or request[7]~=trajectory.profile or request[8]~=1 then return projectile_reply(p,request,'rejected','invalid_impact')end
+ if not c or trajectory.segment~=request[4] or t-c.time>FRESH then return projectile_reply(p,request,'rejected','stale_impact')end
+ local targets=pierce_targets(trajectory,request[9])
+ if not targets then return projectile_reply(p,request,'rejected','invalid_targets')end
+ local outcomes,failed={},false
+ for _,target in ipairs(targets)do
+  local old=target.row.actor
+  local result,reason,before,after='rejected','prior_rejected',nil,nil
+  if not failed then
+   local current,problem=pierce_current(p,trajectory,target.row)
+   local ended,why=valid(p);if not ended then stop(p,why);return false,why end
+   if ended-t>.1 or ended-c.time>FRESH then reason='stale_impact'
+   elseif not current then reason=problem
+   else
+    before=current.health;local damage=math.min(before,target.fraction*current.max_health)
+    local applied,value=pcall(current.soul.DealDamage,current.soul,0,damage,p.player_wuid,false)
+    after=read(current.soul,'GetState','health')
+    if not finite(after) or after<0 or after>1000000 then after=nil end
+    if not applied or value==false or not after or after>before then reason='damage_unconfirmed'
+    else
+     result=number(after)~=number(before) and 'damaged' or 'no_damage';reason=''
+     trajectory.hit[#trajectory.hit+1]=old
+    end
+   end
+   failed=result=='rejected'
+  end
+  outcomes[#outcomes+1]='{"actor_token":'..old.token..',"result":"'..result..'","reason":"'..reason..'","before":'..number(before)..',"after":'..number(after)..'}'
+ end
+ -- The UUID was closed before validation. Restore only a wholly successful
+ -- clear trajectory, without its spent collision grant.
+ if not failed and not c.scenery then trajectory.collision=nil;p.projectiles[request[3]]=trajectory end
+ return projectile_reply(p,request,'applied','',trajectory.endpoint,nil,nil,nil,nil,outcomes)
+end
+function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,fraction,profile,...)
  -- Never silently ignore launch data attached to a weapon impact. Include
  -- the extra fields in duplicate detection even on a rejected request.
- local request={sequence,'projectile_impact',id,segment,actor_token,fraction,profile,mx,my,mz}
+ local request={sequence,'projectile_impact',id,segment,actor_token,fraction,profile,select('#',...),...}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local trajectory=p.projectiles[id];local collision=trajectory and trajectory.collision
  projectile_close(p,id) -- Consume before any native damage setter, including errors.
+ if trajectory and PIERCE_LEVEL[trajectory.profile]then return pierce_impact(p,request,t,trajectory)end
  if trajectory and trajectory.profile then return projectile_reply(p,request,'rejected','trace_only')end
- if profile~=nil or mx~=nil or my~=nil or mz~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
+ if profile~=nil or request[8]>3 or request[9]~=nil or request[10]~=nil or request[11]~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
  if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not finite(fraction) or fraction<=0 or fraction>50 then return projectile_reply(p,request,'rejected','invalid_damage')end
  if not trajectory or trajectory.segment~=segment or not collision or collision.actor.token~=actor_token or t-collision.time>FRESH then return projectile_reply(p,request,'rejected','stale_impact')end
  local current=current_actor(collision.actor)
