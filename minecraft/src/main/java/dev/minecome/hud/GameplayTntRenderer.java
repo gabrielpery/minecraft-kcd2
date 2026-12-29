@@ -26,7 +26,7 @@ import java.util.UUID;
  * Admission/explosion authority remains with GameplayTnt, not this renderer.
  */
 public final class GameplayTntRenderer {
-    public static final int MAX_TNT=16;
+    public static final int MAX_TNT=dev.minecome.gameplay.GameplayTntOwnership.MAX_ACTIVE;
     public static final double MAX_DISTANCE=64;
     /** Submitted entity identity and interpolated base, not visible-pixel proof. */
     public record Tnt(UUID id,int fuse,double x,double y,double z){}

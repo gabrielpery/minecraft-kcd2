@@ -23,7 +23,7 @@ try{
  $request.prepare_seq='0';Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now};$request.prepare_seq=0
  $raw=($document|ConvertTo-Json -Depth 8 -Compress).Replace('"power":4.0','"power":4.0,"power":4.0');[IO.File]::WriteAllText($file,$raw);Refuses {Read-GameplayBlastRequest $file $id $now}
  Write-Request;$state=New-GameplayBlastsState $id $dir;$command=Get-GameplayBlastCommands $state $now
- Require ($command -ceq "MineCome.GameplayBlastPrepare('$($id.Run)',1,'$($request.explosion)','$($request.owner)',0,100,0.5,4)") 'Native prepare command differs.'
+ Require ($command -ceq "MineCome.GameplayBlastPrepare('$($id.Run)',1,'$($request.explosion)','$($request.owner)',0,100,0.5,4,1)") 'Native prepare command differs.'
  Require ((Get-GameplayBlastCommands $state ($now+1)) -ceq '') 'Pending blast prepare replayed.'
  Refuses {Get-GameplayBlastCommands $state ($now-51)}
  $oldPatch=$id.PatchHash
@@ -74,7 +74,23 @@ try{
  $empty=Receipt;Accept-GameplayBlastReceipt $state $empty ($now+70)
  Require ($state.LastPrepare.request_utc_ms -eq $now+10 -and $state.LastPrepare.utc_ms -eq $now+70) 'Queued TNT receipt renewed its source time.'
  $document.seq=4;$document.utc_ms=$now+80;$request.operation='commit';$request.prepare_seq=3;Write-Request;Get-GameplayBlastCommands $state ($now+80)|Out-Null
+ Refuses {Accept-GameplayBlastReceipt $state (Receipt 'empty') ($now+85)}
  $emptyCommit=Receipt 'applied';Accept-GameplayBlastReceipt $state $emptyCommit ($now+90);Require ($state.Commits -eq 2 -and $state.Completed.Count -eq 2) 'Empty-contact blast did not consume its grant.'
+ # An explicitly empty native scan finishes once. Legacy empty grants above
+ # still need a commit and cannot be converted to the new fast path.
+ $document.seq=5;$document.utc_ms=$now+100;$request.operation='prepare';$request.explosion='1'*32;$request.prepare_seq=0
+ Write-Request;Get-GameplayBlastCommands $state ($now+100)|Out-Null
+ $single=Receipt 'empty';$single.actors=@((Actor 1 100));Refuses {Accept-GameplayBlastReceipt $state $single ($now+104)}
+ $single=Receipt 'empty';$single.outcomes=@(@{});Refuses {Accept-GameplayBlastReceipt $state $single ($now+105)}
+ $single=Receipt 'empty';$single.reason='bad';Refuses {Accept-GameplayBlastReceipt $state $single ($now+106)}
+ $single=Receipt 'empty';Accept-GameplayBlastReceipt $state $single ($now+110);Accept-GameplayBlastReceipt $state $single ($now+111)
+ $snapshot=Get-GameplayBlastsHostState $state
+ Require (!$snapshot.Pending -and $snapshot.Requests -eq 5 -and $snapshot.Prepared -eq 3 -and $snapshot.Commits -eq 2 -and
+          $snapshot.EmptyCompleted -eq 1 -and $snapshot.Completed.Count -eq 3 -and $snapshot.Completed[-1].reply.result -ceq 'empty' -and
+          $state.Grants.Count -eq 0 -and $snapshot.LastReply.request_utc_ms -eq $now+100) 'Empty scan left a grant or lost its receipt.'
+ $document.seq=6;$document.utc_ms=$now+120;$request.operation='commit';$request.prepare_seq=5
+ Write-Request;Refuses {Get-GameplayBlastCommands $state ($now+120)}
+ $request.operation='prepare';$request.prepare_seq=0;Write-Request;Refuses {Get-GameplayBlastCommands $state ($now+121)}
  $document.seq=1;$document.utc_ms=$now;$request.operation='prepare';$request.prepare_seq=0;Write-Request;$expired=New-GameplayBlastsState $id $dir
  Refuses {Get-GameplayBlastCommands $expired ($now+501)}
  Get-GameplayBlastCommands $expired $now|Out-Null;Refuses {Get-GameplayBlastCommands $expired ($now+1501)};Stop-GameplayBlastsHost $expired

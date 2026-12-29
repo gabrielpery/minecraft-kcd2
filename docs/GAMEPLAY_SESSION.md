@@ -2800,7 +2800,10 @@ Closing a session preserves the vanilla fuse and velocity. Reopening a save
 requires the original world and player tags. Minecraft drops the causing entity
 on reload, so those charges still explode but cannot damage KCD2 NPCs.
 
-The native damage channel handles one prepare and commit pair at a time.
+The native damage channel handles one explosion at a time. If KCD2 reports
+an empty eight-metre sphere, the scan completes the native side in one
+reply and consumes the explosion ID. A nearby actor still needs a separate
+damage commit. A missing or late reply cannot count as an empty scan.
 When several player-owned charges reach the last tick together, later ones
 wait before computing the final position and timestamp. The client waits
 for authoritative removal. This may stagger a large burst. The bridge
@@ -2824,6 +2827,7 @@ Automated checks use normal interaction packets and isolated saves:
 & './scripts/Test-GameplayCreeper.ps1'
 & './scripts/Test-GameplayChain.ps1' -LocalOnly
 & './scripts/Test-GameplayChain.ps1'
+& './scripts/Test-GameplayChain.ps1' -Stack
 # Fresh loaded tools world and fresh isolated Minecraft instance:
 & './scripts/Test-KcdTnt.ps1' -BundleDirectory $bundle -InstanceDirectory $instance
 # Recheck already-recorded evidence without another launch:
@@ -2842,8 +2846,11 @@ patch, ignites four, and lets the remaining six chain. It checks the
 tracked UUIDs, actual server entities, client entities and saved block
 ledger. After entity removal it captures the blast and any remaining smoke with valid
 depth and an empty frame after the particles expire. The default run connects the real combat channel to a delayed
-local responder with zero actors. `-LocalOnly` runs the charges with that
-channel off. The check never modifies the Play save. Use the connected
+local responder with zero actors. The ten-block test exercises explicit
+commits. Add `-Stack` for a second layer of ten blocks and the one-reply
+empty scan. At most 16 charges can be lit at once. A charge beyond that
+limit stays a solid block and a later blast can ignite it.
+`-LocalOnly` runs the charges with that channel off. The check never modifies the Play save. Use the connected
 NPC check for actual KCD2 damage.
 
 ### TNT damage to native NPCs

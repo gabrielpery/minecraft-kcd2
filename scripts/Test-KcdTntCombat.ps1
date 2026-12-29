@@ -64,10 +64,10 @@ if($f.combat_initial_host_sequence -le 0 -or $f.combat_committed_host_sequence -
  $f.combat_verified_utc_ms -gt $f.native_tnt_started_utc_ms -or -not $f.native_control_after.alive -or
  $f.native_near_after.token -ne $f.native_near_before.token -or $f.native_control_after.token -ne $f.native_control_before.token){throw 'Native actors were not freshly verified after both blasts and before the visual dwell.'}
 if(($c.PSObject.Properties['failure'] -and $c.failure) -or $c.pending -or -not $c.cleanup_complete -or -not $c.controls_released -or $c.outgoing_hits -ne 0 -or $c.incoming_hurts -ne 0 -or
- ($b.PSObject.Properties['failure'] -and $b.failure) -or $b.pending -or -not $b.cleanup_complete -or $b.prepared -ne 2 -or $b.committed -ne 2 -or $b.rejected -ne 0 -or
+ ($b.PSObject.Properties['failure'] -and $b.failure) -or $b.pending -or -not $b.cleanup_complete -or $b.prepared -ne 2 -or ($b.committed+$b.empty_completed) -ne 2 -or $b.committed -lt 1 -or $b.rejected -ne 0 -or
  $h.Combat.Failure -or -not $h.Combat.CleanupComplete -or $h.Combat.Terminal.result -cne 'explicit_stop' -or
  -not $h.Combat.Terminal.timers_cancelled -or -not $h.Combat.Terminal.lock_policy_restored -or
- $native.Pending -or -not $native.CleanupComplete -or $native.Prepared -ne 2 -or $native.Commits -ne 2 -or $native.Rejected -ne 0){throw 'Native TNT blast/combat lease cleanup or commit counters differ.'}
+ $native.Pending -or -not $native.CleanupComplete -or $native.Prepared -ne 2 -or $native.Commits -ne $b.committed -or $native.EmptyCompleted -ne $b.empty_completed -or $native.Rejected -ne 0){throw 'Native TNT blast/combat lease cleanup or commit counters differ.'}
 $begins=@($a.receipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned'})
 $ends=@($a.receipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -and $_.path_restored -and -not $_.active})
 if($begins.Count -ne 1 -or $ends.Count -lt 1 -or @($begins[0].actors).Count -ne 2 -or @($ends[-1].actors).Count -ne 2){throw 'Missing isolated native near/control actor receipts.'}
@@ -90,7 +90,16 @@ if([Math]::Abs($control[0].health-$controlEnd[0].health) -gt .01 -or [Math]::Abs
  [Math]::Abs($nearEnd[0].health-$f.native_near_health_after) -gt .02 -or $nearEnd[0].health -ge $near[0].health){throw 'Native final near/control health differs from the blast evidence.'}
 $ids=@($f.tnt_id.Replace('-',''),$f.chain_tnt_id.Replace('-',''));$completed=@($native.Completed)
 if($completed.Count -ne 2 -or (@($completed.reply.explosion|Sort-Object -Unique).Count -ne 2) -or
- (@($completed.reply.explosion|Sort-Object)-join '|') -cne (@($ids|Sort-Object)-join '|')){throw 'Primary and chain blast commits are missing or duplicated.'}
+ (@($completed.reply.explosion|Sort-Object)-join '|') -cne (@($ids|Sort-Object)-join '|')){throw 'Primary and chain blast receipts are missing or duplicated.'}
+foreach($entry in $completed){
+ $reply=$entry.reply
+ $source=@($b.explosions|Where-Object {$_.explosion -ceq $reply.explosion -and $_.prepare_seq -eq $reply.prepare_seq})
+ if($source.Count -ne 1 -or !$source[0].prepared -or $source[0].empty -eq $source[0].committed -or
+    ($source[0].empty -and ($reply.operation -cne 'prepare' -or $reply.result -cne 'empty' -or $source[0].targets -ne 0 -or $reply.actors.Count -or $reply.outcomes.Count)) -or
+    ($source[0].committed -and ($reply.operation -cne 'commit' -or $reply.result -cne 'applied' -or $source[0].targets -ne $reply.outcomes.Count))){
+  throw 'Native and Minecraft TNT completion paths differ.'
+ }
+}
 $receipts=@($b.receipts);$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$damage=0.0;$health=[double]$f.native_near_before.health
 foreach($receipt in $receipts){
  $key="$($receipt.explosion):$($receipt.actor_token)"

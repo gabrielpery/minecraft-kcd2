@@ -45,6 +45,13 @@ final class GameplayBlastTests {
         }
         for(String key:valid.getAsJsonObject("reply").keySet()){var changed=valid.deepCopy();changed.getAsJsonObject("reply").remove(key);reject(()->parse(changed),"Missing blast reply "+key);}
         for(String key:List.of("run","world_id","patch_run","patch_sha256","target_start_filetime")){var changed=valid.deepCopy();changed.addProperty(key,"foreign");reject(()->parse(changed),"Foreign blast identity "+key);}
+        var empty=valid.deepCopy();var scan=empty.getAsJsonObject("reply");scan.addProperty("result","empty");
+        reject(()->parse(empty),"Empty scan carried a native actor");
+        scan.add("actors",new JsonArray());
+        check(parse(empty).result().equals("empty")&&parse(empty).actors().isEmpty(),"Empty scan consumes the source");
+        scan.addProperty("reason","not_empty");reject(()->parse(empty),"Empty scan had rejection reason");
+        scan.addProperty("reason","");scan.addProperty("operation","commit");reject(()->parse(empty),"Empty scan issued as a commit");
+        scan.addProperty("operation","prepare");scan.addProperty("prepare_seq",2);reject(()->parse(empty),"Empty scan named an old grant");
         var wrongSeq=valid.deepCopy();wrongSeq.getAsJsonObject("reply").addProperty("prepare_seq",2);reject(()->parse(wrongSeq),"Prepare grant cannot name another request");
         var duplicateActor=valid.deepCopy();duplicateActor.getAsJsonObject("reply").getAsJsonArray("actors").add(duplicateActor.getAsJsonObject("reply").getAsJsonArray("actors").get(0).deepCopy());reject(()->parse(duplicateActor),"Duplicate generation cannot produce repeated blast damage");
         var dead=valid.deepCopy();dead.getAsJsonObject("reply").getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("alive",false);reject(()->parse(dead),"Dead native actor cannot grant damage");

@@ -29,7 +29,7 @@ function ConvertFrom-GameplayBlastRequest([string]$json,$Identity,[long]$Now){
 }
 function New-GameplayBlastsState($Identity,[string]$Directory){
     [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'blasts.json');HostFile=(Join-Path $Directory 'host-blasts.json');Owner='';LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;
-        LastReceiptCanonical='';LastReply=$null;LastPrepare=$null;Completed=[Collections.Generic.Queue[object]]::new();Grants=@{};Seen=[Collections.Generic.HashSet[string]]::new();Requests=0L;Prepared=0L;Commits=0L;Damaged=0L;Rejected=0L;
+        LastReceiptCanonical='';LastReply=$null;LastPrepare=$null;Completed=[Collections.Generic.Queue[object]]::new();Grants=@{};Seen=[Collections.Generic.HashSet[string]]::new();Requests=0L;Prepared=0L;Commits=0L;EmptyCompleted=0L;Damaged=0L;Rejected=0L;
         Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
 function Get-GameplayBlastCommands($State,[long]$Now){
@@ -60,7 +60,7 @@ function Get-GameplayBlastCommands($State,[long]$Now){
     $State.Owner=$r.owner;$State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
     $State.LastPacket=New-GameplayCombatPacket $text $v
     $center=@($r.center.x,$r.center.y,$r.center.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)};$xyz=[string]::Join(',',$center);$run=$State.Identity.Run
-    if($r.operation -ceq 'prepare'){return "MineCome.GameplayBlastPrepare('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$xyz,4)"}
+    if($r.operation -ceq 'prepare'){return "MineCome.GameplayBlastPrepare('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$xyz,4,1)"}
     $rows=@($r.targets|ForEach-Object {[string]$_.actor_token+':'+([double]$_.damage_fraction).ToString('R',[Globalization.CultureInfo]::InvariantCulture)})
     return "MineCome.GameplayBlastCommit('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$($r.prepare_seq),$xyz,4,'$([string]::Join(';',$rows))')"
 }
@@ -97,9 +97,9 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
         $tolerance=if($expected -eq 0){0.}else{.5*[Math]::Pow(10,[Math]::Floor([Math]::Log10([Math]::Abs($expected)))-11)+[Math]::Abs($expected)*2.220446049250313e-16}
         if([Math]::Abs($Receipt.center.$axis-$expected) -gt $tolerance){throw 'Blast acknowledgement centre differs.'}
     }
-    $expected=if($r.operation -ceq 'prepare'){'prepared'}else{'applied'}
-    if($Receipt.result -cnotin @($expected,'rejected') -or ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason)){throw 'Blast result differs.'}
-    if($Receipt.result -ceq 'rejected'){if($Receipt.actors.Count -or $Receipt.outcomes.Count){throw 'Rejected blast carried effects.'}}
+    $validResults=if($r.operation -ceq 'prepare'){'prepared','empty','rejected'}else{'applied','rejected'}
+    if($Receipt.result -isnot [string] -or $Receipt.result -cnotin $validResults -or ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason)){throw 'Blast result differs.'}
+    if($Receipt.result -cin 'empty','rejected'){if($Receipt.actors.Count -or $Receipt.outcomes.Count){throw 'Empty or rejected blast carried effects.'}}
     elseif($r.operation -ceq 'prepare'){
         if($Receipt.actors.Count -gt 8 -or $Receipt.outcomes.Count){throw 'Blast prepare counts differ.'};$seen=[Collections.Generic.HashSet[long]]::new()
         foreach($actor in $Receipt.actors){Assert-GameplayBlastActor $actor;if(-not $seen.Add([long]$actor.token)){throw 'Blast actor duplicated.'}
@@ -121,14 +121,30 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
     [IO.File]::WriteAllText($temp,$json,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
     $accepted=$json|ConvertFrom-Json -Depth 8;$State.TemporaryClean=$true;$State.LastReceiptCanonical=$canonical;$State.LastReply=$accepted;$State.Pending=$null
     if($Receipt.result -ceq 'rejected'){$State.Rejected++}
-    if($r.operation -ceq 'prepare'){$State.LastPrepare=$accepted;if($Receipt.result -ceq 'prepared'){$State.Prepared++;$State.Grants[$r.explosion]=[pscustomobject]@{At=$Now;Reply=$accepted.reply}}}
-    else{$State.Commits++;if($State.Completed.Count -ge 32){$null=$State.Completed.Dequeue()};$State.Completed.Enqueue(($json|ConvertFrom-Json -Depth 8));foreach($outcome in $Receipt.outcomes){if($outcome.result -ceq 'damaged'){$State.Damaged++}elseif($outcome.result -ceq 'rejected'){$State.Rejected++}}}
+    if($r.operation -ceq 'prepare'){
+        $State.LastPrepare=$accepted
+        if($Receipt.result -ceq 'prepared'){
+            $State.Prepared++
+            $State.Grants[$r.explosion]=[pscustomobject]@{At=$Now;Reply=$accepted.reply}
+        }elseif($Receipt.result -ceq 'empty'){
+            # The console already spent the source UUID. Never issue a grant.
+            $State.Prepared++
+            $State.EmptyCompleted++
+        }
+    }else{
+        $State.Commits++
+        foreach($outcome in $Receipt.outcomes){if($outcome.result -ceq 'damaged'){$State.Damaged++}elseif($outcome.result -ceq 'rejected'){$State.Rejected++}}
+    }
+    if($r.operation -ceq 'commit' -or $Receipt.result -ceq 'empty'){
+        if($State.Completed.Count -ge 32){$null=$State.Completed.Dequeue()}
+        $State.Completed.Enqueue(($json|ConvertFrom-Json -Depth 8))
+    }
 }
 function Stop-GameplayBlastsHost($State){
     $State.Stopped=$true;if($State.Pending){$State.Abandoned++;$State.AbandonedRequest=$State.Pending;$State.Pending=$null};$State.Grants.Clear()
     try{[IO.File]::Delete($State.HostFile+'.tmp');$State.TemporaryClean=$true}catch{$State.TemporaryClean=$false;throw}
 }
 function Get-GameplayBlastsHostState($State){
-    [pscustomobject]@{Requests=$State.Requests;Prepared=$State.Prepared;Commits=$State.Commits;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;
+    [pscustomobject]@{Requests=$State.Requests;Prepared=$State.Prepared;Commits=$State.Commits;EmptyCompleted=$State.EmptyCompleted;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;
         Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastPrepare=$State.LastPrepare;Completed=$State.Completed.ToArray();TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
 }

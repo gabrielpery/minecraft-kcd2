@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -13,7 +13,7 @@ function Invoke-MineComeGameplayScenario {
  $root=Split-Path -Parent $PSScriptRoot
  $run=[guid]::NewGuid().ToString('N')
  $directory=Join-Path $root ('runtime/evidence/gameplay-'+$phase+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
- if($ChainHost -and $Phase -cne 'chain'){throw 'Delayed blast receipts require the standalone TNT chain.'}
+ if($ChainHost -and $Phase -cnotin 'chain','chain-stack'){throw 'Delayed blast receipts require the standalone TNT chain.'}
  [void][IO.Directory]::CreateDirectory($directory)
  $instance=Join-Path $directory 'instance';$patch=Join-Path $directory 'ground-patch.json'
  $capture=New-HudGroundMovementPatch $run -WideWalking
@@ -87,7 +87,7 @@ function Invoke-MineComeGameplayScenario {
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
   if($Phase -cin 'trail','bank','encounters'){$arguments.Explore=$true}
-  if($Phase -cin 'pearl','throwing','target','range' -or ($ChainHost -and $currentPhase -ceq 'chain')){$arguments.Combat=$true}
+  if($Phase -cin 'pearl','throwing','target','range' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
@@ -118,7 +118,7 @@ function Invoke-MineComeGameplayScenario {
    $name=$image.stage;$meta=$image.metadata
    if($name -cnotmatch '^[a-z][a-z0-9_]*$' -or $image.file -cne "$currentPhase-$name.png" -or
       $image.world_file -cne "$currentPhase-$name-world.png" -or $meta.world_id -cne $f.world_id -or
-      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cne 'throwing' -and !($currentPhase -ceq 'chain' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
+      $meta.scenario_fixture_stage -cne $name -or $meta.frame_format -ne 2 -or $meta.world_block_pixels -ne ($currentPhase -cne 'throwing' -and !($currentPhase -cin 'chain','chain-stack' -and $name -cin 'cloud','clear') -and !($currentPhase -ceq 'powered-tnt' -and $name -cin 'burning','clear') -and
         !($currentPhase -ceq 'creeper' -and $name -cin 'chain','clear')) -or
       $image.hud_pixels -lt 1000 -or
       (Get-FileHash -LiteralPath (Join-Path $folder $image.file)).Hash.ToLowerInvariant() -cne $image.sha256 -or

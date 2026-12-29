@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-29
 
+## Larger TNT chains
+
+The native scan now spends the explosion ID immediately if it finds no
+eligible actors. Every other successful scan keeps the separate damage
+commit. An expired, missing or rejected reply still stops the exchange.
+Chain children inherit the discarded parent's attribution without counting
+the parent as another visible charge.
+
+`Test-GameplayChain.ps1 -Stack` placed 20 blocks on two levels, lit four by
+hand and observed 16 chain ignitions in an isolated Minecraft client and
+integrated server. All 20 exploded. The saved ledger and final depth frame
+were empty, with no suspended fuses. In the delayed zero-actor simulation,
+the older exchange used 40 replies and cleared 209 ticks after ignition.
+The one-reply path used 20 replies, peaked at 16 active charges and cleared
+in 144 ticks. The local run without the exchange took 106 ticks. These are
+individual runs with randomized fuses. The ten-charge case retained all
+ten explicit commits. Java, PowerShell and Lua checks covered empty scans,
+duplicate IDs, false claims of damage and a subsequent real grant to a
+test actor. Live KCD2 timing and NPC retesting remain pending.
+
 ## Movement and camera collision validation
 
 The PowerShell movement worker now calls its C# reader once to validate a

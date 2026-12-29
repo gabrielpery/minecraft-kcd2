@@ -26,13 +26,13 @@ public final class GameplayBlasts {
     private static final class Track {
         final TntEntity tnt;final String id,owner;final Vec3d center;final long utc=System.currentTimeMillis(),at=System.nanoTime();
         final Map<Integer,Bound> actors=new LinkedHashMap<>();final Map<Integer,Float> damage=new LinkedHashMap<>();
-        long prepareSeq;boolean detonated,finished;
+        long prepareSeq;boolean detonated,finished,empty;
         Track(TntEntity tnt,UUID owner){this.tnt=tnt;this.id=compact(tnt.getUuid());this.owner=compact(owner);center=new Vec3d(tnt.getX(),tnt.getBodyY(.0625),tnt.getZ());}
     }
     private record Bound(GameplayActorEntity proxy,float exposure){}
     private record Pending(GameplayBlastProtocol.Request request,Track track,long at){}
     private record Receipt(String explosion,long prepareSeq,int token,float damage,String result,String reason,Double before,Double after){}
-    private record Proof(String explosion,long prepareSeq,boolean prepared,boolean committed,int targets){}
+    private record Proof(String explosion,long prepareSeq,boolean prepared,boolean committed,boolean empty,int targets){}
     private final GameplayCombat combat;private final HudInputProtocol.Identity identity;private final String worldId;private volatile GroundSurface surface;
     private final Path hostFile,guestFile,temporary;private final boolean enabled;
     private final Map<UUID,Track> tracks=new LinkedHashMap<>(); // Server thread only.
@@ -41,7 +41,7 @@ public final class GameplayBlasts {
     private volatile Set<UUID> held=Set.of();private volatile List<Receipt> receipts=List.of();private volatile List<Proof> proofs=List.of();
     private volatile MinecraftServer server;private ServerPlayerEntity player;private volatile Object clientWorld;private volatile UUID playerId;private Track applying;
     private volatile boolean ready,closed,workerClosed,serverClosed,ownershipStopped;private volatile String failure;
-    private long sequence,published,readSequence;private String readText;private volatile long prepared,committed,rejected,blockedTargets,channelWaitTicks,receiptWakes;private volatile double damageMc,nativeDamage;
+    private long sequence,published,readSequence;private String readText;private volatile long prepared,committed,emptyCompleted,rejected,blockedTargets,channelWaitTicks,receiptWakes;private volatile double damageMc,nativeDamage;
     public GameplayBlasts(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean connect)throws IOException{
         this.combat=combat;this.identity=identity;worldId=save.id().toString();this.surface=surface;enabled=connect;
         hostFile=directory.resolve("host-blasts.json");guestFile=directory.resolve("blasts.json");temporary=directory.resolve("blasts.json.tmp");
@@ -126,6 +126,13 @@ public final class GameplayBlasts {
         prepared++;proof(track,false);applying=track;
         try{track.detonated=true;track.tnt.discard();((TntBlastInvoker)track.tnt).minecome$explode();}
         finally{applying=null;publishHeld();}
+        if(reply.result().equals("empty")){
+            // The native scan has consumed this UUID without issuing a
+            // grant. No proxy can have acquired damage in this explosion.
+            if(!track.actors.isEmpty()||!track.damage.isEmpty())
+                throw new IllegalStateException("Empty blast unexpectedly affected a native proxy");
+            track.empty=true;track.finished=true;emptyCompleted++;proof(track,false);return;
+        }
         var targets=new ArrayList<GameplayBlastProtocol.Target>();track.damage.forEach((token,damage)->targets.add(new GameplayBlastProtocol.Target(token,damage)));
         var request=new GameplayBlastProtocol.Request(++sequence,System.currentTimeMillis(),"commit",track.id,track.owner,track.prepareSeq,nativePoint(track.center),targets);
         if(pending.get()!=null)throw new IllegalStateException("Blast commit slot already occupied");pending.set(new Pending(request,track,System.nanoTime()));
@@ -158,7 +165,7 @@ public final class GameplayBlasts {
         }
         if(next.size()>32)next=new ArrayList<>(next.subList(next.size()-32,next.size()));receipts=List.copyOf(next);task.track().finished=true;committed++;proof(task.track(),true);
     }
-    private void proof(Track track,boolean commit){var next=new ArrayList<>(proofs);next.removeIf(p->p.explosion().equals(track.id));next.add(new Proof(track.id,track.prepareSeq,true,commit,track.damage.size()));if(next.size()>32)next.removeFirst();proofs=List.copyOf(next);}
+    private void proof(Track track,boolean commit){var next=new ArrayList<>(proofs);next.removeIf(p->p.explosion().equals(track.id));next.add(new Proof(track.id,track.prepareSeq,true,commit,track.empty,track.damage.size()));if(next.size()>32)next.removeFirst();proofs=List.copyOf(next);}
     public void filesStep()throws IOException{
         if(!enabled||closed)return;var task=pending.get();if(task==null)return;
         if(published!=task.request().seq()){
@@ -193,9 +200,9 @@ public final class GameplayBlasts {
     public void filesClosed(){try{Files.deleteIfExists(temporary);}catch(IOException e){fail(e.toString());}workerClosed=true;}
     private void fail(String reason){failure=reason;ready=false;combat.projectileFailure(reason);}
     public JsonObject evidence(){
-        var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("channel_wait_ticks",channelWaitTicks);j.addProperty("receipt_wakes",receiptWakes);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
+        var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("empty_completed",emptyCompleted);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("channel_wait_ticks",channelWaitTicks);j.addProperty("receipt_wakes",receiptWakes);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
         var rs=new JsonArray();for(var r:receipts){var v=new JsonObject();v.addProperty("explosion",r.explosion());v.addProperty("prepare_seq",r.prepareSeq());v.addProperty("actor_token",r.token());v.addProperty("damage_mc",r.damage());v.addProperty("damage_fraction",r.damage()/20d);v.addProperty("result",r.result());v.addProperty("reason",r.reason());v.addProperty("before",r.before());v.addProperty("after",r.after());rs.add(v);}j.add("receipts",rs);
-        var ps=new JsonArray();for(var p:proofs){var v=new JsonObject();v.addProperty("explosion",p.explosion());v.addProperty("prepare_seq",p.prepareSeq());v.addProperty("prepared",p.prepared());v.addProperty("committed",p.committed());v.addProperty("targets",p.targets());ps.add(v);}j.add("explosions",ps);return j;
+        var ps=new JsonArray();for(var p:proofs){var v=new JsonObject();v.addProperty("explosion",p.explosion());v.addProperty("prepare_seq",p.prepareSeq());v.addProperty("prepared",p.prepared());v.addProperty("committed",p.committed());v.addProperty("empty",p.empty());v.addProperty("targets",p.targets());ps.add(v);}j.add("explosions",ps);return j;
     }
     private GameplayCombatProtocol.Point nativePoint(Vec3d p){return GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(p.x,p.y,p.z),surface);}
     private static double distanceSquared(GameplayCombatProtocol.Point a,GameplayCombatProtocol.Point b){double x=a.x()-b.x(),y=a.y()-b.y(),z=a.z()-b.z();return x*x+y*y+z*z;}

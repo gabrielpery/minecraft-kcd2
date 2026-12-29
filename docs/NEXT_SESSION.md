@@ -30,7 +30,7 @@ editor. Press Escape to save your text.
 now persist in Survival-start saves. Recheck the [target border](PROGRESS.md#a-visible-border-on-the-current-mining-target)
 and [bursting charges](PROGRESS.md#tnt-bursts-at-terrain-boundaries) in the
 composed KCD2 view when memory allows. Minecraft alone passed the
-missing-target, reload, ten-charge, redstone and creeper checks.
+missing-target, reload, [ten and twenty charges](PROGRESS.md#larger-tnt-chains), redstone and creeper checks.
 
 Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the

@@ -419,6 +419,23 @@ require_true(commit(2,'1:0.25;2:0.1'),'multi-target commit failed');blast_receip
 require_true(a.health==75 and other.health==450 and control.health==100 and damage_calls==before+2,'blast attribution/radius/maxHP normalization failed')
 require_true(commit(2,'1:0.25;2:0.1') and damage_calls==before+2,'duplicate blast damaged twice')
 require_true(not commit(2,'1:0.5;2:0.1'),'changed duplicate commit admitted');commit(3);require_true(blast_receipt('blast_commit','rejected'):match('stale_explosion'),'committed UUID reused');finish()
+do
+ local function quick(seq,id)return MineCome.GameplayBlastPrepare(run,seq or 1,id or explosion,owner,0,100,.5,4,1)end
+ entities={npc(2,111)};start();before=damage_calls
+ require_true(not MineCome.GameplayBlastPrepare(run,1,explosion,owner,0,100,.5,4,2),'invalid empty mode accepted')
+ require_true(quick(),'empty scan did not finish')
+ local empty=blast_receipt('blast_prepare','empty')
+ require_true(empty:match('"actors":%[%]') and empty:match('"outcomes":%[%]') and
+  MineCome._gameplay_combat.active.blasts[explosion].done,'empty scan left an open grant or effects')
+ a=npc(1,102);entities={a}
+ require_true(quick() and blast_receipt('blast_prepare','empty')==empty,'replayed empty scan sampled a new actor')
+ require_true(not prepare(),'changed empty option accepted')
+ commit(2);require_true(blast_receipt('blast_commit','rejected'):match('stale_explosion') and damage_calls==before,'empty scan could damage')
+ quick(3);require_true(blast_receipt('blast_prepare','rejected'):match('explosion_reused'),'empty UUID reused')
+ finish()
+ start();require_true(quick(),'native actor scan failed');blast_receipt('blast_prepare','prepared')
+ require_true(commit() and a.health==75 and damage_calls==before+1,'nonempty scan lost native damage');finish()
+end
 for _,mode in ipairs({'blocked','partial','invalid'})do
  wall=mode;a=npc(1,102);entities={a};start();before=damage_calls;prepare()
  if mode=='invalid'then require_true(blast_receipt('blast_prepare','rejected'):match('scenery_unknown'),'malformed native rays admitted')

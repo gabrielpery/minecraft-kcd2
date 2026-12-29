@@ -158,7 +158,16 @@ public final class GameplayTnt {
         if(chain==null)entry.ignition=new Prime(position.toImmutable(),System.nanoTime(),powered);
         s.entities.put(tnt.getUuid(),entry);s.primed++;
         if(chain!=null)s.chainPrimed++;else if(powered)s.poweredPrimed++;
-        s.known=Set.copyOf(s.entities.keySet());s.visible=s.known;return true;
+        s.publishLive();return true;
+    }
+    // A discarded parent must remain available for chain attribution until
+    // onDestroyedByExplosion returns. Never include it in client counts or
+    // draw it alongside a child that has just taken its place.
+    private void publishLive(){
+        var ids=new HashSet<UUID>();
+        for(var e:entities.entrySet())if(!e.getValue().entity.isRemoved())ids.add(e.getKey());
+        known=Set.copyOf(ids);
+        visible=closing||failure!=null?Set.of():known;
     }
     /** Tagged saved entities pause before their first vanilla tick, including before session attach. */
     public static boolean beforeTick(TntEntity tnt){
@@ -232,6 +241,7 @@ public final class GameplayTnt {
         var s=active;if(s==null||source.isClient||!s.ownsWorld(source))return;
         boolean creeper=s.creeperSource(source,explosion);
         boolean admitted=creeper||s.explosionEntry(source,explosion)!=null;
+        if(admitted&&!creeper)s.publishLive();
         int chainSlots=GameplayTntOwnership.MAX_ACTIVE-s.liveCount();
         var affected=explosion.getAffectedBlocks();
         GameplayTntOwnership.filterAffected(affected,admitted,chainSlots,

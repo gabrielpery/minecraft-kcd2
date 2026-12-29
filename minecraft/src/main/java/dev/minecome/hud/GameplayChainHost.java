@@ -20,6 +20,7 @@ final class GameplayChainHost {
     private static final long DELAY_NS=75_000_000L;
     private final HudInputProtocol.Identity identity;
     private final String world;
+    private final boolean finishEmpty;
     private final GroundSurface surface;
     private final Path combat,guest,host;
     private final Set<String> prepared=new HashSet<>();
@@ -27,14 +28,16 @@ final class GameplayChainHost {
     private Request pending,grant;
     private JsonObject answer;
     private long receivedAt,grantedAt,combatFrames,minDelay=Long.MAX_VALUE,maxDelay,maxAge;
-    private int replies,committed;
+    private int replies,committed,empty;
 
     GameplayChainHost(Path evidenceDir,HudInputProtocol.Identity identity,String world,GroundSurface surface)throws IOException{
         if(!Boolean.getBoolean("minecome.gameplay")||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
-                !"chain".equals(System.getProperty("minecome.gameplayFixture"))||!"standalone_fixture".equals(surface.sourceKind()))
+                !Set.of("chain","chain-stack").contains(System.getProperty("minecome.gameplayFixture",""))||!"standalone_fixture".equals(surface.sourceKind()))
             throw new IOException("Delayed blasts require the standalone chain fixture");
         this.identity=identity;this.world=world;this.surface=surface;
+        // Keep the original ten-charge case on the two-message protocol.
+        finishEmpty="chain-stack".equals(System.getProperty("minecome.gameplayFixture"));
         var dir=evidenceDir.toRealPath();
         combat=dir.resolve("host-combat.json");guest=dir.resolve("blasts.json");host=dir.resolve("host-blasts.json");
         for(var path:List.of(combat,guest,host))if(!Files.notExists(path,LinkOption.NOFOLLOW_LINKS))
@@ -84,7 +87,7 @@ final class GameplayChainHost {
         j.addProperty("seq",r.seq());j.addProperty("utc_ms",now);j.addProperty("request_utc_ms",r.utc());
         var body=GameplayBlastProtocol.request(r,identity,world,surface).getAsJsonObject("request");
         body.remove("targets");body.addProperty("prepare_seq",grant==null?r.seq():r.prepareSeq());
-        body.addProperty("result",grant==null?"prepared":"applied");body.addProperty("reason","");
+        body.addProperty("result",grant!=null?"applied":finishEmpty?"empty":"prepared");body.addProperty("reason","");
         body.add("actors",new JsonArray());body.add("outcomes",new JsonArray());j.add("reply",body);
         return j;
     }
@@ -112,7 +115,9 @@ final class GameplayChainHost {
         if(answer==null)answer=reply(pending,now);
         if(!publish(host,answer))return;
         if(grant==null){
-            grant=pending;grantedAt=System.nanoTime();owner=pending.owner();prepared.add(pending.explosion());
+            owner=pending.owner();prepared.add(pending.explosion());
+            if(finishEmpty)empty++;
+            else{grant=pending;grantedAt=System.nanoTime();}
         }else{grant=null;committed++;}
         long delay=elapsed/1_000_000L;
         minDelay=Math.min(minDelay,delay);maxDelay=Math.max(maxDelay,delay);maxAge=Math.max(maxAge,now-pending.utc());
@@ -120,13 +125,13 @@ final class GameplayChainHost {
     }
 
     boolean finished(int expected){
-        return expected>0&&pending==null&&grant==null&&prepared.size()==expected&&committed==expected&&replies==2*expected;
+        return expected>0&&pending==null&&grant==null&&prepared.size()==expected&&committed+empty==expected&&replies==expected+committed;
     }
 
     JsonObject evidence(){
         var j=new JsonObject();
         j.addProperty("combat_frames",combatFrames);j.addProperty("actors",0);j.addProperty("replies",replies);
-        j.addProperty("prepared",prepared.size());j.addProperty("committed",committed);j.addProperty("unique_explosions",prepared.size());
+        j.addProperty("prepared",prepared.size());j.addProperty("committed",committed);j.addProperty("empty_completed",empty);j.addProperty("unique_explosions",prepared.size());
         j.addProperty("pending",pending!=null||grant!=null);
         j.addProperty("min_delay_ms",replies==0?0:minDelay);j.addProperty("max_delay_ms",maxDelay);j.addProperty("max_request_age_ms",maxAge);
         return j;

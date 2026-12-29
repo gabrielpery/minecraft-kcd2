@@ -214,14 +214,14 @@ public final class GameplayTntFixture {
         nearActor=near;controlActor=control;initialCombatSequence=combat.evidence(c).get("host_sequence").getAsLong();return true;
     }
     private boolean validateCombat(MinecraftClient c){
-        if(!combat.ready())return false;var combatEvidence=combat.evidence(c);var proof=combatEvidence.getAsJsonObject("blasts");if(proof==null||proof.get("pending").getAsBoolean()||proof.get("committed").getAsInt()!=2)return false;
+        if(!combat.ready())return false;var combatEvidence=combat.evidence(c);var proof=combatEvidence.getAsJsonObject("blasts");if(proof==null||proof.get("pending").getAsBoolean()||proof.get("committed").getAsInt()+proof.get("empty_completed").getAsInt()!=2)return false;
         long hostSequence=combatEvidence.get("host_sequence").getAsLong();
         if(committedCombatSequence==0){committedCombatSequence=hostSequence;return false;}
         if(hostSequence<=committedCombatSequence)return false;
-        if(proof.has("failure")&&!proof.get("failure").isJsonNull()||proof.get("prepared").getAsInt()!=2||proof.get("rejected").getAsInt()!=0)throw new IllegalStateException("Native TNT blast bridge did not commit both owned explosions: "+proof);
+        if(proof.has("failure")&&!proof.get("failure").isJsonNull()||proof.get("prepared").getAsInt()!=2||proof.get("rejected").getAsInt()!=0)throw new IllegalStateException("Native TNT blast bridge did not complete both owned explosions: "+proof);
         Set<String> expectedIds=Set.of(tntId.toString().replace("-",""),chainId.toString().replace("-",""));var ids=new HashSet<String>();
-        for(var entry:proof.getAsJsonArray("explosions")){var e=entry.getAsJsonObject();String id=e.get("explosion").getAsString();if(!expectedIds.contains(id)||!ids.add(id)||!e.get("prepared").getAsBoolean()||!e.get("committed").getAsBoolean())throw new IllegalStateException("Native TNT explosion UUID/replay differs");}
-        if(!ids.equals(expectedIds))throw new IllegalStateException("Native TNT committed explosion UUID missing");
+        for(var entry:proof.getAsJsonArray("explosions")){var e=entry.getAsJsonObject();String id=e.get("explosion").getAsString();if(!expectedIds.contains(id)||!ids.add(id)||!e.get("prepared").getAsBoolean()||e.get("committed").getAsBoolean()==e.get("empty").getAsBoolean()||(e.get("empty").getAsBoolean()&&e.get("targets").getAsInt()!=0))throw new IllegalStateException("Native TNT explosion UUID/replay differs");}
+        if(!ids.equals(expectedIds))throw new IllegalStateException("Native TNT completed explosion UUID missing");
         double health=nearActor.health(),damage=0;int hits=0;var keys=new HashSet<String>();
         for(var entry:proof.getAsJsonArray("receipts")){
             var r=entry.getAsJsonObject();String id=r.get("explosion").getAsString();int token=r.get("actor_token").getAsInt();

@@ -48,7 +48,11 @@ public final class GameplayBlastProtocol {
                 if(!status.equals("rejected")&&(before==null||after==null||after>before+.01))throw new IOException("Blast outcome health differs");outcomes.add(new Outcome(token,status,why,before,after));
             }
             if(result.equals("rejected")){if(!actors.isEmpty()||!outcomes.isEmpty())throw new IOException("Rejected blast has effects");}
-            else if(operation.equals("prepare")){if(!result.equals("prepared")||prepareSeq!=seq||!outcomes.isEmpty())throw new IOException("Blast preparation differs");}
+            else if(operation.equals("prepare")){
+                boolean empty=result.equals("empty");
+                if((!empty&&!result.equals("prepared"))||prepareSeq!=seq||!reason.isEmpty()||!outcomes.isEmpty()||
+                        (empty&&!actors.isEmpty()))throw new IOException("Blast preparation differs");
+            }
             else if(!result.equals("applied")||prepareSeq<1||!actors.isEmpty())throw new IOException("Blast commit differs");
             return new Reply(seq,utc,requestUtc,operation,explosion,owner,prepareSeq,center,result,reason,actors,outcomes);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid blast reply",e);}

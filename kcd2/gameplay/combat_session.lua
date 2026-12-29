@@ -507,7 +507,7 @@ local function blast_request(run,request)
   not vector({x=request[6],y=request[7],z=request[8]}) or request[9]~=4 or type(request[10])~='string' or #request[10]>512 then return nil,'invalid_blast'end
  if p.blast_owner and p.blast_owner~=request[4]then return nil,'owner_changed'end
  if request[1]==p.blast_ack and p.blast_last then
-  local old=p.blast_last;for i=1,10 do if request[i]~=old.request[i]then return nil,'request_changed'end end
+  local old=p.blast_last;for i=1,11 do if request[i]~=old.request[i]then return nil,'request_changed'end end
   emit(p,old.event,old.result,old.extra);return nil,'duplicate'
  end
  if request[1]~=p.blast_ack+1 then return nil,'replayed_request'end
@@ -538,8 +538,9 @@ local function blast_exposure(p,a,center)
  end;y=y+dy end;x=x+dx end
  return table.concat(samples)
 end
-function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power)
- local request={sequence,'blast_prepare',id,owner,0,cx,cy,cz,power,''}
+function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power,finish_empty)
+ if finish_empty~=nil and finish_empty~=1 then return false,'invalid_blast'end
+ local request={sequence,'blast_prepare',id,owner,0,cx,cy,cz,power,'',finish_empty}
  local p,t=blast_request(run,request);if not p then return t=='duplicate',t end
  if p.blasts[id]then return blast_reply(p,request,'rejected','explosion_reused')end
  if p.blast_count>=4096 then return blast_reply(p,request,'rejected','explosion_capacity')end
@@ -564,6 +565,9 @@ function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power)
  end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
  if ended-t>.25 then return blast_reply(p,request,'rejected','prepare_expired')end
+ -- Only the owning game can certify an empty sphere. The UUID is
+ -- already spent and grant.done stays true, so no later mutation can pass.
+ if finish_empty==1 and #list==0 then return blast_reply(p,request,'empty','')end
  grant.actors=preparing;grant.done=false -- Age starts at the original prepare clock, including ray work.
  return blast_reply(p,request,'prepared','',rows)
 end
