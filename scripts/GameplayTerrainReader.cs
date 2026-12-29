@@ -80,6 +80,27 @@ namespace MineCome.Probes {
             long writtenAt;
             public int Published {get; private set;}
             public int Nonempty {get; private set;}
+            public int Retries {get; private set;}
+            public int Recovered {get; private set;}
+            public int Deferred {get; private set;}
+            public int Abandoned {get; private set;}
+            byte[] deferred;
+            bool deferredFound;
+            public bool Pending => deferred!=null;
+            public void DiscardPending() {
+                if (deferred!=null) { deferred=null; Abandoned++; }
+            }
+
+            // Called by the same camera worker before its next terrain command.
+            // Neither a retry nor a duplicate packet gets a new sequence or lease.
+            public void Retry(long now) {
+                if (deferred==null || now==writtenAt) return;
+                if (now<writtenAt || now-writtenAt>100) { DiscardPending(); return; }
+                var bytes=deferred;
+                deferred=null;
+                Retries++;
+                Write(bytes,deferredFound,true);
+            }
 
             public SceneryRelay(string path,string run,string world,string patch,string hash,int pid,string start,
                                  double bx,double by,double bz) {
@@ -124,8 +145,9 @@ namespace MineCome.Probes {
                     throw new FormatException("Scenery origin outside session bounds.");
                 string lower=Text(r.GetProperty("lower")), upper=Text(r.GetProperty("upper"));
                 bool found=Contacts(lower,glide) | Contacts(upper,glide);
-                // Consume the sequence before I/O. A sharing conflict should
-                // skip a reading, never refresh a dropped packet on replay.
+                // A new validated scan supersedes any queued replacement.
+                // Consume its sequence before I/O, even if publication fails.
+                DiscardPending();
                 last=sample; mask=category; writtenAt=now;
                 var bytes=glide?JsonSerializer.SerializeToUtf8Bytes(new {
                     schema=1,kind="minecome_gameplay_scenery_v1",run,world_id=world,patch_run=patch,patch_sha256=hash,
@@ -134,10 +156,34 @@ namespace MineCome.Probes {
                     schema=1,kind="minecome_gameplay_scenery_v1",run,world_id=world,patch_run=patch,patch_sha256=hash,
                     target_pid=pid,target_start_filetime=start,sample,utc_ms=now,center=new{x,y,z},lower,upper
                 });
+                Write(bytes,found,false);
+            }
+
+            void Write(byte[] bytes,bool found,bool finalAttempt) {
                 var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 try {
                     using(stream) stream.Write(bytes);
-                    File.Move(temp,path,Published!=0);
+                    // Windows can deny replacement during the guest's short
+                    // read. Yield at most twice, then keep only the latest
+                    // validated bytes for one later turn of the worker. Never
+                    // overwrite another session's initial publication.
+                    for (int attempt=0; ; attempt++) {
+                        try {
+                            File.Move(temp,path,Published!=0);
+                            if (attempt!=0 || finalAttempt) Recovered++;
+                            break;
+                        } catch (Exception e) when (!finalAttempt && Published!=0 &&
+                            (e is IOException || e is UnauthorizedAccessException) &&
+                            (e.HResult & 0xffff) is 5 or 32 or 33) {
+                            if (attempt==2) {
+                                File.Delete(temp);
+                                deferred=bytes; deferredFound=found; Deferred++;
+                                return;
+                            }
+                            Retries++;
+                            System.Threading.Thread.Yield();
+                        }
+                    }
                 } catch { File.Delete(temp); throw; }
                 Published++;
                 if(found) Nonempty++;
@@ -227,7 +273,7 @@ namespace MineCome.Probes {
         }
         static bool Coordinate(double observed, double expected) =>
             Math.Abs(observed-expected) <= .0001 || observed == (double)(float)expected;
-        static Sample Point(JsonElement point, int index, double cx, double cy, double cz, bool origin) {
+        static Sample Point(JsonElement point, int index, double cx, double cy, double cz, bool fixedOrigin) {
             // Iterate once, avoiding a hash set and decoded field names for
             // the common seven-number sample. Unknown metadata stays unique.
             int seen = 0;
@@ -255,8 +301,8 @@ namespace MineCome.Probes {
             }
             if ((seen & 127) != 127 || !Coordinate(x,cx+index%9-4) || !Coordinate(y,cy+index/9-4) ||
                     Math.Abs(x)>10000000 || Math.Abs(y)>10000000 || Math.Abs(z)>10000000 ||
-                    (origin ? Math.Abs(z-cz)>8 : z-cz < -120 || z-cz > 224) ||
-                    Math.Abs(nx*nx+ny*ny+nz*nz-1)>.05 || nz < (origin ? .5 : .1))
+                    (fixedOrigin ? Math.Abs(z-cz)>8 : z-cz < -120 || z-cz > 224) ||
+                    Math.Abs(nx*nx+ny*ny+nz*nz-1)>.05 || nz < (fixedOrigin ? .5 : .1))
                 throw new FormatException("Terrain point geometry differs.");
             return new Sample(z,nx,ny,nz);
         }
@@ -291,12 +337,19 @@ namespace MineCome.Probes {
             var points = tile.GetProperty("points");
             if (points.GetArrayLength()!=81) throw new FormatException("Incomplete terrain grid.");
             var result = new Tile(tx,tz,hash,retain ? json : null);
-            bool origin = tx == 0 && tz == 0;
-            double limit = origin ? .5 : 8;
+            // Mirror GroundPatch.readOrigin. Only an explicitly marked first
+            // survey may use the same limits as the surrounding travel tiles.
+            bool fixedOrigin = tx == 0 && tz == 0;
+            if (tile.TryGetProperty("vertical_profile",out var profile)) {
+                if (!fixedOrigin || Text(profile) != "explore")
+                    throw new FormatException("Unexpected vertical terrain profile.");
+                fixedOrigin = false;
+            }
+            double limit = fixedOrigin ? .5 : 8;
             Span<double> heights = stackalloc double[9];
             int i=0;
             foreach (var point in points.EnumerateArray()) {
-                var p = Point(point,i,cx,cy,cz,origin);
+                var p = Point(point,i,cx,cy,cz,fixedOrigin);
                 int row=i/9, col=i%9;
                 if (col>0 && Math.Abs(p.Z-heights[col-1])>limit || row>0 && Math.Abs(p.Z-heights[col])>limit)
                     throw new FormatException("Terrain step exceeds the selected surface limit.");

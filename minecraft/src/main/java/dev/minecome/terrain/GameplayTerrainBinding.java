@@ -36,7 +36,7 @@ public final class GameplayTerrainBinding {
         return open(save,source,fixture,blocks,explore,false);
     }
     public static GameplayTerrainBinding open(GameplayWorld save,Path source,boolean fixture,boolean blocks,boolean explore,boolean flight)throws IOException{
-        save.verifyOwnership();GroundPatch requested=GroundPatch.read(source,true);
+        save.verifyOwnership();GroundPatch requested=GroundPatch.readOrigin(source,explore);
         String kind=requested.sourceKind();
         if(!(fixture?kind.equals("standalone_ground_fixture")||kind.equals("standalone_fixture"):kind.equals("live_kcd_ground_patch")))throw new IOException("Gameplay terrain provenance differs");
         if(!requested.run().matches("[0-9a-f]{32}"))throw new IOException("Gameplay terrain run must identify a capture");
@@ -44,16 +44,16 @@ public final class GameplayTerrainBinding {
         if(!Files.exists(dir,LinkOption.NOFOLLOW_LINKS)){
             Path staging=save.directory().resolve(".minecome-terrain-"+UUID.randomUUID()+".tmp");Files.createDirectory(staging);
             Files.copy(source,staging.resolve("ground-patch.json"));
-            GroundPatch copied=GroundPatch.read(staging.resolve("ground-patch.json"),true);
+            GroundPatch copied=GroundPatch.readOrigin(staging.resolve("ground-patch.json"),explore);
             if(!copied.sha256().equals(requested.sha256()))throw new IOException("Terrain changed while binding");
             String binding=json(save,requested,null).toString();
             Files.writeString(staging.resolve("binding.json"),binding,StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
-            publishInitial(save,requested,staging,dir,binding);
+            publishInitial(save,requested,staging,dir,binding,explore);
         }
         if(Files.isSymbolicLink(dir)||!dir.toRealPath().equals(save.directory().resolve("minecome-terrain")))throw new IOException("Redirected terrain binding");
         Path patchFile=dir.resolve("ground-patch.json"),marker=dir.resolve("binding.json");
         if(Files.isSymbolicLink(patchFile)||Files.isSymbolicLink(marker)||Files.size(marker)>4096)throw new IOException("Invalid terrain binding files");
-        GroundPatch cached=GroundPatch.read(patchFile,true);String text=Files.readString(marker,StandardCharsets.UTF_8);
+        GroundPatch cached=GroundPatch.readOrigin(patchFile,explore);String text=Files.readString(marker,StandardCharsets.UTF_8);
         try{
             JsonObject value=JsonParser.parseString(text).getAsJsonObject();
             if(value.get("schema").getAsInt()!=1||!value.get("kind").getAsString().equals("minecome_gameplay_terrain_v1")||
@@ -69,7 +69,7 @@ public final class GameplayTerrainBinding {
             var binding=new GameplayTerrainBinding(save,dir,cached,text,position);binding.blockSupport=blocks;binding.flightSupport=flight;binding.coverage=coverage;return binding;
         }catch(RuntimeException e){throw new IOException("Invalid gameplay terrain binding",e);}
     }
-    private static void publishInitial(GameplayWorld save,GroundPatch requested,Path staging,Path target,String binding)throws IOException{
+    private static void publishInitial(GameplayWorld save,GroundPatch requested,Path staging,Path target,String binding,boolean explore)throws IOException{
         long started=System.nanoTime();AccessDeniedException lastDenied=null;
         while(true){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Terrain binding publication interrupted");
@@ -78,7 +78,7 @@ public final class GameplayTerrainBinding {
             Path patch=staging.resolve("ground-patch.json"),marker=staging.resolve("binding.json");
             if(Files.isSymbolicLink(staging)||!Files.isDirectory(staging,LinkOption.NOFOLLOW_LINKS)||!staging.toRealPath().equals(staging)||
                 Files.isSymbolicLink(patch)||Files.isSymbolicLink(marker)||Files.size(marker)>4096||
-                !Files.readString(marker,StandardCharsets.UTF_8).equals(binding)||!GroundPatch.read(patch,true).sha256().equals(requested.sha256()))
+                !Files.readString(marker,StandardCharsets.UTF_8).equals(binding)||!GroundPatch.readOrigin(patch,explore).sha256().equals(requested.sha256()))
                 throw new IOException("Terrain staging changed before publication");
             if(lastDenied!=null&&System.nanoTime()-started>=250_000_000L)throw lastDenied;
             try{

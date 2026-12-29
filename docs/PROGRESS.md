@@ -1,5 +1,98 @@
 # MineCome progress — 2026-12-29
 
+## First combined Play and merchant checks
+
+The normal launcher passed with Steam open. Two clean KCD2 starts
+opened the same disposable world and checkpoint with no input events.
+After the terrain fixes another fresh launch waited in the background,
+activated on focus and saved normally. All three checks verified
+continued composition and restoration of Stats, QAMWeapon and QAMFood.
+
+A Survival fletcher stall now uses the host view. Its fence and walls
+share a level base at the Trosky test spawn. The egg ray crosses the
+middle of the stall to avoid the nearer side wall. The first paired
+run traded an emerald and ten gravel for ten flint with scripted
+inputs. A second run used an automated mouse click in the KCD2 window
+to fund an offer and E to close it. One emerald bought 16 arrows.
+The test collected the output, confirmed one sale, experience and
+change on the server, and walked 0.64 m after the menu closed. Camera
+displacement differed by 5.4 mm. The native compositor recorded 953
+frames during the offer interval. The input check exercises the host
+path through Windows. The stall setup, aim, output pickup and walk
+remain scripted. No physical mouse or keyboard claim.
+
+The [paired check](GAMEPLAY_SESSION.md#villagers-and-trading) uses a
+fresh instance. The standalone sale and reopen check also passed.
+A fresh curing run finished 5,136 vanilla ticks after reopening.
+
+## Connected terrain and render checks
+
+An airborne start exposed a mismatch between the initial ground
+probe and the wider range used for subsequent tiles. At the same
+KCD2 position the old probe returned 35 of 81 points. The Explore
+probe now returned all 81, including ground 8.6 m below the actor.
+The Lua, PowerShell, C# and Java checks keep the fixed-patch bounds
+and reject incomplete captures. The scripted glide reload now waits
+for a level native view before measuring travel. The downward camera
+check accepts a nearer measured surface in scenery mode. A missing,
+unknown or out-of-range hit still fails.
+
+The paired Elytra run used a rocket and saved during flight. Reloading
+a copy restored the glide. A further 104.5 m Creative flight started
+from the airborne position and landed. Its 18-tile copy resumed on
+foot. A 553 m circuit run unloaded and reloaded the lamp and returned
+to a grounded checkpoint. The separate reload recovered the lamp,
+93 terrain tiles and a 1.09 m walk. The 96 m command run verified a
+round trip and 48 starts. Median input to the guest step was 18.5 ms.
+The changed camera sample returned in 51.1 ms median and 68.2 ms p95.
+These intervals start at a scripted input edge and omit display time.
+
+A 60-block courtyard replay followed a 22.9 m walk. Across the fast
+turns, the compositor reprojected all 2,477 considered world frames.
+There were 26 skipped frames elsewhere in the run. In the matched
+15-second pan KCD2 recorded 101.93 FPS with the bridge active and
+114.11 FPS inactive. Across the longer run Minecraft published 59.11
+FPS and KCD2 averaged 95.08 FPS. Median camera orientation age at draw
+was 10 ms with a 17 ms p95. Input latency is measured separately.
+
+The long route exposed interference between Windows file replacement
+and the guest reading temporary scenery. The writer now retries the
+same bytes and can defer one scan for up to 100 ms. A newer scan,
+timeout or shutdown discards the queued data. Under deliberate
+contention 24,000 replacements completed, including 1,642 recovered
+publications and one deferred scan. The reader saw six temporary
+misses, reached the last sequence, and found no torn, reordered or
+retimed data. Separate locked-handle tests verify permanent failure.
+
+Before the deferred retry, a 553 m outbound flight lost one of 883
+scans. A repeat of the same route after the fix delivered all 881
+scans, recovered one write, admitted all 96 tiles and brought the
+lamp back after unloading. The final 48 scripted starts measured
+18.6 ms median to the guest step and 50.9 ms median to the returned
+camera sample (67.9 ms p95). The open route recorded no wall contacts,
+so a live wall collision remains unverified.
+
+## Combat checks in the development world
+
+The sloped TNT check now uses the same base cell as full-cube ground
+placement and places the distant obsidian first so the near TNT column
+cannot block the ray. A two-game run with a live KCD2 camera saw the
+target outline in the Minecraft layer and cleared it after ignition.
+In the composited combat run both charges exploded, zero primed
+entities remained, and the compositor drew another 443 frames.
+Two blast commits took the nearby NPC from 100 to 0 health while the
+control at least 10.55 m away stayed at 100. All four replies arrived
+directly, with four guest wake signals and zero channel wait ticks.
+Both test NPCs were removed. This covers a pair of charges on the
+test slope. Larger chains were outside this live test.
+
+The final bow check fired two Minecraft arrows. One hit the isolated
+KCD2 target, reducing its health from 100 to 65. The other hit scenery.
+All 12 projectile replies used the direct channel, with 12 guest wake
+signals, zero log replies, zero launch wait ticks and four trace wait
+ticks. Inventory suppression, walking, continued composition and actor
+cleanup passed. These actions used scripted guest input.
+
 ## Villagers and trading
 
 Plain villager, wandering trader and zombie villager eggs are accepted.
@@ -26,8 +119,8 @@ first apple before Weakness, threw a real splash potion, consumed one
 apple and saved during conversion. The same zombie villager resumed.
 Minecraft completed the cure after 4,103 more ticks with no timer edits.
 The potion trace used a standalone peer. Commands supplied the items.
-Natural zombie villager encounters, wandering trader offers and the
-composited merchant controls are still unverified in KCD2.
+Natural zombie villager encounters, curing and wandering trader offers
+are still unverified in KCD2.
 
 ## Steam startup
 

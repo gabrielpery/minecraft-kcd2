@@ -179,6 +179,19 @@ above the estimated flight height. Glide contacts expire after 350 ms
 and cannot obstruct walking after landing. Only measured contacts
 inside the player's height range affect horizontal movement.
 
+If Windows briefly denies replacement during a read, the bridge
+retries the same scenery sample up to twice without sleeping the camera
+worker. If still blocked, the worker retains the bytes for one later
+attempt within 100 ms. A new valid scan or shutdown cancels the old
+one. The background reader also retries a previously published file.
+Failed reads never renew a contact. In `host-movement.json`, the
+`Terrain` report counts retries in `SceneryRetries`, queued scans in
+`SceneryDeferred` and salvaged samples in `SceneryRecovered`.
+`SceneryDrops` separates inactive, malformed, obsolete and file access
+failures. To stress the Windows file exchange without either game, build
+the Minecraft `testClasses` and run `scripts/Test-GameplayScenerySharing.ps1`
+in PowerShell 7.
+
 The rays can miss narrow objects, overhangs, low obstacles and fast
 changes in altitude. Mounted players, spectators and other actors skip
 this layer. Captured ground and Minecraft collisions still apply when
@@ -348,6 +361,14 @@ restores the last clean grounded position after both collision threads attach;
 it does not reset inventory, health, hunger, game mode or abilities. The terrain
 shapes are ephemeral collision only: their imported cells remain actual air and
 are not written as blocks into the save.
+
+Play's Explore mode samples the first 81 ground points over the same
+vertical range used by its later tiles. New origins carry the
+`vertical_profile` value `explore` and accept ground from 120 m below
+to 224 m above the player, with an 8 m maximum neighbouring height
+difference. This lets a fresh session start from a high ledge or a
+position left in midair by a previous check. Every sample is still
+required. Unmarked saves and fixed patches keep their existing bounds.
 
 Focus KCD2 with controls released to arm automatically. WASD and Space feed
 Minecraft's vanilla movement alongside hotbar selection and inventory controls.
@@ -2506,6 +2527,29 @@ works if you have no brewing fuel.
 The standalone checks are `scripts/Test-GameplayTrading.ps1` and
 `scripts/Test-GameplayCuring.ps1`. Each creates its own disposable world.
 The second check waits out the normal cure after reopening.
+
+To check a trade across both games, start a fresh Trosky development
+world at its normal spawn with the Play bundle installed. Keep KCD2 in
+front and leave the controls released. In PowerShell 7, run
+
+```powershell
+$game = Get-Process -Name KingdomCome -ErrorAction Stop
+& ./scripts/Test-KcdTrading.ps1 -BundleDirectory $bundle -ExpectedGamePid $game.Id
+```
+
+This uses an isolated world, builds a stall, creates a fletcher with an
+egg, aims the KCD2 camera and buys one random offer in Survival. It checks
+the live compositor, both copies of the offer, experience, stock, change,
+walking after close and restoration of the three native HUD clips.
+The default check supplies the merchant clicks and E in Minecraft.
+
+For a separate test of the host controls use a fresh KCD2 process and
+add `-NativeControls`. Click either offer once in KCD2. Leave the menu
+open for at least 12 seconds while the test records composition and
+collects the result. When the purchase reaches the hotbar, press E once.
+The click and E must reach the bridge. Payment collection and the
+subsequent step still run automatically. Use `-VerifyEvidenceDirectory`
+with the saved evidence path to recheck a completed run offline.
 
 ## Livestock
 

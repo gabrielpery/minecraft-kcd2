@@ -107,10 +107,23 @@ function Test-SceneryHost{
     Require ($next.sample -eq 3 -and $next.upper -ceq $sample.upper -and $next.utc_ms -eq $at+101 -and ![IO.File]::Exists($temp)) 'A valid gap did not atomically replace the scenery snapshot.'
     $sample.sample=2;Test-DroppedScenery $s $sample ($at+102)
     $sample.sample=4
+    $retries=$s.SceneryRelay.Retries;$recovered=$s.SceneryRelay.Recovered
     $locked=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-    try{Test-DroppedScenery $s $sample ($at+103)}finally{$locked.Dispose()}
+    try{
+        Accept-GameplayTerrainReceipt $s $sample ($at+103)
+        Require ($s.SceneryRelay.Pending -and ![IO.File]::Exists($temp)) 'A brief conflict did not defer exactly one scan in memory.'
+        [void](Get-GameplayTerrainCommands $s ($at+103))
+        Require ($s.SceneryRelay.Pending) 'Conflicting publication spun in its original clock tick.'
+        [void](Get-GameplayTerrainCommands $s ($at+104))
+        Require (!$s.SceneryRelay.Pending) 'The last attempt queued another retry.'
+    }finally{$locked.Dispose()}
+    Require ($s.SceneryRelay.Retries -eq $retries+3 -and $s.SceneryRelay.Recovered -eq $recovered) 'Locked replacement retries must be bounded.'
     Test-DroppedScenery $s $sample ($at+104)
+    Require ($s.SceneryRelay.Retries -eq $retries+3) 'Dropped sample was retried on replay.'
     Require (![IO.File]::Exists($temp) -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 3) 'Failed publication leaked a temporary file or replayed.'
+    Require ($s.SceneryDrops.Inactive -gt 0 -and $s.SceneryDrops.Invalid -gt 0 -and
+        $s.SceneryDrops.IO -eq 1 -and $s.SceneryDrops.LastError -in 5,32,33) 'Missing or misclassified scenery drop diagnostics.'
+    Require (($s.SceneryDrops.Inactive+$s.SceneryDrops.Invalid+$s.SceneryDrops.IO) -eq $s.SceneryRefusals) 'Scenery refusal accounting drifted.'
     $sample.sample=5;Accept-GameplayTerrainReceipt $s $sample ($at+105)
     $prior=[IO.File]::ReadAllText($file)
     $flying=$sample.PSObject.Copy();$flying.sample=6
@@ -145,9 +158,34 @@ function Test-SceneryHost{
     $sample.sample=8;Accept-GameplayTerrainReceipt $s $sample ($at+108)
     $landed=Read-GameplayTerrainJsonFile $file 2048
     Require ($landed.sample -eq 8 -and !$landed.PSObject.Properties['glide'] -and $landed.lower -ceq $sample.lower) 'Glide flag persisted after landing.'
-    [void](Get-GameplayTerrainStopCommand $s);$sample.sample=9;Test-DroppedScenery $s $sample ($at+109)
+    function Send-ContendedScan([int]$Number,[long]$Time){
+        $sample.sample=$Number
+        $lock=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try{Accept-GameplayTerrainReceipt $s $sample $Time}finally{$lock.Dispose()}
+        Require ($s.SceneryRelay.Pending -and ![IO.File]::Exists($temp)) 'Deferred scan leaked a temporary file.'
+    }
+    Send-ContendedScan 9 ($at+109)
+    Test-DroppedScenery $s $sample ($at+110)
+    Require ((Read-GameplayTerrainJsonFile $file 2048).sample -eq 8) 'Replay replaced a queued scan.'
+    [void](Get-GameplayTerrainCommands $s ($at+119))
+    $after=Read-GameplayTerrainJsonFile $file 2048
+    Require (!$s.SceneryRelay.Pending -and $after.sample -eq 9 -and $after.utc_ms -eq $at+109 -and
+        $s.SceneryRelay.Recovered -gt $recovered) 'Delayed publication lost its timestamp or sequence.'
+    Send-ContendedScan 10 ($at+120)
+    [void](Get-GameplayTerrainCommands $s ($at+221))
+    Require (!$s.SceneryRelay.Pending -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 9) 'Expired scan was delivered.'
+    Send-ContendedScan 11 ($at+222)
+    $sample.sample=12;Accept-GameplayTerrainReceipt $s $sample ($at+223)
+    [void](Get-GameplayTerrainCommands $s ($at+224))
+    Require (!$s.SceneryRelay.Pending -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 12) 'Newer scan was overwritten.'
+    Send-ContendedScan 13 ($at+225)
+    [void](Get-GameplayTerrainStopCommand $s);$sample.sample=14;Test-DroppedScenery $s $sample ($at+226)
+    Require (!$s.SceneryRelay.Pending -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 12) 'Pending scan survived shutdown.'
     $report=Get-GameplayTerrainHostState $s
-    Require ($report.ScenerySamples -eq 6 -and $report.SceneryNonempty -eq 5 -and $report.SceneryRefusals -gt 0 -and !$s.Failure -and $s.Pending -eq $pending -and !$pending.Points.Count -and
+    Require ($report.SceneryRetries -eq $s.SceneryRelay.Retries -and $report.SceneryRecovered -eq $s.SceneryRelay.Recovered -and
+        $report.SceneryDrops.IO -eq 1 -and $report.SceneryDrops.Obsolete -eq 3 -and
+        $report.SceneryDeferred -eq 5 -and $report.SceneryRefusals -eq $s.SceneryRefusals+3) 'Scenery retry diagnostics missing from report.'
+    Require ($report.ScenerySamples -eq 8 -and $report.SceneryNonempty -eq 7 -and $report.SceneryRefusals -gt 0 -and !$s.Failure -and $s.Pending -eq $pending -and !$pending.Points.Count -and
         !$s.Captures -and !$s.Admissions -and !$s.Generation -and !$s.Refused.Count -and $s.Known.Count -eq 1 -and
         ![IO.File]::Exists($s.CacheFile) -and ![IO.File]::Exists($s.AckFile) -and ![IO.File]::Exists($s.AdmissionFile)) 'Temporary scenery changed terrain state or durable files.'
  }finally{
@@ -317,6 +355,26 @@ try{
  [void]$s.Refused.Add('1,0');$frontier=Find-GameplayTerrainInitialFrontier $s;$status=Get-GameplayTerrainHostState $s
  Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $s.InitialCoverageComplete -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
  foreach($angle in 0,6.72,-6.72,30,120,-150,-60){Test-TravelForecast $angle;$passed++}
+ # A gliding player can be more than eight metres above a sloped
+ # origin. Admit only explicitly sampled exploration origins.
+ $slope=(New-Tile 0 0 47).Data
+ $slope.points[0].z=46
+ $json=$slope|ConvertTo-Json -Compress -Depth 8
+ Refuses { ConvertTo-GameplayTerrainTile 0 0 $json (Get-GameplayTerrainHash $json) $base }
+ $slope|Add-Member -NotePropertyName vertical_profile -NotePropertyValue 'explore'
+ $json=$slope|ConvertTo-Json -Compress -Depth 8
+ $origin=ConvertTo-GameplayTerrainTile 0 0 $json (Get-GameplayTerrainHash $json) $base
+ Require ($origin.Data.points[0].z -eq 46) 'Explore origin lost the downhill sample.'
+ $slope.vertical_profile='other'
+ $json=$slope|ConvertTo-Json -Compress -Depth 8
+ Refuses { ConvertTo-GameplayTerrainTile 0 0 $json (Get-GameplayTerrainHash $json) $base }
+ $slope.vertical_profile='explore'
+ foreach($height in 55.01,-65){
+  $slope.points[0].z=$height
+  $json=$slope|ConvertTo-Json -Compress -Depth 8
+  Refuses { ConvertTo-GameplayTerrainTile 0 0 $json (Get-GameplayTerrainHash $json) $base }
+ }
+ $passed++
  Test-SceneryHost;$passed++
  Write-Output "PASS $passed gameplay terrain host checks (no game/network)"
 }finally{

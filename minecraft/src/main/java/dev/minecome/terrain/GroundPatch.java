@@ -104,23 +104,30 @@ public final class GroundPatch implements GroundSurface {
     public static GroundPatch read(Path path) throws IOException {
         return read(path,false);
     }
+    private enum Profile { FIXED, EXPLORE_ORIGIN, EXPLORE_TILE }
     public static GroundPatch read(Path path,boolean wide) throws IOException {
+        return read(path,wide,Profile.FIXED);
+    }
+    static GroundPatch readOrigin(Path path,boolean explore)throws IOException{
+        return read(path,true,explore?Profile.EXPLORE_ORIGIN:Profile.FIXED);
+    }
+    private static GroundPatch read(Path path,boolean wide,Profile profile)throws IOException{
         try(var in=Files.newInputStream(path)) {
             byte[] data=in.readNBytes(MAX_BYTES+1);
             if(data.length>MAX_BYTES)throw new IOException("Ground patch exceeds 65536 bytes");
-            return parse(data,wide);
+            return parse(data,wide,profile);
         }
     }
     public static GroundPatch parse(byte[] data) throws IOException {
         return parse(data,false);
     }
     public static GroundPatch parse(byte[] data,boolean wide) throws IOException {
-        return parse(data,wide,false);
+        return parse(data,wide,Profile.FIXED);
     }
     static GroundPatch explorationTile(byte[] data)throws IOException{
-        return parse(data,true,true);
+        return parse(data,true,Profile.EXPLORE_TILE);
     }
-    private static GroundPatch parse(byte[] data,boolean wide,boolean exploration) throws IOException {
+    private static GroundPatch parse(byte[] data,boolean wide,Profile profile) throws IOException {
         if(data.length==0 || data.length>MAX_BYTES)throw new IOException("Invalid ground patch byte count");
         String json;
         try{json=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -135,6 +142,12 @@ public final class GroundPatch implements GroundSurface {
                 throw new IllegalArgumentException("Expected explicitly selected schema1/grid"+grid+"/spacing1");
             if(wide?!root.has("walking_area")||!string(root,"walking_area").equals("wide"):root.has("walking_area"))
                 throw new IllegalArgumentException("Patch walking-area marker differs from explicit profile");
+            // A new Explore anchor samples the same vertical band as a travel
+            // tile. Older, unmarked origins retain the original walking bounds.
+            if(root.has("vertical_profile")&&(!wide||!string(root,"vertical_profile").equals("explore")))
+                throw new IllegalArgumentException("Unknown vertical terrain profile");
+            boolean exploration=profile==Profile.EXPLORE_TILE||
+                    (profile==Profile.EXPLORE_ORIGIN&&root.has("vertical_profile"));
             String run=string(root,"run");
             if(!run.matches("[A-Za-z0-9_-]{1,128}"))throw new IllegalArgumentException("Invalid patch run token");
             JsonObject center=object(root.get("center"),"center");

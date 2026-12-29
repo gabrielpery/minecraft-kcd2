@@ -93,6 +93,8 @@ loom {
                     vmArgs "-Dminecome.furnaceKind=${project.property('minecomeFurnaceKind')}"
                 if (project.hasProperty('minecomeGameplayElytraCheck'))
                     vmArgs '-Dminecome.gameplayElytraCheck=true'
+                if (project.hasProperty('minecomeGameplayTradingCheck'))
+                    vmArgs '-Dminecome.gameplayTradingCheck=true'
                 if (project.hasProperty('minecomeGameplayStorageCheck'))
                     vmArgs '-Dminecome.gameplayStorageCheck=true'
                 if (project.hasProperty('minecomeGameplayEnchantingCheck'))

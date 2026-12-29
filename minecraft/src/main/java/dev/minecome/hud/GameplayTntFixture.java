@@ -28,7 +28,9 @@ import java.util.function.Consumer;
 public final class GameplayTntFixture {
     private static final String WITNESS="minecome-tnt-fixture.json";
     private static final List<String> LABELS=List.of("primary","chain","fragile","resistant");
-    private static final List<String> PLACEMENT=List.of("chain","fragile","resistant","primary");
+    // On a slope the near TNT column can block the ground ray to the
+    // farther obsidian. Place it first, then build the column bottom up.
+    private static final List<String> PLACEMENT=List.of("resistant","chain","fragile","primary");
     private record Primed(UUID id,UUID owner,int fuse,Vec3d position){}
     private record State(long at,int tick,UUID player,String mode,Vec3d position,int selected,
                          int tnt,int fragile,int obsidian,int flint,int damage,double resistance,
@@ -184,7 +186,11 @@ public final class GameplayTntFixture {
         var p=meta.getAsJsonObject("outline_position");
         return positions.get("primary").equals(new BlockPos(p.get("x").getAsInt(),p.get("y").getAsInt(),p.get("z").getAsInt()));
     }
-    private BlockPos ground(int x,int z){double cx=x+.5,cz=z+.5;if(!movement.surface().containsFeet(cx,cz,.3))throw new IllegalStateException("TNT target lacks terrain");return BlockPos.ofFloored(cx,movement.surface().heightAt(cx,cz),cz);}
+    private BlockPos ground(int x,int z){
+        var surface=movement.surface();double cx=x+.5,cz=z+.5;
+        if(!surface.containsFeet(cx,cz,.3))throw new IllegalStateException("TNT target lacks terrain");
+        return new BlockPos(x,GameplayBlocks.fullCubeBaseY(surface,surface.heightAt(cx,cz)),z);
+    }
     private void create(MinecraftClient c,State s,long now)throws IOException{
         switch(stage){
             case 0->{

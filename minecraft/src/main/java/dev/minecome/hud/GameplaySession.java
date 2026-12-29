@@ -147,6 +147,7 @@ public final class GameplaySession {
     private final boolean nativeSmithingCheck=Boolean.getBoolean("minecome.gameplaySmithingCheck");
     private final boolean nativeFurnaceCheck=Boolean.getBoolean("minecome.gameplayFurnaceCheck");
     private final boolean nativeElytraCheck=Boolean.getBoolean("minecome.gameplayElytraCheck");
+    private final boolean nativeTradingCheck=Boolean.getBoolean("minecome.gameplayTradingCheck");
     private final boolean nativeStorageCheck=Boolean.getBoolean("minecome.gameplayStorageCheck");
     private final boolean nativeEnchantingCheck=Boolean.getBoolean("minecome.gameplayEnchantingCheck");
     private final boolean nativeAnvilCheck=Boolean.getBoolean("minecome.gameplayAnvilCheck");
@@ -202,6 +203,12 @@ public final class GameplaySession {
         Path parent=directory.getParent().toRealPath();
         boolean reopen=Boolean.getBoolean("minecome.gameplaySavedTrip");
         boolean courtyard=Boolean.getBoolean("minecome.gameplayCourtyardCheck");
+        if(nativeTradingCheck&&(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
+                !fixtureMode.isEmpty()||scriptedWorld||combatMode||courtyard||nativeWalkingCheck||nativeElytraCheck||
+                nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
+                nativeAnvilCheck||nativeGrindstoneCheck||nativeSmithingCheck||nativeRespawnCheck||nativeCombatCheck||
+                nativeTntCheck||nativeTntCombatCheck||incomingCombatCheck||!System.getProperty("minecome.playLaunch","").isEmpty()))
+            throw new IllegalArgumentException("Trading requires its own disposable connected world");
         if(scriptedWorld){
             int checks=(nativeElytraCheck?1:0)+(nativeTntCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0)+(courtyard?1:0);
             if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
@@ -607,6 +614,8 @@ public final class GameplaySession {
                 }
                 opening=true;configure(client);
                 Path saves=client.getLevelStorage().getSavesDirectory().toAbsolutePath();
+                if(nativeTradingCheck&&!saves.normalize().equals(root.resolve("runtime/gameplay/trading-"+identity.run()+"/saves")))
+                    throw new IOException("Wrong trading instance");
                 if(savedTrip!=null)savedTrip.checkDestination(saves);
                 save=GameplayWorld.prepare(saves,root);
                 if(movementMode){
@@ -646,8 +655,8 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"garden_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
-                        if(GameplayScenarioFixture.supports(fixtureMode))
-                            scenarioFixture=GameplayScenarioFixture.create(fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
+                        if(nativeTradingCheck||GameplayScenarioFixture.supports(fixtureMode))
+                            scenarioFixture=GameplayScenarioFixture.create(nativeTradingCheck?"trading-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"scenario_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
@@ -810,7 +819,10 @@ public final class GameplaySession {
             if(chestFixture!=null&&!stopping)chestFixture.tick(client);
             if(hopperFixture!=null&&!stopping)hopperFixture.tick(client);
             if(gardenFixture!=null&&!stopping)gardenFixture.tick(client);
-            if(scenarioFixture!=null&&!stopping)scenarioFixture.tick(client);
+            if(scenarioFixture!=null&&!stopping){
+                if(nativeTradingCheck)scenarioFixture.tickConnected(client,inputArmedSeen&&input!=null&&input.connected()&&input.hostState()==1,nativeView.current());
+                else scenarioFixture.tick(client);
+            }
             if(comparatorFixture!=null&&!stopping)comparatorFixture.tick(client);
             if(pistonFixture!=null&&!stopping)pistonFixture.tick(client);
             if(irrigationFixture!=null&&!stopping)irrigationFixture.tick(client);
@@ -974,6 +986,9 @@ public final class GameplaySession {
                         if(blocks!=null)blocks.suspend(client);
                         if(movement!=null)movement.suspend(client);
                     }
+                    if(nativeTradingCheck&&scenarioFixture instanceof GameplayTradingFixture trade&&
+                            client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.MerchantScreen)
+                        trade.nativeEvent(event);
                     ui.apply(client,event);
                 }
                 inputTiming.add(event.capturedUtcMs(),System.currentTimeMillis());
@@ -1357,7 +1372,7 @@ public final class GameplaySession {
                     scenarioFixture instanceof GameplayTrailFixture||scenarioFixture instanceof GameplayCreeperFixture||
                     scenarioFixture instanceof GameplayHorseFixture||scenarioFixture instanceof GameplayPastureFixture||
                     scenarioFixture instanceof GameplayWolfFixture||scenarioFixture instanceof GameplayScuteFixture||
-                    scenarioFixture instanceof GameplayEncountersFixture){
+                    scenarioFixture instanceof GameplayEncountersFixture||scenarioFixture instanceof GameplayTradingFixture){
                 var details=new com.google.gson.JsonArray();
                 for(var actor:renderedMobDetails){
                     var entry=new JsonObject();

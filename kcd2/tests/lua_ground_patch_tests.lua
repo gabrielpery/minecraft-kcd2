@@ -245,6 +245,43 @@ test("explicit wide area captures one immutable 81-ray row-major patch", functio
     equal(f:summary("grid_size"),"9");equal(f:summary("point_count"),"81");equal(f:summary("valid_count"),"81")
     equal(f:summary("walking_area"),'"wide"');equal(f:summary("stable_player"),"true")
 end)
+test("exploration origin matches the moving survey above a deep slope", function()
+    local f = fixture()
+    for _,args in ipairs({{"wide","other"},{nil,"explore"},{"wide",true}}) do
+        local ok,why=MineCome.SampleGroundPatch("a1",args[1],args[2])
+        equal(ok,false);equal(why,"invalid_profile")
+    end
+    equal(#f.rays,0)
+    f.on_ray=function(index,hit,origin)
+        hit.pos.z=49-(index-1)%9
+        hit.dist=origin.z-hit.pos.z
+        return 1,hit
+    end
+    local ok,result=MineCome.SampleGroundPatch("a1","wide","explore")
+    equal(ok,true);equal(result,"sampled");equal(#f.rays,81)
+    equal(f:summary("vertical_profile"),'"explore"');equal(f:summary("valid_count"),"81")
+    for _,ray in ipairs(f.rays) do
+        equal(ray.origin.z,281);equal(ray.direction.z,-346);equal(ray.mask,256)
+    end
+    equal(f.reads,2);equal(f.mutations,0)
+end)
+
+test("exploration rejects out-of-band or unreliable terrain", function()
+    local f=fixture()
+    local heights={-120,224,-120.01,224.01}
+    f.on_ray=function(i,hit,origin)
+        hit.pos.z=56+(heights[i] or 0);hit.dist=origin.z-hit.pos.z
+        if i==5 then hit.normal={x=1,y=0,z=0} end
+        if i==6 then hit.dist=hit.dist+.06 end
+        if i==7 then hit.normal.z=.94 end
+        return 1,hit
+    end
+    local ok,result=MineCome.SampleGroundPatch("a1","wide","explore")
+    equal(ok,true);equal(result,"partial");equal(f:summary("valid_count"),"76")
+    equal(f:point(1,"valid"),"true");equal(f:point(2,"valid"),"true")
+    for i=3,7 do equal(f:point(i,"valid"),"false") end
+end)
+
 test("unknown area cannot query and wide capture still rejects player changes", function()
     local f=fixture()
     for _,area in ipairs({"", "narrow", "wide\n", "WIDE",true,9,{}}) do

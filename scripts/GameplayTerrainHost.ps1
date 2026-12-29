@@ -86,6 +86,7 @@ function New-GameplayTerrainHost {
     [pscustomobject]@{Identity=$identity;Context=$Context;Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=$coverage.Generation;Digest=$coverage.Digest;
         CacheFile=$CacheFile;AdmissionFile=$AdmissionFile;AckFile=$AckFile;ExpiresUtcMs=$ExpiresUtcMs;Probe=$probe;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
         SceneryFile=$sceneryFile;ScenerySamples=0L;SceneryRefusals=0L;SceneryRelay=$sceneryRelay;
+        SceneryDrops=[pscustomobject]@{Inactive=0L;Invalid=0L;IO=0L;LastError=0};
         LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Get-GameplayTerrainInitialCoverage($State){
@@ -178,6 +179,9 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
         return "MineCome.GameplayTerrainBegin('$run',$([string]::Join(',',$values))$suffix)"
     }
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Terrain begin acknowledgement expired.'};return ''}
+    if($State.PSObject.Properties['SceneryRelay'] -and $State.SceneryRelay -and $State.SceneryRelay.Pending){
+        Publish-GameplayTerrainScenery $State '' $Now -Retry
+    }
     if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State}
     # Lifecycle poses are frozen or intentionally relocated. Never treat
     # either as travel. Keep receiving the current request and heartbeats.
@@ -201,23 +205,32 @@ function Publish-GameplayTerrainAdmission($State,[string]$Text){
         $cause=$_.Exception.GetBaseException();if(($cause -isnot [IO.IOException] -and $cause -isnot [UnauthorizedAccessException]) -or ($cause.HResult -band 0xffff) -notin @(5,32,33) -or $watch.ElapsedMilliseconds -ge 100){throw};Start-Sleep -Milliseconds 5
     }}
 }
-function Publish-GameplayTerrainScenery($State,[string]$Text,[long]$Now){
+function Publish-GameplayTerrainScenery($State,[string]$Text,[long]$Now,[switch]$Retry){
     # A rejected or contended scan cannot disrupt the durable terrain lease.
     if(!$State.PSObject.Properties['SceneryFile'] -or !$State.SceneryFile){return}
     if(!$State.BeginSent -or !$State.Begin -or $State.Stopping -or $State.Terminal -or $State.Failure -or
        $Now -le 0 -or $Now -ge $State.ExpiresUtcMs -or $Now -lt $State.LastSendUtcMs -or
-       $Now-$State.LastSendUtcMs -gt 2000){$State.SceneryRefusals++;return}
+       $Now-$State.LastSendUtcMs -gt 2000){
+        if($Retry){$State.SceneryRelay.DiscardPending();return}
+        $State.SceneryRefusals++;$State.SceneryDrops.Inactive++;return
+    }
     try{
-        $State.SceneryRelay.Publish($Text,$Now)
+        if($Retry){$State.SceneryRelay.Retry($Now)}else{$State.SceneryRelay.Publish($Text,$Now)}
         $State.ScenerySamples=$State.SceneryRelay.Published
-    }catch{$State.SceneryRefusals++}
+    }catch{
+        $State.SceneryRefusals++
+        $cause=$_.Exception.GetBaseException()
+        if($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]){
+            $State.SceneryDrops.IO++;$State.SceneryDrops.LastError=$cause.HResult -band 0xffff
+        }else{$State.SceneryDrops.Invalid++}
+    }
 }
 function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
     # Recognize a malformed sensor packet even when its event is absent.
     # Neither ring field belongs to the durable terrain protocol.
     if($Receipt.PSObject.Properties['lower'] -or $Receipt.PSObject.Properties['upper'] -or $Receipt.event -eq 'scenery'){
         if($State.PSObject.Properties['SceneryFile'] -and $State.SceneryFile){
-            try{Publish-GameplayTerrainScenery $State ($Receipt|ConvertTo-Json -Depth 6 -Compress) $Now}catch{$State.SceneryRefusals++}
+            try{Publish-GameplayTerrainScenery $State ($Receipt|ConvertTo-Json -Depth 6 -Compress) $Now}catch{$State.SceneryRefusals++;$State.SceneryDrops.Invalid++}
         }
         return
     }
@@ -258,7 +271,11 @@ function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
         default{throw 'Unknown native terrain event.'}
     }
 }
-function Get-GameplayTerrainStopCommand($State){$State.Stopping=$true;return "MineCome.GameplayTerrainEnd('$($State.Identity.Run)')"}
+function Get-GameplayTerrainStopCommand($State){
+    $State.Stopping=$true
+    if($State.PSObject.Properties['SceneryRelay'] -and $State.SceneryRelay){$State.SceneryRelay.DiscardPending()}
+    return "MineCome.GameplayTerrainEnd('$($State.Identity.Run)')"
+}
 function Get-GameplayTerrainHostState($State){
     $initial=Get-GameplayTerrainInitialCoverage $State
     $report=[pscustomobject]@{Run=$State.Identity.Run;Failure=$State.Failure;Generation=$State.Generation;CoverageDigest=$State.Digest;TileCount=$State.Known.Count;Captures=$State.Captures;Admissions=$State.Admissions;
@@ -266,7 +283,12 @@ function Get-GameplayTerrainHostState($State){
         RefusedCount=$State.Refused.Count;LastRefusal=$State.LastRefusal;CapacityReached=$State.CapacityReached;Pending=($null -ne $State.Pending);Begin=$State.Begin;Terminal=$State.Terminal;
         CleanupComplete=(-not $State.BeginSent -or ($State.Terminal -and $State.Terminal.result -ceq 'explicit_stop' -and -not $State.Terminal.active -and $State.Terminal.timers_cancelled))}
     if($State.PSObject.Properties['SceneryFile'] -and $State.SceneryFile){
-        $report|Add-Member -NotePropertyMembers @{ScenerySamples=$State.ScenerySamples;SceneryRefusals=$State.SceneryRefusals;SceneryNonempty=$State.SceneryRelay.Nonempty}
+        $relay=$State.SceneryRelay
+        $drops=$State.SceneryDrops.PSObject.Copy()
+        $drops|Add-Member -NotePropertyName Obsolete -NotePropertyValue $relay.Abandoned
+        $report|Add-Member -NotePropertyMembers @{ScenerySamples=$State.ScenerySamples;SceneryRefusals=($State.SceneryRefusals+$relay.Abandoned)
+            SceneryNonempty=$relay.Nonempty;SceneryDrops=$drops;SceneryRetries=$relay.Retries
+            SceneryRecovered=$relay.Recovered;SceneryDeferred=$relay.Deferred}
     }
     return $report
 }

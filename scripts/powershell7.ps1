@@ -63,14 +63,14 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'Entrances','Explore','ExploreCapacity',
         'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds','Graze',
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',
-        'LateCutoff','LaunchTestWorld','Lights','LocalOnly','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
+        'LateCutoff','LaunchTestWorld','Lights','LocalOnly','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','NativeControls','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
         'PhysicalController','Pillars','PreflightOnly','PreloadCheck','ProjectileCheck','Repeaters','RequireMemoryHeadroom','Respawn','RespawnCheck',
-        'ScriptedWorld','Skeleton','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TridentCheck','WideWalking',
+        'ScriptedWorld','Skeleton','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TradingCheck','TridentCheck','WideWalking',
         'WithoutMods','WorldBlocks'
     )
     $valueNames=@(
         'BackupDirectory','BundleDirectory','CellsJson','CombatFixtureRun','CorridorFile','DestinationInstance',
-        'EvidenceDirectory','ExtensionFile','FirstEvidenceDirectory','FixturePhase','FurnaceKind','GameRoot',
+        'EvidenceDirectory','ExpectedGamePid','ExtensionFile','FirstEvidenceDirectory','FixturePhase','FurnaceKind','GameRoot',
         'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
         'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','PlayLaunch','PreloadProbe','ReceiverPath','ResumeBackupDirectory',
         'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',

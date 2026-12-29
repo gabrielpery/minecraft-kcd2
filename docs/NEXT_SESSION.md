@@ -1,16 +1,20 @@
 # Resume checkpoint — 29 December 2026
 
-## Play and next gameplay step
+## Play and current test results
+
+The requested scope is testing and fixes only. Wait for a request before
+starting any new gameplay features.
 
 Open Steam before running `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
-[Villager trading and curing](GAMEPLAY_SESSION.md#villagers-and-trading)
-passed standalone testing. Paired verification is on hold. Once authorised,
-use a fresh test world for the automatic startup check. In a separate
-paired session, confirm that the merchant screen opens in KCD2, the mouse
-selects offers and E closes the menu and restores camera control.
+The [launcher and villager checks](PROGRESS.md#first-combined-play-and-merchant-checks)
+passed with both games. A Windows click in KCD2 selected an offer,
+E closed the menu and the camera followed the next step. Two process
+starts resumed the same test save. A third launch waited for foreground
+focus and activated without a start key. Keep the original Play save
+separate from all test instances.
 
 [Crossbow rockets](GAMEPLAY_SESSION.md#crossbow-rockets) passed a single
 slot-switch and shot followed by death in flight, one burst across
@@ -23,9 +27,8 @@ when memory permits. Native lakes do not supply the Minecraft fluid.
 
 [Survival TNT across respawn](GAMEPLAY_SESSION.md#charges-still-lit-at-respawn)
 now keeps the original igniter and remembers arrival before knockback.
-In the next paired walk, check
-[post-reply camera joins](PROGRESS.md#share-the-next-camera-sample-with-the-walking-step)
-in addition to input-to-camera timings.
+The 96 m and 544 m paired walks recorded [post-reply camera joins](PROGRESS.md#share-the-next-camera-sample-with-the-walking-step)
+along with the input-to-camera timings.
 
 [Armour stands and frames](GAMEPLAY_SESSION.md#armour-stands-and-frames)
 and [leads and name tags](GAMEPLAY_SESSION.md#leads-and-name-tags)
@@ -34,14 +37,14 @@ passed the standalone Survival save, reload and item recovery tests.
 [Wolves and armadillos](PROGRESS.md#wolves-and-armadillos) passed the
 standalone Survival walks, crafting, travel, defence and reload checks.
 The latest standalone 48-start movement run after the shared host signal
-measured 10 ms median and 26 ms p95 to the server. Measure the camera
-end of the route with both games when memory permits.
+measured 10 ms median and 26 ms p95 to the server. The two-game timing below includes
+the trip back from KCD2.
 
-[Combat reply timing](PROGRESS.md#combat-reply-timing) passed Java, native,
-Windows and simulated host tests. In a connected bow and TNT run compare
-the host's direct and log reply totals, the guest's host wake count and
-held projectile ticks. The new launch timing and reply files still need
-a live KCD2 measurement.
+[Combat reply timing](PROGRESS.md#combat-checks-in-the-development-world)
+passed in both games. The bow sent 12 direct replies with four trace
+wait ticks. TNT sent four direct replies with no channel wait. Neither
+run used log fallback. The final 553 m route received 881 of 881
+scenery samples with one recovered replacement.
 
 [Horses](GAMEPLAY_SESSION.md#horses) passed taming, saddle and armour
 inventory clicks, a ride to a simulated wall, a charged jump, Shift
@@ -55,8 +58,9 @@ surface in KCD2 when memory permits. Narrow objects can escape the rays.
 
 [First-step timing](PROGRESS.md#earlier-walking-from-rest) improved
 in isolated Minecraft. The latest 48-start comparison measured 12 ms
-median to the first confirmed step and 28 ms at p95. Run the connected
-96 m route to measure KCD2 camera follow-through.
+median to the first confirmed step and 28 ms at p95. The connected
+96 m route measured 18.5 ms median to the server and 51.1 ms median
+to the returned native camera sample (68.2 ms p95 across 48 starts).
 
 [Minecarts](GAMEPLAY_SESSION.md#minecarts) passed a powered ride,
 Shift dismount, boarding again and stopping Play in the seat. A second
@@ -133,23 +137,13 @@ with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
 and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
 [Direct camera reply conversion](PROGRESS.md#direct-camera-replies)
-passed archived frame parity. Measure paired latency in the new run.
-
-Use the disposable session test for activation, and a scripted 96 m route
-with 48 starts for timing. Record `solo_writes` for
-[steps between camera samples](PROGRESS.md#first-movement-between-camera-requests)
-and `paired_writes` and `paired_views` for the
-[paired first step](PROGRESS.md#first-movement-in-a-paired-camera-request).
-Record `KCD_WALK_VIEWS` alongside
-[the camera request schedule](PROGRESS.md#joining-a-walking-update-and-a-camera-request).
-Include `-CommandTravel` to check the new
-[travel commands](PROGRESS.md#travel-commands) after landing. Keep the
-same heading for comparisons.
-The next live route reports `KCD_START_WAKE` including the
-[first-step follow-up](PROGRESS.md#first-step-camera-follow-up) and
-`KCD_WALK_WAKE` for [continuing strides](PROGRESS.md#walking-after-a-camera-request) with the
-[worker timer and turn changes](PROGRESS.md#camera-and-movement-waits).
-Check these against the same route before claiming an in-game gain.
+passed archived frame parity. The [paired routes](PROGRESS.md#connected-terrain-and-render-checks)
+measured camera return time and verified [travel commands](PROGRESS.md#travel-commands)
+after landing. On the last 544 m route the log reported
+`solo_writes=10`, `paired_writes=35`, `paired_views=0`, 94 joined
+walking views and 49 pose wakes. The changed camera sample came back
+in 50.9 ms median and 67.9 ms p95 over 48 starts. The route, heading
+and world must match before drawing performance comparisons.
 
 The current launcher requests terrain as the player travels, enables effects
 unless `-MuteMinecraft` is selected and supports hotbar scrolling. The world

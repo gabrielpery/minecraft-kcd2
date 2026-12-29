@@ -46,6 +46,16 @@ public final class GameplayTerrainAdmissionTests {
         var original=Files.getLastModifiedTime(sample);
         check("abc".equals(reader.changed(sample))&&reader.seen(),"First file is new");
         check(reader.changed(sample)==null,"Unchanged bytes do not produce another tile");
+        if(System.getProperty("os.name").startsWith("Windows")){
+            try(var busy=java.nio.channels.FileChannel.open(sample,StandardOpenOption.READ,com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)){
+                reject(()->reader.changed(sample),"A held sharing conflict cannot renew a cached snapshot");
+            }
+            check(reader.changed(sample)==null,"Releasing the sharing lock does not mint a new publication");
+        }
+        Files.delete(sample);
+        reject(()->reader.changed(sample),"A permanently missing replacement is not an unchanged file");
+        writeAtomic(sample,"abc");
+        check(reader.changed(sample)==null,"A failed reopen cannot renew an earlier publication");
         writeAtomic(sample,"abd");Files.setLastModifiedTime(sample,original);
         check("abd".equals(reader.changed(sample)),"Same length and timestamp do not hide replacement");
         writeAtomic(sample,"a");

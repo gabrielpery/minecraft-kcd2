@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # One read-only terrain diagnostic against an already-running, pinned tools build.
 [CmdletBinding()]
-param([switch]$PreflightOnly,[switch]$Patch,[switch]$WideWalking)
+param([switch]$PreflightOnly,[switch]$Patch,[switch]$WideWalking,[switch]$Explore)
 $ErrorActionPreference='Stop'
+if($Explore -and !$WideWalking){throw 'Explore requires the wide terrain grid.'}
 if($WideWalking -and -not $Patch){throw 'WideWalking requires an explicit terrain Patch capture.'}
 $gridSize=if($WideWalking){9}else{5};$pointCount=$gridSize*$gridSize
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -77,7 +78,7 @@ function Send-Console([string]$Command) {
 try {
     # Unique immutable path avoids this build's cached LoadScript result. Only
     # our new diagnostic function changes; the live stone sink stays loaded.
-    $areaArgument=if($WideWalking){",'wide'"}else{''}
+    $areaArgument=if($Explore){",'wide','explore'"}elseif($WideWalking){",'wide'"}else{''}
     Send-Console ("#local old=MineCome and MineCome.$functionName; Script.LoadScript('$luaPath'); local ok=MineCome and type(MineCome.$functionName)=='function' and MineCome.$functionName~=old; System.LogAlways('[MineComeGroundContract] $runToken '..tostring(not not ok)); if ok then MineCome.$functionName('$runToken'$areaArgument) end")
     # The engine can leave its newest log record unterminated. A read-only pose
     # log marker produces the next separator; HTTP200 alone is not a probe result.
@@ -100,6 +101,8 @@ try {
     if($Patch) {
         $points=@([regex]::Matches($fresh,'\[MineComeGroundPatchPoint\] (\{[^\r\n]*\})\r?\n') | ForEach-Object { $_.Groups[1].Value | ConvertFrom-Json } | Where-Object { $_.schema -eq 1 -and $_.run -eq $runToken })
         $points | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $runDirectory 'points.json')
+        $profile=$receipt.PSObject.Properties['vertical_profile']
+        if(($Explore -and (!$profile -or $profile.Value -cne 'explore')) -or (!$Explore -and $profile)){throw 'Terrain vertical profile differs from request.'}
         $area=$receipt.PSObject.Properties['walking_area']
         if(($WideWalking -and ($null -eq $area -or $area.Value -cne 'wide')) -or (-not $WideWalking -and $null -ne $area)){throw 'Terrain capture walking-area marker differs from the explicit request.'}
         if($receipt.stable_player -ne $true -or $receipt.grid_size -ne $gridSize -or $receipt.spacing -ne 1 -or $receipt.point_count -ne $pointCount -or $receipt.valid_count -ne $pointCount -or $points.Count -ne $pointCount -or

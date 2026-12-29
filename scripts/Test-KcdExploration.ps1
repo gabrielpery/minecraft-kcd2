@@ -83,6 +83,19 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  throw 'Timed out waiting for the native-view circuit check.'
 }
 
+function Test-MineComeDownwardHit($View,[bool]$WithScenery){
+ # Static surfaces above the measured ground can be the nearer hit. In
+ # scenery mode check the native obstruction, without calling it bare terrain.
+ # The native movement_session.lua aim ray is 4.5 metres long.
+ return ((Test-GameplayTerrainNumber $View.range) -and $View.range -eq 4.5 -and
+         (Test-GameplayTerrainNumber $View.distance) -and
+         (Test-GameplayTerrainNumber $View.direction.z) -and (Test-GameplayTerrainNumber $View.camera_direction.z) -and
+         $View.direction.z -ge -1.00001 -and $View.direction.z -lt -.99999 -and
+         $View.camera_direction.z -ge -1.00001 -and $View.camera_direction.z -lt -.99999 -and
+         $View.known -is [bool] -and $View.known -and $View.terrain_hit -is [bool] -and
+         ($View.terrain_hit -or $WithScenery) -and $View.distance -gt 0 -and $View.distance -le $View.range)
+}
+
 function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
  $guest=Read-MineComeGameplayJson (Join-Path $Directory 'gameplay-ready.json')
  $stream=Read-MineComeGameplayJson (Join-Path $Directory 'capture/stream-ready.json')
@@ -130,7 +143,7 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
         $v=Read-GameplayAimSnapshot $aim -LiveRun $Run
         if($v.schema -ne 3 -or $v.run -cne $Run -or $v.world_id -cne $guest.world_id -or $v.perspective -ne 0){throw 'Travel camera identity changed.'}
         $passed=$v.utc_ms -gt $sent -and $(if($pitch -lt 0){
-            $v.direction.z -lt -.99999 -and $v.camera_direction.z -lt -.99999 -and $v.known -and $v.terrain_hit -and $v.distance -gt 0
+            Test-MineComeDownwardHit $v ([bool]$Scenery)
         }elseif($pitch -gt 0){
             $v.direction.z -gt .99999 -and $v.camera_direction.z -gt .99999
         }else{
@@ -141,7 +154,7 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
             if(![double]::IsFinite($drift) -or [math]::Abs($drift) -gt 25){throw 'Travel yaw outside the scripted alignment range.'}
             $commandYaw+=$drift
         }
-        if(!$passed -and [DateTime]::UtcNow -gt $until){throw "Travel camera did not reach pitch $pitch. Readback $($v.direction)."}
+        if(!$passed -and [DateTime]::UtcNow -gt $until){throw "Travel view failed at pitch $pitch. Direction $($v.direction), ray known=$($v.known), terrain=$($v.terrain_hit), distance=$($v.distance)."}
     }while(!$passed)
     if($pitch -eq 0){$v|Add-Member -NotePropertyName route_degrees -NotePropertyValue $RouteDegrees}
     $results.Add($v)
@@ -237,7 +250,7 @@ $angle=if($views.Count -eq 3 -and $views[2].PSObject.Properties['route_degrees']
 $a=$angle*[math]::PI/180
 if(($live -and ($angle -ne $RouteDegrees -or $Effects.IsPresent -ne $s.audio.effects_enabled -or $v.travel_metres -ne $Metres)) -or
    [Math]::Abs($angle) -gt 45 -or $views.Count -ne 3 -or @($views|Where-Object {$_.run -cne $s.run -or $_.world_id -cne $s.world_id}).Count -or
-   $views[0].camera_direction.z -gt -.99999 -or !$views[0].terrain_hit -or $views[1].camera_direction.z -lt .99999 -or
+   !(Test-MineComeDownwardHit $views[0] ([bool]$hostState.Terrain.PSObject.Properties['ScenerySamples'])) -or $views[1].camera_direction.z -lt .99999 -or
    ($views[2].camera_direction.x*[math]::Cos($a)+$views[2].camera_direction.y*[math]::Sin($a)) -lt .998 -or $f.down_degrees -lt 89 -or $f.up_degrees -lt 89){throw 'Vertical aiming did not reach both games.'}
 if($f.run -cne $s.run -or $f.kind -cne 'minecome_exploration_check_v1' -or $f.result -cne 'passed' -or
    $f.target_m -ne $v.travel_metres -or $v.travel_metres -lt 72 -or $f.return_distance_m -gt 18 -or $f.walk_m -lt 1.65 -or
@@ -257,7 +270,7 @@ if($Scenery -or $hostState.Terrain.PSObject.Properties['ScenerySamples']){
     if($hostState.Terrain.ScenerySamples -lt 2 -or $m.scenery_samples -lt 2 -or $m.scenery_samples -gt $hostState.Terrain.ScenerySamples){
         throw 'Missing paired native scenery samples.'
     }
-    Write-Output "KCD_STATIC_SCENERY published=$($hostState.Terrain.ScenerySamples) accepted=$($m.scenery_samples) host_refusals=$($hostState.Terrain.SceneryRefusals) guest_refusals=$($m.scenery_refusals) contact_steps=$($m.scenery_steps)"
+    Write-Output "KCD_STATIC_SCENERY downward_terrain=$($views[0].terrain_hit) downward_m=$($views[0].distance) published=$($hostState.Terrain.ScenerySamples) accepted=$($m.scenery_samples) host_refusals=$($hostState.Terrain.SceneryRefusals) guest_refusals=$($m.scenery_refusals) contact_steps=$($m.scenery_steps)"
 }
 $hasCircuit=$Circuit -or (Test-Path -LiteralPath (Join-Path $saved 'travel-circuit.request'))
 $commandRequest=Join-Path $saved 'travel-command.request'

@@ -3,6 +3,7 @@ package dev.minecome.hud;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.minecome.gameplay.GameplayAimReader;
 import dev.minecome.gameplay.GameplayBlocks;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.terrain.GameplayMovement;
@@ -20,8 +21,8 @@ import java.util.function.Consumer;
 
 /**
  * Disposable Play checks. Observations cross threads as immutable values.
- * Scenarios act through ordinary input and can only run in hidden standalone
- * fixtures. A view writer keeps the same camera lease as the other checks.
+ * Only the explicit trading check can run against the connected host.
+ * The view writer supplies camera leases only to standalone fixtures.
  */
 abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     record Setup(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
@@ -37,8 +38,11 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     }
     static GameplayScenarioFixture<?> create(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
             HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completion)throws IOException{
-        if(!supports(mode)||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
-                !Boolean.getBoolean("minecome.gameplayStandalone"))throw new IllegalArgumentException("Standalone scenario required");
+        boolean connected=mode.equals("trading-native");
+        if(!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
+                (connected?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayTradingCheck")
+                          :!supports(mode)||!Boolean.getBoolean("minecome.gameplayStandalone")))
+            throw new IllegalArgumentException("Scenario does not match session");
         var path=directory.toRealPath();
         save.verifyOwnership();
         if(save.newlyCreated()==(mode.endsWith("-reopen")||mode.equals("supplies-return")||mode.equals("trail-graze"))||Files.exists(path.resolve("host-view.json"),LinkOption.NOFOLLOW_LINKS)||
@@ -60,7 +64,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
             case "curing","curing-reopen" -> new GameplayCuringFixture(setup);
-            case "trading","trading-reopen" -> new GameplayTradingFixture(setup);
+            case "trading","trading-reopen","trading-native" -> new GameplayTradingFixture(setup);
             case "rocket-life" -> new GameplayRocketLifeFixture(setup);
             case "boat","boat-reopen" -> new GameplayBoatFixture(setup);
             case "chain-life" -> new GameplayBlastLifeFixture(setup);
@@ -113,6 +117,9 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     }
 
     final Setup setup;
+    final boolean connected;
+    GameplayWorldRenderer.View connectedView;
+    private final long createdAt=System.nanoTime();
     final GameplayMovement movement;
     final GameplayBlocks blocks;
     final JsonObject checks=new JsonObject();
@@ -137,6 +144,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     private final Map<String,JsonObject> images=new ConcurrentHashMap<>();
     GameplayScenarioFixture(Setup setup){
         this.setup=setup;blocks=setup.blocks();movement=setup.movement();
+        connected=setup.mode().equals("trading-native");
     }
     /** Integrated server thread only. */
     abstract S read(ServerPlayerEntity p);
@@ -168,9 +176,20 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             throw new IllegalStateException("Scenario client changed");
     }
     final void beforeTick(MinecraftClient c){
-        if(closing||finished||begun==0)return;
+        if(connected||closing||finished||begun==0)return;
         try{requireOwner(c);movement.authority(c,System.nanoTime(),true);inputTick(c);}
         catch(Exception e){end(c,e.toString());}
+    }
+    // Only the host can grant input authority and publish view samples here.
+    final void tickConnected(MinecraftClient c,boolean armed,GameplayAimReader.RenderSample view){
+        if(!connected)throw new IllegalStateException("Connected scenario required");
+        if(closing||finished)return;
+        if(begun!=0&&!armed){end(c,"Trading input authority lost");return;}
+        if(System.nanoTime()-createdAt>90_000_000_000L){end(c,"Trading session timed out at "+stage);return;}
+        if(armed&&view!=null&&view.fresh()&&view.schema()==3&&view.perspective()==0&&view.view()!=null){
+            connectedView=view.view();
+            tick(c);
+        }
     }
     final void tick(MinecraftClient c){
         if(closing||finished)return;
@@ -191,6 +210,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             // tick conversion. No change to live or other scenario deadlines.
             boolean cure=setup.mode().equals("curing-reopen");
             if(cure&&stage.equals("conversion"))limit=340_000_000_000L;
+            if(connected&&(stage.equals("offers")||stage.equals("exit")))limit=30_000_000_000L;
             if(now-begun>(cure?360_000_000_000L:72_000_000_000L)||now-stageAt>limit)
                 throw new IllegalStateException("Timeout at "+stage+" action="+blocks.evidence(c).get("last_result")+
                         " server="+sample+" "+detail(c));
@@ -308,8 +328,10 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
                     if(image.get("hud_pixels").getAsInt()<1000)throw new IOException("Missing HUD pixels");
                     measure(next.name(),next.frame(),image);images.put(next.name(),image);
                 }
-                GameplayWorkstationFiles.publishView(setup.directory(),setup.identity(),movement,++sequence,heading);
-                publishServices(sequence);
+                if(!connected){
+                    GameplayWorkstationFiles.publishView(setup.directory(),setup.identity(),movement,++sequence,heading);
+                    publishServices(sequence);
+                }
                 Thread.sleep(25);
             }
         }catch(Exception e){failure.compareAndSet(null,e.toString());}
@@ -323,7 +345,10 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_scenario_v1");
         j.addProperty("mode",setup.mode());j.addProperty("world_id",setup.save().id().toString());j.addProperty("player_id",String.valueOf(playerId));
         j.addProperty("result",error==null?"passed":"failed");j.addProperty("failure",error);j.addProperty("stage",stage);
-        j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);
+        j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",!connected);
+        if(connected){
+            j.addProperty("scripted_guest_input",true);j.addProperty("fixture_camera_writes_used",false);
+        }
         j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);
         j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);
         j.addProperty("direct_world_inventory_entity_writes",injectedEntities()>0);

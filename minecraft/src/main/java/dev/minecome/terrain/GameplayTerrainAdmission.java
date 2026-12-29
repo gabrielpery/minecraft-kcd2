@@ -39,6 +39,18 @@ final class GameplayTerrainAdmission implements AutoCloseable {
         private byte[] previous;
         boolean seen(){return previous!=null;}
         String changed(Path file)throws IOException{
+            for(int attempt=0;;attempt++){
+                try{return read(file);}
+                catch(FileSystemException busy){
+                    // NTFS can briefly report a missing or busy path during
+                    // replacement. Only this worker retries an existing file.
+                    if(!seen()||attempt>=2)throw busy;
+                    if(attempt==0)Thread.yield();
+                    else java.util.concurrent.locks.LockSupport.parkNanos(250_000L);
+                }
+            }
+        }
+        private String read(Path file)throws IOException{
             var a=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
             if(!a.isRegularFile()||a.isSymbolicLink()||a.size()>limit)throw new IOException("Invalid terrain admission file");
             int length;

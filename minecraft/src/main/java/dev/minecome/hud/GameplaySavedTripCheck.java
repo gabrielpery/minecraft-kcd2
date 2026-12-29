@@ -76,13 +76,16 @@ final class GameplaySavedTripCheck {
         if(!c.isOnThread()||!c.isIntegratedServerRunning()||c.currentScreen!=null||!c.player.isAlive()
                 ||c.player.isFallFlying()!=glide||c.player.getAbilities().flying||c.player.isSpectator()
                 ||(!backup&&c.player.isCreative()==glide))
-            throw new IOException("Saved trip owner or posture changed");
+            throw new IOException("Saved trip owner or posture changed at stage "+stage+" ticks="+ticks+
+                    " glide="+c.player.isFallFlying()+" expected="+glide+" feet="+c.player.getPos());
         if(blocks.ownedCount()!=count)throw new IOException("Reopened block ledger differs");
         var pos=c.player.getPos();
         var eye=sample.view().origin();
         if(stage==0){
             if(pos.distanceTo(expected)>.035)throw new IOException("Restored player moved before camera handoff: "+pos+" expected "+expected);
             if(eye.distanceTo(c.player.getEyePos())>.35)return null;
+            // Wait for the host's level view before releasing flight physics.
+            if(glide&&Math.abs(sample.view().forward().y)>.05)return null;
             // The ledger persists across unload. Require actual client chunks to
             // match every recorded coordinate and state before counting a restore.
             var shown=blocks.ownedBlockStates(c);

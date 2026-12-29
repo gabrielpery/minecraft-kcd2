@@ -2,6 +2,7 @@ package dev.minecome.terrain;
 
 import com.google.gson.*;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 
 /** Pure validation/geometry/decision tests. No Minecraft bootstrap or either game. */
@@ -32,7 +33,35 @@ public final class GroundPatchTests {
     private static void reject(byte[] data,String message)throws Exception {
         try{GroundPatch.parse(data);throw new AssertionError("Accepted "+message);}catch(IOException expected){checks++;}
     }
+    private static void explorationOrigin()throws Exception{
+        var path=Files.createTempFile("minecome-slope-",".json");
+        try{
+            var patch=fixture(9);
+            for(int i=0;i<81;i++)point(patch,i).addProperty("z",4-i%9);
+            Files.write(path,bytes(patch));
+            try{GroundPatch.readOrigin(path,true);throw new AssertionError("Unmarked steep origin");}catch(IOException expected){checks++;}
+            patch.addProperty("vertical_profile","explore");
+            Files.write(path,bytes(patch));
+            var anchor=GroundPatch.readOrigin(path,true);
+            check(anchor.wide()&&anchor.heightAt(.5,.5)<58,"Deep sloped origin uses measured ground");
+            check(anchor.sha256().equals(GroundPatch.explorationTile(bytes(patch)).sha256()),"Same source as moving grid");
+            try{GroundPatch.readOrigin(path,false);throw new AssertionError("Steep origin outside Explore");}catch(IOException expected){checks++;}
+            for(String key:new String[]{"z","nx","nz","index","valid","profile"}){
+                var bad=patch.deepCopy();
+                switch(key){
+                    case "profile" -> bad.addProperty("vertical_profile","anything");
+                    case "valid" -> point(bad,0).addProperty(key,false);
+                    case "index" -> point(bad,0).addProperty(key,2);
+                    case "z" -> point(bad,0).addProperty(key,12);
+                    default -> point(bad,0).addProperty(key,-1);
+                }
+                Files.write(path,bytes(bad));
+                try{GroundPatch.readOrigin(path,true);throw new AssertionError("Invalid exploration "+key);}catch(IOException expected){checks++;}
+            }
+        }finally{Files.deleteIfExists(path);}
+    }
     public static void main(String[] args)throws Exception {
+        explorationOrigin();
         GroundPatch patch=GroundPatch.parse(bytes(fixture()));
         check(patch.points().size()==25 && patch.slabs().size()==16,"complete5x5 grid yields16 cells");
         check(patch.sourceKind().equals("standalone_fixture") && patch.sha256().length()==64,"fixture provenance/hash kept explicit");

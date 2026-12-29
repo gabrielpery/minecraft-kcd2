@@ -16,7 +16,7 @@
 -- shared hit table. It cannot describe walls, ceilings, bridges or full meshes.
 
 MineCome = MineCome or {}
-local RANGE, MAX_POSITION = 8, 10000000
+local MAX_POSITION = 10000000
 local SEGMENT_TOLERANCE, READBACK_LIMIT = 0.05, 0.1
 
 local function finite(value)
@@ -61,10 +61,15 @@ local function unchanged(expected_player, expected_id, center)
     return dx * dx + dy * dy + dz * dz <= READBACK_LIMIT * READBACK_LIMIT
 end
 
-function MineCome.SampleGroundPatch(runToken, walking_area)
+function MineCome.SampleGroundPatch(runToken, walking_area, profile)
     if type(runToken) ~= "string" or #runToken < 1 or #runToken > 64
         or not string.match(runToken, "^[0-9a-fA-F]+$") then return false, "invalid_run" end
     if walking_area ~= nil and walking_area ~= "wide" then return false, "invalid_walking_area" end
+    if profile ~= nil and (profile ~= "explore" or walking_area ~= "wide") then return false, "invalid_profile" end
+    -- Match gameplay/terrain_session.lua for an exploration origin. An
+    -- airborne start can be more than six metres above the nearest slope.
+    local explore = profile == "explore"
+    local above, range = explore and 225 or 2, explore and 346 or 8
     local grid_size = walking_area == "wide" and 9 or 5
     local radius = (grid_size - 1) / 2
     if not System or type(System.LogAlways) ~= "function" then return false, "log_unavailable" end
@@ -85,7 +90,7 @@ function MineCome.SampleGroundPatch(runToken, walking_area)
             elseif not finite(ent_terrain) or ent_terrain <= 0 or ent_terrain > 2147483647
                 or ent_terrain ~= math.floor(ent_terrain) then result = "terrain_mask_unavailable"
             elseif math.abs(center.x) + radius > MAX_POSITION or math.abs(center.y) + radius > MAX_POSITION
-                or center.z + 2 > MAX_POSITION or center.z - 6 < -MAX_POSITION then result = "patch_out_of_bounds"
+                or center.z + above > MAX_POSITION or center.z + above - range < -MAX_POSITION then result = "patch_out_of_bounds"
             else
                 mask = ent_terrain
                 -- Row-major KCD XY offsets; one immutable center for all rays.
@@ -94,10 +99,10 @@ function MineCome.SampleGroundPatch(runToken, walking_area)
                     for offset_x = -radius, radius do
                         local point = { x = center.x + offset_x, y = center.y + offset_y,
                             valid = false, result = "ray_error" }
-                        local origin_z, hits = center.z + 2, {}
+                        local origin_z, hits = center.z + above, {}
                         local ray_ok, count = pcall(Physics.RayWorldIntersection,
                             { x = point.x, y = point.y, z = origin_z },
-                            { x = 0, y = 0, z = -RANGE }, 1, mask, expected_id, nil, hits)
+                            { x = 0, y = 0, z = -range }, 1, mask, expected_id, nil, hits)
                         rays = rays + 1
                         if not ray_ok then point.result = "ray_error"
                         elseif type(count) ~= "number" then point.result = "ray_count_unrecognized"
@@ -106,13 +111,16 @@ function MineCome.SampleGroundPatch(runToken, walking_area)
                         else
                             local hit = hits[1]
                             if type(hit) ~= "table" or not position(hit.pos) or not normal(hit.normal)
-                                or not finite(hit.dist) or hit.dist < 0 or hit.dist > RANGE then
+                                or not finite(hit.dist) or hit.dist < 0 or hit.dist > range or (explore and hits[2] ~= nil) then
                                 point.result = "hit_fields_invalid"
+                            elseif explore and (hit.pos.z - center.z < -120 or hit.pos.z - center.z > 224
+                                or hit.normal.z < 0.1 or math.abs(hit.normal.x^2 + hit.normal.y^2 + hit.normal.z^2 - 1) > 0.05) then
+                                point.result = "terrain_hit_invalid"
                             elseif math.abs(hit.pos.x - point.x) > SEGMENT_TOLERANCE
                                 or math.abs(hit.pos.y - point.y) > SEGMENT_TOLERANCE
                                 or hit.pos.z > origin_z + SEGMENT_TOLERANCE
-                                or hit.pos.z < origin_z - RANGE - SEGMENT_TOLERANCE
-                                or math.abs(origin_z - hit.pos.z - hit.dist) > 0.1 then
+                                or hit.pos.z < origin_z - range - SEGMENT_TOLERANCE
+                                or math.abs(origin_z - hit.pos.z - hit.dist) > (explore and 0.05 or 0.1) then
                                 point.result = "hit_outside_segment"
                             else
                                 point.valid, point.result = true, "hit"
@@ -153,7 +161,7 @@ function MineCome.SampleGroundPatch(runToken, walking_area)
     local line = string.format(
         '[MineComeGroundPatch] {"schema":1,"run":"%s","result":"%s","center":%s,"grid_size":%d,"spacing":1,"point_count":%d,"valid_count":%d,"ray_count":%d,"mask_name":"ent_terrain","mask":%s,"stable_player":%s,"approximate_heightfield":true,"full_collision_export_verified":false%s}',
         runToken, result, vector_json(center), grid_size, #points, valid_count, rays, number_json(mask), tostring(stable),
-        walking_area == "wide" and ',"walking_area":"wide"' or "")
+        (walking_area == "wide" and ',"walking_area":"wide"' or "") .. (explore and ',"vertical_profile":"explore"' or ""))
     if not emit(line) then return false, "log_failed" end
     return true, result
 end

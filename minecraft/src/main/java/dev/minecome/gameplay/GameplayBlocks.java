@@ -87,6 +87,12 @@ public final class GameplayBlocks {
     public static final int WORLD_BLOCK_LIMIT=GameplayBlocksLedger.MAX_BLOCKS;
     public static final int EXPLORE_BLOCK_LIMIT=GameplayBlocksLedger.EXPLORE_BLOCKS;
     public int blockLimit(){return ledger.capacity;}
+    /** Direct ground hits on a full cube use the closest grid level in
+     * Explore. Fixed ground patches retain the original hit cell. */
+    public static int fullCubeBaseY(GroundSurface surface,double height){
+        int nearest=GameplayBlocksLedger.surfaceBaseY(height);
+        return surface instanceof GameplayTerrain?nearest:(int)Math.floor(height);
+    }
     // A crosshair miss is the common case on a long route. Keep it out of
     // the exception path without changing any click or rejection feedback.
     private static final int HOVER=-1;
@@ -1034,7 +1040,7 @@ public final class GameplayBlocks {
                     // block-face placement above returns before this branch.
                     double height=candidate.isOf(Blocks.GRINDSTONE)||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof BedBlock?
                             surface.heightAt(target.getX()+.5,target.getZ()+.5):surface.heightAt(point.x,point.z);
-                    int y=GameplayBlocksLedger.surfaceBaseY(height);
+                    int y=full?fullCubeBaseY(surface,height):GameplayBlocksLedger.surfaceBaseY(height);
                     target=target.withY(y);
                     groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
                 }

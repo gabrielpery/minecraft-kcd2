@@ -11,12 +11,11 @@ import java.util.List;
 /** A seven-block stall shared by the trading and curing checks. Spawn via
  * the back wall after closing the front so even an active mob is contained. */
 abstract class GameplayStallFixture<S> extends GameplayScenarioFixture<S> {
-    static final BlockPos HOME=new BlockPos(2,64,0);
-    private static final List<BlockPos> WALLS=List.of(HOME.east(),HOME.east().up(),HOME.north(),
-            HOME.north().up(),HOME.south(),HOME.south().up(),HOME.west());
-    static int built(PlayerEntity p){
+    final BlockPos HOME;
+    private final List<BlockPos> wallsInOrder;
+    final int built(PlayerEntity p){
         int n=0;
-        for(var pos:WALLS){
+        for(var pos:wallsInOrder){
             var expected=n==0?Blocks.FLETCHING_TABLE:n==6?Blocks.OAK_FENCE:Blocks.STONE;
             if(!p.getWorld().getBlockState(pos).isOf(expected))break;
             n++;
@@ -29,6 +28,11 @@ abstract class GameplayStallFixture<S> extends GameplayScenarioFixture<S> {
 
     GameplayStallFixture(Setup s){
         super(s);reopen=s.mode().endsWith("-reopen");heading=new Vec3d(1,-.23,.17);
+        // On the Trosky spawn slope the front fence needs the next row
+        // south to share a base Y with the three full-height walls.
+        HOME=new BlockPos(2,64,connected?1:0);
+        wallsInOrder=List.of(HOME.east(),HOME.east().up(),HOME.north(),
+                HOME.north().up(),HOME.south(),HOME.south().up(),HOME.west());
     }
     final boolean select(MinecraftClient c,int selected,int slot){
         if(requested!=slot){requested=slot;key(c,'1'+slot);return false;}
@@ -36,14 +40,23 @@ abstract class GameplayStallFixture<S> extends GameplayScenarioFixture<S> {
     }
     final void build(MinecraftClient c,int walls,int selected,String after){
         if(walls!=index)return;
-        if(index==WALLS.size()){
+        if(index==wallsInOrder.size()){
             if(!select(c,selected,2))return;
-            use(c,Vec3d.ofCenter(HOME.east().up()).add(-.48,.19,0),false);
+            // Aim through the middle of the stall. From a diagonal the
+            // unadjusted centre of the back face clips the north wall.
+            var back=Vec3d.ofCenter(HOME.east().up()).add(-.48,.19,0);
+            var eye=c.player.getEyePos();
+            var centre=Vec3d.ofCenter(HOME);
+            double z=eye.z+(centre.z-eye.z)*(back.x-eye.x)/(centre.x-eye.x);
+            use(c,new Vec3d(back.x,back.y,z),false);
             next(after);return;
         }
         if(!select(c,selected,index==0?1:index==6?3:0))return;
-        var pos=WALLS.get(index++);
-        if(pos.getY()==64)use(c,Vec3d.ofBottomCenter(pos),true);
+        var pos=wallsInOrder.get(index++);
+        if(pos.getY()==HOME.getY()){
+            var at=Vec3d.ofBottomCenter(pos);
+            use(c,new Vec3d(at.x,movement.surface().heightAt(at.x,at.z),at.z),true);
+        }
         else use(c,Vec3d.ofCenter(pos.down()).add(0,.49,0),false);
         next("walls");
     }

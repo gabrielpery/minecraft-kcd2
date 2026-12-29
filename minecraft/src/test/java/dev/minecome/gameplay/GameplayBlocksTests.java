@@ -1514,8 +1514,15 @@ public final class GameplayBlocksTests {
             Files.writeString(ledger.path,valid);
         }
     }
-    private static void tntMotionTests()throws IOException{
+    private static void tntMotionTests()throws Exception{
         var base=tile(0);var terrain=GameplayTerrain.initial(base);
+        // A downhill KCD hit below 64 put the chain TNT in the expected
+        // wool cell when the fixture floored its support independently.
+        for(double h:new double[]{63.4999,63.50,63.89,64,64.5,-.51,-.5,-.12}){
+            check(GameplayBlocks.fullCubeBaseY(terrain,h)==(int)Math.floor(h+.5),"TNT in Explore uses the closest cell");
+            check(GameplayBlocks.fullCubeBaseY(base,h)==(int)Math.floor(h),"Fixed TNT retains the hit cell");
+        }
+        reject(()->GameplayBlocks.fullCubeBaseY(terrain,Double.NaN),"Unknown TNT column rejected");
         double r=.98f/2;
         for(GroundSurface ground:List.of(base,terrain)){
             for(double sx:new double[]{-1,1})for(double sz:new double[]{-1,1}){
