@@ -305,6 +305,59 @@ namespace MineCome.Probes {
         }
         public static byte[] Encode(System.Collections.IDictionary fields) =>
             JsonSerializer.SerializeToUtf8Bytes(fields);
+        // The direct channel carries both the look vector and the camera aim.
+        // Bind them to the same immutable request. Publication is still gated
+        // on the worker accepting the HTTP response and checking the game log.
+        static long Sequence(object value) => value switch {
+            long n when n>0 => n,
+            double d when d>=1 && d<=9007199254740991d && d==Math.Truncate(d) => (long)d,
+            _ => throw new FormatException("Invalid gameplay camera sequence.")
+        };
+        static long Check(Dictionary<string,object> receipt,string run,long limit) {
+            if(Sequence(receipt["schema"])!=1||!(receipt["run"] is string id)||id!=run||
+               !(receipt["event"] is string kind)||kind!="view")
+                throw new FormatException("Gameplay camera reply identity differs.");
+            long n=Sequence(receipt["seq"]);
+            if(n>limit) throw new FormatException("Gameplay camera reply is ahead of request.");
+            return n;
+        }
+        public static Dictionary<string,object> ReadCurrent(string path,string run,long sequence) {
+            string raw=Read(path);
+            if(raw==null) return null;
+            var receipt=Decode(raw);
+            return Check(receipt,run,sequence)==sequence?receipt:null;
+        }
+
+        public sealed class Frame {
+            public byte[] AimBytes {get;}
+            public byte[] ViewBytes {get;}
+            internal Frame(byte[] aim,byte[] view) {AimBytes=aim;ViewBytes=view;}
+        }
+        public sealed class DirectCamera {
+            readonly string run,world_id,patch_run,patch_sha256,target_start_filetime;
+            readonly int target_pid;
+            public DirectCamera(string run,string world,string patch,string hash,int pid,string start) {
+                this.run=run;world_id=world;patch_run=patch;patch_sha256=hash;
+                target_pid=pid;target_start_filetime=start;
+            }
+            public Frame Pack(Dictionary<string,object> r,long seq,long utc_ms) {
+                if(Check(r,run,seq)!=seq||utc_ms<=0)
+                    throw new FormatException("Stale gameplay camera frame.");
+                var aim=(Dictionary<string,object>)r["aim"];
+                var a=JsonSerializer.SerializeToUtf8Bytes(new{
+                    schema=3,kind="minecome_gameplay_aim_v3",run,world_id,patch_run,patch_sha256,
+                    target_pid,target_start_filetime,seq,utc_ms,origin=r["eye"],direction=r["aim_direction"],
+                    range=aim["range"],known=aim["known"],distance=aim["distance"],terrain_hit=aim["terrain_hit"],
+                    camera_origin=r["camera"],camera_direction=r["camera_forward"],camera_up=r["camera_up"],
+                    vertical_fov=r["fov"],perspective=r["perspective"]
+                });
+                var v=JsonSerializer.SerializeToUtf8Bytes(new{
+                    schema=1,source_kind="live_kcd_hud_view_v1",run,patch_run,patch_sha256,
+                    target_pid,target_start_filetime,seq,utc_ms,forward=r["forward"],up=r["up"]
+                });
+                return new Frame(a,v);
+            }
+        }
         public static string Read(string path) {
             try {
                 using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,

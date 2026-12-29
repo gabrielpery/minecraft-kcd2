@@ -1,5 +1,26 @@
 # MineCome progress — 2026-12-29
 
+## Direct camera replies
+
+The camera worker now decodes and checks each XML reply's run and
+sequence in the bounded C# reader. It prepares both the schema 3 aim and
+the player look frame from the same request. HTTP acceptance, receipt
+checks, cancellation and original timestamps still govern publication.
+Log-only and old camera profiles retain their existing paths.
+
+Replaying 144 first-person KCD2 replies produced the same aim and view
+bytes as the preceding implementation. The 70 archived pairs with matching
+sequences also matched their files. The other 74 saves had different final
+XML and publication sequences. A synthetic third-person case checks the
+two camera origins separately. All 264 movement-host worker checks passed,
+including a forced failure between private file writes.
+
+Across three warmed PowerShell runs per version, each reading and preparing
+1,600 real XML samples, the median of run medians changed from 294.4 to
+172.1 µs. Median measured allocation per pair dropped from 109,352 to
+52,480 bytes. This measures host conversion only. Paired motion-to-camera
+latency still needs a fresh run.
+
 ## Offhand flight boosts
 
 The selected hand, slot, player, main item, rocket count and rocket components

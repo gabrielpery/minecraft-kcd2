@@ -50,6 +50,9 @@ Play starts automatically when both games are ready and KCD2 has focus
 with neutral controls. F8 saves and stops Play. See the
 [automatic startup and route checks](GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing)
 and [input delivery checks](PROGRESS.md#camera-and-key-delivery).
+[Direct camera reply conversion](PROGRESS.md#direct-camera-replies)
+passed archived frame parity. Measure paired latency in the new run.
+
 Use the disposable session test for activation, and a scripted 96 m route
 with 48 starts for timing. Record `solo_writes` for
 [steps between camera samples](PROGRESS.md#first-movement-between-camera-requests)

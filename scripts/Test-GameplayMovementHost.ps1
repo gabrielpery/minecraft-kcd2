@@ -395,6 +395,25 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
             $pairFields.seq -is [long] -and $pairFields.seq -eq 11 -and $pairFields.run -ceq $identity.Run) 'Direct camera scalar types or precision changed.'
         $passed++
     }finally{[Globalization.CultureInfo]::CurrentCulture=$beforeCulture}
+    # Keep player look and render camera separate in third person. Only
+    # the exact same run and request may publish both packets.
+    $pairer=[MineCome.Probes.GameplayCameraReply+DirectCamera]::new($identity.Run,$identity.WorldId,$identity.PatchRun,$identity.PatchHash,$identity.Pid,$identity.Start)
+    $cameraJson='{"schema":1,"run":"'+$identity.Run+'","seq":2,"event":"view","forward":{"x":0,"y":1,"z":0},"up":{"x":0,"y":0,"z":1},"camera":{"x":0,"y":2,"z":4},"eye":{"x":1,"y":2,"z":3},"camera_forward":{"x":1,"y":0,"z":0},"camera_up":{"x":0,"y":0,"z":1},"fov":1.125,"perspective":1,"aim_direction":{"x":0,"y":-1,"z":0},"aim":{"known":true,"terrain_hit":false,"range":4.5,"distance":-1}}'
+    $directReply=$codec::Decode($cameraJson)
+    $pair=$pairer.Pack($directReply,2,$now)
+    $target=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($pair.AimBytes))
+    $look=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($pair.ViewBytes))
+    Require ($target.schema -eq 3 -and $target.origin.x -eq 1 -and $target.direction.y -eq -1 -and $target.camera_origin.x -eq 0 -and
+        $target.camera_direction.x -eq 1 -and $target.world_id -ceq $identity.WorldId -and $target.perspective -eq 1 -and
+        $target.known -eq $true -and $target.terrain_hit -is [bool] -and !$target.terrain_hit -and $target.vertical_fov -eq 1.125 -and
+        $look.schema -eq 1 -and $look.forward.y -eq 1 -and $look.up.z -eq 1 -and $look.utc_ms -eq $target.utc_ms -and
+        $look.seq -eq 2 -and $target.seq -eq 2 -and $look.target_start_filetime -is [string] -and
+        $look.target_start_filetime -ceq $identity.Start -and $look.patch_sha256 -ceq $identity.PatchHash) 'Direct view and aim disagree.'
+    Refuses {$pairer.Pack($directReply,3,$now)}
+    Refuses {$pairer.Pack($codec::Decode($cameraJson.Replace($identity.Run,('f'*32))),2,$now)}
+    Refuses {$pairer.Pack($codec::Decode($cameraJson.Replace('"seq":2','"seq":"2"')),2,$now)}
+    Refuses {$pairer.Pack($codec::Decode($cameraJson.Replace('"seq":2','"seq":2.25')),2,$now)}
+    $passed+=5
     Require (!(Read-GameplayViewReply $reply $identity.Run 3)) 'A prior view was reused.'
     Refuses {Read-GameplayViewReply $reply $identity.Run 1}
     Refuses {Read-GameplayViewReply $reply ('c'*32) 2}
@@ -1123,13 +1142,19 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($Context.FixtureFault -notin @('direct','direct_memory','direct_failed_http') -or $r.seq -gt 3){$mockHttp.SetResult($true)}
         $partial=$Context.FixtureFault -eq 'direct' -and $r.seq -eq 3
         if($partial){
-            # Fail the second private write after staging aim. Only this
-            # mock dispatch sees the override. The regular read must retry.
-            function Get-CameraViewBytes($view){
-                if(!$staged.Aim.Length){throw 'Expected an in-flight aim.'}
-                $Shared['FixturePartial']=$true
+            # Close the second file after both handles open. The real
+            # aim write must succeed and the real view write must fail.
+            # Scope both overrides to this mock dispatch.
+            $clearPrivate=${function:Clear-CameraStaging}
+            function Read-GameplayViewReply {
+                $result=& $script:originalViewRead @args
                 $staged.View.Dispose()
-                return ,([byte[]]@(1))
+                return $result
+            }
+            function Clear-CameraStaging {
+                if(!$staged.Aim.Length -or $staged.View.CanWrite){throw 'Expected a partial in-flight pair.'}
+                $Shared['FixturePartial']=$true
+                & $clearPrivate
             }
         }
         $null=& $AfterDispatch $mockHttp.Task

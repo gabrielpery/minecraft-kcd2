@@ -372,15 +372,7 @@ function New-GameplayViewChannel([string]$ViewFile,[string]$Root,[string]$Run){
     return $dir
 }
 function Read-GameplayViewReply([string]$File,[string]$Run,[long]$Sequence){
-    $payload=[MineCome.Probes.GameplayCameraReply]::Read($File)
-    if(!$payload){return}
-    $r=[MineCome.Probes.GameplayCameraReply]::Decode($payload)
-    if(!(Test-GameplayHostNumber $r.schema) -or $r.schema -ne 1 -or
-       $r.run -isnot [string] -or $r.run -cne $Run -or $r.event -isnot [string] -or $r.event -cne 'view' -or
-       !(Test-GameplayHostNumber $r.seq) -or $r.seq -lt 1 -or $r.seq -ne [math]::Floor($r.seq) -or $r.seq -gt $Sequence){
-        throw 'Gameplay camera reply identity differs.'
-    }
-    if($r.seq -eq $Sequence){return $r}
+    [MineCome.Probes.GameplayCameraReply]::ReadCurrent($File,$Run,$Sequence)
 }
 # After an HTTP cancellation a current direct XML receipt can prove that a
 # lone view, or a single ordinary pose followed by that view, reached Lua.
@@ -444,6 +436,9 @@ function Get-GameplayMovementWorker {
         # Layered captures can consume a new camera between 20 Hz game ticks.
         # Keep a single outstanding sample, with a bounded 50 Hz request rate.
         $viewInterval=if($WorldBlocks){20}else{40}
+        $directCamera=if($WorldBlocks -and $directFile){
+            [MineCome.Probes.GameplayCameraReply+DirectCamera]::new($run,$Identity.WorldId,$Identity.PatchRun,$Identity.PatchHash,$Identity.Pid,$Identity.Start)
+        }
         $stepCadence=if($Exchange -and $directFile){[MineCome.Probes.GameplayStepCadence]::new()}
         $cameraGeometry=$null;$cameraGeometryNext=1;$cameraGeometryChunks=0
         $cancelWait=$Token.WaitHandle
@@ -484,14 +479,14 @@ function Get-GameplayMovementWorker {
                             ParseMs=$stopwatch.Elapsed.TotalMilliseconds-$earlyAt}
                         # Both handles remain exclusive. A failed response,
                         # rejection or expired sample must never rename either.
+                        # Keep both private until HTTP and log acceptance.
+                        $pair=$directCamera.Pack($early,$viewSequence,$wire.RequestedUtc)
                         if($Exchange){
-                            # Private until both HTTP and the movement log
-                            # have accepted this exact direct reply.
-                            $draft.AimBytes=Get-CameraAimBytes $early $draft
-                            $draft.ViewBytes=Get-CameraViewBytes $draft
+                            $draft.AimBytes=$pair.AimBytes
+                            $draft.ViewBytes=$pair.ViewBytes
                         }else{
-                            $staged.Aim.Write((Get-CameraAimBytes $early $draft))
-                            $staged.View.Write((Get-CameraViewBytes $draft))
+                            $staged.Aim.Write($pair.AimBytes)
+                            $staged.View.Write($pair.ViewBytes)
                             $staged.Aim.Flush($false)
                             $staged.View.Flush($false)
                         }
@@ -807,6 +802,10 @@ function Get-GameplayMovementWorker {
                     if($query.Timing['Prepared']){
                         $aimBytes=$staged.Prepared.AimBytes
                         $viewBytes=$staged.Prepared.ViewBytes
+                    }elseif($query.Timing['Direct']){
+                        $pair=$directCamera.Pack($r,$query.Sequence,$query.RequestedUtcMs)
+                        $aimBytes=$pair.AimBytes
+                        $viewBytes=$pair.ViewBytes
                     }else{
                         $aimBytes=Get-CameraAimBytes $r $query
                         $viewBytes=Get-CameraViewBytes $query
