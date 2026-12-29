@@ -1,5 +1,30 @@
 # MineCome progress — 2026-12-29
 
+## First movement in a paired camera request
+
+A normal first-person ground start can now take its first partial step
+in the KCD2 game-thread camera callback when both commands arrive in
+the same frame. Minecraft must have confirmed the grounded movement.
+The host must pair that exact sequence with a view and the Lua follower
+must still be at the confirmed starting point. The fraction is less
+than a quarter of the step. The scheduled timer keeps the original
+segment and deadline. The camera still needs a real engine readback.
+File transport, subsequent strides, flight, relocations and superseded
+requests keep the timer path.
+
+- **Built and checked** with 244 PowerShell checks and 53 native and
+  Lua tests. The mapped worker sent one matching step number in the
+  paired sample. The legacy path sent none. The Lua cases cover delayed
+  camera movement, cancellation, stale poses, slopes and readback errors.
+- **Isolated Minecraft** marked all 48 starts. Scripted input reached
+  server movement at a median of 26 ms and p95 of 47 ms. The paired
+  callback happens downstream and cannot reduce that guest interval.
+- **Simulated engine** with a camera following on its next frame. In
+  105 paired comparisons over 60–144 Hz the initial write happened
+  5.44 ms earlier on average and the changed sample arrived one frame
+  sooner. The equivalent live gain is unknown. The next KCD2 route
+  reports `paired_writes` and `paired_views` in `KCD_START_MATCHES`.
+
 ## Night encounters in Survival
 
 `/minecome encounters on` enables [night encounters](GAMEPLAY_SESSION.md#night-encounters)

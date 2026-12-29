@@ -104,8 +104,12 @@ try{
     }
     Write-Output "WALK_SLOPE sent=$sent matched=$matched mean_lead_ms=$lead"
    }
+   if($movement.server_grounded_starts -gt $movement.server_start_publications -or
+      ($MeasureStarts -and $movement.server_grounded_starts -lt 1)){
+       throw 'Invalid grounded first-step count.'
+   }
    if(!$Slope -and $movement.server_slope_publications -ne 0){throw 'Flat terrain reported an early height change.'}
-   Write-Output "WALK_PACKETS phase=$phase starts=$($movement.server_start_publications) sent=$($movement.server_walk_publications) matched=$($movement.server_walk_matches) mean_lead_ms=$($movement.server_walk_mean_lead_ms)"
+   Write-Output "WALK_PACKETS phase=$phase starts=$($movement.server_start_publications) grounded=$($movement.server_grounded_starts) sent=$($movement.server_walk_publications) matched=$($movement.server_walk_matches) mean_lead_ms=$($movement.server_walk_mean_lead_ms)"
   }
   $proofs.Add([pscustomobject]@{phase=$phase;directory=$result[0].EvidenceDirectory;session_sha256=(Get-FileHash -LiteralPath $sessionFile).Hash.ToLowerInvariant();session=$session;pose=$pose})
  }

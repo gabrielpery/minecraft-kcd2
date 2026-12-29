@@ -513,6 +513,87 @@ test('turning, stopping, stepping up and flying cannot inherit a horizontal arri
   f:finishPerspective()
  end
 end)
+-- The paired sample is an explicit game-thread callback. Keep the
+-- timer-only assertion in the ordinary fixture for all other invocations.
+local function paired(f,seq,pose)
+ local original=player.SetWorldPos
+ player.SetWorldPos=function(who,v)
+  eq(who,player);eq(f.callback,false)
+  eq(MineCome._gameplay_movement.active.sequence,pose)
+  f.position=copy(v);f.writes=f.writes+1
+  if f.write_error then error('early write failed')end
+  if f.wrong then f.position.x=f.position.x+.2 end
+  if f.unsafe_after then f.velocity.x=1 end
+ end
+ local ok,why=MineCome.GameplayMovementSample(A,seq,true,pose)
+ player.SetWorldPos=original
+ return ok,why
+end
+test('first view can start only its own accepted segment with the original timer and interpolation',function()
+ for _,x in ipairs({.902,1.098})do for _,z in ipairs({2.9375,3,3.0625})do
+  local f,samples=first_step();local writes,timers=f.writes,f.serial
+  eq(f:pose(4,150,x,2,z,0),true);eq(f.writes,writes)
+  local ok,why=paired(f,2,4)
+  eq(ok,true);eq(why,'sampled');eq(#samples,2);eq(f.serial,timers)
+  eq(f.writes,writes+1);local now=copy(f.position)
+  local ratio=(now.x-1)/(x-1)
+  assert(ratio>0 and ratio<.25 and math.abs(now.z-(3+ratio*(z-3)))<.000001)
+  assert(math.abs(tonumber(samples[2]:match('"camera":{"x":([^,]+)'))-now.x)<.00001)
+  f:fire('tick',0);eq(f.writes,writes+1);eq(#samples,2)
+  eq(paired(f,3,4),true);eq(f.writes,writes+1)
+  f:fire('tick',.01);assert(math.abs(f.position.x-1)>math.abs(now.x-1))
+  f:fire('tick',.06);eq(f.position.x,x);eq(f.position.z,z)
+  f:finishPerspective()
+  assert(f.logs[#f.logs]:find('"paired_start_writes":1,"paired_start_views":1',1,true))
+ end end
+end)
+test('first pose can advance feet but the original view still needs real camera movement',function()
+ for _,mode in ipairs({'motion','stationary','turn','close','replace'})do
+  local f,samples=first_step();local read=System.GetViewCameraPos
+  System.GetViewCameraPos=function()return{x=1,y=2,z=4.61}end
+  eq(f:pose(4,150,1.1,2,3,0),true)
+  local ok,why=paired(f,2,4);eq(ok,true);eq(why,'camera_pending');eq(#samples,1)
+  local first=f.position.x;assert(first>1.005 and first<1.025)
+  if mode=='motion' then System.GetViewCameraPos=read end
+  if mode=='turn' then f.look={x=.02,y=math.sqrt(1-.0004),z=0}end
+  if mode=='replace' then eq(paired(f,3,4),true);eq(#samples,2)end
+  if mode~='close' then
+   f:fire('tick',.008)
+   if mode=='stationary' then eq(#samples,1);f:fire('tick',.016)end
+   eq(#samples,2)
+   local actual=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+   if mode=='motion' then assert(actual>=first and actual<1.1)else eq(actual,1)end
+   if mode=='replace' then assert(samples[2]:find('"seq":3,',1,true))end
+  end
+  f:finishPerspective();eq(f:activeTimers(),0)
+  if mode=='close' then eq(#samples,1)end
+ end
+end)
+test('stale, held, special or non-matching steps never write during a sample',function()
+ for _,mode in ipairs({'late','timer','duplicate','wrong','up','flight','safe','noaim','paused','clock'})do
+  local f=first_step();local writes=f.writes
+  if mode=='timer' then f.time=f.time+.035 end
+  eq(f:pose(4,150,1.1,2,mode=='up' and 3.12 or 3,0,1,mode=='flight' and .4 or 1.62,mode=='flight'),true)
+  if mode=='late' then f.time=f.time+.001 end
+  if mode=='duplicate' then eq(f:pose(5,152,1.1,2,3,0),true)end
+  if mode=='paused' then f.velocity.y=1 end
+  if mode=='clock' then f.time=f.time-.001 end
+  local seq=mode=='wrong' and 3 or mode=='duplicate' and 5 or mode=='safe' and 999 or 4
+  local ok=MineCome.GameplayMovementSample(A,2,mode~='noaim',seq)
+  eq(ok,mode~='paused' and mode~='clock');eq(f.writes,writes)
+  f:finishPerspective()
+ end
+end)
+test('failed early writes and unsafe readbacks terminate without sending a synthetic view',function()
+ for _,fault in ipairs({'wrong','write_error','unsafe_after'})do
+  local f,samples=first_step()
+  eq(f:pose(4,150,1.1,2,3,0),true);f[fault]=true
+  local ok,why=paired(f,2,4)
+  eq(ok,false);eq(why,fault=='unsafe_after' and 'native_input_or_velocity' or 'position_write_failed')
+  eq(#samples,1);f:finishPerspective();eq(f:activeTimers(),0)
+ end
+end)
+
 test('paired start samples actual camera after the first confirmed step without an extra console request',function()
  for _,x in ipairs({.902,1.098})do
   local f,samples=first_step()

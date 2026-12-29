@@ -216,7 +216,8 @@ local function emit(p,event,result,s,seq)
  if p.allow_perspective then t=t:sub(1,-2)..',"body_visible_baseline_owned":true,"body_hidden":'..tostring(p.body_hidden==true)..',"body_restore_dispatched":'..tostring(p.body_restore_dispatched==true)..',"body_draw_calls":'..number(p.body_draw_calls or 0)..'}' end
  if p.allow_perspective then local g=p.camera_geometry;t=t:sub(1,-2)..',"camera_collision_generation":'..number(g and g.generation or 0)..',"camera_collision_required":'..number(p.latest and p.latest.camera_generation or 0)..',"camera_collision_complete":'..tostring(g~=nil and g.complete==true)..',"camera_collision_boxes":'..number(g and #g.boxes or 0)..',"camera_collision_distance":'..number(p.camera_owned_distance or 0)..'}' end
  if event=='terminal' and p.allow_perspective then
-  t=t:sub(1,-2)..',"deferred_step_views":'..number(p.deferred_steps or 0)..',"same_tick_step_views":'..number(p.same_tick_steps or 0)..'}'
+  t=t:sub(1,-2)..',"deferred_step_views":'..number(p.deferred_steps or 0)..',"same_tick_step_views":'..number(p.same_tick_steps or 0)
+   ..',"paired_start_writes":'..number(p.paired_writes or 0)..',"paired_start_views":'..number(p.paired_views or 0)..'}'
   local r=p.resume_head
   if result=='head_camera_unavailable' then
    local path=p.drop_path or {};local newest=path[#path];local oldest=path[1];local latest=p.latest or {}
@@ -790,7 +791,19 @@ end
 local function departure(p,s,t)
  return {seq=p.sequence,at=t,camera=copy(s.camera),forward=copy(s.forward)}
 end
-function MineCome.GameplayMovementSample(run,seq,with_aim)
+-- Use exactly the same confirmed segment on the first-step and timer
+-- paths. Both execute on the tools game thread. Neither can extrapolate.
+local function position_at(p,t)
+  local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
+  local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
+  return target,f
+end
+local function write_feet(p,target)
+   local ok,v=pcall(p.entity.SetWorldPos,p.entity,copy(target));local observed=snapshot()
+   if not ok or v==false or observed.entity~=p.entity or observed.id~=p.id or distance(observed.position,target)>0.05 then return nil end
+   return observed
+end
+function MineCome.GameplayMovementSample(run,seq,with_aim,start_pose)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  if p.stopping then return false,'stopping' end
  if not finite(seq) or seq<1 or seq>1000000 or seq~=math.floor(seq) or seq<=p.view_sequence then return false,'view_sequence_invalid' end
@@ -799,12 +812,38 @@ function MineCome.GameplayMovementSample(run,seq,with_aim)
  if reason then finish(p,reason);return false,reason end
  -- This is a latest-only channel. An earlier unready camera must not
  -- publish its aim over a newer sample that completed synchronously.
+ local superseded=p.pending_view~=nil
  p.view_sequence=seq;p.pending_view=nil
  local request={seq=seq,with_aim=with_aim==true}
  local late=p.step_readback;p.step_readback=nil
  if request.with_aim and p.view_channel and not p.camera_owned and p.segment then
   if p.segment.leading==p.sequence and distance(s.position,p.segment.from)<.0001 then
    request.before_step=departure(p,s,t)
+   -- Only the paired, mapped pose + sample may spend this first
+   -- fraction. Require the same engine time and a recent follower tick.
+   -- Keep the timer running on its original segment and deadline.
+   if start_pose==p.sequence and p.applied>0 and not p.latest.stationary and
+      not superseded and t==p.latest.received and t-p.last_clock<=.030 then
+    local target,f=position_at(p,t)
+    if f>0 and f<.25 and distance(target,s.position)>.0001 then
+     local observed=write_feet(p,target)
+     if not observed then finish(p,'position_write_failed');return false,'position_write_failed' end
+     if observed.position.z>s.position.z+.0001 then p.drop_path=nil end
+     p.writes=p.writes+1;p.last_owned=copy(observed.position);p.segment.leading=nil
+     local why=safe(observed,p)
+     if why then finish(p,why);return false,why end
+     p.paired_writes=(p.paired_writes or 0)+1
+     s=observed
+     if not step_waiting(p,s,t,request.before_step) then
+      request.before_step=nil
+      if sample_view(p,s,request) then
+       p.paired_views=(p.paired_views or 0)+1
+       return true,'sampled'
+      end
+      p.pending_view=request;return true,'camera_pending'
+     end
+    end
+   end
   end
   if request.before_step or (late and step_waiting(p,s,t,late)) then
    p.pending_view=request;p.deferred_steps=(p.deferred_steps or 0)+1
@@ -840,12 +879,11 @@ function MineCome_GameplayMovementTick(data)
   if sample_view(p,s,p.pending_view) then p.pending_view=nil end
  elseif p.allow_perspective and p.camera_owned then admit_view(p,s) end
  if p.latest then
-  local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
-  local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
+  local target,f=position_at(p,t)
   local exact_lifecycle=f==1 and p.lifecycle and not p.lifecycle.acked
   if (exact_lifecycle and not matches_frozen(s.position,target)) or (not exact_lifecycle and distance(s.position,target)>.0001) then
-   local ok,v=pcall(p.entity.SetWorldPos,p.entity,copy(target));local observed=snapshot()
-   if not ok or v==false or observed.entity~=p.entity or observed.id~=p.id or distance(observed.position,target)>0.05 then return finish(p,'position_write_failed') end
+   local observed=write_feet(p,target)
+   if not observed then return finish(p,'position_write_failed') end
    if p.allow_perspective and not p.camera_owned and p.requested_mode==0 and not posed_eye(p) then
     if p.latest.first and (p.writes==0 or (p.lifecycle and p.lifecycle.phase=='arrive' and not p.lifecycle.acked and not p.resume_head))
        and distance(s.head_position,observed.position)>3 then

@@ -239,7 +239,7 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
         $p=[MineCome.Probes.GameplayPoseFields]::Read($json,$WorldBlocks,[ref]$fields)
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     $keys=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','source_ms','position')
-    foreach($key in @('gliding','eyeHeight','falling')){if($p.PSObject.Properties[$key]){$keys+=$key}}
+    foreach($key in @('gliding','eyeHeight','falling','grounded_start')){if($p.PSObject.Properties[$key]){$keys+=$key}}
     if($WorldBlocks){$keys+=@('perspective_request','camera_collision')}
     if($WorldBlocks -and $p.PSObject.Properties['lifecycle']){
         $keys+=@('lifecycle','respawn_epoch')
@@ -261,6 +261,10 @@ function Read-GameplayMovementPose([string]$Path,$Identity,$Bounds,[long]$LastSe
     if($p.gliding -and ((-not $Flight -and -not $WorldBlocks) -or [Math]::Abs($p.eyeHeight-.4) -gt .0001)){throw 'Gliding pose differs from the flight profile or vanilla eye height.'}
     if($p.gliding -and $p.PSObject.Properties['lifecycle'] -and $p.lifecycle -cin 'depart','arrive'){throw 'Command travel cannot use a gliding pose.'}
     if($p.PSObject.Properties['falling'] -and (!$WorldBlocks -or $p.falling -isnot [bool] -or !$p.falling -or $p.gliding -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid falling pose or incompatible gameplay mode.'}
+    if($p.PSObject.Properties['grounded_start'] -and (!$WorldBlocks -or $p.grounded_start -isnot [bool] -or
+       !$p.grounded_start -or $p.perspective_request -ne 0 -or $p.gliding -or
+       !$fields.Contains('eyeHeight') -or !$fields.Contains('gliding') -or [math]::Abs($p.eyeHeight-1.62) -ge .0001 -or
+       $p.PSObject.Properties['falling'] -or $p.PSObject.Properties['lifecycle'])){throw 'Invalid grounded first step.'}
     if($WorldBlocks -and $p.perspective_request -notin @(0,1,2)){throw 'Invalid gameplay perspective request.'}
     if($WorldBlocks){
         $c=$p.camera_collision
@@ -1015,7 +1019,16 @@ function Get-GameplayMovementWorker {
                     # FirstLogBytes can precede this ACK (for example pose logs);
                     # ViewReceiptParsed identifies the matching sequence exactly.
                     $wire.Timing=New-ViewTiming
-                    $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''};$viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)";$parts.Add((RejectWrapper $viewCall));$wire.LastViewAt=$elapsed
+                    $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''}
+                    # Give the first view only its own confirmed pose number.
+                    # A split request, supersession or later frame can fall
+                    # back to the ordinary timer without new movement.
+                    if($pose -and $stepCadence -and $stepCadence.StartsWalk -and $WorldBlocks -and $pose.PSObject.Properties['grounded_start'] -and
+                       $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and $parts.Count -eq 1){
+                        $aimArgument+=",$([long]$pose.seq)"
+                    }
+                    $viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)"
+                    $parts.Add((RejectWrapper $viewCall));$wire.LastViewAt=$elapsed
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){

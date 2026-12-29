@@ -61,7 +61,7 @@ public final class GameplayMovement {
         }
     }
     private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
-    private volatile long earlyStarts,acceptedUtc;
+    private volatile long earlyStarts,groundedStarts,acceptedUtc;
     private long startRequests,retiredStarts,stalledStarts;
     private long lastPublishedMicros=-1,wireSequence;
     private final GameplayWalkRelay walkRelay=new GameplayWalkRelay();
@@ -622,6 +622,13 @@ public final class GameplayMovement {
         }else if(dead!=null){j.addProperty("lifecycle","dead");j.addProperty("respawn_epoch",lifecycleEpoch);published=dead.motion();camera=dead;}
         if(worldBlocks){
             j.addProperty("perspective_request",perspective);
+            // Only a normal grounded, server-accepted start may request a
+            // partial first step from the accompanying KCD view callback.
+            // Creative flight at walking speed must stay on the timer.
+            if(firstStep&&level&&flight&&ordinaryGroundSent&&perspective==0&&Math.abs(o.eyeHeight()-1.62)<.0001){
+                j.addProperty("grounded_start",true);
+                groundedStarts++;
+            }
             j.add("camera_collision",collision.json(serverSurface));
         }
         if(flight){
@@ -819,6 +826,7 @@ public final class GameplayMovement {
         j.add("capture_to_dispatch",dispatchTiming.json());j.add("dispatch_to_direction_tick",sampleTiming.json());
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);
+        j.addProperty("server_grounded_starts",groundedStarts);
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());

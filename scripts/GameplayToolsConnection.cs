@@ -21,6 +21,7 @@ namespace MineCome.Probes
         // late dispatches may join a continuing step to an imminent view.
         double priorDx, priorDy, priorLength2;
         public bool JoinedWalk { get; private set; }
+        public bool StartsWalk { get; private set; }
         double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
 
         // An accepted step can arrive before its view has earned enough
@@ -60,7 +61,7 @@ namespace MineCome.Probes
         public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true)
         {
             FollowInterval = Interval;
-            JoinedWalk = false;
+            JoinedWalk = StartsWalk = false;
             double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
             double distance2 = dx*dx + dy*dy;
             lastX = x; lastY = y; lastZ = z;
@@ -81,6 +82,7 @@ namespace MineCome.Probes
             }
             bool first = since >= 0 && source - since >= 100 && distance2 + dz*dz <= .32*.32;
             since = -1;
+            StartsWalk = first && solo && dispatched >= 0 && at >= dispatched;
             double elapsed = at - dispatched;
             if (!solo || dispatched < 0 || !(elapsed >= 0 && elapsed < Interval)) return false;
             if (!first) {
