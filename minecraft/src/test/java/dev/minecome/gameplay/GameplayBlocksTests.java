@@ -161,6 +161,7 @@ public final class GameplayBlocksTests {
         observerAndDropperTests(root);
         materialTests(root);
         floorCoverTests(root);
+        railTests(root);
         cropTests(root);
         blockToolTests();
         waterTests(root);
@@ -959,6 +960,37 @@ public final class GameplayBlocksTests {
             !GameplayBlocksLedger.canReconcileChange("minecraft:dirt","minecraft:wheat[age=0]",false),"No crop replacement");
         for(String invalid:List.of("farmland[moisture=8]","beetroots[age=04]","wheat[age=-1]","carrots[age=6,powered=true]"))
             check(!GameplayBlocksPalette.supportsState("minecraft:"+invalid),"Reject invalid garden state "+invalid);
+    }
+    private static void railTests(Path root)throws Exception{
+        var save=GameplayWorld.prepare(root.resolve("rail-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);var cell=new GameplayBlocksLedger.Cell(1,64,1);
+        int revision=0;
+        for(String id:List.of("rail","powered_rail","activator_rail","detector_rail")){
+            var key="minecraft:"+id;
+            check(GameplayBlocksPalette.supportsBlock(key)&&!GameplayBlocksPalette.supportsState(key),"Rails need exact properties");
+            for(String shape:List.of("north_south","east_west","ascending_east","ascending_west","ascending_south","ascending_north",
+                    "south_east","south_west","north_west","north_east"))for(boolean wet:new boolean[]{false,true}){
+                boolean plain=id.equals("rail"),curve=shape.matches("(north|south)_(east|west)");
+                for(String prefix:List.of("","powered=false,","powered=true,")){
+                    String name=key+"["+prefix+"shape="+shape+",waterlogged="+wet+"]";
+                    if(prefix.isEmpty()!=plain||curve&&!plain){
+                        check(!GameplayBlocksPalette.supportsState(name),"No non-vanilla shape or power on "+name);continue;
+                    }
+                    check(GameplayBlocksPalette.supportsState(name)&&GameplayWater.wet(name)==wet&&!GameplayBlocksPalette.circuitUse(name),"Real rail "+name);
+                    var start=key+"["+prefix+"shape=north_south,waterlogged="+wet+"]";
+                    check(GameplayBlocksPalette.placementMatches(start,name)&&GameplayBlocksLedger.canReconcileChange(start,name,false),"Track can connect");
+                    check(GameplayBlocksLedger.canReconcileChange(start,name,true)==name.equals(start),"Do not accept offline shape changes");
+                    check(!GameplayBlocksLedger.canReconcileChange(name,name.replace("waterlogged="+wet,"waterlogged="+!wet),false),"Reject invented water");
+                    if(!plain){
+                        var toggled=name.replace("powered=false","powered=true");
+                        check(GameplayBlocksLedger.canReconcileChange(name,toggled,true),"Detector and activator power can reset");
+                        check(!GameplayBlocksLedger.canReconcileChange(name,name.replace(id,id.equals("powered_rail")?"detector_rail":"powered_rail"),false),"Cannot change rail material");
+                    }
+                    ledger.persist(++revision,Map.of(cell,name));
+                }
+            }
+        }
+        check(revision==92&&new GameplayBlocksLedger(save,SURFACE,true).initialRevision==revision,"Every rail state reopens");
     }
     private static void floorCoverTests(Path root)throws Exception{
         var ids=GameplayBlocksPalette.blockIds();

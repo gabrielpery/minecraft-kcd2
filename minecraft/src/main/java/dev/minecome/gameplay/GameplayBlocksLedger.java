@@ -107,6 +107,10 @@ final class GameplayBlocksLedger {
         if(GameplayBlocksPalette.granular(before)||GameplayBlocksPalette.granular(after))return false;
         if(GameplayPistonParts.supported(before)||GameplayPistonParts.supported(after))return false;
         boolean wetBefore=GameplayWater.wet(before),wetAfter=GameplayWater.wet(after);
+        if(GameplayRails.supported(before)||GameplayRails.supported(after)){
+            if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
+            return GameplayRails.update(before,after,reopening);
+        }
         if(GameplayScaffolding.supported(before)||GameplayScaffolding.supported(after)){
             if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
             return !reopening&&GameplayScaffolding.neighbour(before,after);

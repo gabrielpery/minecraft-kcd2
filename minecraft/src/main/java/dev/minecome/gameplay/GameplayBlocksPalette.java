@@ -335,7 +335,7 @@ public final class GameplayBlocksPalette {
     public static boolean supportsState(String state){
         if(state==null)return false;
         if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayLava.state(state)||
-                GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
+                GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||GameplayRails.supported(state)||
                 containerState(state)||GameplaySigns.supported(state)||GameplayScaffolding.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
                 lampState(state)||targetState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
@@ -411,7 +411,7 @@ public final class GameplayBlocksPalette {
                 GameplayScaffolding.neighbour(predicted,actual)||GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.grassChange(predicted,actual)||
                 GameplayCane.samePlant(predicted,actual)||
                 GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
-                samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
+                samePlate(predicted,actual)||GameplayRails.update(predicted,actual,false)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
                 GameplayHinges.placement(predicted,actual)||GameplayLights.powerChange(predicted,actual)||sameRepeater(predicted,actual)||
                 sameComparator(predicted,actual)||lampState(predicted)&&lampState(actual)||
                 targetState(predicted)&&targetState(actual)||sameRedstoneOre(predicted,actual));
@@ -468,7 +468,7 @@ public final class GameplayBlocksPalette {
     }
     private static Set<String> blocks(){
         var ids=new TreeSet<>(MATERIALS);
-        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,GameplaySigns.ITEMS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
+        for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,GameplaySigns.ITEMS,CARPETS,PLATE_ITEMS,GameplayRails.IDS,GameplayHinges.IDS,
                 FURNACE_IDS,GameplayCampfires.IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
         ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,GameplayScaffolding.ID,"minecraft:ladder","minecraft:redstone_lamp",TARGET,REDSTONE_ORE,DEEP_REDSTONE_ORE,

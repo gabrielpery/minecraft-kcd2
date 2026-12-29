@@ -1,5 +1,20 @@
 # MineCome progress — 2026-12-29
 
+## Railway track
+
+Play admits 92 vanilla states across the four rail types. The support
+change covers a captured floor at the exact rail position. The ascending
+end still requires a solid support. Water and material changes cannot
+pass as a connection or power update.
+
+`gameplayBlocksTest` passed. In `gameplay-rail-20261229-055008-ff9496c1537140f2b8683896c018d768`,
+Survival placed seven blocks with both a powered slope and a curve.
+The reopened client and server agreed on every cell. Breaking the high
+support dropped a plain and a powered rail. Both entities were counted
+and rendered. The first test expected the slope to flatten and was
+corrected against `AbstractRailBlock.neighborUpdate`. Paired display and
+controls are still unverified for track.
+
 ## Building on static wall contacts
 
 The movement module can attach an optional wall normal to an eye sample.

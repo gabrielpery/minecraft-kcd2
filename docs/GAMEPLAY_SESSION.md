@@ -816,6 +816,18 @@ and subtract modes. The direction, mode and analog output survive a restart.
 Run `./scripts/Test-GameplayComparator.ps1` to exercise the circuit,
 reopen it powered, then remove the stack and check that the lamp turns off.
 
+### Rails
+
+Place rails, powered rails, activator rails and detector rails on
+captured ground or solid Minecraft blocks. Lay ordinary rails around a
+corner to form a bend. To build an incline, place a solid block beside
+the lower rail and continue the track on top of that block. A redstone
+block at the raised end can also power the slope.
+
+If you break the raised support, Minecraft drops both the upper rail and
+the ascending piece. Flat track on captured ground stays put. Use
+`scripts/Test-GameplayRail.ps1` for an isolated save and reload check.
+
 ### Target blocks
 
 Build a shooting range by placing a redstone lamp above a target block.

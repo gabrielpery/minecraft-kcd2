@@ -6,6 +6,9 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Rails](GAMEPLAY_SESSION.md#rails) passed a Survival layout, reload,
+power and support removal in standalone Minecraft.
+
 [Wall placement](GAMEPLAY_SESSION.md#building-against-walls) passed with
 recorded Minecraft cells and simulated static contacts. Check for an
 optional `wall_normal` in the v3 aim at a flat, close KCD2 wall. The new

@@ -10,6 +10,7 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ButtonBlock;
 import net.minecraft.block.AbstractPressurePlateBlock;
+import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.DyedCarpetBlock;
 import net.minecraft.block.LadderBlock;
 import net.minecraft.block.SignBlock;
@@ -566,6 +567,7 @@ public final class GameplayBlocks {
             case "chest_lid_blocked" -> "Clear the space above the chest.";
             case "chest_partner_unavailable" -> "Wait for the other chest to load.";
             case "ladder_requires_support" -> "Attach a ladder to the side of a solid block.";
+            case "unowned_floor_support" -> "Place this on the ground or on a solid block.";
             case "unowned_switch_support" -> "Mount this switch on a solid block or the ground.";
             case "terrain_covers_placement" -> "The ground covers that spot. Aim higher.";
             case "terrain_hit_outside_capture", "outside_build_coverage_or_reach" -> "Move closer or wait for the ground to load.";
@@ -1628,7 +1630,7 @@ public final class GameplayBlocks {
         return componentFloor(world,pos,null);
     }
     private static boolean floorCover(Block block){
-        return block instanceof AbstractPressurePlateBlock||block instanceof DyedCarpetBlock;
+        return block instanceof AbstractPressurePlateBlock||block instanceof DyedCarpetBlock||block instanceof AbstractRailBlock;
     }
     private static int floorComponentY(Block block,double height){
         return block instanceof AbstractPressurePlateBlock?GameplayBlocksLedger.plateBaseY(height):
@@ -1647,7 +1649,11 @@ public final class GameplayBlocks {
                 !GameplayChunks.loaded(world,pos)||pos.getY()!=floorComponentY(cover,grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
                 !world.getBlockState(pos.down()).isAir())return false;
         var state=world.getBlockState(pos);
-        return state.isAir()||(cover==null?mountedSwitch(state.getBlock()):state.isOf(cover))&&build.states.containsKey(cell(pos));
+        if(state.isAir())return true;
+        if(cover!=null?!state.isOf(cover):!mountedSwitch(state.getBlock()))return false;
+        // A rail can notify its neighbours before its pending cell has
+        // reached the published ownership snapshot.
+        return build.states.containsKey(cell(pos))||cover instanceof AbstractRailBlock&&terrainCellAllowed(world,pos,host);
     }
     private static boolean mountedSwitch(Block block){return block instanceof ButtonBlock||block==Blocks.LEVER;}
     private static boolean signalGate(BlockState state){return state.isOf(Blocks.REPEATER)||state.isOf(Blocks.COMPARATOR);}
