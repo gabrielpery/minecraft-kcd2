@@ -11,6 +11,7 @@ if($PSVersionTable.PSVersion.Major -lt 7){
 $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
+. (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
 $root=Split-Path -Parent $PSScriptRoot
 $evidence=Join-Path $root 'runtime/evidence'
 if($FirstEvidenceDirectory){
@@ -35,11 +36,13 @@ if(!$plan.Installed -or $plan.ExpiredArm){throw 'This check requires the install
 if(Get-Process KingdomCome -ErrorAction SilentlyContinue){throw 'Existing KCD2 preserved. This test needs a fresh tools process.'}
 $memory=Get-MineComePlayMemory $false
 $room=Test-MineComePlayHeadroom $memory $false
+$steamStatus=Get-MineComeSteamClient
 if(!$LaunchTestWorld){
- [pscustomobject]@{installed=$true;fresh_process=$true;launch_headroom=$room;current_memory=$memory;resuming=[bool]$FirstEvidenceDirectory;game_launched=$false}
+ [pscustomobject]@{installed=$true;fresh_process=$true;launch_headroom=$room;steam_client=$steamStatus;current_memory=$memory;resuming=[bool]$FirstEvidenceDirectory;game_launched=$false}
  return
 }
 if(!$room){throw 'Waiting for 12 GiB available RAM and 21 GiB commit headroom before the live check.'}
+if($steamStatus -ne 'ready'){throw 'Waiting for Steam before starting the unattended KCD2 check.'}
 $trial=Join-Path $evidence ('auto-check-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
 $stdout=Join-Path $trial 'launcher.log'

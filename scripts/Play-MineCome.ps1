@@ -13,6 +13,7 @@ if($PSVersionTable.PSVersion -lt [version]'7.3'){throw 'MineCome requires PowerS
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
+. (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
 if($Survival -and $CourtyardCheck){throw 'CourtyardCheck uses a prepared fixture and cannot start a Survival world.'}
 if($CourtyardCheck){Assert-GameplayCourtyardDuration $SmokeSeconds}
@@ -66,7 +67,7 @@ $interactive=$SmokeSeconds -eq 0 -and -not $CourtyardCheck
 $gameplaySounds=$interactive -and -not $MuteMinecraft
 $scenery=$interactive -and -not $NoSceneryCollision
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;survival_start=[bool]$Survival;game_open=($null -ne $game);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;scenery_collision=$scenery;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;survival_start=[bool]$Survival;game_open=($null -ne $game);steam_client=(Get-MineComeSteamClient);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;scenery_collision=$scenery;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -99,6 +100,10 @@ while($true){
  $game=Get-PlayGame
  $considerPreload=$false;$preloadUntil=0L
  if(-not $game){
+  Wait-MineComeToolsSteam
+  # Steam may have opened another game or another client while we waited.
+  Assert-PlayNoClient
+  if(Get-PlayGame){continue}
   # A first visit still needs a real terrain capture. A returning instance
   # can load resources concurrently, before the verified player is ready.
   if($interactive -and (Test-Path -LiteralPath $worldIdentityPath -PathType Leaf) -and
@@ -119,6 +124,9 @@ while($true){
  while([DateTime]::UtcNow -lt $deadline){
   $game=Get-PlayGame;if(-not $game){throw 'KCD2 exited before its world was ready. Its log remains in the official tools folder.'}
   if($game.Id -ne $expectedPid -or $game.StartTime.ToUniversalTime() -ne $expectedStart){throw 'The KCD2 process changed during loading; the replacement was left untouched.'}
+  if([DateTime]::UtcNow -ge $nextNotice -and (Test-MineComeToolsSteamFailure (Join-Path $gameRoot 'kcd.log') $expectedStart)){
+   throw 'KCD2 reported No SteamApps. Close its licence message, confirm Steam is running with the game in your library, then start MineCome again.'
+  }
   if(-not $context){try{$context=Get-MineComeProbeContext}catch{
    $message=$_.Exception.Message
    # Absence of the endpoint is normal during boot. A listener owned by any

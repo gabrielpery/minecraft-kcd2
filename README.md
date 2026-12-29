@@ -20,7 +20,8 @@ installations of both games and the [development tools](docs/SETUP.md).
 See [what works today](#what-works-today) and the [full product target](docs/PRODUCT.md).
 
 **Double-click [`Play-MineCome.cmd`](Play-MineCome.cmd) to play** on the configured
-development machine. Leave the terminal open. Keep KCD2 in front with menus
+development machine. Have Steam open and signed in. Leave the launcher
+terminal open. Keep KCD2 in front with menus
 closed and release the keys and mouse buttons. Minecraft loads in the background
 and the bridge starts automatically. Start playing when **MineCome ready**
 appears above the hotbar. **F8 saves and stops the session.** Wait for the

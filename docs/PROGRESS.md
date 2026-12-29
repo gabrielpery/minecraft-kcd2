@@ -1,5 +1,18 @@
 # MineCome progress — 2026-12-29
 
+## Steam startup
+
+A fresh KCD2-only launch showed `SteamApi_Init failed` and then
+`License not verified - No SteamApps`. Steam was still starting.
+Play and the direct tools launcher now wait for Steam before running
+the development executable. The check only reads the installed client's
+local readiness state. The normal Play loop also recognises the exact
+failure in a fresh game log.
+
+Both preflights reported Steam ready and left the games closed. Launcher
+tests rejected stale process and log records. A full launch from a stopped
+Steam client remains unverified.
+
 ## Firing on a slot change and dying during a shot
 
 A Survival test selected a loaded crossbow and clicked in the same tick.

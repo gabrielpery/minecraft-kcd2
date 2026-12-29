@@ -36,6 +36,12 @@ separate.
 
 ## Play on the configured development machine
 
+Have the Steam desktop client running under your normal Windows account.
+If Steam is starting or needs you to sign in, the launcher waits up to
+two minutes and continues automatically. KCD2 still checks the licence.
+If you see **No SteamApps**, dismiss the game's message, check that Steam
+has finished starting with the game in your library, then launch again.
+
 1. Double-click **`Play-MineCome.cmd`** in the repository folder. Leave the
    terminal open. It selects the installed PowerShell 7 runtime and checks
    the supported development build and renderer.

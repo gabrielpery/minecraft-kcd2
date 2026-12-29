@@ -2,7 +2,7 @@
 
 ## Play and next gameplay step
 
-Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
+Open Steam before running `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 

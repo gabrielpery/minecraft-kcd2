@@ -1,6 +1,7 @@
 #Requires -Version 7.3
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+. (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
 function Require([bool]$Result,[string]$Message){if(-not $Result){throw $Message}}
 $client='java.exe "-Dminecome.gameplay=true" -Dminecome.gameplayHiddenStart=true'
 $standalone="$client -Dminecome.gameplayStandalone=true"
@@ -72,8 +73,27 @@ foreach($case in @(@(4,0,0,0,'focus'),@(6,1,1,1,'focus'),@(2,0,0,0,'overlay'),@(
 # A fresh process can replace an old ReShade log during resource loading.
 # Start at the new pre-arm offset. Exercise split UTF-8, JSON, and CRLF
 # writes through the same reader that prints Play's one-time status.
+Require ((Get-MineComeSteamStatus @() 45 $true) -ceq 'stopped') 'Stale Steam state admitted after shutdown.'
+Require ((Get-MineComeSteamStatus @(45) 0 $true) -ceq 'starting') 'Missing Steam owner admitted.'
+Require ((Get-MineComeSteamStatus @(44) 45 $true) -ceq 'starting') 'Replaced Steam process admitted.'
+Require ((Get-MineComeSteamStatus @(45) 45 $false) -ceq 'starting') 'Unready Steam client admitted.'
+Require ((Get-MineComeSteamStatus @(44,45) 45 $true) -ceq 'ready') 'Ready Steam client rejected.'
+$since=-1L
+foreach($sample in @(
+ @(500,'stopped',-1),@(1000,'starting',-1),@(1500,'ready',1500),
+ @(2000,'starting',-1),@(2500,'ready',2500),@(4000,'ready',2500)
+)){
+ $since=Update-MineComeSteamWait $sample[1] $sample[0] $since
+ Require ($since -eq $sample[2]) 'Intermittent Steam signals changed the stability window.'
+}
 $tempLog=[IO.Path]::GetTempFileName()
 try{
+ [IO.File]::WriteAllText($tempLog,'[Warning] License not verified - No SteamApps')
+ $stamp=[IO.File]::GetLastWriteTimeUtc($tempLog)
+ Require (Test-MineComeToolsSteamFailure $tempLog $stamp) 'A current Steam failure was missed.'
+ Require (!(Test-MineComeToolsSteamFailure $tempLog $stamp.AddSeconds(1))) 'An older Steam failure stopped a new game.'
+ [IO.File]::WriteAllText($tempLog,'[Error] [Steam] SteamApi_Init failed')
+ Require (!(Test-MineComeToolsSteamFailure $tempLog $stamp.AddMinutes(-1))) 'A transient startup line ended the launch.'
  [IO.File]::WriteAllText($tempLog,('old log '*512))
  $oldLength=[IO.FileInfo]::new($tempLog).Length
  [IO.File]::WriteAllText($tempLog,$armed.Replace('input_armed','session_end'))
@@ -140,7 +160,7 @@ foreach($fps in 0,60,70,90){
  $args7=Get-MineComePowerShell7Arguments (Join-Path $PSScriptRoot 'Play-MineCome.ps1') @{MinecraftFps=$fps;PreflightOnly=$true}
  Require (($args7[-3..-1] -join ' ') -ceq "-MinecraftFps $fps -PreflightOnly:`$true") 'Windows PowerShell lost the Minecraft limit or preflight switch.'
 }
-foreach($name in @('Play-MineCome.ps1','PlayMineComeHelpers.ps1','Run-GameplayClient.ps1','Start-GameplaySession.ps1')){
+foreach($name in @('Play-MineCome.ps1','PlayMineComeHelpers.ps1','Kcd2ToolsSteam.ps1','Start-Kcd2ToolsTest.ps1','Run-GameplayClient.ps1','Start-GameplaySession.ps1')){
  $tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$errors)
  Require ($errors.Count -eq 0) "PowerShell syntax failed: $name"
 }
