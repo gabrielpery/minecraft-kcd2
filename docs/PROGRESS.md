@@ -15,8 +15,11 @@ the inventory or completes a recipe on a bridge timer.
   of beef stayed on the logs across a normal save and relaunch. All four
   steaks dropped after cooking, rendered and entered the inventory on foot.
   The captured cooking layer showed food, flames and smoke.
-- **Pending** the separate soul campfire and water check. There is no live
-  KCD2 claim from this standalone run.
+- **Isolated water and ignition** passed `Test-GameplayCampfire.ps1 -Water`
+  in `gameplay-signal-fire-20261229-005853-14876a829d6b452da3048417fc4c6e33`.
+  A soul campfire on hay kept its signal flag and one portion of cod
+  through a bucket pour, water collection and fire charge relight.
+- **Live KCD2** composition remains untested for this addition.
 
 ## First movement in a paired camera request
 
