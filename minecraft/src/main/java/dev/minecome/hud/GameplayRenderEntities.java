@@ -22,8 +22,8 @@ import java.util.WeakHashMap;
  * ClientEntityManager index size. If accounting disagrees, use the original
  * bounded spatial queries until the index agrees again. */
 final class GameplayRenderEntities {
-    static final int ORB=1,ITEM=2,ARROW=4,TNT=8,FALLING=16,MOB=32,CART=64;
-    private static final int SPATIAL=ORB|ITEM|ARROW|TNT|MOB|CART;
+    static final int ORB=1,ITEM=2,ARROW=4,TNT=8,FALLING=16,MOB=32,CART=64,DISPLAY=128;
+    private static final int SPATIAL=ORB|ITEM|ARROW|TNT|MOB|CART|DISPLAY;
     static final int ALL=SPATIAL|FALLING;
     private static final WeakHashMap<ClientWorld,Counts> worlds=new WeakHashMap<>();
     private static long frames,fallback,empty,skips,limited;
@@ -55,6 +55,7 @@ final class GameplayRenderEntities {
         if(e instanceof TntEntity)return TNT;
         if(e instanceof FallingBlockEntity)return FALLING;
         if(e instanceof MobEntity)return MOB;
+        if(GameplayDisplayRenderer.supported(e))return DISPLAY;
         if(e instanceof AbstractMinecartEntity cart&&GameplayCartRenderer.supported(cart))return CART;
         return 0;
     }

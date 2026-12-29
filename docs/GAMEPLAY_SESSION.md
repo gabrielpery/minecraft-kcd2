@@ -1087,7 +1087,8 @@ Dry connected blocks add 12 fence types (the eleven supported woods and nether
 brick) and 25 masonry wall types. Vanilla updates their arms and wall posts when
 neighbors change. The renderer, selection outline and saved ledger follow those
 states. Their collision rises 1.5 blocks, including the portion above the visible
-model. Leads and native NPC interaction with these blocks remain unsupported.
+model. You can [tie animals to fences](#leads-and-name-tags). Native
+NPCs do not interact with these blocks.
 
 Place a full-height door on captured ground or a solid Minecraft support.
 Leave two clear cells and two free slots in your construction budget.
@@ -2487,6 +2488,18 @@ The guest draws up to 64 tracked vanilla mobs within 48 blocks in the
 main view. The superflat world beneath captured terrain is excluded.
 [Horses](#horses) can be ridden. Other mounts and custom entity data
 on eggs are unsupported. See the [Survival test](PROGRESS.md#livestock).
+
+## Leads and name tags
+
+Right-click a suitable animal with a lead, then right-click an
+owned fence with the lead or an empty hand. This works even if you
+used the last lead in your stack. Right-click the knot to release
+the animal. In Survival, pick the lead back up. To name an animal,
+rename a name tag at an anvil and right-click the animal with it.
+
+`scripts/Test-GameplayHitch.ps1` checks the animal's name, the switch
+from following the player to a fence, the rendered knot and the return
+of exactly one lead after reloading and releasing the knot.
 
 ## Wolves and armadillos
 

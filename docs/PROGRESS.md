@@ -1,5 +1,19 @@
 # MineCome progress — 2026-12-29
 
+## Leads and name tags
+
+Right-clicking an animal with a lead or renamed name tag now uses
+Minecraft's entity interaction. A verified fence can take the last
+lead even with an empty hand. The mob renderer draws the rope and
+the world pass draws the targetable knot. Empty scenes skip the query.
+
+`gameplay-hitch-20261229-074433-f84e39fa0b57478bb55497823a5f59a0` named a
+cow, transferred a single lead from player to post and rendered the
+rope and knot. The same cow remained tied after reopening. Releasing
+the knot returned exactly one lead and left the fence intact. The
+Java wire and block checks passed. This used real Minecraft in a
+standalone world. The composed KCD2 view remains unverified.
+
 ## Wolves and armadillos
 
 Play now accepts plain wolf and armadillo eggs. In Survival-start worlds

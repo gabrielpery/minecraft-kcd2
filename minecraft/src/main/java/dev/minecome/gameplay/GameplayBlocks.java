@@ -465,6 +465,7 @@ public final class GameplayBlocks {
             if(GameplayCartActions.supported(hit.getEntity()))return carts.interact(c,hit.getEntity(),attack);
             return cart?carts.refuse("mob_in_front"):mobs.interact(c,hit,attack);
         }
+        if(!attack&&mobs.canHitch(c.player)&&mobs.hitch(c,pickTarget(c,combat)))return true;
         if(cart&&!blockUseTarget(c))return carts.place(c,surface,pickTarget(c,combat));
         if(!egg||blockUseTarget(c))return false;
         if(aim==null||c.player.isUsingItem())return mobs.refuse("no_egg_target");

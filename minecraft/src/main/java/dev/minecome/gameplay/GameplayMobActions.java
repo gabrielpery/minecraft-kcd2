@@ -6,6 +6,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.entity.decoration.LeashKnotEntity;
+import net.minecraft.item.LeadItem;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.entity.passive.ArmadilloEntity;
 import net.minecraft.entity.passive.HorseEntity;
@@ -44,7 +47,7 @@ final class GameplayMobActions {
         var eye=ray.origin();var end=eye.add(ray.direction().multiply(range));
         var hit=ProjectileUtil.raycast(player,eye,end,new Box(eye,end).expand(1),
                 mob->mob!=player.getVehicle()&&(mob instanceof MobEntity&&mob.getType()!=EntityType.ENDER_DRAGON||
-                        GameplayCartActions.supported(mob))&&mob.isAlive()&&
+                        mob instanceof LeashKnotEntity||GameplayCartActions.supported(mob))&&mob.isAlive()&&
                     !mob.isInvisible()&&!mob.isSpectator()&&mob.canHit()&&mob.getWorld()==world&&
                     surface.containsFeet(mob.getX(),mob.getZ(),.0001)&&
                     mob.getY()>=surface.heightAt(mob.getX(),mob.getZ())-.6&&
@@ -77,6 +80,24 @@ final class GameplayMobActions {
     }
     boolean refuse(String reason){
         last=reason;refusals++;return true;
+    }
+
+    // FenceBlock.onUseWithItem 0..42 predicts only a held lead on the
+    // client. The server calls LeadItem.attachHeldMobsToBlock via onUse
+    // even with an empty hand. Reuse the same seven-block search and
+    // ClientPlayerInteractionManager.interactBlock (Yarn 1.21.1+build.3).
+    // Never send a different held item through this untracked block use.
+    boolean canHitch(PlayerEntity p){
+        var held=p.getMainHandStack();
+        return !p.isUsingItem()&&(held.isOf(Items.LEAD)||held.isEmpty()&&!p.shouldCancelInteraction());
+    }
+    boolean hitch(MinecraftClient client,BlockHitResult hit){
+        var p=client.player;
+        if(hit==null||!canHitch(p)||!client.world.getBlockState(hit.getBlockPos()).isIn(BlockTags.FENCES)||
+                LeadItem.collectLeashablesAround(client.world,hit.getBlockPos(),e->e.getLeashHolder()==p).isEmpty())return false;
+        var result=client.interactionManager.interactBlock(p,Hand.MAIN_HAND,hit);
+        if(result.shouldSwingHand())p.swingHand(Hand.MAIN_HAND);
+        interactions++;last="hitch_sent";return true;
     }
 
     /** Return false for ordinary item use (e.g. drawing a bow). */
@@ -119,6 +140,18 @@ final class GameplayMobActions {
                     player.getAbilities().flying||player.isFallFlying()||player.isUsingRiptide()))
                 return refuse("horse_occupied_or_airborne");
         }
+        // Yarn 1.21.1+build.3 MobEntity.interact 14..78 dispatches named
+        // tags before Entity.interact 25..144 handles leads. Releasing a
+        // knot goes through LeashKnotEntity.interact 17..180, including
+        // all attached animals and Creative's special drop behaviour.
+        if(e instanceof MobEntity mob){
+            if(stack.isOf(Items.NAME_TAG)&&stack.contains(DataComponentTypes.CUSTOM_NAME))care=true;
+            else if(mob.getLeashHolder()==player)care=true;
+            else if(stack.isOf(Items.LEAD)){
+                if(!mob.canLeashAttachTo())return refuse("cannot_leash");
+                care=true;
+            }
+        }else if(e instanceof LeashKnotEntity)care=true;
         // Yarn 1.21.1+build.3 CreeperEntity.interactMob 7..127 checks
         // this tag, plays the effect and changes the fuse and item on the server.
         boolean ignite=e.getType()==EntityType.CREEPER&&stack.isIn(ItemTags.CREEPER_IGNITERS);

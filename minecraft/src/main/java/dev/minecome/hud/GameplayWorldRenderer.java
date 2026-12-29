@@ -67,10 +67,10 @@ public final class GameplayWorldRenderer {
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
                          int tnt,List<GameplayTntRenderer.Tnt> tntDetails,GameplayParticles.Counts particles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
-                         int mobs,List<GameplayMobRenderer.Mob> mobDetails,List<GameplayCartRenderer.Cart> cartDetails){
+                         int mobs,List<GameplayMobRenderer.Mob> mobDetails,List<GameplayCartRenderer.Cart> cartDetails,int decorations){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);cartDetails=List.copyOf(cartDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of(),List.of());
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of(),List.of(),0);
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -96,6 +96,9 @@ public final class GameplayWorldRenderer {
         List<AbstractMinecartEntity> cartCandidates=(active&GameplayRenderEntities.CART)==0?List.of():
                 GameplayCartRenderer.collect(client,view.origin(),surface);
         if(cartCandidates.isEmpty())active&=~GameplayRenderEntities.CART;
+        var displays=(active&GameplayRenderEntities.DISPLAY)==0?List.<net.minecraft.entity.Entity>of():
+                GameplayDisplayRenderer.collect(client,view.origin(),surface);
+        if(displays.isEmpty())active&=~GameplayRenderEntities.DISPLAY;
         var effects=isolateTnt?null:GameplayParticles.active(client);
         boolean firstPerson=client.options.getPerspective().isFirstPerson();
         // Streamed terrain only occludes submitted models. Fixed surfaces
@@ -179,6 +182,8 @@ public final class GameplayWorldRenderer {
             var mobs=GameplayMobRenderer.render(client,candidates,tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayCartRenderer.Cart> carts=cartCandidates.isEmpty()?List.of():
                     GameplayCartRenderer.render(client,cartCandidates,tickDelta,view.origin(),surface,matrices,vertices);
+            int decorations=displays.isEmpty()?0:
+                    GameplayDisplayRenderer.render(client,displays,tickDelta,view.origin(),matrices,vertices);
             int experienceOrbs=(active&GameplayRenderEntities.ORB)==0?0:GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayDroppedItemRenderer.Item> droppedItems=(active&GameplayRenderEntities.ITEM)==0?List.of():GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayProjectileRenderer.Projectile> projectiles=(active&GameplayRenderEntities.ARROW)==0?List.of():GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -226,7 +231,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,particles,
-                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs,carts);
+                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs,carts,decorations);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
