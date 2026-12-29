@@ -52,6 +52,7 @@ final class GameplayPoweredTntFixture extends GameplayScenarioFixture<GameplayPo
     record State(Scene scene,double resistance){}
     private int sent,powerTick=-1,instantTick=-1,clearTick=-1;
     private UUID adjacent,instant;
+    private volatile GameplayWorldRenderer.View burningView;
 
     GameplayPoweredTntFixture(Setup setup){super(setup);}
     @Override void begin(MinecraftClient c){
@@ -123,7 +124,7 @@ final class GameplayPoweredTntFixture extends GameplayScenarioFixture<GameplayPo
         if(!remote.equipped||!local.equipped||!blocks.itemKeyReady(c)||remote.slot!=local.slot||
                 s.resistance!=(stage.equals("finish")?0:1))return;
         var b=blocks.evidence(c);var t=b.getAsJsonObject("tnt");
-        int mask=lastMask(),active=switch(stage){case "adjacent","place"->1;case "primed","detached"->2;default->0;};
+        int mask=lastMask(),active=switch(stage){case "adjacent","place"->1;case "primed","detached","burning"->2;default->0;};
         if(remote.mask!=mask||local.mask!=mask||ledger()!=mask||remote.drops!=0||local.drops!=0||
                 remote.charges.size()!=active||!remote.charges.keySet().equals(local.charges.keySet())||
                 t.get("active").getAsInt()!=active||t.get("paused_fuses").getAsInt()!=0)return;
@@ -159,7 +160,12 @@ final class GameplayPoweredTntFixture extends GameplayScenarioFixture<GameplayPo
                 // continue naturally, and the source cannot drop as loot.
                 aim(c,Vec3d.ofCenter(POWER),false);blocks.event(c,event(7,0));blocks.event(c,event(8,0));next("detached");
             }
-            case "detached"->{record(s,local,b);next("blast");}
+            case "detached"->{record(s,local,b);next("burning");}
+            case "burning"->{
+                if(tick-instantTick<23)return;
+                if(burningView==null)burningView=view();
+                if(image("burning"))next("blast");
+            }
             case "blast"->{
                 if(t.get("explosions").getAsInt()!=2)return;
                 clearTick=tick;command(c,RESISTANCE+"0");next("finish");
@@ -179,17 +185,43 @@ final class GameplayPoweredTntFixture extends GameplayScenarioFixture<GameplayPo
                 meta.get("projectile_render_count").getAsInt()!=0||meta.get("blast_particles").getAsInt()!=0)return false;
         int count=meta.get("tnt_render_count").getAsInt(),cells=meta.get("rendered_world_blocks").getAsInt();
         if(name.equals("clear"))return count==0&&cells==0&&meta.get("no_world_pixels").getAsBoolean();
-        if(cells!=1)return false;
+        boolean burning=name.equals("burning");
+        if(cells!=(burning?0:1))return false;
         if(name.equals("before"))return count==0;
-        if(!name.equals("primed")||count!=2)return false;
+        if(!burning&&!name.equals("primed")||count!=2||meta.get("smoke_particles").getAsInt()<=0)return false;
+        if(burning&&meta.get("effect_particles").getAsInt()!=meta.get("smoke_particles").getAsInt())return false;
         var ids=new HashSet<UUID>();
         for(var elem:meta.getAsJsonArray("tnt")){
             var t=elem.getAsJsonObject();if(t.get("fuse").getAsInt()<=0)return false;
+            if(burning&&(t.get("y").getAsDouble()>64.03||t.get("fuse").getAsInt()<=10))return false;
             ids.add(UUID.fromString(t.get("id").getAsString()));
         }
         return ids.equals(Set.of(adjacent,instant));
     }
+    // Smoke is initially inside the TNT. Require depth-qualified pixels
+    // above both settled, uninflated models, with no other geometry.
+    @Override boolean acceptsPixels(String name,HudReadback.Completed frame){
+        return !name.equals("burning")||plume(frame,8)>=8;
+    }
+    private int plume(HudReadback.Completed frame,int limit){
+        var lens=burningView;if(lens==null)return 0;
+        int w=frame.width(),h=frame.height(),plane=HudPixels.byteSize(w,h),count=0;
+        byte[] pixels=frame.layersBottomUp();
+        var raw=java.nio.ByteBuffer.wrap(pixels).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        double focal=h/(2*Math.tan(lens.verticalFovRadians()/2));
+        for(int y=h-1;y>=0;y--){
+            double dy=lens.forward().y+lens.up().y*(y+.5-h*.5)/focal;
+            for(int x=0;x<w;x++){
+                int offset=4*(y*w+x);
+                if((pixels[plane+offset+3]&255)<=8)continue;
+                float d=raw.getFloat(2*plane+offset);
+                if(d>0&&d<1&&lens.origin().y+dy*.05*512/(512-d*(512-.05))>65.08&&++count>=limit)return count;
+            }
+        }
+        return count;
+    }
     @Override void measure(String name,HudReadback.Completed frame,JsonObject image){
+        if(name.equals("burning"))image.addProperty("smoke_pixels",plume(frame,Integer.MAX_VALUE));
         int plane=HudPixels.byteSize(frame.width(),frame.height()),visible=0;
         var layers=frame.layersBottomUp();var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<plane;i+=4){

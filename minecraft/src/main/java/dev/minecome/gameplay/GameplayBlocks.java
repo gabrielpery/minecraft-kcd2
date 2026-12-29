@@ -360,7 +360,13 @@ public final class GameplayBlocks {
                 if(pending!=null&&pending.action()==0&&!pending.creative()&&!finalStrike){
                     if(!actions||!left||!sameCurrentTarget(client,pending))releaseMining(client);
                     else{
-                        client.interactionManager.updateBlockBreakingProgress(pending.selection().target(),pending.selection().hit().getSide());
+                        // Yarn 1.21.1+build.3 MinecraftClient.handleBlockBreaking
+                        // 91..114. This input path bypasses the vanilla key loop.
+                        var target=pending.selection().target();var face=pending.selection().hit().getSide();
+                        if(client.interactionManager.updateBlockBreakingProgress(target,face)){
+                            client.particleManager.addBlockBreakingParticles(target,face);
+                            client.player.swingHand(Hand.MAIN_HAND);
+                        }
                         checkFinalStrike(client);
                     }
                 }
@@ -752,14 +758,24 @@ public final class GameplayBlocks {
                 if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
                     throw new IllegalArgumentException(sendCancelled);
             }
-            boolean accepted=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND).isAccepted():
-                    p.action()!=0?client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit()).isAccepted():client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
+            // MinecraftClient.doAttack 191..245 and doItemUse 288..300,
+            // 386..398. Do not swing for a locally refused interaction.
+            boolean accepted,swing;
+            if(p.action()==0){
+                accepted=client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
+                swing=accepted;
+            }else{
+                var result=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND):
+                        client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit());
+                accepted=result.isAccepted();swing=result.shouldSwingHand();
+            }
             if(!accepted){finish(client,"vanilla_dispatch_rejected",false);return;}
             dispatchedAt=System.nanoTime();
             var sent=new Intent(p,dispatchedAt);
             if(sending==null)intent.set(sent);
             else if(!intent.compareAndSet(sending,sent)){finish(client,sendCancelled,false);return;}
             dispatched=true;
+            if(swing)client.player.swingHand(Hand.MAIN_HAND);
             if(p.action()==0&&!p.creative())checkFinalStrike(client);
             queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}

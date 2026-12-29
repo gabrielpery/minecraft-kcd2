@@ -163,7 +163,8 @@ public final class GameplaySession {
     private java.util.List<GameplayDroppedItemRenderer.Item> renderedDropDetails=java.util.List.of();
     private int renderedMiningStage=-1;
     private long miningFrames;
-    private int renderedTnt,renderedBlastParticles;private long tntRenderFrames,blastParticleFrames;
+    private GameplayParticles.Counts renderedParticles=GameplayParticles.Counts.EMPTY;
+    private int renderedTnt;private long tntRenderFrames,blastParticleFrames;
     private java.util.List<GameplayTntRenderer.Tnt> renderedTntDetails=java.util.List.of();
     private int renderedProjectiles;private long projectileRenderFrames;
     private java.util.List<GameplayProjectileRenderer.Projectile> renderedProjectileDetails=java.util.List.of();
@@ -1061,7 +1062,7 @@ public final class GameplaySession {
     private boolean orientationFeedback(){
         return chatMode&&!standalone&&captureCadence!=null&&(captureCadence.renderPaced()||nativeWalkingCheck);
     }
-    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,int miningStage,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs,java.util.List<GameplayBlockViews.Tile> tiles){}
+    public record WorldFrame(GameplayWorldRenderer.View view,java.util.Map<net.minecraft.util.math.BlockPos,net.minecraft.block.BlockState> blocks,net.minecraft.util.hit.BlockHitResult hover,int miningStage,dev.minecome.terrain.GroundSurface surface,long cameraUtcMs,java.util.List<GameplayBlockViews.Tile> tiles,boolean isolateTnt){}
     public static WorldFrame worldBlocksFrame(){
         var s=active;if(!worldBlocksEnabled()||s.blocks==null)return null;
         GameplayWorldRenderer.View view;GameplayBlocks.Aim ray;
@@ -1139,14 +1140,14 @@ public final class GameplaySession {
                 (!states.isEmpty()||s.rawLayers&&s.orientationFeedback()) &&
                 fb.textureWidth==1280 && fb.textureHeight==720 && cameraUtc>0;
         var tiles=surround?s.blockViews.plan(view,states):null;
-        return new WorldFrame(view,states,hover,s.blocks.miningStage(client,hover),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),cameraUtc,tiles);
+        return new WorldFrame(view,states,hover,s.blocks.miningStage(client,hover),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),cameraUtc,tiles,isolateTnt);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
     static void renderWorld(net.minecraft.client.render.Camera camera,float tickDelta,WorldFrame frame){
         var s=active;
         if(frame==null||!worldBlocksEnabled()||!s.frameTransparent)return;
         var result=GameplayWorldRenderer.render(camera,tickDelta,frame.view(),frame.blocks(),frame.hover(),frame.miningStage(),
-                frame.surface(),frame.tiles(),s.blockPass);
+                frame.surface(),frame.tiles(),s.blockPass,frame.isolateTnt());
         if(s.worldBlocksFixture!=null)s.worldBlocksFixture.renderedBuild(result.blocks(),s.blockPass.enclosed());
         s.sideDraws+=result.sideDraws();s.sideCulled+=result.sideCulled();
         s.playerFrameRendered=result.playerRendered();
@@ -1166,8 +1167,8 @@ public final class GameplaySession {
         if(s.renderedExperienceOrbs>0)s.experienceOrbFrames++;
         if(s.renderedDroppedItems>0)s.droppedItemRenderFrames++;
         if(s.renderedTnt>0)s.tntRenderFrames++;
-        s.renderedBlastParticles=result.blastParticles();
-        if(s.renderedBlastParticles>0)s.blastParticleFrames++;
+        s.renderedParticles=result.particles();
+        if(s.renderedParticles.blasts()>0)s.blastParticleFrames++;
         if(s.renderedProjectiles>0)s.projectileRenderFrames++;
         if(s.renderedWorldBlocks>0)s.worldBlockFrames++;
         if(s.outlinedBlock!=null)s.worldOutlineFrames++;
@@ -1207,7 +1208,7 @@ public final class GameplaySession {
         return result;
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
-    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedMobs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedBlastParticles==0&&renderedProjectiles==0&&!playerFrameRendered;}
+    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedMobs==0&&renderedDroppedItems==0&&renderedTnt==0&&renderedParticles.total()==0&&renderedProjectiles==0&&!playerFrameRendered;}
     public static void handRenderCompleted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){s.handFrameRendered=true;s.handRenderPasses++;}}
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
@@ -1245,7 +1246,7 @@ public final class GameplaySession {
         }
         catch(Exception e){requestStop(client,"render_failure",e.toString());return;}
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
-        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
+        frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedParticles=GameplayParticles.Counts.EMPTY;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         frameWorldCamera=null;worldLayers.beginFrame();
         worldLayers.clearCurrentColour();
     }
@@ -1258,7 +1259,7 @@ public final class GameplaySession {
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
         finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
-    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedBlastParticles=0;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
+    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedParticles=GameplayParticles.Counts.EMPTY;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
@@ -1308,7 +1309,11 @@ public final class GameplaySession {
                 }
                 meta.add("world_mob_details",details);
             }
-            meta.addProperty("tnt_render_count",renderedTnt);meta.addProperty("blast_particles",renderedBlastParticles);
+            meta.addProperty("tnt_render_count",renderedTnt);meta.addProperty("blast_particles",renderedParticles.blasts());
+        meta.addProperty("block_particles",renderedParticles.chips());meta.addProperty("smoke_particles",renderedParticles.smoke());
+        meta.addProperty("fire_particles",renderedParticles.fire());meta.addProperty("hit_particles",renderedParticles.hits());
+        meta.addProperty("sweep_particles",renderedParticles.sweeps());meta.addProperty("heart_particles",renderedParticles.hearts());
+        meta.addProperty("effect_particles",renderedParticles.total());
             meta.addProperty("projectile_render_count",renderedProjectiles);
             GameplayFrameDetails.add(meta,renderedDropDetails,renderedTntDetails,renderedProjectileDetails);
             meta.addProperty("player_pixels",playerFrameRendered);meta.addProperty("perspective",client.options.getPerspective().name());

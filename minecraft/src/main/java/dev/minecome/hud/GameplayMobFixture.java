@@ -41,13 +41,14 @@ public final class GameplayMobFixture {
             "item replace entity @s hotbar.0 with minecraft:cow_spawn_egg",
             "item replace entity @s hotbar.1 with minecraft:bucket",
             "item replace entity @s hotbar.2 with minecraft:diamond_sword");
-    private static final List<String> CAPTURES=List.of("milked","resumed");
+    private static final List<String> CAPTURES=List.of("milked","resumed","impact");
+    private static final Vec3d EAST=new Vec3d(1,0,0);
     private enum Stage {START, SETUP, SPAWN, BUCKET, MILK, SWORD, ATTACK}
     private record Sample(String stage,HudReadback.Completed frame){}
     private enum Stock {EMPTY, KIT, HATCHED, MILK, USED, OTHER}
     private record Cow(UUID id,Vec3d pos,float health,boolean grounded,boolean hitByPlayer){}
     private record State(long at,int tick,UUID player,String mode,Vec3d pos,int selected,Stock held,
-                         float cooldown,Cow cow){}
+                         float cooldown,Vec3d facing,Cow cow){}
     private final String mode;
     private final GameplayBlocks blocks;
     private final GameplayMovement movement;
@@ -68,6 +69,7 @@ public final class GameplayMobFixture {
     private UUID playerId;
     private UUID cowId;
     private Vec3d look=SPAWN.add(0,.7,0);
+    private volatile Vec3d heading=EAST;
     private HudVanillaUiAdapter ui;
     private volatile boolean closing,finished;
     private long begun,stageAt,events;
@@ -189,6 +191,14 @@ public final class GameplayMobFixture {
             case SWORD->{
                 if(!ready(c,s,Stock.MILK)||s.selected()!=2||!target(c,s)||!image("resumed")||
                         s.cooldown()<1||c.player.getAttackCooldownProgress(.5f)<1||!c.player.isOnGround())return;
+                // Yarn 1.21.1+build.3 PlayerEntity.spawnSweepAttackParticles
+                // uses player yaw, independent of the hit ray. Turn through
+                // the normal pose input before sending the one sword click.
+                var facing=look.subtract(c.player.getEyePos()).normalize();
+                if(facing.horizontalLength()<.01)return;
+                heading=facing;
+                if(s.facing().dotProduct(facing)<.98||c.player.getRotationVector().dotProduct(facing)<.98)return;
+                requestedImage="impact";
                 press(c,look,false,0);next(Stage.ATTACK);
             }
             case ATTACK->{
@@ -196,7 +206,8 @@ public final class GameplayMobFixture {
                         !(s.cow().health()>0&&s.cow().health()<reopened.cow().health()))return;
                 var animal=cow(c.world);
                 if(animal==null||!animal.getUuid().equals(cowId)||animal.getHealth()!=s.cow().health())return;
-                damaged=s;complete(c,true,null);
+                if(damaged==null)damaged=s;
+                if(image("impact"))complete(c,true,null);
             }
         }
     }
@@ -225,6 +236,8 @@ public final class GameplayMobFixture {
         // The animal can wander between observations. Approach only by
         // ordinary movement keys. The fixture's walking view faces +X.
         if(delta.length()>(walking==0?2.8:2.45)){
+            heading=EAST;
+            if(s.facing().dotProduct(EAST)<.98||c.player.getRotationVector().dotProduct(EAST)<.98)return false;
             walk(c,Math.abs(delta.x)>=Math.abs(delta.z)?(delta.x>0?'W':'S'):(delta.z>0?'D':'A'));
             return false;
         }
@@ -276,7 +289,7 @@ public final class GameplayMobFixture {
                     state=new Cow(animal.getUuid(),animal.getPos(),animal.getHealth(),animal.isOnGround(),animal.getAttacker()==p);
                 }
                 observed.set(new State(System.nanoTime(),tick,p.getUuid(),p.interactionManager.getGameMode().getName(),
-                        p.getPos(),p.getInventory().selectedSlot,held(p),p.getAttackCooldownProgress(.5f),state));
+                        p.getPos(),p.getInventory().selectedSlot,held(p),p.getAttackCooldownProgress(.5f),p.getRotationVector(),state));
             }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}
         });
     }
@@ -311,13 +324,14 @@ public final class GameplayMobFixture {
         for(var row:m.getAsJsonArray("world_mob_details")){
             var mob=row.getAsJsonObject();
             if(cowId.toString().equals(mob.get("id").getAsString())&&"minecraft:cow".equals(mob.get("type").getAsString())&&
-                    mob.get("health").getAsFloat()==10)return true;
+                    mob.get("health").getAsFloat()==(name.equals("impact")?damaged.cow().health():10))return true;
         }
         throw new IllegalStateException("The rendered cow differs from the server cow");
     }
     public String captureStage(){
         var name=requestedImage;
-        if(closing||finished||name==null||ticks<3||queued.contains(name)||MinecraftClient.getInstance().currentScreen!=null)return null;
+        if(closing||finished||name==null||ticks<3&&!name.equals("impact")||queued.contains(name)||
+                MinecraftClient.getInstance().currentScreen!=null)return null;
         return name;
     }
     public void captured(HudReadback.Completed frame){
@@ -325,6 +339,17 @@ public final class GameplayMobFixture {
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
         if(!meta.has("mob_fixture_stage"))return;
         var name=meta.get("mob_fixture_stage").getAsString();
+        // Request frames immediately. Only retain the real sweep and
+        // damage indicators together with this cow's tracked health loss.
+        if(name.equals("impact")){
+            if(meta.get("sweep_particles").getAsInt()<1||meta.get("hit_particles").getAsInt()<1)return;
+            boolean seen=false;
+            for(var row:meta.getAsJsonArray("world_mob_details")){
+                var mob=row.getAsJsonObject();
+                if(cowId.toString().equals(mob.get("id").getAsString())&&mob.get("health").getAsFloat()<10)seen=true;
+            }
+            if(!seen)return;
+        }
         if(CAPTURES.contains(name)&&queued.add(name)&&!samples.offer(new Sample(name,frame)))
             failure.compareAndSet(null,"Mob capture queue full");
     }
@@ -394,15 +419,8 @@ public final class GameplayMobFixture {
         try{
             while(!closing){
                 var sample=samples.poll();if(sample!=null)writeSample(sample);
-                var p=new JsonObject();p.addProperty("schema",1);p.addProperty("source_kind","standalone_hud_physical_view_fixture");
-                p.addProperty("run",identity.run());p.addProperty("patch_run",movement.surface().run());
-                p.addProperty("patch_sha256",movement.surface().sha256());p.addProperty("target_pid",identity.targetPid());
-                p.addProperty("target_start_filetime",Long.toUnsignedString(identity.targetStart()));
-                p.addProperty("seq",++sequence);p.addProperty("utc_ms",System.currentTimeMillis());
-                p.add("forward",vector(new Vec3d(1,0,0)));p.add("up",vector(new Vec3d(0,0,1)));
-                Path temp=directory.resolve("host-view-fixture.tmp");
-                Files.writeString(temp,p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-                HudFixtureCameraFiles.replace(temp,directory.resolve("host-view.json"));Thread.sleep(25);
+                GameplayWorkstationFiles.publishView(directory,identity,movement,++sequence,heading);
+                Thread.sleep(25);
             }
         }catch(Exception e){failure.compareAndSet(null,e.toString());}
     }

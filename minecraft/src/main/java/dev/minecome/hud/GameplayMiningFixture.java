@@ -140,10 +140,11 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
         if(!Objects.equals(view(),lens)||metadata.get("selected_slot").getAsInt()!=0||
                 metadata.get("rendered_world_blocks").getAsInt()!=1||!metadata.get("world_block_outline").getAsBoolean())return false;
         int progress=metadata.get("mining_stage").getAsInt();
+        int chips=metadata.get("block_particles").getAsInt();
         return switch(name){
-            case "intact","reset"->progress==-1&&!pressing;
-            case "early"->fist&&progress>=1&&progress<=3;
-            case "late"->fist&&progress>=6&&progress<=8;
+            case "intact","reset"->progress==-1&&!pressing&&chips==0;
+            case "early"->fist&&chips>0&&progress>=1&&progress<=3;
+            case "late"->fist&&chips>0&&progress>=6&&progress<=8;
             default->false;
         };
     }
@@ -169,10 +170,11 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
             }
         }
         checkOutline(lens,pixels,raw,w,h,plane,image);
-        int samples=0,darkened=0,earlier=0,newPixels=0;
+        int samples=0,darkened=0,earlier=0,newPixels=0,fragments=0;
         var changes=new BitSet();
         for(var pixel:face){
             int offset=pixel.offset;
+            if(nearer(raw.getFloat(2*plane+offset),pixel.depth)&&(pixels[plane+offset+3]&255)>=192)fragments++;
             if((pixels[offset+3]&255)>8||(pixels[plane+offset+3]&255)<192||
                     !atDepth(raw.getFloat(2*plane+offset),pixel.depth))continue;
             samples++;
@@ -183,6 +185,7 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
             if(Math.abs(difference)>=10){changes.set(offset/4);if(!early)newPixels++;}
         }
         if(name.equals("early"))earlyChanges=changes;
+        image.addProperty("chip_pixels",fragments);
         image.addProperty("face_pixels",face.size());image.addProperty("compared_pixels",samples);
         image.addProperty("changed_pixels",changes.cardinality());image.addProperty("darkened_pixels",darkened);
         image.addProperty("early_pixels_visible",earlier);image.addProperty("new_changed_pixels",newPixels);
@@ -194,7 +197,7 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                                      int w,int h,int plane,JsonObject image){
         var right=view.forward().crossProduct(view.up()).normalize();
         double focal=h/(2*Math.tan(view.verticalFovRadians()/2));
-        int probes=0,missing=0,longest=0;
+        int probes=0,missing=0,longest=0,covered=0;
         for(int edge=0;edge<4;edge++){
             int gap=0;
             for(int i=4;i<=196;i++){
@@ -203,23 +206,29 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                 double d=p.dotProduct(view.forward());
                 int x=(int)(w*.5+p.dotProduct(right)*focal/d);
                 int y=(int)(h*.5-p.dotProduct(view.up())*focal/d);
-                boolean found=false;
+                boolean found=false,occluded=false;
                 for(int j=-2;j<=2&&!found;j++){
                     int px=x+(edge<2?j:0),py=y+(edge<2?0:j);
                     if(px<0||px>=w||py<0||py>=h)continue;
                     int o=4*((h-1-py)*w+px);
-                    found=(pixels[plane+o+3]&255)>=192&&light(pixels,plane+o)>=180&&atDepth(raw.getFloat(2*plane+o),d);
+                    // A fragment in front of the stroke really obscures that sample.
+                if(j==0&&(pixels[plane+o+3]&255)>=192&&nearer(raw.getFloat(2*plane+o),d))occluded=true;
+                found=(pixels[plane+o+3]&255)>=192&&light(pixels,plane+o)>=180&&atDepth(raw.getFloat(2*plane+o),d);
                 }
                 probes++;
                 if(found)gap=0;
+            else if(occluded){covered++;gap=0;}
                 else{missing++;longest=Math.max(longest,++gap);}
             }
         }
         image.addProperty("outline_samples",probes);image.addProperty("outline_gaps",missing);
-        image.addProperty("longest_gap",longest);
+        image.addProperty("outline_covered",covered);image.addProperty("longest_gap",longest);
     }
     private static int light(byte[] rgba,int offset){
         return (54*(rgba[offset]&255)+183*(rgba[offset+1]&255)+19*(rgba[offset+2]&255)+128)>>8;
+    }
+    private static boolean nearer(float d,double expected){
+        return d>0&&d<1&&.05*512/(512-d*(512-.05))<expected-.03;
     }
     private static boolean atDepth(float d,double expected){
         return d>0&&d<1&&Math.abs(.05*512/(512-d*(512-.05))-expected)<=.03;

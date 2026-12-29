@@ -230,6 +230,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     final boolean image(String name){capture=name;return images.containsKey(name);}
     final String captureStage(){return closing||finished||capture==null||queued.contains(capture)?null:capture;}
     boolean acceptsImage(String name,JsonObject metadata){return true;}
+    boolean acceptsPixels(String name,HudReadback.Completed frame){return true;}
     final void captured(HudReadback.Completed frame){
         String name=captureStage();if(name==null)return;
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
@@ -237,11 +238,11 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         // the world depth capture isolates the flying item.
         boolean expectBlocks=!setup.mode().equals("throwing")&&
                 !(setup.mode().equals("chain")&&(name.equals("cloud")||name.equals("clear")))&&
-                !(setup.mode().equals("powered-tnt")&&name.equals("clear"))&&
+                !(setup.mode().equals("powered-tnt")&&(name.equals("clear")||name.equals("burning")))&&
                 !(setup.mode().equals("creeper")&&(name.equals("chain")||name.equals("clear")));
         if(!meta.has("scenario_fixture_stage")||!meta.get("scenario_fixture_stage").getAsString().equals(name)||
                 meta.get("frame_format").getAsInt()!=2||meta.get("world_block_pixels").getAsBoolean()!=expectBlocks||
-                !meta.get("world_id").getAsString().equals(setup.save().id().toString())||!acceptsImage(name,meta))return;
+                !meta.get("world_id").getAsString().equals(setup.save().id().toString())||!acceptsImage(name,meta)||!acceptsPixels(name,frame))return;
         if(shot.compareAndSet(null,new Shot(name,frame)))queued.add(name);
     }
     // Worker thread, immutable capture only. No client or server calls.

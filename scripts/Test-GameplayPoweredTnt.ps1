@@ -14,7 +14,7 @@ $commands=@('/item replace entity @s hotbar.0 with minecraft:tnt 2',
             '/item replace entity @s hotbar.1 with minecraft:redstone_block',
             '/attribute @s minecraft:generic.explosion_knockback_resistance base set 1',
             '/attribute @s minecraft:generic.explosion_knockback_resistance base set 0')
-Invoke-MineComeGameplayScenario -Phase powered-tnt -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands -Stages before,primed,clear -Verify {
+Invoke-MineComeGameplayScenario -Phase powered-tnt -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands -Stages before,primed,burning,clear -Verify {
  param($Session,$Fixture,$Checks,$Blocks,$Folder)
  if(!$Session.new_world -or !$Session.standalone -or $Session.failure -or $Session.producer_failure -or
     $Session.combat_enabled -or !$Session.controls_released -or !$Session.producer_finished -or $Session.tnt_render_frames -lt 1 -or
@@ -93,11 +93,20 @@ Invoke-MineComeGameplayScenario -Phase powered-tnt -JavaHome $JavaHome -Receiver
   }
  }
  foreach($image in $Fixture.images){
-  $m=$image.metadata;$clear=$image.stage -ceq 'clear';$lit=$image.stage -ceq 'primed'
+  $m=$image.metadata;$clear=$image.stage -ceq 'clear';$lit=$image.stage -cin 'primed','burning'
+        $burning=$image.stage -ceq 'burning'
+        if($burning){
+            if($image.smoke_pixels -lt 8 -or $image.smoke_pixels -gt $image.depth_pixels -or
+               $m.effect_particles -ne $m.smoke_particles -or @($m.tnt|Where-Object {$_.y -gt 64.03 -or $_.fuse -le 10}).Count){
+                throw 'Expected visible smoke above only the two settled charges.'
+            }
+            Write-Output "POWERED_TNT_SMOKE pixels=$($image.smoke_pixels) particles=$($m.smoke_particles)"
+        }
   if($m.screen_kind -cne 'none' -or $m.selected_slot -ne 0 -or $m.blast_particles -ne 0 -or
+           ($lit -and $m.smoke_particles -lt 1) -or ($clear -and $m.effect_particles -ne 0) -or
      $m.dropped_item_render_count -ne 0 -or $m.projectile_render_count -ne 0 -or
      $m.tnt_render_count -ne (2*[int]$lit) -or @($m.tnt).Count -ne (2*[int]$lit) -or
-     $m.rendered_world_blocks -ne [int](!$clear) -or $m.no_world_pixels -ne $clear -or
+     $m.rendered_world_blocks -ne [int](!$clear -and !$burning) -or $m.no_world_pixels -ne $clear -or
      $image.depth_pixels -ne $image.world_pixels -or ($clear -and $image.world_pixels -ne 0) -or
      (!$clear -and $image.depth_pixels -lt 100) -or
      ($lit -and ((($m.tnt.id|Sort-Object) -join '|') -cne $both -or @($m.tnt|Where-Object {$_.fuse -lt 1 -or $_.fuse -gt 80}).Count))){

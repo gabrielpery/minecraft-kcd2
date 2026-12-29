@@ -4,7 +4,13 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.hud.mixin.HudParticleAccessor;
 import java.util.Queue;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.particle.BlockDustParticle;
+import net.minecraft.client.particle.DamageParticle;
+import net.minecraft.client.particle.EmotionParticle;
 import net.minecraft.client.particle.ExplosionLargeParticle;
+import net.minecraft.client.particle.FireSmokeParticle;
+import net.minecraft.client.particle.FlameParticle;
+import net.minecraft.client.particle.SweepAttackParticle;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleTextureSheet;
 import net.minecraft.client.render.BufferRenderer;
@@ -19,16 +25,37 @@ import net.minecraft.client.util.math.MatrixStack;
 final class GameplayParticles {
     private GameplayParticles(){}
 
-    // Yarn 1.21.1+build.3 Explosion.affectWorld 84..138,
-    // ExplosionEmitterParticle.tick 3..154, ExplosionLargeParticle.getType 0..3.
-    // The last TNT entity may already be gone when its first particle arrives.
-    static Queue<Particle> explosions(MinecraftClient client){
+    // Yarn 1.21.1+build.3 ParticleManager.<clinit> 24..39 orders terrain,
+    // opaque, lit, translucent, custom. Keep the first three opaque/depth
+    // writing batches and use their own atlas and blend state. Never draw
+    // unrelated custom effects (some require their own renderer).
+    record Sheets(Queue<Particle> terrain,Queue<Particle> opaque,Queue<Particle> lit){}
+    record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts){
+        static final Counts EMPTY=new Counts(0,0,0,0,0,0,0);
+        int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts;}
+    }
+
+    // These are live client queues. They are consumed synchronously in the
+    // same world pass and never retained by a camera, frame or receipt.
+    static Sheets active(MinecraftClient client){
         var manager=(HudParticleAccessor)client.particleManager;
         if(manager.minecome$world()!=client.world)return null;
-        var lit=manager.minecome$particles().get(ParticleTextureSheet.PARTICLE_SHEET_LIT);
-        if(lit!=null&&!lit.isEmpty())for(var p:lit)
-            if(p instanceof ExplosionLargeParticle&&p.isAlive())return lit;
+        var map=manager.minecome$particles();
+        var terrain=selected(map.get(ParticleTextureSheet.TERRAIN_SHEET));
+        var opaque=selected(map.get(ParticleTextureSheet.PARTICLE_SHEET_OPAQUE));
+        var lit=selected(map.get(ParticleTextureSheet.PARTICLE_SHEET_LIT));
+        if(terrain==null&&opaque==null&&lit==null)return null;
+        return new Sheets(terrain,opaque,lit);
+    }
+    private static Queue<Particle> selected(Queue<Particle> queue){
+        if(queue!=null&&!queue.isEmpty())for(var p:queue)
+            if(supported(p)&&p.isAlive())return queue;
         return null;
+    }
+    private static boolean supported(Particle p){
+        return p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof FlameParticle||
+                p instanceof DamageParticle||p instanceof EmotionParticle||
+                p instanceof ExplosionLargeParticle||p instanceof SweepAttackParticle;
     }
 
     // BillboardParticle.buildGeometry 4..55 reads the rotation and emits
@@ -42,39 +69,59 @@ final class GameplayParticles {
         }
     }
 
-    static int draw(MinecraftClient client,Queue<Particle> lit,GameplayWorldRenderer.View view,
-                    MatrixStack matrices,float tickDelta){
-        if(lit==null)return 0;
-        // Mirror ParticleManager.renderParticles offsets 1..254 and
-        // WorldRenderer.render 703..722 for the opaque, depth-writing lit
-        // sheet only. The in-game manager also has unrelated custom sheets.
+    static Counts draw(MinecraftClient client,Sheets effects,GameplayWorldRenderer.View view,
+                       MatrixStack matrices,float tickDelta){
+        if(effects==null)return Counts.EMPTY;
+        // Mirror ParticleManager.renderParticles 1..254 and WorldRenderer.render
+        // 703..722. A detonation may still be visible after the last TNT entity
+        // has been removed (Explosion.affectWorld 84..138, emitter.tick 3..154).
         var camera=new EffectCamera(view,matrices);
         var light=client.gameRenderer.getLightmapTextureManager();
         var stack=RenderSystem.getModelViewStack();
-        int drawn=0;
+        var batch=new Batch();
         stack.pushMatrix();
         try{
             stack.mul(matrices.peek().getPositionMatrix());
             RenderSystem.applyModelViewMatrix();
             light.enable();
             RenderSystem.enableDepthTest();
-            RenderSystem.setShader(GameRenderer::getParticleProgram);
-            var vertices=ParticleTextureSheet.PARTICLE_SHEET_LIT.begin(Tessellator.getInstance(),client.getTextureManager());
-            if(vertices==null)return 0;
-            for(var p:lit){
-                if(!(p instanceof ExplosionLargeParticle)||!p.isAlive())continue;
-                p.buildGeometry(vertices,camera,tickDelta);
-                drawn++;
-            }
-            var mesh=vertices.endNullable();
-            if(mesh!=null)BufferRenderer.drawWithGlobalProgram(mesh);
-            return drawn;
+            batch.draw(client,camera,tickDelta,ParticleTextureSheet.TERRAIN_SHEET,effects.terrain(),1024);
+            batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_OPAQUE,effects.opaque(),512);
+            batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_LIT,effects.lit(),1024);
+            return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts);
         }finally{
             stack.popMatrix();
             RenderSystem.applyModelViewMatrix();
             RenderSystem.depthMask(true);
             RenderSystem.disableBlend();
             light.disable();
+        }
+    }
+
+    // Independent budgets keep dense debris from crowding out a fuse or hit.
+    // Dropping geometry here never removes particles from Minecraft.
+    private static final class Batch {
+        int blasts,chips,smoke,fire,hits,sweeps,hearts;
+        void draw(MinecraftClient client,Camera camera,float delta,ParticleTextureSheet sheet,
+                  Queue<Particle> particles,int budget){
+            if(particles==null)return;
+            RenderSystem.setShader(GameRenderer::getParticleProgram);
+            var vertices=sheet.begin(Tessellator.getInstance(),client.getTextureManager());
+            if(vertices==null)return;
+            for(var p:particles){
+                if(!supported(p)||!p.isAlive())continue;
+                p.buildGeometry(vertices,camera,delta);
+                if(p instanceof ExplosionLargeParticle)blasts++;
+                else if(p instanceof BlockDustParticle)chips++;
+                else if(p instanceof FireSmokeParticle)smoke++;
+                else if(p instanceof FlameParticle)fire++;
+                else if(p instanceof DamageParticle)hits++;
+                else if(p instanceof SweepAttackParticle)sweeps++;
+                else if(p instanceof EmotionParticle)hearts++;
+                if(--budget==0)break;
+            }
+            var mesh=vertices.endNullable();
+            if(mesh!=null)BufferRenderer.drawWithGlobalProgram(mesh);
         }
     }
 }

@@ -48,7 +48,7 @@ try{
    Assert-CowState $f.spawned $f.cow_id 'HATCHED' $false
    Assert-CowState $f.milked $f.cow_id 'MILK' $false
    Assert-CowState $f.final_state $f.cow_id 'MILK' $false
-   $stage='milked'
+   $stages=@('milked')
   }else{
    $first=$proofs[0].session
    if($s.new_world -or !$f.resume_verified -or !$m.resume_position_restored -or $s.world_id -cne $first.world_id -or
@@ -58,18 +58,26 @@ try{
    Assert-CowState $f.reopened $f.cow_id 'MILK' $false
    Assert-CowState $f.damaged $f.cow_id 'USED' $true
    Assert-CowState $f.final_state $f.cow_id 'USED' $true
-   $stage='resumed'
+   $stages=@('resumed','impact')
   }
-  if($f.images.Count -ne 1 -or $f.images[0].stage -cne $stage){throw "Missing cow frame in $phase."}
-  $capture=$f.images[0];$meta=$capture.metadata
-  $actors=@($meta.world_mob_details|Where-Object {$_.id -ceq $f.cow_id -and $_.type -ceq 'minecraft:cow' -and $_.health -eq 10})
-  if($actors.Count -ne 1 -or $meta.world_mobs -lt 1 -or $meta.world_id -cne $s.world_id -or
-     $meta.mob_fixture_stage -cne $stage -or $meta.screen_kind -cne 'none' -or $meta.screen -ne 0 -or
-     $meta.rendered_world_blocks -ne 0 -or $meta.frame_format -ne 2 -or $capture.hud_pixels -lt 1000 -or
-     !$capture.depth_finite_unit_range -or $capture.world_with_depth_pixels -lt 100 -or
-     $capture.world_with_depth_pixels -gt $capture.world_pixels -or $capture.file -cne "mobs-$stage.png" -or
-     (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256){
-     throw "Cow rendering, identity, layers or depth differs in $stage."
+  if(($f.images.stage -join '|') -cne ($stages -join '|')){throw "Missing cow frame in $phase."}
+  foreach($capture in $f.images){
+   $stage=$capture.stage;$meta=$capture.metadata
+   $health=if($stage -ceq 'impact'){$f.damaged.health}else{10}
+   $actors=@($meta.world_mob_details|Where-Object {$_.id -ceq $f.cow_id -and $_.type -ceq 'minecraft:cow' -and $_.health -eq $health})
+   if($actors.Count -ne 1 -or $meta.world_mobs -lt 1 -or $meta.world_id -cne $s.world_id -or
+      $meta.mob_fixture_stage -cne $stage -or $meta.screen_kind -cne 'none' -or $meta.screen -ne 0 -or
+      $meta.rendered_world_blocks -ne 0 -or $meta.frame_format -ne 2 -or $capture.hud_pixels -lt 1000 -or
+      !$capture.depth_finite_unit_range -or $capture.world_with_depth_pixels -lt 100 -or
+      $capture.world_with_depth_pixels -gt $capture.world_pixels -or $capture.file -cne "mobs-$stage.png" -or
+      (Get-FileHash -LiteralPath (Join-Path $result[0].EvidenceDirectory $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256){
+      throw "Cow rendering, identity, layers or depth differs in $stage."
+   }
+   if($stage -ceq 'impact' -and ($meta.sweep_particles -lt 1 -or $meta.hit_particles -lt 1 -or
+      $meta.captured_utc_ms -le $f.images[0].metadata.captured_utc_ms -or $f.damaged.tick -le $f.reopened.tick -or
+      $f.reopened.health-$f.damaged.health -le 2 -or $f.final_state.health -ne $f.damaged.health)){
+      throw 'Missing sword sweep and damage indicators on the wounded cow.'
+   }
   }
   $proofs.Add([pscustomobject]@{phase=$phase;directory=$result[0].EvidenceDirectory;session_sha256=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant();session=$s})
  }

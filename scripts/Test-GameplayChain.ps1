@@ -94,12 +94,13 @@ Invoke-MineComeGameplayScenario -Phase chain -ChainHost:(!$LocalOnly) -JavaHome 
    $effect=$image.stage -ceq 'cloud'
    if($Session.blast_particle_frames -lt 1 -or $meta.tnt_render_count -ne 0 -or $meta.rendered_world_blocks -ne 0 -or
       $meta.dropped_item_render_count -ne 0 -or $meta.projectile_render_count -ne 0 -or $meta.no_world_pixels -eq $effect -or
-      $image.depth_pixels -ne $image.world_pixels -or
+      $meta.effect_particles -ne ($meta.blast_particles+$meta.smoke_particles) -or
+               $image.depth_pixels -ne $image.world_pixels -or
       ($effect -and ($meta.blast_particles -lt 6 -or $image.depth_pixels -lt 100)) -or
       (!$effect -and ($meta.blast_particles -ne 0 -or $image.world_pixels -ne 0))){
     throw "Expected isolated depth-tested blast pixels and complete disappearance at $($image.stage)."
    }
-   Write-Output "CHAIN_VISUAL stage=$($image.stage) particles=$($meta.blast_particles) depth=$($image.depth_pixels)"
+   Write-Output "CHAIN_VISUAL stage=$($image.stage) particles=$($meta.blast_particles) smoke=$($meta.smoke_particles) depth=$($image.depth_pixels)"
    continue
   }
   $isLit=$image.stage -ceq 'primed'

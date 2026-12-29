@@ -824,6 +824,13 @@ clears the cracks. The texture follows the actual break stage, including
 tool speed. Special models drawn by block-entity renderers still have
 their selection border without this damage overlay.
 
+Mining also swings the hand and sends stone or other block fragments
+out of the face you hit. They can outlast the cracks for a short time.
+Powered TNT gives off smoke as the fuse runs down. An eligible sword
+attack can show its sweep and damage particles. These effects use the
+Minecraft client's particle setting and share the depth buffer with
+the models. An effect inside a block can be hidden from view.
+
 With KCD2 closed, prepare/install a fresh bundle and start the test world:
 
 ```powershell
@@ -2304,14 +2311,15 @@ entity through Minecraft's normal entity tracking. No inventory grant substitute
 for pickup. Drop-only frames carry their own world pixels even with no owned
 blocks or third-person Steve visible.
 
-Automatic isolated mining/render/pickup/reload verification:
+Run the isolated Minecraft checks for mining, drops, and melee hits with
 
 ```powershell
 & './scripts/Test-GameplayMining.ps1'
 & './scripts/Test-GameplayDrops.ps1'
+& './scripts/Test-GameplayMobs.ps1'
 ```
 
-The check matches the server drop UUID to rendered colour/depth pixels, waits for
+The drops check matches the server drop UUID to rendered colour/depth pixels, waits for
 the item to rest on captured collision, walks using released key pulses, verifies
 pickup statistics and one point of pickaxe wear, then reopens the same save.
 Its fractional-height test surface also forces a mined drop to start inside
@@ -2675,7 +2683,7 @@ aiming is explicit and no human controls or subjective effects are claimed.
 The edge check places ten TNT blocks against the edge of a fixed terrain
 patch, ignites four, and lets the remaining six chain. It checks the
 tracked UUIDs, actual server entities, client entities and saved block
-ledger. After entity removal it captures a cloud-only frame with valid
+ledger. After entity removal it captures the blast and any remaining smoke with valid
 depth and an empty frame after the particles expire. The default run connects the real combat channel to a delayed
 local responder with zero actors. `-LocalOnly` runs the charges with that
 channel off. The check never modifies the Play save. Use the connected

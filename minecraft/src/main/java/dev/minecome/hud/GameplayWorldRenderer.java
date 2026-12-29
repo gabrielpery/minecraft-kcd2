@@ -63,11 +63,11 @@ public final class GameplayWorldRenderer {
     public record Result(int blocks,BlockPos outlined,int miningStage,int terrainOccluders,boolean playerRendered,
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
-                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,int blastParticles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
+                         int tnt,List<GameplayTntRenderer.Tnt> tntDetails,GameplayParticles.Counts particles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
                          int mobs,List<GameplayMobRenderer.Mob> mobDetails){
         public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),0,0,0,0,0,0,0,0,List.of());
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of());
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -80,7 +80,7 @@ public final class GameplayWorldRenderer {
     }
 
     static Result render(Camera camera,float tickDelta,View view,Map<BlockPos,BlockState> blocks,BlockHitResult hover,int miningStage,GroundSurface surface,List<GameplayBlockViews.Tile> tiles,
-                         GameplayBlockPass<BlockState> pass){
+                         GameplayBlockPass<BlockState> pass,boolean isolateTnt){
         boolean surround=tiles!=null&&!tiles.isEmpty();
         RenderSystem.assertOnRenderThread();
         if(view==null)return EMPTY;
@@ -90,16 +90,16 @@ public final class GameplayWorldRenderer {
         List<MobEntity> candidates=(active&GameplayRenderEntities.MOB)==0?List.of():
                 GameplayMobRenderer.collect(client,view.origin(),surface);
         if(candidates.isEmpty())active&=~GameplayRenderEntities.MOB;
-        var blast=GameplayParticles.explosions(client);
+        var effects=isolateTnt?null:GameplayParticles.active(client);
         boolean firstPerson=client.options.getPerspective().isFirstPerson();
         // Streamed terrain only occludes submitted models. Fixed surfaces
         // also support an independent depth-only pass with no colour at all.
-        if(firstPerson&&active==0&&blast==null&&blocks.isEmpty()&&surface instanceof dev.minecome.terrain.GameplayTerrain){
+        if(firstPerson&&active==0&&effects==null&&blocks.isEmpty()&&surface instanceof dev.minecome.terrain.GameplayTerrain){
             GameplayWorldLayers.clearEmptyDepth();
             GameplayRenderEntities.emptyWorld();
             return EMPTY;
         }
-        int radius=firstPerson&&active==0&&blast==null&&surface instanceof dev.minecome.terrain.GameplayTerrain
+        int radius=firstPerson&&active==0&&effects==null&&surface instanceof dev.minecome.terrain.GameplayTerrain
                 ?GameplayTerrainDepth.blockRadius(view.origin(),blocks.keySet()):GameplayTerrainDepth.MAX_RADIUS;
         var framebuffer=client.getFramebuffer();
         if(framebuffer.textureWidth<=0||framebuffer.textureHeight<=0)return EMPTY;
@@ -178,7 +178,7 @@ public final class GameplayWorldRenderer {
             var falling=(active&GameplayRenderEntities.FALLING)==0?NO_FALLING:drawFallingBlocks(client,tickDelta,view.origin(),surface,matrices,vertices);
             boolean playerRendered=GameplayPlayerRenderer.render(tickDelta,view.origin(),matrices,vertices);
             vertices.draw();
-            int blastParticles=GameplayParticles.draw(client,blast,view,matrices,tickDelta);
+            var particles=GameplayParticles.draw(client,effects,view,matrices,tickDelta);
             rendered+=translucent.draw(client,view.origin(),matrices,pass);
             if(surround)rendered=pass.unique();
             int damage=-1;
@@ -217,7 +217,7 @@ public final class GameplayWorldRenderer {
                     }
                 }
             }
-            return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,blastParticles,
+            return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,particles,
                     pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);

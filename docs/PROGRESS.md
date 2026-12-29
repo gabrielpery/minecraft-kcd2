@@ -1,4 +1,23 @@
-# MineCome progress — 2026-12-28
+# MineCome progress — 2026-12-29
+
+## Seeing a hit, mining strike or burning fuse
+
+The world pass draws selected live Minecraft effects at their own
+depth, with separate limits for block debris, opaque sprites and lit
+sprites. Normal block input now swings the hand and brings back the
+fragments from a sustained Survival mining action. Rendering never
+advances a fuse or spawns a particle.
+
+The Java build and isolated guest checks passed. Mining showed 3,037
+and 4,049 pixels of debris in front of the stone and none after release.
+The terrain depth check still required zero pixels behind the foreground
+and after the last chip faded. The saved cow took one hit from 10 to 3
+health with a visible sword sweep and three damage sprites submitted.
+Two powered charges showed 287 smoke pixels above the settled models,
+then both exploded. The ten-charge test with delayed acknowledgements
+finished with ten explosions and zero remaining world pixels.
+The changed outline also survived reopening. A live KCD2 composite
+of these effects remains to be checked.
 
 ## Joining a walking update and a camera request
 
