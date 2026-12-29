@@ -848,6 +848,28 @@ If you break the raised support, Minecraft drops both the upper rail and
 the ascending piece. Flat track on captured ground stays put. Use
 `scripts/Test-GameplayRail.ps1` for an isolated save and reload check.
 
+### Horses
+
+In a Survival-start world, explore on foot for [wild horses](#livestock).
+In a sandbox you can also right-click clear ground with a plain horse
+spawn egg. Leave at least two blocks of headroom and a clear cell on
+each side. Approach on foot and right-click with an empty hand. Keep
+mounting if the horse throws you off. Feeding it golden apples first
+can help. Hearts mark a successful bond.
+
+Once tamed, press E on horseback to open the horse inventory. Put a
+saddle in the top slot and optional horse armour below. Close with E
+or Escape. Look where you want to go, steer with WASD and hold then
+release Space for a charged jump. Shift dismounts. The horse can
+wander once you get off. Leave room for a safe dismount before
+stopping Play. A normal stop while mounted saves you beside the
+horse, with the saddle and armour still on it.
+
+For a quick sandbox ride, try `/give @s horse_spawn_egg`,
+`/give @s golden_apple 10`, `/give @s saddle` and
+`/give @s iron_horse_armor`. These controls apply to Minecraft
+horses. KCD2 horses use their own game systems.
+
 ### Minecarts
 
 Right-click an empty rail with a minecart in your main hand. Leave room
@@ -2424,7 +2446,9 @@ normal bite window and checks the line, float, rod damage and experience.
 In a [Survival start](#survival-start) world, explore on foot to find
 small pastures. The first possible sheep pair is about 16 m east of the
 original spawn, cows to the west, chickens to the north and pigs to the
-south. The ground must be loaded, clear and fairly level. The game skips
+south. Horse pairs can appear on the next row of pastures to the
+north or south, about 24 m from spawn and 8 m to either side.
+The ground must be loaded, clear and fairly level. The game skips
 crowded areas and respects `doMobSpawning`. Each pasture generates once.
 Animals can wander, breed or die. KCD2 props outside the ground samples
 can still overlap them.

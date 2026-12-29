@@ -1,5 +1,32 @@
 # MineCome progress — 2026-12-29
 
+## Horses
+
+The bridge now distinguishes a Minecraft horse from an ordinary player
+and a minecart. The held controls go to Minecraft. The horse's AI uses
+the captured floor to find a destination for taming, while landings use
+loaded, hazard-checked space near the mount. Static scenery follows the
+rider and checks the combined width and height. Free horses keep normal
+AI and the captured terrain edge. They do not receive the rider's rays.
+
+- `gameplay-horse-20261229-065728-c8a427baaf214c9f84d1c2b845854d06`
+  fed ten golden apples, earned the server's tame flag and owner, opened
+  the horse screen with E and used pointer clicks for the saddle and iron
+  armour. A two-metre simulated wall stopped the horse at 1.261 m after
+  five contact updates. The horse jumped 1.665 m. Shift, boarding again,
+  stopping in the seat and reopening beside the same equipped horse
+  passed. All 200 recorded positions, 144 mounted, passed the Windows
+  movement reader and Lua with simulated engine calls.
+- `gameplay-pasture-20261229-065511-7f8d4d57d77d468e9558be4c5edfd66b`
+  walked to a new pasture in Survival without commands. Four terrain
+  admissions, one pair of wild horses and the same two rendered UUIDs
+  after reopening passed. The rail edge and passenger reload also passed
+  with the shared dismount checks.
+
+Run `Test-GameplayHorse.ps1` and `Test-GameplayPasture.ps1` from
+`scripts/` for isolated clients. Live KCD2 camera, real scenery and
+hardware controls on horseback still need verification.
+
 ## Flight past static scenery
 
 The KCD2 terrain sampler now reads the current movement mode and verifies

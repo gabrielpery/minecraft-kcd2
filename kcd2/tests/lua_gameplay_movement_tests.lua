@@ -658,6 +658,71 @@ end
 local function cart_pose(seq,x,mounted,falling,z)
  return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z or 3,0,1,nil,nil,nil,nil,nil,1.62,false,falling,nil,nil,mounted)
 end
+local function horse_pose(seq,x,z)
+ return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z or 3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,nil,true)
+end
+test('horse boarding, holding and dismounting cannot transfer time or start a walk',function()
+ local f,samples=first_step();local p=MineCome._gameplay_movement.active
+ eq(p.latest.spare,50);eq(horse_pose(4,7.55),true);eq(p.latest.spare,0)
+ eq(p.latest.horse,true);eq(p.latest.minecart,false);eq(p.segment.leading,nil)
+ local boarding=p.segment;f:fire('tick',.05)
+ eq(horse_pose(5,7.55),true);eq(p.segment,boarding);f:fire('tick',.06);eq(f.position.x,7.55)
+ eq(horse_pose(6,7.65),true);eq(p.segment.leading,nil);eq(p.segment.reserve,nil)
+ local writes=f.writes;eq(MineCome.GameplayMovementSample(A,2,true,6),true);eq(#samples,2);eq(f.writes,writes)
+ f:fire('tick',.11);eq(f.position.x,7.65)
+ eq(horse_pose(7,7.65),true);eq(p.latest.spare,50)
+ eq(cart_pose(8,4.56,nil),true);eq(p.latest.horse,false);eq(p.latest.spare,0);eq(p.segment.leading,nil)
+ eq(cart_pose(9,6.27,nil),false);f:lastReason('source_velocity_invalid')
+end)
+test('only horse-to-horse descent permits faster vertical motion with a strict lateral bound',function()
+ local f=first_step();eq(horse_pose(4,1),true);eq(horse_pose(5,1.5,4.5),true);f:fire('tick',.11)
+ eq(horse_pose(6,2,.58),true);local p=MineCome._gameplay_movement.active
+ eq(p.segment.descend,true);eq(p.latest.falling,false);f:fire('tick',.11);eq(f.position.z,.58)
+ f:finishPerspective()
+ for _,edge in ipairs({'board','ride','up','down','sideways','exit','landing','cart'})do
+  f=first_step()
+  if edge=='board' then eq(horse_pose(4,7.551),false)
+  elseif edge=='cart' then eq(cart_pose(4,1,true),true);eq(cart_pose(5,1,true,nil,-.92),false)
+  else
+   eq(horse_pose(4,1),true)
+   if edge=='ride' then eq(horse_pose(5,2.701),false)
+   elseif edge=='up' then eq(horse_pose(5,1,4.701),false)
+   elseif edge=='down' then eq(horse_pose(5,1,-1.501),false)
+   elseif edge=='sideways' then eq(horse_pose(5,2.701,1),false)
+   elseif edge=='exit' then eq(cart_pose(5,4.101,nil),false)
+   else eq(cart_pose(5,1,nil,true,-.101),false)end
+  end
+  f:lastReason('source_velocity_invalid');eq(f:activeTimers(),0)
+ end
+end)
+test('only an ordinary unmounted observation permits switching horse and cart',function()
+ for _,from_horse in ipairs({false,true})do
+  local function mount(seq,horse)
+   if horse then return horse_pose(seq,1)end
+   return cart_pose(seq,1,true)
+  end
+  for _,via in ipairs({'direct','spin','glide','fall','ordinary'})do
+   local f=first_step();eq(mount(4,from_horse),true)
+   if via=='spin' then eq(spin(5,200,1,.4),true)
+   elseif via=='glide' then eq(f:pose(5,200,1,2,3,0,1,.4,true),true)
+   elseif via=='fall' then eq(cart_pose(5,1,nil,true),true)
+   elseif via=='ordinary' then eq(cart_pose(5,1,nil),true)end
+   eq(mount(6,not from_horse),via=='ordinary')
+   if via=='ordinary' then f:finishPerspective()else f:lastReason('mount_transition_invalid')end
+  end
+ end
+end)
+test('horse poses clear spin and glide authority and cannot precede command travel',function()
+ local f=first_step();eq(spin(4,150,1,.4),true)
+ local spin_valid=MineCome.GameplayMovementTakeRiptide(A,player,17,{x=1,y=2,z=3});eq(spin_valid(),true)
+ eq(horse_pose(5,1),true);eq(spin_valid(),false);eq(MineCome._gameplay_movement.active.spin,nil)
+ eq(f:pose(6,250,1,2,3,0,1,.4,true),true)
+ local mode=MineCome.GameplayMovementSceneryMode
+ local glide,current=mode(A,player,17,f.position);eq(glide,true)
+ eq(horse_pose(7,1),true);eq(current(f.position),false)
+ local grounded,valid,scan_z=mode(A,player,17,f.position);eq(grounded,false);eq(valid(f.position),true);eq(scan_z,nil)
+ eq(MineCome.GameplayMovementPose(A,8,350,1,2,3,0,1,'depart',1),false);f:lastReason('travel_pose_invalid')
+end)
 test('minecart boarding and exit each admit one bounded segment and no stored stride',function()
  local f,samples=first_step();local p=MineCome._gameplay_movement.active
  eq(p.latest.spare,50)
@@ -694,6 +759,7 @@ test('minecart transition bounds do not extend to steady riding, walking or fall
  f:finishPerspective()
 end)
 test('only explicit ordinary Play rider poses are accepted',function()
+ for _,riding_horse in ipairs({false,true})do
  for _,v in ipairs({{flag=false},{flag=1},{flag='true'},{glide=true},{missing_glide=true},{missing_eye=true},
     {eye=.34},{eye=1.71},{eye=0/0},{fall=true},{fall=false},{life='dead'},{solo=1},{spin=true},{spin=false},
     {no_flight=true},{diagnostic=true}})do
@@ -705,8 +771,16 @@ test('only explicit ordinary Play rider poses are accepted',function()
   if v.missing_glide then glide=nil end
   if v.missing_eye then eye=nil end
   if v.diagnostic then mode=nil;generation=nil end
-  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,v.spin,marker),false)
+  local cart,horse
+  if riding_horse then horse=marker else cart=marker end
+  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,v.spin,cart,horse),false)
   eq(f.writes,0);eq(f:activeTimers(),0)
+ end
+ end
+ for _,pair in ipairs({{true,true},{true,false},{false,true}})do
+  local f=first_step()
+  eq(MineCome.GameplayMovementPose(A,4,150,1,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,nil,nil,nil,pair[1],pair[2]),false)
+  eq(f:activeTimers(),0)
  end
 end)
 test('boarding retires spin and preserves sequence, lease, bounds and travel checks',function()

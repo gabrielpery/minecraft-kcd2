@@ -437,10 +437,10 @@ public final class GameplaySession {
         return server.isOnThread()&&save.saveName().equals(server.getSaveProperties().getLevelName())&&
                 save.directory().equals(server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).toAbsolutePath().normalize());
     }
-    public static net.minecraft.util.math.Vec3d cartLanding(net.minecraft.entity.vehicle.MinecartEntity cart,
+    public static net.minecraft.util.math.Vec3d passengerLanding(net.minecraft.entity.Entity seat,
                                     net.minecraft.server.network.ServerPlayerEntity player){
         var s=active;var movement=s==null?null:s.movement;
-        return movement==null?null:movement.cartLanding(cart,player);
+        return movement==null?null:movement.passengerLanding(seat,player);
     }
     public static boolean coverFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
@@ -1349,7 +1349,8 @@ public final class GameplaySession {
             meta.addProperty("world_mobs",renderedMobs);
             if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||
                     scenarioFixture instanceof GameplayTrailFixture||scenarioFixture instanceof GameplayCreeperFixture||
-                scenarioFixture instanceof GameplayEncountersFixture){
+                    scenarioFixture instanceof GameplayHorseFixture||scenarioFixture instanceof GameplayPastureFixture||
+                    scenarioFixture instanceof GameplayEncountersFixture){
                 var details=new com.google.gson.JsonArray();
                 for(var actor:renderedMobDetails){
                     var entry=new JsonObject();

@@ -24,7 +24,7 @@ public abstract class GroundMinecartMixin {
     @Inject(method="updatePassengerForDismount",at=@At("HEAD"),cancellable=true)
     private void minecome$landing(LivingEntity rider,CallbackInfoReturnable<Vec3d> result){
         if((Object)this instanceof MinecartEntity cart&&rider instanceof ServerPlayerEntity player){
-            var target=GameplaySession.cartLanding(cart,player);
+            var target=GameplaySession.passengerLanding(cart,player);
             if(target!=null)result.setReturnValue(target);
         }
     }

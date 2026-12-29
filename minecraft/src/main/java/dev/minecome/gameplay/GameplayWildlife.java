@@ -61,6 +61,7 @@ final class GameplayWildlife {
                 case COW -> EntityType.COW;
                 case CHICKEN -> EntityType.CHICKEN;
                 case PIG -> EntityType.PIG;
+                case HORSE -> EntityType.HORSE;
             };
             var first=animal(world,type,pair.first());
             var second=animal(world,type,pair.second());
@@ -133,7 +134,7 @@ final class GameplayWildlife {
         var mob=type.create(world,a->a.refreshPositionAndAngles(spot.x(),spot.y(),spot.z(),a.getYaw(),0),
                 at,SpawnReason.CHUNK_GENERATION,false,false);
         if(mob==null||!mob.isAlive()||mob.isBaby()||mob.hasPassengers()||mob.hasVehicle()||
-                mob.getWidth()>1||mob.getHeight()>2||!world.isSpaceEmpty(mob,mob.getBoundingBox()))return null;
+                mob.getWidth()>(type==EntityType.HORSE?1.4:1)||mob.getHeight()>2||!world.isSpaceEmpty(mob,mob.getBoundingBox()))return null;
         return mob;
     }
 }

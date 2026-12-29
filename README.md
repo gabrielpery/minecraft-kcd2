@@ -94,6 +94,11 @@ Use `/minecome encounters on` in a Survival-start world to enable
 Creepers can damage your build. Use `/minecome encounters off` to
 stop future spawns on captured ground.
 
+For a [horse](docs/GAMEPLAY_SESSION.md#horses), look for a wild pair
+in Survival or use a horse spawn egg. Right-click empty-handed to
+mount. Once tamed, press E to equip a saddle and horse armour.
+Hold and release Space to jump. Shift dismounts.
+
 [Livestock](docs/GAMEPLAY_SESSION.md#livestock) can appear as you walk
 in a Survival start. Look east of spawn for sheep, shear them and leave
 grass for regrowth. You can also use a cow spawn egg on clear ground,

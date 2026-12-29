@@ -9,17 +9,18 @@ import java.util.function.Predicate;
 /** Two separated, supported feet on the interior of a single admitted tile. */
 final class GameplayPasture {
     private GameplayPasture(){}
-    enum Species { SHEEP, COW, CHICKEN, PIG }
+    enum Species { SHEEP, COW, CHICKEN, PIG, HORSE }
     record Spot(double x,double y,double z){}
     record Pair(Spot first,Spot second){}
     record Meadow(Pair sheep,List<Spot> supports){}
     static final int GRASS_CELLS=8;
 
-    // Stagger the four herds. No spawn site overlaps a mineral site.
+    // Stagger herds to keep outcrops and sand banks clear.
     static Species kind(int tx,int tz){
         int limit=GameplayTerrain.MAX_TILE_OFFSET;
         if(tx< -limit||tx>limit||tz< -limit||tz>limit)return null;
         int x=Math.floorMod(tx,6),z=Math.floorMod(tz,6);
+        if(z==3&&(x==1||x==5))return Species.HORSE;
         if(z==0)return x==2?Species.SHEEP:x==4?Species.COW:null;
         if(x==0)return z==2?Species.PIG:z==4?Species.CHICKEN:null;
         return null;
@@ -53,7 +54,8 @@ final class GameplayPasture {
     }
 
     static Pair choose(GroundSurface surface,int tx,int tz,double playerX,double playerZ,Predicate<Spot> clear){
-        if(kind(tx,tz)==null||!Double.isFinite(playerX)||!Double.isFinite(playerZ)||
+        var species=kind(tx,tz);
+        if(species==null||!Double.isFinite(playerX)||!Double.isFinite(playerZ)||
                 surface instanceof GameplayTerrain terrain&&!terrain.hasTile(tx,tz))return null;
         int cx=tx*GameplayTerrain.TILE_SIZE,cz=tz*GameplayTerrain.TILE_SIZE;
         Spot[] valid=new Spot[16];
@@ -62,8 +64,8 @@ final class GameplayPasture {
             double x=cx+ix+.5,z=cz+iz+.5;
             double dx=x-playerX,dz=z-playerZ;
             if(dx*dx+dz*dz<36||!surface.containsFeet(x,z,1.5))continue;
-            double y=surface.heightAt(x,z);
-            if(!(y>=-56&&y<=314)||!level(surface,x,y,z))continue;
+            double y=support(surface,x,z,species==Species.HORSE);
+            if(!(y>=-56&&y<=314))continue;
             var spot=new Spot(x,y,z);
             if(!clear.test(spot))continue;
             for(int i=0;i<count;i++){
@@ -76,11 +78,15 @@ final class GameplayPasture {
         return null;
     }
 
-    private static boolean level(GroundSurface surface,double x,double y,double z){
-        // A full cell is wider than every supported animal. Check the
-        // neighbouring ring too, so the first step isn't over a cliff.
-        for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
-            if(!(Math.abs(surface.heightAt(x+dx,z+dz)-y)<=.5))return false;
-        return true;
+    private static double support(GroundSurface surface,double x,double z,boolean wide){
+        // A horse spans all nine cells around a centred spawn. Use the
+        // highest contact under its feet and reject shelves with a sharp drop.
+        double y=surface.heightAt(x,z),low=y,high=y;
+        for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++){
+            double h=surface.heightAt(x+dx,z+dz);
+            if(!(Math.abs(h-y)<=.5))return Double.NaN;
+            if(wide){high=Math.max(high,h);low=Math.min(low,h);}
+        }
+        return wide?(high-low<=.5?high:Double.NaN):y;
     }
 }

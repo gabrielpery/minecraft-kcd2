@@ -263,17 +263,19 @@ function ConvertTo-GameplayMovementPoseCommand([string]$Run,$Pose,[bool]$WorldBl
     $eye=if($Pose.PSObject.Properties['eyeHeight']){([double]$Pose.eyeHeight).ToString('R',$culture)}else{'nil'}
     $glide=if($Pose.PSObject.Properties['gliding']){([string]$Pose.gliding).ToLowerInvariant()}else{'nil'}
     $tail=if($WorldBlocks -and $Pose.PSObject.Properties['falling'] -and $Pose.falling){',true'}else{''}
-    $mounted=$Pose.PSObject.Properties['minecart']
+    $cart=$Pose.PSObject.Properties['minecart']
+    $horse=$Pose.PSObject.Properties['horse']
     $spin=$Pose.PSObject.Properties['riptide']
-    if($spin -or $mounted){
-        $flag=if($mounted){$mounted}else{$spin}
-        if(!$WorldBlocks -or $SoloStart -or ($spin -and $mounted) -or $flag.Value -isnot [bool] -or !$flag.Value -or
+    if($spin -or $cart -or $horse){
+        $flag=if($horse){$horse}elseif($cart){$cart}else{$spin}
+        if(!$WorldBlocks -or $SoloStart -or ($spin -and ($cart -or $horse)) -or ($horse -and $cart) -or
+           $flag.Value -isnot [bool] -or !$flag.Value -or
            $Pose.PSObject.Properties['lifecycle'] -or $Pose.PSObject.Properties['falling'] -or $Pose.PSObject.Properties['grounded_start'] -or
            !$Pose.PSObject.Properties['gliding'] -or $Pose.gliding -isnot [bool] -or $Pose.gliding -or
            !$Pose.PSObject.Properties['eyeHeight'] -or !(Test-GameplayHostNumber $Pose.eyeHeight) -or
            $Pose.eyeHeight -lt .35 -or $Pose.eyeHeight -gt 1.7){throw "Incompatible $($flag.Name) pose."}
-        # falling, solo_start, riptide, minecart. Trailing absent arguments stay omitted.
-        $tail=if($mounted){',nil,nil,nil,true'}else{',nil,nil,true'}
+        # falling, solo_start, riptide, minecart, horse. Omit absent trailing arguments.
+        $tail=if($horse){',nil,nil,nil,nil,true'}elseif($cart){',nil,nil,nil,true'}else{',nil,nil,true'}
     }elseif($SoloStart){
         if(!$WorldBlocks -or !$Pose.PSObject.Properties['grounded_start'] -or $Pose.grounded_start -isnot [bool] -or
            !$Pose.grounded_start -or $tail){throw 'Solo start requires an admitted grounded first step.'}
@@ -396,7 +398,7 @@ function Test-GameplayTimeoutReceipt([string]$File,[string]$Run,[long]$ViewSeque
     if($Bodies[-1] -cne "MineCome.GameplayMovementCheck('$Run',$sample)"){return $false}
     if($Bodies.Count -eq 2){
         if(!$Pose -or $Pose.PSObject.Properties['lifecycle'] -or $Pose.PSObject.Properties['riptide'] -or
-           $Pose.PSObject.Properties['minecart'] -or $Pose.seq -le $PoseSequence -or
+           $Pose.PSObject.Properties['minecart'] -or $Pose.PSObject.Properties['horse'] -or $Pose.seq -le $PoseSequence -or
            $Now-$Pose.utc_ms -gt 250 -or $Pose.utc_ms -gt $Now+50){return $false}
         $call=ConvertTo-GameplayMovementPoseCommand $Run $Pose $true
         if($Bodies[0] -cne "MineCome.GameplayMovementCheck('$Run',$call)"){return $false}
@@ -430,6 +432,7 @@ function Get-GameplayMovementWorker {
         $log=$null;$begin=$null;$terminal=$null;$latestView=$null
         $hud=@{Begin=$null;Terminal=$null};$hudStarted=$false
         $recentPoses=[Collections.Generic.Queue[object]]::new(12)
+        $lastMount=$null
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
         $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false
                 LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
@@ -901,6 +904,8 @@ function Get-GameplayMovementWorker {
                 if($Token.IsCancellationRequested){break}
                 if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 if($pose -and $utc-$pose.utc_ms -gt 250){$pose=$null}
+                $mount=if($pose -and $pose.PSObject.Properties['minecart']){'minecart'}elseif($pose -and $pose.PSObject.Properties['horse']){'horse'}
+                if($mount -and $lastMount -and $mount -cne $lastMount){throw 'Changing mounts requires an unmounted pose.'}
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
                 # any pose carrying that same vanilla knockback is dispatched.
@@ -943,7 +948,7 @@ function Get-GameplayMovementWorker {
                         # predecessor without an aerial speed allowance.
                         if(!$recentPoses.Count){throw 'Command travel lacks a prior live pose.'}
                         $previous=$recentPoses.ToArray()[-1]
-                        if($previous.PSObject.Properties['minecart']){throw 'Command travel follows a mounted pose.'}
+                        if($previous.PSObject.Properties['minecart'] -or $previous.PSObject.Properties['horse']){throw 'Command travel follows a mounted pose.'}
                         if($previous.gliding -or $previous.PSObject.Properties['falling'] -or $previous.PSObject.Properties['riptide']){throw 'Command travel follows an aerial pose.'}
                     }
                     if($pose.lifecycle -cin 'respawn','arrive' -and -not $TerrainState -and
@@ -979,7 +984,7 @@ function Get-GameplayMovementWorker {
                     $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and
                         [Math]::Abs($pose.eyeHeight-1.62) -lt .0001 -and
                         !$pose.PSObject.Properties['lifecycle'] -and !$pose.PSObject.Properties['falling'] -and
-                        !$pose.PSObject.Properties['riptide'] -and !$pose.PSObject.Properties['minecart']
+                        !$pose.PSObject.Properties['riptide'] -and !$mount
                     if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary,($parts.Count -eq 1)) -and
                        !$pendingViewRequest -and !$startView){
                         $startView=$true
@@ -998,7 +1003,7 @@ function Get-GameplayMovementWorker {
                 # its own sequence. Preserve the normal camera schedule.
                 $leadStart=$pose -and $stepCadence -and $stepCadence.StartsWalk -and $WorldBlocks -and
                     $pose.PSObject.Properties['grounded_start'] -and !$pose.PSObject.Properties['riptide'] -and
-                    !$pose.PSObject.Properties['minecart'] -and $viewTiming.DirectReplies -and
+                    !$mount -and $viewTiming.DirectReplies -and
                     !$viewTiming.LogReplies -and $parts.Count -eq 1
                 if($leadStart -and !$startView){
                     # One pose, no new view. The tools callback can apply
@@ -1024,6 +1029,10 @@ function Get-GameplayMovementWorker {
                     if($pose){
                         if($recentPoses.Count -eq 12){$null=$recentPoses.Dequeue()}
                         $recentPoses.Enqueue($pose)
+                        # A skipped, aerial or lifecycle sample cannot establish a dismount.
+                        if($mount){$lastMount=$mount}
+                        elseif($lastMount -and !$pose.gliding -and !$pose.PSObject.Properties['falling'] -and
+                            !$pose.PSObject.Properties['riptide'] -and !$pose.PSObject.Properties['lifecycle']){$lastMount=$null}
                         $sequence=[long]$pose.seq;$source=[double]$pose.source_ms;$poses++;$lastPoseUtc=[long]$pose.utc_ms;$lastPoseAt=$elapsed
                         # Count scheduling decisions, including batches that
                         # the encoded URL limit later splits into two calls.

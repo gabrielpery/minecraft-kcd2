@@ -32,7 +32,7 @@ final class GameplayTrailAdmission {
     void pump()throws IOException{
         if(complete())return;
         boolean riptide=setup.mode().equals("riptide")||setup.mode().equals("riptide-hit");
-        if(!(riptide||"trail".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        if(!(riptide||"trail".equals(setup.mode())||"pasture".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");
         // The scenario writer can start before GameplayWorld.open selects the game mode.
@@ -79,6 +79,7 @@ final class GameplayTrailAdmission {
         int seq=acknowledged+1;
         boolean diagonal=setup.mode().equals("bank");
         int tx=diagonal?(seq+1)/2:seq,tz=diagonal?seq/2:0;
+        if(setup.mode().equals("pasture")){tx=1;tz=seq-1;}
         byte[] bytes=read(source.resolve("trail-"+seq+".json"),GroundPatch.MAX_BYTES);
         var patch=GroundPatch.parse(bytes,true);
         // The immutable preview checks provenance, exact (8*tx,-8*tz,0) offset

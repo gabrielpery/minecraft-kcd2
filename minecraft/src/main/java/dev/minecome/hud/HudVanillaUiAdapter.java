@@ -8,6 +8,7 @@ import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.screen.DownloadingTerrainScreen;
 import net.minecraft.client.gui.screen.ingame.*;
+import net.minecraft.entity.passive.HorseEntity;
 import java.util.*;
 
 /** Real vanilla Screen entry points on the exact owned client thread/world. */
@@ -18,6 +19,7 @@ final class HudVanillaUiAdapter {
     private Screen ownedText;
     private final HudAnvilInput anvilName=new HudAnvilInput();
     private boolean closedInventory;
+    private final HorseInventoryRequest horseRequest=new HorseInventoryRequest();
     private final GameplayHotbarScroll hotbar=new GameplayHotbarScroll();
     JsonObject hotbarDiagnostics(){return hotbar.evidence();}
     private final HudPointerState pointer=new HudPointerState();
@@ -38,7 +40,7 @@ final class HudVanillaUiAdapter {
         for(int button=0;button<2;button++)if(pointer.awaitingRelease(button))next.pointer.press(button);
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedText=null;return next;
     }
-    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof CraftingScreen ||
+    static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof HorseScreen || screen instanceof CraftingScreen ||
         screen instanceof AnvilScreen || screen instanceof GrindstoneScreen || screen instanceof StonecutterScreen || screen instanceof SmithingScreen || screen instanceof EnchantmentScreen || screen instanceof ShulkerBoxScreen || screen instanceof Generic3x3ContainerScreen || screen instanceof HopperScreen || screen instanceof BrewingStandScreen || screen instanceof FurnaceScreen || screen instanceof BlastFurnaceScreen || screen instanceof SmokerScreen ||
         screen instanceof GenericContainerScreen container &&
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
@@ -65,6 +67,37 @@ final class HudVanillaUiAdapter {
         return chat.text();
     }
     private void requireOwned(MinecraftClient client){if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server || !client.isIntegratedServerRunning())throw new IllegalStateException("Vanilla UI owner/thread changed");}
+    // Only one server request per mount can be pending. E toggles the desired
+    // state and Escape cancels it, even before the server supplies a sync ID.
+    static final class HorseInventoryRequest {
+        private Object mount;
+        private boolean closeOnOpen;
+        boolean toggle(Object horse){
+            if(mount==horse){closeOnOpen=!closeOnOpen;return false;}
+            mount=horse;closeOnOpen=false;return true;
+        }
+        void cancel(){if(mount!=null)closeOnOpen=true;}
+        boolean opened(Object vehicle){
+            boolean close=mount!=null&&(mount!=vehicle||closeOnOpen);
+            clear();return close;
+        }
+        void clear(){mount=null;closeOnOpen=false;}
+    }
+    private void openInventory(MinecraftClient client){
+        // Yarn 1.21.1+build.3 javap in runtime/evidence/latency-20261229/:
+        // MinecraftClient.txt:4988-5008, ClientPlayerInteractionManager.txt:1169-1185,
+        // ClientPlayerEntity.txt:809-819, Entity.txt:6450-6458,8475-8481,8699-8703.
+        // AbstractHorseEntity.txt:275-280,851-872 checks rider and tameness.
+        // Its controlling passenger requires a saddle (2509-2523), so checking
+        // that instead would prevent equipping the first saddle.
+        if(client.player.getVehicle() instanceof HorseEntity horse&&horse.isTame()&&horse.hasPassenger(client.player)&&
+                client.interactionManager!=null&&client.interactionManager.hasRidingInventory()){
+            if(horseRequest.toggle(horse))client.player.openRidingInventory();
+        }else{
+            horseRequest.clear();
+            client.setScreen(new InventoryScreen(client.player));
+        }
+    }
     void apply(MinecraftClient client,HudInputProtocol.Event event){
         synchronizeScreen(client);Screen screen=client.currentScreen;
         if(screen!=null && !pointerScreen(screen) && !transition(screen) && screen!=ownedText)throw new IllegalStateException("Unowned screen during HUD input");
@@ -108,10 +141,10 @@ final class HudVanillaUiAdapter {
             int glfw=event.code()==0x1b?256:event.code()==0x74?294:event.code();
             if(screen==ownedText && ownedText!=null){if(event.kind()==2)keys.remove(glfw);return;}
             if(event.kind()==2){keys.remove(glfw);if(screen!=null)screen.keyReleased(glfw,0,0);return;}
-            keys.add(glfw);
+            if(!keys.add(glfw)&&event.code()==0x45)return;
             if(commandsAllowed&&GameplayChatInput.opens(event.code())){if(screen==null){ownedText=new OwnedChatScreen(event.code()==0xbf?"/":"");client.setScreen(ownedText);chatOpenCalls++;}}
-            else if(event.code()==0x45){if(screen==null)client.setScreen(new InventoryScreen(client.player));else closeInventory(screen);}
-            else if(event.code()==0x1b){if(screen!=null)closeInventory(screen);}
+            else if(event.code()==0x45){if(screen==null)openInventory(client);else closeInventory(screen);}
+            else if(event.code()==0x1b){if(screen!=null)closeInventory(screen);else horseRequest.cancel();}
             // F5 requests host camera authority; it must not change the local
             // perspective ahead of the matching native camera acknowledgement.
             // Consume it in other profiles/screens instead of corrupting slot 67.
@@ -150,6 +183,24 @@ final class HudVanillaUiAdapter {
     void synchronizeScreen(MinecraftClient client){
         requireOwned(client);Screen current=client.currentScreen;
         if(current!=null)hotbar.reset();
+        // Yarn 1.21.1+build.3 runtime/evidence/latency-20261229/:
+        // ServerPlayNetworkHandler.txt:4367-4380, ServerPlayerEntity.txt:2770-2811.
+        // ClientPlayNetworkHandler.onOpenHorseScreen (javap -p -c lines 2739-2796)
+        // installs the handler before the screen. HorseScreen.txt:2,21-35 and
+        // HorseScreenHandler.txt:23-26,37-166 give saddle, body, 27 player and 9 hotbar
+        // slots for a horse with zero storage columns (AbstractHorseEntity.txt:2771-2780).
+        // Slot 1 retains the entity's armor inventory (javap -p -c HorseScreenHandler$2:5-19,
+        // ArmorSlot:9-16, Slot:13-19). A late packet must not target a different mount.
+        if(current instanceof HorseScreen horse){
+            var menu=horse.getScreenHandler();
+            if(menu!=client.player.currentScreenHandler||menu.syncId<=0||menu.slots.size()!=38)
+                throw new IllegalStateException("Horse screen handler ownership changed");
+            var vehicle=client.player.getVehicle();
+            if((vehicle instanceof HorseEntity mount&&menu.slots.get(1).inventory!=mount.getInventory())||
+                    horseRequest.opened(vehicle)){
+                closeInventory(horse);closedInventory=true;current=client.currentScreen;
+            }
+        }else if(current!=null||!client.player.hasVehicle())horseRequest.clear();
         // Pinned Yarn1.21.1 CraftingScreen wraps the server-opened handler.
         // Keep cursor routing and native movement suppression on the existing
         // inventory state, but never admit a detached/stale crafting screen.
@@ -245,10 +296,12 @@ final class HudVanillaUiAdapter {
     }
     // HandledScreen.close sends ClientPlayerEntity.closeHandledScreen before
     // closing the GUI, returning crafting inputs through the real server.
-    // Inspected runtime/evidence/crafting-source-20261108/HandledScreen.txt.
+    // Yarn 1.21.1+build.3 runtime/evidence/crafting-source-20261108/HandledScreen.txt:2044-2058
+    // and runtime/evidence/latency-20261229/ClientPlayerEntity.txt:672-685.
     private void closeInventory(Screen screen){releasePointerScreen();pointerKnown=false;screen.close();}
     private void releaseTextKeys(){if(ownedText!=null)for(int key:editKeys)ownedText.keyReleased(key,0,0);editKeys.clear();}
     void releaseAndClose(MinecraftClient client){
+        horseRequest.clear();
         if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server){pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedInventory=false;return;}
         Screen screen=client.currentScreen;
         try{

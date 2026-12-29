@@ -7,6 +7,7 @@ import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.passive.AnimalEntity;
+import net.minecraft.entity.passive.HorseEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.ProjectileUtil;
 import net.minecraft.item.BlockItem;
@@ -40,8 +41,8 @@ final class GameplayMobActions {
         if(!(range>0))return null;
         var eye=ray.origin();var end=eye.add(ray.direction().multiply(range));
         var hit=ProjectileUtil.raycast(player,eye,end,new Box(eye,end).expand(1),
-                mob->(mob instanceof MobEntity&&mob.getType()!=EntityType.ENDER_DRAGON||
-                        mob!=player.getVehicle()&&GameplayCartActions.supported(mob))&&mob.isAlive()&&
+                mob->mob!=player.getVehicle()&&(mob instanceof MobEntity&&mob.getType()!=EntityType.ENDER_DRAGON||
+                        GameplayCartActions.supported(mob))&&mob.isAlive()&&
                     !mob.isInvisible()&&!mob.isSpectator()&&mob.canHit()&&mob.getWorld()==world&&
                     surface.containsFeet(mob.getX(),mob.getZ(),.0001)&&
                     mob.getY()>=surface.heightAt(mob.getX(),mob.getZ())-.6&&
@@ -67,7 +68,7 @@ final class GameplayMobActions {
     private static EntityType<?> plainEgg(ItemStack stack){
         if(!(stack.getItem() instanceof SpawnEggItem egg)||stack.contains(DataComponentTypes.ENTITY_DATA))return null;
         var type=egg.getEntityType(stack);
-        return livestock(type)||type==EntityType.HUSK||type==EntityType.PILLAGER||
+        return livestock(type)||type==EntityType.HORSE||type==EntityType.HUSK||type==EntityType.PILLAGER||
                 type==EntityType.CREEPER||type==EntityType.SKELETON||type==EntityType.SPIDER||
                 type==EntityType.ZOMBIE?type:null;
     }
@@ -90,6 +91,18 @@ final class GameplayMobActions {
         boolean care=e instanceof AnimalEntity animal&&livestock(e.getType())&&
                 (animal.isBreedingItem(stack)||stack.isOf(Items.BUCKET)||stack.isOf(Items.SHEARS)||
                  stack.isOf(Items.BOWL)||egg);
+        if(e instanceof HorseEntity horse){
+            // Yarn 1.21.1+build.3 HorseEntity.interactMob 1..102 and
+            // AbstractHorseEntity.interactMob use this same interaction
+            // for feeding, riding, equipping and the sneaking inventory.
+            care=egg||horse.isBreedingItem(stack)||stack.isEmpty()||stack.isOf(Items.SADDLE)||
+                    stack.isOf(Items.LEATHER_HORSE_ARMOR)||stack.isOf(Items.IRON_HORSE_ARMOR)||
+                    stack.isOf(Items.GOLDEN_HORSE_ARMOR)||stack.isOf(Items.DIAMOND_HORSE_ARMOR)||
+                    horse.isTame()&&player.shouldCancelInteraction();
+            if(care&&(horse.hasPassengers()||player.hasVehicle()||player.isSpectator()||
+                    player.getAbilities().flying||player.isFallFlying()||player.isUsingRiptide()))
+                return refuse("horse_occupied_or_airborne");
+        }
         // Yarn 1.21.1+build.3 CreeperEntity.interactMob 7..127 checks
         // this tag, plays the effect and changes the fuse and item on the server.
         boolean ignite=e.getType()==EntityType.CREEPER&&stack.isIn(ItemTags.CREEPER_IGNITERS);

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.passive.HorseEntity;
 import net.minecraft.util.math.*;
 import net.minecraft.util.shape.*;
 
@@ -24,7 +25,7 @@ public final class GameplayScenery {
     private volatile Frame current;
     private long nextRead;
     private volatile long samples,refusals,contacts,serverContacts;
-    private volatile long flightContacts,glideContacts,glideSamples;
+    private volatile long flightContacts,glideContacts,glideSamples,horseContacts;
 
     GameplayScenery(Path directory){file=directory.resolve("host-scenery.json");}
     void attach(Predicate<Entity> owns){
@@ -35,13 +36,14 @@ public final class GameplayScenery {
     long samples(){return samples;}
     long contacts(){return contacts;}
     long serverContacts(){return serverContacts;}
+    long horseContacts(){return horseContacts;}
     long flightContacts(){return flightContacts;}
     long glideContacts(){return glideContacts;}
     void evidence(JsonObject j){
         j.addProperty("scenery_samples",samples);j.addProperty("scenery_refusals",refusals);
         j.addProperty("scenery_steps",contacts);j.addProperty("scenery_server_steps",serverContacts);
         j.addProperty("scenery_flight_steps",flightContacts);j.addProperty("scenery_glide_steps",glideContacts);
-        j.addProperty("scenery_glide_samples",glideSamples);
+        j.addProperty("scenery_glide_samples",glideSamples);j.addProperty("scenery_horse_steps",horseContacts);
     }
 
     // A stopped or late optional sensor must never stop terrain admission,
@@ -72,11 +74,17 @@ public final class GameplayScenery {
 
     public static List<VoxelShape> collisions(Entity entity,Vec3d move,List<VoxelShape> original){
         var active=ACTIVE.get();
-        if(active==null||!(entity instanceof PlayerEntity player)||(move.x==0&&move.z==0)||
-                !active.owns.test(player))return original;
+        if(active==null||move.x==0&&move.z==0)return original;
+        // Yarn 1.21.1+build.3 Entity.getFirstPassenger (8460) includes an
+        // unsaddled rider. Only the installed local player can lend the
+        // sweep to their current horse. The rider no longer moves separately.
+        boolean mounted=entity instanceof HorseEntity;
+        if(!((mounted?entity.getFirstPassenger():entity) instanceof PlayerEntity player)||
+                !active.owns.test(player)||player.getVehicle()!=(mounted?entity:null))return original;
         var frame=active.current;
         if(frame==null||frame.sample.points().isEmpty()||System.nanoTime()-frame.expires>=0||
-                player.noClip||player.isSpectator()||player.hasVehicle()||!player.isAlive())return original;
+                player.noClip||player.isSpectator()||!player.isAlive()||
+                mounted&&(entity.noClip||!entity.isAlive()||player.squaredDistanceTo(entity)>9))return original;
         var body=player.getBoundingBox();
         var sample=frame.sample;
         boolean glide=player.isFallFlying(),fly=player.getAbilities().flying;
@@ -85,10 +93,14 @@ public final class GameplayScenery {
         if(glide!=sample.glide())return original;
         double dx=player.getX()-sample.x(),dz=player.getZ()-sample.z();
         if(dx*dx+dz*dz>(glide?49:6.25)||Math.abs(body.minY-sample.y())>1.75)return original;
+        // The scan centre follows the saddle. Compare freshness and
+        // distance against the rider, then test the combined body's width
+        // and height. Only the horse consumes the lateral displacement.
+        if(mounted)body=body.union(entity.getBoundingBox());
         // Named Yarn 1.21.1+build.3, Entity.adjustMovementForCollisions
         // (Vec3d,Box,List) 35..59. Y is resolved before lateral travel.
         // A fast descent cannot collide with points above the new head.
-        double dy=fly||glide?move.y:0;
+        double dy=fly||glide||mounted?move.y:0;
         var sweep=body.stretch(move);
         List<VoxelShape> result=null;
         for(var point:sample.points()){
@@ -114,7 +126,7 @@ public final class GameplayScenery {
         if(result==null)return original;
         if(player.getWorld().isClient){
             active.contacts++;
-            if(glide)active.glideContacts++;else if(fly)active.flightContacts++;
+            if(mounted)active.horseContacts++;else if(glide)active.glideContacts++;else if(fly)active.flightContacts++;
         }else active.serverContacts++;
         return result;
     }

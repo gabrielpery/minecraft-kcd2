@@ -96,6 +96,13 @@ final class GameplayMineralLayoutTests {
                 GameplayPasture.kind(0,-2)==GameplayPasture.Species.CHICKEN,"Four directions, four species");
         for(int x=-32;x<=32;x++)for(int z=-32;z<=32;z++)if(GameplayPasture.kind(x,z)!=null)
             check(x%3!=0||z%3!=0,"Pastures do not occupy mineral sites");
+        check(GameplayPasture.kind(1,3)==GameplayPasture.Species.HORSE&&
+                GameplayPasture.kind(-1,-3)==GameplayPasture.Species.HORSE,"Horses in both directions");
+        var horses=GameplayPasture.choose(new Tile(1,3,(x,z)->x%2==0?64.23:64.48),1,3,8,14,s->true);
+        check(horses!=null&&horses.first().y()==64.48&&horses.second().y()==64.48&&
+                horses.second().x()-horses.first().x()>=2,"Wide horse feet use highest touched slab");
+        check(GameplayPasture.choose(new Tile(1,3,(x,z)->64+.3*(x%3)),1,3,8,14,s->true)==null,
+                "A wide animal cannot straddle two individually shallow drops");
         var flat=new Tile(2,0,(x,z)->64.23);
         var pair=GameplayPasture.choose(flat,2,0,4.5,0,s->s.z()>0);
         check(pair!=null&&pair.first().y()==64.23&&pair.first().z()>0&&pair.second().z()>0&&

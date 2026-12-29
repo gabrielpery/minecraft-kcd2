@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Horses](GAMEPLAY_SESSION.md#horses) passed taming, saddle and armour
+inventory clicks, a ride to a simulated wall, a charged jump, Shift
+and a mounted stop in Minecraft. A separate Survival walk found the
+same two wild horses after a reload. Check real mounted camera height,
+inventory input and collision with native scenery during a live session.
+
 [Flight near scenery](PROGRESS.md#flight-past-static-scenery) passed
 the standalone wall, landing and packet tests. Confirm a real near-vertical
 surface in KCD2 when memory permits. Narrow objects can escape the rays.
