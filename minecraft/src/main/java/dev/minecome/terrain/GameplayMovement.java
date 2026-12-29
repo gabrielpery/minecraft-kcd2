@@ -140,6 +140,8 @@ public final class GameplayMovement {
     public long scenerySamples(){return growth==null?0:growth.scenery.samples();}
     public long scenerySteps(){return growth==null?0:growth.scenery.contacts();}
     public long sceneryServerSteps(){return growth==null?0:growth.scenery.serverContacts();}
+    public long sceneryFlightSteps(){return growth==null?0:growth.scenery.flightContacts();}
+    public long sceneryGlideSteps(){return growth==null?0:growth.scenery.glideContacts();}
     /** Additive collision may already have the next page. Spawn and support
      * decisions still require terrain confirmed on disk and on both owners. */
     public GroundSurface committedSurface(){return committedSurface;}

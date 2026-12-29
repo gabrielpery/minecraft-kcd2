@@ -106,7 +106,7 @@ public final class GameplayTerrainAdmissionTests {
         packet.addProperty("upper",new StringBuilder(clear).replace(12,15,"3e8").replace(72,75,"7d0").toString());
         String text=packet.toString();
         var sample=GameplayScenerySample.parse(text,surface,id,world,now);
-        check(sample.sample()==7&&sample.utcMs()==now&&sample.x()==1.25&&sample.y()==64.25&&sample.z()==-3.25,
+        check(!sample.glide()&&sample.sample()==7&&sample.utcMs()==now&&sample.x()==1.25&&sample.y()==64.25&&sample.z()==-3.25,
                 "Scenery feet use the base terrain anchor and native north maps to negative Z");
         var points=sample.points();check(points.size()==5,"Clear rays produce no collision points");
         point(points.get(0),1.30,65.10,-3.25);point(points.get(1),1.25,65.10,-4.25);point(points.get(2),-2.25,65.10,-3.25);
@@ -147,6 +147,45 @@ public final class GameplayTerrainAdmissionTests {
         for(String ring:List.of("lower","upper"))for(String suffix:List.of("00","0000","001","031","dad","fff","DAC","0g0","+50")){
             var bad=packet.deepCopy();bad.addProperty(ring,"000".repeat(31)+suffix);
             reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Invalid scenery "+ring+" ray "+suffix);
+        }
+        glideScenery(packet,surface,id,world,now);
+    }
+    private static void glideScenery(JsonObject ground,GroundSurface surface,HudInputProtocol.Identity id,String world,long now)throws Exception{
+        String clear="000".repeat(32);
+        var packet=ground.deepCopy();
+        packet.addProperty("lower",new StringBuilder(clear).replace(0,3,"019").replace(24,27,"3e8").replace(72,75,"dac").toString());
+        packet.addProperty("upper",new StringBuilder(clear).replace(0,3,"1f4").replace(24,27,"dac").replace(93,96,"019").toString());
+        reject(()->GameplayScenerySample.parse(packet.toString(),surface,id,world,now),"Ground rays cannot use the glide minimum");
+        packet.addProperty("glide",true);
+        var sample=GameplayScenerySample.parse(packet.toString(),surface,id,world,now);
+        var points=sample.points();
+        check(sample.glide()&&points.size()==6,"Glide flag following both rings selects two millimetre units");
+        point(points.get(0),1.30,64.45,-3.25);
+        point(points.get(1),1.25,64.45,-5.25);
+        point(points.get(2),1.25,64.45,3.75);
+        double c=Math.cos(Math.PI/32),s=Math.sin(Math.PI/32);
+        point(points.get(3),1.25+c,64.73,-3.25-s);
+        point(points.get(4),1.25-7*s,64.73,-3.25-7*c);
+        point(points.get(5),1.25+.05*c,64.73,-3.25+.05*s);
+        String prefix="{\"glide\":true,";
+        var empty=ground.deepCopy();empty.addProperty("lower",clear);empty.addProperty("upper",clear);
+        var open=GameplayScenerySample.parse(prefix+empty.toString().substring(1),surface,id,world,now);
+        check(open.glide()&&open.points().isEmpty(),"Clear glide rings and a leading flag are valid");
+        for(String raw:List.of("false","1","0","null","\"true\"","[]","{}")){
+            String invalid="{\"glide\":"+raw+","+ground.toString().substring(1);
+            reject(()->GameplayScenerySample.parse(invalid,surface,id,world,now),"Invalid glide flag "+raw);
+        }
+        String duplicate=prefix+packet.toString().substring(1);
+        reject(()->GameplayScenerySample.parse(duplicate,surface,id,world,now),"Repeated glide flag");
+        var unknown=packet.deepCopy();unknown.addProperty("flying",true);
+        reject(()->GameplayScenerySample.parse(unknown.toString(),surface,id,world,now),"Unknown glide field");
+        for(String key:ground.keySet()){
+            var missing=packet.deepCopy();missing.remove(key);
+            reject(()->GameplayScenerySample.parse(missing.toString(),surface,id,world,now),"Missing glide field "+key);
+        }
+        for(String ring:List.of("lower","upper"))for(String suffix:List.of("00","018","dad","DAC","0g0")){
+            var bad=packet.deepCopy();bad.addProperty(ring,"000".repeat(31)+suffix);
+            reject(()->GameplayScenerySample.parse(bad.toString(),surface,id,world,now),"Invalid glide "+ring+" ray "+suffix);
         }
     }
     private static void point(GameplayScenerySample.Point p,double x,double y,double z){

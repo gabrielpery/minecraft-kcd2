@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","ride-edge","ride-edge-reopen","ride","ride-reopen","cart","cart-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","air-wall","ride-edge","ride-edge-reopen","ride","ride-reopen","cart","cart-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "campfire","campfire-reopen" -> new GameplayCampfireFixture(setup);
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
+            case "air-wall" -> new GameplayAirWallFixture(setup);
             case "ride-edge","ride-edge-reopen" -> new GameplayRideFixture(setup);
             case "ride","ride-reopen" -> new GameplayRideFixture(setup);
             case "cart","cart-reopen" -> new GameplayCartFixture(setup);
@@ -265,7 +266,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();
         // The throwing scenario deliberately has no placed blocks so
         // the world depth capture isolates the flying item.
-        boolean expectBlocks=!setup.mode().equals("throwing")&&!setup.mode().equals("scenery")&&
+        boolean expectBlocks=!setup.mode().equals("throwing")&&!setup.mode().equals("scenery")&&!setup.mode().equals("air-wall")&&
                 !(setup.mode().equals("volley-reopen")&&name.equals("landed"))&&
                 !((setup.mode().equals("chain")||setup.mode().equals("chain-stack"))&&(name.equals("cloud")||name.equals("clear")))&&
                 !(setup.mode().equals("powered-tnt")&&(name.equals("clear")||name.equals("burning")))&&

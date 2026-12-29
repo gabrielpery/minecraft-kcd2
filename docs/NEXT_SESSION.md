@@ -6,6 +6,10 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Flight near scenery](PROGRESS.md#flight-past-static-scenery) passed
+the standalone wall, landing and packet tests. Confirm a real near-vertical
+surface in KCD2 when memory permits. Narrow objects can escape the rays.
+
 [First-step timing](PROGRESS.md#earlier-walking-from-rest) improved
 in isolated Minecraft. The latest 48-start comparison measured 12 ms
 median to the first confirmed step and 28 ms at p95. Run the connected

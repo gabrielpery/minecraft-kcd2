@@ -26,11 +26,11 @@ final class GameplaySceneryFixture extends GameplayScenarioFixture<Vec3d> {
         if(stage.equals("reverse")&&feet.x<.5||
                 stage.equals("clear")&&feet.x>1.8||stage.equals("timeout")&&feet.x>1.8)hold(c);
     }
-    private static String plane(Vec3d center){
+    static String plane(Vec3d center,double wallX,boolean glide,boolean upper){
         var out=new StringBuilder(96);
         for(int i=0;i<32;i++){
-            double length=(1.4-center.x)/Math.cos(i*Math.PI/16);
-            int mm=length<.05||length>3.5?0:(int)Math.round(length*1000);
+            double length=(wallX-center.x)/Math.cos((i+(glide&&upper?.5:0))*Math.PI/16);
+            int mm=length<.05||length>(glide?7:3.5)?0:(int)Math.round(length*(glide?500:1000));
             out.append(String.format(Locale.ROOT,"%03x",mm));
         }
         return out.toString();
@@ -39,7 +39,12 @@ final class GameplaySceneryFixture extends GameplayScenarioFixture<Vec3d> {
         var mode=wall;var pos=feet;
         long now=System.currentTimeMillis();
         if(mode==Wall.SILENT||pos==Vec3d.ZERO||now-sent<80)return;
-        var id=setup.identity();var surface=movement.surface();
+        String ring=plane(pos,1.4,false,false);
+        if(writeSample(setup,pos,sequence,now,false,mode==Wall.BOTH||mode==Wall.LOWER?ring:EMPTY,
+                mode==Wall.BOTH||mode==Wall.UPPER?ring:EMPTY))sent=now;
+    }
+    static boolean writeSample(Setup setup,Vec3d pos,long sequence,long now,boolean glide,String lower,String upper)throws Exception{
+        var id=setup.identity();var surface=setup.movement().surface();
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_scenery_v1");
         j.addProperty("run",id.run());j.addProperty("world_id",setup.save().id().toString());
         j.addProperty("target_pid",id.targetPid());j.addProperty("target_start_filetime",Long.toUnsignedString(id.targetStart()));
@@ -48,11 +53,10 @@ final class GameplaySceneryFixture extends GameplayScenarioFixture<Vec3d> {
         var center=new JsonObject();center.addProperty("x",surface.centerX()+pos.x);
         center.addProperty("y",surface.centerY()-pos.z);center.addProperty("z",surface.centerZ()+pos.y-64);
         j.add("center",center);
-        String ring=plane(pos);
-        j.addProperty("lower",mode==Wall.BOTH||mode==Wall.LOWER?ring:EMPTY);
-        j.addProperty("upper",mode==Wall.BOTH||mode==Wall.UPPER?ring:EMPTY);
+        if(glide)j.addProperty("glide",true);
+        j.addProperty("lower",lower);j.addProperty("upper",upper);
         var tmp=setup.directory().resolve("scenery-fixture.tmp");Files.writeString(tmp,j.toString());
-        if(HudFixtureCameraFiles.replace(tmp,setup.directory().resolve("host-scenery.json")))sent=now;
+        return HudFixtureCameraFiles.replace(tmp,setup.directory().resolve("host-scenery.json"));
     }
     private void record(String name,Vec3d server,MinecraftClient c){
         var j=new JsonObject();j.addProperty("ticks",elapsed());

@@ -1,5 +1,31 @@
 # MineCome progress — 2026-12-29
 
+## Flight past static scenery
+
+The KCD2 terrain sampler now reads the current movement mode and verifies
+the same player and pose before and after each scan. In a glide it uses
+the last two accepted heights to choose where to cast the next rays.
+The height adjustment is limited to 1.5 m. It cannot change a position
+or camera. The relay validates both wire profiles. Minecraft supplies
+short-lived lateral collision shapes to vanilla movement.
+
+- Creative flight stopped at Minecraft X 1.060 and Survival Elytra at
+  X −1.159 in `gameplay-air-wall-20261229-063524-8faf3272db684157b2452824945a3da2`.
+  The glide contact was 6.66 m above the floor. The test observed
+  48 glide contacts, landed, then walked through stale low readings
+  to X −2.198. An earlier run passed below a stale scan during descent.
+  The revised sampling height addressed that case.
+- The same 148 movement frames passed Windows and Lua replay. The actual
+  terrain script produced 44 scans against simulated planes. The Windows
+  relay accepted all 44 with the correct profile, including 25 glide scans.
+- Walking, sliding, retreat and expiry passed again in
+  `gameplay-scenery-20261229-063624-7623eda36fae4e749303da5dc10d6fb9`.
+  The Java suite, 34 terrain host checks and 53 native tests passed.
+
+Minecraft ran normally in disposable worlds. Engine physics were
+simulated. Live wall coverage, fast glides and damage on impact are
+unverified.
+
 ## Walking near a capture edge
 
 The sweep at vanilla movement now also covers fixed rectangular captures

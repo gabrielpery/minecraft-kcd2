@@ -67,6 +67,10 @@ function Test-SceneryHost{
         $first.patch_run -ceq $id.PatchRun -and $first.patch_sha256 -ceq $id.PatchHash -and $first.sample -eq 1 -and $first.utc_ms -eq $at+3 -and
         $first.center.x -eq 120.125 -and $first.lower -ceq $sample.lower -and $first.upper -ceq $sample.upper) 'Wrong scenery identity, positions, or sample clock.'
     $original=[IO.File]::ReadAllText($file)
+    $ordinary=[ordered]@{schema=1;kind='minecome_gameplay_scenery_v1';run=$id.Run;world_id=$id.WorldId;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash
+        target_pid=$id.Pid;target_start_filetime=$id.Start;sample=1;utc_ms=$at+3;center=[ordered]@{x=120.125;y=2040;z=56};lower=$sample.lower;upper=$sample.upper}
+    $expected=[Text.Encoding]::UTF8.GetBytes(($ordinary|ConvertTo-Json -Depth 4 -Compress))
+    Require ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -ceq [Convert]::ToBase64String($expected)) 'Ordinary scenery wire bytes changed.'
     Test-DroppedScenery $s $sample ($at+4)
     $sample.sample=3
     # Feed the same raw line the camera loop receives. ConvertFrom-Json
@@ -108,9 +112,42 @@ function Test-SceneryHost{
     Test-DroppedScenery $s $sample ($at+104)
     Require (![IO.File]::Exists($temp) -and (Read-GameplayTerrainJsonFile $file 2048).sample -eq 3) 'Failed publication leaked a temporary file or replayed.'
     $sample.sample=5;Accept-GameplayTerrainReceipt $s $sample ($at+105)
-    [void](Get-GameplayTerrainStopCommand $s);$sample.sample=6;Test-DroppedScenery $s $sample ($at+106)
+    $prior=[IO.File]::ReadAllText($file)
+    $flying=$sample.PSObject.Copy();$flying.sample=6
+    $flying|Add-Member -NotePropertyName glide -NotePropertyValue $true
+    # Keep the ordinary distances valid to isolate strict flag/field validation.
+    $raw=$flying|ConvertTo-Json -Depth 4 -Compress
+    foreach($field in '"glide":false','"glide":null','"glide":"true"','"glide":1','"glide":[true]','"Glide":true',
+        '"glide":true,"glide":true','"glide":false,"gl\u0069de":true','"glide":true,"extra":0'){
+        $before=$s.SceneryRefusals
+        Publish-GameplayTerrainScenery $s ($raw.Replace('"glide":true',$field)) ($at+106)
+        Require ($s.SceneryRefusals -eq $before+1 -and $s.ScenerySamples -eq 3) "Invalid scenery flag accepted: $field"
+    }
+    $flying.lower='019'+'000'*30+'dac';$flying.upper='000'*31+'019'
+    foreach($ring in 'lower','upper'){
+        foreach($value in '018','dad','01A'){
+            $bad=$flying.PSObject.Copy();$bad.$ring='000'*31+$value
+            Test-DroppedScenery $s $bad ($at+106)
+        }
+    }
+    $bad=$flying.PSObject.Copy();$bad.ray_count=65;Test-DroppedScenery $s $bad ($at+106)
+    $bad=$flying.PSObject.Copy();$bad.PSObject.Properties.Remove('glide');Test-DroppedScenery $s $bad ($at+106)
+    Require ([IO.File]::ReadAllText($file).Equals($prior)) 'Invalid gliding sample refreshed the prior snapshot.'
+    Publish-GameplayTerrainScenery $s ($flying|ConvertTo-Json -Depth 4 -Compress) ($at+106)
+    $current=Read-GameplayTerrainJsonFile $file 2048
+    Assert-GameplayTerrainFields $current (@($ordinary.Keys)+'glide')
+    Require ($current.glide -is [bool] -and $current.glide -and $current.sample -eq 6 -and $current.utc_ms -eq $at+106 -and
+        $current.lower -ceq $flying.lower -and $current.upper -ceq $flying.upper) 'Gliding sample lost its flag or changed the two-millimetre units.'
+    $sample.sample=6;Test-DroppedScenery $s $sample ($at+107)
+    $flying.sample=7;$flying.lower='000'*32;$flying.upper='000'*32
+    Accept-GameplayTerrainReceipt $s $flying ($at+107)
+    Require ((Read-GameplayTerrainJsonFile $file 2048).glide) 'Empty gliding sample lost its mode.'
+    $sample.sample=8;Accept-GameplayTerrainReceipt $s $sample ($at+108)
+    $landed=Read-GameplayTerrainJsonFile $file 2048
+    Require ($landed.sample -eq 8 -and !$landed.PSObject.Properties['glide'] -and $landed.lower -ceq $sample.lower) 'Glide flag persisted after landing.'
+    [void](Get-GameplayTerrainStopCommand $s);$sample.sample=9;Test-DroppedScenery $s $sample ($at+109)
     $report=Get-GameplayTerrainHostState $s
-    Require ($report.ScenerySamples -eq 3 -and $report.SceneryNonempty -eq 3 -and $report.SceneryRefusals -gt 0 -and !$s.Failure -and $s.Pending -eq $pending -and !$pending.Points.Count -and
+    Require ($report.ScenerySamples -eq 6 -and $report.SceneryNonempty -eq 5 -and $report.SceneryRefusals -gt 0 -and !$s.Failure -and $s.Pending -eq $pending -and !$pending.Points.Count -and
         !$s.Captures -and !$s.Admissions -and !$s.Generation -and !$s.Refused.Count -and $s.Known.Count -eq 1 -and
         ![IO.File]::Exists($s.CacheFile) -and ![IO.File]::Exists($s.AckFile) -and ![IO.File]::Exists($s.AdmissionFile)) 'Temporary scenery changed terrain state or durable files.'
  }finally{

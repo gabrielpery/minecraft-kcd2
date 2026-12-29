@@ -23,6 +23,7 @@ local function emit(p,event,result,job,first)
   local c=job.center
   s=s..',"sample":'..job.sample..',"center":{"x":'..number(c.x)..',"y":'..number(c.y)..',"z":'..number(c.z)..'}'
   s=s..',"mask":'..number(job.mask)..',"ray_count":64,"lower":"'..job.lower..'","upper":"'..job.upper..'"'
+  if job.glide then s=s..',"glide":true' end
  elseif job then
   s=s..',"request":'..job.id..',"tx":'..job.tx..',"tz":'..job.tz..',"ray_count":'..job.rays..',"mask":'..number(p.mask)
   if event=='captured' then
@@ -124,11 +125,17 @@ end
 local function scenery_owned(p)
  return state.active==p and player==p.player and player.id==p.player_id and ent_static==p.scenery.mask
 end
-local function scenery_ring(p,center,height)
+local function scenery_ring(p,center,glide,upper)
+ -- The same 12-bit field covers twice the range in two-millimetre
+ -- units. Stagger only the upper glide spokes between the lower ones.
+ local height=glide and (upper and .48 or .20) or (upper and 1.55 or .85)
+ local length=glide and 7 or 3.5
+ local units=glide and 500 or 1000
+ local offset=glide and upper and math.pi/32 or 0
  local z=center.z+height;local ring={}
  for i=0,31 do
-  local theta=2*math.pi*i/32;local dx,dy=math.cos(theta),math.sin(theta)
-  local hits={};local count=Physics.RayWorldIntersection({x=center.x,y=center.y,z=z},{x=3.5*dx,y=3.5*dy,z=0},16,p.scenery.mask,p.player_id,nil,hits)
+  local theta=2*math.pi*i/32+offset;local dx,dy=math.cos(theta),math.sin(theta)
+  local hits={};local count=Physics.RayWorldIntersection({x=center.x,y=center.y,z=z},{x=length*dx,y=length*dy,z=0},16,p.scenery.mask,p.player_id,nil,hits)
   -- A full buffer may hide a nearer contact. Discard the entire scan if
   -- the count, the returned entries, or any native contact is ambiguous.
   if not scenery_owned(p) or not integer(count,0,15)then return nil end
@@ -136,13 +143,13 @@ local function scenery_ring(p,center,height)
   local nearest
   for j=1,count do
    local h=hits[j]
-   if type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>3.5 or not vector(h.pos) or not vector(h.normal)then return nil end
+   if type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>length or not vector(h.pos) or not vector(h.normal)then return nil end
    local n,d=h.normal,h.dist
    if math.abs(n.x*n.x+n.y*n.y+n.z*n.z-1)>.05 or
     squared_distance(h.pos,{x=center.x+dx*d,y=center.y+dy*d,z=z})>.03^2 then return nil end
    if d>=.05 and math.abs(n.z)<=.55 and dx*n.x+dy*n.y<0 and (not nearest or d<nearest)then nearest=d end
   end
-  ring[i+1]=string.format('%03x',math.floor((nearest or 0)*1000+.5))
+  ring[i+1]=string.format('%03x',math.floor((nearest or 0)*units+.5))
  end
  return table.concat(ring)
 end
@@ -152,16 +159,33 @@ local function sample_scenery(p,t)
  s.checked=t
  if not scenery_owned(p) or type(p.player.GetWorldPos)~='function'then return end
  local feet=p.player:GetWorldPos()
- if not scenery_owned(p) or not vector(feet) or s.center and t-s.time<.8-1e-9 and squared_distance(feet,s.center)<.2^2-1e-9 then return end
+ if not scenery_owned(p) or not vector(feet) then return end
  local center={x=feet.x,y=feet.y,z=feet.z}
- local lower=scenery_ring(p,center,.85);if not lower then return end
- local upper=scenery_ring(p,center,1.55);if not upper then return end
- local again=p.player:GetWorldPos();local ended=clock()
- if not vector(again) or squared_distance(center,again)>.03^2 or not ended or ended<t or ended-t>.1 or
+ local mode=MineCome.GameplayMovementSceneryMode
+ local glide,current,scan_z=false,nil,nil
+ if mode~=nil then
+  if type(mode)~='function' then return end
+  glide,current,scan_z=mode(p.run,p.player,p.player_id,center)
+  if type(glide)~='boolean' or type(current)~='function' then return end
+ elseif MineCome._gameplay_movement~=nil then return end
+ -- Elevation is a query hint only. X/Y and ownership always refer to the actual player.
+ local observed=center.z
+ if scan_z~=nil then
+  if not glide or not finite(scan_z) or math.abs(scan_z-observed)>3 then return end
+  center.z=scan_z
+ end
+ if s.center and s.glide==glide and t-s.time<(glide and .25 or .8)-1e-9 and
+  squared_distance(center,s.center)<(glide and .05 or .2)^2-1e-9 then return end
+ local lower=scenery_ring(p,center,glide,false);if not lower then return end
+ local upper=scenery_ring(p,center,glide,true);if not upper then return end
+ local again=p.player:GetWorldPos()
+ if MineCome.GameplayMovementSceneryMode~=mode or current and current(again)~=true then return end
+ local ended=clock()
+ if not vector(again) or squared_distance({x=center.x,y=center.y,z=observed},again)>.03^2 or not ended or ended<t or ended-t>.1 or
   ended>=p.deadline or ended-p.received>LEASE or not scenery_owned(p)then return end
  local sample=s.sample+1
- if emit(p,'scenery','sampled',{sample=sample,center=center,mask=s.mask,lower=lower,upper=upper})then
-  s.sample=sample;s.center=center;s.time=t
+ if emit(p,'scenery','sampled',{sample=sample,center=center,mask=s.mask,lower=lower,upper=upper,glide=glide})then
+  s.sample=sample;s.center=center;s.time=t;s.glide=glide
  end
 end
 function MineCome_GameplayTerrainTick(data)

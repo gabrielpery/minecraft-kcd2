@@ -24,7 +24,7 @@ local function fixture()
  function f:pose(seq,source,x,y,z,mode,generation,eye_height,gliding)return MineCome.GameplayMovementPose(A,seq,source,x,y,z,mode,mode~=nil and (generation or 1) or nil,nil,nil,nil,nil,nil,eye_height,gliding)end
  function f:fire(slot,advance)
   local event;for _,e in pairs(self.timers)do if e.alive and e.data.slot==slot then event=e;break end end
-  assert(event,'missing timer '..slot);event.alive=false;self.time=self.time+(advance or 0);self.callback=true
+  assert(event,'missing timer '..tostring(slot));event.alive=false;self.time=self.time+(advance or 0);self.callback=true
   if self.pending_camera~=nil then self.camera=self.pending_camera or nil;self.pending_camera=nil end
   local ok,result=pcall(_G[event.name],event.data);self.callback=false;assert(ok,result);return result
  end
@@ -368,6 +368,77 @@ end)
 local function spin(seq,ms,x,eye)
  return MineCome.GameplayMovementPose(A,seq,ms,x,2,3,0,1,nil,nil,nil,nil,nil,eye,false,nil,nil,true)
 end
+test('scenery mode is read-only and bound to one fresh pose and the actual player',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local mode=MineCome.GameplayMovementSceneryMode
+ eq(mode(A,player,17,f.position),nil)
+ eq(spin(1,0,1,.4),true);eq(mode(A,player,17,f.position),false)
+ eq(f:pose(2,50,2,2,3,0,1,.4,true),true)
+ local p=MineCome._gameplay_movement.active
+ local glide,current=mode(A,player,17,f.position)
+ eq(glide,true);eq(current(f.position),true);eq(f.writes,0)
+ eq(mode(B,player,17,f.position),nil);eq(mode(A,{id=17},17,f.position),nil)
+ eq(mode(A,player,18,f.position),nil);eq(mode(A,player,17,{x=2,y=2,z=3}),nil)
+ eq(f:pose(3,100,3,2,3,0,1,.4,true),true);eq(current(f.position),false)
+ local _,latest=mode(A,player,17,f.position)
+ local t=p.latest.received;f.time=t+.399;eq(latest(f.position),true)
+ f.time=t+.401;eq(latest(f.position),false);eq(mode(A,player,17,f.position),nil)
+ eq(p.latest.received,t);eq(p.last_clock,t);eq(f.writes,0);f:finishPerspective()
+end)
+test('movement identity, clock, relocation and stop invalidate in-flight scenery reads',function()
+ for _,change in ipairs({'player','clock','deadline','lifecycle','stop'})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  eq(f:pose(1,0,1,2,3,0,1,.4,true),true)
+  local mode=MineCome.GameplayMovementSceneryMode;local owner=player
+  local glide,current=mode(A,owner,17,f.position);eq(glide,true)
+  if change=='player' then player={id=17}
+  elseif change=='clock' then f.time=f.time-.001
+  elseif change=='deadline' then MineCome._gameplay_movement.active.deadline=f.time
+  elseif change=='lifecycle' then eq(MineCome.GameplayMovementPose(A,2,50,1,2,3,0,1,'dead',1),true)
+  else f:finishPerspective() end
+  eq(current(f.position),false);eq(mode(A,owner,17,f.position),nil)
+  player=owner;if change~='stop' then f:finishPerspective()end
+ end
+end)
+test('terrain and movement share confirmed glide during interpolation and discard a superseded scan',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.01)
+ ent_static=2;dofile((MINECOME_MODULE_PATH:gsub('movement_session%.lua$','terrain_session.lua')))
+ eq(MineCome.GameplayTerrainBegin(A,86400000,1,2,3,1),true)
+ eq(f:pose(2,50,3,2,3,0,1,.4,true),true)
+ f:fire(nil,.1)
+ local first=f.raw_logs[#f.raw_logs]
+ assert(first:find('"glide":true',1,true) and first:find('"center":{"x":1,"y":2,"z":3}',1,true))
+ eq(f:pose(3,100,3,2,3,0,1,1.62,false),true)
+ local logs=#f.raw_logs;local trace=Physics.RayWorldIntersection
+ Physics.RayWorldIntersection=function(...)
+  Physics.RayWorldIntersection=trace
+  eq(f:pose(4,150,3,2,3,0,1,1.62,false),true)
+  return trace(...)
+ end
+ f:fire(nil,.1);eq(#f.raw_logs,logs)
+ f:fire(nil,.1);eq(#f.raw_logs,logs+1)
+ assert(f.raw_logs[#f.raw_logs]:find('"sample":2,',1,true) and not f.raw_logs[#f.raw_logs]:find('glide',1,true))
+ eq(MineCome.GameplayTerrainEnd(A),true);f:finishPerspective()
+end)
+test('glide scans change ray altitude with descent and never move the player',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,.4,true),true)
+ ent_static=2;dofile((MINECOME_MODULE_PATH:gsub('movement_session%.lua$','terrain_session.lua')))
+ eq(MineCome.GameplayTerrainBegin(A,86400000,1,2,3,1),true)
+ eq(f:pose(2,50,1.25,2,2.875,0,1,.4,true),true)
+ local slide,current,z=MineCome.GameplayMovementSceneryMode(A,player,17,f.position)
+ eq(slide,true);eq(z,2.5);eq(current(f.position),true)
+ f:fire(nil,.1)
+ assert(f.raw_logs[#f.raw_logs]:find('"center":{"x":1,"y":2,"z":2.5}',1,true))
+ eq(f.position.z,3);eq(f.writes,0)
+ eq(f:pose(3,100,1.5,2,2.0,0,1,.4,true),true)
+ local _,_,clamped=MineCome.GameplayMovementSceneryMode(A,player,17,f.position)
+ eq(clamped,.5);eq(f.writes,0)
+ eq(f:pose(4,150,1.75,2,1,0,1,.4,true),true)
+ eq(MineCome.GameplayMovementSceneryMode(A,player,17,f.position),nil)
+ eq(MineCome.GameplayTerrainEnd(A),true);f:finishPerspective()
+end)
 test('Riptide accepts standing launch, low spin and one boosted exit without gliding',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.01)

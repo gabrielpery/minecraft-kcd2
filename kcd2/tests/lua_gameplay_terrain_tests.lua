@@ -91,11 +91,13 @@ local function scenery_fixture()
  local ground=Physics.RayWorldIntersection
  Physics.RayWorldIntersection=function(o,d,limit,mask,skip,other,hits)
   if mask==ent_terrain then return ground(o,d,limit,mask,skip,other,hits)end
-  local i=f.spokes%64;local angle=(i%32)*math.pi/16
+  local i=f.spokes%64;local angle=((i%32)+(f.glide and i>=32 and .5 or 0))*math.pi/16
+  local height=f.glide and (i<32 and .2 or .48) or (i<32 and .85 or 1.55)
+  local length=f.glide and 7 or 3.5
   local x,y=math.cos(angle),math.sin(angle);f.spokes=f.spokes+1
   eq(f.callback,true);eq(limit,16);eq(mask,1);eq(skip,17);eq(other,nil)
-  eq(o.x,f.feet.x);eq(o.y,f.feet.y);eq(o.z,f.feet.z+(i<32 and .85 or 1.55))
-  assert(math.abs(d.x-3.5*x)+math.abs(d.y-3.5*y)<1e-9);eq(d.z,0)
+  eq(o.x,f.feet.x);eq(o.y,f.feet.y);eq(o.z,f.feet.z+height)
+  assert(math.abs(d.x-length*x)+math.abs(d.y-length*y)<1e-9);eq(d.z,0)
   local function hit(dist,nz,facing)
    local z=nz or 0;local k=(facing or -1)*math.sqrt(1-z*z)
    hits[#hits+1]={dist=dist,pos={x=o.x+dist*x,y=o.y+dist*y,z=o.z},normal={x=x*k,y=y*k,z=z}}
@@ -103,17 +105,18 @@ local function scenery_fixture()
   if i==0 and f.fault=='stop'then MineCome.GameplayTerrainEnd(A)
   elseif i==0 then hit(3);hit(.1,0,1);hit(.2,.551);hit(.049);hit(1.2346,.55)
   elseif i==1 then hit(.05)
-  elseif i==2 then hit(3.5)
+  elseif i==2 then hit(length)
   elseif i==3 then hit(.5,1);hit(.8,-.56);hit(.05,0,1);hit(.049)
   elseif i==31 then hit(.255)
-  elseif i==40 then hit(2.5)
+  elseif i==40 then hit(f.glide and 6.6672 or 2.5)
+  elseif i==63 and f.change then f.change()
   elseif i==63 and f.fault then
    local fault=f.fault;hit(.75)
    if fault=='exception'then error('failed static ray')
    elseif fault=='normal'then hits[1].normal.z=2
    elseif fault=='position'then hits[1].pos.z=o.z+.04
    elseif fault=='distance'then hits[1].dist=0/0
-   elseif fault=='beyond'then hit(3.501)
+   elseif fault=='beyond'then hit(length+.001)
    elseif fault=='missing'then return 2
    elseif fault=='extra'then hits[17]=hits[1]
    elseif fault=='overflow'then return 16
@@ -121,6 +124,14 @@ local function scenery_fixture()
    elseif fault=='slow'then f.time=f.time+.101 end
   end
   return #hits
+ end
+ function f:movement(glide)
+  self.glide=glide
+  MineCome.GameplayMovementSceneryMode=function(run,owner,id,feet)
+   eq(run,A);eq(owner,player);eq(id,17);eq(feet.x,f.feet.x);eq(feet.z,f.feet.z)
+   local mode=f.glide
+   return mode,function(again)return f.glide==mode and again.y==feet.y end
+  end
  end
  return f
 end
@@ -145,6 +156,36 @@ test('two static rings use player feet, nearest facing walls and exact millimetr
  f.feet.x=12.2;f:fire();eq(f.spokes,128);assert(f.logs[3]:find('"sample":2,',1,true))
  f:fire(.7);eq(f.spokes,128);f:fire(.1);eq(f.spokes,192);assert(f.logs[4]:find('"sample":3,',1,true))
  eq(f.serial,7);eq(f.timers[7].ms,100);assert(MineCome.GameplayTerrainEnd(A));eq(f.timers[7].alive,false)
+end)
+test('gliding uses two staggered seven-metre rings and two-millimetre distances',function()
+ local f=scenery_fixture();f:movement(true);assert(f:begin(1));f:fire()
+ eq(f.spokes,64);eq(#f.rays,0)
+ local lo='269019dac'..string.rep('000',28)..'080'
+ local hi=string.rep('000',8)..'d06'..string.rep('000',23)
+ eq(f.logs[2],'[MineComeGameplayTerrain] {"schema":1,"run":"'..A..'","event":"scenery","result":"sampled","active":true,"timers_cancelled":true,"sample":1,"center":{"x":12,"y":34,"z":52},"mask":1,"ray_count":64,"lower":"'..lo..'","upper":"'..hi..'","glide":true}')
+ -- A changed pose mode at unchanged feet bypasses only the idle throttle.
+ f.glide=false;f:fire(.099);eq(f.spokes,64);f:fire(.001);eq(f.spokes,128)
+ assert(f.logs[3]:find('"sample":2,',1,true) and not f.logs[3]:find('glide',1,true))
+ assert(f.logs[3]:find('"lower":"4d3032dac',1,true))
+ f:fire(.1);eq(f.spokes,128);f.glide=true;f:fire(.1);eq(f.spokes,192)
+ assert(f.logs[4]:find('"sample":3,',1,true) and f.logs[4]:find('"glide":true',1,true))
+ f:fire(.1);eq(f.spokes,192);assert(MineCome.GameplayTerrainEnd(A))
+end)
+test('unconfirmed movement and interrupted glide samples never produce a partial or fallback receipt',function()
+ for _,fault in ipairs({'absent','stale','error','invalid','unverified','changed','replaced','beyond'})do
+  local f=scenery_fixture();f:movement(true);assert(f:begin(1))
+  if fault=='absent' then MineCome._gameplay_movement={};MineCome.GameplayMovementSceneryMode=nil
+  elseif fault=='stale' then MineCome.GameplayMovementSceneryMode=function()return nil end
+  elseif fault=='error' then MineCome.GameplayMovementSceneryMode=function()error('movement unavailable')end
+  elseif fault=='invalid' then MineCome.GameplayMovementSceneryMode=function()return 1,function()return true end end
+  elseif fault=='unverified' then MineCome.GameplayMovementSceneryMode=function()return true end
+  elseif fault=='changed' then f.change=function()f.glide=false end
+  elseif fault=='replaced' then f.change=function()MineCome.GameplayMovementSceneryMode=function()return nil end end
+  else f.fault='beyond' end
+  f:fire();assert(#f.logs==1,fault..' published scenery');eq(f.spokes,(f.change or f.fault) and 64 or 0)
+  f.change=nil;f.fault=nil;f:movement(true);f:fire()
+  eq(#f.logs,2);assert(f.logs[2]:find('"sample":1,',1,true));assert(MineCome.GameplayTerrainEnd(A))
+ end
 end)
 test('a malformed last spoke discards both rings and consumes no sample number',function()
  for _,fault in ipairs({'exception','normal','position','distance','beyond','missing','extra','overflow','moved','slow'})do

@@ -24,6 +24,7 @@ public final class GameplayScenery {
     private volatile Frame current;
     private long nextRead;
     private volatile long samples,refusals,contacts,serverContacts;
+    private volatile long flightContacts,glideContacts,glideSamples;
 
     GameplayScenery(Path directory){file=directory.resolve("host-scenery.json");}
     void attach(Predicate<Entity> owns){
@@ -34,9 +35,13 @@ public final class GameplayScenery {
     long samples(){return samples;}
     long contacts(){return contacts;}
     long serverContacts(){return serverContacts;}
+    long flightContacts(){return flightContacts;}
+    long glideContacts(){return glideContacts;}
     void evidence(JsonObject j){
         j.addProperty("scenery_samples",samples);j.addProperty("scenery_refusals",refusals);
         j.addProperty("scenery_steps",contacts);j.addProperty("scenery_server_steps",serverContacts);
+        j.addProperty("scenery_flight_steps",flightContacts);j.addProperty("scenery_glide_steps",glideContacts);
+        j.addProperty("scenery_glide_samples",glideSamples);
     }
 
     // A stopped or late optional sensor must never stop terrain admission,
@@ -56,7 +61,10 @@ public final class GameplayScenery {
             if(prior!=null&&(next.sample()<=prior.sample.sample()||next.utcMs()<prior.sample.utcMs())){
                 refusals++;return;
             }
-            long lifetime=1500-Math.max(0,now-next.utcMs());
+            // A fast glide can cover several metres between readings. Use
+            // the shorter lease even if a later read loses the writer.
+            long lifetime=(next.glide()?350:1500)-Math.max(0,now-next.utcMs());
+            if(next.glide())glideSamples++;
             current=new Frame(next,at+lifetime*1_000_000L);
             samples++;
         }catch(IOException|IllegalArgumentException e){refusals++;nextRead=at+100_000_000L;}
@@ -68,17 +76,24 @@ public final class GameplayScenery {
                 !active.owns.test(player))return original;
         var frame=active.current;
         if(frame==null||frame.sample.points().isEmpty()||System.nanoTime()-frame.expires>=0||
-                player.noClip||player.isSpectator()||player.hasVehicle()||player.isFallFlying()||
-                player.getAbilities().flying||!player.isAlive())return original;
+                player.noClip||player.isSpectator()||player.hasVehicle()||!player.isAlive())return original;
         var body=player.getBoundingBox();
         var sample=frame.sample;
+        boolean glide=player.isFallFlying(),fly=player.getAbilities().flying;
+        // Do not turn a low glide sample into an obstacle at ankle height
+        // after landing. Never use an old standing sample as a glide wall.
+        if(glide!=sample.glide())return original;
         double dx=player.getX()-sample.x(),dz=player.getZ()-sample.z();
-        if(dx*dx+dz*dz>6.25||Math.abs(body.minY-sample.y())>1.75)return original;
+        if(dx*dx+dz*dz>(glide?49:6.25)||Math.abs(body.minY-sample.y())>1.75)return original;
+        // Named Yarn 1.21.1+build.3, Entity.adjustMovementForCollisions
+        // (Vec3d,Box,List) 35..59. Y is resolved before lateral travel.
+        // A fast descent cannot collide with points above the new head.
+        double dy=fly||glide?move.y:0;
         var sweep=body.stretch(move);
         List<VoxelShape> result=null;
         for(var point:sample.points()){
             double x=point.x(),z=point.z(),y=point.y();
-            if(y<body.minY-.04||y>body.maxY+.04||x+RADIUS<=sweep.minX||x-RADIUS>=sweep.maxX||
+            if(y<body.minY+dy-.04||y>body.maxY+dy+.04||x+RADIUS<=sweep.minX||x-RADIUS>=sweep.maxX||
                     z+RADIUS<=sweep.minZ||z-RADIUS>=sweep.maxZ)continue;
             double x0=x-RADIUS,x1=x+RADIUS,z0=z-RADIUS,z1=z+RADIUS;
             // Keep contact stable under millimetre quantization. Never box a
@@ -94,10 +109,13 @@ public final class GameplayScenery {
             // The shape starts vertically overlapping the body and extends
             // beyond its step height. It cannot support feet or cap a jump.
             // The next call retests the *measured* height against the new pose.
-            result.add(VoxelShapes.cuboid(x0,body.minY-1,z0,x1,body.maxY+1,z1));
+            result.add(VoxelShapes.cuboid(x0,body.minY-1+Math.min(0,dy),z0,x1,body.maxY+1+Math.max(0,dy),z1));
         }
         if(result==null)return original;
-        if(player.getWorld().isClient)active.contacts++;else active.serverContacts++;
+        if(player.getWorld().isClient){
+            active.contacts++;
+            if(glide)active.glideContacts++;else if(fly)active.flightContacts++;
+        }else active.serverContacts++;
         return result;
     }
 }

@@ -877,7 +877,17 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    poses[#poses+1]={at=t,feet=copy(target)}
   end
  end
- p.latest={seq=seq,source_ms=source_ms,target=copy(target),received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,riptide=riptide==true,minecart=minecart==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
+ -- The terrain sampler runs at 10 Hz. Aim the low rings at the flight
+ -- height likely to be occupied when the scan is read, never moving the
+ -- player, changing the camera or extending a measured contact.
+ local scan_z
+ if gliding and p.latest and p.latest.gliding and not lifecycle then
+  local dt=source_ms-p.latest.source_ms
+  if dt>=25 and dt<=125 then
+   scan_z=target.z+math.max(-1.5,math.min(1.5,(target.z-p.latest.target.z)*150/dt))
+  end
+ end
+ p.latest={seq=seq,source_ms=source_ms,target=copy(target),scan_z=scan_z,received=t,first=first,camera_generation=camera_generation,gliding=gliding==true,riptide=riptide==true,minecart=minecart==true,falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  -- An accepted ground start can arrive alone before the next view is
  -- due. Do not issue a second command or take a camera sample here.
@@ -893,6 +903,27 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   end
  end
  return true,'queued'
+end
+-- Terrain already reads the actual feet on the native game thread. Bind
+-- one scan to this accepted pose, even while the timer is interpolating
+-- towards it. Neither observation advances the follower or its lease.
+function MineCome.GameplayMovementSceneryMode(run,entity,id,feet)
+ local p=state.active;local pose=p and p.latest
+ if not token(run) or not pose or type(pose.gliding)~='boolean' then return nil end
+ local glide=pose.gliding
+ local function current(position)
+  local t=clock()
+  return MineCome._gameplay_movement==state and state.active==p and p.run==run and p.latest==pose and p.sequence==pose.seq and
+   not p.stopping and not p.terminal and not p.lifecycle and p.entity==entity and p.id==id and
+   player==entity and field(player,'id')==id and distance(position,p.last_owned)<=.35 and
+   t~=nil and t>=p.last_clock and t<p.deadline and t>=pose.received and t-pose.received<=LEASE and
+   pose.gliding==glide and (not glide or p.flight==true and same_eye(p.eye_height,.4) and not pose.falling and not pose.riptide and not pose.minecart)
+ end
+ if current(feet) then
+  local scan_z=glide and (pose.scan_z or pose.target.z) or nil
+  if scan_z and math.abs(scan_z-feet.z)>3 then return nil end
+  return glide,current,scan_z
+ end
 end
 -- Spend a matching spin before the combat ray. The caller checks the same
 -- ownership and pose age again immediately before the native damage setter.

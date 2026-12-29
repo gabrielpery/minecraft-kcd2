@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Player feet and bounded scenery contacts in Minecraft coordinates. */
-record GameplayScenerySample(long sample,long utcMs,double x,double y,double z,List<Point> points) {
+record GameplayScenerySample(long sample,long utcMs,double x,double y,double z,List<Point> points,boolean glide) {
     record Point(double x,double y,double z){}
     private static final Set<String> FIELDS=Set.of("schema","kind","run","world_id","patch_run","patch_sha256",
             "target_pid","target_start_filetime","sample","utc_ms","center","lower","upper");
@@ -26,10 +26,17 @@ record GameplayScenerySample(long sample,long utcMs,double x,double y,double z,L
         try(var reader=new JsonReader(new StringReader(text))){
             reader.setLenient(false);
             var fields=new HashSet<String>();
+            boolean glide=false;
             long sample=0,utc=0;Point center=null;String lower=null,upper=null;
             reader.beginObject();
             while(reader.hasNext()){
                 String key=reader.nextName();
+                if(key.equals("glide")){
+                    if(glide||reader.peek()!=JsonToken.BOOLEAN||!reader.nextBoolean())
+                        throw new IOException("Invalid or repeated scenery glide flag");
+                    glide=true;
+                    continue;
+                }
                 if(!FIELDS.contains(key)||!fields.add(key))throw new IOException("Unknown or repeated scenery field");
                 switch(key){
                     case "sample" -> sample=positiveInteger(reader);
@@ -57,9 +64,11 @@ record GameplayScenerySample(long sample,long utcMs,double x,double y,double z,L
             if(!fields.equals(FIELDS)||reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Incomplete or trailing scenery packet");
             if(now<0||now-utc>1500||utc-now>50)throw new IOException("Scenery source time outside window");
             var points=new ArrayList<Point>(2*RAYS);
-            decodeRing(lower,center,.85,points);
-            decodeRing(upper,center,1.55,points);
-            return new GameplayScenerySample(sample,utc,center.x(),center.y(),center.z(),points);
+            // Glide doubles the distance unit and interleaves the upper rays halfway between the lower rays.
+            int unitMm=glide?2:1;
+            decodeRing(lower,center,glide?.20:.85,0,unitMm,points);
+            decodeRing(upper,center,glide?.48:1.55,glide?Math.PI/RAYS:0,unitMm,points);
+            return new GameplayScenerySample(sample,utc,center.x(),center.y(),center.z(),points,glide);
         }catch(RuntimeException e){throw new IOException("Invalid scenery packet",e);}
     }
     private static String string(JsonReader reader)throws IOException{
@@ -92,13 +101,14 @@ record GameplayScenerySample(long sample,long utcMs,double x,double y,double z,L
             throw new IOException("Invalid scenery center");
         return new Point(x,y+GroundPatch.ANCHOR_Y,z);
     }
-    private static void decodeRing(String ring,Point center,double height,List<Point> points)throws IOException{
+    private static void decodeRing(String ring,Point center,double height,double offset,int unitMm,List<Point> points)throws IOException{
         if(!RING.matcher(ring).matches())throw new IOException("Invalid scenery ring encoding");
         for(int i=0;i<RAYS;i++){
-            int mm=Integer.parseInt(ring,3*i,3*i+3,16);
-            if(mm==0)continue;
-            if(mm<50||mm>3500)throw new IOException("Invalid scenery ray distance");
-            double distance=mm/1000.0,angle=i*(2*Math.PI/RAYS);
+            int units=Integer.parseInt(ring,3*i,3*i+3,16);
+            if(units==0)continue;
+            int mm=units*unitMm;
+            if(mm<50||units>3500)throw new IOException("Invalid scenery ray distance");
+            double distance=mm/1000.0,angle=i*(2*Math.PI/RAYS)+offset;
             points.add(new Point(center.x()+distance*Math.cos(angle),center.y()+height,center.z()-distance*Math.sin(angle)));
         }
     }

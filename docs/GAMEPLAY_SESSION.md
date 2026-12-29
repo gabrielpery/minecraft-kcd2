@@ -165,12 +165,20 @@ your forward movement and still let you slide sideways. The client and
 integrated server use the same temporary points. They never become blocks,
 a floor, a saved tile or a command destination.
 
-The first version covers near-vertical static faces at 0.85 and 1.55 m above
-the player, within 3.5 m. Small gaps, narrow objects and low obstacles can
-escape the rays. The readings expire after 1.5 seconds and stop applying
-after a move of 2.5 m from the sample. Mounted movement, Creative flight,
-Elytra, spectators and other actors skip this layer. A quiet or unavailable
-sensor leaves the captured ground and Minecraft block collisions intact.
+Walking and Creative flight check near-vertical faces within 3.5 m
+at heights of 0.85 and 1.55 m. Contacts expire after 1.5 seconds or
+2.5 m of horizontal travel from the reading. During an Elytra glide
+the same 64 rays reach 7 m, with two staggered rings at 0.20 and 0.48 m
+above the estimated flight height. Glide contacts expire after 350 ms
+and cannot obstruct walking after landing. Only measured contacts
+inside the player's height range affect horizontal movement.
+
+The rays can miss narrow objects, overhangs, low obstacles and fast
+changes in altitude. Mounted players, spectators and other actors skip
+this layer. Captured ground and Minecraft collisions still apply when
+the sensor is unavailable. `scripts/Test-GameplayAirWall.ps1` exercises
+Creative takeoff, Survival gliding, landing and a stale profile with
+simulated walls in an isolated Minecraft world.
 
 To isolate an unexpected obstruction, close the session normally and run
 `& '.\scripts\Play-MineCome.ps1' -NoSceneryCollision` from the project

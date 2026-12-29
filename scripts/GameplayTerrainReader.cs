@@ -71,6 +71,8 @@ namespace MineCome.Probes {
         // The camera worker also drains these log lines. Decode them once,
         // before PowerShell JSON conversion would discard duplicate keys.
         public sealed class SceneryRelay {
+            static readonly string[] SampleFields={"schema","run","event","result","active","timers_cancelled","sample","center","mask","ray_count","lower","upper"};
+            static readonly string[] GlideFields=new List<string>(SampleFields){"glide"}.ToArray();
             readonly string path, temp, run, world, patch, hash, start;
             readonly int pid;
             readonly double bx, by, bz;
@@ -86,13 +88,15 @@ namespace MineCome.Probes {
                 temp=path+"."+run+".tmp";
             }
 
-            static bool Contacts(string ring) {
+            static bool Contacts(string ring,bool glide) {
                 if(!Token(ring,96)) throw new FormatException("Invalid scenery ring.");
+                // Distances are in 2 mm units during a glide and 1 mm otherwise.
+                int minimum=glide?25:50;
                 bool found=false;
                 for(int i=0;i<96;i+=3) {
-                    int mm=int.Parse(ring.AsSpan(i,3),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture);
-                    if(mm==0) continue;
-                    if(mm<50||mm>3500) throw new FormatException("Invalid scenery distance.");
+                    int units=int.Parse(ring.AsSpan(i,3),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture);
+                    if(units==0) continue;
+                    if(units<minimum||units>3500) throw new FormatException("Invalid scenery distance.");
                     found=true;
                 }
                 return found;
@@ -102,7 +106,9 @@ namespace MineCome.Probes {
                 if(text.Length>4096||now<writtenAt) throw new FormatException("Invalid scenery envelope.");
                 using var doc=JsonDocument.Parse(text,Options);
                 var r=doc.RootElement;
-                Fields(r,"schema","run","event","result","active","timers_cancelled","sample","center","mask","ray_count","lower","upper");
+                bool glide=r.TryGetProperty("glide",out var mode);
+                Fields(r,glide?GlideFields:SampleFields);
+                if(glide&&mode.ValueKind!=JsonValueKind.True) throw new FormatException("Invalid scenery glide flag.");
                 Integer(r.GetProperty("schema"),1,1);
                 Integer(r.GetProperty("ray_count"),64,64);
                 r.GetProperty("timers_cancelled").GetBoolean();
@@ -117,11 +123,14 @@ namespace MineCome.Probes {
                 if(Math.Abs(x-bx)>8196||Math.Abs(y-by)>8196||Math.Abs(z-bz)>256)
                     throw new FormatException("Scenery origin outside session bounds.");
                 string lower=Text(r.GetProperty("lower")), upper=Text(r.GetProperty("upper"));
-                bool found=Contacts(lower) | Contacts(upper);
+                bool found=Contacts(lower,glide) | Contacts(upper,glide);
                 // Consume the sequence before I/O. A sharing conflict should
                 // skip a reading, never refresh a dropped packet on replay.
                 last=sample; mask=category; writtenAt=now;
-                var bytes=JsonSerializer.SerializeToUtf8Bytes(new {
+                var bytes=glide?JsonSerializer.SerializeToUtf8Bytes(new {
+                    schema=1,kind="minecome_gameplay_scenery_v1",run,world_id=world,patch_run=patch,patch_sha256=hash,
+                    target_pid=pid,target_start_filetime=start,sample,utc_ms=now,center=new{x,y,z},lower,upper,glide
+                }):JsonSerializer.SerializeToUtf8Bytes(new {
                     schema=1,kind="minecome_gameplay_scenery_v1",run,world_id=world,patch_run=patch,patch_sha256=hash,
                     target_pid=pid,target_start_filetime=start,sample,utc_ms=now,center=new{x,y,z},lower,upper
                 });
