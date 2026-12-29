@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Survival TNT across respawn](GAMEPLAY_SESSION.md#charges-still-lit-at-respawn)
+now keeps the original igniter and remembers arrival before knockback.
+In the next paired walk, check
+[post-reply camera joins](PROGRESS.md#share-the-next-camera-sample-with-the-walking-step)
+in addition to input-to-camera timings.
+
 [Armour stands and frames](GAMEPLAY_SESSION.md#armour-stands-and-frames)
 and [leads and name tags](GAMEPLAY_SESSION.md#leads-and-name-tags)
 passed the standalone Survival save, reload and item recovery tests.

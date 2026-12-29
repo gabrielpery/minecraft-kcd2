@@ -3,6 +3,7 @@
 # Pure parser/state/receipt/capture fixtures; no game or network access.
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
+. (Join-Path $PSScriptRoot 'GameplayRespawnEvidence.ps1')
 $directory=Join-Path ([IO.Path]::GetTempPath()) ('minecome-respawn-host-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $directory
 $path=Join-Path $directory 'pose.json';$passed=0
@@ -218,7 +219,25 @@ try{
     Require (-not(Test-GameplayTerrainPose $terrain $p)) 'Travel crossed an unacknowledged Explore tile.'
     $terrain.Known['1,0']=$true
     Require (Test-GameplayTerrainPose $terrain $p) 'Travel across an acknowledged Explore seam failed.';$passed++
-    Write-Output "PASS $passed respawn host parser/state/receipt checks (simulated; no game/network)"
+    $dropId=[guid]::NewGuid()
+    $original=[pscustomobject]@{id=$dropId.ToString('D');item='minecraft:diamond';count=3}
+    $state=[pscustomobject]@{alive=$false;drops=@($original);diamond_count=0}
+    Assert-MineComeRespawnDiamonds $state $dropId -AtDeath;$passed++
+    Refuses {Assert-MineComeRespawnDiamonds $state ([guid]::NewGuid()) -AtDeath};$passed++
+    $state.alive=$true;$state.drops=@()
+    Refuses {Assert-MineComeRespawnDiamonds $state $dropId};$passed++
+    $state.diamond_count=3
+    Refuses {Assert-MineComeRespawnDiamonds $state $dropId};$passed++
+    $state|Add-Member diamond_pickups 3
+    Assert-MineComeRespawnDiamonds $state $dropId;$passed++
+    Refuses {Assert-MineComeRespawnDiamonds $state $dropId -AtDeath};$passed++
+    $state.drops=@($original)
+    Refuses {Assert-MineComeRespawnDiamonds $state $dropId};$passed++
+    $state.diamond_count=0
+    Refuses {Assert-MineComeRespawnDiamonds $state $dropId};$passed++
+    $state.diamond_pickups=0
+    Assert-MineComeRespawnDiamonds $state $dropId;$passed++
+    Write-Output "PASS $passed respawn host parser/state/receipt/drop checks (simulated; no game/network)"
 }finally{
     # All created files are immediate children of this fresh unique temp folder.
     foreach($file in [IO.Directory]::EnumerateFiles($directory)){[IO.File]::Delete($file)}

@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-29
 
+## Survival charges and respawning
+
+The Survival check reproduced a session stop with `Prepared TNT changed`
+after a vanilla respawn during a delayed second explosion. The guest now
+keeps the exact igniter, completes the charge and retires its grant without
+assigning NPC damage to the replacement player. It records the client
+arrival as soon as the right destination and chunk are present. The bridge
+still waits for the respawn acknowledgements, even if knockback has already
+moved the player.
+
+Three isolated runs observed two real explosions, one respawn, no paused
+fuses and a settled transition. The last simulated host offered an exposed
+actor on the second charge and received zero damage. A ten-charge run and
+a twenty-charge stack finished with no paused fuses and a clear final
+frame. Bed respawns, crossbow fireworks and the separate two-launch death
+and drop test passed. A death drop can land on the return path. Checks
+now require its exact identity or all three diamonds and the server's
+matching pickup statistic.
+
+Full Gradle checks, 118 simulated blast checks, 29 lifecycle/drop checks
+and replay of the earlier KCD2 respawn evidence passed. A new paired run
+of the delayed chain remains unverified. See
+[charges still lit at respawn](GAMEPLAY_SESSION.md#charges-still-lit-at-respawn).
+
 ## Share the next camera sample with the walking step
 
 The movement worker now releases a direct camera request as soon as

@@ -6,6 +6,7 @@ param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Pa
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native respawn check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'GameplayRespawnEvidence.ps1')
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
@@ -54,10 +55,9 @@ foreach($point in @($ack.from,$ack.target)){if((($point.PSObject.Properties.Name
 if((Distance $ack.from $ack.target) -lt 2){throw 'Native respawn did not prove relocation from the distant death site.'}
 if((Distance $f.death_position $f.respawn_position) -lt 2 -or (Distance $f.initial_position $f.respawn_position) -gt .2 -or
  (Distance $f.final_state.position $f.respawn_position) -lt .25){throw 'Respawn fixture did not return to its anchor then walk again.'}
-if($f.final_state.health -ne 20 -or $f.final_state.food -ne 20 -or -not $f.final_state.alive -or $f.final_state.deaths -ne 1 -or $f.final_state.diamond_count -ne 0 -or
- $f.dead_state.alive -or $f.dead_state.health -ne 0 -or $f.dead_state.diamond_count -ne 0 -or $f.dead_state.deaths -ne 1){throw 'Vanilla survival death/replacement state differs.'}
-$drops=@($f.final_state.drops|Where-Object {$_.id -ceq $f.drop_id -and $_.item -ceq 'minecraft:diamond' -and $_.count -eq 3})
-if($drops.Count -ne 1){throw 'The real death-drop identity/count was not preserved.'}
+if($f.final_state.health -ne 20 -or $f.final_state.food -ne 20 -or -not $f.final_state.alive -or $f.final_state.deaths -ne 1 -or $f.dead_state.alive -or $f.dead_state.health -ne 0 -or $f.dead_state.diamond_count -ne 0 -or $f.dead_state.deaths -ne 1){throw 'Vanilla survival death/replacement state differs.'}
+Assert-MineComeRespawnDiamonds -State $f.dead_state -DropId $f.drop_id -AtDeath
+Assert-MineComeRespawnDiamonds -State $f.final_state -DropId $f.drop_id
 foreach($capture in $f.images){
  if($capture.file -cne ('respawn-'+$capture.stage+'.png') -or
   (Get-FileHash -LiteralPath (Join-Path $saved $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256 -or

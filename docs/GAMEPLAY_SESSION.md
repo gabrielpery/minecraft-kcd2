@@ -3049,6 +3049,22 @@ roughly level view and space for three blocks ahead. This mode checks
 Minecraft output and the connected camera. Use the regular foreground
 check for the final KCD2 composite.
 
+### Charges still lit at respawn
+
+When you die with TNT still burning, a charge waiting for a KCD2
+visibility reply keeps its original igniter. The same Minecraft world
+finishes the explosion once. A replacement player cannot claim new
+damage against a native NPC from that pending charge. Any native grant
+is closed with no targets. Charges that already applied damage keep
+their original receipt.
+
+`scripts/Test-GameplayBlastLife.ps1` places two Survival charges in
+an isolated world. The first kills the player. The test uses the
+normal death screen to respawn while the second is waiting for its
+reply. It checks both charge IDs, the server and client replacements,
+the incoming blast near spawn and the absence of frozen entities.
+The responder simulates KCD2. The clock and expiry checks remain active.
+
 ### TNT damage to native NPCs
 
 Use the existing WorldBlocks bundle with the combat profile:

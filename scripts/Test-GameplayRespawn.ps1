@@ -4,6 +4,7 @@ param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Respawn check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'GameplayRespawnEvidence.ps1')
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/evidence/gameplay-respawn-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
@@ -28,7 +29,10 @@ try{
   if($m.failure -or -not $m.cleanup_complete -or -not $m.controls_released -or -not $m.terrain_cells_valid -or
    $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
    $b.failure -or $b.pending -or $b.owned_count -ne 1 -or -not $b.cleanup_complete -or -not $b.controls_released){throw 'Respawn terrain/block cleanup differs.'}
+  Assert-MineComeRespawnDiamonds -State $f.final_state -DropId $f.drop_id
   if($phase -ceq 'respawn'){
+   Assert-MineComeRespawnDiamonds -State $f.dead_state -DropId $f.drop_id -AtDeath
+   if($s.respawn.pending -or $s.respawn.client_arrived_epoch -ne 1){throw 'Post-respawn movement context did not settle.'}
    foreach($flag in @('terrain_during_death','terrain_prefetch_verified','death_verified','death_drops_verified','respawn_button_verified','respawn_verified','construction_preserved_verified','walking_after_respawn_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing respawn capability: $flag"}}
    if(-not $s.new_world -or $b.places -ne 1 -or $s.respawn.client_rebound_epoch -ne 1 -or $s.respawn.respawn_ack_epoch -ne 1 -or $s.fixture.pointer.mouse_click_calls -lt 1){throw 'Production placement/respawn/UI path was not exercised.'}
    $names=@('dead','respawned')

@@ -20,7 +20,7 @@ final class GameplayRespawn implements AutoCloseable {
     private final GameplayWorld save; private final HudInputProtocol.Identity identity; private final Path ackFile;
     private volatile Transition transition; private volatile Callback callback; private volatile String failure,ackText; private volatile boolean closed;
     private volatile int bedRespawns,missingBeds,nearbyRespawns;
-    private long reboundEpoch,deathAckEpoch,respawnAckEpoch,callbackWaitAt; private volatile Object ownedClient,ownedWorld,ownedServer;
+    private long reboundEpoch,arrivedEpoch,deathAckEpoch,respawnAckEpoch,callbackWaitAt; private volatile Object ownedClient,ownedWorld,ownedServer;
     GameplayRespawn(GameplayMovement movement,GameplayBlocks blocks,dev.minecome.gameplay.GameplayCombat combat,GameplayWorld save,HudInputProtocol.Identity identity,Path directory){
         this.movement=movement;this.blocks=blocks;this.combat=combat;this.save=save;this.identity=identity;ackFile=directory.resolve("respawn-ack.json");
         if(movement.nativeRespawnRequired()){var worker=new Thread(this::readLoop,"MineComeRespawnAck");worker.setDaemon(true);worker.start();}
@@ -112,15 +112,18 @@ final class GameplayRespawn implements AutoCloseable {
         else acknowledge();
         if(step!=null){
             if(System.nanoTime()-step.at()>8_000_000_000L)throw new IllegalStateException("Gameplay respawn settlement deadline");
-            if(reboundEpoch==step.epoch()&&!movement.respawnPending()){
+            if(reboundEpoch==step.epoch()){
                 // Pinned WorldLoadingState waits for WorldRenderer.isRenderingReady.
                 // The persistent HUD deliberately suppresses that terrain renderer.
-                // Finish only this same-world transition after both replacements,
-                // native relocation, the received destination chunk and pose agree.
+                // Remember the actual destination on this replacement while
+                // the host and server acknowledge it. Vanilla knockback can
+                // move the player away before those acknowledgements finish.
                 var target=step.target();
                 boolean chunk=client.world.getChunkManager().getChunk(net.minecraft.util.math.MathHelper.floor(target.x)>>4,
                         net.minecraft.util.math.MathHelper.floor(target.z)>>4,net.minecraft.world.chunk.ChunkStatus.FULL,false)!=null;
-                if(respawnAckEpoch==step.epoch()&&chunk&&client.player.getPos().squaredDistanceTo(target)<.04){
+                if(chunk&&client.player.getPos().squaredDistanceTo(target)<.04)arrivedEpoch=step.epoch();
+                if(chunk&&arrivedEpoch==step.epoch()&&respawnAckEpoch==step.epoch()&&!movement.respawnPending()&&
+                        client.player.isAlive()&&movement.committedSurface().containsFeet(client.player.getX(),client.player.getZ(),.3)){
                     if(HudVanillaUiAdapter.transition(client.currentScreen))client.currentScreen.close();
                     if(client.currentScreen==null)transition=null;
                 }
@@ -169,6 +172,6 @@ final class GameplayRespawn implements AutoCloseable {
         catch(Exception e){if(!closed)failure=e.toString();return;}}
     }
     private void check(){if(failure!=null)throw new IllegalStateException(failure);}
-    JsonObject evidence(){var j=new JsonObject();j.addProperty("native_required",movement.nativeRespawnRequired());j.addProperty("death_ack_epoch",deathAckEpoch);j.addProperty("respawn_ack_epoch",respawnAckEpoch);j.addProperty("client_rebound_epoch",reboundEpoch);j.addProperty("pending",waiting());j.addProperty("bed_respawns",bedRespawns);j.addProperty("missing_beds",missingBeds);j.addProperty("nearby_respawns",nearbyRespawns);if(failure!=null)j.addProperty("failure",failure);return j;}
+    JsonObject evidence(){var j=new JsonObject();j.addProperty("native_required",movement.nativeRespawnRequired());j.addProperty("death_ack_epoch",deathAckEpoch);j.addProperty("respawn_ack_epoch",respawnAckEpoch);j.addProperty("client_rebound_epoch",reboundEpoch);j.addProperty("client_arrived_epoch",arrivedEpoch);j.addProperty("pending",waiting());j.addProperty("bed_respawns",bedRespawns);j.addProperty("missing_beds",missingBeds);j.addProperty("nearby_respawns",nearbyRespawns);if(failure!=null)j.addProperty("failure",failure);return j;}
     public void close(){closed=true;}
 }

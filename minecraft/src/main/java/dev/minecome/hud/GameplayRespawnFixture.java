@@ -34,7 +34,7 @@ public final class GameplayRespawnFixture {
     private static final String WITNESS="minecome-respawn-fixture.json";
     private record Drop(UUID id,String item,int count,Vec3d position){}
     private record State(long at,int tick,UUID player,Object entity,String mode,Vec3d position,double speed,
-                         float health,int food,boolean alive,boolean keepInventory,int diamonds,int tables,
+                         float health,int food,boolean alive,boolean keepInventory,int diamonds,int pickups,int tables,
                          int deaths,String block,List<Drop> drops){}
     private record Sample(String stage,HudReadback.Completed frame){}
     private record Admission(int tx,int tz,String json,String hash,GameplayTerrain next){}
@@ -167,7 +167,7 @@ public final class GameplayRespawnFixture {
     private void create(MinecraftClient c,State s,long now)throws IOException{
         switch(stage){
             case 0->{
-                if(!s.mode().equals("creative")||s.diamonds()!=0||s.tables()!=0||s.deaths()!=0||!s.drops().isEmpty()||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("Unexpected fresh respawn state");
+                if(!s.mode().equals("creative")||s.diamonds()!=0||s.pickups()!=0||s.tables()!=0||s.deaths()!=0||!s.drops().isEmpty()||!blocks.ownedBlocks().isEmpty())throw new IllegalStateException("Unexpected fresh respawn state");
                 send(c,"gamemode survival");send(c,"gamerule keepInventory false");send(c,"gamerule doImmediateRespawn false");send(c,"item replace entity @s hotbar.0 with minecraft:crafting_table");send(c,"item replace entity @s hotbar.1 with minecraft:diamond 3");next(1,now);
             }
             case 1->{
@@ -204,7 +204,7 @@ public final class GameplayRespawnFixture {
             }
             case 6->{
                 if(!movement.ready()||movement.respawnEpoch()<1||movement.respawnPending()||!clientReplaced||!serverReplaced||!s.alive()||!c.player.isAlive()||c.currentScreen!=null)return;
-                if(s.health()!=20||s.food()!=20||s.diamonds()!=0||s.tables()!=0||s.deaths()!=1||horizontal(s.position(),initial)>.2||Math.abs(s.position().y-initial.y)>.2)throw new IllegalStateException("Replacement player state or captured respawn anchor differs: "+state(s));
+                if(s.health()!=20||s.food()!=20||s.tables()!=0||s.deaths()!=1||horizontal(s.position(),initial)>.2||Math.abs(s.position().y-initial.y)>.2)throw new IllegalStateException("Replacement player state or captured respawn anchor differs: "+state(s));
                 verifyDrops(s);if(!tableMatches(c,s))throw new IllegalStateException("Respawn lost construction");
                 if(readyTick<0){readyTick=s.tick();return;}if(s.tick()-readyTick<2)return;
                 reborn=preserved=true;respawnPosition=s.position();pulseTick=s.tick();setKey(c,0);next(7,now);
@@ -215,20 +215,27 @@ public final class GameplayRespawnFixture {
             }
             case 8->{
                 if(s.tick()-settleTick<12||s.speed()>.0001||c.currentScreen!=null||!images.containsKey("respawned"))return;
-                if(!s.alive()||s.health()!=20||s.food()!=20||s.diamonds()!=0||!tableMatches(c,s)||horizontal(s.position(),respawnPosition)<.25)throw new IllegalStateException("Post-respawn gameplay differs");
-                verifyDrops(s);validateImage("respawned","none");walked=true;writeWitness(s);complete(c,true,null);
+                if(!s.alive()||s.health()!=20||s.food()!=20||s.tables()!=0||!tableMatches(c,s)||horizontal(s.position(),respawnPosition)<.25)throw new IllegalStateException("Post-respawn gameplay differs");
+                verifyDrops(s);if(count(c.player,Items.DIAMOND)!=s.diamonds())return;
+                validateImage("respawned","none");walked=true;writeWitness(s);complete(c,true,null);
             }
             default->throw new IllegalStateException("Unknown respawn stage");
         }
     }
     private void resume(MinecraftClient c,State s){
-        var actual=state(s);for(String name:List.of("player_id","mode","health","food","alive","keep_inventory","diamond_count","table_count","deaths"))if(!actual.get(name).equals(expected.get(name)))throw new IllegalStateException("Saved respawn state differs: "+name);
-        verifyDrops(s);if(!tableMatches(c,s))throw new IllegalStateException("Saved construction missing");
+        var actual=state(s);for(String name:List.of("player_id","mode","health","food","alive","keep_inventory","table_count","deaths"))if(!actual.get(name).equals(expected.get(name)))throw new IllegalStateException("Saved respawn state differs: "+name);
+        if(s.diamonds()<expected.get("diamond_count").getAsInt())throw new IllegalStateException("Saved pickup missing");
+        verifyDrops(s);if(count(c.player,Items.DIAMOND)!=s.diamonds())return;
+        if(!tableMatches(c,s))throw new IllegalStateException("Saved construction missing");
         if(!movement.evidence(c).get("resume_position_restored").getAsBoolean()||!images.containsKey("resumed"))return;
         validateImage("resumed","none");preserved=dropped=rendered=resumed=true;complete(c,true,null);
     }
     private void verifyDrops(State s){
-        if(s.drops().size()!=1)throw new IllegalStateException("Death drop entity count differs: "+state(s));
+        // Yarn 1.21.1 ItemEntity.onPlayerCollision 60..100 inserts the
+        // stack, discards the emptied entity and awards PICKED_UP. Random
+        // scatter can put it on the walk back or within reach on reload.
+        if(s.alive()&&dropId!=null&&s.diamonds()==3&&s.pickups()==3&&s.drops().isEmpty())return;
+        if(s.diamonds()!=0||s.pickups()!=0||s.drops().size()!=1)throw new IllegalStateException("Death drop or pickup differs: "+state(s));
         var d=s.drops().getFirst();if(!d.item().equals("minecraft:diamond")||d.count()!=3)throw new IllegalStateException("Death drop stack differs");
         if(dropId==null)dropId=d.id();else if(!dropId.equals(d.id()))throw new IllegalStateException("Death drop identity changed");
     }
@@ -249,7 +256,7 @@ public final class GameplayRespawnFixture {
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);var w=server.getOverworld();
         if(!server.isOnThread()||p==null||p.getWorld()!=w||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Respawn server ownership changed");
         var drops=new ArrayList<Drop>();for(var e:w.getEntitiesByClass(ItemEntity.class,box(),e->!e.isRemoved()&&!e.getStack().isEmpty()))drops.add(new Drop(e.getUuid(),Registries.ITEM.getId(e.getStack().getItem()).toString(),e.getStack().getCount(),e.getPos()));
-        observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p,p.interactionManager.getGameMode().getName(),p.getPos(),p.getVelocity().horizontalLengthSquared(),p.getHealth(),p.getHungerManager().getFoodLevel(),p.isAlive(),w.getGameRules().getBoolean(GameRules.KEEP_INVENTORY),count(p,Items.DIAMOND),count(p,Items.CRAFTING_TABLE),p.getStatHandler().getStat(Stats.CUSTOM,Stats.DEATHS),GameplayBlocks.stateName(w.getBlockState(base)),List.copyOf(drops)));
+        observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p,p.interactionManager.getGameMode().getName(),p.getPos(),p.getVelocity().horizontalLengthSquared(),p.getHealth(),p.getHungerManager().getFoodLevel(),p.isAlive(),w.getGameRules().getBoolean(GameRules.KEEP_INVENTORY),count(p,Items.DIAMOND),p.getStatHandler().getStat(Stats.PICKED_UP,Items.DIAMOND),count(p,Items.CRAFTING_TABLE),p.getStatHandler().getStat(Stats.CUSTOM,Stats.DEATHS),GameplayBlocks.stateName(w.getBlockState(base)),List.copyOf(drops)));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     static ButtonWidget respawnButton(MinecraftClient c){
         if(!(c.currentScreen instanceof DeathScreen screen))return null;String label=Text.translatable("deathScreen.respawn").getString();
@@ -295,7 +302,7 @@ public final class GameplayRespawnFixture {
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private JsonObject position(){var j=new JsonObject();j.addProperty("x",base.getX());j.addProperty("y",base.getY());j.addProperty("z",base.getZ());return j;}
     private static JsonObject state(State s){
-        var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("food",s.food());j.addProperty("alive",s.alive());j.addProperty("keep_inventory",s.keepInventory());j.addProperty("diamond_count",s.diamonds());j.addProperty("table_count",s.tables());j.addProperty("deaths",s.deaths());j.addProperty("block",s.block());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));
+        var j=new JsonObject();if(s==null)return j;j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("food",s.food());j.addProperty("alive",s.alive());j.addProperty("keep_inventory",s.keepInventory());j.addProperty("diamond_count",s.diamonds());j.addProperty("diamond_pickups",s.pickups());j.addProperty("table_count",s.tables());j.addProperty("deaths",s.deaths());j.addProperty("block",s.block());j.addProperty("server_tick",s.tick());j.add("position",vector(s.position()));
         var a=new JsonArray();for(var d:s.drops()){var p=new JsonObject();p.addProperty("id",d.id().toString());p.addProperty("item",d.item());p.addProperty("count",d.count());p.add("position",vector(d.position()));a.add(p);}j.add("drops",a);return j;
     }
     private void complete(MinecraftClient c,boolean passed,String error){
