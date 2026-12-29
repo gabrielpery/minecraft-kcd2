@@ -1909,8 +1909,8 @@ the required posed camera and holds gliding instead. Equip it in the chest slot,
 Survival, jump from a ledge and press **Space** again while airborne. Mouse look
 steers vanilla flight. Right-click a firework rocket in the main hand to boost;
 Minecraft owns consumption, acceleration, durability, landing and damage.
-Rockets with explosion components retain vanilla self-damage. Crossbow-fired
-fireworks are a separate feature and remain unsupported.
+Rockets with explosion components retain vanilla self-damage. See
+[crossbow rockets](#crossbow-rockets) for using fireworks as ammunition.
 
 Inventory, chat or lost input/view authority hold a glide in place. Closing the
 screen or restoring authority resumes it. This bridge-specific hold prevents
@@ -3005,8 +3005,29 @@ an arrow. Vanilla owns Quick Charge timing, Multishot arrows, ammunition,
 durability and the charged item component. Partial loading cancels when inventory
 opens or authority is lost. A loaded crossbow remains loaded through inventory
 and fires only on a later click. The input path waits for authoritative charge
-consumption before accepting another shot. Firework ammunition and
-Piercing levels above IV are refused before charge or ammo is consumed.
+consumption before accepting another shot. The bridge refuses Piercing
+levels above IV, mixed ammunition and oversized loads before firing.
+
+#### Crossbow rockets
+
+Put a rocket in your offhand and hold a crossbow in your main hand.
+Hold right-click to draw, release to load and right-click again to fire.
+Multishot loads three rockets from one item. A star gives the rocket a
+damaging burst. Firing at a nearby wall can hurt you in Survival. Plain
+rockets stop at a wall until their fuse expires and cause no blast damage.
+
+The bridge checks each segment against native scenery, actors, Minecraft
+blocks and captured ground before moving the rocket. Only a crossbow
+shot can authorize a burst along its last verified segment. Each star
+count from one through seven uses the five-metre vanilla radius. A ray
+to the feet or to half-height must be clear in both worlds. KCD2 checks
+the actor, cover and maximum possible damage again before applying a hit.
+Minecraft handles the fuse, damage, sound and particles. Elytra boosters
+stay on their separate vanilla path.
+
+`Test-GameplayCrossbowRockets.ps1` covers a loaded shot, a wall, an
+occluded target, a plain rocket, duration III and Survival Multishot.
+It runs Minecraft with a simulated host. Live KCD2 acceptance is pending.
 
 #### Crowded targets
 
@@ -3062,11 +3083,13 @@ scenery or changes physical collision positions. Contact/removal immediately end
 playback. This reduces jumps, but native round trips still slow flight: the latest
 automatic coupled run averaged136ms per request and recorded32 intermediate
 render frames. Vanilla flight speed and subjective smoothness are not yet proven.
-Limits are 16 active flights, 4 metres per segment, 64 metres of cumulative travel
-and 10 seconds per flight, with 64 retained arrow records. Existing embedded arrows retain vanilla aging, save
+The queue carries 16 flight requests at once. The ordinary flight limits
+are 4 metres per segment, 64 metres of cumulative travel and 10 seconds.
+Crossbow rockets can travel up to 96 metres to accommodate flight duration III.
+Existing embedded arrows retain vanilla aging, save
 and pickup. Standard bow arrows are covered by live checks. Standard, spectral
 and tipped crossbow arrows share the collision path; spectral/tipped effects are
-not transferred to native NPCs. Crossbow fireworks remain unsupported.
+not transferred to native NPCs.
 Incoming events keep their original source timestamps and identities through
 acknowledgement. The log transport adds delay (roughly0.6–1s in current live hits);
 it does not reset vanilla hurt cooldowns. Death/respawn discards old-life pending

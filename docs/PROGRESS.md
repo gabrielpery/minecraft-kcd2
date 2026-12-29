@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-29
 
+## Crossbow fireworks
+
+Six trigger pulls launched eight rockets, including a Multishot volley.
+One plain rocket expired against the wall. The seven explosive ones
+produced three acknowledged hits and a blocked target. Duration III
+travelled 44 ticks before expiring. The Survival volley consumed one rocket,
+used nine durability and took the nearby player from 20 to 16.66 health.
+
+The [range check](GAMEPLAY_SESSION.md#crossbow-rockets) captured flight
+and explosion particles from the Minecraft client. Replaying all 67
+messages through the PowerShell, Lua and Java layers gave 58 traces,
+seven preparations, two commits and the same three hits. Five empty
+sweeps needed no commit. KCD2 APIs were simulated. Live rocket damage,
+flight visibility and the living-body mask for Piercing still need the
+paired environment.
+
 ## Crowded targets and falling arrows
 
 A 65th arrow could end the session while older shafts were still embedded.

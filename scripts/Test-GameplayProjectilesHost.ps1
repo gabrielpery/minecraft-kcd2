@@ -198,16 +198,55 @@ function New-PiercingTarget([int]$Token){
 function New-PiercingOutcome([int]$Token){
     [pscustomobject]@{actor_token=$Token;result='damaged';reason='';before=100.;after=75.}
 }
-function New-PiercingDocument([string]$Name){
+function New-ProfiledProjectileDocument([string]$Name){
     $doc=[ordered]@{}
     foreach($key in $script:document.Keys){$doc[$key]=$script:document[$key]}
     $doc.seq=1;$doc.utc_ms=$now
     $doc.request=[ordered]@{operation='trace';profile=$Name;projectile='5'*32;segment=1;from=@{x=120.;y=2040.;z=57.6};to=@{x=120.;y=2043.;z=57.6};actor_token=0;damage_mc=0.;damage_fraction=0.}
     return $doc
 }
+function Test-RocketTrace{
+    $s=New-GameplayProjectilesState $id $dir
+    $document=New-ProfiledProjectileDocument 'rocket';$request=$document.request;$rocket=$request.projectile
+    foreach($step in 1.4499,1.7501,3.){$request.to.y=2040.+$step;Refuse-RequestFile}
+    foreach($step in 1.45,1.75){
+        $request.to.y=2040.+$step;Write-Request
+        Require ((Read-GameplayProjectileRequest $file $id $now).request.profile -ceq 'rocket') 'Valid rocket step rejected.'
+    }
+    $request.to.y=2041.6
+    foreach($bad in 'Rocket','rocket1',"rocket$([char]10)","roc$([char]0)ket",'rocket '){$request.profile=$bad;Refuse-RequestFile}
+    $request.profile='rocket';$request.motion=@{x=0.;y=0.;z=0.};Refuse-RequestFile;$request.Remove('motion')
+    $request.firework_stars=1;Refuse-RequestFile;$request.Remove('firework_stars')
+    $request.targets=@();Refuse-RequestFile;$request.Remove('targets')
+    Write-Request
+    Require ((Get-GameplayProjectileCommands $s $now).Equals("MineCome.GameplayProjectileTrace('$($id.Run)',1,'$rocket',1,120,2040,57.6,120,2041.6,57.6,'rocket')")) 'Rocket launch command differs.'
+    $clear=Receipt;$clear.contact.y=$request.to.y;Accept-GameplayProjectileReceipt $s $clear ($now+1)
+    $document.seq=2;$request.segment=2;$request.from.y=2041.6;$request.to.y=2043.2
+    foreach($other in 'throw','pierce1'){$request.profile=$other;Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+2)}}
+    $request.Remove('profile');Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+2)}
+    $request.profile='rocket';Write-Request
+    Require ((Get-GameplayProjectileCommands $s ($now+2)).EndsWith(",2,120,2041.6,57.6,120,2043.2,57.6,'rocket')")) 'Rocket continuation lost its profile.'
+    Require ((Get-GameplayProjectileCommands $s ($now+3)) -ceq '' -and [Math]::Abs($s.Trajectories[$rocket].Distance-3.2) -lt 1e-8) 'Rocket duplicate spent distance twice.'
+    $actor=New-ActorContact;Accept-GameplayProjectileReceipt $s $actor ($now+4)
+    Require (!$s.TraceGrants.Count -and !$s.Trajectories[$rocket].Open -and $s.LastReply.reply.result -ceq 'actor') 'Rocket actor granted direct damage.'
+    $document.seq=3;$request.operation='impact';$request.actor_token=1;$request.damage_mc=5.;$request.damage_fraction=.25
+    Refuse-RequestFile;$request.Remove('profile');Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+5)}
+    $request.operation='trace';$request.actor_token=0;$request.damage_mc=0.;$request.damage_fraction=0.;$request.segment=1
+    $request.profile='rocket';Write-Request;Refuses {Get-GameplayProjectileCommands $s ($now+5)}
+    $request.projectile='6'*32;Write-Request;$null=Get-GameplayProjectileCommands $s ($now+5)
+    $clear=Receipt;$clear.contact.y=$request.to.y;Accept-GameplayProjectileReceipt $s $clear ($now+6)
+    $track=$s.Trajectories[$request.projectile];$track.Distance=94.4 # final full step at the flight distance limit
+    $document.seq=4;$request.segment=2;$request.from.y=2043.2;$request.to.y=2044.8;Write-Request
+    $null=Get-GameplayProjectileCommands $s ($now+7)
+    $clear=Receipt;$clear.contact.y=$request.to.y;Accept-GameplayProjectileReceipt $s $clear ($now+8)
+    $document.seq=5;$request.segment=3;$request.from.y=2044.8;$request.to.y=2046.4;Write-Request
+    Refuses {Get-GameplayProjectileCommands $s ($now+9)}
+    Require ($track.Open -and $track.Next -eq 3 -and $s.Requests -eq 4) 'Invalid rocket continuation consumed the last valid segment.'
+    Stop-GameplayProjectilesHost $s
+}
 function Test-PiercingGrant{
     $s=New-GameplayProjectilesState $id $dir
-    $document=New-PiercingDocument 'pierce1';$request=$document.request;$bolt=$request.projectile
+    $document=New-ProfiledProjectileDocument 'pierce1';$request=$document.request;$bolt=$request.projectile
     foreach($bad in 'pierce0','pierce5','pierce01','Pierce1','pierce1 ',"pierce1$([char]10)","pierce$([char]0)1","pierce1');"){
         $request.profile=$bad;Refuse-RequestFile
     }
@@ -288,7 +327,7 @@ function Test-PiercingGrant{
 }
 function Test-PiercingEnd{
     $s=New-GameplayProjectilesState $id $dir
-    $document=New-PiercingDocument 'pierce4';$request=$document.request;$bolt=$request.projectile
+    $document=New-ProfiledProjectileDocument 'pierce4';$request=$document.request;$bolt=$request.projectile
     Write-Request;$null=Get-GameplayProjectileCommands $s $now
     $trace=New-PiercingTrace (1..6)
     Accept-GameplayProjectileReceipt $s $trace ($now+1)
@@ -436,7 +475,8 @@ try{
  Test-GameplayProjectileRetirement
  Test-PiercingGrant
  Test-PiercingEnd
- "PASS projectile host: $checks strict identity/payload/profile/motion/immutability/ack/contact/Piercing/damage/cleanup checks (no game/network)"
+ Test-RocketTrace
+ "PASS projectile host: $checks strict identity/payload/profile/motion/immutability/ack/contact/Piercing/rocket/damage/cleanup checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-projectiles-*'){throw 'Unexpected projectile test cleanup directory.'}

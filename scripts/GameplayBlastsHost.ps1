@@ -1,5 +1,12 @@
 #Requires -Version 7.3
-# Immutable owned-TNT prepare/commit on the existing guarded console owner.
+# Immutable owned TNT and crossbow rocket blasts on the guarded console owner.
+function Assert-GameplayBlastProfile($Value,$Expected=$null){
+    $stars=$Value.PSObject.Properties['firework_stars']
+    if(!(Test-GameplayCombatNumber $Value.power) -or
+       ($stars -and ($Value.power -ne 2.5 -or !(Test-GameplayCombatInteger $stars.Value 1 7))) -or
+       (!$stars -and $Value.power -ne 4)){throw 'Invalid blast power or firework stars.'}
+    if($Expected -and ($Value.power -ne $Expected.power -or ($stars -and $stars.Value -ne $Expected.firework_stars))){throw 'Blast profile changed.'}
+}
 function Read-GameplayBlastRequest([string]$Path,$Identity,[long]$Now){
     $json=Read-GameplayCombatText $Path
     if($null -eq $json){return $null}
@@ -10,20 +17,30 @@ function ConvertFrom-GameplayBlastRequest([string]$json,$Identity,[long]$Now){
     try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
     $v=$json|ConvertFrom-Json -Depth 8 -NoEnumerate
     Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','request')
-    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_blasts_guest_v1' -or $v.run -cne $Identity.Run -or $v.world_id -cne $Identity.WorldId -or
-        -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_pid -ne $Identity.Pid -or $v.target_start_filetime -isnot [string] -or $v.target_start_filetime -cne $Identity.Start -or
-        $v.patch_run -cne $Identity.PatchRun -or $v.patch_sha256 -cne $Identity.PatchHash){throw 'Blast request identity differs.'}
+    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -isnot [string] -or !$v.kind.Equals('minecome_gameplay_blasts_guest_v1') -or
+        $v.run -isnot [string] -or !$v.run.Equals($Identity.Run) -or $v.world_id -isnot [string] -or !$v.world_id.Equals($Identity.WorldId) -or
+        -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_pid -ne $Identity.Pid -or $v.target_start_filetime -isnot [string] -or !$v.target_start_filetime.Equals($Identity.Start) -or
+        $v.patch_run -isnot [string] -or !$v.patch_run.Equals($Identity.PatchRun) -or $v.patch_sha256 -isnot [string] -or !$v.patch_sha256.Equals($Identity.PatchHash)){throw 'Blast request identity differs.'}
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50))){throw 'Blast request sequence/clock invalid.'}
-    $r=$v.request;Assert-GameplayCombatKeys $r @('operation','explosion','owner','prepare_seq','center','power','targets')
-    if($r.operation -cnotin @('prepare','commit') -or $r.explosion -isnot [string] -or $r.explosion -cnotmatch '^[0-9a-f]{32}$' -or $r.owner -isnot [string] -or $r.owner -cnotmatch '^[0-9a-f]{32}$' -or
-        -not(Test-GameplayCombatInteger $r.prepare_seq 0 10000000) -or -not(Test-GameplayCombatNumber $r.power) -or $r.power -ne 4 -or $r.targets -isnot [Array] -or $r.targets.Count -gt 8){throw 'Blast payload invalid.'}
+    $r=$v.request;$keys=@('operation','explosion','owner','prepare_seq','center','power','targets')
+    if($r.PSObject.Properties['firework_stars']){$keys+='firework_stars'}
+    Assert-GameplayCombatKeys $r $keys
+    Assert-GameplayBlastProfile $r
+    if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:prepare|commit)\z' -or $r.explosion -isnot [string] -or $r.explosion -cnotmatch '\A[0-9a-f]{32}\z' -or $r.owner -isnot [string] -or $r.owner -cnotmatch '\A[0-9a-f]{32}\z' -or
+        -not(Test-GameplayCombatInteger $r.prepare_seq 0 10000000) -or $r.targets -isnot [Array] -or $r.targets.Count -gt 8){throw 'Blast payload invalid.'}
     Assert-GameplayProjectilePoint $r.center
     if(($r.operation -ceq 'prepare' -and ($r.prepare_seq -ne 0 -or $r.targets.Count -ne 0)) -or ($r.operation -ceq 'commit' -and $r.prepare_seq -lt 1)){throw 'Blast phase payload differs.'}
     $seen=[Collections.Generic.HashSet[long]]::new()
+    # Yarn 1.21.1+build.3 FireworkRocketEntity.explode, inspected in
+    # runtime/evidence/latency-20261229/FireworkRocketEntity.txt. Native
+    # code independently checks the detonation sweep and distance falloff.
+    $limit=if($r.power -eq 2.5){5+2*$r.firework_stars}else{1000}
     foreach($target in $r.targets){
         Assert-GameplayCombatKeys $target @('actor_token','damage_mc','damage_fraction')
-        if(-not(Test-GameplayCombatToken $target.actor_token) -or -not $seen.Add([long]$target.actor_token) -or -not(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt 1000 -or
-            -not(Test-GameplayCombatNumber $target.damage_fraction) -or $target.damage_fraction -le 0 -or $target.damage_fraction -gt 50 -or [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt .00001){throw 'Blast target damage invalid.'}
+        if(-not(Test-GameplayCombatToken $target.actor_token) -or -not $seen.Add([long]$target.actor_token) -or -not(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt $limit -or
+            -not(Test-GameplayCombatNumber $target.damage_fraction) -or $target.damage_fraction -le 0 -or $target.damage_fraction -gt $limit/20 -or
+            [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt .00001 -or
+            ($r.power -eq 2.5 -and [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt 1e-7*$target.damage_fraction)){throw 'Blast target damage invalid.'}
     }
     return $v
 }
@@ -53,6 +70,7 @@ function Get-GameplayBlastCommands($State,[long]$Now){
     }else{
         $grant=$State.Grants[$r.explosion]
         if(-not $grant -or $grant.Reply.prepare_seq -ne $r.prepare_seq -or $grant.Reply.owner -cne $r.owner){throw 'Blast has no matching native prepare grant.'}
+        Assert-GameplayBlastProfile $r $grant.Reply
         foreach($axis in @('x','y','z')){if($grant.Reply.center.$axis -ne $r.center.$axis){throw 'Prepared blast centre changed.'}}
         foreach($target in $r.targets){if(@($grant.Reply.actors|Where-Object token -EQ $target.actor_token).Count -ne 1){throw 'Blast target lacks prepared native actor.'}}
         $State.Grants.Remove($r.explosion)
@@ -60,34 +78,52 @@ function Get-GameplayBlastCommands($State,[long]$Now){
     $State.Owner=$r.owner;$State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
     $State.LastPacket=New-GameplayCombatPacket $text $v
     $center=@($r.center.x,$r.center.y,$r.center.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)};$xyz=[string]::Join(',',$center);$run=$State.Identity.Run
-    if($r.operation -ceq 'prepare'){return "MineCome.GameplayBlastPrepare('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$xyz,4,1)"}
+    $power='4';$suffix=''
+    if($r.power -eq 2.5){$power='2.5';$suffix=",$([int]$r.firework_stars)"}
+    if($r.operation -ceq 'prepare'){return "MineCome.GameplayBlastPrepare('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$xyz,$power,1$suffix)"}
     $rows=@($r.targets|ForEach-Object {[string]$_.actor_token+':'+([double]$_.damage_fraction).ToString('R',[Globalization.CultureInfo]::InvariantCulture)})
-    return "MineCome.GameplayBlastCommit('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$($r.prepare_seq),$xyz,4,'$([string]::Join(';',$rows))')"
+    return "MineCome.GameplayBlastCommit('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$($r.prepare_seq),$xyz,$power,'$([string]::Join(';',$rows))'$suffix)"
 }
-function Assert-GameplayBlastActor($Actor){
+function Assert-GameplayBlastActor($Actor,[bool]$Rocket=$false){
     Assert-GameplayCombatKeys $Actor @('token','x','y','z','width','height','health','max_health','alive','exposure')
     if(-not(Test-GameplayCombatToken $Actor.token) -or $Actor.alive -isnot [bool] -or -not $Actor.alive){throw 'Prepared blast actor identity invalid.'}
     foreach($field in @('x','y','z','width','height','health','max_health')){if(-not(Test-GameplayCombatNumber $Actor.$field)){throw 'Prepared blast actor number invalid.'}}
     if([Math]::Abs($Actor.x) -ge 10000000 -or [Math]::Abs($Actor.y) -ge 10000000 -or [Math]::Abs($Actor.z) -ge 10000000 -or $Actor.width -lt .05 -or $Actor.width -gt 4 -or $Actor.height -lt .05 -or $Actor.height -gt 5 -or
-        $Actor.health -le 0 -or $Actor.health -gt $Actor.max_health -or $Actor.max_health -le 0 -or $Actor.max_health -gt 1000000 -or $Actor.exposure -isnot [string] -or $Actor.exposure -cnotmatch '^[01]{1,128}$'){throw 'Prepared blast actor bounds invalid.'}
+        $Actor.health -le 0 -or $Actor.health -gt $Actor.max_health -or $Actor.max_health -le 0 -or $Actor.max_health -gt 1000000 -or $Actor.exposure -isnot [string] -or $Actor.exposure -cnotmatch '\A[01]{1,128}\z'){throw 'Prepared blast actor bounds invalid.'}
+    if($Rocket){
+        # Visibility at feet and half-height. A fully hidden actor has no grant.
+        if($Actor.exposure -cnotin '01','10','11'){throw 'Rocket exposure missing or fully occluded.'}
+        return
+    }
     $dx=1/(2*[double][float]$Actor.width+1);$dy=1/(2*[double][float]$Actor.height+1);$nx=0;$ny=0
     for($x=0.;$x -le 1;$x+=$dx){$nx++};for($y=0.;$y -le 1;$y+=$dy){$ny++}
     if($Actor.exposure.Length -ne $nx*$ny*$nx){throw 'Prepared blast exposure lattice differs.'}
 }
 function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
+    $keys=@('schema','run','event','active','seq','explosion','owner','prepare_seq','center','power','result','reason','actors','outcomes')
+    foreach($name in 'firework_stars','timers_cancelled','lock_policy_active','lock_policy_restored','hit_ack'){
+        if($Receipt.PSObject.Properties[$name]){$keys+=$name}
+    }
+    Assert-GameplayCombatKeys $Receipt $keys
+    if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
+       $Receipt.event -isnot [string] -or $Receipt.owner -isnot [string] -or $Receipt.explosion -isnot [string] -or
+       !(Test-GameplayCombatInteger $Receipt.seq 1 10000000)){throw 'Blast acknowledgement identity differs.'}
     $canonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
     if($State.Stopped -and $State.AbandonedRequest){
         $abandoned=$State.AbandonedRequest;$r=$abandoned.request
-        if($Receipt.schema -ne 1 -or $Receipt.run -cne $State.Identity.Run -or $Receipt.seq -ne $abandoned.seq -or $Receipt.explosion -cne $r.explosion -or $Receipt.owner -cne $r.owner -or
-            $Receipt.event -cne ('blast_'+$r.operation) -or ($State.AbandonedReceiptCanonical -and $State.AbandonedReceiptCanonical -cne $canonical)){throw 'Late blast acknowledgement differs.'}
+        Assert-GameplayBlastProfile $Receipt $r
+        if($Receipt.seq -ne $abandoned.seq -or !$Receipt.explosion.Equals($r.explosion) -or !$Receipt.owner.Equals($r.owner) -or
+            !$Receipt.event.Equals('blast_'+$r.operation) -or ($State.AbandonedReceiptCanonical -and !$State.AbandonedReceiptCanonical.Equals($canonical))){throw 'Late blast acknowledgement differs.'}
         $State.AbandonedReceipt=$Receipt;$State.AbandonedReceiptCanonical=$canonical;return
     }
-    if(-not $State.Pending){if($State.LastReceiptCanonical -ceq $canonical){return};throw 'Unexpected blast acknowledgement.'}
+    if(-not $State.Pending){if($State.LastReceiptCanonical.Equals($canonical)){return};throw 'Unexpected blast acknowledgement.'}
     $pending=$State.Pending;$r=$pending.request;$prepare=if($r.operation -ceq 'prepare'){$pending.seq}else{$r.prepare_seq}
-    if($State.Stopped -or $Now-$State.PendingSinceUtcMs -gt 1500 -or -not(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -cne $State.Identity.Run -or $Receipt.active -isnot [bool] -or -not $Receipt.active -or
-        $Receipt.event -cne ('blast_'+$r.operation) -or -not(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or $Receipt.seq -ne $pending.seq -or $Receipt.explosion -cne $r.explosion -or $Receipt.owner -cne $r.owner -or
-        -not(Test-GameplayCombatInteger $Receipt.prepare_seq 1 10000000) -or $Receipt.prepare_seq -ne $prepare -or -not(Test-GameplayCombatNumber $Receipt.power) -or $Receipt.power -ne 4 -or
-        $Receipt.reason -isnot [string] -or $Receipt.reason -cnotmatch '^[a-z_]{0,80}$' -or $Receipt.actors -isnot [Array] -or $Receipt.outcomes -isnot [Array]){throw 'Blast acknowledgement identity differs.'}
+    Assert-GameplayBlastProfile $Receipt $r
+    $rocket=$r.power -eq 2.5
+    if($State.Stopped -or $Now-$State.PendingSinceUtcMs -gt 1500 -or $Receipt.active -isnot [bool] -or -not $Receipt.active -or
+        !$Receipt.event.Equals('blast_'+$r.operation) -or $Receipt.seq -ne $pending.seq -or !$Receipt.explosion.Equals($r.explosion) -or !$Receipt.owner.Equals($r.owner) -or
+        -not(Test-GameplayCombatInteger $Receipt.prepare_seq 1 10000000) -or $Receipt.prepare_seq -ne $prepare -or
+        $Receipt.reason -isnot [string] -or $Receipt.reason -cnotmatch '\A[a-z_]{0,80}\z' -or $Receipt.actors -isnot [Array] -or $Receipt.outcomes -isnot [Array]){throw 'Blast acknowledgement identity differs.'}
     Assert-GameplayProjectilePoint $Receipt.center
     foreach($axis in @('x','y','z')){
         # The console parses numeric arguments as binary32; Lua then emits
@@ -97,18 +133,19 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
         $tolerance=if($expected -eq 0){0.}else{.5*[Math]::Pow(10,[Math]::Floor([Math]::Log10([Math]::Abs($expected)))-11)+[Math]::Abs($expected)*2.220446049250313e-16}
         if([Math]::Abs($Receipt.center.$axis-$expected) -gt $tolerance){throw 'Blast acknowledgement centre differs.'}
     }
-    $validResults=if($r.operation -ceq 'prepare'){'prepared','empty','rejected'}else{'applied','rejected'}
-    if($Receipt.result -isnot [string] -or $Receipt.result -cnotin $validResults -or ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason)){throw 'Blast result differs.'}
+    $validResults=if($r.operation -ceq 'prepare'){'\A(?:prepared|empty|rejected)\z'}else{'\A(?:applied|rejected)\z'}
+    if($Receipt.result -isnot [string] -or $Receipt.result -cnotmatch $validResults -or ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason)){throw 'Blast result differs.'}
     if($Receipt.result -cin 'empty','rejected'){if($Receipt.actors.Count -or $Receipt.outcomes.Count){throw 'Empty or rejected blast carried effects.'}}
     elseif($r.operation -ceq 'prepare'){
         if($Receipt.actors.Count -gt 8 -or $Receipt.outcomes.Count){throw 'Blast prepare counts differ.'};$seen=[Collections.Generic.HashSet[long]]::new()
-        foreach($actor in $Receipt.actors){Assert-GameplayBlastActor $actor;if(-not $seen.Add([long]$actor.token)){throw 'Blast actor duplicated.'}
-            if([Math]::Sqrt([Math]::Pow($actor.x-$r.center.x,2)+[Math]::Pow($actor.y-$r.center.y,2)+[Math]::Pow($actor.z-$r.center.z,2)) -gt 8.00001){throw 'Prepared blast actor outside radius.'}}
+        $center=if($rocket){$Receipt.center}else{$r.center}
+        foreach($actor in $Receipt.actors){Assert-GameplayBlastActor $actor $rocket;if(-not $seen.Add([long]$actor.token)){throw 'Blast actor duplicated.'}
+            if([Math]::Sqrt([Math]::Pow($actor.x-$center.x,2)+[Math]::Pow($actor.y-$center.y,2)+[Math]::Pow($actor.z-$center.z,2)) -gt 2*$r.power+.00001){throw 'Prepared blast actor outside radius.'}}
     }else{
         if($Receipt.actors.Count -or $Receipt.outcomes.Count -ne $r.targets.Count){throw 'Blast commit count differs.'}
         for($i=0;$i -lt $r.targets.Count;$i++){$outcome=$Receipt.outcomes[$i];Assert-GameplayCombatKeys $outcome @('actor_token','result','reason','before','after')
-            if(-not(Test-GameplayCombatToken $outcome.actor_token) -or $outcome.actor_token -ne $r.targets[$i].actor_token -or $outcome.result -cnotin @('damaged','no_damage','rejected') -or
-                $outcome.reason -isnot [string] -or $outcome.reason -cnotmatch '^[a-z_]{0,80}$' -or ($outcome.result -ceq 'rejected' -and -not $outcome.reason) -or ($outcome.result -cne 'rejected' -and $outcome.reason)){throw 'Blast outcome identity differs.'}
+            if(-not(Test-GameplayCombatToken $outcome.actor_token) -or $outcome.actor_token -ne $r.targets[$i].actor_token -or $outcome.result -isnot [string] -or $outcome.result -cnotmatch '\A(?:damaged|no_damage|rejected)\z' -or
+                $outcome.reason -isnot [string] -or $outcome.reason -cnotmatch '\A[a-z_]{0,80}\z' -or ($outcome.result -ceq 'rejected' -and -not $outcome.reason) -or ($outcome.result -cne 'rejected' -and $outcome.reason)){throw 'Blast outcome identity differs.'}
             foreach($hp in @($outcome.before,$outcome.after)){if($null -ne $hp -and (-not(Test-GameplayCombatNumber $hp) -or $hp -lt 0 -or $hp -gt 1000000)){throw 'Blast health outcome invalid.'}}
             if($outcome.result -cne 'rejected'){
                 if($null -eq $outcome.before -or $null -eq $outcome.after -or $outcome.after -gt $outcome.before -or ($outcome.result -ceq 'damaged' -and $outcome.after -ge $outcome.before) -or ($outcome.result -ceq 'no_damage' -and $outcome.after -ne $outcome.before)){throw 'Blast damage result differs.'}
@@ -116,6 +153,7 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
         }
     }
     $reply=[ordered]@{operation=$r.operation;explosion=$r.explosion;owner=$r.owner;prepare_seq=$prepare;center=$r.center;power=4;result=$Receipt.result;reason=$Receipt.reason;actors=$Receipt.actors;outcomes=$Receipt.outcomes}
+    if($rocket){$reply.power=2.5;$reply.firework_stars=[int]$r.firework_stars}
     $id=$State.Identity;$value=[ordered]@{schema=1;kind='minecome_gameplay_blasts_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=$pending.seq;utc_ms=$Now;request_utc_ms=$pending.utc_ms;reply=$reply}
     $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false;$json=$value|ConvertTo-Json -Depth 8 -Compress
     [IO.File]::WriteAllText($temp,$json,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile

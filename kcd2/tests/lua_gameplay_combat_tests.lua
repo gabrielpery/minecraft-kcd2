@@ -557,6 +557,180 @@ local function commit(seq,rows,id)return MineCome.GameplayBlastCommit(run,seq or
 local function blast_receipt(event,result)
  local line=logs[#logs];require_true(line:match('"event":"'..event..'"') and line:match('"result":"'..result..'"'),'blast receipt differs: '..line);return line
 end
+-- A crossbow rocket can only spend its final swept segment once. Neither
+-- retirement nor a terminal hit can grant a direct projectile setter.
+do
+ local function launch(seq,segment,from,to,...)
+  return MineCome.GameplayProjectileTrace(run,seq or 1,arrow,segment or 1,0,from or 0,1.45,0,to or 1.6,1.45,'rocket',...)
+ end
+ local function prime(seq,y,stars,x)
+  return MineCome.GameplayBlastPrepare(run,seq or 1,arrow,owner,x or 0,y or 1.6,1.45,2.5,1,stars or 3)
+ end
+ local function detonate(seq,packed,stars,y)
+  return MineCome.GameplayBlastCommit(run,seq or 2,arrow,owner,1,0,y or 1.6,1.45,2.5,packed or '1:0.2',stars or 3)
+ end
+ local function rocket_receipt(event,result,stars)
+  local line=blast_receipt('blast_'..event,result)
+  require_true(line:find('"event":"blast_'..event..'","result":"'..result..'"',1,true) and line:find('"power":2.5',1,true) and
+   line:find('"firework_stars":'..(stars or 3),1,true) and #line<4000,'wrong rocket blast receipt: '..line)
+  return line
+ end
+ local function retire()
+  require_true(MineCome.GameplayProjectileTrace(run,2,string.rep('e',32),1,0,0,1.45,0,1.6,1.45,'rocket',nil,nil,nil,arrow),'rocket retirement failed')
+  projectile_receipt('projectile_trace','clear')
+ end
+ entities={};before=damage_calls
+ for _,d in ipairs({1.449,1.45,1.75,1.751})do
+  start();launch(1,1,0,d);projectile_receipt('projectile_trace',d>=1.45 and d<=1.75 and 'clear' or 'rejected');finish()
+ end
+ start();launch(1,1,0,1.6,0,0,0);require_true(projectile_receipt('projectile_trace','rejected'):match('invalid_motion'),'rocket accepted launch motion');finish()
+ for _,angle in ipairs({-10,10,20})do
+  start();local theta=math.rad(angle)
+  MineCome.GameplayProjectileTrace(run,1,arrow,1,0,0,1.45,1.6*math.sin(theta),1.6*math.cos(theta),1.45,'rocket')
+  projectile_receipt('projectile_trace',angle==20 and 'rejected' or 'clear');finish()
+ end
+ start()
+ for i=1,64 do launch(i,i,(i-1)*1.5,i*1.5);projectile_receipt('projectile_trace','clear')end
+ launch(65,65,96,97.5);require_true(projectile_receipt('projectile_trace','rejected'):match('trajectory_changed'),'rocket exceeded 96m')
+ prime(1,96);rocket_receipt('prepare','rejected');finish()
+ for _,when in ipairs({'before','after'})do
+  start();launch();if when=='before'then retire()end
+  prime(1,1.6,7);local empty=rocket_receipt('prepare','empty',7)
+  require_true(MineCome._gameplay_combat.active.projectiles[arrow].done and not MineCome._gameplay_combat.active.rockets[arrow],'rocket segment retained after prepare')
+  if when=='after'then retire()end
+  require_true(prime(1,1.6,7) and logs[#logs]==empty and not prime(1,1.6,6),'changed empty rocket replay')
+  prime(2,1.6,7);rocket_receipt('prepare','rejected',7);detonate(3,'1:0.1',7);rocket_receipt('commit','rejected',7);finish()
+ end
+ for _,case in ipairs({'absent','ordinary','previous','stale','behind','beyond','offset','past_wall','rounded_wall','past_actor','direct','changed_profile'})do
+  entities={};start();local y,x=1.6,0
+  if case=='ordinary'then trace(1,nil,1,0,1.6)
+  elseif case~='absent'then
+   if case=='past_wall' or case=='rounded_wall'then ray_hits={{dist=.75,pos={x=0,y=case=='rounded_wall' and .76 or .75,z=1.45},normal={x=0,y=-1,z=0}}}
+   elseif case=='past_actor' or case=='direct'then entities={npc(1,1.2)}end
+   launch();ray_hits={}
+   if case=='previous'then launch(2,2,1.6,3.2);y=1.5
+   elseif case=='stale'then clock=clock+.95;launch();clock=clock+.051
+   elseif case=='behind'then y=-.001
+   elseif case=='beyond'then y=1.601
+   elseif case=='offset'then x=.031
+   elseif case=='past_wall' or case=='rounded_wall'then projectile_receipt('projectile_trace','scenery');y=.751
+   elseif case=='past_actor'then projectile_receipt('projectile_trace','actor');y=.601
+   elseif case=='direct'then impact(2);require_true(projectile_receipt('projectile_impact','rejected'):match('trace_only'),'rocket granted direct damage');y=.5
+   elseif case=='changed_profile'then trace(2,nil,2,1.6,3.2);projectile_receipt('projectile_trace','rejected')end
+  end
+  prime(1,y,3,x);rocket_receipt('prepare','rejected')
+  prime(2,case=='previous' and 2 or .5);rocket_receipt('prepare','rejected')
+  require_true(damage_calls==before,'illegal rocket sweep admitted: '..case);finish()
+ end
+ entities={};start();launch();launch(2,2,1.6,3.2);prime(1,2.3,1,.029);rocket_receipt('prepare','empty',1);finish()
+ start();ray_hits={{dist=.75,pos={x=0,y=.75,z=1.45},normal={x=0,y=-1,z=0}}};launch();ray_hits={};prime(1,.75);rocket_receipt('prepare','empty');finish()
+ -- Neither a TNT UUID nor a TNT grant can be relabelled as fireworks.
+ start();prepare();require_true(not blast_receipt('blast_prepare','prepared'):match('firework_stars'),'TNT wire changed')
+ launch();projectile_receipt('projectile_trace','rejected');detonate();rocket_receipt('commit','rejected');finish()
+ start();launch();prepare();require_true(not blast_receipt('blast_prepare','rejected'):match('firework_stars'),'rocket prepared as TNT');finish()
+ start();launch()
+ for _,bad in ipairs({0,8,1.5,'2'})do require_true(not prime(1,1.6,bad),'invalid stars admitted')end
+ require_true(not MineCome.GameplayBlastPrepare(run,1,arrow,owner,0,1.6,1.45,2.5,1) and
+  not MineCome.GameplayBlastPrepare(run,1,arrow,owner,0,1.6,1.45,4,1,1) and
+  not MineCome.GameplayBlastPrepare(run,1,arrow,owner,0,1.6,1.45,2.5,nil,1),'invalid rocket source fields admitted')
+ prime();rocket_receipt('prepare','empty');finish()
+ -- Horizontal feet at the launch height give exact distance fixtures.
+ -- The two rays point out from the same centre; a shield can hide either.
+ local function victim(id,d)
+  local v=npc(id,1.6+d)
+  function v:GetWorldBBox()return{x=self.pos.x-.3,y=self.pos.y-.3,z=1.45},{x=self.pos.x+.3,y=self.pos.y+.3,z=3.25}end
+  return v
+ end
+ local original_ray,original_sphere=Physics.RayWorldIntersection,System.GetEntitiesInSphere
+ local examining,cover,count=false,{},0
+ System.GetEntitiesInSphere=function(center,radius)
+  if examining then require_true(radius==5 and center.y==1.6,'rocket sphere radius or centre changed')end
+  return entities
+ end
+ Physics.RayWorldIntersection=function(origin,direction,maximum,mask,skip1,skip2,hits)
+  if not examining then return original_ray(origin,direction,maximum,mask,skip1,skip2,hits)end
+  count=count+1;local index=count%2==1 and 1 or 2
+  require_true(skip1==player.id and skip2 and mask==ent_all and origin.x==0 and origin.y==1.6 and origin.z==1.45 and
+   math.abs(direction.z-(index-1)*.9)<.000001,'invalid rocket LOS sample, origin or exclusions')
+  if on_ray then on_ray()end
+  local bits=cover[skip2] or '11'
+  if bits=='invalid'then return 16 end
+  if bits:sub(index,index)=='1'then return 0 end
+  local length=math.sqrt(direction.x^2+direction.y^2+direction.z^2)
+  hits[1]={dist=length*.5,pos={x=origin.x+direction.x*.5,y=origin.y+direction.y*.5,z=origin.z+direction.z*.5},normal={x=0,y=-1,z=0}}
+  return 1
+ end
+ local function begin_rocket(victims,shields)
+  examining=false;entities={};start();launch();projectile_receipt('projectile_trace','clear')
+  entities=victims;cover=shields or {};count=0;examining=true;before=damage_calls
+ end
+ local one,two,hidden,outside=victim(1,3.75),victim(2,1.8),victim(3,1),victim(4,5.001)
+ two.health=500;two.max_health=500
+ begin_rocket({outside,hidden,two,one,two},{[1]='01',[2]='10',[3]='00'})
+ prime();local prepared=rocket_receipt('prepare','prepared')
+ require_true(count==6 and prepared:find('"exposure":"01"',1,true) and prepared:find('"exposure":"10"',1,true) and
+  not prepared:find('"token":3',1,true) and not prepared:find('"exposure":"00"',1,true),'rocket exposure order, radius or hidden targets differ')
+ require_true(prime() and count==6 and not prime(1,1.6,4),'changed rocket prepare replay or repeated rays')
+ -- 3 stars produce 11 MC at the centre, 5.5 MC at 3.75m, and 8.8 at 1.8m.
+ local packed='1:0.275;2:0.44000001'
+ detonate(2,packed);local applied=rocket_receipt('commit','applied')
+ require_true(one.health==72.5 and math.abs(two.health-279.999995)<.000001 and hidden.health==100 and outside.health==100 and count==10 and damage_calls==before+2,'rocket falloff, cover recheck or native normalization wrong')
+ require_true(detonate(2,packed) and logs[#logs]==applied and not detonate(2,packed,4) and count==10,'rocket replay altered stars or exposure')
+ detonate(3,packed);rocket_receipt('commit','rejected');require_true(damage_calls==before+2,'double rocket damage');finish()
+ begin_rocket({hidden},{[3]='00'});prime();rocket_receipt('prepare','empty');require_true(count==2,'fully covered rocket victim not checked');finish()
+ begin_rocket({hidden},{[3]='invalid'});prime();rocket_receipt('prepare','rejected');prime(2);rocket_receipt('prepare','rejected');finish()
+ -- A terminal actor hit remains eligible at its true contact, without ever
+ -- granting the traditional weapon impact path.
+ examining=false;entities={npc(1,1.2)};start();launch();projectile_receipt('projectile_trace','actor')
+ prime(1,.6,1);rocket_receipt('prepare','prepared',1);detonate(2,'1:0.1',1,.6);rocket_receipt('commit','applied',1)
+ require_true(entities[1].health==90,'actor-contact rocket lost blast');finish()
+ for _,fault in ipairs({'falloff','base','radius','token','stars','center','owner','power','expired','moved','dead','replacement','cover','partial','bad_ray','during_ray','late_ray','setter'})do
+  one,two=victim(1,3.75),victim(2,fault=='radius' and 5 or 1.8)
+  begin_rocket({one,two});prime();rocket_receipt('prepare','prepared')
+  local reason;local targets='1:0.2'
+  if fault=='falloff'then targets='2:0.1;1:0.2751'
+  elseif fault=='base'then targets='1:0.55001'
+  elseif fault=='radius'then targets='2:0.001'
+  elseif fault=='token'then targets='1:0.1;3:0.1'
+  elseif fault=='expired'then clock=clock+1.001
+  elseif fault=='moved'then one.pos.y=one.pos.y+.2;reason='target_changed'
+  elseif fault=='dead'then one.dead=true;reason='target_changed'
+  elseif fault=='replacement'then entities[1]=victim(1,3.75);reason='target_changed'
+  elseif fault=='cover'then cover[1]='00';reason='occluded'
+  elseif fault=='partial'then cover[1]='10';reason='occluded'
+  elseif fault=='bad_ray'then cover[1]='invalid';reason='scenery_unknown'
+  elseif fault=='during_ray'then on_ray=function()entities[1]=victim(1,3.75)end;reason='target_changed'
+  elseif fault=='late_ray'then clock=clock+.99;on_ray=function()clock=clock+.01 end;reason='stale_explosion'
+  elseif fault=='setter'then reason='damage_unconfirmed';function one.soul:DealDamage(_,amount)damage_calls=damage_calls+1;one.health=one.health-amount;error('changed then failed')end end
+  if fault=='owner'then
+   require_true(not MineCome.GameplayBlastCommit(run,2,arrow,string.rep('d',32),1,0,1.6,1.45,2.5,targets,3),'rocket owner changed')
+  elseif fault=='power'then
+   MineCome.GameplayBlastCommit(run,2,arrow,owner,1,0,1.6,1.45,4,targets)
+   require_true(not blast_receipt('blast_commit','rejected'):match('firework_stars'),'TNT consumed rocket grant as TNT damage')
+  else
+   local stars=fault=='stars' and 4 or 3
+   detonate(2,targets,stars,fault=='center' and 1.59 or 1.6);on_ray=nil
+   local line=rocket_receipt('commit',reason and 'applied' or 'rejected',stars)
+   if reason then require_true(line:find('"reason":"'..reason..'"',1,true),'wrong rocket rejection: '..line)end
+   detonate(3);rocket_receipt('commit','rejected')
+  end
+  local ambiguous=fault=='setter'
+  require_true(one.health==(ambiguous and 80 or 100) and two.health==100 and damage_calls==before+(ambiguous and 1 or 0),'invalid rocket damage or replay: '..fault);finish()
+ end
+ require_true(not next(MineCome._gameplay_combat.last.rockets),'rocket sweeps retained after cleanup')
+ Physics.RayWorldIntersection=original_ray;System.GetEntitiesInSphere=original_sphere
+ -- At 3073.25 the nearest representable console centre can differ from
+ -- Minecraft's true Y by .00012207m. A whole float step must still fail.
+ MineCome.GameplayMovementCombatView=function()local v=view_get();v.origin.y=3072;return v end
+ for _,allowed in ipairs({true,false})do
+  entities={};start();launch(1,1,3072,3073.60009765625);projectile_receipt('projectile_trace','clear')
+  one=victim(1,3077-1.6);entities={one};prime(1,3073.25);rocket_receipt('prepare','prepared')
+  detonate(2,allowed and '1:0.27501' or '1:0.27502',3,3073.25)
+  rocket_receipt('commit',allowed and 'applied' or 'rejected')
+  require_true((one.health<100)==allowed,'unbounded or missing float rounding allowance');finish()
+ end
+ MineCome.GameplayMovementCombatView=view_get
+end
 local saved_ray=Physics.RayWorldIntersection;local rays,wall=0,'clear'
 local blast_points={}
 Physics.RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
@@ -683,4 +857,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Piercing and thrown trajectories, TNT blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')

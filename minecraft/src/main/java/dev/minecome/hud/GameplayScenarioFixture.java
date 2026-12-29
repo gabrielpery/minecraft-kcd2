@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "campfire","campfire-reopen" -> new GameplayCampfireFixture(setup);
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
+            case "rocket" -> new GameplayRocketFixture(setup);
             case "volley","volley-reopen" -> new GameplayVolleyFixture(setup);
             case "piercing" -> new GameplayPiercingFixture(setup);
             case "waypoint","waypoint-reopen" -> new GameplayWaypointFixture(setup);
@@ -119,6 +120,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     }
     /** Integrated server thread only. */
     abstract S read(ServerPlayerEntity p);
+    int injectedEntities(){return 0;}
     /** One paired client/server sample per server tick after a clean action boundary. */
     abstract void advance(MinecraftClient c,S s)throws Exception;
     void begin(MinecraftClient c)throws Exception{}
@@ -293,7 +295,8 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",true);
         j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);
         j.addProperty("direct_command_api_used",false);j.addProperty("position_writes_used",false);
-        j.addProperty("direct_world_inventory_entity_writes",false);
+        j.addProperty("direct_world_inventory_entity_writes",injectedEntities()>0);
+            j.addProperty("fixture_entities_spawned",injectedEntities());
         j.add("submitted_commands",commands);j.add("checks",checks);
         var frames=new JsonArray();for(String name:queued)if(images.containsKey(name))frames.add(images.get(name));
         j.add("images",frames);

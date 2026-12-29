@@ -2,6 +2,8 @@ package dev.minecome.hud;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.hud.mixin.HudParticleAccessor;
+import dev.minecome.hud.mixin.HudFireworkSpark;
+import net.minecraft.client.particle.FireworksSparkParticle;
 import java.util.Queue;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.particle.BlockDustParticle;
@@ -34,9 +36,9 @@ final class GameplayParticles {
     // blends over solid particles with its own sheet state. Never draw
     // unrelated custom effects (some require their own renderer).
     record Sheets(Queue<Particle> terrain,Queue<Particle> opaque,Queue<Particle> lit,Queue<Particle> translucent){}
-    record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts,int water){
-        static final Counts EMPTY=new Counts(0,0,0,0,0,0,0,0);
-        int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts+water;}
+    record Counts(int blasts,int chips,int smoke,int fire,int hits,int sweeps,int hearts,int water,int fireworks){
+        static final Counts EMPTY=new Counts(0,0,0,0,0,0,0,0,0);
+        int total(){return blasts+chips+smoke+fire+hits+sweeps+hearts+water+fireworks;}
     }
 
     // These are live client queues. They are consumed synchronously in the
@@ -58,7 +60,8 @@ final class GameplayParticles {
         return null;
     }
     private static boolean supported(Particle p){
-        return p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle||p instanceof FlameParticle||
+        return p instanceof HudFireworkSpark||p instanceof FireworksSparkParticle.Flash||
+                p instanceof BlockDustParticle||p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle||p instanceof FlameParticle||
                 p instanceof DamageParticle||p instanceof EmotionParticle||
                 p instanceof ExplosionLargeParticle||p instanceof SweepAttackParticle||
                 p instanceof FishingParticle||p instanceof WaterBubbleParticle||p instanceof WaterSplashParticle;
@@ -95,7 +98,7 @@ final class GameplayParticles {
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_OPAQUE,effects.opaque(),512);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_LIT,effects.lit(),1024);
             batch.draw(client,camera,tickDelta,ParticleTextureSheet.PARTICLE_SHEET_TRANSLUCENT,effects.translucent(),512);
-            return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts,batch.water);
+            return new Counts(batch.blasts,batch.chips,batch.smoke,batch.fire,batch.hits,batch.sweeps,batch.hearts,batch.water,batch.fireworks);
         }finally{
             stack.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -108,7 +111,7 @@ final class GameplayParticles {
     // Independent budgets keep dense debris from crowding out a fuse or hit.
     // Dropping geometry here never removes particles from Minecraft.
     private static final class Batch {
-        int blasts,chips,smoke,fire,hits,sweeps,hearts,water;
+        int blasts,chips,smoke,fire,hits,sweeps,hearts,water,fireworks;
         void draw(MinecraftClient client,Camera camera,float delta,ParticleTextureSheet sheet,
                   Queue<Particle> particles,int budget){
             if(particles==null)return;
@@ -118,7 +121,8 @@ final class GameplayParticles {
             for(var p:particles){
                 if(!supported(p)||!p.isAlive())continue;
                 p.buildGeometry(vertices,camera,delta);
-                if(p instanceof ExplosionLargeParticle)blasts++;
+                if(p instanceof HudFireworkSpark||p instanceof FireworksSparkParticle.Flash)fireworks++;
+                else if(p instanceof ExplosionLargeParticle)blasts++;
                 else if(p instanceof BlockDustParticle)chips++;
                 else if(p instanceof FireSmokeParticle||p instanceof CampfireSmokeParticle)smoke++;
                 else if(p instanceof FlameParticle)fire++;

@@ -3,6 +3,7 @@ package dev.minecome.hud;
 import dev.minecome.gameplay.GameplayChunks;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.minecome.gameplay.GameplayProjectiles;
+import dev.minecome.gameplay.GameplayCrossbowRockets;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.VertexConsumerProvider;
@@ -55,7 +56,7 @@ public final class GameplayProjectileRenderer {
         // A tracked mob can supply visuals only. The native combat path
         // separately requires the exact player object on both sides.
         TypeFilter<net.minecraft.entity.Entity,ProjectileEntity> type=TypeFilter.instanceOf(ProjectileEntity.class);
-        java.util.function.Predicate<ProjectileEntity> visible=projectile->(projectile instanceof PersistentProjectileEntity||GameplayThrows.profile(projectile)!=null||
+        java.util.function.Predicate<ProjectileEntity> visible=projectile->(projectile instanceof PersistentProjectileEntity||GameplayCrossbowRockets.shot(projectile)||GameplayThrows.profile(projectile)!=null||
                         projectile instanceof FishingBobberEntity&&projectile==player.fishHook)&&
                         projectile.getWorld()==world&&!projectile.isRemoved()&&!projectile.isInvisible()&&
                 (projectile.getOwner()==player||
@@ -99,6 +100,7 @@ public final class GameplayProjectileRenderer {
             // FlyingItemEntityRenderer checks the live entity and its age.
             // During confirmed playback the sprite can still be at the
             // shooter's eye. Cull using the actual presentation point.
+            if(GameplayCrossbowRockets.shot(projectile)&&origin.squaredDistanceTo(x,y,z)<.35*.35)continue;
             if(projectile instanceof ThrownItemEntity){
                 if(origin.squaredDistanceTo(x,y,z)<.72*.72)continue;
                 // Match FlyingItemEntityRenderer.render 0..29. Don't

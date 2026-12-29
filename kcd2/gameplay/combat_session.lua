@@ -95,7 +95,7 @@ local function stop(p,why)
  if p.timer then local ok,v=pcall(Script.KillTimer,p.timer);if ok and v~=false then p.timer=nil else p.reason='timer_cleanup_failed'end end
  if not restore_lock_policy(p)then p.reason='lock_policy_cleanup_unconfirmed'end
  p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored
- p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
+ p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.rockets={};p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
  emit(p,'terminal',p.reason);return p.cleanup_complete
 end
 local function valid(p)
@@ -189,7 +189,7 @@ function MineCome.GameplayCombatBegin(run,duration_ms,radius,max_actors)
  if not System or type(System.GetEntitiesInSphere)~='function' or type(System.GetCurrTime)~='function' or type(System.LogAlways)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' or not Physics or type(Physics.RayWorldIntersection)~='function' or not integer(ent_all,1,2147483647) then return false,'api_unavailable'end
  if type(player)~='table' or not player.id or not wuid(player) or type(player.soul)~='table' or read(player.actor,'IsDead')~=false then return false,'player_unavailable'end
  local t=clock();if not t then return false,'clock_unavailable'end
- local p={run=run,deadline=t+duration_ms/1000,received=t,last_clock=t,player=player,player_id=player.id,player_wuid=wuid(player),player_soul=player.soul,radius=radius,max_actors=max_actors,next_token=1,actors={},samples={},sequence=0,hit_ack=0,projectiles={},projectile_count=0,projectile_ack=0,blasts={},blast_count=0,blast_ack=0}
+ local p={run=run,deadline=t+duration_ms/1000,received=t,last_clock=t,player=player,player_id=player.id,player_wuid=wuid(player),player_soul=player.soul,radius=radius,max_actors=max_actors,next_token=1,actors={},samples={},sequence=0,hit_ack=0,projectiles={},projectile_count=0,projectile_ack=0,rockets={},blasts={},blast_count=0,blast_ack=0}
  if not prepare_lock_policy(p)then return false,'lock_policy_baseline_unavailable'end
  state.active=p;if not schedule(p)then state.active=nil;return false,'timer_unavailable'end
  if not apply_lock_policy(p)then stop(p,'lock_policy_setup_failed');return false,'lock_policy_setup_failed'end
@@ -291,10 +291,14 @@ end
 -- component dispersion, scales by speed, then adds the owner's movement.
 local THROW_SPEED={throw=1.5,potion=.5,experience=.7}
 local PIERCE_LEVEL={pierce1=1,pierce2=2,pierce3=3,pierce4=4}
+-- Yarn 1.21.1+build.3, runtime/evidence/latency-20261229/CrossbowItem.txt
+-- getSpeed:96, shoot:183, createArrowEntity:358 and FireworkRocketEntity.txt
+-- tick:208. Crossbow rockets use 1.6f plus spread, with no Elytra acceleration.
+local ROCKET_POWER,ROCKET_RADIUS=2.5,5
 local DISPERSION=math.sqrt(3)*.0172275
 local LOB_COS,LOB_SIN=math.cos(math.rad(20)),math.sin(math.rad(20))
 local function launch_matches(view,direction,profile,origin,target,mx,my,mz)
- if not profile or PIERCE_LEVEL[profile] then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
+ if not profile or PIERCE_LEVEL[profile] or profile=='rocket' then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
  -- Remove inherited motion only for checking launch. The native ray always
  -- follows the complete displacement, including the shooter's contribution.
  local dx,dy,dz=target.x-origin.x-(mx or 0),target.y-origin.y-(my or 0),target.z-origin.z-(mz or 0)
@@ -346,10 +350,10 @@ local function projectile_close(p,id)
  local s=p.projectiles[id];if s then p.projectiles[id]={done=true,profile=s.profile}end
 end
 local function projectile_reject(p,request,reason)
- local id=request[3]
+ local id=request[3];p.rockets[id]=nil
  if not p.projectiles[id] and request[11]~=nil and p.projectile_count<4096 then
   -- Even a refused throw cannot be retried as a weapon under the same id.
-  p.projectiles[id]={done=true};p.projectile_count=p.projectile_count+1
+  p.projectiles[id]={done=true,profile=request[11]=='rocket' and 'rocket' or nil};p.projectile_count=p.projectile_count+1
  else projectile_close(p,id)end
  return projectile_reply(p,request,'rejected',reason)
 end
@@ -469,8 +473,9 @@ end
 function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired)
  local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
- local level=PIERCE_LEVEL[profile]
- if profile~=nil and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
+ local level,rocket=PIERCE_LEVEL[profile],profile=='rocket'
+ if profile~=nil and not rocket and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
+ if rocket and p.blasts[id]then return projectile_reject(p,request,'explosion_reused')end
  if mx~=nil or my~=nil or mz~=nil then
   if not THROW_SPEED[profile] or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
    mx*mx+my*my>.160000001 or math.abs(mz)>.65 then return projectile_reject(p,request,'invalid_motion')end
@@ -478,14 +483,14 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
  if not vector(origin) or not vector(target)then return projectile_reject(p,request,'invalid_segment')end
  local length=distance(origin,target)
- if length<.000001 or length>4 then return projectile_reject(p,request,'invalid_segment')end
+ if length<.000001 or length>4 or rocket and (length<1.45 or length>1.75)then return projectile_reject(p,request,'invalid_segment')end
  local direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
  if retired~=nil and not retire_flights(p,id,segment,retired)then return projectile_reject(p,request,'invalid_retirement')end
  local trajectory=p.projectiles[id]
  if trajectory then
   if trajectory.done or trajectory.collision then return projectile_reject(p,request,'projectile_finished')end
   if trajectory.profile~=profile then return projectile_reject(p,request,'profile_changed')end
-  if segment~=trajectory.segment+1 or distance(origin,trajectory.endpoint)>.03 or t-trajectory.started>10 or trajectory.distance+length>64 then return projectile_reject(p,request,'trajectory_changed')end
+  if segment~=trajectory.segment+1 or distance(origin,trajectory.endpoint)>.03 or t-trajectory.started>10 or trajectory.distance+length>(rocket and 96 or 64)then return projectile_reject(p,request,'trajectory_changed')end
  else
   if segment~=1 or p.projectile_count>=4096 then return projectile_reject(p,request,'projectile_capacity')end
   local active=0
@@ -511,7 +516,19 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
  if ended-t>.1 then return projectile_reject(p,request,'trace_expired')end
  trajectory.segment=segment;trajectory.distance=trajectory.distance+length;trajectory.endpoint=copy(target)
- if scenery and (not nearest or scenery.dist<=nearest.dist+.001)then
+ local wall_first=scenery and (not nearest or scenery.dist<=nearest.dist+.001)
+ if rocket then
+  -- An earlier Minecraft collision can end this segment. Keep only its
+  -- traversable portion, independent of retirement or a terminal native hit.
+  local extent=nearest and nearest.dist or length
+  if wall_first then
+   local pos=scenery.pos
+   local along=(pos.x-ox)*direction.x+(pos.y-oy)*direction.y+(pos.z-oz)*direction.z
+   extent=math.max(0,math.min(extent,scenery.dist,along))
+  end
+  p.rockets[id]={time=ended,origin=origin,direction=direction,length=extent}
+ end
+ if wall_first then
   projectile_close(p,id);return projectile_reply(p,request,'scenery','',scenery.pos,scenery.normal)
  end
  if a then
@@ -600,6 +617,7 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local trajectory=p.projectiles[id];local collision=trajectory and trajectory.collision
  projectile_close(p,id) -- Consume before any native damage setter, including errors.
+ p.rockets[id]=nil -- A rocket can only damage through its separate blast grant.
  if trajectory and PIERCE_LEVEL[trajectory.profile]then return pierce_impact(p,request,t,trajectory)end
  if trajectory and trajectory.profile then return projectile_reply(p,request,'rejected','trace_only')end
  if profile~=nil or request[8]>3 or request[9]~=nil or request[10]~=nil or request[11]~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
@@ -633,6 +651,7 @@ end
 local function blast_reply(p,request,result,reason,actors,outcomes)
  local prepare=request[2]=='blast_prepare' and request[1] or request[5]
  local extra=',"seq":'..request[1]..',"explosion":"'..request[3]..'","owner":"'..request[4]..'","prepare_seq":'..prepare..',"center":'..point_json({x=request[6],y=request[7],z=request[8]})..',"power":'..request[9]..',"reason":"'..(reason or '')..'","actors":['..table.concat(actors or {},',')..'],"outcomes":['..table.concat(outcomes or {},',')..']'
+ if request[12]then extra=extra..',"firework_stars":'..request[12]end
  p.blast_last={request=request,event=request[2],result=result,extra=extra}
  if not emit(p,request[2],result,extra)then stop(p,'log_failed');return false,'log_failed'end
  return true,result
@@ -641,10 +660,11 @@ local function blast_request(run,request)
  local p=state.active;if not p or p.run~=run then return nil,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return nil,why end
  if not integer(request[1],1,10000000) or not token(request[3]) or not token(request[4]) or not integer(request[5],0,10000000) or
-  not vector({x=request[6],y=request[7],z=request[8]}) or request[9]~=4 or type(request[10])~='string' or #request[10]>512 then return nil,'invalid_blast'end
+  not vector({x=request[6],y=request[7],z=request[8]}) or type(request[10])~='string' or #request[10]>512 or
+  not (request[9]==4 and request[12]==nil or request[9]==ROCKET_POWER and integer(request[12],1,7))then return nil,'invalid_blast'end
  if p.blast_owner and p.blast_owner~=request[4]then return nil,'owner_changed'end
  if request[1]==p.blast_ack and p.blast_last then
-  local old=p.blast_last;for i=1,11 do if request[i]~=old.request[i]then return nil,'request_changed'end end
+  local old=p.blast_last;for i=1,12 do if request[i]~=old.request[i]then return nil,'request_changed'end end
   emit(p,old.event,old.result,old.extra);return nil,'duplicate'
  end
  if request[1]~=p.blast_ack+1 then return nil,'replayed_request'end
@@ -675,50 +695,118 @@ local function blast_exposure(p,a,center)
  end;y=y+dy end;x=x+dx end
  return table.concat(samples)
 end
-function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power,finish_empty)
- if finish_empty~=nil and finish_empty~=1 then return false,'invalid_blast'end
- local request={sequence,'blast_prepare',id,owner,0,cx,cy,cz,power,'',finish_empty}
+local function consume_rocket(p,id,t,center)
+ local sweep=p.rockets[id];p.rockets[id]=nil
+ local flight=p.projectiles[id]
+ if not flight or flight.profile~='rocket'then return nil end
+ projectile_close(p,id)
+ if not sweep or t-sweep.time>1 then return nil end
+ local a,d,length=sweep.origin,sweep.direction,sweep.length
+ if length<.000001 then return distance(a,center)<=.000001 and sweep.time or nil end
+ local along=(center.x-a.x)*d.x+(center.y-a.y)*d.y+(center.z-a.z)*d.z
+ -- The lateral allowance cannot extend the segment through a collider.
+ if along<-.000001 or along>length+.000001 or distance(center,{x=a.x+along*d.x,y=a.y+along*d.y,z=a.z+along*d.z})>.03 then return nil end
+ return sweep.time
+end
+-- Yarn 1.21.1+build.3, runtime/evidence/latency-20261229/
+-- FireworkRocketEntity.txt:524-658 explode. Sight runs from the detonation
+-- to feet and half height. Distance to feet determines the damage ceiling.
+local function rocket_exposure(p,a,center)
+ local samples={}
+ for i=0,1 do
+  local point={x=a.x,y=a.y,z=a.z+i*.5*float32(a.height)}
+  local length=distance(center,point);local visible=true
+  if length>.000001 then
+   local direction={x=(point.x-center.x)/length,y=(point.y-center.y)/length,z=(point.z-center.z)/length}
+   local ok,hit=projectile_scenery(p,center,direction,length,a.id);if not ok then return nil,'scenery_unknown'end
+   visible=not hit or hit.dist>=length-.001
+  end
+  samples[i+1]=visible and '1' or '0'
+ end
+ return table.concat(samples)
+end
+local function rocket_damage_allowed(grant,a,fraction)
+ local maximum=5+2*grant.stars
+ if distance(grant.center,a)>=ROCKET_RADIUS or fraction>maximum/20 then return false end
+ -- Minecraft uses its original double centre. The console delivers binary32.
+ -- Bound the nearest possible feet distance by half a float step per axis
+ -- (at most 0.5mm), for falloff only. Never widen the sweep or the radius.
+ local squared=0
+ for _,axis in ipairs({'x','y','z'})do
+  local c=grant.center[axis];local _,exponent=math.frexp(c)
+  local rounding=c==0 and 0 or math.min(.0005,math.ldexp(1,exponent-25))
+  local delta=math.max(0,math.abs(c-tonumber(number(a[axis])))-rounding)
+  squared=squared+delta*delta
+ end
+ local scale=float32(math.sqrt(math.max(0,ROCKET_RADIUS-float32(math.sqrt(squared)))/ROCKET_RADIUS))
+ local limit=float32(maximum*scale)
+ -- Allow single-precision health subtraction, never exceeding base damage.
+ return limit>0 and fraction*20<=limit+.00001
+end
+function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power,finish_empty,stars)
+ if (finish_empty~=nil or stars~=nil) and finish_empty~=1 then return false,'invalid_blast'end
+ local request={sequence,'blast_prepare',id,owner,0,cx,cy,cz,power,'',finish_empty,stars}
  local p,t=blast_request(run,request);if not p then return t=='duplicate',t end
  if p.blasts[id]then return blast_reply(p,request,'rejected','explosion_reused')end
+ local center={x=cx,y=cy,z=cz};local sweep_time
+ if stars then
+  sweep_time=consume_rocket(p,id,t,center)
+  if not sweep_time then return blast_reply(p,request,'rejected','invalid_rocket')end
+ elseif p.projectiles[id] and p.projectiles[id].profile=='rocket'then return blast_reply(p,request,'rejected','invalid_source')end
  if p.blast_count>=4096 then return blast_reply(p,request,'rejected','explosion_capacity')end
  local active=0;for _,grant in pairs(p.blasts)do if not grant.done then if t-grant.time>1 then grant.done=true;grant.actors={}else active=active+1 end end end
  if active>=16 then return blast_reply(p,request,'rejected','explosion_capacity')end
- local center={x=cx,y=cy,z=cz};local grant={time=t,done=true,owner=owner,sequence=sequence,center=center,actors={}}
+ local grant={time=t,done=true,owner=owner,sequence=sequence,center=center,actors={},power=power,stars=stars}
  p.blasts[id]=grant;p.blast_count=p.blast_count+1
- local ok,entities=pcall(System.GetEntitiesInSphere,copy(center),8);if not ok or type(entities)~='table'then return blast_reply(p,request,'rejected','actors_unknown')end
+ local radius=stars and ROCKET_RADIUS or 8
+ local ok,entities=pcall(System.GetEntitiesInSphere,copy(center),radius);if not ok or type(entities)~='table'then return blast_reply(p,request,'rejected','actors_unknown')end
  local list,seen={},{};local count=0
  for _,entity in pairs(entities)do count=count+1;if count>128 then return blast_reply(p,request,'rejected','actors_unknown')end
-  local a=actor(entity);if a and a.alive and not seen[entity] and distance(center,{x=a.x,y=a.y,z=a.z})<=8 then seen[entity]=true;list[#list+1]=a end
+  local a=actor(entity);if a and a.alive and not seen[entity] and distance(center,a)<=radius then seen[entity]=true;list[#list+1]=a end
  end
- if #list>8 then return blast_reply(p,request,'rejected','actor_capacity')end
+ if not stars and #list>8 then return blast_reply(p,request,'rejected','actor_capacity')end
  table.sort(list,function(a,b)return a.raw<b.raw end);local rows,preparing={},{}
+ local exposure=stars and rocket_exposure or blast_exposure
  for _,a in ipairs(list)do
-  local mask,why=blast_exposure(p,a,center);if not mask then return blast_reply(p,request,'rejected',why)end
-  local current=current_actor(a);if not current then return blast_reply(p,request,'rejected','target_changed')end
-  local found=actor_token(p,current,t,false,preparing)
-  if not found then return blast_reply(p,request,'rejected','actor_capacity')end
-  a.token=found;a.exposure=mask;preparing[found]=a
-  rows[#rows+1]=actor_json(a):sub(1,-2)..',"exposure":"'..mask..'"}'
+  local mask,why=exposure(p,a,center);if not mask then return blast_reply(p,request,'rejected',why)end
+  if not stars or mask~='00'then
+   if #rows>=8 then return blast_reply(p,request,'rejected','actor_capacity')end
+   local current=current_actor(a);if not current or stars and not matching_box(a,current)then return blast_reply(p,request,'rejected','target_changed')end
+   local found=actor_token(p,current,t,false,preparing)
+   if not found then return blast_reply(p,request,'rejected','actor_capacity')end
+   a.token=found;a.exposure=mask;preparing[found]=a
+   rows[#rows+1]=actor_json(a):sub(1,-2)..',"exposure":"'..mask..'"}'
+  end
  end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
- if ended-t>.25 then return blast_reply(p,request,'rejected','prepare_expired')end
+ if ended-t>.25 or sweep_time and ended-sweep_time>1 then return blast_reply(p,request,'rejected','prepare_expired')end
  -- Only the owning game can certify an empty sphere. The UUID is
  -- already spent and grant.done stays true, so no later mutation can pass.
- if finish_empty==1 and #list==0 then return blast_reply(p,request,'empty','')end
+ if finish_empty==1 and #rows==0 then return blast_reply(p,request,'empty','')end
  grant.actors=preparing;grant.done=false -- Age starts at the original prepare clock, including ray work.
  return blast_reply(p,request,'prepared','',rows)
 end
-function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,power,packed)
- local request={sequence,'blast_commit',id,owner,prepare,cx,cy,cz,power,packed}
+local function rocket_target(grant,old,current,fraction)
+ return matching_box(old,current) and old.max_health==current.max_health and rocket_damage_allowed(grant,current,fraction)
+end
+function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,power,packed,stars)
+ local request={sequence,'blast_commit',id,owner,prepare,cx,cy,cz,power,packed,nil,stars}
  local p,t=blast_request(run,request);if not p then return t=='duplicate',t end
  local grant=p.blasts[id]
- if not grant or grant.done or grant.sequence~=prepare or grant.owner~=owner or t-grant.time>1 or distance(grant.center,{x=cx,y=cy,z=cz})>.000001 then return blast_reply(p,request,'rejected','stale_explosion')end
+ if not grant or grant.done or grant.sequence~=prepare or grant.owner~=owner or grant.power~=power or grant.stars~=stars or
+  t-grant.time>1 or distance(grant.center,{x=cx,y=cy,z=cz})>.000001 then
+  if grant and grant.stars then grant.done=true;grant.actors={}end
+  return blast_reply(p,request,'rejected','stale_explosion')
+ end
  grant.done=true -- Consume the entire UUID before any setter, even on failure.
  local targets,seen={},{}
  if packed~='' then
   for row in (packed..';'):gmatch('(.-);')do
    local a,b=row:match('^(%d+):([%d%.eE%+%-]+)$');a,b=tonumber(a),tonumber(b)
-   if not integer(a,1,MAX_ACTOR_TOKEN) or not finite(b) or b<=0 or b>50 or seen[a] or #targets>=8 then grant.actors={};return blast_reply(p,request,'rejected','invalid_targets')end
+   if not integer(a,1,MAX_ACTOR_TOKEN) or not finite(b) or b<=0 or b>50 or seen[a] or #targets>=8 or
+    stars and (not grant.actors[a] or not rocket_damage_allowed(grant,grant.actors[a],b))then
+    grant.actors={};return blast_reply(p,request,'rejected','invalid_targets')
+   end
    seen[a]=true;targets[#targets+1]={token=a,fraction=b}
   end
  end
@@ -726,17 +814,25 @@ function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,pow
  for _,target in ipairs(targets)do
   local old=grant.actors[target.token];local current=current_actor(old);local reason
   if not current or not same(p.actors[target.token],current)then reason='target_changed'
-  elseif not old.exposure:find('1',1,true)then reason='occluded'end
+  elseif not old.exposure:find('1',1,true)then reason='occluded'
+  elseif stars then
+   if not rocket_target(grant,old,current,target.fraction)then reason='target_changed'
+   else
+    local mask,problem=rocket_exposure(p,current,grant.center)
+    if not mask then reason=problem elseif mask~=old.exposure then reason='occluded'end
+   end
+  end
   local ended,why=valid(p);if not ended then stop(p,why);return false,why end
   if ended-grant.time>1 then reason='stale_explosion'end
   local again=current_actor(old)
-  if not reason and not same(current,again)then reason='target_changed'end
+  if not reason and (not same(current,again) or stars and not rocket_target(grant,old,again,target.fraction))then reason='target_changed'end
   local result,before,after='rejected',nil,nil
   if not reason then
    before=again.health;local damage=math.min(before,target.fraction*old.max_health)
-   local applied=pcall(again.soul.DealDamage,again.soul,0,damage,p.player_wuid,false)
+   local applied,value=pcall(again.soul.DealDamage,again.soul,0,damage,p.player_wuid,false)
    after=read(again.soul,'GetState','health')
-   if not applied or not finite(after) or after<0 or after>before+.01 then reason='damage_unconfirmed'
+   if stars and (not finite(after) or after<0 or after>1000000)then after=nil end
+   if not applied or not finite(after) or after<0 or after>before+.01 or stars and (value==false or after>before)then reason='damage_unconfirmed'
    else result=after<before and 'damaged' or 'no_damage';reason=''end
   end
   outcomes[#outcomes+1]='{"actor_token":'..target.token..',"result":"'..result..'","reason":"'..reason..'","before":'..number(before)..',"after":'..number(after)..'}'

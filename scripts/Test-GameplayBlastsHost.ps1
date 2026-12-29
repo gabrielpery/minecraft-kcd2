@@ -14,6 +14,92 @@ function Receipt([string]$Result='prepared'){
  prepare_seq=$(if($request.operation -ceq 'prepare'){$document.seq}else{$request.prepare_seq});center=[pscustomobject]@{x=0.;y=100.;z=.5};power=4.;result=$Result;reason='';actors=@();outcomes=@()}
 }
 function Actor([int]$Token,[double]$Y){[pscustomobject]@{token=$Token;x=0.;y=$Y;z=0.;width=.6;height=1.8;health=100.;max_health=100.;alive=$true;exposure=('1'*45)}}
+function RocketReceipt([string]$Result='prepared'){
+ $r=Receipt $Result;$r.power=2.5
+ $r|Add-Member -NotePropertyName firework_stars -NotePropertyValue $request.firework_stars
+ return $r
+}
+function Test-RocketBlasts{
+ $document=[ordered]@{};foreach($key in $script:document.Keys){$document[$key]=$script:document[$key]}
+ $request=[ordered]@{operation='prepare';explosion='7'*32;owner='e'*32;prepare_seq=0;center=@{x=0.;y=100.;z=.5};power=2.5;targets=@()}
+ $document.request=$request;$document.seq=1;$document.utc_ms=$now
+ $s=New-GameplayBlastsState $id $dir
+ Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now}
+ foreach($bad in @($null,$false,0,8,1.5,'1',@(1),@{value=1})){
+   $request.firework_stars=$bad;Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now}
+ }
+ $request.firework_stars=7
+ foreach($bad in 4,2.50001,'2.5'){$request.power=$bad;Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now}}
+ $request.power=2.5;Write-Request;$raw=[IO.File]::ReadAllText($file)
+ foreach($bad in @($raw.Replace('"firework_stars":','"firework_stars":1,"firework_stars":'),$raw.Replace('"firework_stars":','"Firework_stars":'),
+    $raw.Replace('"prepare"','"prepare\u0000"'),$raw.Replace($request.explosion,$request.explosion+'\n'))){
+   [IO.File]::WriteAllText($file,$bad);Refuses {Read-GameplayBlastRequest $file $id $now}
+ }
+ Write-Request
+ Require ((Get-GameplayBlastCommands $s $now).Equals("MineCome.GameplayBlastPrepare('$($id.Run)',1,'$($request.explosion)','$($request.owner)',0,100,0.5,2.5,1,7)")) 'Rocket prepare command differs.'
+ $request.firework_stars=6;Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+1)};$request.firework_stars=7
+ $prepared=RocketReceipt
+ $prepared|Add-Member -NotePropertyMembers @{timers_cancelled=$false;lock_policy_active=$true;lock_policy_restored=$false;hit_ack=0}
+ foreach($bad in $null,'7',6,8,7.01){$prepared.firework_stars=$bad;Refuses {Accept-GameplayBlastReceipt $s $prepared ($now+2)}}
+ $prepared.firework_stars=7;$prepared.power=4;Refuses {Accept-GameplayBlastReceipt $s $prepared ($now+2)};$prepared.power=2.5
+ $bad=Receipt;$bad.power=2.5;Refuses {Accept-GameplayBlastReceipt $s $bad ($now+2)}
+ $prepared.actors=@((Actor 1 100),(Actor 2 102),(Actor 3 103));$prepared.actors[0].z=.5
+ $prepared.actors[1].exposure='10';$prepared.actors[2].exposure='11'
+ foreach($bad in @('00','0','111',('1'*45),"01$([char]10)",'x1',1,$null)){
+   $prepared.actors[0].exposure=$bad;Refuses {Accept-GameplayBlastReceipt $s $prepared ($now+2)}
+ }
+ $prepared.actors[0].exposure='01';$prepared.actors[0].y=105.001
+ Refuses {Accept-GameplayBlastReceipt $s $prepared ($now+2)};$prepared.actors[0].y=100.
+ Accept-GameplayBlastReceipt $s $prepared ($now+2);Accept-GameplayBlastReceipt $s $prepared ($now+3)
+ $prepared.firework_stars=3;$prepared.actors[0].token=8
+ Require ($s.Prepared -eq 1 -and $s.Grants.Count -eq 1 -and $s.LastPrepare.reply.firework_stars -eq 7 -and
+    $s.LastPrepare.reply.power -eq 2.5 -and $s.LastPrepare.reply.actors[0].token -eq 1 -and !$s.LastPrepare.reply.PSObject.Properties['hit_ack']) 'Rocket prepare receipt changed or included log metadata.'
+ $request.operation='commit';$request.prepare_seq=1;$document.seq=2
+ $request.Remove('firework_stars');$request.power=4;Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+4)}
+ $request.firework_stars=1;$request.power=2.5;Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+4)}
+ $request.firework_stars=7
+ $target=@{actor_token=1;damage_mc=19.;damage_fraction=.95};$request.targets=@($target)
+ $target.actor_token=8;Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+4)};$target.actor_token=1
+ $target.damage_mc=19.00001;Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now};$target.damage_mc=19.
+ foreach($bad in .950001,.949999){$target.damage_fraction=$bad;Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now}}
+ $target.damage_fraction=.95;Write-Request
+ $culture=[Globalization.CultureInfo]::CurrentCulture
+ try{
+    [Globalization.CultureInfo]::CurrentCulture=[Globalization.CultureInfo]::GetCultureInfo('fr-FR')
+    $command=Get-GameplayBlastCommands $s ($now+4)
+ }finally{[Globalization.CultureInfo]::CurrentCulture=$culture}
+ Require ($command.Equals("MineCome.GameplayBlastCommit('$($id.Run)',2,'$($request.explosion)','$($request.owner)',1,0,100,0.5,2.5,'1:0.95',7)") -and
+    !$s.Grants.Count -and (Get-GameplayBlastCommands $s ($now+5)) -ceq '') 'Rocket commit command changed, localized, or replayed.'
+ $applied=RocketReceipt 'applied';$applied.outcomes=@([pscustomobject]@{actor_token=1;result='damaged';reason='';before=100.;after=5.})
+ $applied.firework_stars=6;Refuses {Accept-GameplayBlastReceipt $s $applied ($now+6)};$applied.firework_stars=7
+ Accept-GameplayBlastReceipt $s $applied ($now+6);Accept-GameplayBlastReceipt $s $applied ($now+7)
+ Require ($s.Commits -eq 1 -and $s.Damaged -eq 1 -and $s.Completed.Peek().reply.firework_stars -eq 7 -and
+    $s.LastReply.reply.power -eq 2.5) 'Rocket commit lost its profile or counted damage twice.'
+ $document.seq=3;Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+8)}
+ $request.operation='prepare';$request.prepare_seq=0;$request.targets=@();$request.power=4.;$request.Remove('firework_stars')
+ Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+8)}
+ # TNT and rocket grants cannot be converted in either direction.
+ $request.explosion='8'*32;Write-Request;$null=Get-GameplayBlastCommands $s ($now+8)
+ $tnt=Receipt;$bad=$tnt.PSObject.Copy();$bad|Add-Member -NotePropertyName firework_stars -NotePropertyValue 1
+ Refuses {Accept-GameplayBlastReceipt $s $bad ($now+9)}
+ Accept-GameplayBlastReceipt $s $tnt ($now+9)
+ Require (!$s.LastReply.reply.PSObject.Properties['firework_stars'] -and $s.LastReply.reply.power -eq 4) 'TNT reply wire changed.'
+ $document.seq=4;$request.operation='commit';$request.prepare_seq=3;$request.power=2.5;$request.firework_stars=1
+ Write-Request;Refuses {Get-GameplayBlastCommands $s ($now+10)}
+ $request.power=4;$request.Remove('firework_stars');Write-Request
+ Require ((Get-GameplayBlastCommands $s ($now+10)).EndsWith(",3,0,100,0.5,4,'')")) 'TNT commit gained a rocket suffix.'
+ Accept-GameplayBlastReceipt $s (Receipt 'applied') ($now+11)
+ $request.operation='prepare';$request.prepare_seq=0;$request.power=2.5;$request.firework_stars=1
+ foreach($result in 'empty','rejected'){
+    $document.seq++;$request.explosion=$document.seq.ToString('x32');Write-Request;$null=Get-GameplayBlastCommands $s ($now+12)
+    $bad=Receipt $result;$bad.power=2.5;$valid=RocketReceipt $result
+    if($result -ceq 'rejected'){$bad.reason='stale_rocket';$valid.reason='stale_rocket'}
+    Refuses {Accept-GameplayBlastReceipt $s $bad ($now+13)}
+    Accept-GameplayBlastReceipt $s $valid ($now+13)
+    Require (!$s.Grants.Count -and $s.LastReply.reply.firework_stars -eq 1 -and $s.LastReply.reply.result -ceq $result) 'Empty or rejected rocket lost its profile or granted a commit.'
+ }
+ Stop-GameplayBlastsHost $s
+}
 try{
  Write-Request;Require ((Read-GameplayBlastRequest $file $id $now).request.explosion -ceq $request.explosion) 'Blast identity changed.'
  foreach($field in @('schema','seq','utc_ms','target_pid')){$old=$document[$field];$document[$field]=[string]$old;Write-Request;Refuses {Read-GameplayBlastRequest $file $id $now};$document[$field]=$old}
@@ -110,7 +196,8 @@ try{
   Require ($nativeState.Prepared -eq 1 -and $nativeState.LastReply.reply.center.y -eq $request.center.y -and $nativeState.LastReply.reply.center.x -eq $request.center.x -and $nativeState.LastReply.reply.center.z -eq $request.center.z) 'Native float centre changed the original source centre in the Java reply.'
   Stop-GameplayBlastsHost $nativeState
  }
- "PASS blast host: $checks strict identity/phase/immutable-clock/exposure/burst/duplicate/cleanup checks (no game/network)"
+ Test-RocketBlasts
+ "PASS blast host: $checks strict identity/phase/immutable-clock/exposure/TNT/rocket/burst/duplicate/cleanup checks (no game/network)"
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-blasts-*'){throw 'Unexpected blast test cleanup directory.'}

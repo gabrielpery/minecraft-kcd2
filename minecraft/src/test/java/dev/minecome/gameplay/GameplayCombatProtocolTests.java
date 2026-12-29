@@ -2,6 +2,8 @@ package dev.minecome.gameplay;
 
 import com.google.gson.*;
 import com.sun.nio.file.ExtendedOpenOption;
+import dev.minecome.gameplay.GameplayBlastProtocol.Target;
+import dev.minecome.gameplay.GameplayCombatProtocol.Point;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.*;
 import java.io.IOException;
@@ -85,7 +87,7 @@ public final class GameplayCombatProtocolTests {
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW+51);reject(altered,"Future native damage source rejected");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW-5000);check(parse(altered.toString()).hurts().getFirst().sourceUtc()==NOW-5000,"Parser retains pending source time; only first admission checks expiry");
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
-        projectileReplies();snapshotFiles();guestHeartbeat();
+        projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayProjectileDispatchTests.run();
         checks+=new GameplayPiercingTests(ID,WORLD,SURFACE).run();
@@ -182,6 +184,107 @@ public final class GameplayCombatProtocolTests {
             }catch(IllegalArgumentException expected){checks++;}
         }
         for(String bad:List.of("null","[]","{}",envelope+"{}"," ".repeat(8193)))rejectProjectile(bad,"Bounded projectile document");
+        rocketTraces(envelope.deepCopy(),actor.deepCopy());
+    }
+    private static void rejectRocket(Runnable action,String reason){
+        try{action.run();throw new AssertionError(reason);}
+        catch(IllegalArgumentException|IllegalStateException expected){checks++;}
+    }
+    private static void rocketTraces(JsonObject clear,JsonObject actor){
+        var start=new Point(0,0,0);var end=new Point(1.6,0,0);
+        String shot="d".repeat(32);
+        for(double length:List.of(1.45,1.6,1.75)){
+            var trace=new GameplayProjectileProtocol.Request(1,NOW,"trace",shot,2,start,new Point(length,0,0),0,0,"rocket",null);
+            var r=GameplayProjectileProtocol.request(trace,ID,WORLD,SURFACE).getAsJsonObject("request");
+            check(r.get("profile").getAsString().equals("rocket")&&!r.has("motion")&&!r.has("targets")&&!r.has("firework_stars"),
+                    "Rocket sweep uses only the trace profile");
+        }
+        for(double length:List.of(1.449,1.751,Double.NaN,Double.POSITIVE_INFINITY))
+            rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,"trace",shot,1,start,new Point(length,0,0),0,0,"rocket",null),
+                    "Rocket speed outside crossbow bounds");
+        rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,"trace",shot,1,start,end,0,0,"rocket",start),"Rocket carried motion");
+        rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,"impact",shot,1,start,end,0,0,"rocket",null),"Rocket direct impact");
+        rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,"trace",shot,1,start,end,1,0,"rocket",null),"Rocket actor grant");
+        rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,"trace",shot,1,start,end,0,1,"rocket",null),"Rocket direct damage");
+        for(String operation:List.of("trace","impact"))
+            rejectRocket(()->new GameplayProjectileProtocol.Request(1,NOW,operation,shot,1,start,end,0,0,"rocket",null,List.of(),
+                    List.of(new GameplayPiercingProtocol.Damage(1,3))),"Rocket carried a piercing batch");
+        var dispatch=new GameplayProjectileDispatch();
+        dispatch.offer(new GameplayProjectileProtocol.Request(0,0,"trace",shot,1,start,end,0,0,"rocket",null),0);
+        var q=dispatch.next(NOW-30,1);
+        clear.getAsJsonObject("reply").getAsJsonObject("contact").addProperty("x",1.6);
+        clear.getAsJsonObject("reply").add("contacts",new JsonArray());
+        rejectRocket(()->dispatch.deliver(q,projectile(clear.toString()),NOW),"Piercing reply attached to a rocket");
+        var hit=actor.getAsJsonObject("reply");hit.getAsJsonObject("contact").addProperty("x",1);
+        var a=hit.getAsJsonObject("actor");a.addProperty("x",1.3);a.addProperty("y",0);a.addProperty("z",-1);
+        dispatch.deliver(q,projectile(actor.toString()),NOW);
+        check(dispatch.poll(shot,"trace",NOW).token()==1&&!dispatch.permits(shot,1,1)&&!dispatch.permitsPiercing(shot,1,0,1),
+                "Rocket actor contact confers no direct damage authority");
+        dispatch.finishActor(shot);check(!dispatch.busy(),"Rocket contact clears without an impact request");
+    }
+    private static GameplayBlastProtocol.Reply blast(JsonObject envelope){
+        return GameplayBlastProtocol.parse(envelope.toString(),ID,WORLD,SURFACE);
+    }
+    private static void rocketBlasts(){
+        String shot="d".repeat(32),owner="e".repeat(32);
+        var center=new Point(SURFACE.centerX(),SURFACE.centerY(),SURFACE.centerZ());
+        var tnt=new GameplayBlastProtocol.Request(1,NOW,"prepare",shot,owner,0,center,List.of());
+        var original=GameplayBlastProtocol.request(tnt,ID,WORLD,SURFACE).getAsJsonObject("request");
+        check(tnt.fireworkStars()==0&&!original.has("firework_stars")&&original.get("power").getAsString().equals("4"),
+                "TNT retains integer power and no rocket fields");
+        for(int stars:List.of(-1,8))
+            rejectRocket(()->new GameplayBlastProtocol.Request(1,NOW,"prepare",shot,owner,0,center,List.of(),stars),"Invalid star count");
+        for(int stars:List.of(1,4,7)){
+            int limit=5+2*stars;
+            var commit=new GameplayBlastProtocol.Request(2,NOW,"commit",shot,owner,1,center,List.of(new Target(1,limit)),stars);
+            var r=GameplayBlastProtocol.request(commit,ID,WORLD,SURFACE).getAsJsonObject("request");
+            check(r.get("power").getAsDouble()==2.5&&r.get("firework_stars").getAsInt()==stars&&
+                    r.getAsJsonArray("targets").get(0).getAsJsonObject().get("damage_fraction").getAsDouble()==limit/20d,
+                    "Rocket power, star count and damage fraction on commit");
+            for(float amount:List.of(0f,-1f,Float.NaN,Float.POSITIVE_INFINITY,Math.nextUp((float)limit)))
+                rejectRocket(()->new GameplayBlastProtocol.Request(2,NOW,"commit",shot,owner,1,center,List.of(new Target(1,amount)),stars),
+                        "Rocket damage outside the star limit");
+        }
+        rejectRocket(()->new GameplayBlastProtocol.Request(1,NOW,"prepare",shot,owner,0,center,List.of(new Target(1,1)),1),
+                "Firework preparation already carried damage");
+        rejectRocket(()->new GameplayBlastProtocol.Request(2,NOW,"commit",shot,owner,1,center,List.of(new Target(1,1),new Target(1,2)),1),
+                "Repeated firework target");
+        var prepare=new GameplayBlastProtocol.Request(1,NOW,"prepare",shot,owner,0,center,List.of(),3);
+        var body=GameplayBlastProtocol.request(prepare,ID,WORLD,SURFACE).getAsJsonObject("request");
+        check(body.get("power").getAsDouble()==2.5&&body.get("firework_stars").getAsInt()==3,"Rocket preparation carries its profile");
+        var envelope=GameplayCombatProtocol.identity(ID,WORLD,SURFACE,"minecome_gameplay_blasts_host_v1");
+        envelope.addProperty("seq",1);envelope.addProperty("utc_ms",NOW+10);envelope.addProperty("request_utc_ms",NOW);
+        envelope.add("reply",body);body.remove("targets");body.addProperty("prepare_seq",1);body.addProperty("reason","");
+        body.addProperty("result","prepared");body.add("outcomes",new JsonArray());
+        var actors=snapshot().getAsJsonArray("actors");body.add("actors",actors);var a=actors.get(0).getAsJsonObject();
+        for(String mask:List.of("01","10","11")){
+            a.addProperty("exposure",mask);var parsed=blast(envelope);
+            check(parsed.fireworkStars()==3&&parsed.actors().getFirst().exposure().equals(mask),"Visible firework sample pair");
+        }
+        for(String mask:List.of("00","1","111","01x","1".repeat(45))){
+            a.addProperty("exposure",mask);rejectRocket(()->blast(envelope),"Hidden or malformed rocket exposure "+mask);
+        }
+        a.addProperty("exposure","10");a.addProperty("x",center.x()+3);a.addProperty("z",center.z()+4);
+        check(blast(envelope).actors().size()==1,"Actor on the five metre sphere");
+        a.addProperty("z",center.z()+4.001);rejectRocket(()->blast(envelope),"Rocket actor beyond five metres");
+        body.add("actors",new JsonArray());body.addProperty("result","empty");
+        for(String raw:List.of("0","8","-1","1.0","1e0","true","null","\"3\"")){
+            body.add("firework_stars",JsonParser.parseString(raw));rejectRocket(()->blast(envelope),"Invalid wire star count "+raw);
+        }
+        body.addProperty("firework_stars",3);body.addProperty("power",4);
+        rejectRocket(()->blast(envelope),"TNT power with rocket stars");
+        body.remove("firework_stars");check(blast(envelope).fireworkStars()==0,"TNT reply defaults to zero stars");
+        body.addProperty("power",2.5);
+        for(String operation:List.of("prepare","commit")){
+            boolean commit=operation.equals("commit");
+            body.addProperty("operation",operation);envelope.addProperty("seq",commit?2:1);
+            for(String result:List.of(commit?"applied":"empty","rejected")){
+                body.addProperty("result",result);body.addProperty("reason",result.equals("rejected")?"stale_source":"");
+                rejectRocket(()->blast(envelope),"Missing star count on "+operation+" "+result);
+                body.addProperty("firework_stars",3);check(blast(envelope).fireworkStars()==3,"Star count on "+operation+" "+result);
+                body.remove("firework_stars");
+            }
+        }
     }
     private static GameplayProjectileProtocol.Reply projectile(String text){return GameplayProjectileProtocol.parse(text,ID,WORLD,SURFACE);}
     private static void rejectProjectile(String text,String reason){try{projectile(text);throw new AssertionError(reason);}catch(IllegalArgumentException expected){checks++;}}

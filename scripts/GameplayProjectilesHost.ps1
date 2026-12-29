@@ -24,13 +24,16 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
     # These strings reach Lua. Avoid culture-sensitive equality (which can
     # ignore embedded NULs) and the newline exception of the regex $ anchor.
     if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:trace|impact)\z'){throw 'Invalid projectile operation.'}
-    $piercing=$false
+    $piercing=$false;$rocket=$false
     if($r.PSObject.Properties['profile']){
         $keys+='profile'
         if($r.profile -isnot [string]){throw 'Invalid projectile profile.'}
         $piercing=$r.profile -cmatch '\Apierce[1-4]\z'
+        $rocket=$r.profile.Equals('rocket')
         if($piercing){
             if($r.operation -ceq 'impact'){$keys+='targets'}
+        }elseif($rocket){
+            if(!$r.operation.Equals('trace')){throw 'Firework rockets cannot send direct impacts.'}
         }elseif($r.profile -cnotmatch '\A(?:throw|experience|potion)\z' -or !$r.operation.Equals('trace')){
             throw 'Invalid projectile trace profile.'
         }elseif($r.PSObject.Properties['motion']){
@@ -61,6 +64,10 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
     Assert-GameplayProjectilePoint $r.from;Assert-GameplayProjectilePoint $r.to
     $lengthSquared=0.;foreach($axis in @('x','y','z')){$d=$r.to.$axis-$r.from.$axis;$lengthSquared+=$d*$d}
     if($lengthSquared -le 0 -or $lengthSquared -gt 16.000001){throw 'Projectile segment length invalid.'}
+    # Yarn 1.21.1+build.3 CrossbowItem.getSpeed/shoot/createArrowEntity
+    # and FireworkRocketEntity.tick (runtime/evidence/latency-20261229).
+    # The request always contains the full proposed 1.6 m step, before clipping.
+    if($rocket -and ($lengthSquared -lt 1.45*1.45-1e-8 -or $lengthSquared -gt 1.75*1.75+1e-8)){throw 'Crossbow rocket step outside speed bounds.'}
     if($r.operation -ceq 'trace' -or $piercing){
         if($r.actor_token -ne 0 -or $r.damage_mc -ne 0 -or $r.damage_fraction -ne 0){throw 'Unexpected single-target projectile damage.'}
     }elseif($r.actor_token -lt 1 -or $r.damage_mc -le 0 -or $r.damage_fraction -le 0){throw 'Projectile impact payload missing.'}
@@ -122,8 +129,14 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
             if($traceProfile -cmatch '\Apierce[1-4]\z'){
                 $track.Limit=1+[int]$traceProfile.Substring(6)
                 $track.Hits=[Collections.Generic.HashSet[long]]::new()
-            }
+            }elseif($traceProfile -ceq 'rocket'){$track.Distance=0.}
             $State.Trajectories[$r.projectile]=$track
+        }
+        if($traceProfile -ceq 'rocket'){
+            $lengthSquared=0.;foreach($axis in 'x','y','z'){$d=$r.to.$axis-$r.from.$axis;$lengthSquared+=$d*$d}
+            $distance=$track.Distance+[Math]::Sqrt($lengthSquared)
+            if($distance -gt 96.0000001){throw 'Crossbow rocket flight exceeds 96 m.'}
+            $track.Distance=$distance
         }
         # Only an acknowledged clear segment can reopen this trajectory.
         $track.Next=0

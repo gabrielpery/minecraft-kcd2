@@ -22,9 +22,11 @@ Use `/minecome mark home`, `/minecome track home` and
 [Wooden signs](GAMEPLAY_SESSION.md#signs) use the regular Minecraft
 editor. Press Escape to save your text.
 
-[Piercing I–IV](GAMEPLAY_SESSION.md#piercing) passed the standalone
-Minecraft range and the simulated native exchange. Check the living-body
-mask with live KCD2 when memory allows.
+[Piercing I–IV](GAMEPLAY_SESSION.md#piercing),
+[crowded targets](GAMEPLAY_SESSION.md#crowded-targets) and
+[crossbow fireworks](GAMEPLAY_SESSION.md#crossbow-rockets) passed in
+Minecraft with simulated native contacts. Check the living-body mask,
+rocket visibility and area damage with live KCD2 when memory allows.
 
 [Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
 
@@ -328,7 +330,7 @@ normal restart between connected checks; do not bypass it.
 Next: extend the same automated native Elytra check to a controlled rocket boost,
 landing and third-person Steve image, then move to the next missing gameplay
 system. Avoid another manual countdown cycle. Full native walls/roofs/branches
-collision, unrestricted flight range, offhand rockets and crossbow fireworks are
+collision, unrestricted flight range and offhand Elytra boosts are
 not established. Long-flight feel/third-person appearance remain separate from the
 passed coupled first-person glide evidence. Preserve the completed barrel and
 crossbow milestones below.
@@ -360,11 +362,8 @@ re-verify evidence without launching games. No human acceptance is pending.
 Next gameplay priority: advance required Elytra flight using the existing vanilla
 player/Creative-flight and terrain authority paths. Preserve verified storage,
 combat and launcher behavior; avoid repeating completed HUD/input tests.
-Chests and other storage remain separate work. Piercing is explicitly deferred:
-vanilla resolves multiple entity hits within one tick, so correct support needs
-ordered contact batches, exactly-once damage acknowledgements and verified native
-collider exclusions. Removing its input guard alone is incorrect. Firework crossbow
-projectiles and native potion/glowing effects also remain unsupported.
+See the current checkpoint for Piercing and crossbow fireworks.
+Tipped and spectral arrow effects still need native support.
 
 ## Prior checkpoint: player crossbows verified
 
@@ -395,10 +394,8 @@ installed/unarmed; no native code/assets changed in this milestone. Normal Play
 builds the updated Java source automatically. The user's persistent save was not
 used by these isolated tests.
 
-**Follow-up crossbow scope:** Piercing needs multi-NPC continuation and prior-hit
-exclusions instead of the terminal one-impact trajectory. Firework rockets need
-their own projectile/entity/explosion bridge. Both currently show a clear
-unsupported message before use. Tipped/spectral arrow damage uses the shared
+Current crossbow support includes Piercing I–IV and firework rockets.
+Tipped/spectral arrow damage uses the shared
 route; native potion/glowing effects remain unimplemented. Preserve this working
 milestone and defer another open-ended latency-tuning cycle.
 
@@ -750,7 +747,7 @@ render samples; the coupled result stores Minecraft counters alongside native
 timing. Preserve immutable timestamps, ownership and duplicate protection.
 Current bounds:16 active flights,64 retained records,4m segments,64m travel,10s.
 Spectral/tipped bow arrows share the same base path but their special native
-effects and separate live acceptance remain open; crossbows/piercing are absent.
+effects and separate live acceptance remain open. See the current crossbow checkpoint above.
 
 The user also asked about TNT. After arrow smoothness, explosion work should
 first destroy Minecraft-owned blocks and damage native NPCs. Arbitrary KCD2

@@ -30,6 +30,13 @@ public final class GameplayMode {
         return controlledRange(properties)&&
                 Set.of("pearl","pearl-reopen","throwing","target","range","volley","volley-reopen").contains(properties.getProperty("minecome.gameplayFixture",""));
     }
+    public static boolean rocketScenario(Properties properties){
+        return controlledRange(properties)&&"rocket".equals(properties.getProperty("minecome.gameplayFixture"));
+    }
+    public static boolean rocketUseEnabled(Properties properties){
+        if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false")))return rocketScenario(properties);
+        return rangedUseEnabled(properties);
+    }
     public static boolean piercingScenario(Properties properties){
         return controlledRange(properties)&&"piercing".equals(properties.getProperty("minecome.gameplayFixture"));
     }
@@ -40,7 +47,7 @@ public final class GameplayMode {
                 "true".equals(properties.getProperty("minecome.gameplayWorldBlocks"));
     }
     public static boolean projectileFixtureEnabled(Properties properties){return bowFixtureEnabled(properties)&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileFixture","false"));}
-    public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||piercingScenario(properties)||
+    public static boolean rangedUseEnabled(Properties properties){return bowFixtureEnabled(properties)||piercingScenario(properties)||rocketScenario(properties)||
         controlledRange(properties)&&"volley".equals(properties.getProperty("minecome.gameplayFixture"))||Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false"))&&
         Boolean.parseBoolean(properties.getProperty("minecome.gameplayCombat","false"))&&Boolean.parseBoolean(properties.getProperty("minecome.gameplayWorldBlocks","false"))&&!Boolean.parseBoolean(properties.getProperty("minecome.gameplayStandalone","false"));}
     public static void requireExclusive(Properties properties){

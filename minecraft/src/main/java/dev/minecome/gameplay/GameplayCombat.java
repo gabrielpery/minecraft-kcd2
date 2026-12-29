@@ -12,6 +12,7 @@ import net.minecraft.entity.TntEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.server.MinecraftServer;
@@ -61,7 +62,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         save.verifyOwnership();var path=directory.toRealPath();hostFile=path.resolve("host-combat.json");guestFile=path.resolve("combat.json");temporary=path.resolve("combat.json.tmp");
         if(Files.exists(guestFile,LinkOption.NOFOLLOW_LINKS)||Files.exists(temporary,LinkOption.NOFOLLOW_LINKS))throw new IOException("Combat publication already exists");
         projectiles=new GameplayProjectiles(this,identity,save,surface,path,standalone);
-        blasts=new GameplayBlasts(this,identity,save,surface,path,!standalone||chainFixture);
+        blasts=new GameplayBlasts(this,identity,save,surface,path,!standalone||chainFixture||GameplayMode.rocketScenario(System.getProperties()));
         var worker=new Thread(this::files,"MineComeCombatFiles");worker.setDaemon(true);worker.start();
     }
     public List<GameplayCombatProtocol.Actor> knownActors(){var s=snapshot;return s==null?List.of():s.actors();}
@@ -207,7 +208,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     @Override public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
         accepted=null;
         if(source.getSource() instanceof PersistentProjectileEntity)return projectiles.accepts(target,source,amount);
-        if(source.getSource() instanceof TntEntity)return blasts.accepts(target,source,amount);
+        if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity)return blasts.accepts(target,source,amount);
         var p=intent.get();var s=snapshot;
         if(server==null||!server.isOnThread()||p==null||source.getAttacker()!=serverPlayer||source.getSource()!=serverPlayer||target.token()!=p.token())return false;
         if(closing||failure.get()!=null)return reject("controller_unavailable",p);
@@ -230,7 +231,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     }
     @Override public void applied(GameplayActorEntity target,DamageSource source,float amount){
         if(source.getSource() instanceof PersistentProjectileEntity){projectiles.applied(target,source,amount);return;}
-        if(source.getSource() instanceof TntEntity){blasts.applied(target,source,amount);return;}
+        if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity){blasts.applied(target,source,amount);return;}
         var p=intent.get();var selected=accepted;
         if(p==null||selected==null||selected.planId()!=p.id()||selected.token()!=target.token()||target!=proxies.get(selected.token())||!Float.isFinite(amount)||amount<=0||amount>1000||outgoing.get()!=null)throw new IllegalStateException("Combat damage publication ownership changed");
         // Forward the exact snapshot/contact accepted by vanilla damage on the

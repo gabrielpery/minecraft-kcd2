@@ -30,6 +30,8 @@ final class GameplayVolleyFixture extends GameplayScenarioFixture<GameplayVolley
     private final GameplayThrowPeer peer;
     private volatile boolean launch;
     private boolean launched;
+    private volatile int spawned;
+    @Override int injectedEntities(){return spawned;}
     private int supplied;
     GameplayVolleyFixture(Setup setup){
         super(setup);
@@ -70,6 +72,7 @@ final class GameplayVolleyFixture extends GameplayScenarioFixture<GameplayVolley
                 var point=new Vec3d(2,65.18+(i/9)*.085,.16+(i%9)*.085);
                 a.setVelocity(point.subtract(a.getPos()).normalize().multiply(2.8));
                 if(!w.spawnEntity(a))throw new IllegalStateException("Range arrow was refused");
+                spawned++;
             }
         }
         var stats=p.getStatHandler();

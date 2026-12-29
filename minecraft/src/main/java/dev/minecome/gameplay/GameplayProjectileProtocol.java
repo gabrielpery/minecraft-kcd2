@@ -35,8 +35,16 @@ public final class GameplayProjectileProtocol {
             int level=GameplayPiercingProtocol.level(profile);
             if(level>0||!targets.isEmpty())GameplayPiercingProtocol.validate(level,operation,token,damage,motion,targets);
             else if(profile!=null&&(!"trace".equals(operation)||token!=0||damage!=0||
-                    !("throw".equals(profile)||"experience".equals(profile)||"potion".equals(profile))))
+                    !("throw".equals(profile)||"experience".equals(profile)||"potion".equals(profile)||"rocket".equals(profile))))
                 throw new IllegalArgumentException("Invalid trace-only projectile");
+            if("rocket".equals(profile)){
+                // Yarn 1.21.1+build.3 CrossbowItem.getSpeed/shoot/createArrowEntity and
+                // FireworkRocketEntity.tick, runtime/evidence/latency-20261229/*.txt.
+                if(motion!=null||from==null||to==null)throw new IllegalArgumentException("Invalid rocket launch");
+                double dx=to.x()-from.x(),dy=to.y()-from.y(),dz=to.z()-from.z();
+                double length=Math.sqrt(dx*dx+dy*dy+dz*dz);
+                if(!(length>=1.45&&length<=1.75))throw new IllegalArgumentException("Invalid rocket trace length");
+            }
             if(motion!=null&&(profile==null||segment!=1||
                     !(motion.x()*motion.x()+motion.y()*motion.y()<=.160000001&&Math.abs(motion.z())<=.65)))
                 throw new IllegalArgumentException("Invalid launch motion");

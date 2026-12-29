@@ -3,7 +3,7 @@
 function Invoke-MineComeGameplayScenario {
  [CmdletBinding()]
  param(
-  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
+  [Parameter(Mandatory)][ValidateSet('swimming','glazing','bed','bed-life','lava','generator','chain','chain-stack','ore','mining','powered-tnt','creeper','sand','cane','cooling','heat','travel','portable','observer','pearl','throwing','supplies','supplies-survey','trail','bank','encounters','campfire','signal-fire','meadow','rocket','volley','piercing','waypoint','sign-blast','sign','range','target','scaffold','fishing','powder','orchard','orchard-oak')][string]$Phase,
   [Parameter(Mandatory)][string]$JavaHome,[string]$ReceiverPath,
   [Parameter(Mandatory)][string[]]$Stages,[Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Commands,
   [Parameter(Mandatory)][scriptblock]$Verify,
@@ -87,7 +87,7 @@ function Invoke-MineComeGameplayScenario {
   $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $currentPhase)
     FixturePhase=$currentPhase;WorldBlocks=$true;GroundPatchFile=$patch}
   if($Phase -cin 'trail','bank','encounters'){$arguments.Explore=$true}
-  if($Phase -cin 'pearl','throwing','target','range','piercing','volley' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
+  if($Phase -cin 'pearl','throwing','target','range','piercing','volley','rocket' -or ($ChainHost -and $currentPhase -cin 'chain','chain-stack')){$arguments.Combat=$true}
   if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments | ForEach-Object {
    if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}
@@ -100,7 +100,8 @@ function Invoke-MineComeGameplayScenario {
   if($v.result -cne 'passed' -or !$v.normal_client_exit -or !$s.world_blocks_enabled -or $s.stop_reason -cne 'scenario_fixture_complete' -or
      $f.kind -cne 'minecome_gameplay_scenario_v1' -or $f.mode -cne $currentPhase -or $f.result -cne 'passed' -or $f.failure -or
      !$f.actual_minecraft -or !$f.standalone_scripted -or $f.native_input_verified -or $f.live_kcd_verified -or $f.position_writes_used -or
-     $f.direct_command_api_used -or $f.direct_world_inventory_entity_writes -or $f.world_id -cne $s.world_id -or
+     $f.direct_command_api_used -or $f.direct_world_inventory_entity_writes -ne ($currentPhase -ceq 'volley') -or
+     $f.fixture_entities_spawned -ne $(if($currentPhase -ceq 'volley'){68}else{0}) -or $f.world_id -cne $s.world_id -or
      $s.kcd_movement_connected -or $s.host_command_typing_verified){throw "Scenario verification scope differs in $currentPhase."}
   $blockedLids=if($currentPhase -ceq 'portable-reopen'){1}else{0}
   $partialBreaks=if($currentPhase -ceq 'ore'){2}elseif($currentPhase -ceq 'mining'){1}else{0}

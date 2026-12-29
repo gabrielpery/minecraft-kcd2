@@ -4,6 +4,8 @@ import com.google.gson.*;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.GroundSurface;
 import dev.minecome.terrain.mixin.TntBlastInvoker;
+import dev.minecome.terrain.mixin.RocketBurstInvoker;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.TntEntity;
@@ -20,14 +22,23 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Coordinates owned TNT with the single native blast prepare/commit channel. */
+/** Coordinates owned TNT and crossbow rockets with the single native blast prepare/commit channel. */
 public final class GameplayBlasts {
     private static volatile GameplayBlasts active;
     private static final class Track {
-        final TntEntity tnt;final String id,owner;final Vec3d center;final long utc=System.currentTimeMillis(),at=System.nanoTime();
+        final Entity source;
+        final int stars;
+        final String id,owner;final Vec3d center;final long utc=System.currentTimeMillis(),at=System.nanoTime();
         final Map<Integer,Bound> actors=new LinkedHashMap<>();final Map<Integer,Float> damage=new LinkedHashMap<>();
         long prepareSeq;boolean detonated,finished,empty;
-        Track(TntEntity tnt,UUID owner){this.tnt=tnt;this.id=compact(tnt.getUuid());this.owner=compact(owner);center=new Vec3d(tnt.getX(),tnt.getBodyY(.0625),tnt.getZ());}
+        Track(TntEntity tnt,UUID owner){
+            source=tnt;stars=0;id=compact(tnt.getUuid());this.owner=compact(owner);
+            center=new Vec3d(tnt.getX(),tnt.getBodyY(.0625),tnt.getZ());
+        }
+        Track(FireworkRocketEntity rocket,int stars,UUID owner){
+            source=rocket;this.stars=stars;id=compact(rocket.getUuid());this.owner=compact(owner);
+            center=rocket.getPos();
+        }
     }
     private record Bound(GameplayActorEntity proxy,float exposure){}
     private record Pending(GameplayBlastProtocol.Request request,Track track,long at){}
@@ -42,6 +53,7 @@ public final class GameplayBlasts {
     private volatile MinecraftServer server;private ServerPlayerEntity player;private volatile Object clientWorld;private volatile UUID playerId;private Track applying;
     private volatile boolean ready,closed,workerClosed,serverClosed,ownershipStopped;private volatile String failure;
     private long sequence,published,readSequence;private String readText;private volatile long prepared,committed,emptyCompleted,rejected,blockedTargets,channelWaitTicks,receiptWakes;private volatile double damageMc,nativeDamage;
+    private volatile long rocketBursts,localRocketBursts;
     public GameplayBlasts(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean connect)throws IOException{
         this.combat=combat;this.identity=identity;worldId=save.id().toString();this.surface=surface;enabled=connect;
         hostFile=directory.resolve("host-blasts.json");guestFile=directory.resolve("blasts.json");temporary=directory.resolve("blasts.json.tmp");
@@ -61,10 +73,32 @@ public final class GameplayBlasts {
         if(owner==null||s.player==null||tnt.getOwner()!=s.player||!owner.equals(s.player.getUuid()))return false;
         try{
             s.requireServer(tnt);if(!s.ready||tnt.isRemoved()||tnt.getFuse()>0)throw new IllegalStateException("Blast source not ready at detonation tail");
-            var old=s.tracks.get(tnt.getUuid());if(old!=null){if(old.tnt!=tnt||old.detonated)throw new IllegalStateException("Blast source replay");return true;}
+            var old=s.tracks.get(tnt.getUuid());if(old!=null){if(old.source!=tnt||old.detonated)throw new IllegalStateException("Blast source replay");return true;}
             if(s.tracks.values().stream().filter(t->!t.finished).count()>=16)throw new IllegalStateException("Blast pending source capacity exceeded");
             var track=new Track(tnt,owner);s.tracks.put(tnt.getUuid(),track);s.publishHeld();s.queueNext();return true;
         }catch(Exception e){s.failedSources.add(tnt.getUuid());s.publishHeld();s.fail(e.toString());return true;}
+    }
+    /** The flight has already selected its terminal point. Hold only the
+     * remove/status/area-damage operation until the matching visibility reply.
+     * A booster, plain rocket or another player's item stays fully vanilla. */
+    public static boolean prepareRocket(FireworkRocketEntity rocket){
+        var s=active;
+        if(s==null||!s.enabled||s.closed||rocket.getWorld().isClient||rocket.isRemoved()||
+                s.player==null||rocket.getOwner()!=s.player||!rocket.wasShotAtAngle())return false;
+        if(s.applying!=null&&s.applying.source==rocket)return false;
+        if(s.held.contains(rocket.getUuid()))return true;
+        int stars=GameplayCrossbowRockets.stars(rocket.getStack());
+        if(stars<=0||!s.ready||s.failure!=null)return false;
+        try{
+            s.requireServer(rocket);
+            if(s.tracks.containsKey(rocket.getUuid()))throw new IllegalStateException("Rocket replay");
+            if(s.tracks.values().stream().filter(t->!t.finished).count()>=16){
+                s.localRocketBursts++;return false;
+            }
+            if(!GameplayProjectiles.holdRocketBurst(rocket))return false;
+            var t=new Track(rocket,stars,s.playerId);
+            s.tracks.put(rocket.getUuid(),t);s.publishHeld();s.queueNext();return true;
+        }catch(Exception e){s.fail(e.toString());return true;}
     }
     public static boolean holdTick(TntEntity tnt){
         var s=active;
@@ -85,13 +119,16 @@ public final class GameplayBlasts {
         s.channelWaitTicks++;
         return true;
     }
-    private void requireServer(TntEntity tnt){if(server==null||!server.isOnThread()||player==null||tnt.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=player)throw new IllegalStateException("Blast server/world owner changed");}
-    private void publishHeld(){var ids=new HashSet<>(failedSources);for(var t:tracks.values())if(!t.detonated&&!t.finished)ids.add(t.tnt.getUuid());held=Set.copyOf(ids);}
+    private void requireServer(Entity source){if(server==null||!server.isOnThread()||player==null||source.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=player)throw new IllegalStateException("Blast server/world owner changed");}
+    private void publishHeld(){var ids=new HashSet<>(failedSources);for(var t:tracks.values())if(!t.detonated&&!t.finished)ids.add(t.source.getUuid());held=Set.copyOf(ids);}
     private void queueNext(){
         if(pending.get()!=null||closed||failure!=null)return;
         for(var track:tracks.values())if(!track.finished&&!track.detonated&&track.prepareSeq==0){
-            if(System.currentTimeMillis()-track.utc>500)throw new IllegalStateException("Queued blast source expired; no retimestamp");
-            var request=new GameplayBlastProtocol.Request(++sequence,track.utc,"prepare",track.id,track.owner,0,nativePoint(track.center),List.of());track.prepareSeq=request.seq();pending.set(new Pending(request,track,System.nanoTime()));return;
+            if(System.currentTimeMillis()-track.utc>500){
+                if(track.stars>0){localBurst(track);continue;}
+                throw new IllegalStateException("Queued blast source expired; no retimestamp");
+            }
+            var request=new GameplayBlastProtocol.Request(++sequence,track.utc,"prepare",track.id,track.owner,0,nativePoint(track.center),List.of(),track.stars);track.prepareSeq=request.seq();pending.set(new Pending(request,track,System.nanoTime()));return;
         }
     }
     public void observe(MinecraftServer source,ServerPlayerEntity owner){
@@ -101,8 +138,14 @@ public final class GameplayBlasts {
             var task=pending.get();var reply=delivered.get();
             if(task!=null&&reply!=null&&reply.seq()==task.request().seq()){
                 verify(task,reply);delivered.compareAndSet(reply,null);pending.compareAndSet(task,null);
-                if(reply.result().equals("rejected")){rejected++;throw new IllegalStateException("Native blast rejected: "+reply.reason());}
-                if(task.request().operation().equals("prepare"))detonate(task.track(),reply);
+                if(reply.result().equals("rejected")){
+                    rejected++;
+                    if(task.track().stars==0)throw new IllegalStateException("Native blast rejected: "+reply.reason());
+                    // A missed native grant never suppresses the vanilla
+                    // burst, or creates a second burst after a refused commit.
+                    if(!task.track().detonated)localBurst(task.track());
+                    else task.track().finished=true;
+                }else if(task.request().operation().equals("prepare"))detonate(task.track(),reply);
                 else complete(task,reply);
             }else if(task!=null&&System.nanoTime()-task.at()>1_500_000_000L)throw new IllegalStateException("Native blast reply expired; no replay");
             tracks.entrySet().removeIf(entry->entry.getValue().finished);publishHeld();queueNext();
@@ -110,22 +153,67 @@ public final class GameplayBlasts {
     }
     private void verify(Pending task,GameplayBlastProtocol.Reply reply){
         var request=task.request();long now=System.currentTimeMillis();
-        if(reply.seq()!=request.seq()||reply.requestUtc()!=request.utc()||!reply.operation().equals(request.operation())||!reply.explosion().equals(request.explosion())||!reply.owner().equals(request.owner())||reply.utc()>now+50||now-reply.utc()>300||reply.utc()<request.utc()-50||distanceSquared(reply.center(),request.center())>1e-10||
+        if(reply.fireworkStars()!=request.fireworkStars()||reply.seq()!=request.seq()||reply.requestUtc()!=request.utc()||!reply.operation().equals(request.operation())||!reply.explosion().equals(request.explosion())||!reply.owner().equals(request.owner())||reply.utc()>now+50||now-reply.utc()>300||reply.utc()<request.utc()-50||distanceSquared(reply.center(),request.center())>1e-10||
             !reply.result().equals("rejected")&&reply.prepareSeq()!=(request.operation().equals("prepare")?request.seq():request.prepareSeq()))throw new IllegalStateException("Blast receipt source/identity/freshness differs");
     }
+    private void confirmSource(Track track){
+        requireServer(track.source);
+        if(!ready||track.source.isRemoved()||track.detonated||!compact(playerId).equals(track.owner))
+            throw new IllegalStateException("Prepared blast owner changed");
+        if(track.source instanceof FireworkRocketEntity rocket){
+            if(rocket.getOwner()!=player||!rocket.wasShotAtAngle()||GameplayCrossbowRockets.stars(rocket.getStack())!=track.stars||
+                    rocket.getPos().squaredDistanceTo(track.center)>1e-12)
+                throw new IllegalStateException("Prepared rocket changed");
+        }else{
+            var tnt=(TntEntity)track.source;var owner=GameplayTnt.explosionOwner(tnt);
+            if(owner==null||!compact(owner).equals(track.owner)||tnt.getOwner()!=player||tnt.getFuse()>0||
+                    new Vec3d(tnt.getX(),tnt.getBodyY(.0625),tnt.getZ()).squaredDistanceTo(track.center)>1e-12)
+                throw new IllegalStateException("Prepared TNT changed");
+        }
+    }
+    private void burst(Track track){
+        applying=track;
+        try{
+            track.detonated=true;
+            if(track.stars>0){((RocketBurstInvoker)track.source).minecome$burst();rocketBursts++;}
+            else{track.source.discard();((TntBlastInvoker)track.source).minecome$explode();}
+        }finally{applying=null;publishHeld();}
+    }
+    private void localBurst(Track track){
+        confirmSource(track);
+        if(track.stars<=0||!track.actors.isEmpty())throw new IllegalStateException("Unexpected local blast fallback");
+        burst(track);track.finished=true;localRocketBursts++;
+    }
+    // FireworkRocketEntity.explode 162..259 accepts a ray to feet OR
+    // half-height. The same ray must be clear in both games.
+    private static float rocketExposure(Track t,GameplayActorEntity proxy,String mask){
+        for(int i=0;i<2;i++){
+            if(mask.charAt(i)!='1')continue;
+            var to=new Vec3d(proxy.getX(),proxy.getBodyY(.5*i),proxy.getZ());
+            var ray=new RaycastContext(t.center,to,RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,t.source);
+            if(proxy.getWorld().raycast(ray).getType()==HitResult.Type.MISS)return 1;
+        }
+        return 0;
+    }
     private void detonate(Track track,GameplayBlastProtocol.Reply reply){
-        requireServer(track.tnt);UUID owner=GameplayTnt.explosionOwner(track.tnt);
-        if(!ready||owner==null||!compact(owner).equals(track.owner)||track.tnt.getOwner()!=player||track.tnt.isRemoved()||track.tnt.getFuse()>0||new Vec3d(track.tnt.getX(),track.tnt.getBodyY(.0625),track.tnt.getZ()).squaredDistanceTo(track.center)>1e-12)throw new IllegalStateException("Prepared blast source changed");
+        confirmSource(track);
         for(var grant:reply.actors()){
             var proxy=combat.projectileActor(grant.actor());var b=proxy.getBoundingBox();
-            var samples=GameplayBlastExposure.samples(b.minX,b.minY,b.minZ,b.maxX,b.maxY,b.maxZ);
-            float exposure=GameplayBlastExposure.combine(samples,grant.exposure(),p->{var point=new Vec3d(p.x(),p.y(),p.z());return proxy.getWorld().raycast(new RaycastContext(point,track.center,RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,proxy)).getType()==HitResult.Type.MISS;});
-            if(proxy.getPos().squaredDistanceTo(track.center)>64.000001)throw new IllegalStateException("Native blast actor outside vanilla radius");
+            float exposure;
+            if(track.stars>0){
+                exposure=rocketExposure(track,proxy,grant.exposure());
+            }else{
+                var samples=GameplayBlastExposure.samples(b.minX,b.minY,b.minZ,b.maxX,b.maxY,b.maxZ);
+                exposure=GameplayBlastExposure.combine(samples,grant.exposure(),p->{
+                    var point=new Vec3d(p.x(),p.y(),p.z());
+                    return proxy.getWorld().raycast(new RaycastContext(point,track.center,RaycastContext.ShapeType.COLLIDER,
+                            RaycastContext.FluidHandling.NONE,proxy)).getType()==HitResult.Type.MISS;
+                });
+                if(proxy.getPos().squaredDistanceTo(track.center)>64.000001)throw new IllegalStateException("Native blast actor outside vanilla radius");
+            }
             if(exposure==0)blockedTargets++;track.actors.put(proxy.token(),new Bound(proxy,exposure));
         }
-        prepared++;proof(track,false);applying=track;
-        try{track.detonated=true;track.tnt.discard();((TntBlastInvoker)track.tnt).minecome$explode();}
-        finally{applying=null;publishHeld();}
+        prepared++;proof(track,false);burst(track);
         if(reply.result().equals("empty")){
             // The native scan has consumed this UUID without issuing a
             // grant. No proxy can have acquired damage in this explosion.
@@ -134,7 +222,7 @@ public final class GameplayBlasts {
             track.empty=true;track.finished=true;emptyCompleted++;proof(track,false);return;
         }
         var targets=new ArrayList<GameplayBlastProtocol.Target>();track.damage.forEach((token,damage)->targets.add(new GameplayBlastProtocol.Target(token,damage)));
-        var request=new GameplayBlastProtocol.Request(++sequence,System.currentTimeMillis(),"commit",track.id,track.owner,track.prepareSeq,nativePoint(track.center),targets);
+        var request=new GameplayBlastProtocol.Request(++sequence,System.currentTimeMillis(),"commit",track.id,track.owner,track.prepareSeq,nativePoint(track.center),targets,track.stars);
         if(pending.get()!=null)throw new IllegalStateException("Blast commit slot already occupied");pending.set(new Pending(request,track,System.nanoTime()));
     }
     public static Float exposure(Vec3d center,Entity entity){
@@ -143,11 +231,12 @@ public final class GameplayBlasts {
     }
     public static boolean shouldDamage(Explosion explosion,Entity entity,boolean vanilla){
         if(!vanilla||!(entity instanceof GameplayActorEntity))return vanilla;var s=active;
-        if(s==null||s.applying==null||explosion.getEntity()!=s.applying.tnt)return vanilla;
+        if(s==null||s.applying==null||s.applying.stars>0||explosion.getEntity()!=s.applying.source)return vanilla;
         var exposure=exposure(explosion.getPosition(),entity);return exposure!=null&&exposure>0;
     }
     public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
-        var t=applying;if(!enabled||closed||t==null||server==null||!server.isOnThread()||source.getSource()!=t.tnt||target.getWorld()!=server.getOverworld()||!Float.isFinite(amount)||amount<=0||amount>1000)return false;
+        var t=applying;if(!enabled||closed||t==null||server==null||!server.isOnThread()||source.getSource()!=t.source||target.getWorld()!=server.getOverworld()||!Float.isFinite(amount)||amount<=0||amount>1000)return false;
+        if(t.stars>0&&(source.getAttacker()!=player||amount>5+2*t.stars))return false;
         var bound=t.actors.get(target.token());return bound!=null&&bound.proxy()==target&&bound.exposure()>0&&!t.damage.containsKey(target.token());
     }
     public void applied(GameplayActorEntity target,DamageSource source,float amount){
@@ -201,6 +290,7 @@ public final class GameplayBlasts {
     private void fail(String reason){failure=reason;ready=false;combat.projectileFailure(reason);}
     public JsonObject evidence(){
         var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("prepared",prepared);j.addProperty("committed",committed);j.addProperty("empty_completed",emptyCompleted);j.addProperty("pending",pending.get()!=null||!held.isEmpty());j.addProperty("damage_mc",damageMc);j.addProperty("native_damage",nativeDamage);j.addProperty("blocked_targets",blockedTargets);j.addProperty("channel_wait_ticks",channelWaitTicks);j.addProperty("receipt_wakes",receiptWakes);j.addProperty("rejected",rejected);j.addProperty("cleanup_complete",!enabled||closed&&serverClosed&&workerClosed);if(failure!=null)j.addProperty("failure",failure);
+        j.addProperty("rocket_bursts",rocketBursts);j.addProperty("local_rocket_bursts",localRocketBursts);
         var rs=new JsonArray();for(var r:receipts){var v=new JsonObject();v.addProperty("explosion",r.explosion());v.addProperty("prepare_seq",r.prepareSeq());v.addProperty("actor_token",r.token());v.addProperty("damage_mc",r.damage());v.addProperty("damage_fraction",r.damage()/20d);v.addProperty("result",r.result());v.addProperty("reason",r.reason());v.addProperty("before",r.before());v.addProperty("after",r.after());rs.add(v);}j.add("receipts",rs);
         var ps=new JsonArray();for(var p:proofs){var v=new JsonObject();v.addProperty("explosion",p.explosion());v.addProperty("prepare_seq",p.prepareSeq());v.addProperty("prepared",p.prepared());v.addProperty("committed",p.committed());v.addProperty("empty",p.empty());v.addProperty("targets",p.targets());ps.add(v);}j.add("explosions",ps);return j;
     }

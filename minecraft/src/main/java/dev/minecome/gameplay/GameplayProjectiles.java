@@ -6,11 +6,14 @@ import dev.minecome.terrain.GroundSurface;
 import dev.minecome.terrain.SurfaceMotion;
 import dev.minecome.terrain.mixin.ProjectileOwnerAccessor;
 import dev.minecome.terrain.mixin.TridentDamageAccessor;
+import dev.minecome.terrain.mixin.RocketBurstInvoker;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
+import net.minecraft.entity.MovementType;
 import net.minecraft.entity.projectile.thrown.*;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.item.Items;
@@ -36,7 +39,7 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
-        boolean spent;
+        boolean spent,parkedRocket,burst;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
@@ -61,11 +64,12 @@ public final class GameplayProjectiles {
     private volatile long snowballs,eggs,splashes,bottles,throwContacts,movingLaunches,invalidLaunches;
     private int embeddedCount;
     private volatile long launchWaitTicks,peakEmbedded,releasedArrows;
+    private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
     private volatile double damage,minecraftDamage;private volatile String failure;
     public GameplayProjectiles(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone)throws IOException{
         this.combat=combat;this.identity=identity;this.worldId=save.id().toString();this.saveName=save.saveName();this.surface=surface;
-        enabled=!standalone||GameplayMode.projectileFixtureEnabled(System.getProperties())||GameplayMode.throwingScenario(System.getProperties())||GameplayMode.piercingScenario(System.getProperties());
+        enabled=!standalone||GameplayMode.projectileFixtureEnabled(System.getProperties())||GameplayMode.throwingScenario(System.getProperties())||GameplayMode.piercingScenario(System.getProperties())||GameplayMode.rocketScenario(System.getProperties());
         hostFile=directory.resolve("host-projectiles.json");guestFile=directory.resolve("projectiles.json");temporary=directory.resolve("projectiles.json.tmp");
         if(enabled){if(active!=null&&!active.closed)throw new IOException("Projectile controller already owned");
             if(Files.exists(hostFile)||Files.exists(guestFile)||Files.exists(temporary))throw new IOException("Projectile transport already exists");active=this;}
@@ -157,7 +161,7 @@ public final class GameplayProjectiles {
         if(pose==null){
             // Loyalty and loaded embedded tridents follow the normal entity
             // renderer after leaving the outbound collision scheduler.
-            if(arrow instanceof ThrownItemEntity)return new RenderPosition(arrow.getPos(),false,false);
+            if(arrow instanceof ThrownItemEntity||GameplayCrossbowRockets.shot(arrow))return new RenderPosition(arrow.getPos(),false,false);
             if(arrow instanceof TridentEntity){if(visual!=null)s.visuals.remove(arrow.getUuid());return null;}
             return visual==null?null:new RenderPosition(arrow.getPos(),false,false);
         }
@@ -176,7 +180,7 @@ public final class GameplayProjectiles {
         var s=active;if(s==null||!s.enabled)return false;
         try{
             if(!arrow.getWorld().isClient&&(s.closed||!s.ready||s.player==null)&&
-                    (arrow instanceof TridentEntity trident&&!inGround&&!trident.isNoClip()||GameplayThrows.profile(arrow)!=null)&&
+                    (arrow instanceof TridentEntity trident&&!inGround&&!trident.isNoClip()||GameplayThrows.profile(arrow)!=null||GameplayCrossbowRockets.shot(arrow))&&
                     s.heldAcrossTransition(arrow))return true;
             if(s.closed)return false;
             return arrow.getWorld().isClient?s.clientTick(arrow):s.serverTick(arrow,inGround);
@@ -205,6 +209,7 @@ public final class GameplayProjectiles {
     // Yarn 1.21.1+build.3 TridentEntity.getWeaponStack returns getItemStack.
     private boolean eligible(ProjectileEntity arrow){
         if(!owned(arrow))return false;
+        if(GameplayCrossbowRockets.shot(arrow))return GameplayMode.rocketUseEnabled(System.getProperties());
         if(GameplayThrows.profile(arrow)!=null)return true;
         if(!(arrow instanceof PersistentProjectileEntity ranged))return false;
         var weapon=ranged.getWeaponStack();
@@ -214,7 +219,7 @@ public final class GameplayProjectiles {
     }
     private boolean clientTick(ProjectileEntity arrow){
         var c=MinecraftClient.getInstance();if(!c.isOnThread()||c.world!=clientWorld||c.player!=clientPlayer||arrow.getWorld()!=clientWorld||arrow.getOwner()!=clientPlayer)return false;
-        var pose=poses.get(arrow.getUuid());if(pose==null)return GameplayThrows.profile(arrow)!=null;
+        var pose=poses.get(arrow.getUuid());if(pose==null)return GameplayThrows.profile(arrow)!=null||GameplayCrossbowRockets.shot(arrow)&&GameplayMode.rocketUseEnabled(System.getProperties());
         // The integrated server is authoritative while a native segment is in flight.
         // Rendering interpolates these actual server positions; client prediction
         // cannot move an arrow through a wall while waiting for the native result.
@@ -257,6 +262,10 @@ public final class GameplayProjectiles {
                 // Never guess velocity or issue a native ray on its behalf.
                 arrow.discard();invalidLaunches++;return true;
             }
+            if(arrow instanceof FireworkRocketEntity rocket&&
+                    (GameplayCrossbowRockets.stars(rocket.getStack())<0||!validRocketSpeed(rocket))){
+                rocket.discard();invalidLaunches++;return true;
+            }
             track=new Track(arrow);
             if(arrow instanceof PersistentProjectileEntity p){
                 if(p.isNoClip())throw new IllegalStateException("Noncolliding outbound weapon");
@@ -269,7 +278,8 @@ public final class GameplayProjectiles {
                 }
             }
             tracks.put(arrow.getUuid(),track);
-            if(arrow instanceof TridentEntity)tridents++;
+            if(arrow instanceof FireworkRocketEntity)rockets++;
+            else if(arrow instanceof TridentEntity)tridents++;
             else if(arrow instanceof EnderPearlEntity)pearls++;
             else if(arrow instanceof SnowballEntity)snowballs++;
             else if(arrow instanceof EggEntity)eggs++;
@@ -295,7 +305,8 @@ public final class GameplayProjectiles {
             if(limited!=motion)arrow.setVelocity(limited);
             return false;
         }
-        if(track.finished||confirming.contains(track)&&track.piercing!=null)return true;
+        if(track.burst||track.finished||confirming.contains(track)&&track.piercing!=null)return true;
+        if(track.parkedRocket)return false;
         if(!flightReady(track))return true;
         // A damaged trident cannot strike again. Native actor contact has
         // consumed the flight, so let vanilla fall onto the sampled geometry.
@@ -340,9 +351,10 @@ public final class GameplayProjectiles {
         var from=track.arrow.getPos();var to=from.add(track.arrow.getVelocity());double distance=from.distanceTo(to);
         if(!finite(from)||!finite(to)||distance<.00001||distance>4)throw new IllegalStateException("Projectile segment outside supported bounds");
         track.from=from;track.to=to;track.trace=null;track.actor=null;
-        String profile=track.piercing==null?GameplayThrows.profile(track.arrow):track.piercing.profile;
+        String profile=track.arrow instanceof FireworkRocketEntity?"rocket":
+                track.piercing==null?GameplayThrows.profile(track.arrow):track.piercing.profile;
         GameplayCombatProtocol.Point motion=null;
-        if(track.segment==0&&profile!=null&&track.piercing==null){
+        if(track.segment==0&&track.arrow instanceof ThrownItemEntity&&profile!=null){
             var v=((GameplayThrows.Motion)track.arrow).minecome$launchMotion();
             // Convert directions without applying the map origin.
             if(v.lengthSquared()!=0){
@@ -354,6 +366,96 @@ public final class GameplayProjectiles {
         dispatch.offer(request,System.nanoTime());
         if(track.segment==1)peakActive=Math.max(peakActive,tracks.values().stream()
                 .filter(t->t.segment>0&&!t.embedded&&!t.spent&&!t.finished&&!t.arrow.isRemoved()).count());
+    }
+    private static boolean validRocketSpeed(FireworkRocketEntity rocket){
+        double speed=rocket.getVelocity().length();
+        return speed>=1.45&&speed<=1.75;
+    }
+    private static Track rocketTrack(FireworkRocketEntity rocket){
+        var s=active;
+        if(s==null||s.closed||rocket.getWorld().isClient||!s.owned(rocket))return null;
+        var t=s.tracks.get(rocket.getUuid());
+        return t!=null&&t.arrow==rocket?t:null;
+    }
+    public static boolean sweptRocket(FireworkRocketEntity rocket){
+        var t=rocketTrack(rocket);
+        return t!=null&&(t.trace!=null||t.parkedRocket);
+    }
+    static boolean holdRocketBurst(FireworkRocketEntity rocket){
+        var t=rocketTrack(rocket);
+        if(t==null||t.trace==null||t.burst)return false;
+        t.burst=t.struck=true;
+        return true;
+    }
+    /** FireworkRocketEntity.tick normally moves before asking ProjectileUtil
+     * about *the following* step. The crossbow mixin delays this one move so
+     * both worlds test the same segment, including a nearby first block. */
+    public static HitResult rocketStep(FireworkRocketEntity rocket,HitResult vanilla){
+        var s=active;var t=rocketTrack(rocket);
+        if(t==null)throw new IllegalStateException("Unowned rocket sweep");
+        var from=rocket.getPos();
+        if(t.parkedRocket)return BlockHitResult.createMissed(from,Direction.UP,BlockPos.ofFloored(from));
+        if(t.trace==null||from.squaredDistanceTo(t.from)>1e-12)
+            throw new IllegalStateException("Rocket left its confirmed origin");
+        var to=t.to;var motion=to.subtract(from);var best=vanilla;
+        double distance=switch(vanilla.getType()){
+            case MISS->Double.POSITIVE_INFINITY;
+            case ENTITY->GameplayPiercingFlight.entrySquared(from,to,(EntityHitResult)vanilla);
+            case BLOCK->from.squaredDistanceTo(vanilla.getPos());
+        };
+        var floor=floorBefore(s.surface,from,to,distance);
+        if(floor!=null){best=floor;distance=from.squaredDistanceTo(floor.getPos());}
+        var reply=t.trace;
+        boolean nativeHit=false;
+        if(reply.result().equals("scenery")||reply.result().equals("actor")){
+            var point=s.minecraftPoint(reply.contact());
+            if(from.squaredDistanceTo(point)<distance){
+                distance=from.squaredDistanceTo(point);nativeHit=true;
+                if(reply.result().equals("actor")){
+                    best=new EntityHitResult(s.combat.projectileActor(reply.actor()),point);
+                    s.rocketActorContacts++;
+                }else{
+                    var n=reply.normal();
+                    best=new BlockHitResult(point,Direction.getFacing(n.x(),n.z(),-n.y()),BlockPos.ofFloored(point),false);
+                    s.rocketSceneryContacts++;
+                }
+            }
+        }
+        boolean hit=best.getType()!=HitResult.Type.MISS;
+        if(hit&&!nativeHit)s.rocketLocalContacts++;
+        // Keep burst rays on the near side of the contacted collider.
+        // A rocket cannot steer around a corner via an axis-clipped move.
+        var step=hit?motion.normalize().multiply(Math.max(0,Math.min(motion.length(),Math.sqrt(distance))-.002)):motion;
+        rocket.move(MovementType.SELF,step);
+        var expected=from.add(step);
+        if(rocket.getPos().squaredDistanceTo(expected)>1e-10){
+            // The physical projectile box may touch an adjacent face before
+            // the centre line. Stop at that earlier point on the same ray.
+            double ratio=1;
+            var moved=rocket.getPos().subtract(from);
+            for(var axis:Direction.Axis.values()){
+                double delta=step.getComponentAlongAxis(axis);
+                if(Math.abs(delta)>1e-8)ratio=Math.min(ratio,moved.getComponentAlongAxis(axis)/delta);
+            }
+            rocket.setPosition(from.add(step.multiply(Math.max(0,ratio))));
+            if(!hit){
+                // The box grazed a face which the centre ray did not hit.
+                // Never invoke a block's target/redstone callback at a guessed
+                // position. Resolve the firework at the actual clipped point.
+                s.rocketLocalContacts++;
+                if(GameplayCrossbowRockets.stars(rocket.getStack())>0)
+                    ((RocketBurstInvoker)rocket).minecome$burst();
+                else{t.parkedRocket=t.struck=true;rocket.setVelocity(Vec3d.ZERO);s.parkedRockets++;}
+                return vanilla;
+            }
+        }
+        rocket.setVelocity(motion);
+        if(hit&&best.getType()==HitResult.Type.BLOCK&&GameplayCrossbowRockets.stars(rocket.getStack())==0){
+            // Unstarred rockets do not explode on block contact. Let their
+            // own lifetime and status event finish without penetrating it.
+            t.parkedRocket=t.struck=true;rocket.setVelocity(Vec3d.ZERO);s.parkedRockets++;
+        }
+        return best;
     }
     /** Merge the same confirmed host contact as an arrow with the earlier
      * vanilla hit, then test captured ground. A thrown item can hit a native
@@ -491,7 +593,12 @@ public final class GameplayProjectiles {
             // The queue grants one segment per projectile, even for Multishot.
             if(confirmedClear&&!inGround&&!t.finished&&!arrow.isRemoved()&&!t.struck&&s.eligible(arrow)&&
                     t.owner.equals(s.player.getUuid())&&s.flightReady(t)){
-                s.queueTrace(t);s.prequeuedSegments++;
+                // A deflection or an external velocity change loses the
+                // authorization to continue this straight rocket flight.
+                if(arrow instanceof FireworkRocketEntity rocket&&
+                        (!validRocketSpeed(rocket)||rocket.getPos().squaredDistanceTo(t.to)>.03*.03)){
+                    s.dispatch.retire(t.id);s.rejectFlight(t);
+                }else{s.queueTrace(t);s.prequeuedSegments++;}
             }
             s.publishPose(t);
         }catch(Exception e){s.fail(e.toString());if(s.owned(arrow)&&!(arrow instanceof TridentEntity))arrow.discard();}
@@ -548,6 +655,9 @@ public final class GameplayProjectiles {
     public void close(){closed=true;ready=false;visuals.clear();dispatch.reset(true);if(server==null){serverClosed=true;if(active==this)active=null;}}
     public void respawn(){if(!enabled)return;closeServer();resetVisuals=true;serverClosed=false;player=null;clientPlayer=null;clientWorld=null;ready=false;dispatch.reset(false);}
     public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("traces",traces);j.addProperty("clear_segments",clear);j.addProperty("scenery_hits",scenery);j.addProperty("actor_hits",actorHits);j.addProperty("impacts",impacts);j.addProperty("damage",minecraftDamage);j.addProperty("native_damage",damage);j.addProperty("rejected",rejected);j.addProperty("wait_ticks",waitTicks);j.addProperty("prequeued_segments",prequeuedSegments);j.addProperty("client_mirror_ticks",mirroredTicks);j.addProperty("pending",dispatch.busy());j.addProperty("peak_queue",dispatch.peak());j.addProperty("pipelined",dispatch.pipelined());j.addProperty("cleanup_complete",!enabled||closed&&workerClosed&&serverClosed);j.addProperty("removed_on_stop",removedOnStop);if(failure!=null)j.addProperty("failure",failure);
+        j.addProperty("rockets",rockets);j.addProperty("rocket_actor_contacts",rocketActorContacts);
+        j.addProperty("rocket_scenery_contacts",rocketSceneryContacts);j.addProperty("rocket_local_contacts",rocketLocalContacts);
+        j.addProperty("parked_rockets",parkedRockets);
         j.addProperty("peak_embedded",peakEmbedded);j.addProperty("launch_wait_ticks",launchWaitTicks);
         j.addProperty("released_arrows",releasedArrows);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);

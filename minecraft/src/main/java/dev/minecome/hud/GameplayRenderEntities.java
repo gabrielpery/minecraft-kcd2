@@ -9,6 +9,7 @@ import net.minecraft.entity.FallingBlockEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.TntEntity;
 import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import dev.minecome.gameplay.GameplayThrows;
@@ -43,7 +44,10 @@ final class GameplayRenderEntities {
     }
     private static int kind(Entity e){
         if(e instanceof ItemEntity)return ITEM;
-        if(e instanceof PersistentProjectileEntity||e instanceof FishingBobberEntity||GameplayThrows.profile(e)!=null)return ARROW;
+        // The client load event can precede the tracked shot-at-angle
+        // flag. Classify by stable type on both load and unload. The
+        // renderer then checks the actual flag and the local owner.
+        if(e instanceof PersistentProjectileEntity||e instanceof FishingBobberEntity||e instanceof FireworkRocketEntity||GameplayThrows.profile(e)!=null)return ARROW;
         if(e instanceof ExperienceOrbEntity)return ORB;
         if(e instanceof TntEntity)return TNT;
         if(e instanceof FallingBlockEntity)return FALLING;

@@ -123,7 +123,7 @@ public final class GameplayRangedUse {
             rejected++;unsupported++;result=unsupportedReason;
             client.player.sendMessage(Text.literal(unsupportedReason.equals("trident_riptide_unsupported")?
                 "MineCome: Riptide propulsion isn't available yet.":unsupportedReason.equals("crossbow_piercing_unsupported")?
-                "MineCome: crossbows support Piercing I to IV.":"MineCome: crossbows currently support arrows, not firework rockets."),true);
+                "MineCome: crossbows support Piercing I to IV.":"MineCome: load arrows or standard flight 1–3 fireworks with up to seven stars."),true);
             return true;
         }
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
@@ -245,8 +245,16 @@ public final class GameplayRangedUse {
             if(enchantment.getKey().matchesKey(Enchantments.PIERCING)&&enchantment.getIntValue()>GameplayPiercingProtocol.MAX_LEVEL)return "crossbow_piercing_unsupported";
         var charged=stack.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT);
         if(!charged.isEmpty()){
-            for(var projectile:charged.getProjectiles())if(!arrow(projectile))return "crossbow_projectile_unsupported";
-        }else if(!ammunition.isEmpty()&&!arrow(ammunition))return "crossbow_projectile_unsupported";
+            // Vanilla selects one launch speed for the entire charge.
+            // Reject mixed or oversized command-created loads before use.
+            var rounds=charged.getProjectiles();
+            boolean rockets=rounds.getFirst().isOf(Items.FIREWORK_ROCKET);
+            if(rounds.size()>3)
+                return "crossbow_projectile_unsupported";
+            for(var round:rounds)if(rockets?!GameplayCrossbowRockets.compatible(round):!arrow(round))
+                return "crossbow_projectile_unsupported";
+        }else if(!ammunition.isEmpty()&&!arrow(ammunition)&&!GameplayCrossbowRockets.compatible(ammunition))
+            return "crossbow_projectile_unsupported";
         return null;
     }
     private static boolean usable(MinecraftClient client){return client.isOnThread()&&client.world!=null&&client.player!=null&&client.player.isAlive()&&!client.player.isSpectator()&&
