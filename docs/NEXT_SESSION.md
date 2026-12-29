@@ -15,6 +15,8 @@ Survival save. The test also mined stone, picked up cobblestone and
 verified a second reload. Use `/minecome survey iron` in chat. Diagonal routes have
 [sand and gravel](PROGRESS.md#gathering-sand-on-foot) and eastward
 pastures can supply wool. Bone meal can [spread grass and grow flowers](GAMEPLAY_SESSION.md#grass-and-flowers).
+[Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
+
 [Concrete powder](GAMEPLAY_SESSION.md#concrete-powder) falls and hardens in water.
 [Fish in a player-built pond](GAMEPLAY_SESSION.md#fishing) with a rod.
 [Campfires](GAMEPLAY_SESSION.md#campfires) cook four portions outdoors and preserve their contents on reload. Optional [night encounters](GAMEPLAY_SESSION.md#night-encounters)

@@ -233,6 +233,9 @@ visuals still need KCD2 checks.
 
 ## Building and survival
 
+Stack [scaffolding](docs/GAMEPLAY_SESSION.md#scaffolding) from the
+ground, hold Space to climb and extend a platform from its top.
+
 [Hoppers](docs/GAMEPLAY_SESSION.md#hoppers) can feed a chest. Sneak
 while placing one on top, then release Sneak and put items in it.
 Redstone power pauses the transfer.

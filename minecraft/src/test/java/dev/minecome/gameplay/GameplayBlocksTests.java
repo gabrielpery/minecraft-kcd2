@@ -153,6 +153,7 @@ public final class GameplayBlocksTests {
         smithingOwnershipTests(root);
         redstoneOwnershipTests(root);
         ladderOwnershipTests(root);
+        scaffoldTests(root);
         lightOwnershipTests(root);
         brewingOwnershipTests(root);
         hopperOwnershipTests(root);
@@ -1195,6 +1196,49 @@ public final class GameplayBlocksTests {
             reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(1,64,0),bad)),"Reject invalid light in a save");
         }
     }
+    private static void scaffoldTests(Path root)throws Exception{
+        String base="minecraft:scaffolding[bottom=false,distance=0,waterlogged=false]";
+        String ledge="minecraft:scaffolding[bottom=true,distance=1,waterlogged=false]";
+        String wet="minecraft:scaffolding[bottom=true,distance=1,waterlogged=true]";
+        check(GameplayBlocksPalette.supportsBlock(GameplayScaffolding.ID),"Scaffolding item");
+        for(int i=0;i<=7;i++)for(var bottom:List.of(false,true))for(var water:List.of(false,true)){
+            String id="minecraft:scaffolding[bottom="+bottom+",distance="+i+",waterlogged="+water+"]";
+            boolean valid=i<7&&(i>0||!bottom);
+            check(valid==GameplayBlocksPalette.supportsState(id),"Only stable scaffold states "+id);
+            check(valid==GameplayBlocksLedger.canReconcileChange(id,id,true),"Check saved scaffolding");
+        }
+        check(GameplayBlocksLedger.canReconcileChange(base,ledge,false)&&!GameplayBlocksLedger.canReconcileChange(base,ledge,true),
+                "Distance and bottom follow changes to the live structure");
+        check(GameplayBlocksPalette.placementMatches(base,ledge)&&!GameplayBlocksPalette.placementMatches(base,wet)&&
+                !GameplayBlocksLedger.canReconcileChange(ledge,wet,false)&&!GameplayBlocksLedger.canReconcileChange(wet,ledge,false),
+                "Distance alone cannot create or consume water");
+        check(GameplayBlocksLedger.canReconcileChange(wet,GameplayWater.SOURCE,false)&&
+                !GameplayBlocksLedger.canReconcileChange(wet,GameplayWater.SOURCE,true),"Breaking waterlogged support");
+        for(String other:List.of("minecraft:scaffolding","minecraft:scaffolding[distance=2]",
+                "minecraft:scaffolding[distance=0,bottom=false,waterlogged=false]","minecraft:stone")){
+            check(!GameplayScaffolding.supported(other)&&!GameplayBlocksLedger.canReconcileChange(base,other,false)&&
+                    !GameplayBlocksLedger.canReconcileChange(other,base,false),"No substitution "+other);
+        }
+        var origin=new BlockPos(1,64,0);
+        var column=Set.of(origin,origin.up(),origin.up(2));
+        check(GameplayScaffolding.route(origin,origin.up(3),column::contains)&&
+                GameplayScaffolding.route(origin.up(2),origin.down(),column::contains),"Vertical searches on the same column");
+        check(!GameplayScaffolding.route(origin,origin.up(4),column::contains)&&
+                !GameplayScaffolding.route(origin,origin.up(2).east(),column::contains)&&
+                !GameplayScaffolding.route(origin,origin.up(3),p->!p.equals(origin.up())),"Never cross a gap");
+        check(GameplayScaffolding.route(origin,origin.west(7),p->true)&&
+                !GameplayScaffolding.route(origin,origin.north(8),p->true)&&
+                !GameplayScaffolding.route(origin,origin.east().south(),p->true)&&
+                !GameplayScaffolding.route(origin,new BlockPos(1,Integer.MIN_VALUE,0),p->true),"Finite, single-axis extensions");
+        var save=GameplayWorld.prepare(root.resolve("scaffold-instance/saves"),root);
+        var ledger=new GameplayBlocksLedger(save,SURFACE,true);
+        var layout=Map.of(new GameplayBlocksLedger.Cell(origin),base,new GameplayBlocksLedger.Cell(origin.up()),base,
+                new GameplayBlocksLedger.Cell(origin.up().east()),wet);
+        ledger.persist(1,layout);
+        check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(layout),"Scaffold ledger restart");
+        reject(()->ledger.persist(2,Map.of(new GameplayBlocksLedger.Cell(origin.down()),base)),"Buried scaffold");
+    }
+
     private static void ladderOwnershipTests(Path root)throws Exception{
         var save=GameplayWorld.prepare(root.resolve("ladder-instance/saves"),root);
         var ledger=new GameplayBlocksLedger(save,SURFACE,true);

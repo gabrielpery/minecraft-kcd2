@@ -39,8 +39,14 @@ final class GameplayBoundary {
         return Math.max(.02001,.02001+(speed-.02001)*blend);
     }
     private boolean permits(Motion m,Controls input,boolean flight,double yaw,double speed,boolean sprint,boolean stroke){
-        return flight?allowsFlight(m,input.forward(),input.side(),input.vertical(),yaw,speed,sprint)
-            :allows(m,input.forward(),input.side(),input.jump()&&!stroke,yaw,speed);
+        if(flight)return allowsFlight(m,input.forward(),input.side(),input.vertical(),yaw,speed,sprint);
+        // Yarn 1.21.1+build.3 LivingEntity.jump 34..80 adds the horizontal
+        // kick only while sprinting. ClientPlayerEntity.canStartSprinting
+        // 7..11 requires isWalking, which reads forward input. Reserve the
+        // kick for held/active sprint or possible forward double-tap, but
+        // allow a vertical climb near an edge. Existing velocity still counts.
+        boolean impulse=input.jump()&&!stroke&&(sprint||input.forward()>0);
+        return allows(m,input.forward(),input.side(),impulse,yaw,speed);
     }
     Controls filter(Motion m,Controls requested,boolean flight,double yaw,double speed,boolean sprint){
         return filter(m,requested,flight,yaw,speed,sprint,false);

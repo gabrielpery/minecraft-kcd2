@@ -542,6 +542,7 @@ public final class GameplayBlocks {
             case "wire_requires_owned_solid_support" -> "Place redstone dust on a solid Minecraft block.";
             case "comparator_requires_owned_support" -> "Place the comparator on a solid Minecraft block.";
             case "repeater_requires_owned_support" -> "Place the repeater on a solid Minecraft block.";
+            case "scaffold_support" -> "Extend scaffolding from a supported piece or place it on the ground.";
             case "light_requires_support" -> "Use the ground or a solid face for this light.";
             case "chest_lid_blocked" -> "Clear the space above the chest.";
             case "chest_partner_unavailable" -> "Wait for the other chest to load.";
@@ -787,8 +788,10 @@ public final class GameplayBlocks {
             // of a joining chest from premature reconciliation during send.
             // A zero dispatchedAt still forbids ledger confirmation.
             boolean tntPlacement=p.action()==1&&GameplayBlocksPalette.tntState(p.expectedState());
-            String sendCancelled=bucket(p.action())?"bucket_cancelled":tntPlacement?"tnt_placement_cancelled":"chest_placement_cancelled";
-            if(bucket(p.action())||tntPlacement||p.action()==1&&p.chestChange()!=null){
+            boolean scaffold=p.action()==1&&GameplayScaffolding.supported(p.expectedState());
+            String sendCancelled=bucket(p.action())?"bucket_cancelled":tntPlacement?"tnt_placement_cancelled":
+                    scaffold?"scaffold_placement_cancelled":"chest_placement_cancelled";
+            if(bucket(p.action())||tntPlacement||scaffold||p.action()==1&&p.chestChange()!=null){
                 var before=intent.get();
                 sending=new Intent(p,0,true);
                 if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
@@ -904,7 +907,11 @@ public final class GameplayBlocks {
             if(action==1&&worldBlocks&&interactiveBlock(hitState)&&blockUseAllowed(player))throw new IllegalArgumentException("block_action_changed");
             // Vanilla chooses the replaceable hit cell for a slab merge, otherwise
             // its adjacent cell. Never assume every placement offsets a full cube.
-            var target=action==1?new ItemPlacementContext(player,Hand.MAIN_HAND,player.getMainHandStack(),hit).getBlockPos():hit.getBlockPos();validateTarget(world,player,target,action,cells);
+            var target=action==1?resolvePlacement(player,hit).getBlockPos():hit.getBlockPos();
+            // An extension can be farther away than the clicked base.
+            // resolvePlacement checks reach on that base and the full route.
+            if(action!=1||!player.getMainHandStack().isOf(Items.SCAFFOLDING))
+                validateTarget(world,player,target,action,cells);
             return new Selection(target.toImmutable(),hit,false);
         }
         if(action==HOVER)return null;
@@ -923,10 +930,11 @@ public final class GameplayBlocks {
         var groundHit=new BlockHitResult(point,Direction.UP,target,false);
         if(worldBlocks&&player.getMainHandStack().getItem() instanceof BlockItem item){
             boolean light=lightItem(item.getBlock());
-            if(light||mountedSwitch(item.getBlock())||floorCover(item.getBlock())){
+            boolean scaffold=item.getBlock()==Blocks.SCAFFOLDING;
+            if(scaffold||light||mountedSwitch(item.getBlock())||floorCover(item.getBlock())){
                 if(!GameplayBlocksLedger.allowed(surface,cell(target)))throw new IllegalArgumentException("outside_build_coverage_or_reach");
                 double base=surface.heightAt(target.getX()+.5,target.getZ()+.5);
-                int y=light?GameplayBlocksLedger.surfaceBaseY(base):floorComponentY(item.getBlock(),base);
+                int y=light||scaffold?GameplayBlocksLedger.surfaceBaseY(base):floorComponentY(item.getBlock(),base);
                 target=target.withY(y);
                 groundHit=new BlockHitResult(new Vec3d(point.x,y,point.z),Direction.UP,target,false);
             }
@@ -938,7 +946,7 @@ public final class GameplayBlocks {
                 // In Explore, flooring a downhill hit can bury the centre of
                 // a cube (and its buttons) below the real surface. Choose the
                 // nearest grid base. Only direct ground hits use this branch.
-                boolean full=surface instanceof GameplayTerrain&&
+                boolean full=!scaffold&&surface instanceof GameplayTerrain&&
                         Block.isShapeFullCube(candidate.getOutlineShape(world,target,ShapeContext.of(player)));
                 if(full||falling(candidate)||candidate.getBlock() instanceof BedBlock||candidate.getBlock() instanceof DoorBlock||candidate.getBlock() instanceof FenceGateBlock||
                         candidate.getBlock() instanceof TrapdoorBlock||candidate.isOf(Blocks.GRINDSTONE)||candidate.isOf(Blocks.STONECUTTER)||candidate.isOf(Blocks.BREWING_STAND)||candidate.isOf(Blocks.HOPPER)||candidate.getBlock() instanceof ChestBlock||GameplayPortableInventory.block(candidate.getBlock())||candidate.isOf(Blocks.SMITHING_TABLE)){
@@ -2263,6 +2271,76 @@ public final class GameplayBlocks {
         return gate?Blocks.REPEATER.getDefaultState().canPlaceAt(world,component):
                 world.getBlockState(support).isSideSolidFullSquare(world,support,Direction.UP);
     }
+    // Yarn 1.21.1+build.3 ScaffoldingItem.getPlacementContext (0..270)
+    // follows an existing column or row. Keep the original click for
+    // the packet, but reserve, confirm and persist the resolved cell.
+    private ItemPlacementContext resolvePlacement(PlayerEntity player,BlockHitResult hit){
+        var stack=player.getMainHandStack();
+        var initial=new ItemPlacementContext(player,Hand.MAIN_HAND,stack,hit);
+        if(!(stack.getItem() instanceof net.minecraft.item.ScaffoldingItem item))return initial;
+        if(stack.get(DataComponentTypes.BLOCK_STATE)!=null||stack.get(DataComponentTypes.BLOCK_ENTITY_DATA)!=null)
+            throw new IllegalArgumentException("invalid_scaffold_override");
+        var world=player.getWorld();
+        var origin=initial.getBlockPos();
+        if(!GameplayBlocksLedger.allowed(surface,cell(origin))||!GameplayChunks.loaded(world,origin)||
+                !player.canInteractWithBlockAt(hit.getBlockPos(),0))throw new IllegalArgumentException("outside_build_coverage_or_reach");
+        var resolved=item.getPlacementContext(initial);
+        if(resolved==null)throw new IllegalArgumentException("scaffold_support");
+        var target=resolved.getBlockPos();
+        var owned=world.isClient?build.states:serverCells;
+        if(!GameplayBlocksLedger.aboveFloor(surface,cell(target))||!GameplayChunks.loaded(world,target)||
+                !GameplayScaffolding.route(origin,target,pos->GameplayBlocksLedger.aboveFloor(surface,cell(pos))&&
+                        GameplayChunks.loaded(world,pos)&&GameplayScaffolding.supported(owned.get(cell(pos)))&&
+                        world.getBlockState(pos).isOf(Blocks.SCAFFOLDING)))
+            throw new IllegalArgumentException("outside_build_coverage_or_reach");
+        var existing=world.getBlockState(target);
+        if(existing.isAir()?owned.containsKey(cell(target)):
+                !existing.isOf(Blocks.WATER)||!GameplayWater.state(owned.get(cell(target))))
+            throw new IllegalArgumentException("occupied_target");
+        return resolved;
+    }
+
+    /** The tower can change between admission and execution on the server.
+     * Never let a second vanilla search place a block at a different cell. */
+    public boolean admittedScaffold(ItemPlacementContext actual){
+        var world=actual.getWorld();
+        boolean remote=!world.isClient;
+        if(!worldBlocks||(remote?world!=serverWorld:world!=clientWorld))return true;
+        var player=actual.getPlayer();
+        if(remote?server==null||!server.isOnThread()||player!=serverPlayer:
+                !MinecraftClient.getInstance().isOnThread()||player!=clientPlayer)return false;
+        var request=intent.get();
+        if(closing||failure.get()!=null||player==null||actual.getHand()!=Hand.MAIN_HAND||request==null||
+                !request.sendingPlacement()&&request.dispatchedAt()==0)return false;
+        var plan=request.plan();
+        if(plan.action()!=1||!GameplayScaffolding.supported(plan.expectedState())||
+                !plan.selection().target().equals(actual.getBlockPos())||!sameStack(player,plan))return false;
+        try{
+            return placementState(player,plan.selection()).equals(plan.expectedState());
+        }catch(IllegalArgumentException stale){return false;}
+    }
+
+    /** Only substitute the missing support where the captured surface
+     * actually meets this cell. Higher layers use vanilla propagation. */
+    public boolean scaffoldFloor(BlockView level,BlockPos pos){
+        if(!(level instanceof World world)||!worldBlocks||closing||failure.get()!=null)return false;
+        boolean host=!world.isClient;
+        if(host?server==null||!server.isOnThread()||world!=serverWorld:
+                !MinecraftClient.getInstance().isOnThread()||world!=clientWorld)return false;
+        var grid=surface;
+        if(!dev.minecome.terrain.GroundCollision.supports(world,grid,host)||!GameplayBlocksLedger.allowed(grid,cell(pos))||
+                !GameplayChunks.loaded(world,pos)||pos.getY()!=GameplayBlocksLedger.surfaceBaseY(grid.heightAt(pos.getX()+.5,pos.getZ()+.5))||
+                !world.getBlockState(pos.down()).isAir())return false;
+        var existing=world.getBlockState(pos);
+        if(existing.isAir())return true;
+        var held=(host?serverCells:build.states).get(cell(pos));
+        if(existing.isOf(Blocks.WATER))return GameplayWater.state(held);
+        if(!existing.isOf(Blocks.SCAFFOLDING))return false;
+        var request=intent.get();
+        return GameplayScaffolding.supported(held)||request!=null&&request.plan().action()==1&&
+                pos.equals(request.plan().selection().target())&&GameplayScaffolding.supported(request.plan().expectedState());
+    }
+
     private String placementState(PlayerEntity player,Selection selected){
         var stack=player.getMainHandStack();
         if(!(stack.getItem() instanceof BlockItem item)||(!worldBlocks&&!stack.isOf(Items.STONE))||
@@ -2372,12 +2450,14 @@ public final class GameplayBlocks {
         // Pinned ItemPlacementContext/BlockItem placement: replacement, half,
         // facing, stair neighbors and collision stay under vanilla control.
         // See runtime/evidence/block-shapes-source-20261106.
-        var context=new ItemPlacementContext(player,Hand.MAIN_HAND,stack,selected.hit());
+        var context=resolvePlacement(player,selected.hit());
         if(!context.canPlace())throw new IllegalArgumentException("occupied_target");
         boolean light=lightItem(item.getBlock());
         if(light&&stack.get(DataComponentTypes.BLOCK_STATE)!=null)throw new IllegalArgumentException("invalid_light_override");
         var state=light&&item instanceof GameplayTorchInvoker torch?torch.minecome$torchState(context):item.getBlock().getPlacementState(context);
         if(light&&state==null)throw new IllegalArgumentException("light_requires_support");
+        if(item.getBlock()==Blocks.SCAFFOLDING&&(state==null||!GameplayScaffolding.supported(stateName(state))))
+            throw new IllegalArgumentException("scaffold_support");
         if(state==null||!state.canPlaceAt(player.getWorld(),context.getBlockPos())||!player.getWorld().canPlace(state,context.getBlockPos(),ShapeContext.of(player)))throw new IllegalArgumentException("vanilla_placement_collision");
         if(light){
             // Yarn WallTorchBlock, WallRedstoneTorchBlock and LanternBlock

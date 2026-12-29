@@ -862,6 +862,18 @@ item. The saved ownership record moves only on successful placement.
 Anvils use the same ground support and keep their own wear and damage
 rules. Suspicious sand and suspicious gravel remain unsupported.
 
+### Scaffolding
+
+Place the first piece on sampled ground or a solid Minecraft support.
+Right-click the side of the bottom piece with more scaffolding to
+add height. Walk into it, hold Space to climb and use Shift to descend.
+Right-click the top face to extend the platform in the direction you
+face. Add a support before extending beyond six pieces horizontally.
+Mining the base drops any sections left without support.
+
+`scripts/Test-GameplayScaffold.ps1` builds a platform in Survival,
+climbs up and down, then reloads and removes the base.
+
 ### Concrete powder
 
 All 16 colours fall like sand. Pour Minecraft water beside a dry wall,

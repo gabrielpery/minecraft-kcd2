@@ -61,7 +61,7 @@ final class GameplayBlocksLedger {
     static int integer(JsonObject j,String key){return number(j,key).intValueExact();}
     static String string(JsonObject j,String key){var v=j.get(key);if(v==null||!v.isJsonPrimitive()||!v.getAsJsonPrimitive().isString())throw new IllegalArgumentException("String "+key+" required");return v.getAsString();}
     private static boolean allowedState(GroundSurface surface,Cell c,String state){
-        return GameplayWater.carrier(state)||GameplayLava.state(state)||GameplayPistonParts.supported(state)||GameplayBeds.supported(state)||GameplayCane.isCane(state)?aboveFloor(surface,c):allowed(surface,c);
+        return GameplayWater.carrier(state)||GameplayLava.state(state)||GameplayScaffolding.supported(state)||GameplayPistonParts.supported(state)||GameplayBeds.supported(state)||GameplayCane.isCane(state)?aboveFloor(surface,c):allowed(surface,c);
     }
     /** A liquid or moving block can enter a new column only when
      * its destination is inside coverage and above the host floor. */
@@ -107,6 +107,10 @@ final class GameplayBlocksLedger {
         if(GameplayBlocksPalette.granular(before)||GameplayBlocksPalette.granular(after))return false;
         if(GameplayPistonParts.supported(before)||GameplayPistonParts.supported(after))return false;
         boolean wetBefore=GameplayWater.wet(before),wetAfter=GameplayWater.wet(after);
+        if(GameplayScaffolding.supported(before)||GameplayScaffolding.supported(after)){
+            if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
+            return !reopening&&GameplayScaffolding.neighbour(before,after);
+        }
         if(GameplayTreeParts.supported(before)||GameplayTreeParts.supported(after)){
             if(wetBefore&&!reopening&&GameplayWater.SOURCE.equals(after))return true;
             return GameplayTreeParts.reconcile(before,after,reopening);

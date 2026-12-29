@@ -141,6 +141,16 @@ public final class GameplayMovementTests {
         var outward=new GameplayBoundary.Controls(1,0,false,false);
         check(gate.filter(edge,outward,false,-90,.13,false)==null,"outward control blocked");
         check(gate.filter(edge,outward,false,90,.13,false)==outward,"turning back allows the same held key");
+        var climb=new GameplayBoundary.Controls(0,0,true,false);
+        var scaffold=new GameplayBoundary.Motion(2.238759,64,.442508,0,0,0,true);
+        check(gate.filter(scaffold,climb,false,-78.69,.13001,false)==climb,"Climb at the observed first column without a phantom sprint kick");
+        check(gate.filter(edge,climb,false,-90,.13,false)==climb,"A stationary jump stays vertical");
+        check(gate.filter(edge,climb,false,-90,.13,true)==null,"A live sprint reserves its kick on release");
+        check(gate.filter(new GameplayBoundary.Motion(3.53,64,0,.03,0,0,true),climb,false,-90,.13,false)==null,
+                "Residual drift still prevents an unsafe climb");
+        var doubleTap=new GameplayBoundary.Controls(1,0,true,false);
+        var limited=gate.filter(scaffold,doubleTap,false,-78.69,.13,false);
+        check(limited==null||!limited.jump()||limited.forward()==0,"A possible forward double-tap keeps the impulse bound");
         var immersed=new GameplayBoundary.Motion(1.7,64,.06,0,0,0,true);
         var stroke=new GameplayBoundary.Controls(1,0,true,false);
         check(!GameplayBoundary.swimStroke(true,.4,.4)&&GameplayBoundary.swimStroke(true,.401,.4)&&

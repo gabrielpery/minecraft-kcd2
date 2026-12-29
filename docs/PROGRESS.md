@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-29
 
+## Climbing a scaffold
+
+Implemented, compiled and checked in a separate Minecraft Survival
+world. `Test-GameplayScaffold.ps1` built three levels by clicking low on
+a column, walked inside and climbed from Y64 to Y67. A top click added
+a side platform with distance 1. Shift returned the player to Y64. After
+a second launch the four pieces survived and mining just the base
+cleared all four, with one collected and three drops on the ground.
+
+The first run blocked a vertical climb near the surveyed edge by
+reserving horizontal space for a sprint jump while standing still.
+The fix keeps the velocity and sprint checks and lets a stationary
+player climb. The block, movement and mineral tests passed as did the
+separate swimming and Creative flight runs. Wet scaffolds and the
+combined KCD2 view remain unverified.
+
 ## Fishing in a player-built pond
 
 Rod clicks use Yarn 1.21.1+build.3 `FishingRodItem.use`, with the

@@ -331,7 +331,7 @@ public final class GameplayBlocksPalette {
         if(state==null)return false;
         if(PLAIN.contains(state)||GameplayPistonParts.supported(state)||GameplayWater.state(state)||GameplayLava.state(state)||
                 GameplayTreeParts.supported(state)||GameplayMeadow.supported(state)||GameplayCrops.supported(state)||carpetState(state)||plateState(state)||
-                containerState(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
+                containerState(state)||GameplayScaffolding.supported(state)||GameplayCampfires.supported(state)||GameplayBeds.supported(state)||GameplayLights.supported(state)||ladderState(state)||
                 GameplayHinges.supported(state)||switchState(state)||wireState(state)||repeaterState(state)||comparatorState(state)||
                 lampState(state)||REDSTONE_ORES.containsKey(state)||observerState(state)||anvilState(state)||grindstoneState(state)||stonecutterState(state)||tntState(state))return true;
         int properties=state.indexOf('[');
@@ -403,7 +403,7 @@ public final class GameplayBlocksPalette {
      * still agree with the exact state observed on the server. */
     static boolean placementMatches(String predicted,String actual){
         return predicted!=null&&(predicted.equals(actual)||wireState(predicted)&&wireState(actual)||
-                GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.grassChange(predicted,actual)||
+                GameplayScaffolding.neighbour(predicted,actual)||GameplayTreeParts.placementMatches(predicted,actual)||GameplayCrops.grown(predicted,actual)||GameplayCrops.grassChange(predicted,actual)||
                 GameplayCane.samePlant(predicted,actual)||
                 GameplayCrops.soil(predicted)&&GameplayCrops.soil(actual)||
                 samePlate(predicted,actual)||sameHopper(predicted,actual)||sameObserver(predicted,actual)||sameDropper(predicted,actual)||
@@ -464,7 +464,7 @@ public final class GameplayBlocksPalette {
         for(var group:List.of(GameplayBeds.ids(),GameplayTreeParts.IDS,GameplayMeadow.IDS,GameplayCrops.IDS,CARPETS,PLATE_ITEMS,GameplayHinges.IDS,
                 FURNACE_IDS,GameplayCampfires.IDS,ANVIL_IDS,SWITCH_IDS,GameplayChests.ITEMS,GameplayPortableStorage.ITEMS,GameplayLights.ITEMS))
             ids.addAll(group);
-        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,"minecraft:ladder","minecraft:redstone_lamp",REDSTONE_ORE,DEEP_REDSTONE_ORE,
+        ids.addAll(List.of("minecraft:piston","minecraft:sticky_piston",BREWING,HOPPER,DROPPER,OBSERVER,WIRE,REPEATER,COMPARATOR,GameplayScaffolding.ID,"minecraft:ladder","minecraft:redstone_lamp",REDSTONE_ORE,DEEP_REDSTONE_ORE,
                 "minecraft:grindstone","minecraft:stonecutter","minecraft:barrel","minecraft:tnt"));
         return Collections.unmodifiableSortedSet(ids);
     }
