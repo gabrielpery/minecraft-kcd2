@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Combat reply timing](PROGRESS.md#combat-reply-timing) passed Java, native,
+Windows and simulated host tests. In a connected bow and TNT run compare
+the host's direct and log reply totals, the guest's host wake count and
+held projectile ticks. The new launch timing and reply files still need
+a live KCD2 measurement.
+
 [Horses](GAMEPLAY_SESSION.md#horses) passed taming, saddle and armour
 inventory clicks, a ride to a simulated wall, a charged jump, Shift
 and a mounted stop in Minecraft. A separate Survival walk found the

@@ -1,5 +1,42 @@
 # MineCome progress — 2026-12-29
 
+## Combat reply timing
+
+New projectiles request their first native trace as soon as vanilla
+inserts them. Melee, incoming hit acknowledgements, TNT and projectiles
+can wake the existing file worker and signal the console owner after
+publication. The signal carries no data. The console owner validates
+every request and preserves the single pending transaction per stream.
+During direct camera sessions, projectile and blast replies each have a
+separate XML file. Each can independently fall back to the game log.
+
+Standalone Minecraft with simulated KCD2 contacts passed these checks.
+
+- Bow run `20261229-072244-31ee2184943e425fb03c2e8728dc3a28`
+  sent both launch queries and three follow-ups. One launch was ready
+  on its first tick. One tick waited for collision.
+- Crossbow run `20261229-072327-aef594cc3e6149499e5e3a9258c12d90`
+  had three of five launches ready on the first tick. The 17 traces
+  required nine held ticks. The 13.5 m Multishot volley took 408 ms.
+  The earlier `071049` comparison recorded 15 waits and 465 ms.
+  The phase of each launch within the server tick affects both figures.
+- Trident run `20261229-072412-24cb83e5f5c3431184d4a5ee7a081680`
+  preserved all four throws and three Loyalty returns. The saved trident
+  was picked up on restart. Only the new throw issued a launch query.
+- `gameplay-volley-20261229-072523-7cb4cb1aac6347b9a55a588f2c275341`
+  saturated all 16 slots. All 69 embedded arrows reopened without a
+  new launch request. Removing the support released 34 on reload.
+- `gameplay-chain-stack-20261229-072210-c2d54613c6cf49f8a916cd17a86bd0f8`
+  lit 20 charges including 16 via other explosions. All 20 exploded with
+  delayed host replies. The final world layer was clear.
+
+The full Java check and 53 native tests passed. The focused Java
+combat suite included a real Windows event and closed-worker checks.
+The movement host and direct reply fixtures passed. A simulated XML
+comparison of 256 traces and 257 blast replies measured 4.56 ms median
+and 7.18 ms p95 for host publication. This excludes both engines.
+The live game still needs a comparison against the previous log path.
+
 ## Horses
 
 The bridge now distinguishes a Minecraft horse from an ordinary player

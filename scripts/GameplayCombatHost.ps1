@@ -122,7 +122,10 @@ function Publish-GameplayCombatFile([string]$Temporary,[string]$Destination,[Val
     $watch=[Diagnostics.Stopwatch]::StartNew()
     while($true){
         try{
-            if([IO.File]::Exists($Destination)){[IO.File]::Replace($Temporary,$Destination,[NullString]::Value)}else{[IO.File]::Move($Temporary,$Destination,$false)}
+            # These files are siblings in the same session directory.
+            # As for poses, perform one rename over the old result. Avoid
+            # ReplaceFile's metadata merge on every arrow or combat sample.
+            [IO.File]::Move($Temporary,$Destination,$true)
             return
         }catch{
             $cause=$_.Exception.GetBaseException();$code=$cause.HResult -band 0xffff
@@ -222,10 +225,25 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
     if(!$blast -and !$projectile){return $applied}
     return (@($applied,$blast,$projectile)|Where-Object {$_}) -join ';'
 }
+# Only an outstanding operation in this session can consume a direct
+# reply. The original request, deadline and damage grant stay unchanged.
+function Receive-GameplayDirectCombatReply($Stream,[string]$Path,[bool]$Projectile){
+    if($Stream.LogReplies -or (!$Stream.Pending -and !($Stream.Stopped -and $Stream.AbandonedRequest -and !$Stream.AbandonedReceipt))){return}
+    $text=[MineCome.Probes.GameplayCameraReply]::ReadCombat($Path,$Stream.LastDirectText)
+    if(!$text){return}
+    $receipt=ConvertFrom-Json -InputObject $text -Depth 6
+    $expected=if($Stream.Pending){$Stream.Pending}else{$Stream.AbandonedRequest}
+    if($receipt.seq -ne $expected.seq){throw 'Direct combat acknowledgement sequence differs.'}
+    $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if($Projectile){Accept-GameplayProjectileReceipt $Stream $receipt $utc}
+    else{Accept-GameplayBlastReceipt $Stream $receipt $utc}
+    $Stream.LastDirectText=$text
+    if(!$Stream.Stopped){$Stream.DirectReplies++}
+}
 function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
     if(-not(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -cne $State.Identity.Run){throw 'Combat receipt identity differs.'}
-    if($Receipt.event -cin @('projectile_trace','projectile_impact')){Accept-GameplayProjectileReceipt $State.Projectiles $Receipt $Now;return}
-    if($Receipt.event -cin @('blast_prepare','blast_commit')){Accept-GameplayBlastReceipt $State.Blasts $Receipt $Now;return}
+    if($Receipt.event -cin @('projectile_trace','projectile_impact')){Accept-GameplayProjectileReceipt $State.Projectiles $Receipt $Now;$State.Projectiles.LogReplies++;return}
+    if($Receipt.event -cin @('blast_prepare','blast_commit')){Accept-GameplayBlastReceipt $State.Blasts $Receipt $Now;$State.Blasts.LogReplies++;return}
     switch -CaseSensitive ($Receipt.event){
         'begin'{if($State.Begin -or $Receipt.result -cne 'ready' -or $Receipt.active -ne $true -or $Receipt.lock_policy_active -isnot [bool] -or $Receipt.lock_policy_active -ne $true){throw 'Combat begin differs.'};$State.Begin=$Receipt}
         'sample'{

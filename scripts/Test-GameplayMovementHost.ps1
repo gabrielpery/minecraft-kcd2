@@ -1125,7 +1125,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($body.Contains('GameplayProjectileTrace')){
             $p=$CombatState.Projectiles.Pending;$pr=$p.request
             $combat=@{schema=1;run=$Identity.Run;event='projectile_trace';seq=$p.seq;active=$true;projectile=$pr.projectile;segment=$pr.segment;result='clear';reason='';actor_token=0;contact=$pr.to;normal=@{x=0.;y=0.;z=0.};actor=$null;before=$null;after=$null}
-            [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayCombat] '+($combat|ConvertTo-Json -Depth 5 -Compress)+"`n"))
+            if($Identity.PSObject.Properties['CameraDirectory']){
+                $encoded=[Security.SecurityElement]::Escape(($combat|ConvertTo-Json -Depth 5 -Compress))
+                [IO.File]::WriteAllText((Join-Path $Identity.CameraDirectory 'projectile-reply.xml'),'<Data sample="'+$encoded+'" />')
+            }else{
+                [IO.File]::AppendAllText($Context.GameLog,('[MineComeGameplayCombat] '+($combat|ConvertTo-Json -Depth 5 -Compress)+"`n"))
+            }
         }
     }
     # A native timer can emit its camera ACK after the request's flush. KCD's
@@ -1448,14 +1453,19 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='cleanup_result'},@{Perspective=1;Fault='cleanup_active'},@{Perspective=1;Fault='cleanup_camera'},
         @{Perspective=1;Fault='cleanup_body'},@{Perspective=1;Fault='cleanup_hidden'},@{Perspective=1;Fault='cleanup_missing'},
         @{Perspective=1;Fault='cleanup_type'},@{Perspective=1;Fault='perspective_cleanup'},@{Perspective=0;Fault='buffered_view'},
-        @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='assembly'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},
+        @{Perspective=1;Fault='dispatch_delay'},@{Perspective=1;Fault='receipt_delay'},@{Perspective=1;Fault='sample_cadence'},@{Perspective=1;Fault='pipeline'},@{Perspective=1;Fault='assembly'},@{Perspective=1;Fault='prefetch_slow'},@{Perspective=1;Fault='projectile_wait'},@{Perspective=1;Fault='projectile_wait';DirectProjectile=$true},
         @{Perspective=1;Fault='prefetch_http'},@{Perspective=1;Fault='';Boxes=512},@{Perspective=1;Fault='';CameraFault='incomplete'},
         @{Perspective=1;Fault='';CameraFault='mutate'},@{Perspective=1;Fault='';CameraFault='completeness'},
         @{Perspective=1;Fault='';CameraFault='regress'},@{Perspective=1;Fault='';CameraFault='fresh'})){
         [IO.File]::WriteAllText($gameLog,'');[IO.File]::Delete($poseFile);[IO.File]::Delete($viewFile)
         $aimFile=Join-Path $directory 'gameplay-aim.json';[IO.File]::Delete($aimFile)
         $shared=[Collections.Concurrent.ConcurrentDictionary[string,object]]::new()
-        if($case.Fault -in @('direct','direct_memory','direct_start','direct_stride','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
+        if($case.Fault -eq 'projectile_wait'){
+            [IO.File]::Delete((Join-Path $directory 'projectiles.json'))
+            [IO.File]::Delete((Join-Path $directory 'host-projectiles.json'))
+            [IO.File]::Delete((Join-Path $channel 'projectile-reply.xml'))
+        }
+        if($case.ContainsKey('DirectProjectile') -or $case.Fault -in @('direct','direct_memory','direct_start','direct_stride','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             [IO.File]::Delete($reply)
             $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
         }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
@@ -1719,12 +1729,15 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 Require ($sampleTiming.GateFinished-$sampleTiming.GateStarted -ge 70 -and $view.utc_ms -ge $sampleTiming.GateFinished) 'View UTC includes pre-dispatch identity-gate delay.'
             }
             if($case.Fault -eq 'projectile_wait'){
-                $guard=$shared['FixtureProjectileGuard'];$published=$shared['FixtureProjectilePublished'];$reply=$s.Combat.Projectiles.LastReply
+                $guard=$shared['FixtureProjectileGuard'];$published=$shared['FixtureProjectilePublished'];$shotReply=$s.Combat.Projectiles.LastReply
                 Require ($guard.Sequence -eq 1 -and $published.Sequence -eq 1 -and $published.DeadlineAt -eq $guard.DeadlineAt -and $published.RequestedUtcMs -eq $guard.RequestedUtcMs) 'Projectile did not dispatch/publish during the same original camera wait.'
-                Require ($reply.request_utc_ms -eq $shared['FixtureProjectileCreated'] -and $reply.utc_ms -le $published.UtcMs -and $reply.utc_ms-$reply.request_utc_ms -lt 180) 'Projectile waited for the withheld camera ACK or renewed its original UTC.'
+                Require ($shotReply.request_utc_ms -eq $shared['FixtureProjectileCreated'] -and $shotReply.utc_ms -le $published.UtcMs -and $shotReply.utc_ms-$shotReply.request_utc_ms -lt 180) 'Projectile waited for the withheld camera ACK or renewed its original UTC.'
                 Require (@($commands|Where-Object {$_ -match 'GameplayProjectileTrace'}).Count -eq 1 -and $s.Combat.Projectiles.Timing.Count -eq 1) 'Urgent projectile was dispatched or counted more than once.'
                 Require ($s.Combat.CleanupComplete -and $s.Combat.Projectiles.CleanupComplete -and -not $s.Combat.Projectiles.Pending) 'Urgent projectile did not retain combat/worker cleanup.'
-                Write-Output ('HOST_PROJECTILE camera_ack_delay_ms=180 request_receipt_ms='+($reply.utc_ms-$reply.request_utc_ms))
+                $directShot=$case.ContainsKey('DirectProjectile')
+                Require ($s.Combat.Projectiles.DirectReplies -eq [int]$directShot -and $s.Combat.Projectiles.LogReplies -eq [int](!$directShot)) 'Projectile used the wrong reply path.'
+                if($directShot){Require (@($commands|Where-Object {$_ -match "GameplayMovementViewChannel.*',true\)"}).Count -eq 1) 'Direct combat channel not selected.'}
+                Write-Output ('HOST_PROJECTILE camera_ack_delay_ms=180 direct='+$directShot+' request_receipt_ms='+($shotReply.utc_ms-$shotReply.request_utc_ms))
             }
             Require ($aim.origin.x -eq 1 -and $aim.origin.y -eq 2 -and $aim.origin.z -eq 4.62 -and $aim.direction.x -eq 1 -and $aim.direction.y -eq 0) 'Interaction ray did not retain the player eye.'
             Require ($aim.camera_origin.y -eq -1 -and $aim.camera_direction.y -eq -1 -and $aim.camera_up.z -eq 1 -and $aim.vertical_fov -eq 1.2) 'Third-person render camera basis differs.'

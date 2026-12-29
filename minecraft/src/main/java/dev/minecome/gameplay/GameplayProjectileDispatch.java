@@ -30,7 +30,7 @@ final class GameplayProjectileDispatch {
     private Slot sending,contact;
     private long sequence,pipelined;
     private int peak;
-    private boolean stopped;
+    private boolean stopped,combatPending;
 
     synchronized void offer(Request plan,long nano){
         // A game tick can cross the volatile close check just before
@@ -150,25 +150,32 @@ final class GameplayProjectileDispatch {
         finishActor(id);retire(id);
     }
     synchronized void reset(boolean stopped){
-        slots.clear();waiting.clear();contact=null;
+        slots.clear();waiting.clear();contact=null;combatPending=false;
         if(stopped){this.stopped=true;sending=null;retired.clear();}
         else retired.addAll(open);
         open.clear();
         notifyAll();
     }
 
-    /** Sleep through the normal combat interval when idle. A new trace
-     * wakes the file worker immediately. While awaiting its receipt, only
-     * the small projectile exchange is polled, at most every four ms. */
-    synchronized boolean awaitPoll(long deadline)throws InterruptedException{
+    // The same file worker publishes melee, incoming ACKs and blast
+    // requests. Retain one wake even if it arrives just before the wait.
+    synchronized void wakeCombat(){
+        if(stopped)return;
+        combatPending=true;
+        notifyAll();
+    }
+    /** A pending trace or blast gets a four ms poll. A new non-projectile
+     * operation resumes the outer combat pass without a timer delay. */
+    synchronized boolean awaitPoll(long deadline,boolean blast)throws InterruptedException{
         for(;;){
             if(stopped)return false;
+            if(combatPending){combatPending=false;return false;}
             long left=deadline-System.nanoTime();
             if(left<=0)return false;
             if(sending==null&&contact==null&&!waiting.isEmpty())return true;
-            if(sending!=null)left=Math.min(left,4_000_000L);
+            if(sending!=null||blast)left=Math.min(left,4_000_000L);
             wait(left/1_000_000L,(int)(left%1_000_000L));
-            if(sending!=null)return System.nanoTime()<deadline;
+            if(!stopped&&!combatPending&&(sending!=null||blast))return System.nanoTime()<deadline;
         }
     }
     private static void fresh(Reply reply,long now){

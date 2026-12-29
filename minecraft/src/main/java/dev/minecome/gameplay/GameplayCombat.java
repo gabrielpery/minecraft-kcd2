@@ -47,6 +47,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private final Map<Integer,GameplayActorEntity> proxies=new HashMap<>();
     private final GameplayProjectiles projectiles;
     private final GameplayBlasts blasts;
+    private volatile long workerSignals;
     private final GameplayIncomingDamage incoming=new GameplayIncomingDamage();
     private volatile List<HurtReceipt> hurtReceipts=List.of();private volatile int incomingPending;private volatile long creativeHurts,oldLifeHurts;
     private volatile long incomingArrowsCreated,incomingArrowsRemoved;private volatile int incomingArrowsActive;
@@ -153,7 +154,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(!player.isUsingRiptide())spentSpin=false;
             // Let the movement worker receive the contact origin before the
             // damage request. The native receipt still checks its own deadline.
-            if(deferSpin&&source.getTicks()!=spinHitTick)deferSpin=false;
+            if(deferSpin&&source.getTicks()!=spinHitTick){deferSpin=false;wakeFiles();}
             projectiles.observe(source,player);
             blasts.observe(source,player);
             long utc=System.currentTimeMillis();var s=snapshot;
@@ -194,7 +195,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 if(result.equals("creative"))creativeHurts++;
             }
             float after=player.getHealth();playerDamage+=Math.max(0,before-after);recordHurt(entry,before,after,applied,result,serverRespawns,damageType,projectileTag,blocked);
-            incoming.retire(entry,System.nanoTime());hurtAck=incoming.ack();hurts++;incomingPending=incoming.pending();
+            incoming.retire(entry,System.nanoTime());hurtAck=incoming.ack();hurts++;incomingPending=incoming.pending();wakeFiles();
         }
     }
     private NativeDamage applyNativeDamage(MinecraftServer server,ServerPlayerEntity player,GameplayActorEntity attacker,GameplayCombatProtocol.Hurt hurt){
@@ -294,7 +295,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(p==null||selected==null||selected.planId()!=p.id()||selected.token()!=target.token()||target!=proxies.get(selected.token())||!Float.isFinite(amount)||amount<=0||amount>1000||outgoing.get()!=null)throw new IllegalStateException("Combat damage publication ownership changed");
         // Forward the exact snapshot/contact accepted by vanilla damage on the
         // server, not the earlier client-click sample. Never retimestamp it.
-        outgoing.set(new Hit(++hits,selected.sourceSeq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false));serverDamage+=amount;
+        outgoing.set(new Hit(++hits,selected.sourceSeq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false));serverDamage+=amount;wakeFiles();
     }
     @Override public void attempted(GameplayActorEntity target,DamageSource source,boolean wasAccepted){
         accepted=null;contact=null;var p=intent.get();
@@ -322,6 +323,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(!server.getOverworld().spawnEntity(proxy))throw new IllegalStateException("Native projectile proxy spawn refused");proxies.put(actor.token(),proxy);
         }else{proxy.bind(actor.token(),actor.width(),actor.height(),this);proxy.setPosition(point);}proxyCount=proxies.size();return proxy;
     }
+    void wakeFiles(){projectiles.wakeCombat();}
     void projectileFailure(String reason){failure.compareAndSet(null,reason);}
     private Vec3d nativePoint(Vec3d p){var point=GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(p.x,p.y,p.z),surface);return new Vec3d(point.x(),point.y(),point.z());}
     private static GameplayCombatProtocol.Actor find(GameplayCombatProtocol.Snapshot s,int token){for(var a:s.actors())if(a.token()==token)return a;return null;}
@@ -355,6 +357,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("riptide_attempts",spinAttempts);j.addProperty("riptide_hits",spinHits);if(lastSpin!=null)j.add("last_spin",lastSpin);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
         j.add("projectiles",projectiles.evidence());
         j.add("blasts",blasts.evidence());
+        j.addProperty("host_wake_signals",workerSignals);
         j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0);
         j.addProperty("incoming_arrow_adapters_created",incomingArrowsCreated);j.addProperty("incoming_arrow_adapters_removed",incomingArrowsRemoved);j.addProperty("incoming_arrow_adapters_active",incomingArrowsActive);
         var receipts=new JsonArray();for(var r:hurtReceipts){var v=new JsonObject();v.addProperty("seq",r.seq());v.addProperty("attacker_token",r.token());v.addProperty("source_utc_ms",r.sourceUtc());v.addProperty("applied_utc_ms",r.utc());v.addProperty("requested_damage",r.requested());v.addProperty("health_before",r.before());v.addProperty("health_after",r.after());v.addProperty("vanilla_accepted",r.accepted());v.addProperty("result",r.result());v.addProperty("life",r.life());v.addProperty("kind",r.kind());v.addProperty("damage_type",r.damageType());v.addProperty("projectile_tag",r.projectileTag());v.addProperty("blocked_damage",r.blockedTenths()/10.0);receipts.add(v);}j.add("incoming_receipts",receipts);
@@ -369,25 +372,26 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         private JsonObject lastIdle;
         private long sequence,lastUtc,lastNanos;
         GuestPublisher(Path temporary,Path guestFile){this.temporary=temporary;this.guestFile=guestFile;}
-        void publish(JsonObject payload,long utc,long nanos)throws IOException{
+        boolean publish(JsonObject payload,long utc,long nanos)throws IOException{
             boolean idle=payload.get("hit").isJsonNull();
-            if(idle&&utc>=lastUtc&&utc-lastUtc<100&&nanos-lastNanos<100_000_000L&&payload.equals(lastIdle))return;
+            if(idle&&utc>=lastUtc&&utc-lastUtc<100&&nanos-lastNanos<100_000_000L&&payload.equals(lastIdle))return false;
             var packet=payload.deepCopy();
             packet.addProperty("seq",++sequence);packet.addProperty("utc_ms",utc);
             Files.writeString(temporary,packet.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
             try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
-            catch(AccessDeniedException busy){return;} // Retry from current state on the next poll.
+            catch(AccessDeniedException busy){return false;} // Retry from current state on the next poll.
             packet.remove("seq");packet.remove("utc_ms");
-            lastIdle=idle?packet:null;lastUtc=utc;lastNanos=nanos;
+            lastIdle=idle?packet:null;lastUtc=utc;lastNanos=nanos;return true;
         }
     }
     private void files(){
         long lastSeq=0,lastUtc=0;String lastText=null;
         var publisher=new GuestPublisher(temporary,guestFile);
-        try{
+        long signalledHit=0,signalledHurt=0;
+        try(var wake=new dev.minecome.hud.GameplayHostWake(identity.run(),!standalone)){
             while(!closing){
-                projectiles.filesStep();
-                blasts.filesStep();
+                projectiles.filesStep(wake);
+                blasts.filesStep(wake);
                 String text=GameplayCombatSnapshot.read(hostFile);
                 if(text!=null){
                     if(!text.equals(lastText)){
@@ -398,8 +402,14 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 }
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
                 var h=outgoing.get();if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());if(h.riptide())v.addProperty("riptide",true);v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
-                publisher.publish(j,System.currentTimeMillis(),System.nanoTime());
-                projectiles.pollUntilCombatUpdate();
+                if(publisher.publish(j,System.currentTimeMillis(),System.nanoTime())){
+                    long hit=j.get("hit").isJsonNull()?0:h.seq(),ack=j.get("hurt_ack").getAsLong();
+                    if(hit>signalledHit||ack>signalledHurt){
+                        wake.signal();signalledHit=Math.max(hit,signalledHit);signalledHurt=Math.max(ack,signalledHurt);
+                    }
+                }
+                workerSignals=wake.sent();
+                projectiles.pollUntilCombatUpdate(wake,blasts);
             }
         }catch(Exception e){if(!closing)failure.compareAndSet(null,e.toString());}
         finally{projectiles.filesClosed();blasts.filesClosed();try{Files.deleteIfExists(temporary);}catch(IOException e){failure.compareAndSet(null,e.toString());}workerClosed=true;}

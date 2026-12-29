@@ -84,9 +84,17 @@ local function apply_lock_policy(p)
  p.lock_policy_active=true;return true
 end
 local function emit(p,event,result,extra)
- local s='[MineComeGameplayCombat] {"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)..',"lock_policy_active":'..boolean(p.lock_policy_active==true)..',"lock_policy_restored":'..boolean(p.lock_policy_restored)..',"hit_ack":'..p.hit_ack..(extra or '')..'}'
- if #s>4000 then return false end
- local ok,v=pcall(System.LogAlways,s);return ok and v~=false
+ local prefix='[MineComeGameplayCombat] '
+ local payload='{"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)..',"lock_policy_active":'..boolean(p.lock_policy_active==true)..',"lock_policy_restored":'..boolean(p.lock_policy_restored)..',"hit_ack":'..p.hit_ack..(extra or '')..'}'
+ if #prefix+#payload>4000 then return false end
+ local kind=(event=='projectile_trace' or event=='projectile_impact') and 'projectile' or
+    (event=='blast_prepare' or event=='blast_commit') and 'blast'
+ local send=MineCome.GameplayMovementCombatReply
+ if kind and type(send)=='function' then
+  local ok,written=pcall(send,p.run,kind,payload)
+  if ok and written==true then return true end
+ end
+ local ok,v=pcall(System.LogAlways,prefix..payload);return ok and v~=false
 end
 local function stop(p,why)
  if p.stopped then return p.cleanup_complete==true end;p.stopped=true;p.reason=why

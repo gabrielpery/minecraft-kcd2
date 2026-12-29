@@ -95,6 +95,12 @@ try{
   foreach($projectile in $meta.projectiles){if($projectile.owner -cne $bow.shots[0].owner -or $projectile.id -cnotin $bow.shots.id){throw 'Rendered arrow is not an observed vanilla bow shot.'}}
   if($ProjectileCheck){
    $projectiles=$c.projectiles
+   $expectedLaunches=if($TridentCheck){4}elseif($CrossbowCheck){5}else{2}
+   if($projectiles.spawn_requests -ne $expectedLaunches -or $projectiles.first_tick_ready -lt 0 -or
+      $projectiles.first_tick_ready -gt $expectedLaunches -or $projectiles.spawn_headstart_ms -lt 0 -or $c.host_wake_signals -ne 0){
+    throw 'Expected one early trace per new shot, valid first-tick timing and no standalone host signals.'
+   }
+   Write-Output "SHOT_START launches=$expectedLaunches first_ready=$($projectiles.first_tick_ready) total_lead_ms=$($projectiles.spawn_headstart_ms)"
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.prequeued_segments -lt 1){throw 'Actual arrow check did not exercise prompt next-segment dispatch.'}
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.rendered_intermediate_samples -lt 1){throw 'Actual arrow check did not render confirmed intermediate flight positions.'}
    $expectedScenery=if($CrossbowCheck){4}else{1}
@@ -125,7 +131,7 @@ try{
      !$saved.held_before_next_throw -or !$saved.plain_pickup -or $saved.after_pickup.tridents -ne 2 -or
      $saved.after_pickup.held_damage -ne 1 -or !$saved.loaded -or !$saved.same_segment -or $saved.id -cne $bow.shots[3].id -or $saved.owner -cne $bow.shots[3].owner -or
      $r.final_state.tridents -ne 1 -or $r.final_state.held -cne 'minecraft:trident' -or $r.final_state.held_damage -ne 4 -or
-     $p2.tridents -ne 2 -or $p2.scenery_hits -ne 1 -or $p2.actor_hits -ne 1 -or $p2.trident_landings -ne 1 -or
+     $p2.spawn_requests -ne 1 -or $p2.tridents -ne 2 -or $p2.scenery_hits -ne 1 -or $p2.actor_hits -ne 1 -or $p2.trident_landings -ne 1 -or
      $p2.impacts -ne 1 -or $p2.damage -ne 8 -or $p2.trident_returns -ne 1 -or
      $p2.trident_drops -or $p2.tridents_retained -or $p2.rejected -or $p2.pending -or !$p2.cleanup_complete){
    throw 'Saved trident identity, Loyalty or single inventory return differs.'

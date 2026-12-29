@@ -2484,9 +2484,8 @@ including when it obscures the third-person camera.
 
 The guest draws up to 64 tracked vanilla mobs within 48 blocks in the
 main view. The superflat world beneath captured terrain is excluded.
-Riding animals, automatic populating of the KCD2 landscape and custom entity
-data on eggs are outside the current support. See the [Survival
-test](PROGRESS.md#livestock).
+[Horses](#horses) can be ridden. Other mounts and custom entity data
+on eggs are unsupported. See the [Survival test](PROGRESS.md#livestock).
 
 ## Night encounters
 
@@ -3249,14 +3248,28 @@ registries; same-server cancellation still verifies the exact active components.
 The native acceptance uses an ordinary crossbow; native Multishot and physical
 mouse input are not separately claimed by those automated checks.
 
-The transport still waits for a native reply before each arrow tick. New flight
-requests can dispatch during the camera acknowledgement wait using the same
-guarded console worker. Rendering interpolates along consecutive confirmed
-segments, with at most 100ms of playback; it never extrapolates through unchecked
-scenery or changes physical collision positions. Contact/removal immediately ends
-playback. This reduces jumps, but native round trips still slow flight: the latest
-automatic coupled run averaged136ms per request and recorded32 intermediate
-render frames. Vanilla flight speed and subjective smoothness are not yet proven.
+The server queues the first collision query when vanilla spawns a new
+arrow, trident or crossbow rocket. If the reply is ready on its first tick,
+that tick can advance immediately. Otherwise the projectile waits at its
+last confirmed point. A loaded arrow in a block stays embedded. It never
+generates a new launch query just because the world reopened.
+
+The guest signals the existing movement worker after it publishes a new
+request. The worker also polls if that signal is unavailable. With the
+direct camera channel, Lua can return a projectile or explosion reply
+using a separate XML file for each stream. A failed write switches that
+stream back to the game log. No action is retried. Incoming NPC damage
+and general combat snapshots still use the log.
+
+The camera worker can dispatch traces during a view update. Minecraft
+interpolates for up to 100 ms between confirmed positions. A contact
+or removal ends playback immediately. Native checks can still slow a
+volley. The new timing path awaits a coupled comparison. Inspect
+`combat.projectiles.spawn_requests`, `first_tick_ready` and
+`spawn_headstart_ms` (total time gained before first ticks) alongside
+`wait_ticks`. Run `scripts/Test-GameplayDirectCombat.ps1` to check the
+reply handling in isolation.
+
 The queue carries 16 flight requests at once. The ordinary flight limits
 are 4 metres per segment, 64 metres of cumulative travel and 10 seconds.
 Crossbow rockets can travel up to 96 metres to accommodate flight duration III.
@@ -3265,8 +3278,8 @@ and pickup. Standard bow arrows are covered by live checks. Standard, spectral
 and tipped crossbow arrows share the collision path; spectral/tipped effects are
 not transferred to native NPCs.
 Incoming events keep their original source timestamps and identities through
-acknowledgement. The log transport adds delay (roughly0.6–1s in current live hits);
-it does not reset vanilla hurt cooldowns. Death/respawn discards old-life pending
+acknowledgement. Earlier checks measured roughly 0.6–1 s of incoming hit delay.
+The bridge preserves vanilla hurt cooldowns. Death/respawn discards old-life pending
 hits. Native camera recoil keeps its real basis in world rendering/reprojection.
 
 Automated checks use isolated saves and require no manual attack sequence:

@@ -622,13 +622,32 @@ local function view_directory(dir,run)
  end
  return true
 end
-function MineCome.GameplayMovementViewChannel(run,dir)
+function MineCome.GameplayMovementViewChannel(run,dir,combat)
  local p=state.active
  if not token(run) or not p or p.run~=run or p.stopping or p.terminal or not p.allow_perspective then return false,'inactive' end
  if p.sequence~=0 or p.view_sequence~=0 or p.view_channel~=nil then return false,'view_channel_unavailable' end
  if not view_directory(dir,run) then return false,'view_channel_path' end
+ if combat~=nil and combat~=true then return false,'combat_channel_profile' end
  p.view_channel=dir
+ if combat then p.combat_replies={projectile=true,blast=true} end
  return true,'ready'
+end
+-- The same verified KCD2 1.5.5 CryAction.SaveXML binding and Data/sample
+-- definition used by the camera above. One request can be outstanding in
+-- each stream. Only a successful write may replace that request's log.
+function MineCome.GameplayMovementCombatReply(run,kind,payload)
+ local p=state.active
+ if not p or p.run~=run or p.stopping or p.terminal or not p.view_channel or
+    not p.combat_replies or not p.combat_replies[kind] or type(payload)~='string' or
+    #payload==0 or #payload>4000 then return false end
+ local save=field(CryAction,'SaveXML')
+ if type(save)=='function' then
+  local ok,written=pcall(save,p.view_channel..'/camera-layout.xml',p.view_channel..'/'..kind..'-reply.xml',{sample=payload})
+  if ok and written==true then return true end
+ end
+ -- Never re-arm a failed stream or retry the corresponding game action.
+ p.combat_replies[kind]=nil
+ return false
 end
 -- One small call around each pose/sample, instead of repeating the entire
 -- error handler twice in a length-limited console URL. Keep the same

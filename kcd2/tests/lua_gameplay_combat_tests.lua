@@ -210,6 +210,23 @@ local function projectile_receipt(event,result)
  local text=logs[#logs];require_true(text:match('"event":"'..event..'"') and text:match('"result":"'..result..'"'),'projectile receipt differs: '..text)
  require_true(#text<4000,'projectile log exceeded native limit');return text
 end
+do
+ local writes={}
+ MineCome.GameplayMovementCombatReply=function(k,stream,payload)
+  writes[#writes+1]={k,stream,payload};return true
+ end
+ a=npc(1,2);entities={a};start();local prior=#logs;before=damage_calls
+ require_true(trace(1) and impact(2) and impact(2),'direct arrow operation failed')
+ require_true(#logs==prior and #writes==3 and writes[1][1]==run and writes[1][2]=='projectile' and
+  writes[1][3]:match('"event":"projectile_trace"') and writes[1][3]:match('"result":"actor"') and
+  writes[2][3]:match('"event":"projectile_impact"') and writes[2][3]==writes[3][3] and
+  damage_calls==before+1 and a.health==75,'direct arrow changed receipt, damage or log')
+ MineCome.GameplayMovementCombatReply=function()error('simulated write failure')end
+ require_true(impact(2) and logs[#logs]=='[MineComeGameplayCombat] '..writes[2][3] and
+  damage_calls==before+1,'arrow fallback lost payload or repeated damage')
+ MineCome.GameplayMovementCombatReply=nil;finish()
+end
+
 a=npc(1,2);entities={a};start();before=damage_calls
 local projectile_rays=0;on_ray=function()projectile_rays=projectile_rays+1 end
 require_true(trace(1),'arrow actor trace failed');projectile_receipt('projectile_trace','actor')
@@ -798,6 +815,23 @@ Physics.RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,ou
  end
  return 0
 end
+do
+ local writes={}
+ MineCome.GameplayMovementCombatReply=function(k,stream,payload)
+  writes[#writes+1]={k,stream,payload};return true
+ end
+ a=npc(1,102);entities={a};start();local prior=#logs;before=damage_calls
+ require_true(prepare() and commit() and commit(),'direct blast operation failed')
+ require_true(#logs==prior and #writes==3 and writes[1][1]==run and writes[1][2]=='blast' and
+  writes[1][3]:match('"event":"blast_prepare"') and writes[1][3]:match('"exposure":"[01]+"') and
+  writes[2][3]:match('"event":"blast_commit"') and writes[2][3]==writes[3][3] and
+  damage_calls==before+1 and a.health==75,'direct blast changed receipt, damage or log')
+ MineCome.GameplayMovementCombatReply=function()return false end
+ require_true(commit() and logs[#logs]=='[MineComeGameplayCombat] '..writes[2][3] and
+  damage_calls==before+1,'blast fallback lost payload or repeated damage')
+ MineCome.GameplayMovementCombatReply=nil;finish()
+end
+
 view_get=MineCome.GameplayMovementCombatView;MineCome.GameplayMovementCombatView=function()error('remote TNT used current melee eye')end
 a=npc(1,102);local other=npc(2,104);other.max_health=500;other.health=500;local control=npc(3,111);entities={a,other,control};start();before=damage_calls
 require_true(prepare(),'remote blast prepare failed');local line=blast_receipt('blast_prepare','prepared')

@@ -144,8 +144,9 @@ and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
 native NPC health. Minecraft retains charge, ammunition, durability, embedded
 arrow pickup and rendering. Inventory or lost authority cancels an unfinished
 draw. Confirmed flight positions now interpolate between frames, and collision
-requests can dispatch while the camera is waiting for its update. Native collision
-round trips still make flight slower than vanilla. An automated two-game check
+queries now start at launch. The [direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
+awaits a live timing check. Native collision waits can still slow flight.
+An earlier automated two-game check
 passed interpolated rendering, NPC damage, ground collision, later walking and
 continued HUD rendering.
 

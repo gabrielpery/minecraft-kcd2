@@ -46,7 +46,7 @@ function ConvertFrom-GameplayBlastRequest([string]$json,$Identity,[long]$Now){
 }
 function New-GameplayBlastsState($Identity,[string]$Directory){
     [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'blasts.json');HostFile=(Join-Path $Directory 'host-blasts.json');Owner='';LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;
-        LastReceiptCanonical='';LastReply=$null;LastPrepare=$null;Completed=[Collections.Generic.Queue[object]]::new();Grants=@{};Seen=[Collections.Generic.HashSet[string]]::new();Requests=0L;Prepared=0L;Commits=0L;EmptyCompleted=0L;Damaged=0L;Rejected=0L;
+        LastDirectText='';DirectReplies=0L;LogReplies=0L;LastReceiptCanonical='';LastReply=$null;LastPrepare=$null;Completed=[Collections.Generic.Queue[object]]::new();Grants=@{};Seen=[Collections.Generic.HashSet[string]]::new();Requests=0L;Prepared=0L;Commits=0L;EmptyCompleted=0L;Damaged=0L;Rejected=0L;
         Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
 function Get-GameplayBlastCommands($State,[long]$Now){
@@ -109,6 +109,10 @@ function Accept-GameplayBlastReceipt($State,$Receipt,[long]$Now){
        $Receipt.event -isnot [string] -or $Receipt.owner -isnot [string] -or $Receipt.explosion -isnot [string] -or
        !(Test-GameplayCombatInteger $Receipt.seq 1 10000000)){throw 'Blast acknowledgement identity differs.'}
     $canonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
+    # SaveXML may leave a complete file even on an ambiguous failure.
+    # Ignore just the identical last direct reply if its logged copy is
+    # drained after the next request. Never consume a new operation here.
+    if($State.LastDirectText -and $State.LastReceiptCanonical.Equals($canonical)){return}
     if($State.Stopped -and $State.AbandonedRequest){
         $abandoned=$State.AbandonedRequest;$r=$abandoned.request
         Assert-GameplayBlastProfile $Receipt $r
@@ -183,6 +187,6 @@ function Stop-GameplayBlastsHost($State){
     try{[IO.File]::Delete($State.HostFile+'.tmp');$State.TemporaryClean=$true}catch{$State.TemporaryClean=$false;throw}
 }
 function Get-GameplayBlastsHostState($State){
-    [pscustomobject]@{Requests=$State.Requests;Prepared=$State.Prepared;Commits=$State.Commits;EmptyCompleted=$State.EmptyCompleted;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;
+    [pscustomobject]@{Requests=$State.Requests;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Prepared=$State.Prepared;Commits=$State.Commits;EmptyCompleted=$State.EmptyCompleted;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;
         Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastPrepare=$State.LastPrepare;Completed=$State.Completed.ToArray();TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
 }

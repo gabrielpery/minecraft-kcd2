@@ -21,6 +21,7 @@ Invoke-MineComeGameplayScenario -Phase volley -JavaHome $JavaHome -ReceiverPath 
  $p=$Session.combat.projectiles;$loaded=$Checks.loaded;$landed=$Checks.landed
  if($Session.new_world -or !$Session.standalone -or !$Session.combat_enabled -or !$Session.combat.standalone -or
     !$p.enabled -or !$p.cleanup_complete -or $p.pending -or $p.rejected -or $p.invalid_launches -or
+    $p.spawn_requests -ne 0 -or $p.first_tick_ready -ne 0 -or $p.spawn_headstart_ms -ne 0 -or
     $p.bow_arrows -or $p.crossbow_arrows -or $p.traces -or $p.impacts -or $p.actor_hits -or
     $p.peak_embedded -ne 69 -or $p.released_arrows -ne (69-$loaded.ground) -or
     $loaded.arrows -ne 69 -or $loaded.local -ne 69 -or $loaded.ground -gt 68 -or
@@ -34,6 +35,7 @@ Invoke-MineComeGameplayScenario -Phase volley -JavaHome $JavaHome -ReceiverPath 
  $p=$Session.combat.projectiles;$bow=$Blocks.ranged_use
  if(!$Session.new_world -or !$Session.standalone -or !$Session.combat_enabled -or !$Session.combat.standalone -or
     !$p.enabled -or !$p.cleanup_complete -or $p.pending -or $p.rejected -or $p.invalid_launches -or
+    $p.spawn_requests -lt 1 -or $p.spawn_requests -gt 69 -or $p.first_tick_ready -gt $p.spawn_requests -or
     $p.bow_arrows -ne 68 -or $p.crossbow_arrows -ne 1 -or $p.peak_queue -ne 16 -or $p.peak_active -gt 16 -or
     $p.peak_embedded -ne 69 -or $p.launch_wait_ticks -lt 1 -or $p.released_arrows -ne 69 -or
     $p.traces -ne 69 -or $p.clear_segments -ne 69 -or $p.scenery_hits -or

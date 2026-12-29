@@ -445,6 +445,11 @@ function Get-GameplayMovementWorker {
         $directFile=if($WorldBlocks -and $Identity.PSObject.Properties['CameraDirectory'] -and $Identity.CameraDirectory){
             Join-Path $Identity.CameraDirectory 'camera-reply.xml'
         }else{$null}
+        $directCombat=$directFile -and $null -ne $CombatState
+        if($directCombat){
+            $projectileFile=Join-Path $Identity.CameraDirectory 'projectile-reply.xml'
+            $blastFile=Join-Path $Identity.CameraDirectory 'blast-reply.xml'
+        }
         $pendingViewRequest=$null
         $cameraConnection=[MineCome.Probes.GameplayToolsConnection]::new()
         $lastValidated=@{Skipped=0L}
@@ -761,6 +766,21 @@ function Get-GameplayMovementWorker {
                 $cursor.Position+=$lf+1
             }
             $cursor.LastLength=$length
+            if($directCombat -and $stage -eq 'stopping' -and $CombatState.Stopping){
+                # Preserve a late result for diagnosis after Stop cleared
+                # the pending request. Neither stream can publish it.
+                Receive-GameplayDirectCombatReply $CombatState.Projectiles $projectileFile $true
+                Receive-GameplayDirectCombatReply $CombatState.Blasts $blastFile $false
+            }elseif($directCombat -and !$Token.IsCancellationRequested){
+                # Leave both files untouched between shots. A stream that
+                # falls back to a log acknowledgement stays on the log.
+                if($CombatState.Projectiles.Pending -and !$CombatState.Projectiles.LogReplies){
+                    Receive-GameplayDirectCombatReply $CombatState.Projectiles $projectileFile $true
+                }
+                if($CombatState.Blasts.Pending -and !$CombatState.Blasts.LogReplies){
+                    Receive-GameplayDirectCombatReply $CombatState.Blasts $blastFile $false
+                }
+            }
             # Drain the regular log first so rejection/lifecycle/terminal
             # receipts and combat work retain priority. Only one view can
             # be outstanding, and Lua emits it over exactly one channel.
@@ -860,8 +880,9 @@ function Get-GameplayMovementWorker {
                $begin.body_restore_dispatched -isnot [bool] -or $begin.body_restore_dispatched)){
                 throw 'Native gameplay body suppression was not acknowledged.'
             }
-            if($directFile){Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)')")}
             if($directFile){
+                $extraChannel=if($directCombat){',true'}else{''}
+                Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)'$extraChannel)")
                 try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}
                 catch{$staged.Signal=$null} # File notifications are optional.
                 try{$poseSignal=[MineCome.Probes.GameplayPoseSignal]::new($run,$cancelWait)}

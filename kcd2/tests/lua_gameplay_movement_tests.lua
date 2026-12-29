@@ -1207,6 +1207,40 @@ test('camera reply directory belongs to one active run before first pose and vie
  f=perspective_fixture();f:beginPerspective();eq(MineCome.GameplayMovementSample(A,1,true),true)
  eq(MineCome.GameplayMovementViewChannel(A,view_dir),false);f:finishPerspective()
 end)
+test('combat streams require opt-in and isolate failed replies from the view',function()
+ local function send(...)return MineCome.GameplayMovementCombatReply(...)end
+ local f=perspective_fixture();local writes={}
+ eq(f:beginPerspective(),true)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir,false),false)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir),true)
+ eq(send(A,'projectile','{}'),false);f:finishPerspective()
+ for _,fault in ipairs({'missing','throw','false','nil','truthy'})do
+  f=perspective_fixture();eq(f:beginPerspective(),true)
+  eq(MineCome.GameplayMovementViewChannel(A,view_dir,true),true)
+  local n=0
+  CryAction.SaveXML=function(def,out,data)
+   eq(def,view_dir..'/camera-layout.xml');writes[out]=data.sample
+   if out==view_dir..'/projectile-reply.xml'then
+    n=n+1;if fault=='throw'then error('write failed')end
+    if fault=='false'then return false end
+    if fault=='truthy'then return 1 end
+    return nil
+   end
+   return true
+  end
+  eq(send(B,'blast','{}'),false);eq(send(A,'../blast','{}'),false)
+  eq(send(A,'blast',string.rep('x',4001)),false)
+  if fault=='missing'then CryAction.SaveXML=nil end
+  eq(send(A,'projectile','{"seq":1}'),false)
+  if fault=='missing'then CryAction.SaveXML=function(_,out,data)writes[out]=data.sample;return true end end
+  eq(send(A,'projectile','{"seq":2}'),false);eq(n,fault=='missing' and 0 or 1)
+  eq(send(A,'blast','{"seq":3}'),true);eq(writes[view_dir..'/blast-reply.xml'],'{"seq":3}')
+  eq(MineCome.GameplayMovementSample(A,1,true),true)
+  assert(writes[view_dir..'/camera-reply.xml']:find('"seq":1,',1,true))
+  f:finishPerspective();eq(send(A,'blast','{}'),false)
+ end
+end)
+
 test('camera XML preserves logged JSON exactly and leaves other events on the log',function()
  local function sample(f)
   eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)

@@ -25,9 +25,40 @@ final class GameplayProjectileDispatchTests {
         return new Reply(q.seq(),q.utc()+1,q.utc(),q.operation(),q.projectile(),q.segment(),result,"",
                 token,at,new Point(0,0,0),null,null,null);
     }
+    private static void verifyWake(){
+        String run=java.util.UUID.randomUUID().toString().replace("-","");
+        try(var disabled=new dev.minecome.hud.GameplayHostWake(run,false);
+            var sender=new dev.minecome.hud.GameplayHostWake(run,true)){
+            check(!sender.signal()&&sender.sent()==0,"Absent host is optional and is never created by the guest");
+            if(!com.sun.jna.Platform.isWindows())return;
+            var api=com.sun.jna.platform.win32.Kernel32.INSTANCE;
+            var event=api.CreateEvent(null,false,false,"Local\\MineComeFirstStride_"+run);
+            check(event!=null,"Create fixture host hint");
+            try{
+                check(!disabled.signal()&&api.WaitForSingleObject(event,0)==258,"Standalone stays silent");
+                check(sender.signal()&&sender.sent()==1&&api.WaitForSingleObject(event,0)==0,"Retry after host starts");
+                check(api.WaitForSingleObject(event,0)==258,"Wake is auto-reset");
+                sender.close();
+                check(!sender.signal()&&sender.sent()==1&&api.WaitForSingleObject(event,0)==258,"Closed worker stays closed");
+            }finally{api.CloseHandle(event);}
+        }
+    }
     static int run(){
         checks=0;
+        verifyWake();
         var d=new GameplayProjectileDispatch();
+        try{
+            d.wakeCombat();d.wakeCombat();
+            check(!d.awaitPoll(System.nanoTime()+200_000_000L,true),
+                    "Melee wake interrupts a pending blast before the poll");
+            check(d.awaitPoll(System.nanoTime()+200_000_000L,true),
+                    "Multiple combat updates coalesce and pending blast still polls");
+            check(!d.busy()&&d.next(100,0)==null,"Wake must never fabricate a segment");
+            d.offer(trace(A),0);d.wakeCombat();
+            check(!d.awaitPoll(System.nanoTime()+200_000_000L,false),"Resume outer pass before waiting");
+            check(d.awaitPoll(System.nanoTime()+200_000_000L,false),"Wake did not lose pending projectile");
+            d.reset(false);
+        }catch(InterruptedException interrupted){throw new AssertionError(interrupted);}
         check(!d.busy()&&d.next(100,0)==null,"Empty transport");
         d.offer(trace(A),0);d.offer(trace(B),0);d.offer(trace(C),0);
         reject(()->d.offer(trace(A),0));

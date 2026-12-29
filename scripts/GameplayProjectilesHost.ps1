@@ -88,7 +88,7 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
 function New-GameplayProjectilesState($Identity,[string]$Directory){
     [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'projectiles.json');HostFile=(Join-Path $Directory 'host-projectiles.json');
         Trajectories=@{};
-        LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
+        LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastDirectText='';DirectReplies=0L;LogReplies=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
         Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L};
         TraceGrants=@{};Requests=0L;Traces=0L;Impacts=0L;Scenery=0L;Actors=0L;Damaged=0L;Rejected=0L;Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
@@ -253,6 +253,10 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
        !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or
        $Receipt.PSObject.Properties['profile'] -or $Receipt.PSObject.Properties['motion']){throw 'Projectile acknowledgement identity differs.'}
     $receiptCanonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
+    # SaveXML may leave a complete file even on an ambiguous failure.
+    # Ignore just the identical last direct reply if its logged copy is
+    # drained after the next request. Never consume a new operation here.
+    if($State.LastDirectText -and $State.LastReceiptCanonical.Equals($receiptCanonical)){return}
     if($State.Stopped -and $State.AbandonedRequest){
         $abandoned=$State.AbandonedRequest;$r=$abandoned.request
         if($Receipt.seq -ne $abandoned.seq -or !$Receipt.projectile.Equals($r.projectile) -or $Receipt.segment -ne $r.segment -or
@@ -372,5 +376,5 @@ function Stop-GameplayProjectilesHost($State){
     try{[IO.File]::Delete($State.HostFile+'.tmp');$State.TemporaryClean=$true}catch{$State.TemporaryClean=$false;throw}
 }
 function Get-GameplayProjectilesHostState($State){
-    [pscustomobject]@{Requests=$State.Requests;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$State.Timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
+    [pscustomobject]@{Requests=$State.Requests;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$State.Timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
 }

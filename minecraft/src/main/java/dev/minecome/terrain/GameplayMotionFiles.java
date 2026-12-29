@@ -2,9 +2,7 @@ package dev.minecome.terrain;
 
 import com.google.gson.JsonObject;
 import dev.minecome.hud.GameplayExchange;
-import com.sun.jna.Platform;
-import com.sun.jna.platform.win32.Kernel32;
-import com.sun.jna.platform.win32.WinNT;
+import dev.minecome.hud.GameplayHostWake;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -71,24 +69,16 @@ final class GameplayMotionFiles {
             }
         }
     }
-    // Open at readiness, after the host activity has already produced a
-    // valid camera. A wake is only a hint to re-read the snapshot. The
-    // worker never shares coordinates or creates a Windows object itself.
-    private WinNT.HANDLE openFirstStride(){
-        if(!Platform.isWindows())return null;
-        try{return Kernel32.INSTANCE.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,"Local\\MineComeFirstStride_"+runId);}
-        catch(RuntimeException|LinkageError unavailable){return null;}
-    }
     private void run(){
-        WinNT.HANDLE wake=null;
-        try(var channel=GameplayExchange.connect(runId,GameplayExchange.Lane.POSE)){
+        try(var wake=new GameplayHostWake(runId,true);
+            var channel=GameplayExchange.connect(runId,GameplayExchange.Lane.POSE)){
             String published=null;
             while(true){
                 // Observe close before draining so a close during I/O gets one final pass.
                 boolean last=closing,retry=false;
                 String signal=ready.getAndSet(null);
                 if(signal!=null){
-                    if(wake==null)wake=openFirstStride();
+                    wake.connect();
                     if(!write(directory.resolve("gameplay-movement-ready.json"),signal))
                         retry=ready.compareAndSet(null,signal);
                 }
@@ -102,8 +92,7 @@ final class GameplayMotionFiles {
                         // camera. Its last completed reply may be a frame old.
                         try{
                             if(pending.wake()){
-                                if(wake==null)wake=openFirstStride();
-                                if(wake!=null)Kernel32.INSTANCE.SetEvent(wake);
+                                wake.signal();
                             }else if(pending.walking()&&channel!=null&&channel.signalWalk())strideWakes++;
                         }catch(RuntimeException|LinkageError ignored){ /* Bounded polling remains active. */ }
                     }else{
@@ -125,8 +114,7 @@ final class GameplayMotionFiles {
                 if(Thread.interrupted())throw new InterruptedException();
             }
         }catch(Exception e){failure=e.toString();}finally{
-            try{if(wake!=null)Kernel32.INSTANCE.CloseHandle(wake);}
-            finally{finished=true;}
+            finished=true;
         }
     }
 }

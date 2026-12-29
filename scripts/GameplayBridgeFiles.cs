@@ -407,6 +407,32 @@ namespace MineCome.Probes {
                 return new Frame(a,v);
             }
         }
+        // Piercing contacts and blast outcomes include arrays. The camera
+        // grammar stays object-only. Check repeated keys before PowerShell
+        // constructs the exact same receipt objects as the log path.
+        static void CheckCombatNames(JsonElement item) {
+            if (item.ValueKind == JsonValueKind.Array) {
+                foreach (var value in item.EnumerateArray()) CheckCombatNames(value);
+            } else if (item.ValueKind == JsonValueKind.Object) {
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var field in item.EnumerateObject()) {
+                    if (!names.Add(field.Name)) throw new FormatException("Duplicate combat reply field.");
+                    foreach (char c in field.Name)
+                        if ((c < 'a' || c > 'z') && c != '_' && (c < '0' || c > '9'))
+                            throw new FormatException("Invalid combat reply field.");
+                    CheckCombatNames(field.Value);
+                }
+            }
+        }
+        public static string ReadCombat(string path, string previous) {
+            string payload = Read(path);
+            if (payload == null || payload == previous) return null;
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 6 });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new FormatException("Expected a combat reply.");
+            CheckCombatNames(doc.RootElement);
+            return payload;
+        }
         public static string Read(string path) {
             try {
                 using var file = new System.IO.FileStream(path, System.IO.FileMode.Open,

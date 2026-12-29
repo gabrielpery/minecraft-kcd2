@@ -39,7 +39,7 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
-        boolean spent,parkedRocket,burst;
+        boolean spent,parkedRocket,burst,offeredOnSpawn;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
@@ -63,6 +63,7 @@ public final class GameplayProjectiles {
     private long published,readSequence;private String readText;private volatile long traces,clear,scenery,actorHits,impacts,rejected,waitTicks,prequeuedSegments,mirroredTicks,removedOnStop,renderedIntermediateSamples,bowArrows,crossbowArrows,tridents,tridentReturns,tridentDrops,tridentsSaved,tridentLandings,peakActive,pearls,pearlContacts;
     private volatile long snowballs,eggs,splashes,bottles,throwContacts,movingLaunches,invalidLaunches;
     private int embeddedCount;
+    private volatile long spawnRequests,firstTickReady,spawnHeadstartNs;
     private volatile long launchWaitTicks,peakEmbedded,releasedArrows;
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
@@ -227,6 +228,60 @@ public final class GameplayProjectiles {
         arrow.setPosition(pose.position());arrow.setVelocity(pose.velocity());arrow.setYaw(pose.yaw());arrow.setPitch(pose.pitch());if(arrow instanceof PersistentProjectileEntity p)p.shake=pose.shake();
         if(pose.removed())arrow.discard();mirroredTicks++;return true;
     }
+    private Track startTrack(ProjectileEntity arrow){
+        if(arrow instanceof ThrownItemEntity&&
+                (!GameplayThrows.allowedMotion(((GameplayThrows.Motion)arrow).minecome$launchMotion())||
+                 arrow instanceof PotionEntity potion&&!GameplayThrows.supportedContents(potion.getStack()))){
+            // A stale entity from a previous save has no observed launch.
+            // Never guess velocity or issue a native ray on its behalf.
+            arrow.discard();invalidLaunches++;return null;
+        }
+        if(arrow instanceof FireworkRocketEntity rocket&&
+                (GameplayCrossbowRockets.stars(rocket.getStack())<0||!validRocketSpeed(rocket))){
+            rocket.discard();invalidLaunches++;return null;
+        }
+        var track=new Track(arrow);
+        if(arrow instanceof PersistentProjectileEntity p){
+            if(p.isNoClip())throw new IllegalStateException("Noncolliding outbound weapon");
+            int level=p.getPierceLevel();
+            if(level!=0){
+                if(level<1||level>GameplayPiercingProtocol.MAX_LEVEL||!p.getWeaponStack().isOf(Items.CROSSBOW)){
+                    arrow.discard();invalidLaunches++;return null;
+                }
+                track.piercing=new GameplayPiercingFlight(level);piercingArrows++;
+            }
+        }
+        tracks.put(arrow.getUuid(),track);
+        if(arrow instanceof FireworkRocketEntity)rockets++;
+        else if(arrow instanceof TridentEntity)tridents++;
+        else if(arrow instanceof EnderPearlEntity)pearls++;
+        else if(arrow instanceof SnowballEntity)snowballs++;
+        else if(arrow instanceof EggEntity)eggs++;
+        else if(arrow instanceof PotionEntity)splashes++;
+        else if(arrow instanceof ExperienceBottleEntity)bottles++;
+        else if(arrow instanceof PersistentProjectileEntity p&&p.getWeaponStack().isOf(Items.CROSSBOW))crossbowArrows++;else bowArrows++;
+        publishPose(track);
+        return track;
+    }
+
+    /** Only after vanilla actually inserts a new projectile with its complete
+     * launch velocity. Reopening a chunk or loading a saved arrow never
+     * enters this path. The first real tick still checks and consumes
+     * the result just like every other server-authoritative segment. */
+    public static void launched(ProjectileEntity arrow){
+        var s=active;
+        if(s==null||!s.enabled||s.closed||!s.ready||arrow.isRemoved()||arrow.getWorld().isClient||
+                !s.owned(arrow)||s.tracks.containsKey(arrow.getUuid())||!s.dispatch.roomForLaunch())return;
+        try{
+            if(!s.eligible(arrow))return;
+            var track=s.startTrack(arrow);
+            if(track==null||!s.flightReady(track))return;
+            s.queueTrace(track);track.offeredOnSpawn=true;s.spawnRequests++;
+        }catch(Exception e){
+            s.fail(e.toString());
+            if(!(arrow instanceof TridentEntity))arrow.discard();
+        }
+    }
     private boolean serverTick(ProjectileEntity arrow,boolean inGround){
         if(arrow instanceof TridentEntity trident){
             if(trident.isNoClip()){
@@ -255,38 +310,8 @@ public final class GameplayProjectiles {
                 }
                 return false;
             }
-            if(arrow instanceof ThrownItemEntity&&
-                    (!GameplayThrows.allowedMotion(((GameplayThrows.Motion)arrow).minecome$launchMotion())||
-                     arrow instanceof PotionEntity potion&&!GameplayThrows.supportedContents(potion.getStack()))){
-                // A stale entity from a previous save has no observed launch.
-                // Never guess velocity or issue a native ray on its behalf.
-                arrow.discard();invalidLaunches++;return true;
-            }
-            if(arrow instanceof FireworkRocketEntity rocket&&
-                    (GameplayCrossbowRockets.stars(rocket.getStack())<0||!validRocketSpeed(rocket))){
-                rocket.discard();invalidLaunches++;return true;
-            }
-            track=new Track(arrow);
-            if(arrow instanceof PersistentProjectileEntity p){
-                if(p.isNoClip())throw new IllegalStateException("Noncolliding outbound weapon");
-                int level=p.getPierceLevel();
-                if(level!=0){
-                    if(level<1||level>GameplayPiercingProtocol.MAX_LEVEL||!p.getWeaponStack().isOf(Items.CROSSBOW)){
-                        arrow.discard();invalidLaunches++;return true;
-                    }
-                    track.piercing=new GameplayPiercingFlight(level);piercingArrows++;
-                }
-            }
-            tracks.put(arrow.getUuid(),track);
-            if(arrow instanceof FireworkRocketEntity)rockets++;
-            else if(arrow instanceof TridentEntity)tridents++;
-            else if(arrow instanceof EnderPearlEntity)pearls++;
-            else if(arrow instanceof SnowballEntity)snowballs++;
-            else if(arrow instanceof EggEntity)eggs++;
-            else if(arrow instanceof PotionEntity)splashes++;
-            else if(arrow instanceof ExperienceBottleEntity)bottles++;
-            else if(arrow instanceof PersistentProjectileEntity p&&p.getWeaponStack().isOf(Items.CROSSBOW))crossbowArrows++;else bowArrows++;
-            publishPose(track);
+            track=startTrack(arrow);
+            if(track==null)return true;
         }
         if(track.arrow!=arrow||!track.owner.equals(player.getUuid()))throw new IllegalStateException("Projectile entity generation changed");
         if(inGround)return false;
@@ -313,6 +338,10 @@ public final class GameplayProjectiles {
         if(hasStruck(arrow)){track.struck=true;return false;}
         if(dispatch.has(track.id)){
             var reply=dispatch.poll(track.id,"trace",System.currentTimeMillis());
+            if(track.offeredOnSpawn){
+                track.offeredOnSpawn=false;spawnHeadstartNs+=System.nanoTime()-track.created;
+                if(reply!=null)firstTickReady++;
+            }
             if(reply==null){waitTicks++;return true;}
             lastReply=reply;
             if(reply.result().equals("rejected")){rejectFlight(track);return true;}
@@ -620,13 +649,14 @@ public final class GameplayProjectiles {
         confirming.add(t);
     }
     public boolean retains(int token){return dispatch.retains(token);}
-    public void filesStep()throws IOException{
+    void wakeCombat(){dispatch.wakeCombat();}
+    void filesStep(dev.minecome.hud.GameplayHostWake wake)throws IOException{
         if(!enabled||closed)return;
         var request=dispatch.next(System.currentTimeMillis(),System.nanoTime());
         if(request==null)return;
         if(published!=request.seq()){
             Files.writeString(temporary,GameplayProjectileProtocol.request(request,identity,worldId,surface).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);published=request.seq();}
+            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);published=request.seq();wake.signal();}
             catch(FileSystemException busy){return;} // Original immutable UTC/deadline remain unchanged.
         }
         var text=GameplayCombatSnapshot.read(hostFile);if(text==null||text.equals(readText))return;
@@ -635,10 +665,12 @@ public final class GameplayProjectiles {
         readText=text;readSequence=reply.seq();
         if(reply.seq()==request.seq()&&!closed)dispatch.deliver(request,reply,System.currentTimeMillis());
     }
-    public void pollUntilCombatUpdate()throws IOException,InterruptedException{
-        if(!enabled){Thread.sleep(20);return;}
+    void pollUntilCombatUpdate(dev.minecome.hud.GameplayHostWake wake,GameplayBlasts blasts)throws IOException,InterruptedException{
         long deadline=System.nanoTime()+20_000_000L;
-        while(!closed&&dispatch.awaitPoll(deadline))filesStep();
+        while(!closed&&dispatch.awaitPoll(deadline,blasts.waitingForReply())){
+            filesStep(wake);
+            if(blasts.waitingForReply())blasts.filesStep(wake);
+        }
     }
     public void filesClosed(){if(!enabled){workerClosed=true;return;}try{Files.deleteIfExists(temporary);}catch(IOException e){fail(e.toString());}workerClosed=true;}
     public void closeServer(){
@@ -658,6 +690,8 @@ public final class GameplayProjectiles {
         j.addProperty("rockets",rockets);j.addProperty("rocket_actor_contacts",rocketActorContacts);
         j.addProperty("rocket_scenery_contacts",rocketSceneryContacts);j.addProperty("rocket_local_contacts",rocketLocalContacts);
         j.addProperty("parked_rockets",parkedRockets);
+        j.addProperty("spawn_requests",spawnRequests);j.addProperty("first_tick_ready",firstTickReady);
+        j.addProperty("spawn_headstart_ms",spawnHeadstartNs/1_000_000.);
         j.addProperty("peak_embedded",peakEmbedded);j.addProperty("launch_wait_ticks",launchWaitTicks);
         j.addProperty("released_arrows",releasedArrows);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);

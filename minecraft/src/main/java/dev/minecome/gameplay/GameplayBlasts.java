@@ -128,7 +128,7 @@ public final class GameplayBlasts {
                 if(track.stars>0){localBurst(track);continue;}
                 throw new IllegalStateException("Queued blast source expired; no retimestamp");
             }
-            var request=new GameplayBlastProtocol.Request(++sequence,track.utc,"prepare",track.id,track.owner,0,nativePoint(track.center),List.of(),track.stars);track.prepareSeq=request.seq();pending.set(new Pending(request,track,System.nanoTime()));return;
+            var request=new GameplayBlastProtocol.Request(++sequence,track.utc,"prepare",track.id,track.owner,0,nativePoint(track.center),List.of(),track.stars);track.prepareSeq=request.seq();pending.set(new Pending(request,track,System.nanoTime()));combat.wakeFiles();return;
         }
     }
     public void observe(MinecraftServer source,ServerPlayerEntity owner){
@@ -223,7 +223,7 @@ public final class GameplayBlasts {
         }
         var targets=new ArrayList<GameplayBlastProtocol.Target>();track.damage.forEach((token,damage)->targets.add(new GameplayBlastProtocol.Target(token,damage)));
         var request=new GameplayBlastProtocol.Request(++sequence,System.currentTimeMillis(),"commit",track.id,track.owner,track.prepareSeq,nativePoint(track.center),targets,track.stars);
-        if(pending.get()!=null)throw new IllegalStateException("Blast commit slot already occupied");pending.set(new Pending(request,track,System.nanoTime()));
+        if(pending.get()!=null)throw new IllegalStateException("Blast commit slot already occupied");pending.set(new Pending(request,track,System.nanoTime()));combat.wakeFiles();
     }
     public static Float exposure(Vec3d center,Entity entity){
         var s=active;if(s==null||s.applying==null||!(entity instanceof GameplayActorEntity actor)||s.server==null||!s.server.isOnThread()||entity.getWorld()!=s.server.getOverworld()||center.squaredDistanceTo(s.applying.center)>1e-12)return null;
@@ -255,11 +255,12 @@ public final class GameplayBlasts {
         if(next.size()>32)next=new ArrayList<>(next.subList(next.size()-32,next.size()));receipts=List.copyOf(next);task.track().finished=true;committed++;proof(task.track(),true);
     }
     private void proof(Track track,boolean commit){var next=new ArrayList<>(proofs);next.removeIf(p->p.explosion().equals(track.id));next.add(new Proof(track.id,track.prepareSeq,true,commit,track.empty,track.damage.size()));if(next.size()>32)next.removeFirst();proofs=List.copyOf(next);}
-    public void filesStep()throws IOException{
+    boolean waitingForReply(){return enabled&&!closed&&pending.get()!=null&&delivered.get()==null;}
+    void filesStep(dev.minecome.hud.GameplayHostWake wake)throws IOException{
         if(!enabled||closed)return;var task=pending.get();if(task==null)return;
         if(published!=task.request().seq()){
             Files.writeString(temporary,GameplayBlastProtocol.request(task.request(),identity,worldId,surface).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);published=task.request().seq();}catch(FileSystemException busy){return;}
+            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);published=task.request().seq();wake.signal();}catch(FileSystemException busy){return;}
         }
         var text=GameplayCombatSnapshot.read(hostFile);if(text==null||text.equals(readText))return;var reply=GameplayBlastProtocol.parse(text,identity,worldId,surface);
         if(reply.seq()<readSequence||reply.seq()==readSequence&&!text.equals(readText)||reply.seq()>task.request().seq())throw new IOException("Blast receipt replay/future");
