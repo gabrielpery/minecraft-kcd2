@@ -98,6 +98,11 @@ try{
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.prequeued_segments -lt 1){throw 'Actual arrow check did not exercise prompt next-segment dispatch.'}
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.rendered_intermediate_samples -lt 1){throw 'Actual arrow check did not render confirmed intermediate flight positions.'}
    $expectedScenery=if($CrossbowCheck){4}else{1}
+   if($CrossbowCheck -and ($bow.volley_range -ne 13.5 -or $bow.volley_ms -le 0 -or
+       ($bow.volley_segments -join ',') -cne '5,5,5' -or $projectiles.clear_segments -ne 12 -or $projectiles.traces -ne 17 -or
+       $projectiles.prequeued_segments -ne 12 -or $projectiles.peak_queue -ne 3 -or $projectiles.pipelined -lt 1)){
+    throw 'Expected three five-segment arrows with only the last segment of each hitting scenery.'
+   }
    if($CrossbowCheck -and ($projectiles.crossbow_arrows -ne 5 -or $projectiles.bow_arrows -ne 0 -or $projectiles.peak_active -lt 3)){throw 'Crossbow Multishot did not bridge three concurrent vanilla arrows.'}
    if(-not $bow.synthetic_projectile_contacts_verified -or $bow.synthetic_projectile_scenery_hits -ne $expectedScenery -or $bow.synthetic_projectile_impacts -ne 1 -or
     $projectiles.impacts -ne 1 -or $projectiles.actor_hits -ne 1 -or $projectiles.scenery_hits -ne $expectedScenery -or $projectiles.rejected -ne 0 -or $projectiles.pending -or -not $projectiles.cleanup_complete -or

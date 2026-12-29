@@ -1,5 +1,25 @@
 # MineCome progress — 2026-12-29
 
+## Faster Multishot flight
+
+`scripts/Test-GameplayCombat.ps1 -CrossbowCheck` now puts the final
+synthetic wall 13.5 m away. Minecraft fired three real arrows, each
+travelling five segments to its scenery contact. The interval from
+the first arrow's creation to the last wall contact fell from 1060 ms
+to 444 and 446 ms in two runs. Total held projectile ticks across all
+five shots dropped from 50 to 14. The same run verified four scenery
+hits and one actor hit. These are isolated game measurements with a
+synthetic 25 ms host loop. KCD2 timing remains to be measured.
+
+The worker can send another arrow's immutable segment immediately
+after accepting a reply. An actor contact reserves the next dispatch
+until Minecraft resolves the hit. A first regression lost the damage
+receipt for a returning Loyalty trident. Pending impacts now outlive
+the rendered flight. The repeat verified eight damage, three returns
+and the same fourth weapon after restart. Bow, snowball, egg, potion,
+experience bottle, pearl, target and paired TNT checks passed. Shutdown
+rejects late offers while respawn drains an issued request in order.
+
 ## Camera polling after the first shot or blast
 
 The camera worker used to parse and serialize the most recent projectile

@@ -339,7 +339,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
                 var h=outgoing.get();if(h==null)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
                 publisher.publish(j,System.currentTimeMillis(),System.nanoTime());
-                Thread.sleep(20);
+                projectiles.pollUntilCombatUpdate();
             }
         }catch(Exception e){if(!closing)failure.compareAndSet(null,e.toString());}
         finally{projectiles.filesClosed();blasts.filesClosed();try{Files.deleteIfExists(temporary);}catch(IOException e){failure.compareAndSet(null,e.toString());}workerClosed=true;}

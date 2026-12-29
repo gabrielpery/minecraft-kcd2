@@ -2960,6 +2960,9 @@ cancellation, loaded inventory retention, no-ammunition behavior, and Quick Char
 with Multishot I. It observes five distinct arrow UUIDs, including three concurrent
 arrows, four synthetic scenery contacts and one synthetic NPC contact. Receipt:
 `runtime/evidence/gameplay-combat-20261114-224304-bcbbdc1fe7f24cd487b0c8a3ac785abb/verification.json`.
+The current `-CrossbowCheck` uses a [13.5 m Multishot test](PROGRESS.md#faster-multishot-flight)
+for the last three arrows so that each flies multiple ticks before impact.
+
 Enchanted item snapshots compare serialized registry keys across client/server
 registries; same-server cancellation still verifies the exact active components.
 The native acceptance uses an ordinary crossbow; native Multishot and physical

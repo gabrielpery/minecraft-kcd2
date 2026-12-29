@@ -1,0 +1,157 @@
+package dev.minecome.gameplay;
+
+import dev.minecome.gameplay.GameplayProjectileProtocol.Request;
+import dev.minecome.gameplay.GameplayProjectileProtocol.Reply;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
+
+/** One immutable offered segment per projectile. Only one numbered request
+ * may be on the wire, but another arrow needn't wait for a Minecraft tick
+ * to consume an unrelated clear result. No entity or world crosses threads.
+ * All I/O and game callbacks run outside this monitor. */
+final class GameplayProjectileDispatch {
+    private static final long TIMEOUT_NS=1_500_000_000L;
+    private static final class Slot {
+        Request request;
+        Reply reply;
+        final long offered;
+        Slot(Request request,long offered){this.request=request;this.offered=offered;}
+    }
+    private final Map<String,Slot> slots=new HashMap<>();
+    private final ArrayDeque<Slot> waiting=new ArrayDeque<>();
+    private Slot sending,contact;
+    private long sequence,pipelined;
+    private int peak;
+    private boolean stopped;
+
+    synchronized void offer(Request plan,long nano){
+        // A game tick can cross the volatile close check just before
+        // shutdown takes this lock. A closed owner never accepts work.
+        if(stopped)return;
+        String id=plan.projectile();
+        if(slots.containsKey(id)||slots.size()>=16||plan.seq()!=0||plan.utc()!=0)
+            throw new IllegalStateException("Duplicate, numbered or excess projectile request");
+        var slot=new Slot(plan,nano);
+        if(plan.operation().equals("impact")){
+            if(!permits(id,plan.segment(),plan.token())||!plan.from().equals(contact.request.from())||
+                    !plan.to().equals(contact.request.to()))
+                throw new IllegalStateException("Projectile impact has no active trace");
+            contact=null;
+            waiting.addFirst(slot);
+        }else{
+            if(!plan.operation().equals("trace")||contact!=null&&contact.request.projectile().equals(id))
+                throw new IllegalStateException("Projectile trace advanced before contact resolved");
+            waiting.addLast(slot);
+        }
+        slots.put(id,slot);peak=Math.max(peak,slots.size());notifyAll();
+    }
+
+    /** Only issued requests consume a sequence. Stops, removal and respawn
+     * can cancel an unsent trace without creating a gap for the host. */
+    synchronized Request next(long utc,long nano){
+        if(sending!=null)return sending.request;
+        if(contact!=null||waiting.isEmpty())return null;
+        var slot=waiting.removeFirst();
+        if(nano-slot.offered>TIMEOUT_NS)throw new IllegalStateException("Projectile dispatch expired");
+        var p=slot.request;
+        slot.request=new Request(++sequence,utc,p.operation(),p.projectile(),p.segment(),
+                p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion());
+        sending=slot;
+        return slot.request;
+    }
+
+    synchronized void deliver(Request request,Reply reply,long utc){
+        if(stopped)return;
+        if(sending==null||sending.request!=request)throw new IllegalStateException("Unexpected projectile receipt");
+        verify(request,reply,utc);
+        var slot=sending;sending=null;
+        if(slots.get(request.projectile())!=slot)return; // drain a retired generation
+        slot.reply=reply;
+        // Minecraft alone decides whether a nearer block intercepted this
+        // actor or damage was accepted. Save the next slot for that decision.
+        if(reply.result().equals("actor"))contact=slot;
+        else if(!waiting.isEmpty())pipelined++;
+    }
+
+    synchronized Reply poll(String id,String operation,long utc){
+        var slot=slots.get(id);
+        if(slot==null||slot.reply==null||!slot.request.operation().equals(operation))return null;
+        fresh(slot.reply,utc);
+        slots.remove(id);
+        return slot.reply;
+    }
+    synchronized boolean permits(String id,int segment,int token){
+        return contact!=null&&contact.request.projectile().equals(id)&&contact.request.segment()==segment&&
+                !slots.containsKey(id)&&contact.reply.token()==token&&token>0;
+    }
+    synchronized void finishActor(String id){
+        if(contact!=null&&contact.request.projectile().equals(id)){contact=null;notifyAll();}
+    }
+    synchronized boolean retains(int token){
+        if(contact!=null&&contact.reply.token()==token)return true;
+        for(var slot:slots.values())if(slot.request.token()==token)return true;
+        return false;
+    }
+    synchronized boolean has(String id){return slots.containsKey(id);}
+    synchronized boolean busy(){return sending!=null||contact!=null||!slots.isEmpty();}
+    synchronized int peak(){return peak;}
+    synchronized long pipelined(){return pipelined;}
+    synchronized boolean expired(long nano){
+        if(sending!=null&&nano-sending.offered>TIMEOUT_NS)return true;
+        if(contact!=null&&nano-contact.offered>TIMEOUT_NS)return true;
+        for(var slot:slots.values())if(nano-slot.offered>TIMEOUT_NS)return true;
+        return false;
+    }
+    synchronized void removed(String id){
+        var slot=slots.get(id);
+        // A vanilla hit often discards the arrow before impact confirmation.
+        if(slot!=null&&slot.request.operation().equals("impact"))return;
+        if(slot!=null){slots.remove(id);waiting.remove(slot);}
+        finishActor(id);
+    }
+    synchronized void reset(boolean stopped){
+        slots.clear();waiting.clear();contact=null;
+        if(stopped){this.stopped=true;sending=null;}
+        notifyAll();
+    }
+
+    /** Sleep through the normal combat interval when idle. A new trace
+     * wakes the file worker immediately. While awaiting its receipt, only
+     * the small projectile exchange is polled, at most every four ms. */
+    synchronized boolean awaitPoll(long deadline)throws InterruptedException{
+        for(;;){
+            if(stopped)return false;
+            long left=deadline-System.nanoTime();
+            if(left<=0)return false;
+            if(sending==null&&contact==null&&!waiting.isEmpty())return true;
+            if(sending!=null)left=Math.min(left,4_000_000L);
+            wait(left/1_000_000L,(int)(left%1_000_000L));
+            if(sending!=null)return System.nanoTime()<deadline;
+        }
+    }
+    private static void fresh(Reply reply,long now){
+        if(reply.utc()>now+50||now-reply.utc()>300)throw new IllegalStateException("Projectile receipt freshness differs");
+    }
+    private static void verify(Request request,Reply reply,long utc){
+        fresh(reply,utc);
+        if(reply.seq()!=request.seq()||reply.requestUtc()!=request.utc()||!reply.operation().equals(request.operation())||
+                !reply.projectile().equals(request.projectile())||reply.segment()!=request.segment()||reply.utc()<request.utc()-50)
+            throw new IllegalStateException("Projectile receipt identity differs");
+        if(reply.result().equals("rejected"))return;
+        if(request.operation().equals("impact")){
+            if(reply.token()!=request.token())throw new IllegalStateException("Projectile impact actor changed");
+            return;
+        }
+        // The host transform is a translation and rotation. Test the exact
+        // immutable request in host space before allowing the next dispatch.
+        var a=request.from();var b=request.to();var c=reply.contact();
+        double dx=b.x()-a.x(),dy=b.y()-a.y(),dz=b.z()-a.z();
+        double x=c.x()-a.x(),y=c.y()-a.y(),z=c.z()-a.z();
+        double t=(x*dx+y*dy+z*dz)/(dx*dx+dy*dy+dz*dz);
+        double u=Math.clamp(t,0,1);
+        x-=dx*u;y-=dy*u;z-=dz*u;
+        if(!Double.isFinite(t)||t<-.001||t>1.001||x*x+y*y+z*z>.01)
+            throw new IllegalStateException("Native projectile contact left its segment");
+    }
+}

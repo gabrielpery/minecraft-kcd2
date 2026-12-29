@@ -68,6 +68,11 @@ public final class GameplayCombatFixture {
     private final boolean projectileCheck=Boolean.getBoolean("minecome.gameplayProjectileFixture");
     private volatile Vec3d projectileOrigin;
     private volatile long projectileSequence,projectileScenery,projectileImpacts;
+    // Five swept segments per Multishot arrow. A wall under 3 m away
+    // ends all three on the first tick and hides transport stalls.
+    private static final double VOLLEY_RANGE=13.5;
+    private volatile long volleyStarted,volleyDuration;
+    private final int[] volleySegments=new int[3];
     private volatile double projectileHealth=100,projectileDamage;
 
     public GameplayCombatFixture(String mode,GameplayCombat combat,GameplayBlocks blocks,GameplayMovement movement,
@@ -94,6 +99,7 @@ public final class GameplayCombatFixture {
             if(tridentCheck&&!(arrow instanceof TridentEntity)){failure.compareAndSet(null,"Wrong projectile for trident throw");return;}
             if(shots.size()>=(crossbowCheck?8:4)){failure.compareAndSet(null,"Unexpected extra fixture arrows");return;}
             // Read actual vanilla spawn velocity before its first collision tick.
+            if(projectileCheck&&crossbowCheck&&shots.size()==2)volleyStarted=System.nanoTime();
             shots.add(new Shot(arrow.getUuid(),arrow.getOwner().getUuid(),arrow.getVelocity().length(),arrow.isCritical()));
         });
         var worker=new Thread(this::writeLoop,"MineComeGameplayCombatFixture");worker.setDaemon(true);worker.start();
@@ -546,12 +552,18 @@ public final class GameplayCombatFixture {
             if(recovery!=null&&shot==0)recovery.verifySegment(from,to);
             var origin=GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(projectileOrigin.x,projectileOrigin.y,projectileOrigin.z),movement.surface());
             var hostForward=new Vec3d(forward.x,-forward.z,0);
-            var plane=new Vec3d(origin.x(),origin.y(),origin.z()).add(hostForward.multiply(shot==1&&recovery==null?2.75:2.25));
+            boolean volley=crossbowCheck&&shot>=2;
+            if(volley&&q.get("segment").getAsInt()!=++volleySegments[shot-2])
+                throw new IOException("Skipped or duplicated Multishot segment");
+            double range=volley?VOLLEY_RANGE:shot==1&&recovery==null?2.75:2.25;
+            var plane=new Vec3d(origin.x(),origin.y(),origin.z()).add(hostForward.multiply(range));
             double fraction=plane.subtract(from).dotProduct(hostForward)/to.subtract(from).dotProduct(hostForward);
             if(Double.isFinite(fraction)&&fraction>=0&&fraction<=1){
                 var point=from.lerp(to,fraction);reply.add("contact",vector(point));reply.add("normal",vector(hostForward.multiply(-1)));
                 if(tridentCheck&&shot==2)wallTrace=true;
-                if(shot!=1&&!(tridentCheck&&shot==2)){reply.addProperty("result","scenery");projectileScenery++;}
+                if(shot!=1&&!(tridentCheck&&shot==2)){reply.addProperty("result","scenery");projectileScenery++;
+                    if(volley&&projectileScenery==4)volleyDuration=System.nanoTime()-volleyStarted;
+                }
                 else{reply.addProperty("result","actor");reply.addProperty("actor_token",200);var center=plane.add(hostForward.multiply(.3));var actor=new JsonObject();actor.addProperty("token",200);actor.addProperty("x",center.x);actor.addProperty("y",center.y);actor.addProperty("z",center.z);actor.addProperty("width",.6);actor.addProperty("height",1.8);actor.addProperty("health",projectileHealth);actor.addProperty("max_health",100);actor.addProperty("alive",true);reply.add("actor",actor);}
             }else reply.addProperty("result","clear");
         }else if(operation.equals("impact")){
@@ -582,7 +594,14 @@ public final class GameplayCombatFixture {
             proof.addProperty("plain_pickup",plainPickup);proof.add("after_pickup",state(observation.get()));
             p.add("trident_reopen",proof);
         }
-        else if(bowCheck){var bow=new JsonObject();bow.addProperty("experimental_fixture_only",true);bow.addProperty("inventory_cancel_verified",bowInventoryCancel);bow.addProperty("authority_cancel_verified",bowAuthorityCancel);bow.addProperty("short_charge_verified",bowShortRelease);bow.addProperty("full_charge_verified",bowFullRelease);bow.addProperty("no_ammunition_verified",bowNoAmmo);bow.addProperty("projectile_render_pixels_verified",bowRendered);bow.addProperty("native_projectile_collision_verified",false);bow.addProperty("synthetic_projectile_contacts_verified",projectileCheck&&projectileScenery==(crossbowCheck?4:1)&&projectileImpacts==1&&projectileDamage>0);bow.addProperty("synthetic_projectile_scenery_hits",projectileScenery);bow.addProperty("synthetic_projectile_impacts",projectileImpacts);bow.addProperty("synthetic_projectile_damage",projectileDamage);bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(tridentCheck){
+        else if(bowCheck){var bow=new JsonObject();bow.addProperty("experimental_fixture_only",true);bow.addProperty("inventory_cancel_verified",bowInventoryCancel);bow.addProperty("authority_cancel_verified",bowAuthorityCancel);bow.addProperty("short_charge_verified",bowShortRelease);bow.addProperty("full_charge_verified",bowFullRelease);bow.addProperty("no_ammunition_verified",bowNoAmmo);bow.addProperty("projectile_render_pixels_verified",bowRendered);bow.addProperty("native_projectile_collision_verified",false);bow.addProperty("synthetic_projectile_contacts_verified",projectileCheck&&projectileScenery==(crossbowCheck?4:1)&&projectileImpacts==1&&projectileDamage>0);bow.addProperty("synthetic_projectile_scenery_hits",projectileScenery);bow.addProperty("synthetic_projectile_impacts",projectileImpacts);bow.addProperty("synthetic_projectile_damage",projectileDamage);
+            if(crossbowCheck&&projectileCheck){
+                bow.addProperty("volley_range",VOLLEY_RANGE);
+                bow.addProperty("volley_ms",volleyDuration/1e6);
+                var segments=new JsonArray();for(int n:volleySegments)segments.add(n);
+                bow.add("volley_segments",segments);
+            }
+            bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(tridentCheck){
             bow.addProperty("wall_trace",wallTrace);bow.addProperty("retained_flight",heldTrace);
             p.add("trident",bow);
             if(images.containsKey("trident"))p.getAsJsonArray("images").add(images.get("trident").deepCopy());

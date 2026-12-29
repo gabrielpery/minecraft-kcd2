@@ -1,0 +1,102 @@
+package dev.minecome.gameplay;
+
+import dev.minecome.gameplay.GameplayCombatProtocol.Point;
+import dev.minecome.gameplay.GameplayProjectileProtocol.Request;
+import dev.minecome.gameplay.GameplayProjectileProtocol.Reply;
+
+final class GameplayProjectileDispatchTests {
+    private static int checks;
+    private static final Point ORIGIN=new Point(123.5,97.5,70);
+    private static final Point END=new Point(126.5,97.5,70);
+    private static final String A="1".repeat(32),B="2".repeat(32),C="3".repeat(32);
+
+    private static void check(boolean condition,String why){
+        checks++;
+        if(!condition)throw new AssertionError(why);
+    }
+    private static void reject(Runnable action){
+        checks++;
+        try{action.run();throw new AssertionError("Invalid projectile transaction accepted");}
+        catch(IllegalStateException expected){}
+    }
+    private static Request trace(String id){return new Request(0,0,"trace",id,1,ORIGIN,END,0,0);}
+    private static Request impact(String id,int token){return new Request(0,0,"impact",id,1,ORIGIN,END,token,5);}
+    private static Reply receipt(Request q,String result,int token,Point at){
+        return new Reply(q.seq(),q.utc()+1,q.utc(),q.operation(),q.projectile(),q.segment(),result,"",
+                token,at,new Point(0,0,0),null,null,null);
+    }
+    static int run(){
+        checks=0;
+        var d=new GameplayProjectileDispatch();
+        check(!d.busy()&&d.next(100,0)==null,"Empty transport");
+        d.offer(trace(A),0);d.offer(trace(B),0);d.offer(trace(C),0);
+        reject(()->d.offer(trace(A),0));
+        var a=d.next(100,1);
+        check(a.seq()==1&&a.utc()==100&&a.projectile().equals(A),"First dispatch gets sequence");
+        check(a==d.next(105,2),"Busy file retry preserves identity and time");
+        var clear=receipt(a,"clear",0,END);
+        reject(()->d.deliver(a,receipt(a,"clear",0,new Point(131,97.5,70)),101));
+        reject(()->d.deliver(a,receipt(a,"clear",0,new Point(125,97.7,70)),101));
+        reject(()->d.deliver(a,receipt(trace(B),"clear",0,END),101));
+        reject(()->d.deliver(a,clear,402));
+        check(d.next(110,3)==a,"Malformed reply cannot advance the wire");
+        d.deliver(a,clear,102);
+        var b=d.next(105,4);
+        check(b.seq()==2&&b.projectile().equals(B)&&d.has(A),"B starts before Minecraft ticks A");
+        reject(()->d.deliver(a,clear,106));
+        d.deliver(b,receipt(b,"actor",7,END),106);
+        check(d.next(107,5)==null&&d.retains(7)&&!d.permits(B,1,7),"Reserve contact for server thread");
+        reject(()->d.offer(impact(B,7),6));
+        check(d.poll(B,"trace",108).token()==7&&d.permits(B,1,7),"Vanilla can decide B independently");
+        check(d.poll(A,"trace",109)==clear&&d.poll(A,"trace",109)==null,"Clear delivered once");
+        reject(()->d.offer(trace(B),7));
+        reject(()->d.offer(impact(A,7),7));
+        reject(()->d.offer(impact(B,8),7));
+        reject(()->d.offer(new Request(0,0,"impact",B,1,END,ORIGIN,7,5),7));
+        d.offer(impact(B,7),8);
+        d.finishActor(B);d.removed(B);
+        var hit=d.next(110,9);
+        check(hit.seq()==3&&hit.operation().equals("impact")&&d.retains(7),"Damage ahead of waiting traces after arrow discard");
+        reject(()->d.deliver(hit,receipt(hit,"damaged",8,END),111));
+        d.deliver(hit,receipt(hit,"damaged",7,END),111);
+        var c=d.next(112,10);
+        check(c.seq()==4&&c.projectile().equals(C),"FIFO preserved around impact");
+        check(d.poll(B,"impact",113).token()==7&&!d.retains(7),"Contact token released");
+        d.deliver(c,receipt(c,"actor",9,END),114);d.poll(C,"trace",114);
+        d.finishActor(C);
+        reject(()->d.offer(impact(C,9),11));
+        check(!d.busy()&&d.peak()==3&&d.pipelined()==2,"Earlier vanilla block suppresses actor contact");
+
+        d.offer(trace(A),12);d.offer(trace(B),12);d.removed(A);
+        var old=d.next(120,13);
+        check(old.seq()==5&&old.projectile().equals(B),"Unsent removal leaves no sequence gap");
+        d.reset(false);d.offer(trace(B),14);
+        check(d.next(122,15)==old,"Drain a published request across respawn");
+        d.deliver(old,receipt(old,"actor",11,END),122);
+        check(!d.retains(11)&&d.poll(B,"trace",122)==null,"Old generation cannot supply a contact");
+        var live=d.next(123,16);
+        check(live.seq()==6,"New life continues the sequence");
+        d.deliver(live,receipt(live,"scenery",0,END),124);
+        reject(()->d.poll(B,"trace",425));
+        d.removed(B);
+        d.offer(trace(A),20);var cancelled=d.next(130,21);
+        d.removed(A);
+        check(d.busy()&&!d.has(A),"In-flight removal drains the wire");
+        d.deliver(cancelled,receipt(cancelled,"clear",0,END),131);
+        check(!d.busy(),"Retired response cannot rearm projectile");
+        for(int i=0;i<16;i++)d.offer(trace(String.format("%032x",i)),22);
+        reject(()->d.offer(trace(A),23));
+        check(!d.expired(1_500_000_022L)&&d.expired(1_500_000_023L),"Bounded delay includes time in queue");
+        d.reset(true);
+        check(!d.busy()&&d.next(200,30)==null,"Empty on close");
+        var closing=new GameplayProjectileDispatch();
+        closing.offer(trace(A),0);
+        var inFlight=closing.next(100,1);
+        closing.reset(true);
+        closing.offer(trace(B),2);
+        closing.deliver(inFlight,receipt(inFlight,"clear",0,END),101);
+        closing.reset(false);closing.offer(trace(C),3);
+        check(!closing.busy()&&closing.next(105,4)==null,"Late tick and response cannot rearm a closed queue");
+        return checks;
+    }
+}

@@ -87,6 +87,7 @@ public final class GameplayCombatProtocolTests {
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
         projectileReplies();snapshotFiles();guestHeartbeat();
         checks+=GameplayProjectileInterpolationTests.run();
+        checks+=GameplayProjectileDispatchTests.run();
         checks+=GameplayBlastTests.run();
         checks+=GameplayIncomingDamageTests.run();
         System.out.println("GameplayCombatProtocolTests: "+checks+" checks passed; no games");
