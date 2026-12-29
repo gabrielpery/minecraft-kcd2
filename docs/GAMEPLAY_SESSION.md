@@ -2248,6 +2248,34 @@ Riding, automatic populating of the KCD2 landscape and custom entity
 data on eggs are outside the current support. See the [Survival
 test](PROGRESS.md#livestock).
 
+## Night encounters
+
+In a world created with `Play-Survival.cmd`, try these commands in Minecraft chat.
+
+| Command | Effect |
+| --- | --- |
+| `/minecome encounters on` | Allow occasional hostile mobs on explored ground at Minecraft night. |
+| `/minecome encounters status` | Check this world's setting. |
+| `/minecome encounters off` | Stop new encounters. Mobs already present keep their normal behaviour. |
+
+Encounters start off. Enabling them allows real Creepers, skeletons,
+spiders and zombies with normal AI, combat and drops. A Creeper can
+damage your build. The Minecraft clock and block lighting govern
+spawns. KCD2 can look bright while it is night in Minecraft.
+
+Explore at least 25 blocks on foot so there is dark, empty terrain
+24–32 blocks away. The server checks for room in loaded chunks,
+avoids world spawn, and skips steep edges. Peaceful difficulty,
+Creative mode and `/gamerule doMobSpawning false` suppress new
+encounters. At most one mob appears this way every 600 Minecraft ticks,
+and none appear if four hostile mobs are already nearby. Both the
+setting and this cooldown persist across reloads. A native prop that
+doesn't appear in the terrain samples can still overlap a mob.
+
+Run `scripts/Test-GameplayEncounters.ps1` to test the daylight control,
+a nighttime spawn, rendering, reloading and switching off on a separate
+Minecraft save with synthetic terrain.
+
 ## Husk pursuit
 
 Use a plain husk spawn egg on open ground to start a Survival fight.

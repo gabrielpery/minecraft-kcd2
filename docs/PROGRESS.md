@@ -1,5 +1,21 @@
 # MineCome progress — 2026-12-29
 
+## Night encounters in Survival
+
+`/minecome encounters on` enables [night encounters](GAMEPLAY_SESSION.md#night-encounters)
+in Survival-start worlds. Previous site data loads with encounters off.
+The new code addresses the missing Minecraft floor under captured terrain.
+Vanilla handles the resulting mobs. No KCD2 actor or time change is involved.
+
+The build passed 154,492 block, 326 movement and 444 combat checks.
+An isolated Survival world admitted four eastward tiles and stayed quiet
+at noon. At midnight the server spawned a zombie at (28.5, 64, 0.5).
+The same UUID reached the client and the render submission. The preference
+survived reopening. Turning it off stopped the midnight checks and added
+no mobs. A separate daylight walk reopened with both original sheep
+and no duplicate herds. The other three night species and live KCD2
+presentation have not been verified in this scenario.
+
 ## Seeing a hit, mining strike or burning fuse
 
 The world pass draws selected live Minecraft effects at their own

@@ -147,6 +147,7 @@ public final class GameplayBlocks {
     private final Set<GameplayBlocksLedger.Cell> unloadedCells=new HashSet<>();
     private volatile GameplayMinerals minerals;
     private volatile GameplayWildlife wildlife;
+    private volatile GameplayEncounters encounters;
     private volatile GameplayDeposits deposits;
     private volatile GameplayBuildIndex build;
     private void publishBuild(){
@@ -253,6 +254,11 @@ public final class GameplayBlocks {
                 serverRespawns!=clientRespawns+1)throw new IllegalStateException("Block client respawn ownership changed");
         suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;finalStrike=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
+    }
+    public String encounters(ServerPlayerEntity player,Boolean enabled){
+        if(server==null||!server.isOnThread()||serverPlayer!=player||player.getWorld()!=serverWorld||!ready())
+            throw new IllegalStateException("Encounter settings require the owning server");
+        return encounters==null?"Use Play-Survival to start a world with night encounters.":encounters.configure(enabled);
     }
     public String survey(ServerPlayerEntity player,String kind){
         if(server==null||!server.isOnThread()||serverPlayer!=player||player.getWorld()!=serverWorld||!ready())
@@ -1783,6 +1789,7 @@ public final class GameplayBlocks {
                     if(sites!=null){
                         minerals=new GameplayMinerals(sites,save.id());
                         wildlife=new GameplayWildlife(sites);
+                    encounters=new GameplayEncounters(sites);
                         deposits=new GameplayDeposits(sites);
                     }
                 }
@@ -1877,6 +1884,7 @@ public final class GameplayBlocks {
                         if(!meadow.isEmpty()){
                             serverCells.putAll(meadow);revision++;publishBuild();
                         }
+                        encounters.tick(world,owner,terrain,serverCells);
                     }
                 }
             }
@@ -2052,6 +2060,7 @@ public final class GameplayBlocks {
         j.addProperty("deposit_sites",deposits==null?0:deposits.visited());
         j.addProperty("new_deposit_sites",deposits==null?0:deposits.generated());
         j.addProperty("deposit_blocks",deposits==null?0:deposits.blocks());
+        if(encounters!=null)encounters.evidence(j);
         j.addProperty("pastures",wildlife==null?0:wildlife.visited());
         j.addProperty("herds_created",wildlife==null?0:wildlife.pairs());
         j.addProperty("cane_grown",caneGrown);j.addProperty("cane_refusals",caneRefusals);

@@ -86,6 +86,11 @@ Minecraft's arrow damage source, continued HUD rendering and full cleanup. The e
 unarmed check verified two real hits and inventory damage. These checks require no
 manual attack sequence. Secondary combat effects remain unfinished.
 
+Use `/minecome encounters on` in a Survival-start world to enable
+[hostile mobs at night](docs/GAMEPLAY_SESSION.md#night-encounters).
+Creepers can damage your build. Use `/minecome encounters off` to
+stop future spawns on captured ground.
+
 [Livestock](docs/GAMEPLAY_SESSION.md#livestock) can appear as you walk
 in a Survival start. Look east of spawn for sheep, shear them and leave
 grass for regrowth. You can also use a cow spawn egg on clear ground,

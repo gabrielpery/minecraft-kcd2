@@ -37,6 +37,11 @@ public final class GameplayCommandTravel {
                 query.then(literal(kind).executes(ctx->survey(ctx.getSource(),kind)));
             dispatcher.register(literal("minecome")
                 .then(query)
+                .then(literal("encounters").requires(source->source.hasPermissionLevel(2))
+                    .executes(ctx->encounters(ctx.getSource(),null))
+                    .then(literal("status").executes(ctx->encounters(ctx.getSource(),null)))
+                    .then(literal("on").executes(ctx->encounters(ctx.getSource(),true)))
+                    .then(literal("off").executes(ctx->encounters(ctx.getSource(),false))))
                 .then(literal("where").executes(ctx->{
                     var source=ctx.getSource();var player=source.getPlayerOrThrow();
                     String pos=coordinates(player.getPos());
@@ -49,6 +54,14 @@ public final class GameplayCommandTravel {
                 .then(literal("back").requires(source->source.hasPermissionLevel(2))
                     .executes(ctx->jump(ctx.getSource(),null))));
         });
+    }
+    private static int encounters(ServerCommandSource source,Boolean enabled)throws CommandSyntaxException{
+        var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();
+        if(owner==null||!owner.ready()||source.getWorld()!=player.getServerWorld())
+            throw new SimpleCommandExceptionType(Text.literal("Wait for the captured Overworld.")).create();
+        String answer=owner.encounters(player,enabled);
+        source.sendFeedback(()->Text.literal(answer),false);
+        return 1;
     }
     private static int survey(ServerCommandSource source,String kind)throws CommandSyntaxException{
         var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();

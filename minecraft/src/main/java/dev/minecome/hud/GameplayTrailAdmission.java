@@ -31,7 +31,7 @@ final class GameplayTrailAdmission {
 
     void pump()throws IOException{
         if(complete())return;
-        if(!("trail".equals(setup.mode())||"bank".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
+        if(!("trail".equals(setup.mode())||"bank".equals(setup.mode())||"encounters".equals(setup.mode()))||!Boolean.getBoolean("minecome.gameplayStandalone")||
                 !setup.mode().equals(System.getProperty("minecome.gameplayFixture"))||!setup.save().newlyCreated())
             throw new IOException("Trail requires its own new standalone world");
         // The scenario writer can start before GameplayWorld.open selects the game mode.

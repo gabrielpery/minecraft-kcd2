@@ -110,7 +110,11 @@ final class GameplayWildlife {
     }
 
     private static boolean clear(ServerWorld world,GameplayPasture.Spot spot,Map<Cell,String> owned){
-        var p=BlockPos.ofFloored(spot.x(),spot.y(),spot.z());
+        return clear(world,BlockPos.ofFloored(spot.x(),spot.y(),spot.z()),owned);
+    }
+    // Shared clearance for natural mobs. Never generate a chunk, replace
+    // someone's construction or admit an entity over an occupied cell.
+    static boolean clear(ServerWorld world,BlockPos p,Map<Cell,String> owned){
         for(var candidate:BlockPos.iterate(p.add(-1,-1,-1),p.add(1,2,1))){
             if(!world.isInBuildLimit(candidate)||!world.getWorldBorder().contains(candidate)||
                     !GameplayChunks.loaded(world,candidate)||owned.containsKey(new Cell(candidate))||

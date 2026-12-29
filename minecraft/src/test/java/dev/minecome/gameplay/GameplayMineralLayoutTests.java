@@ -163,9 +163,47 @@ final class GameplayMineralLayoutTests {
         check(GameplayMineralSurvey.find(search,14,64,14,null,loaded).startsWith("Iron ore"),"Default survey still selects ores");
     }
 
+    private static void encounters(){
+        var tag=new net.minecraft.nbt.NbtCompound();
+        tag.putUuid("owner",WORLD);tag.putInt("schema",1);tag.putIntArray("sites",new int[0]);
+        var sites=GameplaySurvivalSites.read(tag,WORLD);
+        check(!sites.encounters()&&!sites.isDirty(),"No implicit encounter opt-in");
+        invalid(()->sites.encountered(100));
+        int deposit=GameplaySurvivalSites.depositIndex(2,2);
+        sites.discover(deposit);sites.encounters(true);sites.encountered(100);
+        invalid(()->sites.encountered(101));
+        var saved=sites.writeNbt(new net.minecraft.nbt.NbtCompound(),null);
+        var resumed=GameplaySurvivalSites.read(saved,WORLD);
+        check(resumed.encounters()&&resumed.discovered(deposit)&&!resumed.isDirty(),"Night setting and deposits reopened");
+        resumed.encounters(false);
+        var off=GameplaySurvivalSites.read(resumed.writeNbt(new net.minecraft.nbt.NbtCompound(),null),WORLD);
+        check(!off.encounters()&&off.discovered(deposit),"Opt-out persists");
+        off.encounters(true);
+        check(!off.encounterDue(699)&&off.encounterDue(700)&&!off.encounterDue(Long.MAX_VALUE),"Cooldown survives toggle");
+        saved.putByte("encounters",(byte)2);invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        saved.putBoolean("encounters",true);saved.putLong("next_encounter",-1);
+        invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        saved.remove("next_encounter");invalid(()->GameplaySurvivalSites.read(saved,WORLD));
+        tag.putBoolean("encounters",true);invalid(()->GameplaySurvivalSites.read(tag,WORLD));
+
+        var flat=new Tile(3,0,(x,z)->64.25);
+        for(int direction=0;direction<32;direction++){
+            var at=GameplayEncounterLayout.find(flat,0,0,direction,25,false,s->true);
+            check(at!=null&&at.x()>24&&at.x()<27&&at.y()==64.25&&Math.abs(at.z())<3,"Admitted narrow trail");
+        }
+        var slope=new Tile(3,0,(x,z)->z<0?64:64.25);
+        var wide=GameplayEncounterLayout.find(slope,0,0,0,25,true,s->true);
+        check(wide!=null&&wide.y()==64.25,"Wide mob supported by highest touched floor");
+        var cliff=new Tile(3,0,(x,z)->(Math.floorMod((int)x,2)==0?64:65));
+        check(GameplayEncounterLayout.find(cliff,0,0,0,25,true,s->true)==null,"No cliff spawns");
+        check(GameplayEncounterLayout.find(flat,0,0,0,25,true,s->false)==null,"No occupied spawns");
+        check(GameplayEncounterLayout.find(flat,0,0,0,12,false,s->true)==null&&
+              GameplayEncounterLayout.find(flat,Double.NaN,0,0,25,false,s->true)==null,"No near or invalid spawns");
+    }
+
     static int run(){
         checks=0;
-        savedSites();pastures();deposits();
+        savedSites();pastures();deposits();encounters();
         var search=Map.of(new Cell(0,64,0),STONE,new Cell(0,64,2),IRON,new Cell(0,64,-2),COAL,
                 new Cell(1,64,0),"minecraft:deepslate_iron_ore",new Cell(51,64,0),"minecraft:diamond_ore",
                 new Cell(-1,64,0),"minecraft:nether_quartz_ore");

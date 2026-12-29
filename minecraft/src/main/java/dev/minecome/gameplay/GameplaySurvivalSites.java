@@ -20,6 +20,8 @@ final class GameplaySurvivalSites extends PersistentState {
     private static final String NAME="minecome_mineral_sites";
     private static final int SIDE=GameplayTerrain.MAX_TILE_OFFSET*2+1;
     private final UUID owner;
+    private volatile boolean encounters;
+    private long nextEncounter;
     private final Set<Integer> visited=new HashSet<>(),pastures=new HashSet<>(),deposits=new HashSet<>();
 
     private GameplaySurvivalSites(UUID owner){this.owner=owner;}
@@ -45,7 +47,11 @@ final class GameplaySurvivalSites extends PersistentState {
     }
     static GameplaySurvivalSites read(NbtCompound tag,UUID owner){
         int schema=tag.getInt("schema");
-        if(!tag.contains("schema",NbtElement.INT_TYPE)||(schema<1||schema>3)||
+        if(!tag.contains("schema",NbtElement.INT_TYPE)||(schema<1||schema>4)||
+                (schema<4?tag.contains("encounters")||tag.contains("next_encounter"):
+                        !tag.contains("encounters",NbtElement.BYTE_TYPE)||
+                        (tag.getByte("encounters")&~1)!=0||
+                        !tag.contains("next_encounter",NbtElement.LONG_TYPE)||tag.getLong("next_encounter")<0)||
                 (schema<3?tag.contains("deposits"):!tag.contains("deposits",NbtElement.INT_ARRAY_TYPE))||
                 (schema==1?tag.contains("pastures"):!tag.contains("pastures",NbtElement.INT_ARRAY_TYPE))||
                 !tag.containsUuid("owner")||!owner.equals(tag.getUuid("owner"))||
@@ -63,13 +69,30 @@ final class GameplaySurvivalSites extends PersistentState {
             for(int id:herds)if(!pasture(id)||!sites.pastures.add(id))
                 throw new IllegalArgumentException("Invalid pasture index");
         }
-        if(schema==3){
+        if(schema>=3){
             int[] banks=tag.getIntArray("deposits");
             if(banks.length>GameplayTerrain.MAX_TILES)throw new IllegalArgumentException("Excess deposits");
             for(int id:banks)if(!deposit(id)||!sites.deposits.add(id))
                 throw new IllegalArgumentException("Invalid deposit index");
         }
+        if(schema>=4){
+            sites.encounters=tag.getBoolean("encounters");
+            sites.nextEncounter=tag.getLong("next_encounter");
+        }
         return sites;
+    }
+
+    boolean encounters(){return encounters;}
+    void encounters(boolean value){
+        if(encounters==value)return;
+        encounters=value;
+        markDirty();
+    }
+    boolean encounterDue(long now){return now>=nextEncounter&&now<=Long.MAX_VALUE-600;}
+    void encountered(long now){
+        if(!encounters||!encounterDue(now))throw new IllegalStateException("Invalid encounter time");
+        nextEncounter=now+600;
+        markDirty();
     }
     private static boolean deposit(int id){
         return id>=0&&id<SIDE*SIDE&&GameplayDeposits.sand(id/SIDE-GameplayTerrain.MAX_TILE_OFFSET,
@@ -121,10 +144,14 @@ final class GameplaySurvivalSites extends PersistentState {
         markDirty();
     }
     @Override public NbtCompound writeNbt(NbtCompound nbt,RegistryWrapper.WrapperLookup registries){
-        int schema=!deposits.isEmpty()?3:!pastures.isEmpty()?2:1;
+        int schema=encounters||nextEncounter>0?4:!deposits.isEmpty()?3:!pastures.isEmpty()?2:1;
         nbt.putInt("schema",schema);
+        if(schema>=4){
+            nbt.putBoolean("encounters",encounters);
+            nbt.putLong("next_encounter",nextEncounter);
+        }
         if(schema>=2)nbt.putIntArray("pastures",pastures.stream().mapToInt(Integer::intValue).sorted().toArray());
-        if(schema==3)nbt.putIntArray("deposits",deposits.stream().mapToInt(Integer::intValue).sorted().toArray());
+        if(schema>=3)nbt.putIntArray("deposits",deposits.stream().mapToInt(Integer::intValue).sorted().toArray());
         nbt.putUuid("owner",owner);
         nbt.putIntArray("sites",visited.stream().mapToInt(Integer::intValue).sorted().toArray());
         return nbt;

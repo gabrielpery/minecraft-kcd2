@@ -1,4 +1,4 @@
-# Resume checkpoint — 28 December 2026
+# Resume checkpoint — 29 December 2026
 
 ## Play and next gameplay step
 
@@ -14,7 +14,8 @@ wooden pickaxe passed in the isolated guest without chat commands.
 Survival save. The test also mined stone, picked up cobblestone and
 verified a second reload. Use `/minecome survey iron` in chat. Diagonal routes have
 [sand and gravel](PROGRESS.md#gathering-sand-on-foot) and eastward
-pastures can supply wool. Recheck the [target border](PROGRESS.md#a-visible-border-on-the-current-mining-target)
+pastures can supply wool. Optional [night encounters](GAMEPLAY_SESSION.md#night-encounters)
+now persist in Survival-start saves. Recheck the [target border](PROGRESS.md#a-visible-border-on-the-current-mining-target)
 and [bursting charges](PROGRESS.md#tnt-bursts-at-terrain-boundaries) in the
 composed KCD2 view when memory allows. Minecraft alone passed the
 missing-target, reload, ten-charge, redstone and creeper checks.
