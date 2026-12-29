@@ -489,7 +489,10 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $spin=$one.PSObject.Copy();$spin|Add-Member -NotePropertyName riptide -NotePropertyValue $true
     $spinCall="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $spin $true))"
     Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 @($spinCall,$sampleCall) $spin 1010 1170)) 'Camera proof acknowledged Riptide as an ordinary stride.'
-    $passed++
+    $rider=$one.PSObject.Copy();$rider|Add-Member -NotePropertyName minecart -NotePropertyValue $true
+    $riderCall="MineCome.GameplayMovementCheck('$r',$(ConvertTo-GameplayMovementPoseCommand $r $rider $true))"
+    Require (!(Test-GameplayTimeoutReceipt $reply $r 4 6 @($riderCall,$sampleCall) $rider 1010 1170)) 'Camera proof acknowledged a mounted pose as an ordinary stride.'
+    $passed+=2
     $one|Add-Member -NotePropertyName lifecycle -NotePropertyValue dead
     $one|Add-Member -NotePropertyName respawn_epoch -NotePropertyValue 1
     foreach($phase in 'dead','depart','respawn','arrive'){
@@ -610,6 +613,44 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         [IO.File]::WriteAllText($poseFile,$json.Replace('"riptide":',$key))
         Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
     }
+    # A passenger supplies its actual eye. A dismounted player omits the flag entirely.
+    $cart=Copy-WorldPose;$cart.perspective_request=0;$cart.minecart=$true;$cart.gliding=$false
+    foreach($height in .35,1.7,1.62){
+        $cart.eyeHeight=$height;Write-Pose $cart
+        $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+        $eye=$height.ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+        $expected="MineCome.GameplayMovementPose('$($identity.Run)',1,0,1,2,3,0,1,nil,nil,nil,nil,nil,$eye,false,nil,nil,nil,true)"
+        Require ($read.minecart -is [bool] -and $read.minecart -and
+            (ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true).Equals($expected)) 'Mounted pose changed positional arguments.'
+        $passed++
+    }
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true $true}
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $read $false}
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $false}
+    $legacy=Copy-Pose;$legacy.minecart=$true;$legacy.gliding=$false;$legacy.eyeHeight=1.62;Write-Pose $legacy
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $false $true}
+    $passed+=4
+    foreach($field in 'gliding','eyeHeight'){
+        $v=$cart.Clone();$v.Remove($field);Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    foreach($change in @(@{minecart=$false},@{minecart='true'},@{minecart=1},@{minecart=$null},@{minecart=@($true)},
+        @{gliding=$true;eyeHeight=.4},@{falling=$true},@{grounded_start=$true},@{riptide=$true},@{solo_start=1},
+        @{eyeHeight=.349},@{eyeHeight=1.701},@{eyeHeight='1.62'},@{lifecycle='dead';respawn_epoch=1},
+        @{lifecycle='depart';respawn_epoch=1},@{lifecycle='respawn';respawn_epoch=1;respawn_from=$cart.position},
+        @{lifecycle='arrive';respawn_epoch=1;respawn_from=$cart.position})){
+        $v=$cart.Clone();foreach($key in $change.Keys){$v[$key]=$change[$key]};Write-Pose $v
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    $json=$cart|ConvertTo-Json -Depth 6 -Compress
+    foreach($key in '"Minecart":','"minecart\u0000":','"minecart":true,"minec\u0061rt":'){
+        [IO.File]::WriteAllText($poseFile,$json.Replace('"minecart":',$key))
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true};$passed++
+    }
+    $cart.Remove('minecart');Write-Pose $cart
+    $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+    Require ((ConvertTo-GameplayMovementPoseCommand $identity.Run $read $true).Equals($expected.Replace(',false,nil,nil,nil,true)',',false)'))) 'Dismount changed ordinary pose bytes.'
+    $passed++
     $v=Copy-WorldPose;$v.eyeHeight=.4000000059604645;$v.gliding=$true;Write-Pose $v
     $read=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true
     Require $read.gliding 'World-block flight rejected float32 eye height.'
@@ -1282,6 +1323,18 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             if($Shared.ContainsKey('SentRiptide')){$p.lifecycle='depart';$p.respawn_epoch=1}
             else{$p.riptide=$true;$p.gliding=$false;$p.eyeHeight=1.62}
         }
+        # Setup requests may coalesce several input poses. Wait for an actual
+        # ordinary dispatch before the synthetic player mounts.
+        if($Context.Passenger -and $body.Contains('GameplayMovementPose(')){$Shared['MountReady']=$true}
+        if($Context.Passenger -and $Shared.ContainsKey('MountReady')){
+            if($body.Contains(',1.62,false,nil,nil,nil,true)')){$Shared['SentMinecart']=$true}
+            if($Context.FixtureFault -eq 'minecart_depart' -and $Shared.ContainsKey('SentMinecart')){
+                $p.lifecycle='depart';$p.respawn_epoch=1
+            }else{
+                $p.minecart=$true;$p.gliding=$false;$p.eyeHeight=1.62
+                $p.position.x=1.0+.125*[Math]::Min(6,[int]$p.seq-1)
+            }
+        }
         if($Context.FixtureFault -like 'travel*' -and $p.seq -gt 1){
             # The simulated guest advances only on the actual published ACK.
             if([IO.File]::Exists($respawnFile)){
@@ -1352,6 +1405,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=2;Fault='';Wall=$true},@{Perspective=1;Fault='';Memory=$true;Wall=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true;Wall=$true},
         @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},@{Perspective=0;Fault='riptide_depart'},
+        @{Perspective=0;Fault='minecart_depart';Passenger=$true},@{Perspective=0;Fault='direct_fallback';Passenger=$true},
+        @{Perspective=0;Fault='direct_memory';Memory=$true;Passenger=$true},
         @{Perspective=0;Fault='begin_visible'},@{Perspective=0;Fault='begin_missing'},
         @{Perspective=0;Fault='begin_type'},@{Perspective=0;Fault='begin_released'},
         @{Perspective=1;Fault='direct'},@{Perspective=2;Fault='direct_fallback'},@{Perspective=0;Fault='direct_cancel'},
@@ -1410,10 +1465,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
+        $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case.ContainsKey('Passenger')
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
-        $flight=$case.Fault -eq 'riptide_depart'
+        $flight=$case.Fault -eq 'riptide_depart' -or $context.Passenger
         $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($false).AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
@@ -1488,7 +1544,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }})
         Require ($geometry.Count -gt 0) 'WorldBlocks never dispatched camera geometry.'
         foreach($chunk in $geometry){Require ($chunk.Boxes.Length -le 768 -and $chunk.Boxes.Length%24 -eq 0) 'Camera dispatch split a box or exceeded32 boxes.'}
-        if($case.Fault -eq 'riptide_depart'){
+        if($context.Passenger){
+            Require ($shared.ContainsKey('SentMinecart') -and !$s.ViewTiming.AdvancedStepViews -and !$s.ViewTiming.JoinedWalkViews -and
+                !($commands -match "GameplayMovementSample\('[a-f0-9]+',\d+,true,\d+\)")) 'Mounted pose lost its marker or received a walk grant.'
+        }
+        if($case.Fault -eq 'minecart_depart'){
+            Require (!($commands -match "'depart'") -and $s.Failure -ceq 'Command travel follows a mounted pose.') "Minecart allowed command travel: $($s.Failure)"
+        }elseif($case.Fault -eq 'riptide_depart'){
             Require ($shared.ContainsKey('SentRiptide') -and !($commands -match "'depart'") -and
                 $s.Failure -ceq 'Command travel follows an aerial pose.') "Riptide incorrectly allowed immediate command travel: $($s.Failure)"
         }elseif($case.Fault -like 'travel*'){

@@ -35,6 +35,7 @@ import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.model.BasicBakedModel;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.entity.vehicle.AbstractMinecartEntity;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -66,10 +67,10 @@ public final class GameplayWorldRenderer {
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
                          int tnt,List<GameplayTntRenderer.Tnt> tntDetails,GameplayParticles.Counts particles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
-                         int mobs,List<GameplayMobRenderer.Mob> mobDetails){
-        public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);}
+                         int mobs,List<GameplayMobRenderer.Mob> mobDetails,List<GameplayCartRenderer.Cart> cartDetails){
+        public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);cartDetails=List.copyOf(cartDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of());
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of(),List.of());
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -92,6 +93,9 @@ public final class GameplayWorldRenderer {
         List<MobEntity> candidates=(active&GameplayRenderEntities.MOB)==0?List.of():
                 GameplayMobRenderer.collect(client,view.origin(),surface);
         if(candidates.isEmpty())active&=~GameplayRenderEntities.MOB;
+        List<AbstractMinecartEntity> cartCandidates=(active&GameplayRenderEntities.CART)==0?List.of():
+                GameplayCartRenderer.collect(client,view.origin(),surface);
+        if(cartCandidates.isEmpty())active&=~GameplayRenderEntities.CART;
         var effects=isolateTnt?null:GameplayParticles.active(client);
         boolean firstPerson=client.options.getPerspective().isFirstPerson();
         // Streamed terrain only occludes submitted models. Fixed surfaces
@@ -173,6 +177,8 @@ public final class GameplayWorldRenderer {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
             var mobs=GameplayMobRenderer.render(client,candidates,tickDelta,view.origin(),surface,matrices,vertices);
+            List<GameplayCartRenderer.Cart> carts=cartCandidates.isEmpty()?List.of():
+                    GameplayCartRenderer.render(client,cartCandidates,tickDelta,view.origin(),surface,matrices,vertices);
             int experienceOrbs=(active&GameplayRenderEntities.ORB)==0?0:GameplayExperienceOrbs.render(client,tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayDroppedItemRenderer.Item> droppedItems=(active&GameplayRenderEntities.ITEM)==0?List.of():GameplayDroppedItemRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayProjectileRenderer.Projectile> projectiles=(active&GameplayRenderEntities.ARROW)==0?List.of():GameplayProjectileRenderer.render(tickDelta,view.origin(),surface,matrices,vertices);
@@ -220,7 +226,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,particles,
-                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs);
+                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs,carts);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();

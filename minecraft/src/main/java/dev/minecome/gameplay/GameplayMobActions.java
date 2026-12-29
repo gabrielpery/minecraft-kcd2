@@ -40,7 +40,8 @@ final class GameplayMobActions {
         if(!(range>0))return null;
         var eye=ray.origin();var end=eye.add(ray.direction().multiply(range));
         var hit=ProjectileUtil.raycast(player,eye,end,new Box(eye,end).expand(1),
-                e->e instanceof MobEntity mob&&mob.getType()!=EntityType.ENDER_DRAGON&&mob.isAlive()&&
+                mob->(mob instanceof MobEntity&&mob.getType()!=EntityType.ENDER_DRAGON||
+                        mob!=player.getVehicle()&&GameplayCartActions.supported(mob))&&mob.isAlive()&&
                     !mob.isInvisible()&&!mob.isSpectator()&&mob.canHit()&&mob.getWorld()==world&&
                     surface.containsFeet(mob.getX(),mob.getZ(),.0001)&&
                     mob.getY()>=surface.heightAt(mob.getX(),mob.getZ())-.6&&

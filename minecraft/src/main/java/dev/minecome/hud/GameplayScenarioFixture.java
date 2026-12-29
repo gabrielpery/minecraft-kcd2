@@ -31,7 +31,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
 
     static boolean supports(String mode){
         return switch(mode){
-            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
+            case "swimming","glazing","bed","bed-reopen","bed-life","lava","lava-reopen","generator","chain","chain-stack","chain-reopen","ore","mining","powered-tnt","creeper","sand","sand-reopen","cane","cane-reopen","cooling","heat","travel","travel-reopen","portable","portable-reopen","observer","observer-reopen","pearl","pearl-reopen","throwing","supplies","supplies-reopen","supplies-return","supplies-survey","trail","trail-reopen","trail-graze","bank","bank-reopen","encounters","encounters-reopen","campfire","campfire-reopen","signal-fire","meadow","meadow-reopen","ride-edge","ride-edge-reopen","ride","ride-reopen","cart","cart-reopen","rail","rail-reopen","wall","wall-reopen","pick","riptide","riptide-hit","scenery","rocket","volley","volley-reopen","piercing","waypoint","waypoint-reopen","sign-blast","sign","sign-reopen","range","target","scaffold","scaffold-reopen","fishing","powder","powder-reopen","orchard","orchard-oak","orchard-reopen","orchard-oak-reopen" -> true;
             default -> false;
         };
     }
@@ -59,6 +59,9 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "campfire","campfire-reopen" -> new GameplayCampfireFixture(setup);
             case "signal-fire" -> new GameplaySignalFireFixture(setup);
             case "meadow","meadow-reopen" -> new GameplayMeadowFixture(setup);
+            case "ride-edge","ride-edge-reopen" -> new GameplayRideFixture(setup);
+            case "ride","ride-reopen" -> new GameplayRideFixture(setup);
+            case "cart","cart-reopen" -> new GameplayCartFixture(setup);
             case "rail","rail-reopen" -> new GameplayRailFixture(setup);
             case "wall","wall-reopen" -> new GameplayWallFixture(setup);
             case "pick" -> new GameplayPickFixture(setup);
@@ -248,7 +251,10 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
     final GameplayWorldRenderer.View view(){
         var c=MinecraftClient.getInstance();if(closing||finished||begun==0||c.player!=player)return null;
         var f=look(c).normalize();
-        return new GameplayWorldRenderer.View(c.player.getEyePos(),f,f.crossProduct(new Vec3d(0,1,0)).crossProduct(f).normalize(),Math.toRadians(70));
+        // A rider can be directly above the fixture target while dismounting.
+        if(f.lengthSquared()<.99)return null;
+        var axis=Math.abs(f.y)>.999999?new Vec3d(0,0,1):new Vec3d(0,1,0);
+        return new GameplayWorldRenderer.View(c.player.getEyePos(),f,f.crossProduct(axis).crossProduct(f).normalize(),Math.toRadians(70));
     }
     final boolean image(String name){capture=name;return images.containsKey(name);}
     final String captureStage(){return closing||finished||capture==null||queued.contains(capture)?null:capture;}

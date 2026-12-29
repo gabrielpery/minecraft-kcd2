@@ -6,6 +6,12 @@ Run `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
 bundle. No reinstall is needed. Leave the Minecraft cap at 60 FPS with both
 distances at 12 chunks. Keep the Play save out of replay tests.
 
+[Minecarts](GAMEPLAY_SESSION.md#minecarts) passed a powered ride,
+Shift dismount, boarding again and stopping Play in the seat. A second
+route ended at the terrain edge. Both reopened beside the same cart.
+Chest and hopper storage passed separately. Check the mounted camera
+and physical boarding controls in KCD2 when memory allows.
+
 [Rails](GAMEPLAY_SESSION.md#rails) passed a Survival layout, reload,
 power and support removal in standalone Minecraft.
 

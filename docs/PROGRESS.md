@@ -1,5 +1,33 @@
 # MineCome progress — 2026-12-29
 
+## Minecarts
+
+Play now sends normal use, attack, board and inventory interactions to
+Minecraft. The world layer draws the registered passenger, chest and
+hopper cart renderers. Track alignment and off-rail moves check the
+cart footprint against captured terrain. Riding has a distinct movement
+flag through the Windows and Lua readers. A seated player cannot trigger
+walking prediction. Shift and shutdown look for a safe nearby landing.
+
+- `gameplay-cart-20261229-055519-0283c0a192e24e7b88e7b6fe9b69dcba`
+  placed three carts on captured ground. The server recovered five
+  diamonds and seven iron ingots from the two original inventory carts
+  after reload. Breaking the passenger cart left both stores intact.
+- `gameplay-ride-20261229-060418-560190ec2664427ebd87b7349d8321bb`
+  travelled 4.01 blocks to a stop, dismounted with Shift, boarded again
+  and stopped Play while riding. Reload found the same cart and a
+  standing player 0.95 blocks away horizontally.
+- `gameplay-ride-edge-20261229-060651-0195f32fb27e49ffbd5abf9819fbf278`
+  omitted the stopper. The cart travelled 5.01 blocks and stopped with
+  its outer edge at the coverage limit. Dismount, boarding again and
+  reload all passed. Use `Test-GameplayRide.ps1 -Edge` to repeat.
+
+The Windows reader and Lua movement script accepted all 128 and 142
+recorded poses, including 68 and 79 mounted samples respectively.
+Minecraft ran in standalone Survival. The Lua replay used simulated
+engine bindings. The connected KCD2 view and physical controls still
+need verification.
+
 ## Railway track
 
 Play admits 92 vanilla states across the four rail types. The support

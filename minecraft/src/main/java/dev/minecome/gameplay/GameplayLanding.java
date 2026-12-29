@@ -11,6 +11,15 @@ public final class GameplayLanding {
 
     public static boolean clear(ServerPlayerEntity player,Vec3d destination,double floor){
         var box=player.getBoundingBox().offset(destination.subtract(player.getPos()));
+        return clear(player,box,floor);
+    }
+    static boolean standing(ServerPlayerEntity player,Vec3d p){
+        // Dismount may run while the passenger is crouched. Reserve an
+        // upright player even when the current entity box is shorter.
+        var standing=net.minecraft.entity.EntityType.PLAYER.getSpawnBox(p.x,p.y,p.z);
+        return clear(player,standing,p.y);
+    }
+    private static boolean clear(ServerPlayerEntity player,net.minecraft.util.math.Box box,double floor){
         var world=player.getServerWorld();
         if(!world.getWorldBorder().contains(box)||box.minY<world.getBottomY()||box.maxY>world.getTopY())return false;
         // Dismounting.findRespawnPos, pinned Yarn 1.21.1+build.3 (12,72,

@@ -3,6 +3,9 @@ package dev.minecome.terrain;
 import com.google.gson.JsonObject;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.gameplay.GameplayBlocks;
+import dev.minecome.gameplay.GameplayCartLanding;
+import dev.minecome.gameplay.GameplayLanding;
+import net.minecraft.entity.vehicle.MinecartEntity;
 import dev.minecome.gameplay.GameplayCameraCollision;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.hud.HudMovementViewReader;
@@ -20,7 +23,7 @@ import java.util.concurrent.atomic.*;
 
 /** Ongoing vanilla movement on ephemeral host collision; inventory/mode/player state stay vanilla. */
 public final class GameplayMovement {
-    private record Observation(Object world,Object player,long seq,long at,long utc,GameplayBoundary.Motion motion,float yaw,float pitch,boolean grounded,boolean flying,boolean falling,float fallDistance,boolean alive,boolean gliding,boolean riptide,float eyeHeight){}
+    private record Observation(Object world,Object player,long seq,long at,long utc,GameplayBoundary.Motion motion,float yaw,float pitch,boolean grounded,boolean flying,boolean falling,float fallDistance,boolean alive,boolean gliding,boolean riptide,boolean minecart,float eyeHeight){}
     private record RespawnStep(long epoch,GameplayBoundary.Motion from,GameplayBoundary.Motion target,long at){}
     private final GameplayWorld save;private volatile GroundSurface surface,serverSurface,committedSurface;
     private final GameplayTerrainBinding binding;private final GameplayTerrainBinding.Position resume;
@@ -69,7 +72,8 @@ public final class GameplayMovement {
     private volatile boolean aerialConfirmed;
     private GameplayBoundary.Motion startFrom;
     private long sourcePauses,heldSourcePauses;private JsonObject lastSourcePause,lastHeldSourcePause;
-    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks;
+    private long clientFlightTicks,serverFlightTicks,serverRiptideTicks,serverCartTicks;
+    private volatile boolean passengerCheckpoint;
     private int spinTick=-1;private double maxClientAltitude,maxServerAltitude;
     private volatile boolean resumeFallRestored,resumeFallLanded;
     private volatile float resumeFallDistanceMax,resumeFallLandingHealth;
@@ -374,6 +378,19 @@ public final class GameplayMovement {
         var motion=motion(client.player);
         int forward=(keys.down('W',now)?1:0)-(keys.down('S',now)?1:0),side=(keys.down('A',now)?1:0)-(keys.down('D',now)?1:0);
         boolean flying=flight&&creativeFlight(client.player),jump=keys.down(0x20,now),sneak=flight&&keys.down(0x10,now),sprint=flight&&keys.down(0x11,now);
+        if(worldBlocks&&flight&&client.player.getVehicle() instanceof MinecartEntity){
+            // ClientPlayerEntity.tick (Yarn 1.21.1+build.3, 60..89) sends
+            // seated controls in PlayerInputC2SPacket. Do not treat the
+            // cart's propulsion as a requested walking start. Shift exits
+            // even when the walking filter would reject a step at an edge.
+            inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();travelHint.reset();
+            frontierBlocked=false;controlsOwned=true;paused="none";
+            client.options.forwardKey.setPressed(forward>0);client.options.backKey.setPressed(forward<0);
+            client.options.leftKey.setPressed(side>0);client.options.rightKey.setPressed(side<0);
+            client.options.jumpKey.setPressed(false);applyModifiers(client,sneak,false);
+            if(!keys.neutral(now))heldTicks++;
+            return;
+        }
         boolean gliding=flight&&client.player.isFallFlying();
         var requested=new GameplayBoundary.Controls(forward,side,jump,sneak);
         var controls=requested;
@@ -557,7 +574,7 @@ public final class GameplayMovement {
             }else if(!walkRelay.available(now,collision)||blocks.cameraActionPending()||!walkRelay.claim(walk))return;
             if(closing)return;
             var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),p.isOnGround(),
-                false,falling(p),p.fallDistance,true,false,false,(float)(p.getEyeY()-p.getY()));
+                false,falling(p),p.fallDistance,true,false,false,false,(float)(p.getEyeY()-p.getY()));
             var timing=request!=null?PoseTiming.FIRST:walk.heightChanged(m)?PoseTiming.SLOPE:PoseTiming.WALK;
             publish(o,timing,collision);
             if(request!=null){acceptedUtc=utc;earlyStarts++;}
@@ -586,7 +603,7 @@ public final class GameplayMovement {
             }
             if(playerId==null)return;var p=source.getPlayerManager().getPlayer(playerId);requireServer(source,p);
             if(!teleported.get())return;
-            var m=motion(p);var o=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),flight&&worldBlocks&&(p.isUsingRiptide()||spinTick==source.getTicks())&&!p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(o);
+            var m=motion(p);var o=verifiedSample(p,m,spinTick==source.getTicks());observation.set(o);
             var trip=travel;
             if(trip!=null){
                 if(!o.alive()||distance(trip.target(),m)>.2||o.at()-trip.at()>8_000_000_000L)
@@ -614,10 +631,18 @@ public final class GameplayMovement {
                 if(o.grounded()){resumeFallLandingHealth=p.getHealth();resumeFallLandingAge=p.age;resumeFallLanded=true;}
             }
             if(ready&&o.riptide())serverRiptideTicks++;
+            if(ready&&o.minecart())serverCartTicks++;
             if(ready&&o.flying()){serverFlightTicks++;maxServerAltitude=Math.max(maxServerAltitude,m.y()-anchor.y());}
             if(o.alive()&&o.grounded()&&serverSurface.containsFeet(m.x(),m.z(),.31))lastGrounded.set(o);
             if(ready&&!closing)publish(o,PoseTiming.TICK,collisionSnapshot());
         }catch(Exception e){failure.compareAndSet(null,"Gameplay server observation: "+e);}
+    }
+    private Observation verifiedSample(ServerPlayerEntity p,GameplayBoundary.Motion m,boolean spin){
+        boolean mounted=worldBlocks&&flight&&p.isAlive()&&p.getVehicle() instanceof MinecartEntity;
+        return new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),
+                !p.hasVehicle()&&grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,
+                p.isAlive(),flight&&!mounted&&p.isFallFlying(),flight&&worldBlocks&&!mounted&&(p.isUsingRiptide()||spin)&&!p.isFallFlying(),
+                mounted,(float)(p.getEyeY()-p.getY()));
     }
     private GameplayCameraCollision.Snapshot collisionSnapshot(){
         if(!worldBlocks)return null;
@@ -671,7 +696,8 @@ public final class GameplayMovement {
             if(dead==null&&transition==null&&trip==null&&worldBlocks){
                 // Yarn 1.21.1 LivingEntity.tickRiptide clears the tracked flag
                 // on completion/contact. Only send the server-observed spin.
-                if(camera.riptide())j.addProperty("riptide",true);
+                if(camera.minecart())j.addProperty("minecart",true);
+                else if(camera.riptide())j.addProperty("riptide",true);
                 else if(camera.falling())j.addProperty("falling",true);
             }
         }
@@ -805,6 +831,27 @@ public final class GameplayMovement {
         if(flight)applyModifiers(c,false,false);
         controlsOwned=false;
     }
+    public Vec3d cartLanding(MinecartEntity cart,ServerPlayerEntity p){
+        if(!ready||!flight||!worldBlocks||p!=serverPlayer||server==null||!server.isOnThread()||
+                serverWorld!=p.getWorld()||!GroundCollision.matches(p.getWorld(),serverSurface,true))return null;
+        return GameplayCartLanding.beside(p,cart,committedSurface,blocks);
+    }
+    private GameplayTerrainBinding.Position stopPassenger(ServerPlayerEntity p,MinecartEntity cart){
+        var landing=cartLanding(cart,p);
+        if(landing==null)throw new IllegalStateException("No safe passenger checkpoint near cart");
+        cart.setVelocity(Vec3d.ZERO);
+        // Yarn 1.21.1+build.3 ServerPlayerEntity.stopRiding and
+        // LivingEntity.onDismounted normally choose a position on exit.
+        // Verify that exact result before the server saves both entities.
+        p.stopRiding();
+        if(p.hasVehicle())throw new IllegalStateException("Could not leave cart for checkpoint");
+        if(p.squaredDistanceTo(landing)>.0001){
+            if(!GameplayLanding.clear(p,landing,landing.y))throw new IllegalStateException("Cart landing changed");
+            p.teleport(server.getOverworld(),landing.x,landing.y,landing.z,p.getYaw(),p.getPitch());
+        }
+        p.setVelocity(Vec3d.ZERO);p.fallDistance=0;passengerCheckpoint=true;
+        return new GameplayTerrainBinding.Position(landing.x,landing.y,landing.z,p.getYaw(),p.getPitch());
+    }
     public void close(MinecraftClient client){
         if(closing)return;closing=true;authority=false;requestedStart.set(null);walkRelay.cancel();keys.close();release(client);stopFlightDrift(client);views.close();if(growth!=null)growth.close();
         clientQueries.accumulateAndGet(GroundCollision.queries(false),Math::max);serverQueries.accumulateAndGet(GroundCollision.queries(true),Math::max);
@@ -816,12 +863,15 @@ public final class GameplayMovement {
                 // Capture final abilities on their owning thread. A mode-change
                 // packet can precede the next periodic observation by one tick.
                 if(ready&&failure.get()==null&&deathAnchor==null&&respawnStep==null&&travel==null){
-                    var p=server.getPlayerManager().getPlayer(playerId);requireServer(server,p);var m=motion(p);
-                    var current=new Observation(p.getWorld(),p,++sequence,System.nanoTime(),System.currentTimeMillis(),m,p.getYaw(),p.getPitch(),grounded(m,(BlockView)serverWorld),flight&&creativeFlight(p),flight&&falling(p),p.fallDistance,p.isAlive(),flight&&p.isFallFlying(),flight&&worldBlocks&&p.isUsingRiptide()&&!p.isFallFlying(),(float)(p.getEyeY()-p.getY()));observation.set(current);
+                    var p=server.getPlayerManager().getPlayer(playerId);requireServer(server,p);
+                    if(worldBlocks&&flight&&p.isAlive()&&p.getVehicle() instanceof MinecartEntity cart)
+                        position=stopPassenger(p,cart);
+                    var m=motion(p);
+                    var current=verifiedSample(p,m,false);observation.set(current);
                     var stable=lastGrounded.get();
                     if(current.grounded())stable=current;
                     else if(flight&&(current.flying()||current.falling()||current.gliding())&&serverSurface.containsFeet(m.x(),m.z(),.31)&&m.y()>=serverSurface.groundForFeet(m.x(),m.z(),.3)&&m.y()<=GameplayBoundary.ceiling(serverSurface))stable=current;
-                    if(stable!=null&&System.nanoTime()-stable.at()<=250_000_000L)position=new GameplayTerrainBinding.Position(stable.motion().x(),stable.motion().y(),stable.motion().z(),stable.yaw(),stable.pitch(),stable.flying()&&!stable.grounded(),stable.falling()&&!stable.grounded(),stable.falling()&&!stable.grounded()?stable.fallDistance():0,stable.gliding()&&!stable.grounded());
+                    if(position==null&&stable!=null&&System.nanoTime()-stable.at()<=250_000_000L)position=new GameplayTerrainBinding.Position(stable.motion().x(),stable.motion().y(),stable.motion().z(),stable.yaw(),stable.pitch(),stable.flying()&&!stable.grounded(),stable.falling()&&!stable.grounded(),stable.falling()&&!stable.grounded()?stable.fallDistance():0,stable.gliding()&&!stable.grounded());
                 }
             }catch(Exception e){failure.compareAndSet(null,"Gameplay final checkpoint: "+e);}
             finally{
@@ -877,6 +927,7 @@ public final class GameplayMovement {
         j.addProperty("respawn_epoch",lifecycleEpoch);j.addProperty("death_pending",deathPending());j.addProperty("respawn_pending",respawnPending());j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("death_acknowledged",deathAcknowledged.get());j.addProperty("respawn_acknowledged",respawnAcknowledged.get());
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());
         if(flight)j.add("glide_safety",finalGlideSafety==null?GameplayGlideSafety.evidence():finalGlideSafety.deepCopy());
+        j.addProperty("server_cart_ticks",serverCartTicks);j.addProperty("cart_checkpoint",passengerCheckpoint);
         j.addProperty("server_riptide_ticks",serverRiptideTicks);j.addProperty("flight_enabled",flight);j.addProperty("client_flying",client.player!=null&&client.player==clientPlayer&&creativeFlight(client.player));j.addProperty("server_flying",observation.get()!=null&&observation.get().flying());j.addProperty("client_flight_ticks",clientFlightTicks);j.addProperty("server_flight_ticks",serverFlightTicks);j.addProperty("max_client_altitude",maxClientAltitude);j.addProperty("max_server_altitude",maxServerAltitude);
         if(resume!=null&&resume.falling()){j.addProperty("resume_fall_restored",resumeFallRestored);j.addProperty("resume_fall_distance_max",resumeFallDistanceMax);j.addProperty("resume_fall_landed",resumeFallLanded);j.addProperty("resume_fall_landing_health",resumeFallLandingHealth);j.addProperty("resume_fall_landing_age",resumeFallLandingAge);}
         j.addProperty("client_queries",Math.max(clientQueries.get(),GroundCollision.queries(false)));j.addProperty("server_queries",Math.max(serverQueries.get(),GroundCollision.queries(true)));j.addProperty("pose_writes",files.writes());j.addProperty("server_observations",sequence);

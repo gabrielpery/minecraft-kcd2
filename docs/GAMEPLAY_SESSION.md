@@ -828,6 +828,26 @@ If you break the raised support, Minecraft drops both the upper rail and
 the ascending piece. Flat track on captured ground stays put. Use
 `scripts/Test-GameplayRail.ps1` for an isolated save and reload check.
 
+### Minecarts
+
+Right-click an empty rail with a minecart in your main hand. Leave room
+for the whole cart and stand clear of the track. Right-click the empty
+rideable cart to board. Look along the track and hold W to get moving.
+Use powered rails for longer trips. Press Shift to leave. If you stop
+Play while riding, the server stops the cart and saves your player on
+nearby safe ground. On a bridge or in a tunnel, leave a level place to
+get off.
+
+A chest or hopper minecart opens its own inventory when you right-click
+it. The cart, its contents and its position belong to the Minecraft
+save. You can attack a cart from outside to break it. The world layer
+draws up to 32 nearby carts within 48 blocks. Ordinary, chest and
+hopper minecarts are the supported variants.
+
+Run `scripts/Test-GameplayCart.ps1` for cargo and
+`scripts/Test-GameplayRide.ps1` for a powered journey and reload.
+Both use their own disposable worlds.
+
 ### Target blocks
 
 Build a shooting range by placing a redstone lamp above a target block.
@@ -2420,7 +2440,7 @@ including when it obscures the third-person camera.
 
 The guest draws up to 64 tracked vanilla mobs within 48 blocks in the
 main view. The superflat world beneath captured terrain is excluded.
-Riding, automatic populating of the KCD2 landscape and custom entity
+Riding animals, automatic populating of the KCD2 landscape and custom entity
 data on eggs are outside the current support. See the [Survival
 test](PROGRESS.md#livestock).
 

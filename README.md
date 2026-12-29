@@ -247,6 +247,12 @@ visuals still need KCD2 checks.
 
 ## Building and survival
 
+Lay [rails](docs/GAMEPLAY_SESSION.md#rails) on captured terrain or
+Minecraft supports. Use a [minecart](docs/GAMEPLAY_SESSION.md#minecarts)
+to ride the track or a chest or hopper cart to carry supplies. Use
+right-click to board and Shift to leave. The standalone game has passed
+the ride and cargo checks. The KCD2 camera still needs a live check.
+
 Place a [sign](docs/GAMEPLAY_SESSION.md#signs) to label a trail or
 chest room. Type your text, press Enter for a new line and Escape to
 save. Dye, glow ink and honeycomb work on the placed sign.

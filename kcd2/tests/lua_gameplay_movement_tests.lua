@@ -584,6 +584,74 @@ local function first_step()
  eq(MineCome.GameplayMovementSample(A,1,true),true);eq(#samples,1)
  return f,samples
 end
+local function cart_pose(seq,x,mounted,falling,z)
+ return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z or 3,0,1,nil,nil,nil,nil,nil,1.62,false,falling,nil,nil,mounted)
+end
+test('minecart boarding and exit each admit one bounded segment and no stored stride',function()
+ local f,samples=first_step();local p=MineCome._gameplay_movement.active
+ eq(p.latest.spare,50)
+ eq(cart_pose(4,6.6,true),true);eq(p.latest.minecart,true);eq(p.latest.spare,0);eq(p.segment.leading,nil)
+ local boarding=p.segment;f:fire('tick',.05);assert(f.position.x>1 and f.position.x<6.6)
+ eq(cart_pose(5,6.6,true),true);eq(p.segment,boarding);f:fire('tick',.06);eq(f.position.x,6.6)
+ eq(cart_pose(6,6.7,true),true);eq(p.segment.leading,nil);eq(p.segment.reserve,nil)
+ local writes=f.writes
+ eq(MineCome.GameplayMovementSample(A,2,true,6),true);eq(#samples,2);eq(f.writes,writes)
+ f:fire('tick',.11);eq(f.position.x,6.7)
+ eq(cart_pose(7,6.7,true),true);eq(p.latest.spare,50)
+ eq(cart_pose(8,3.61,nil),true);eq(p.latest.minecart,false);eq(p.latest.spare,0);eq(p.segment.leading,nil)
+ f:fire('tick',.11);eq(f.position.x,3.61)
+ eq(cart_pose(9,5.32,nil),false);f:lastReason('source_velocity_invalid')
+end)
+test('minecart transition bounds do not extend to steady riding, walking or falls',function()
+ for _,edge in ipairs({'board','ride','exit','fall','walk'})do
+  local f=first_step()
+  if edge=='board' then eq(cart_pose(4,6.601,true),false)
+  elseif edge=='walk' then eq(cart_pose(4,6,nil),false)
+  else
+   eq(cart_pose(4,1,true),true)
+   if edge=='ride' then eq(cart_pose(5,2.701,true),false)
+   elseif edge=='exit' then eq(cart_pose(5,4.101,nil),false)
+   else eq(cart_pose(5,1,nil,true,-.101),false)end
+  end
+  f:lastReason('source_velocity_invalid');eq(f:activeTimers(),0)
+ end
+ local f=first_step()
+ eq(cart_pose(4,1,true),true);eq(cart_pose(5,1,nil,true,-.1),true)
+ local p=MineCome._gameplay_movement.active
+ eq(p.latest.spare,0);eq(p.segment.descend,true);f:fire('tick',.11);eq(f.position.z,-.1)
+ eq(cart_pose(6,1,nil,true,-4.02),true);f:fire('tick',.11);eq(f.position.z,-4.02)
+ f:finishPerspective()
+end)
+test('only explicit ordinary Play rider poses are accepted',function()
+ for _,v in ipairs({{flag=false},{flag=1},{flag='true'},{glide=true},{missing_glide=true},{missing_eye=true},
+    {eye=.34},{eye=1.71},{eye=0/0},{fall=true},{fall=false},{life='dead'},{solo=1},{spin=true},{spin=false},
+    {no_flight=true},{diagnostic=true}})do
+  local f=perspective_fixture()
+  if v.diagnostic then eq(MineCome.GameplayMovementBegin(A,86400000,-10,10,-10,10,-10,10,true),true)
+  else eq(f:beginPerspective(not v.no_flight),true)end
+  local marker,glide,eye,mode,generation=true,v.glide or false,v.eye or 1.62,0,1
+  if v.flag~=nil then marker=v.flag end
+  if v.missing_glide then glide=nil end
+  if v.missing_eye then eye=nil end
+  if v.diagnostic then mode=nil;generation=nil end
+  eq(MineCome.GameplayMovementPose(A,1,0,1,2,3,mode,generation,v.life,v.life and 1,nil,nil,nil,eye,glide,v.fall,v.solo,v.spin,marker),false)
+  eq(f.writes,0);eq(f:activeTimers(),0)
+ end
+end)
+test('boarding retires spin and preserves sequence, lease, bounds and travel checks',function()
+ local f=first_step();eq(spin(4,150,1,.4),true)
+ local current=MineCome.GameplayMovementTakeRiptide(A,player,17,{x=1,y=2,z=3});eq(current(),true)
+ eq(cart_pose(5,1,true),true);eq(current(),false);eq(MineCome._gameplay_movement.active.spin,nil)
+ eq(MineCome.GameplayMovementPose(A,6,250,1,2,3,0,1,'depart',1),false);f:lastReason('travel_pose_invalid')
+ f=first_step();eq(cart_pose(4,1,true),true)
+ eq(MineCome.GameplayMovementPose(A,5,200,4,2,3,0,1,'dead',1),false);f:lastReason('source_velocity_invalid')
+ for _,fault in ipairs({'replay','expired','clock','bounds'})do
+  f=first_step()
+  if fault=='expired' then f.time=f.time+.401 elseif fault=='clock' then f.time=f.time-.001 end
+  eq(cart_pose(fault=='replay' and 3 or 4,fault=='bounds' and 11 or 1,true),false)
+  f:lastReason(fault=='replay' and 'sequence_replayed_or_invalid' or fault=='bounds' and 'target_outside_capture' or 'source_lease_expired')
+ end
+end)
 test('offset delivery at 20 Hz keeps a steady walk close to the source on uneven frame boundaries',function()
  -- A confirmed 4 m/s walk, advanced exclusively on engine timers.
  -- Vary delivery independently of the 50 ms source timestamps.

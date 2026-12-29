@@ -186,6 +186,18 @@ public final class GroundCollision {
         entity.setVelocity(safe);
         return safe;
     }
+    /** Rail alignment also changes X/Z outside Entity.move. Test the same
+     * complete cart footprint and stop a snap across a hole or the frontier. */
+    public static boolean cartSnapAllowed(Entity entity,double x,double z){
+        if(x==entity.getX()&&z==entity.getZ())return true;
+        var world=entity.getWorld();var own=world.isClient?client:server;
+        if(own==null||own.world()!=world||entity.isRemoved())return true;
+        var box=entity.getBoundingBox();
+        double r=Math.max(box.getLengthX(),box.getLengthZ())*.5;
+        if(!own.surface().containsFeet(entity.getX(),entity.getZ(),r))return true;
+        var delta=new Vec3d(x-entity.getX(),0,z-entity.getZ());
+        return SurfaceMotion.limit(own.surface(),entity.getX(),entity.getZ(),r,delta)==delta;
+    }
     public static long itemRecoveries(boolean serverSide){var own=serverSide?server:client;return own==null?0:own.itemRecoveries().get();}
     public static VoxelShape merge(BlockView world,BlockPos pos,VoxelShape original) {
         Installation own=client;

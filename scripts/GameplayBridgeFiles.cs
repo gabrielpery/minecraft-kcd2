@@ -253,9 +253,15 @@ namespace MineCome.Probes {
                     throw new FormatException("Incompatible Riptide pose.");
                 expected++;
             }
+            bool minecart = root.TryGetProperty("minecart", out var mounted);
+            if (minecart) {
+                if (!worldBlocks || !flight || !Flag(mounted) || !hasGlide || gliding || !hasHeight || falling || transition || riptide)
+                    throw new FormatException("Incompatible minecart pose.");
+                expected++;
+            }
             if (root.TryGetProperty("grounded_start", out var start)) {
                 if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
-                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide)
+                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide || minecart)
                     throw new FormatException("Invalid grounded first step.");
                 expected++;
             }
