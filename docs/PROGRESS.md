@@ -1,5 +1,22 @@
 # MineCome progress — 2026-12-29
 
+## Camera polling after the first shot or blast
+
+The camera worker used to parse and serialize the most recent projectile
+and blast requests on every poll, even after both had been handled.
+It now reads both bounded files but skips JSON work when the text
+matches the last accepted request exactly. Identity, sequence, clock,
+grant and acknowledgement checks stay active. Tests include a changed
+file with identical length and modification time and a repeated bad
+request.
+
+In 600 local PowerShell polls with one unchanged request in each file,
+median time fell from 3.62 ms to 0.40 ms and p95 from 7.31 ms to
+0.60 ms. Allocations on the worker thread averaged 126 KB per poll,
+down from 1.30 MB. Both trials dispatched exactly two commands. This
+measures the urgent command check alone. Projectile, blast, combat and
+movement host tests passed. Live camera timing still needs a paired run.
+
 ## Redstone target practice
 
 Compiled and verified in isolated Minecraft with an empty synthetic

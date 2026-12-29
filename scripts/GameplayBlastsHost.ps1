@@ -1,14 +1,14 @@
 #Requires -Version 7.3
 # Immutable owned-TNT prepare/commit on the existing guarded console owner.
 function Read-GameplayBlastRequest([string]$Path,$Identity,[long]$Now){
-    if(-not [IO.File]::Exists($Path)){return $null};$file=$null
-    try{
-        $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        if($file.Length -lt 2 -or $file.Length -gt 8192){throw 'Blast request exceeds bound.'}
-        $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes);if($file.ReadByte() -ne -1){throw 'Blast request changed size.'}
-        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes);$doc=[Text.Json.JsonDocument]::Parse($json)
-        try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()};$v=$json|ConvertFrom-Json -Depth 8
-    }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}finally{if($file){$file.Dispose()}}
+    $json=Read-GameplayCombatText $Path
+    if($null -eq $json){return $null}
+    ConvertFrom-GameplayBlastRequest $json $Identity $Now
+}
+function ConvertFrom-GameplayBlastRequest([string]$json,$Identity,[long]$Now){
+    $doc=[Text.Json.JsonDocument]::Parse($json)
+    try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
+    $v=$json|ConvertFrom-Json -Depth 8 -NoEnumerate
     Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','request')
     if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_blasts_guest_v1' -or $v.run -cne $Identity.Run -or $v.world_id -cne $Identity.WorldId -or
         -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_pid -ne $Identity.Pid -or $v.target_start_filetime -isnot [string] -or $v.target_start_filetime -cne $Identity.Start -or
@@ -28,14 +28,16 @@ function Read-GameplayBlastRequest([string]$Path,$Identity,[long]$Now){
     return $v
 }
 function New-GameplayBlastsState($Identity,[string]$Directory){
-    [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'blasts.json');HostFile=(Join-Path $Directory 'host-blasts.json');Owner='';LastSequence=0L;LastUtcMs=0L;LastCanonical='';Pending=$null;PendingSinceUtcMs=0L;
+    [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'blasts.json');HostFile=(Join-Path $Directory 'host-blasts.json');Owner='';LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;
         LastReceiptCanonical='';LastReply=$null;LastPrepare=$null;Completed=[Collections.Generic.Queue[object]]::new();Grants=@{};Seen=[Collections.Generic.HashSet[string]]::new();Requests=0L;Prepared=0L;Commits=0L;Damaged=0L;Rejected=0L;
         Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
 function Get-GameplayBlastCommands($State,[long]$Now){
     if($State.Stopped){return ''}
     if($State.Pending -and $Now-$State.PendingSinceUtcMs -gt 1500){throw 'Native blast acknowledgement missing; operation will not be retried.'}
-    $v=Read-GameplayBlastRequest $State.SnapshotFile $State.Identity $Now;if(-not $v){return ''};$canonical=$v|ConvertTo-Json -Depth 8 -Compress
+    $text=Read-GameplayCombatText $State.SnapshotFile
+    if($null -eq $text -or (Test-GameplayCombatRepeat $State $text $Now)){return ''}
+    $v=ConvertFrom-GameplayBlastRequest $text $State.Identity $Now;$canonical=$v|ConvertTo-Json -Depth 8 -Compress
     # Another TNT can reach detonation while the preceding blast awaits its
     # commit. Its frozen source UTC may therefore precede that commit's UTC.
     # Sequence ordering is global; source freshness is checked per request.
@@ -56,6 +58,7 @@ function Get-GameplayBlastCommands($State,[long]$Now){
         $State.Grants.Remove($r.explosion)
     }
     $State.Owner=$r.owner;$State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
+    $State.LastPacket=New-GameplayCombatPacket $text $v
     $center=@($r.center.x,$r.center.y,$r.center.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)};$xyz=[string]::Join(',',$center);$run=$State.Identity.Run
     if($r.operation -ceq 'prepare'){return "MineCome.GameplayBlastPrepare('$run',$($v.seq),'$($r.explosion)','$($r.owner)',$xyz,4)"}
     $rows=@($r.targets|ForEach-Object {[string]$_.actor_token+':'+([double]$_.damage_fraction).ToString('R',[Globalization.CultureInfo]::InvariantCulture)})

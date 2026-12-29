@@ -25,6 +25,22 @@ try{
  Write-Request;$state=New-GameplayBlastsState $id $dir;$command=Get-GameplayBlastCommands $state $now
  Require ($command -ceq "MineCome.GameplayBlastPrepare('$($id.Run)',1,'$($request.explosion)','$($request.owner)',0,100,0.5,4)") 'Native prepare command differs.'
  Require ((Get-GameplayBlastCommands $state ($now+1)) -ceq '') 'Pending blast prepare replayed.'
+ Refuses {Get-GameplayBlastCommands $state ($now-51)}
+ $oldPatch=$id.PatchHash
+ try{$id.PatchHash='f'*64;Refuses {Get-GameplayBlastCommands $state ($now+2)}}finally{$id.PatchHash=$oldPatch}
+ $stamp=[IO.File]::GetLastWriteTimeUtc($file)
+ $rawRequest=[IO.File]::ReadAllText($file)
+ Require ($rawRequest -ceq $state.LastPacket.Text) 'No accepted blast packet was retained.'
+ try{
+     # File length and timestamps can repeat across atomic replacement.
+     [IO.File]::WriteAllText($file,$rawRequest.Replace(('d'*32),('f'*32)))
+     [IO.File]::SetLastWriteTimeUtc($file,$stamp)
+     foreach($attempt in 1,2){Refuses {Get-GameplayBlastCommands $state ($now+2)}}
+     [IO.File]::WriteAllBytes($file,[byte[]]@(0xff,0xff))
+     Refuses {Get-GameplayBlastCommands $state ($now+2)}
+ }finally{[IO.File]::WriteAllText($file,$rawRequest)}
+ Require ((Get-GameplayBlastCommands $state ($now+2)) -ceq '' -and $state.Requests -eq 1 -and
+     $state.PendingSinceUtcMs -eq $now) 'Duplicate blast packet altered dispatch or its deadline.'
  $document.utc_ms++;Write-Request;Refuses {Get-GameplayBlastCommands $state ($now+2)};$document.utc_ms=$now;Write-Request
  $document.seq=2;Write-Request;Refuses {Get-GameplayBlastCommands $state ($now+2)};$document.seq=1;Write-Request
  $prepared=Receipt;$prepared.actors=@((Actor 1 102),(Actor 2 104));$prepared.actors[0].exposure='1'*44

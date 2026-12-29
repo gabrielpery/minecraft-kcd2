@@ -178,6 +178,22 @@ try{
  Write-Request;$state=New-GameplayProjectilesState $id $dir
  Require ((Get-GameplayProjectileCommands $state $now) -ceq "MineCome.GameplayProjectileTrace('$($id.Run)',1,'$($request.projectile)',1,120,2040,57.6,120,2043,57.6)") 'Trace command differs.'
  Require ((Get-GameplayProjectileCommands $state ($now+1)) -ceq '') 'Pending trace replayed.'
+ Refuses {Get-GameplayProjectileCommands $state ($now-51)}
+ $oldPatch=$id.PatchHash
+ try{$id.PatchHash='f'*64;Refuses {Get-GameplayProjectileCommands $state ($now+2)}}finally{$id.PatchHash=$oldPatch}
+ $stamp=[IO.File]::GetLastWriteTimeUtc($file)
+ $rawRequest=[IO.File]::ReadAllText($file)
+ Require ($rawRequest -ceq $state.LastPacket.Text) 'No accepted projectile packet was retained.'
+ try{
+     # File length and timestamps can repeat across atomic replacement.
+     [IO.File]::WriteAllText($file,$rawRequest.Replace(('d'*32),('f'*32)))
+     [IO.File]::SetLastWriteTimeUtc($file,$stamp)
+     foreach($attempt in 1,2){Refuses {Get-GameplayProjectileCommands $state ($now+2)}}
+     [IO.File]::WriteAllBytes($file,[byte[]]@(0xff,0xff))
+     Refuses {Get-GameplayProjectileCommands $state ($now+2)}
+ }finally{[IO.File]::WriteAllText($file,$rawRequest)}
+ Require ((Get-GameplayProjectileCommands $state ($now+2)) -ceq '' -and $state.Requests -eq 1 -and
+     $state.PendingSinceUtcMs -eq $now) 'Duplicate projectile packet altered dispatch or its deadline.'
  $document.utc_ms++;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.utc_ms=$now;Write-Request
  $document.seq=2;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.seq=1;Write-Request
  $clear=Receipt;Accept-GameplayProjectileReceipt $state $clear ($now+20)

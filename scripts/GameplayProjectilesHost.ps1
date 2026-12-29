@@ -6,16 +6,14 @@ function Assert-GameplayProjectilePoint($Point){
     foreach($axis in @('x','y','z')){if(-not(Test-GameplayCombatNumber $Point.$axis) -or [Math]::Abs($Point.$axis) -ge 10000000){throw 'Projectile point invalid.'}}
 }
 function Read-GameplayProjectileRequest([string]$Path,$Identity,[long]$Now){
-    if(-not [IO.File]::Exists($Path)){return $null};$file=$null
-    try{
-        $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        if($file.Length -lt 2 -or $file.Length -gt 8192){throw 'Projectile request exceeds bound.'}
-        $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes);if($file.ReadByte() -ne -1){throw 'Projectile request changed size.'}
-        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes);$doc=[Text.Json.JsonDocument]::Parse($json)
-        try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
-        $v=$json|ConvertFrom-Json -Depth 8 -NoEnumerate
-    }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
-    finally{if($file){$file.Dispose()}}
+    $json=Read-GameplayCombatText $Path
+    if($null -eq $json){return $null}
+    ConvertFrom-GameplayProjectileRequest $json $Identity $Now
+}
+function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$Now){
+    $doc=[Text.Json.JsonDocument]::Parse($json)
+    try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
+    $v=$json|ConvertFrom-Json -Depth 8 -NoEnumerate
     Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','request')
     if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -isnot [string] -or !$v.kind.Equals('minecome_gameplay_projectiles_guest_v1') -or
         $v.run -isnot [string] -or !$v.run.Equals($Identity.Run) -or $v.world_id -isnot [string] -or !$v.world_id.Equals($Identity.WorldId) -or
@@ -53,7 +51,7 @@ function Read-GameplayProjectileRequest([string]$Path,$Identity,[long]$Now){
 function New-GameplayProjectilesState($Identity,[string]$Directory){
     [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'projectiles.json');HostFile=(Join-Path $Directory 'host-projectiles.json');
         Trajectories=@{};
-        LastSequence=0L;LastUtcMs=0L;LastCanonical='';Pending=$null;PendingSinceUtcMs=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
+        LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
         Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L};
         TraceGrants=@{};Requests=0L;Traces=0L;Impacts=0L;Scenery=0L;Actors=0L;Damaged=0L;Rejected=0L;Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
@@ -61,7 +59,9 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
     if($State.Stopped){return ''}
     foreach($projectile in @($State.TraceGrants.Keys)){if($Now-$State.TraceGrants[$projectile].At -gt 10000){$State.TraceGrants.Remove($projectile)}}
     if($State.Pending -and $Now-$State.PendingSinceUtcMs -gt 1500){throw 'Native projectile acknowledgement missing; operation will not be retried.'}
-    $v=Read-GameplayProjectileRequest $State.SnapshotFile $State.Identity $Now;if(-not $v){return ''}
+    $text=Read-GameplayCombatText $State.SnapshotFile
+    if($null -eq $text -or (Test-GameplayCombatRepeat $State $text $Now)){return ''}
+    $v=ConvertFrom-GameplayProjectileRequest $text $State.Identity $Now
     $canonical=$v|ConvertTo-Json -Depth 8 -Compress
     if($v.seq -lt $State.LastSequence -or $v.utc_ms -lt $State.LastUtcMs -or ($v.seq -eq $State.LastSequence -and !$canonical.Equals($State.LastCanonical))){throw 'Projectile request changed or regressed.'}
     if($v.seq -eq $State.LastSequence){return ''}
@@ -89,6 +89,7 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
         foreach($point in @('from','to')){foreach($axis in @('x','y','z')){if($r.$point.$axis -ne $grant.Request.$point.$axis){throw 'Projectile impact trajectory changed.'}}}
     }
     $State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
+    $State.LastPacket=New-GameplayCombatPacket $text $v
     $run=$State.Identity.Run
     if($r.operation -ceq 'trace'){
         $values=@($v.seq,$r.segment,$r.from.x,$r.from.y,$r.from.z,$r.to.x,$r.to.y,$r.to.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}

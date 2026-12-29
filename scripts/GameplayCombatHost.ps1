@@ -32,6 +32,28 @@ function Read-GameplayCombatText([string]$Path){
     }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
     finally{if($file){$file.Dispose()}}
 }
+# The last acknowledged or pending request remains on disk while the
+# player walks. Always read the bytes, even if size and mtime match.
+# Only an exact repeat of a fully accepted packet can skip JSON work.
+function Test-GameplayCombatRepeat($State,[string]$Text,[long]$Now){
+    $last=$State.LastPacket
+    if(!$last -or ![string]::Equals($last.Text,$Text,[StringComparison]::Ordinal)){return $false}
+    $id=$State.Identity
+    if(!$last.Run.Equals($id.Run) -or !$last.World.Equals($id.WorldId) -or $last.Pid -ne $id.Pid -or
+       !$last.Start.Equals($id.Start) -or !$last.Patch.Equals($id.PatchRun) -or !$last.Hash.Equals($id.PatchHash)){
+        throw 'Combat request identity differs.'
+    }
+    if($last.Sequence -ne $State.LastSequence -or $last.Utc -ne $State.LastUtcMs -or $last.Utc -gt $Now+50){
+        throw 'Combat request clock/sequence invalid.'
+    }
+    return $true
+}
+function New-GameplayCombatPacket([string]$Text,$Packet){
+    # Keep scalar identity fields independent of the pending receipt and
+    # the mutable session. Never retain or return the parsed action.
+    @{Text=$Text;Run=$Packet.run;World=$Packet.world_id;Pid=$Packet.target_pid;Start=$Packet.target_start_filetime;
+        Patch=$Packet.patch_run;Hash=$Packet.patch_sha256;Sequence=$Packet.seq;Utc=$Packet.utc_ms}
+}
 function Read-GameplayCombatSnapshot([string]$Path,$Identity,[long]$Now){
     $json=Read-GameplayCombatText $Path
     if($null -ne $json){ConvertFrom-GameplayCombatSnapshot $json $Identity $Now}
