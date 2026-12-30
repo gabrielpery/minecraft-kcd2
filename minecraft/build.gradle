@@ -24,6 +24,9 @@ if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('
     boolean spin = project.hasProperty('minecomeGameplayRiptideCheck')
     boolean piercing = project.hasProperty('minecomeGameplayPiercingCheck')
     def sweep = project.findProperty('minecomeGameplaySweepCheck')
+    def flameAmmo = project.findProperty('minecomeGameplayFlameCheck')
+    if (flameAmmo != null && !(flameAmmo in ['', 'true', 'strong_harming']))
+        throw new GradleException('Unknown Flame ammunition.')
     if (!project.hasProperty('minecomeGameplay') || !project.hasProperty('minecomeGameplayCombat') ||
             !project.hasProperty('minecomeGameplayCombatCheck') || project.hasProperty('minecomeGameplayProjectileCheck') == (spin || sweep != null) ||
             (project.hasProperty('minecomeGameplayFlameCheck') && (sweep != null || spin || piercing ||
@@ -97,6 +100,8 @@ loom {
                     vmArgs "-Dminecome.gameplaySweepCheck=${project.property('minecomeGameplaySweepCheck')}"
                 if (project.hasProperty('minecomeGameplayFlameCheck'))
                     vmArgs '-Dminecome.gameplayFlameCheck=true'
+                if (project.findProperty('minecomeGameplayFlameCheck') == 'strong_harming')
+                    vmArgs '-Dminecome.gameplayFlameHarming=true'
                 if (project.hasProperty('minecomeGameplayCrossbowCheck'))
                     vmArgs '-Dminecome.gameplayCrossbowCheck=true'
                 if (project.hasProperty('minecomeGameplayCombatCheck'))

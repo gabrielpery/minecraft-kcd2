@@ -13,6 +13,11 @@ rollback chain intact. Run `Test-KcdCombat.ps1 -ProjectileCheck` only in
 a fresh disposable session for this regression. The saved colour and
 depth planes also support the offline `--resting-arrow` shader replay.
 
+[Flame and Harming](PROGRESS.md#flame-with-arrows-of-harming) can share
+one hit. For a new disposable test, use `-FlameCheck -HarmingAmmo`
+with `Test-KcdCombat.ps1`. The regular Flame test still uses plain arrows.
+Keep both effects bound to the same shooter, projectile and native actor.
+
 [Fire Aspect and Flame](PROGRESS.md#fire-aspect-and-flame-against-kcd2-npcs)
 passed with a Fire Aspect II two-actor sweep and a Flame I bow. Fire
 uses the vanilla model position and actor-specific approvals. Keep the

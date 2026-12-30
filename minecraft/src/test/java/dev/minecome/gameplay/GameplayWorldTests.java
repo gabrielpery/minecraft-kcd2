@@ -68,7 +68,15 @@ public final class GameplayWorldTests {
         reject(()->GameplayMode.requireExclusive(sword),"Flame needs projectile checks");
         sword.setProperty("minecome.gameplayProjectileCheck","true");
         GameplayMode.requireExclusive(sword);
-        sword.remove("minecome.gameplayProjectileCheck");sword.remove("minecome.gameplayFlameCheck");
+        sword.setProperty("minecome.gameplayFlameHarming","true");
+        GameplayMode.requireExclusive(sword);
+        sword.setProperty("minecome.gameplayFlameHarming","custom");
+        reject(()->GameplayMode.requireExclusive(sword),"Unknown Flame ammunition");
+        sword.setProperty("minecome.gameplayFlameHarming","true");
+        sword.remove("minecome.gameplayFlameCheck");
+        reject(()->GameplayMode.requireExclusive(sword),"No combined ammunition without Flame");
+        sword.remove("minecome.gameplayFlameHarming");
+        sword.remove("minecome.gameplayProjectileCheck");
         sword.setProperty("minecome.gameplaySweepCheck","custom");
         reject(()->GameplayMode.requireExclusive(sword),"Unknown sweep profile");
         sword.setProperty("minecome.gameplaySweepCheck","edge");sword.remove("minecome.gameplayCombatCheck");

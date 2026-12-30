@@ -6,7 +6,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,
- [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$RideCheck,[switch]$Survival,
+ [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$HarmingAmmo,[switch]$RideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
  [string]$RocketFixtureRun)
@@ -39,6 +39,7 @@ if($RecoveryStage){
  . (Join-Path $PSScriptRoot 'GameplayRecoveryEvidence.ps1')
  $InstanceDirectory=Resolve-MineComeRecoveryInstance $InstanceDirectory
 }
+if($HarmingAmmo -and !$FlameCheck){throw 'HarmingAmmo requires the connected FlameCheck fixture.'}
 if($FlameCheck){
  if($CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){throw 'Run the Flame bow separately.'}
  $ProjectileCheck=$true
@@ -323,6 +324,7 @@ try{
  if($PiercingCheck){$arguments+='-NativePiercingCheck'}
  if($SweepCheck){$arguments+=@('-NativeSweepCheck',$SweepCheck)}
  if($FlameCheck){$arguments+='-NativeFlameCheck'}
+ if($HarmingAmmo){$arguments+='-HarmingAmmo'}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
  if($ShieldGuard){$arguments+='-ShieldGuard'}
  if($RespawnCheck){$arguments+='-RespawnCheck'}
@@ -802,6 +804,7 @@ finally{
   piercing_check=[bool]$PiercingCheck;
   sweep_check=$SweepCheck;
   flame_check=[bool]$FlameCheck;
+  flame_harming=[bool]$HarmingAmmo;
   ride_check=[bool]$RideCheck;
   rocket_fixture_run=$RocketFixtureRun;rocket_fixture_started=$rocketFixtureStarted;rocket_fixture_removed=$rocketFixtureRemoved;
   hide_native_crosshair=[bool]$HideNativeVitals;

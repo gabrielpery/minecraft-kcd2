@@ -106,13 +106,17 @@ public final class GameplayActorEntity extends LivingEntity {
         ignition=null;igniter=null;burnTick=null;
         dataTracker.set(LIT,false);
     }
-    private boolean flameShot(ArrowEntity arrow){
+    private ServerPlayerEntity flameShooter(ArrowEntity arrow,GameplayHarming hit){
         if(!(sink instanceof GameplayCombat)||getWorld().isClient||getServer()==null||!getServer().isOnThread()||
                 arrow.getWorld()!=getWorld()||!arrow.isOnFire()||arrow.getPierceLevel()!=0||
-                !arrow.getItemStack().isOf(Items.ARROW)||arrow.getItemStack().contains(DataComponentTypes.POTION_CONTENTS))return false;
+                !(arrow.getOwner() instanceof ServerPlayerEntity shooter))return null;
+        // Only a vanilla arrow or the exact, already inspected Harming I/II
+        // payload can combine with Flame. Custom effects remain unsupported.
+        var stack=arrow.getItemStack();
+        if(hit==null&&(!stack.isOf(Items.ARROW)||stack.contains(DataComponentTypes.POTION_CONTENTS)))return null;
         var weapon=arrow.getWeaponStack();
         return weapon!=null&&weapon.isOf(Items.BOW)&&weapon.getEnchantments().getEnchantmentEntries().stream()
-                .anyMatch(entry->entry.getKey().matchesKey(Enchantments.FLAME)&&entry.getIntValue()==1);
+                .anyMatch(entry->entry.getKey().matchesKey(Enchantments.FLAME)&&entry.getIntValue()==1)?shooter:null;
     }
     boolean flameApplied(ArrowEntity arrow,String projectile){
         if(flame==null||flame.arrow!=arrow||flame.projectile!=null)return false;
@@ -130,26 +134,27 @@ public final class GameplayActorEntity extends LivingEntity {
         // Pinned PersistentProjectileEntity.onEntityHit 270..304 ignites
         // before damage, 612..615 restores the old counter on rejection.
         // Require the tracked physical delta AND vanilla acceptance.
-        if(flameShot(arrow)&&arrow.getOwner() instanceof ServerPlayerEntity shooter){
-            if(flame!=null||harming!=null)throw new IllegalStateException("Nested Flame arrow");
-            int before=getFireTicks();
-            var contact=new Flame(arrow);flame=contact;
-            try{
-                duringIgnition(100,vanilla);
+        var hit=sink==null?null:GameplayHarming.begin(this,arrow);
+        var shooter=flameShooter(arrow,hit);
+        if(hit==null&&shooter==null){vanilla.run();return;}
+        if(flame!=null||harming!=null)throw new IllegalStateException("Nested arrow hit");
+        var contact=shooter==null?null:new Flame(arrow);
+        int before=getFireTicks();
+        harming=hit;flame=contact;
+        try{
+            if(contact==null)vanilla.run();
+            else duringIgnition(100,vanilla);
+            // Harming defers the one physical + magic damage submission
+            // until onHit returns. Keep the Flame context until that exact
+            // contact has supplied its projectile ID. Native confirmation
+            // is still required before any subsequent fire tick can apply.
+            if(hit!=null)hit.finish(this,sink);
+            if(contact!=null){
                 var next=GameplayIgnition.arrow(contact.projectile,before,getFireTicks());
                 if(contact.accepted&&next!=null){dataTracker.set(LIT,false);ignition=next;igniter=shooter;}
                 else if(getFireTicks()>before)setFireTicks(before);
-            }finally{flame=null;}
-            return;
-        }
-        var hit=sink==null?null:GameplayHarming.begin(this,arrow);
-        if(hit==null){vanilla.run();return;}
-        if(harming!=null)throw new IllegalStateException("Nested Harming arrow");
-        harming=hit;
-        try{
-            vanilla.run();
-            hit.finish(this,sink);
-        }finally{harming=null;}
+            }
+        }finally{harming=null;flame=null;}
     }
     @Override public boolean addStatusEffect(StatusEffectInstance effect,Entity cause){
         if(effect.getEffectType().equals(StatusEffects.INSTANT_DAMAGE))

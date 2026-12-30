@@ -1,5 +1,31 @@
 # MineCome progress — 2026-12-30
 
+## Flame with Arrows of Harming
+
+A Flame I bow can now ignite a KCD2 target with a standard Arrow of
+Harming I or II. Minecraft still applies its own hit cooldown and potion
+logic. Keeping both effects on the same confirmed projectile lets KCD2
+receive the initial damage once. Later fire ticks require a surviving
+target and the original native damage receipt. Custom mixtures and
+burning arrows from unrelated sources gain no new fire permission.
+
+The JDK 24 build passed 3,500 combat checks, 152 world checks and 881
+HUD checks. The connected Survival test used the launcher's shared
+memory channel. A partial draw with Harming II dealt 3 physical damage
+and 9 potion damage. KCD2 recorded one hit from 100 to 40 and four
+separate fire ticks down to 20. The shot consumed one arrow and one
+point of durability. The fire layer covered 49,255 depth-tested pixels.
+An independent offhand shot landed on scenery with 8,543 visible pixels.
+Inventory suppression, walking, save and cleanup passed. The original
+recording passed twice and all 38 changed copies failed verification.
+
+A separate run through the file bridge retained the ordinary Flame
+result of 100 → 85 → 65, with zero potion damage. Both original replays
+passed and 30 modified recordings failed. These are scripted Survival
+tests in fresh worlds. The combined live test covers Harming II. Level I
+uses the same implementation with its own vanilla effect and amplifier.
+Local records are in `runtime/evidence/flight-reply-20261230-1540/FLAME.md`.
+
 ## Timing projectile replies
 
 The worker checks the same reply fields for direct XML and log fallback,

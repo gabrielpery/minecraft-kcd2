@@ -54,6 +54,9 @@ public final class GameplayMode {
         survivalStart(properties);
         var sweep=properties.getProperty("minecome.gameplaySweepCheck");
         boolean flame=Boolean.parseBoolean(properties.getProperty("minecome.gameplayFlameCheck"));
+        if(properties.containsKey("minecome.gameplayFlameHarming")&&
+                (!flame||!"true".equals(properties.getProperty("minecome.gameplayFlameHarming"))))
+            throw new IllegalArgumentException("Combined ammunition requires the Flame bow check");
         if((sweep!=null||flame)&&(
                 sweep!=null&&(flame||!Set.of("plain","edge","fire").contains(sweep))||
                 Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileCheck"))!=flame||

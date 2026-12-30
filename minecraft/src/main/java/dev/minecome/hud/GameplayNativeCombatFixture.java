@@ -51,6 +51,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private final boolean sweepCheck=!sweepMode.isEmpty();
     private final boolean aspectCheck=sweepMode.equals("fire");
     private final boolean flameCheck=Boolean.getBoolean("minecome.gameplayFlameCheck");
+    private final boolean flameHarming=flameCheck&&Boolean.getBoolean("minecome.gameplayFlameHarming");
     private final JsonObject burnProof=new JsonObject();
     private List<GameplayCombatProtocol.Actor> burnVictims=List.of();
     private int burnStarted;
@@ -62,7 +63,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private JsonArray piercingTargets=new JsonArray();
     private final boolean tridentCheck=Boolean.getBoolean("minecome.gameplayTridentCheck");
     private final boolean riptideCheck=Boolean.getBoolean("minecome.gameplayRiptideCheck");
-    private final boolean harmingAmmo=projectileCheck&&!tridentCheck&&!crossbowCheck&&!flameCheck;
+    private final boolean harmingAmmo=projectileCheck&&!tridentCheck&&!crossbowCheck&&(!flameCheck||flameHarming);
     private final JsonObject spin=new JsonObject();
     private Vec3d spinStart,spinView;
     private double cameraTravel,bodyTravel;
@@ -169,7 +170,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 }else{
                     var actors=combat.knownActors();if(actors.size()!=1||actors.get(0).token()!=1)throw new IllegalStateException("Native combat fixture target is not isolated token1");
                     var target=aimedActor(c);if(target==null)return;targetToken=target.token();beforeHealth=target.health();maximum=target.maxHealth();
-                    if(beforeHealth<=maximum*(harmingAmmo?.60:tridentCheck?.40:.35))throw new IllegalStateException("Fixture NPC cannot survive the test hit");
+                    if(beforeHealth<=maximum*(flameHarming?.80:harmingAmmo?.60:tridentCheck?.40:.35))throw new IllegalStateException("Fixture NPC cannot survive the test hit");
                 }
                 if(!images.containsKey("before"))return;initialCombat=combat.evidence(c);point("before",c,s);
                 if(projectileCheck){bowPress(c);next(20,now);return;}
@@ -1142,6 +1143,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("riptide_check",riptideCheck);if(riptideCheck)p.add("spin",spin.deepCopy());
         p.addProperty("sweep_check",sweepMode);if(sweepCheck)p.add("sweep_targets",sweepTargets.deepCopy());
         p.addProperty("flame_check",flameCheck);
+        p.addProperty("flame_harming",flameHarming);
         if(flameCheck||aspectCheck)p.add("burn",burnProof.deepCopy());
         p.addProperty("air_swing_verified",airSwingStarted&&airSwingAnimated);
         p.addProperty("draw_attack_suppressed",drawAttackSuppressed);

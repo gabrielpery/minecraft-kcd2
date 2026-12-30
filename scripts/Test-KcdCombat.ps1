@@ -2,10 +2,11 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
  [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,
- [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$FileBridge)
+ [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$HarmingAmmo,[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($HarmingAmmo -and !$FlameCheck){throw 'Use HarmingAmmo with FlameCheck.'}
 if($FlameCheck){
  if($CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){throw 'Run the Flame bow separately.'}
  $ProjectileCheck=$true
@@ -65,7 +66,7 @@ function Assert-NativeArrowRest($Fixture,$Capture,[string]$SavedDirectory){
   throw 'Resting arrow replay planes differ from the verified capture.'
  }
 }
-function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[bool]$Bow,[string]$SavedDirectory){
+function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[bool]$Bow,[string]$SavedDirectory,[bool]$Combined=$false){
  $f=$Session.fixture;$c=$Session.combat;$guest=$c.burns;$observed=$f.burn
  $ticks=if($Bow){4}else{7};$level=if($Bow){1}else{2};$total=if($Bow){4}else{14}
  $flames=@($f.images|Where-Object stage -CEQ 'fire')
@@ -81,6 +82,7 @@ function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$Fixt
  if($c.fire_aspect_ignitions -ne $(if($Bow){0}else{2}) -or $c.flame_ignitions -ne [int]$Bow){
     throw 'Missing confirmed vanilla ignition or unexpected additional fire sources.'
  }
+ if($Combined -and !$Bow){throw 'Tipped ammunition requires a real Flame bow.'}
  if($f.flame_check -ne $Bow -or $Verification.flame_check -ne $Bow -or $f.projectile_check -ne $Bow -or
     $Verification.run -cne $Session.run -or $Verification.combat_fixture_run -cne $FixtureRun -or
     $HostCombat.Run -cne $Session.run -or $f.world_id -cne $Session.world_id -or !$Session.new_world -or
@@ -93,6 +95,11 @@ function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$Fixt
  }
  $baselines=@{};$maxima=@{}
  if($Bow){
+    if($f.flame_harming -isnot [bool] -or $Verification.flame_harming -isnot [bool] -or
+       $f.flame_harming -ne $Combined -or $Verification.flame_harming -ne $Combined){
+        throw 'Unexpected Flame arrow profile.'
+    }
+    $ammo=if($Combined){'minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 4'}else{'minecraft:arrow 4'}
     $impact=$HostCombat.Projectiles.LastImpact.reply
     $embedded=@($f.images | Where-Object stage -CEQ 'scenery')
     if($embedded.Count -ne 1 -or $embedded[0].metadata.burning_actor_tokens.Count -ne 0 -or
@@ -101,13 +108,19 @@ function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$Fixt
        $embedded[0].world_depth_pixels -lt 8){
         throw 'The second Flame arrow must burn on the scenery after the target fire expired.'
     }
-    if(($f.commands -join '|') -cne 'gamemode survival|item replace entity @s hotbar.0 with minecraft:bow[minecraft:enchantments={levels:{"minecraft:flame":1}}]|item replace entity @s hotbar.1 with minecraft:arrow 4' -or
-       $c.projectiles.bow_arrows -ne 2 -or $c.projectiles.harming_hits -or $c.projectiles.actor_hits -ne 1 -or
+    if(($f.commands -join '|') -cne ('gamemode survival|item replace entity @s hotbar.0 with minecraft:bow[minecraft:enchantments={levels:{"minecraft:flame":1}}]|item replace entity @s hotbar.1 with '+$ammo) -or
+       $c.projectiles.bow_arrows -ne 2 -or $c.projectiles.harming_hits -ne [int]$Combined -or $c.projectiles.actor_hits -ne 1 -or
        $impact.result -cne 'damaged' -or $impact.actor_token -ne $f.target_token -or
        $impact.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or $impact.projectile -cne $c.projectiles.last_impact.projectile -or
        $c.projectiles.last_scenery.projectile -ceq $impact.projectile -or $f.points[1].arrows -ne 3 -or
        $f.points[1].held_damage -ne 1 -or !$f.draw_attack_suppressed){
-        throw 'Flame must use a real bow, one ordinary arrow and an independent scenery shot.'
+        throw 'Flame must use the selected ammunition for one NPC hit and an independent scenery shot.'
+    }
+    if($Combined -and ($c.projectiles.harming_increases -ne 1 -or $c.projectiles.harming_bonus -le 0 -or
+        $c.projectiles.harming_bonus -ge 12 -or [Math]::Abs($c.projectiles.damage-12) -gt .001 -or
+        $HostCombat.Projectiles.Impacts -ne 1 -or $HostCombat.Projectiles.Damaged -ne 1 -or
+        [Math]::Abs(($impact.before-$impact.after)/$f.native_max_health-.60) -gt .001)){
+        throw 'Combined Flame and Harming II must share one confirmed twelve-point hit.'
     }
     $source='a'+$impact.projectile;$baselines[[int]$impact.actor_token]=$impact.after;$maxima[[int]$impact.actor_token]=$f.native_max_health
  }else{
@@ -438,7 +451,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -HideNativeVitals:$restCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -FlameCheck:$FlameCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -HideNativeVitals:$restCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -FlameCheck:$FlameCheck -HarmingAmmo:$HarmingAmmo -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -525,7 +538,7 @@ if($ProjectileCheck){
  }
 }
 if($SweepCheck){Assert-NativeSweepProof $s $v $h.Combat $run $SweepCheck}
-if($FlameCheck -or $SweepCheck -ceq 'fire'){Assert-NativeBurnProof $s $v $h.Combat $run $FlameCheck $saved}
+if($FlameCheck -or $SweepCheck -ceq 'fire'){Assert-NativeBurnProof $s $v $h.Combat $run $FlameCheck $saved $HarmingAmmo}
 if($PiercingCheck){Assert-NativePiercingProof $s $v $h.Combat $run}
 elseif($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
@@ -554,13 +567,13 @@ elseif($ProjectileCheck){
   throw 'Expected one animated empty attack and no melee dispatch after NPC removal.'
  }
  if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
- if(!$FlameCheck -and !$CrossbowCheck -and !$TridentCheck -and
+ if((!$FlameCheck -or $HarmingAmmo) -and !$CrossbowCheck -and !$TridentCheck -and
     ($p.bow_arrows -ne 2 -or $p.harming_hits -ne 1 -or $p.harming_increases -ne 1 -or $p.harming_bonus -le 0 -or
      $p.harming_bonus -ge 12 -or [Math]::Abs($p.damage-12) -gt .001 -or
      $f.commands[2] -cne 'item replace entity @s hotbar.1 with minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 4')){
   throw 'Harming II bow damage or offhand scenery shot differs.'
  }
- if(($FlameCheck -or $CrossbowCheck -or $TridentCheck) -and ($p.harming_hits -or $p.harming_increases -or $p.harming_bonus)){
+ if((($FlameCheck -and !$HarmingAmmo) -or $CrossbowCheck -or $TridentCheck) -and ($p.harming_hits -or $p.harming_increases -or $p.harming_bonus)){
   throw 'A projectile without a Harming potion applied magic.'
  }
  $expectedScenery=if($CrossbowCheck){4}else{1}
@@ -656,7 +669,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  piercing_check=[bool]$PiercingCheck;piercing_targets=$(if($PiercingCheck){$f.piercing_targets});
  sweep_check=$SweepCheck;sweep_targets=$(if($SweepCheck){$f.sweep_targets});
- flame_check=[bool]$FlameCheck;burn_ticks=$(if($FlameCheck -or $SweepCheck -ceq 'fire'){$c.burns});
+ flame_check=[bool]$FlameCheck;flame_harming=[bool]$HarmingAmmo;burn_ticks=$(if($FlameCheck -or $SweepCheck -ceq 'fire'){$c.burns});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;

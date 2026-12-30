@@ -3476,10 +3476,12 @@ sword wear, inventory, walking and cleanup.
 ### Fire Aspect and Flame
 
 Use a Fire Aspect I or II sword against a KCD2 actor. A successful
-sweep can also light the nearby actors it hits. For a ranged attack,
-fire an ordinary arrow from a Flame I bow. An arrow on fire from an
-unrelated source, a tipped arrow or a crossbow shot does not qualify. The
-world layer renders the Minecraft fire animation on lit arrows, even
+sweep can also light the nearby actors it hits. A Flame I bow accepts
+ordinary arrows and [Arrows of Harming](#arrows-of-harming) I or II.
+The potion and the physical hit share one damage calculation. If the
+target survives, the fire can continue. Crossbows, unrelated sources
+of fire and custom potion mixtures do not start this burn.
+The world layer renders the Minecraft fire animation on lit arrows, even
 after landing, and on burning Minecraft mobs. NPC fire is sized to a
 player's width. This leaves the larger native hitbox intact.
 
@@ -3494,8 +3496,9 @@ Water that exists only in KCD2 may not extinguish the Minecraft effect.
 
 For a disposable two-actor test use
 `./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -SweepCheck fire`.
-Use `-FlameCheck` instead for a Flame bow and a separate offhand shot
-into scenery. Start a fresh Tools world per check.
+Use `-FlameCheck` for a Flame bow and a separate offhand shot into
+scenery. Add `-HarmingAmmo` for the same check with Harming II.
+Start a fresh Tools world per check.
 
 ### Incoming hits and remaining combat limits
 
@@ -3733,6 +3736,8 @@ A stronger initial hit leaves less for the potion to add. With the
 12. A hit of 10 stayed at 10 in the Minecraft Harming I check. Each
 victim of a Piercing shot uses its own hurt cooldown. The standard
 one-tick effect runs during the hit so KCD2 can receive the total once.
+A [Flame bow](#fire-aspect-and-flame) can also ignite a surviving
+target. Its damage over time begins after KCD2 confirms that hit.
 Custom mixtures, other effects and spectral outlines have no added
 effect on KCD2 characters.
 
