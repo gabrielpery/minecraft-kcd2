@@ -27,6 +27,9 @@ Keep KCD2 in front with menus closed and release all controls.
 Play starts automatically when **MineCome ready** appears above the
 hotbar. **F8 saves and stops an active session.** Wait for the
 terminal to confirm the save before closing KCD2. Use the same launcher to resume.
+If the terminal closes early, run it once more and let it wait for the
+previous client to finish. Follow any [request to close KCD2](docs/GAMEPLAY_SESSION.md)
+in that terminal.
 
 Use [**Play-Survival.cmd**](Play-Survival.cmd) for a [separate Survival save](docs/GAMEPLAY_SESSION.md#survival-start)
 with starter supplies for crafting, trees, farming and a cobblestone
@@ -592,7 +595,7 @@ requirements.
 
 | Capability | Verified scope |
 |---|---|
-| Automatic startup | The [first observed Play launch](docs/PROGRESS.md#play-controls-terrain-and-redstone) reached the hotbar, hand and crosshair without pressing F8. It saved when KCD2 lost focus. That run ended before the planned restart check. |
+| Automatic startup | [Two live launches](docs/PROGRESS.md#startup-and-automatic-recovery) opened the same test world across a KCD2 restart. Both displayed the Minecraft HUD and activated controls with zero input events. |
 | Native HUD | Automated Play checks verify hiding and restoring the stats and equipped-item panels while Minecraft's HUD stays active. |
 | NPC combat | Automated two-game checks cover sword, bow, crossbow and TNT damage to native NPCs. Incoming unarmed, sword, bow and crossbow attacks reduce Minecraft health in Survival. Shield tests use scripted attackers in isolated Minecraft. |
 | Minecraft stone in KCD2 | Actual Minecraft-derived stone appears and disappears in the official KCD2 development world after vanilla placement/breaking. |

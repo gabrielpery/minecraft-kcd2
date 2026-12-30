@@ -37,6 +37,12 @@ public final class GameplayWireTests {
                 try{wrong.checkOwners(System.nanoTime(),false);check(false);}
                 catch(GameplayPreload.Closed lost){check(lost.getMessage().contains("closed"));}
             }
+            var staleLauncher=new GameplayPreload(dir,process+"-"+(start+1),run,process,start);
+            try{staleLauncher.checkLauncher(System.nanoTime());check(false);}
+            catch(GameplayPreload.Closed lost){check(lost.getMessage().contains("Play launcher"));}
+            // During active play the native heartbeat independently owns the game.
+            var active=new GameplayPreload(dir,owner,run,process,start+1);
+            active.checkLauncher(System.nanoTime()+251_000_000_000L);
             var gate=new GameplayPreload(dir,owner,run,process,start);
             try{gate.ready(false,System.nanoTime());check(false);}catch(java.io.IOException expected){check(!java.nio.file.Files.exists(notice));}
             check(!gate.ready(true,System.nanoTime())&&java.nio.file.Files.exists(notice));
@@ -135,6 +141,7 @@ public final class GameplayWireTests {
         worldButtons(id);
         chat(id);
         nativeViewAdmission();
+        walkReadback();
         sideFrusta();
         renderWork();
         terrainDepthFaces();
@@ -618,6 +625,57 @@ public final class GameplayWireTests {
         check(!cadence.ready(start+101_000_000L,1020)); // Missing-camera capture cannot make the old view new again.
         check(cadence.ready(start+101_000_000L,1030));
         check(!cadence.ready(start+75_000_000L,1030)); // Monotonic clock regression never bypasses the gate.
+    }
+    private static void walkReadback(){
+        int[] posts={0};
+        var wake=new GameplayWalkReadback(()->posts[0]++);
+        long at=1_000_000_000L;
+        var step=new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,.12,0);
+        var before=walkSample(990,0,0);
+        var moved=walkSample(1025,.045,0);
+        var still=walkSample(1015,.004,0);
+        long after=at+30_000_000L;
+        wake.signal(moved,after);
+        check(!wake.waiting()&&posts[0]==0);
+        wake.begin(step,moved,at); // future baseline cannot arm the receiver
+        check(!wake.waiting());
+        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,Double.NaN,0),before,at);
+        check(!wake.waiting());
+        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,0,0),before,at);
+        check(!wake.waiting());
+        wake.begin(step,before,at);
+        for(var other:new dev.minecome.gameplay.GameplayAimReader.RenderSample[]{
+                null,before,still,walkSample(999,.04,0),walkSample(1010,-.04,0),walkSample(1020,.04,1),
+                walkSample(1031,.05,0),walkSample(1020,.005,0)}){
+            wake.signal(other,after);
+            check(!wake.claim(other,after)&&posts[0]==0);
+        }
+        wake.signal(moved,after);
+        wake.signal(moved,after);
+        check(posts[0]==1&&!wake.claim(still,after));
+        check(wake.claim(moved,after)&&!wake.waiting()&&!wake.claim(moved,after));
+        wake.begin(step,before,after);
+        check(!wake.waiting());
+        var second=new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,.12,0);
+        wake.begin(second,before,at);
+        wake.end();
+        wake.signal(moved,after);
+        check(posts[0]==1&&!wake.claim(moved,after));
+        wake.begin(second,before,at);
+        check(!wake.claim(moved,at+64_000_000L));
+        wake.end();
+        wake.begin(second,before,at+64_000_000L);
+        check(!wake.waiting());
+        wake.begin(second,before,after);
+        check(wake.claim(moved,after)&&posts[0]==1); // camera already arrived during draw
+    }
+    private static dev.minecome.gameplay.GameplayAimReader.RenderSample walkSample(long utc,double x,int perspective){
+        var origin=new net.minecraft.util.math.Vec3d(x,0,0);
+        var direction=new net.minecraft.util.math.Vec3d(1,0,0);
+        var up=new net.minecraft.util.math.Vec3d(0,1,0);
+        return new dev.minecome.gameplay.GameplayAimReader.RenderSample(
+            new dev.minecome.gameplay.GameplayBlocks.Aim(utc,utc*1_000_000L,origin,direction,4.5,true,-1,false),
+            new GameplayWorldRenderer.View(origin,direction,up,1.2),perspective,3);
     }
     private static void nativeViewAdmission(){
         var origin=net.minecraft.util.math.Vec3d.ZERO;

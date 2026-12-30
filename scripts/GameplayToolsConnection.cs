@@ -221,6 +221,18 @@ namespace MineCome.Probes
             wakes++;
             return true;
         }
+        // A first step can land after the pose poll but before dispatch
+        // of a due, read-only camera. Recheck once per previous view.
+        // A stale event must never postpone the same view twice.
+        private long lastRecheck;
+        private int rechecks;
+        public bool TryRecheck(long sequence)
+        {
+            if (sequence <= lastRecheck || !TryTake()) return false;
+            lastRecheck = sequence;
+            rechecks++;
+            return true;
+        }
         // The direct camera file can arrive from a game timer after
         // HTTP has already completed. Keep cancellation first and read
         // an arrived camera before consuming a simultaneous stride.
@@ -237,7 +249,7 @@ namespace MineCome.Probes
             cameraInterrupts++;
             return true;
         }
-        public object Counters() => new { wakes, timeouts, cameraInterrupts, timerWaits, timerFires, walkWakes, walkLate };
+        public object Counters() => new { wakes, timeouts, cameraInterrupts, rechecks, timerWaits, timerFires, walkWakes, walkLate };
         public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 

@@ -48,12 +48,12 @@ public final class GameplayMovementTests {
         for(int i=0;i<8;i++)check(pace.frameLimit(60,900_000_000L+i*6_000_000L)>60,"frame in burst");
         check(pace.frameLimit(60,948_000_000L)==60,"no extra burst frame");
         var full=new GameplayStepClock();
-        check(full.adjust(0,.375f,.1f,true)==1&&full.totalLeadMs()==31.25,"maximum 5/8 tick");
-        for(int i=0;i<20;i++)check(full.adjust(0,.75f,.25f,true)==.71875,"bounded repayment");
-        check(!full.paying()&&full.advances()==1,"paid back before pacing cooldown");
+        check(full.adjust(0,.25f,.1f,true)==1&&full.totalLeadMs()==37.5,"maximum 3/4 tick");
+        for(int i=0;i<24;i++)check(full.adjust(0,.75f,.25f,true)==.71875,"bounded repayment");
+        check(!full.paying()&&full.advances()==1,"paid back in the pacing cooldown");
         var clock=new GameplayStepClock();
-        float below=Math.nextDown(.375f);
-        check(clock.adjust(0,below,.3f,true)==below&&!clock.paying(),"do not advance before 3/8 tick");
+        float below=Math.nextDown(.25f);
+        check(clock.adjust(0,below,.3f,true)==below&&!clock.paying(),"do not advance before 1/4 tick");
         check(clock.adjust(1,.8f,.3f,true)==1+(double).8f&&!clock.paying(),"never add a second tick");
         check(clock.adjust(0,.75f,.2f,false)==.75&&!clock.paying(),"no request");
         check(clock.adjust(0,.75f,0,true)==.75&&!clock.paying(),"paused");
@@ -79,7 +79,7 @@ public final class GameplayMovementTests {
                 check(adjusted>=0&&adjusted<count+2,"no fabricated burst or negative frame");
                 int tick=(int)adjusted;delivered+=tick;partial=(float)(adjusted-tick);
                 double current=delivered+(double)partial;
-                check(current>=old-.001&&current>=elapsed-.001&&current<=elapsed+.626,"monotonic bounded phase");
+                check(current>=old-.001&&current>=elapsed-.001&&current<=elapsed+.751,"monotonic bounded phase");
                 if(!run.paying())check(Math.abs(current-elapsed)<.001,"client fully returns to original timeline");
             }
             check(!run.paying()&&Math.abs(delivered+partial-elapsed)<.001,"no extra time after a quiet period");
@@ -106,6 +106,20 @@ public final class GameplayMovementTests {
             new GameplayBoundary.Motion(.5,64,0,0,0,0,true),new GameplayBoundary.Motion(.1,64.42,0,0,0,0,false),
             new GameplayBoundary.Motion(.09,Double.NaN,0,0,0,0,false),new GameplayBoundary.Motion(0,64,Double.NaN,0,0,0,true)})
             check(!GameplayMovement.startDisplacement(atRest,atRest,invalidMove),"teleports, jumps and invalid positions require normal observation");
+        // Replay the final 49 ms of a real 77 m descent. The server's
+        // ground bit led the verified 54.06 m collision surface by one tick.
+        var descent=new GameplayBoundary.Motion(3,59.06,0,0,-2.5,0,false);
+        var earlyContact=new GameplayBoundary.Motion(3,56.55,0,0,-2.5,0,true);
+        var contact=new GameplayBoundary.Motion(3,54.06,0,0,0,0,true);
+        check(GameplayMovement.descendingAboveSupport(descent,earlyContact,54.06,48_190_000L),"fall flag covers early ground bit");
+        check(!GameplayMovement.descendingAboveSupport(earlyContact,contact,50,49_440_000L),"early contact cannot renew itself");
+        check(!GameplayMovement.descendingAboveSupport(descent,contact,54.06,98_000_000L),"actual landing clears fall flag");
+        check(!GameplayMovement.descendingAboveSupport(descent,earlyContact,56.5,48_190_000L),"nearby block already supports feet");
+        check(!GameplayMovement.descendingAboveSupport(descent,earlyContact,Double.NaN,48_190_000L),"unknown support cannot extend fall");
+        check(!GameplayMovement.descendingAboveSupport(descent,descent,54.06,48_190_000L),"raw airborne sample needs no correction");
+        check(!GameplayMovement.descendingAboveSupport(descent,atRest,54.06,48_190_000L),"no upward continuation");
+        for(long dt:new long[]{-1,0,150_000_001L})
+            check(!GameplayMovement.descendingAboveSupport(descent,earlyContact,54.06,dt),"only consecutive fresh fall observations");
         var timing=new GameplayInputTiming();
         check(timing.json().get("p50_ms").getAsLong()==0,"Empty time statistics");
         timing.elapsed(-1_000_000,2_000_000);timing.elapsed(100,101);timing.elapsed(500,499);

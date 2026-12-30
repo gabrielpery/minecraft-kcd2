@@ -344,6 +344,47 @@ test('one coalesced pose preserves a preceding spare tick through the next batch
  eq(MineCome._gameplay_movement.active.batched_steps,1)
  eq(f:pose(1287,68833,7.53084,2,3,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
 end)
+test('a missing pose during steady Creative flight can spend one saved tick once',function()
+ -- Recorded 2026-12-30. Origin translated to fit the fixture. Pose 1512
+ -- repeated and 1520 was overwritten. 1521 contains three steps in 109 ms.
+ local trace={
+  {1509,82654.194,-5.94939904,2.60171384,3.35319063},
+  {1510,82704.65,-4.86051109,2.6015729,3.35319063},
+  {1511,82753.531,-3.77162315,2.60143197,3.35319063},
+  {1512,82803.751,-3.77162315,2.60143197,3.35319063},
+  {1513,82858.793,-2.6827352,2.60129103,3.35319063},
+  {1514,82902.67,-1.59384726,2.6011501,3.35319063},
+  {1515,82953.812,-0.50495931,2.60100916,3.35319063},
+  {1516,83002.677,0.58392863,2.60086823,3.35319063},
+  {1517,83062.147,1.67281658,2.60072729,3.35319063},
+  {1518,83106.268,2.76170453,2.60058636,3.35319063},
+  {1519,83154.814,3.85059247,2.60044543,3.35319063},
+  {1521,83263.69,7.11725631,2.60002262,3.35319063}
+ }
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ for _,v in ipairs(trace)do
+  eq(f:pose(v[1],v[2],v[3],v[4],v[5],0,1,1.62,false),true)
+  f:fire('tick',.05)
+ end
+ local p=MineCome._gameplay_movement.active
+ eq(p.batched_steps,1);eq(p.latest.spare,0)
+ eq(f:pose(1522,83313.69,9.29,2.60,3.35319,0,1,1.62,false),false);f:lastReason('source_velocity_invalid')
+end)
+test('a coalesced flight cannot spend idle, missing, turning or overspeed movement',function()
+ for _,v in ipairs({
+  -- No prior spare time, stationary predecessor, no gap, two gaps, a
+  -- turn, ascent, over three ticks, a mode change and a short prior burst.
+  {2.09,3.18,5,6.45,2,3,0}, {1,1,5,4.27,2,3,0}, {1,2.09,4,5.36,2,3,0},
+  {1,2.09,6,5.36,2,3,0}, {1,2.09,5,2.09,5.27,3,0}, {1,2.09,5,4.7,2,4.95,0},
+  {1,2.09,5,5.8,2,3,0}, {1,2.09,5,5.36,2,3,1}, {1,1.5,5,4.77,2,3,0}
+ })do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  for i,x in ipairs({1,v[1],v[2]})do
+   eq(f:pose(i,(i-1)*50,x,2,3,0,1,1.62,false),true);f:fire('tick',.05)
+  end
+  eq(f:pose(v[3],200,v[4],v[5],v[6],v[7],1,1.62,false),false);f:lastReason('source_velocity_invalid')
+ end
+end)
 test('a skipped sequence neither widens a long gap nor supplies an unearned tick',function()
  for _,q in ipairs({{2,50,2.09,4,150,5.10},{2,50,1,4,241,6.10},{2,50,1,3,150,4.01}})do
   local f=perspective_fixture();eq(f:beginPerspective(true),true)

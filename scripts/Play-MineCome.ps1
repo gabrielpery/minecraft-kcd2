@@ -30,9 +30,6 @@ if(Test-Path -LiteralPath $worldIdentityPath){
  if($worldIdentity.schema -ne 1 -or $worldIdentity.kind -cne 'minecome_play_world_v1' -or $worldIdentity.level -cne $Level){throw 'This persistent MineCome instance belongs to a different KCD2 level. Use its original -Level or a different -InstanceDirectory.'}
 }
 if(-not(Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe') -PathType Leaf)){throw "Java is missing at $JavaHome. Set -JavaHome to your installed JDK; administrator mode is unnecessary."}
-$plan=Get-MineComePlayPlan $BundleDirectory $InstanceDirectory $Level
-$gameRoot=Split-Path -Parent (Split-Path -Parent $plan.ToolsBin)
-if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome-diagnostics.pak'))){throw 'The MineCome diagnostics package is missing from the official tools installation.'}
 function Assert-PlayNoClient {
  $until=[Environment]::TickCount64+35000L;$waiting=$null
  while($true){
@@ -75,7 +72,12 @@ function Wait-PlayGameClosed($Game){
   if([DateTime]::UtcNow -ge $nextNotice){Write-Host 'Still waiting for KCD2 to close normally. No confirmation message is needed.';$nextNotice=[DateTime]::UtcNow.AddSeconds(30)}
  }
 }
+# An orphan can still be writing its final receipts. Wait for its Java
+# process before inspecting the activation, never before an unrelated client.
 Assert-PlayNoClient
+$plan=Get-MineComePlayPlan $BundleDirectory $InstanceDirectory $Level -InspectInterrupted:(!$PreflightOnly)
+$gameRoot=Split-Path -Parent (Split-Path -Parent $plan.ToolsBin)
+if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome-diagnostics.pak'))){throw 'The MineCome diagnostics package is missing from the official tools installation.'}
 $game=Get-PlayGame
 $memory=Get-MineComePlayMemory ($null -ne $game)
 $interactive=$SmokeSeconds -eq 0 -and -not $CourtyardCheck
@@ -93,8 +95,18 @@ try{
  Write-MineComePlayMemoryWarning $memory
  if($plan.ExpiredArm){
   Assert-PlayNoClient
+  if($plan.ExpiredArm.Interrupted -and $game){
+   if($game.Id -ne $plan.ExpiredArm.Target -or $game.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -cne $plan.ExpiredArm.TargetStart){
+    throw 'Another game has replaced the interrupted session. Its HUD activation was left alone.'
+   }
+   # The terminal could not verify the native shutdown. Never quit a
+   # running game on the strength of a Minecraft save alone.
+   Write-Host 'Minecraft saved after its terminal closed. Play will resume after this KCD2 session closes.'
+   Wait-PlayGameClosed $game
+   $game=$null
+  }
   $archived=Move-MineComeExpiredPlayArm $InstanceDirectory $Level $plan.ExpiredArm.Hash
-  if($archived){Write-Host "Archived the previous expired HUD activation in $archived"}
+  if($archived){Write-Host "Archived the previous closed HUD activation in $archived"}
  }
  Assert-MineComeGameplayNoArms $plan.ToolsBin
 Write-Host 'MineCome: preparing your saved Minecraft world inside KCD2.'

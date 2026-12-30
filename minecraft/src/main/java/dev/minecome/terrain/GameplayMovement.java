@@ -67,8 +67,13 @@ public final class GameplayMovement {
     }
     private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
     private volatile long earlyStarts,groundedStarts,acceptedUtc;
+    public record AcceptedStep(long at,long utc,double dx,double dz){}
+    private volatile AcceptedStep acceptedStep;
+    public AcceptedStep acceptedStep(){return acceptedStep;}
     private long startRequests,retiredStarts,stalledStarts;
     private long lastPublishedMicros=-1,wireSequence;
+    private Observation lastAirbornePose;
+    private volatile int earlyGroundCorrections;
     private final GameplayWalkRelay walkRelay=new GameplayWalkRelay();
     private final boolean acceptedSteps;
     private volatile boolean aerialConfirmed;
@@ -640,7 +645,10 @@ public final class GameplayMovement {
                 false,falling(p),p.fallDistance,true,false,false,false,false,false,(float)(p.getEyeY()-p.getY()));
             var timing=request!=null?PoseTiming.FIRST:walk.heightChanged(m)?PoseTiming.SLOPE:PoseTiming.WALK;
             publish(o,timing,collision);
-            if(request!=null){acceptedUtc=utc;earlyStarts++;}
+            if(request!=null){
+                acceptedUtc=utc;earlyStarts++;
+                if(o.grounded())acceptedStep=new AcceptedStep(now,utc,m.x()-request.from().x(),m.z()-request.from().z());
+            }
         }catch(Exception e){failure.compareAndSet(null,"Gameplay accepted pose: "+e);}
     }
     static boolean startDisplacement(GameplayBoundary.Motion from,GameplayBoundary.Motion previous,GameplayBoundary.Motion current){
@@ -756,6 +764,8 @@ public final class GameplayMovement {
             }
             j.add("camera_collision",collision.json(serverSurface));
         }
+        var airborne=lastAirbornePose;
+        lastAirbornePose=null;
         if(flight){
             j.addProperty("gliding",camera.gliding());j.addProperty("eyeHeight",camera.eyeHeight());
             // Grant a descending-only vertical envelope for ordinary gravity.
@@ -767,7 +777,15 @@ public final class GameplayMovement {
                 else if(camera.horse())j.addProperty("horse",true);
                 else if(camera.boat())j.addProperty("boat",true);
                 else if(camera.riptide())j.addProperty("riptide",true);
-                else if(camera.falling())j.addProperty("falling",true);
+                else if(camera.falling()){
+                    j.addProperty("falling",true);
+                    lastAirbornePose=camera;
+                }else if(airborne!=null&&earlyGround(camera,airborne)){
+                    // Only the wire flag changes. Never synthesize an airborne checkpoint,
+                    // rewrite vanilla physics, or renew the correction from itself.
+                    j.addProperty("falling",true);
+                    earlyGroundCorrections++;
+                }
             }
         }
         j.add("position",nativePosition(published));
@@ -779,6 +797,22 @@ public final class GameplayMovement {
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep,timing==PoseTiming.SLOPE));
+    }
+    // On a rapid descent the integrated server can report onGround one
+    // observation before its feet reach the collision surface. Retain the
+    // fall envelope for that one sample so the actual landing can follow.
+    private boolean earlyGround(Observation current,Observation prior){
+        var m=current.motion();
+        if(!m.ground()||current.grounded()||current.flying()||!current.alive()||current.player()!=prior.player()||
+                current.world()!=prior.world()||!(current.player() instanceof ServerPlayerEntity player)||
+                player.hasVehicle()||player.isSpectator()||player.getAbilities().flying||
+                !serverSurface.containsFeet(m.x(),m.z(),.3))return false;
+        double floor=blocks.groundForFeet((BlockView)serverWorld,m.x(),m.y(),m.z(),.3);
+        return descendingAboveSupport(prior.motion(),m,floor,current.at()-prior.at());
+    }
+    static boolean descendingAboveSupport(GameplayBoundary.Motion prior,GameplayBoundary.Motion current,double floor,long elapsed){
+        return !prior.ground()&&current.ground()&&elapsed>0&&elapsed<=150_000_000L&&
+                Double.isFinite(floor)&&current.y()>floor+.15&&current.y()<prior.y();
     }
     private Vec3d nativeVector(GameplayBoundary.Motion motion){return new Vec3d(surface.centerX()+motion.x(),surface.centerY()-motion.z(),surface.centerZ()+motion.y()-GroundPatch.ANCHOR_Y);}
     private JsonObject nativePosition(GameplayBoundary.Motion motion){var v=nativeVector(motion);var p=new JsonObject();p.addProperty("x",v.x);p.addProperty("y",v.y);p.addProperty("z",v.z);return p;}
@@ -1018,6 +1052,7 @@ public final class GameplayMovement {
         j.addProperty("water_resume",waterResume);
         j.addProperty("server_horse_ticks",serverHorseTicks);j.addProperty("horse_checkpoint",horseCheckpoint);
         j.addProperty("server_riptide_ticks",serverRiptideTicks);j.addProperty("flight_enabled",flight);j.addProperty("client_flying",client.player!=null&&client.player==clientPlayer&&creativeFlight(client.player));j.addProperty("server_flying",observation.get()!=null&&observation.get().flying());j.addProperty("client_flight_ticks",clientFlightTicks);j.addProperty("server_flight_ticks",serverFlightTicks);j.addProperty("max_client_altitude",maxClientAltitude);j.addProperty("max_server_altitude",maxServerAltitude);
+        j.addProperty("server_early_ground_corrections",earlyGroundCorrections);
         if(resume!=null&&resume.falling()){j.addProperty("resume_fall_restored",resumeFallRestored);j.addProperty("resume_fall_distance_max",resumeFallDistanceMax);j.addProperty("resume_fall_landed",resumeFallLanded);j.addProperty("resume_fall_landing_health",resumeFallLandingHealth);j.addProperty("resume_fall_landing_age",resumeFallLandingAge);}
         j.addProperty("client_queries",Math.max(clientQueries.get(),GroundCollision.queries(false)));j.addProperty("server_queries",Math.max(serverQueries.get(),GroundCollision.queries(true)));j.addProperty("pose_writes",files.writes());j.addProperty("server_observations",sequence);
         if(anchor!=null)j.add("initial_position",positionJson(anchor));

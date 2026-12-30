@@ -70,11 +70,17 @@ and start times must match before Minecraft can open the save.
 **If the world loads without a hotbar**, keep KCD2 and the terminal
 open. In a sequential launch the hidden client can take another 30–60
 seconds. The terminal reports build, resource, world and HUD progress.
-No key is needed. If you accidentally close the terminal while starting,
-run the launcher once more. It can wait up to 35 seconds for its previous
-hidden client to close. A live session in another terminal stays intact.
-When Play loses its launcher during startup, Minecraft cancels before
-opening the save or finishes loading and saves normally before exiting.
+Keep KCD2 in front with all controls released. Play starts automatically.
+F8 saves and stops an active session.
+
+If you close the terminal early, run Play once more. Minecraft checks the
+launcher's identity during loading and play. It cancels before opening the
+world or finishes saving and exits. The new terminal can wait up to 35
+seconds for that client. It leaves a session in another live terminal alone.
+If asked to close KCD2, close it normally and leave the new terminal open.
+It can recover a leftover HUD activation once both games have exited and
+the previous save, stream shutdown and launcher identity all match. A
+missing or inconsistent record leaves the activation untouched.
 
 If the hotbar appears but the ready message hasn't appeared, release any
 held controls, including F8. The terminal can report a missing foreground

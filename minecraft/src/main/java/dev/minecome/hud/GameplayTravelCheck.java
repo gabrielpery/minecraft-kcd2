@@ -120,6 +120,14 @@ final class GameplayTravelCheck {
         if(c.player.getInventory().selectedSlot!=slot)throw new IllegalStateException("Travel hotbar selection differs");
     }
     private void next(){stage++;ticks=0;stalled=0;}
+    /** Preserve completed timings on interrupted courses without recording a passing fixture. */
+    JsonObject interrupted(){
+        var report=new JsonObject();
+        report.addProperty("stage",stage);
+        report.addProperty("requested_starts",pulseCount);
+        report.add("walking_response",pulseTimes.deepCopy());
+        return report;
+    }
     /** Time from an injected guest edge to a changed Minecraft position and
      * then to receipt of a moved KCD camera. This includes the return path,
      * but neither the physical input device nor final monitor presentation. */

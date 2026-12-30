@@ -30,7 +30,13 @@ public final class GameplayAimReader implements AutoCloseable {
     public GameplayAimReader(Path directory,HudInputProtocol.Identity identity,GroundSurface surface,String worldId){
         this(directory,identity,surface,worldId,false);
     }
+    private final java.util.function.Consumer<RenderSample> onCamera;
     public GameplayAimReader(Path directory,HudInputProtocol.Identity identity,GroundSurface surface,String worldId,boolean worldBlocks){
+        this(directory,identity,surface,worldId,worldBlocks,null);
+    }
+    public GameplayAimReader(Path directory,HudInputProtocol.Identity identity,GroundSurface surface,String worldId,
+                             boolean worldBlocks,java.util.function.Consumer<RenderSample> onCamera){
+        this.onCamera=onCamera;
         this.worldBlocks=worldBlocks;
         this.file=directory.resolve("gameplay-aim.json");this.identity=identity;this.surface=surface;this.worldId=worldId;
         Thread worker=new Thread(this::readLoop,"MineComeGameplayAim");worker.setDaemon(true);worker.start();
@@ -73,7 +79,9 @@ public final class GameplayAimReader implements AutoCloseable {
                     if(worldBlocks){
                         var cameraDirection=schema==3?direction(vector(value.getAsJsonObject("camera_direction"))):aim.direction();
                         var up=direction(vector(value.getAsJsonObject(schema==3?"camera_up":"up")));
-                        renderSample=new RenderSample(aim,new GameplayWorldRenderer.View(cameraOrigin,cameraDirection,up,number(value,"vertical_fov")),schema==3?value.get("perspective").getAsInt():0,schema);
+                        var sample=new RenderSample(aim,new GameplayWorldRenderer.View(cameraOrigin,cameraDirection,up,number(value,"vertical_fov")),schema==3?value.get("perspective").getAsInt():0,schema);
+                        renderSample=sample;
+                        if(onCamera!=null&&!closing)onCamera.accept(sample);
                     }else latest=aim;
                 }
                 if(channel!=null){channel.awaitCamera(10);continue;}

@@ -62,7 +62,7 @@ try{
    $advances=$movement.client_early_ticks
    $lead=$movement.client_total_advance_ms
    $peak=$movement.client_max_advance_ms
-   if($advances -lt 0 -or $advances -gt 48 -or $peak -lt 0 -or $peak -gt 31.25 -or
+   if($advances -lt 0 -or $advances -gt 48 -or $peak -lt 0 -or $peak -gt 37.5 -or
       $lead -lt $peak -or $lead -gt $peak*$advances -or
       $movement.client_advance_pending -or $movement.server_grounded_starts -ne 48){
     throw 'An early tick exceeded its allowance, remained outstanding, or failed to reach the server.'

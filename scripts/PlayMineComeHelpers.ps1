@@ -1,5 +1,5 @@
 #Requires -Version 7.3
-# Launcher plan selection is read-only. Only Play moves a verified expired arm.
+# Plan selection is read-only. Only Play archives a verified, closed activation.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'PlayMineComeArmRecovery.ps1')
 # A PID alone cannot identify either side after the console closes.
@@ -36,7 +36,7 @@ function Get-MineComePlayClientConflict([string[]]$CommandLines){
  if($line -cmatch '(?:^|[\s"])-Dminecome\.gameplayStandalone=true(?:[\s"]|$)'){
   return 'The standalone MineCome client is open. Save and close its Minecraft window before starting Play.'
  }
- return 'A Minecraft session is already running. Leave its Play terminal open while it loads. Use F8 in KCD2 only after the Minecraft HUD appears.'
+ return 'A Minecraft session is already running. Keep its Play terminal open and bring KCD2 to the front. Play starts automatically. F8 saves and stops an active session.'
 }
 # Observed local pressure levels, not requirements. A tools load can use
 # about 11 GiB of commit before starting the guest. Never gate Play on
@@ -244,9 +244,9 @@ function Update-MineComePlayActivation($Watch){
   }
  }catch [IO.IOException]{}catch{$Watch.Done=$true}
 }
-function Get-MineComePlayPlan([string]$BundleDirectory,[string]$InstanceDirectory,[string]$Level='trosecko'){
+function Get-MineComePlayPlan([string]$BundleDirectory,[string]$InstanceDirectory,[string]$Level='trosecko',[switch]$InspectInterrupted){
  $profile=Get-MineComeGameplayProfile -Chat;$bin=Get-MineComeGameplayToolsBin $profile
- $expiredArm=Get-MineComeExpiredPlayArm $InstanceDirectory $Level
+ $expiredArm=Get-MineComeExpiredPlayArm $InstanceDirectory $Level -InspectInterrupted:$InspectInterrupted
  $hash=Get-MineComeGameplayHash (Get-MineComeGameplayProfilePath -Chat)
  $candidates=@()
  if($BundleDirectory){$candidates=@(Resolve-MineComeGameplayPath $BundleDirectory -InRuntime)}

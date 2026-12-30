@@ -37,7 +37,7 @@ final class GameplayPreload {
     }
 
     static final class Closed extends IOException {
-        Closed(String process){super(process+" closed during Minecraft startup");}
+        Closed(String process){super(process+" closed");}
     }
     private static void requireAlive(String label,int pid,long start) throws IOException {
         var api=Kernel32.INSTANCE;
@@ -57,6 +57,14 @@ final class GameplayPreload {
         if(!force&&now-lastCheck<CHECK_INTERVAL)return;
         requireAlive("Play launcher",ownerPid,ownerStart);
         requireAlive("KCD2",targetPid,targetStart);
+        lastCheck=now;
+    }
+
+    // Native input already owns the game heartbeat after activation. Its
+    // survival says nothing about the terminal that owns the movement host.
+    void checkLauncher(long now) throws IOException {
+        if(now-lastCheck<CHECK_INTERVAL)return;
+        requireAlive("Play launcher",ownerPid,ownerStart);
         lastCheck=now;
     }
 

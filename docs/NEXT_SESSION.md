@@ -14,16 +14,20 @@ passed in the development game. Play now waits for a post-load pose
 before taking over the HUD. The failed launch saved normally after the
 HUD lease ended. Look at the primary failure before any cleanup errors.
 
-The [startup recovery and movement checks](PROGRESS.md#recovering-play-startup-and-tracing-slow-steps)
-cover an interrupted launcher both before and after Minecraft opens a
-save. Leave the terminal open while the world loads. F8 stops an active
-session. An independently timed Minecraft-only test reached server motion
-in 1 ms median and 13 ms p95 across two runs.
+The [automatic launcher and recovery checks](PROGRESS.md#startup-and-automatic-recovery)
+passed on a fresh world and after a KCD2 restart in the same disposable
+world. Both runs had zero input events. Keep the terminal open and KCD2 in
+front with controls released. F8 saves and stops active play. When the
+test launcher exited during active play, Minecraft saved and closed in
+1.67 seconds. Running Play again with KCD2 still open correctly waited
+for that game to close and reopened the same save with the HUD active.
 
-Across the previous 192 scripted starts, input to the returned camera sample took
-40.2 ms median and 60.4 ms p95. The initial long run included a 224 ms
-outlier. Two repeats peaked below 69 ms. These times omit keyboard
-hardware and display. The short pacing change is automatic.
+[Walking and flight checks](PROGRESS.md#walking-and-flight-verification)
+measured a 30.1 ms median and 40.6 ms p95 across 192 scripted starts,
+previously 40.2 and 60.4 ms. These timings omit keyboard hardware and
+display. The old 224 ms outlier crossed multiple host stages. Use the
+matching pose and camera sequences and retained timing windows to
+diagnose any recurrence. No change to FPS settings is required.
 
 The [live TNT checks](GAMEPLAY_SESSION.md#live-tnt-chain-checks) cleared
 10, 20 and 30 charges, including 30 on the slope after a long trip.

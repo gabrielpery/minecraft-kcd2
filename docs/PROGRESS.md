@@ -16,6 +16,26 @@ room for the offline build but insufficient headroom for full parallel
 startup, Play can prepare the client early. Opening the save still requires
 the launcher, the KCD2 process and the fresh player release to agree.
 The guest checks both process identities through the first input handoff.
+It keeps checking the launcher during active play. A clean shutdown on
+launcher loss now permits recovery of a leftover HUD activation before
+expiry. The launcher compares the two handoff files, the exact game,
+launcher and client identities, both copies of the activation and the
+world, shutdown, cleanup and exit records. Only after the three processes
+are gone can it archive that file. A live or unverified session stays intact.
+
+The automatic two-game check opened a fresh disposable world, saved it
+and reopened it after restarting KCD2. Both launches activated with zero
+input events. The native compositor recorded 1,711 frames on the first
+launch and 1,481 on the return. Both restored the KCD2 HUD and equipment
+icons. A separate check ended the actual disposable launcher process
+five seconds into active play. Minecraft recorded `launcher_closed`,
+released controls and saved all dimensions. The helper reported a clean
+exit within 1.67 seconds. The normal Play command recognized the matching
+interruption while KCD2 was open and waited for that process to close.
+It then archived the exact activation and reopened the same Minecraft
+world in a fresh development game. The compositor recorded 1,101 frames
+with no startup keypress. Saving restored both HUD and equipment panels.
+These checks used test instances. They did not require physical input.
 
 The four-launch `Test-GameplayPersistence.ps1 -PreloadCheck` passed with
 real Minecraft. Cancellation before release preserved all 20 saved files.
@@ -30,8 +50,11 @@ fresh movement key. The wake carries no input. The render thread checks
 the queued edge, screen, player and session before changing its deadline.
 The first two waits can run at 240 Hz during the first 8.33 ms. The same
 eight-frame, 64 ms limit and 300 ms cooldown apply. A stationary start
-can advance one client tick up to 31.25 ms, repaid from subsequent frames.
-The integrated server stays at 20 ticks per second.
+can advance one client tick up to 37.5 ms. The clock returns the full
+advance over up to six ticks. The integrated server stays at 20 ticks per
+second. For a confirmed step, a fresh first-person view moving in the
+right direction can shorten one of the remaining waits in that same
+eight-frame budget. Camera validation stays on the render thread.
 
 Two 48-start `Test-GameplayMovement.ps1 -MeasureStarts` runs each reached
 actual server movement in 1 ms median, 13 ms p95 and 15 ms maximum.
@@ -51,6 +74,36 @@ prior views and up to six following views for each of the first 64 starts.
 The timestamps include pose polling, camera dispatch, HTTP completion,
 receipt parsing and publication. The corresponding pose and view sequences
 distinguish a slow reply from waiting for a later camera update.
+
+### Walking and flight verification
+
+The final four courses completed 48 timed starts each. Across 192 starts,
+the median fell from 40.224 to 30.144 ms and p95 from 60.388 to 40.569 ms.
+The slowest was 78.763 ms. The clock starts at a scripted movement edge
+and ends when a Minecraft frame sees the changed KCD2 camera. It excludes
+the keyboard and final monitor presentation. Background load varied.
+
+The median time to Minecraft movement fell from 11.003 to 5.988 ms.
+After the camera reply reached Minecraft, the median wait for its next
+frame fell from 3.888 to 0.295 ms. At the other end the host can recheck
+one newly arrived step right before sending a camera query. Only an unsent
+read-only query can yield, once per view. The full checks run again before
+it sends anything. The four courses recorded 22,074 direct camera replies,
+no skipped timeouts, no stalled starts and no unpaid timing advance.
+Each landed, released the controls and restored the camera.
+
+An earlier course stopped during Creative flight after an overwritten
+pose. A recorded 12-pose regression covers the failure. When one pose is
+missing, three consistent level steps can use previously unused time
+within the existing Creative speed limit. They consume the credit once.
+The descent check can also retain one unsupported falling observation
+when the server reports ground contact early.
+
+Two later attempts at a shifted starting spot hit scenery before any timed
+input. The circuit check can now try seven headings to find bare terrain.
+It stops before testing movement if the view stays blocked. The final
+course from the development spawn found terrain on the first try,
+operated the lamp and oak button and flew 553 m out and back.
 
 ## Play startup, walking response and TNT cleanup
 

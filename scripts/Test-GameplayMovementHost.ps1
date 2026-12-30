@@ -307,13 +307,19 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
                 [void]$writer.Set();[void]$camera.Set()
                 Require (!$wake.WaitForCamera($camera,2) -and !$camera.WaitOne(0)) 'A ready camera was delayed behind a stride.'
                 Require ($wake.WaitForCamera($camera,2) -and !$wake.TryTake()) 'The simultaneous stride was lost or replayed.'
+                Require (!$wake.TryRecheck(7)) 'An empty stride signal postponed a camera.'
+                [void]$writer.Set()
+                Require ($wake.TryRecheck(7)) 'A late first step could not join the due camera.'
+                [void]$writer.Set()
+                Require (!$wake.TryRecheck(7) -and !$wake.TryRecheck(6) -and $wake.TryRecheck(8)) 'Duplicate or older camera recheck consumed a second event.'
                 $cts.Cancel();[void]$writer.Set();[void]$camera.Set()
+                Require (!$wake.TryRecheck(9)) 'A cancelled worker repeated its pose pass.'
                 Require (!$wake.WaitForCamera($camera,2) -and $camera.WaitOne(0)) 'A cancellation consumed the waiting camera.'
                 $wake.Wait(25)
                 Require (!$wake.TryTake() -and $writer.WaitOne(0)) 'Camera wait consumed a stride after cancellation.'
                 $counts=$wake.Counters()
-                Require ($counts.wakes -eq 3 -and $counts.timeouts -eq 1 -and $counts.cameraInterrupts -eq 1) 'Stride probes changed idle timeout or cancellation accounting.'
-                $passed+=6
+                Require ($counts.wakes -eq 5 -and $counts.rechecks -eq 2 -and $counts.timeouts -eq 1 -and $counts.cameraInterrupts -eq 1) 'Stride probes changed idle timeout or cancellation accounting.'
+                $passed+=10
             }finally{$camera.Dispose()}
         }finally{if($writer){$writer.Dispose()};$wake.Dispose();$cts.Dispose()}
         Refuses {[Threading.EventWaitHandle]::OpenExisting($name)}
@@ -960,6 +966,14 @@ function Wait-GameplayMovementTick($Cancellation,[int]$Milliseconds){
     & $script:originalWait $Cancellation $Milliseconds
 }
 function Assert-MineComeProbeContext($Context){
+    if($WorldBlocks -and $Context.LateStart -and $Shared.ContainsKey('LateReserved') -and !$Shared.ContainsKey('LatePost') -and
+       $request.Command.Contains('GameplayMovementSample(') -and !$request.Command.Contains('GameplayMovementPose(')){
+        # The real stride arrives after the normal pose poll and during
+        # the final identity gate. No HTTP bytes have left the worker.
+        $writer=[Threading.EventWaitHandle]::OpenExisting('Local\MineComeFirstStride_'+$Identity.Run)
+        try{[void]$writer.Set()}finally{$writer.Dispose()}
+        $Shared['LatePost']=$viewSequence
+    }
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct_pose_expiry' -and $Shared.ContainsKey('ExpectedTimeout') -and
        $request.Command.Contains('GameplayMovementSample(') -and $request.Command.Contains('GameplayMovementPose(')){
         # Age the pose after the receipt check while the request remains
@@ -1022,6 +1036,12 @@ function Read-GameplayMovementPose {
     }
     if($Exchange -and $Exchange.Counters().published -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses){
         $Shared['FixtureCancel'].Cancel()
+    }
+    if($WorldBlocks -and $Context.LateStart -and $Shared.ContainsKey('StartPose') -and !$Shared.ContainsKey('LatePost')){
+        # Keep the new pose pending in the producer until dispatch, then
+        # let the worker read it through the regular validator.
+        $Shared['LateReserved']=$viewSequence+1
+        return
     }
     $pose=& $script:originalPoseRead @args
     if($WorldBlocks -and $Context.ReadyStride -and $pendingViewRequest -and $pendingViewRequest.Sequence -eq 2){
@@ -1522,6 +1542,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='direct_stride';Memory=$true;StrideLog=$true},
         @{Perspective=0;Fault='direct_start';Memory=$true},@{Perspective=0;Fault='direct_start'},
         @{Perspective=0;Fault='direct_start';Memory=$true;SoloStart=$true},
+        @{Perspective=0;Fault='direct_start';Memory=$true;LateStart=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
         @{Perspective=0;Fault='direct_memory';Memory=$true;FailUnpaired=$true},
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
@@ -1573,7 +1594,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');LateStart=$case.ContainsKey('LateStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
@@ -1614,6 +1635,12 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $solo=@($commands|Where-Object {$_ -match "GameplayMovementPose\('[a-f0-9]+',\d+,[^)]*,1\.62,false,nil,\d+\)"})
             Require ($tag -gt 0 -and $starts.Count+$solo.Count -eq [int]($null -ne $exchange)) "Wrong first step count on $tag"
             if($context.SoloStart){Require ($solo.Count -eq 1) 'An immediate start waited for a camera.'}
+            if($context.LateStart){
+                $reserved=$shared['LateReserved']
+                Require ($s.ViewTiming.PoseWake.rechecks -eq 1 -and $reserved -eq $shared['LatePost'] -and
+                    $starts.Count -eq 1 -and $starts[0].Contains("GameplayMovementSample('$($identity.Run)',$reserved,true,$tag)") -and
+                    @($commands|Where-Object {$_.Contains("GameplayMovementSample('$($identity.Run)',$reserved,")}).Count -eq 1) 'A late stride lost, replayed or renumbered its camera.'
+            }
             if($solo.Count){
                 Require ($context.SoloStart -and $solo[0].Contains("GameplayMovementPose('$($identity.Run)',$tag,") -and
                     $solo[0].Contains(",false,nil,$tag)") -and !$solo[0].Contains('GameplayMovementSample(')) 'Unexpected unpaired start.'

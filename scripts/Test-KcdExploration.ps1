@@ -35,11 +35,29 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  $done=Join-Path $Directory 'travel-circuit.done'
  $end=[DateTime]::UtcNow.AddSeconds(19)
  $targetIndex=0
- Assert-MineComeProbeContext $Probe
- # Aim nearer than the far slope. At -30 degrees the terrain can
- # drop out of the 4.5 m ray after a previous trip. The guest still
- # requires a measured terrain hit and the real camera for every click.
- Invoke-MineComeProbeConsole $Probe '#player.actor:PlayerSetViewAngles({x=math.rad(-38),y=0,z=math.rad(-12)})'|Out-Null
+ # Repeat trips shift the starting column. The first northerly ray
+ # can now hit scenery instead of terrain. Only change the view while
+ # that ray is obstructed. Never supply a hit, click or move the player.
+ $aimPath=Join-Path $Directory 'gameplay-aim.json'
+ $chosen=$false
+ :surface foreach($yawDegrees in -12,12,0,-23,23,-6,6){
+    Assert-MineComeProbeContext $Probe
+    $sent=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Invoke-MineComeProbeConsole $Probe "#player.actor:PlayerSetViewAngles({x=math.rad(-38),y=0,z=math.rad($yawDegrees)})"|Out-Null
+    for($n=0;$n -lt 4;$n++){
+        Start-Sleep -Milliseconds 65
+        $v=Read-GameplayAimSnapshot $aimPath -LiveRun $Run
+        if($v.run -cne $Run -or $v.perspective -ne 0){throw 'Unexpected circuit terrain camera identity.'}
+        if($v.utc_ms -le $sent -or !$v.known -or $v.direction.y -lt .65 -or $v.direction.z -gt -.3){continue}
+        if($v.terrain_hit){
+            Write-Output "KCD_CIRCUIT_TERRAIN yaw=$yawDegrees ray=$($v.seq)"
+            $chosen=$true
+            break surface
+        }
+    }
+    if(Test-Path -LiteralPath (Join-Path $Directory 'travel-lamp.json')){$chosen=$true;break}
+ }
+ if(!$chosen){throw 'No unobstructed terrain in the tested circuit views.'}
  while([DateTime]::UtcNow -lt $end){
     if((Test-Path -LiteralPath $done) -and (Get-Item $done).Length -eq 32){
         if($targetIndex -ne $targets.Count -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}

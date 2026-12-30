@@ -11,7 +11,8 @@ foreach($line in @('',"test $closed",$closed.Replace('WM_CLOSE','other'),$closed
 $client='java.exe "-Dminecome.gameplay=true" -Dminecome.gameplayHiddenStart=true'
 $standalone="$client -Dminecome.gameplayStandalone=true"
 Require ($null -eq (Get-MineComePlayClientConflict -CommandLines @())) 'No client reported a conflict.'
-Require ((Get-MineComePlayClientConflict $client) -match 'F8') 'Hidden Play client lost its stop instructions.'
+$conflict=Get-MineComePlayClientConflict $client
+Require ($conflict -match 'starts automatically' -and $conflict -match 'F8 saves and stops') 'A second launcher must never suggest F8 to start the HUD.'
 Require ((Get-MineComePlayClientConflict $standalone) -match 'standalone') 'Standalone guest sent to KCD2.'
 foreach($check in @(
  "$standalone -Dminecome.gameplayFixture=redstone-resume",

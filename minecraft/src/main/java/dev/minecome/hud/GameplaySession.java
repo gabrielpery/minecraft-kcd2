@@ -380,7 +380,8 @@ public final class GameplaySession {
     // Only the GLFW event queue crosses threads. All input and game state
     // stays on the render thread. https://www.glfw.org/docs/3.4/group__window.html
     private final GameplayStepClock.FrameWake walkWake=new GameplayStepClock.FrameWake(GLFW::glfwPostEmptyEvent);
-    private long shorterWaits;
+    private final GameplayWalkReadback walkReadback=new GameplayWalkReadback(GLFW::glfwPostEmptyEvent);
+    private long shorterWaits,shorterReadbacks;
     private boolean canPaceWalk(MinecraftClient client){
         return targetFps==GameplayCaptureCadence.RENDER_FPS&&(!standalone||fixtureMode.equals("walking-starts"))&&
                 worldBlocksMode&&movement!=null&&windowHideVerified&&owns(client)&&
@@ -395,11 +396,22 @@ public final class GameplaySession {
         if(s.input!=null||s.movementFixture!=null)s.walkWake.begin();
         int next=s.movement.walkFrameLimit(client,limit,s.queuedWalk(client));
         if(next!=limit)s.walkWake.end();
+        if(next==120&&s.aimReader!=null)
+            s.walkReadback.begin(s.movement.acceptedStep(),s.nativeView.current(),System.nanoTime());
         return next;
     }
     public static double walkDeadline(double deadline){
         var s=active;
-        if(s==null||!s.walkWake.claim())return deadline;
+        if(s==null)return deadline;
+        if(s.walkReadback.waiting()){
+            if(s.canPaceWalk(MinecraftClient.getInstance())&&s.aimReader!=null&&
+                    s.walkReadback.claim(s.aimReader.worldSample(),System.nanoTime())){
+                s.shorterReadbacks++;
+                return deadline-(1.0/120-1.0/240);
+            }
+            return deadline;
+        }
+        if(!s.walkWake.claim())return deadline;
         var client=MinecraftClient.getInstance();
         if(!s.canPaceWalk(client))return deadline;
         long edge=s.queuedWalk(client);
@@ -412,7 +424,10 @@ public final class GameplaySession {
     }
     public static void endWalkWait(){
         var s=active;
-        if(s!=null)s.walkWake.end();
+        if(s!=null){
+            s.walkWake.end();
+            if(s.walkReadback.waiting())s.walkReadback.end();
+        }
     }
 
     /** The render clock can see a queued press before START_CLIENT_TICK.
@@ -644,12 +659,15 @@ public final class GameplaySession {
     private void tick(MinecraftClient client){
         try{
             if(stopping){finishStop(client);return;}
-            // A save that has begun opening must reach the ordinary server
-            // disconnect path. Check both owners again before publishing a
-            // single frame, then until the native input handoff succeeds.
+            // Once opening, reach the normal save path before checking either
+            // process. After input handoff the game supplies a heartbeat, but
+            // the terminal still owns the bridge for the whole session.
             if(preload==null||!opening||ready){
                 if(Files.exists(stopFile)){requestStop(client,"stop_requested",null);return;}
-                if(preload!=null)preload.checkOwners(System.nanoTime(),false);
+                if(preload!=null){
+                    if(inputArmedSeen)preload.checkLauncher(System.nanoTime());
+                    else preload.checkOwners(System.nanoTime(),false);
+                }
             }
             if(System.currentTimeMillis()>=identity.expiresUtcMs()){requestStop(client,"session_expired",null);return;}
             if(!opening){
@@ -685,7 +703,7 @@ public final class GameplaySession {
                         if(nativeCombatCheck)nativeCombatFixture=new GameplayNativeCombatFixture(combat,blocks,movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(incomingCombatCheck)incomingCombatFixture=new GameplayIncomingCombatFixture(combat,movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"incoming_combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeRespawnCheck||fixtureMode.startsWith("respawn"))respawnFixture=new GameplayRespawnFixture(nativeRespawnCheck?"respawn-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"respawn_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
-                        if(!standalone)aimReader=new GameplayAimReader(directory.getParent(),wire,movement.surface(),save.id().toString(),worldBlocksMode);
+                        if(!standalone)aimReader=new GameplayAimReader(directory.getParent(),wire,movement.surface(),save.id().toString(),worldBlocksMode,walkReadback::arrived);
                         if(nativeWalkingCheck)nativeWalkingFixture=new GameplayNativeWalkingFixture(movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_walking_check_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(chainSize==0&&(nativeTntCheck||fixtureMode.startsWith("tnt")))tntFixture=new GameplayTntFixture(nativeTntCombatCheck?"tnt-combat-native":nativeTntCheck?"tnt-native":fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"tnt_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeFurnaceCheck||fixtureMode.startsWith("furnace"))furnaceFixture=new GameplayFurnaceFixture(nativeFurnaceCheck?"furnace-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"furnace_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
@@ -909,8 +927,9 @@ public final class GameplaySession {
             if(movementFixture!=null&&!stopping)movementFixture.tick(client);
             if(fixture!=null&&output.isReady()&&output.publishedFrames()>0&&!stopping)fixture.tick(client);
         }catch(GameplayPreload.Closed closed){
-            LOG.info("MINECOME_STARTUP_CANCELLED run={} reason={}",identity.run(),closed.getMessage());
-            requestStop(client,"play_cancelled",null);
+            if(inputArmedSeen)LOG.info("MINECOME_LAUNCHER_CLOSED run={} saving active world",identity.run());
+            else LOG.info("MINECOME_STARTUP_CANCELLED run={} reason={}",identity.run(),closed.getMessage());
+            requestStop(client,inputArmedSeen?"launcher_closed":"play_cancelled",null);
         }catch(Exception e){requestStop(client,"failure",e.toString());}
     }
 
@@ -1016,7 +1035,6 @@ public final class GameplaySession {
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
             if(now-output.lastPublishedAt()>250_000_000L)throw new IllegalStateException("Gameplay HUD publication stale");
             if(!inputArmedSeen){
-                preload=null;
                 inputArmedSeen=true;controlsAt=now;
                 if(startupHint)LOG.info("MINECOME_CONTROLS_ACTIVE run={}",identity.run());
             }
@@ -1616,12 +1634,14 @@ public final class GameplaySession {
             e.addProperty("focused_before_hide",clientFocusedBeforeHide);
             e.addProperty("owned_window_hidden",windowHideVerified);e.addProperty("focus_loss_callbacks_after_hide",focusLossCallbacksAfterHide);
             e.addProperty("shorter_start_waits",shorterWaits);
+            e.addProperty("shorter_readback_waits",shorterReadbacks);
             e.addProperty("desktop_swaps_skipped",desktopSwapsSkipped);
             if(windowCleanup!=null)e.add("window_cleanup",windowCleanup.deepCopy());
         }
         e.addProperty("combat_enabled",combatMode);if(combat!=null)e.add("combat",combat.evidence(client));
         if(input!=null){e.add("input",input.diagnostics());e.addProperty("input_cleanup_complete",input.cleanupComplete());}
         if(fixtureResult!=null)e.add("fixture",fixtureResult.deepCopy());
+        else if(stopping&&travelCheck!=null)e.add("interrupted_travel",travelCheck.interrupted());
         var capture=readback.diagnostics();
         if(captureCadence!=null&&captureCadence.renderPaced()){
             capture.addProperty("render_paced_fps_limit",targetFps);
@@ -1646,6 +1666,7 @@ public final class GameplaySession {
         if(stopping)return;stopReason=reason;failure=problem;
         audio.suspend(client);
         walkWake.end();
+        walkReadback.end();
         if(nativeWalkingFixture!=null)nativeWalkingFixture.close();
         if(incomingCombatFixture!=null)incomingCombatFixture.close();
         // End the host pose lease before draining asynchronous collision/input

@@ -487,7 +487,7 @@ function Get-GameplayMovementWorker {
         $recentPoses=[Collections.Generic.Queue[object]]::new(12)
         $lastMount=$null
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
-        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false
+        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false;RecheckStride=$false
                 LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
@@ -588,7 +588,9 @@ function Get-GameplayMovementWorker {
                 MaxRequestPathLength=$wire.MaxRequestPathLength;LastDispatch=$wire.LastDispatch
                 ViewTiming=$viewTiming;Begin=$begin;Terminal=$terminal;LastView=$latestView
                 LastDisplacements=if($Stopped){@($recentPoses|ForEach-Object {
-                    [pscustomobject]@{Seq=$_.seq;SourceMs=$_.source_ms;Utc=$_.utc_ms;X=$_.position.x;Y=$_.position.y;Z=$_.position.z}
+                    [pscustomobject]@{Seq=$_.seq;SourceMs=$_.source_ms;Utc=$_.utc_ms;X=$_.position.x;Y=$_.position.y;Z=$_.position.z
+                        Falling=[bool]($_.PSObject.Properties['falling'] -and $_.falling)
+                        Gliding=[bool]($_.PSObject.Properties['gliding'] -and $_.gliding)}
                 })}else{$null}
                 Hud=$(if($HideNativeVitals){[pscustomobject]$hud}else{$null})
                 Blocks=$reports.Blocks;Terrain=$reports.Terrain;Combat=$reports.Combat
@@ -655,6 +657,17 @@ function Get-GameplayMovementWorker {
                        $stopwatch.Elapsed.TotalMilliseconds -ge $limit){throw 'Gameplay host identity expired.'}
                     if($pendingViewRequest -and !$pendingViewRequest.Receipt -and
                        $stopwatch.Elapsed.TotalMilliseconds -ge $pendingViewRequest.DeadlineAt){throw 'Native gameplay camera acknowledgement expired.'}
+                    # A first stride can arrive while a read-only request is
+                    # encoded and checked. Yield at most once, before sending
+                    # any bytes or changing the actual dispatch clock. Never
+                    # defer a pose, another command or a pending response.
+                    if($ViewCall -and $Bodies.Count -eq 1 -and $requests.Count -eq 1 -and
+                       $stepCadence -and $poseSignal -and !$pendingViewRequest -and
+                       $viewTiming.DirectReplies -and $sampleAt-$previousViewAt -ge 20 -and
+                       $poseSignal.TryRecheck($viewSequence)){
+                        $wire.RecheckStride=$true
+                        return
+                    }
                 }
                 $wire.RequestCount++
                 $wire.MaxRequestPathLength=[Math]::Max($wire.MaxRequestPathLength,$request.PathAndQuery.Length)
@@ -1162,6 +1175,7 @@ function Get-GameplayMovementWorker {
                     $aimArgument=if($BlocksState -or $WorldBlocks){',true'}else{''}
                     if($leadStart){$aimArgument+=",$([long]$pose.seq)"}
                     $viewCall="MineCome.GameplayMovementSample('$run',$viewSequence$aimArgument)"
+                    $previousViewAt=$wire.LastViewAt
                     $parts.Add((RejectWrapper $viewCall));$wire.LastViewAt=$elapsed
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
@@ -1170,6 +1184,13 @@ function Get-GameplayMovementWorker {
                         $startView,$pose.seq,$posePollUtc,$viewSequence)}
                     Send $parts.ToArray() $viewCall
                     if($wire.DispatchCancelled){break}
+                    if($wire.RecheckStride){
+                        # The reserved query was never sent. Reuse its ID and
+                        # resume the full validation path, including expiry.
+                        $wire.RecheckStride=$false;$wire.Timing=$null
+                        $viewSequence--;$wire.LastViewAt=$previousViewAt
+                        continue movementPass
+                    }
                     if($pose){
                         if($recentPoses.Count -eq 12){$null=$recentPoses.Dequeue()}
                         $recentPoses.Enqueue($pose)

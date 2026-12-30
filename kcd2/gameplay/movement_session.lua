@@ -657,12 +657,23 @@ function MineCome.GameplayMovementCheck(run,ok,why)
  if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end
  System.LogAlways('[MineComeGameplayMovement] {"schema":1,"run":"'..run..'","event":"rejected","result":"'..why..'"}')
 end
+-- A missing observation can combine three server steps, including one
+-- already owed after a duplicate. Only spend that time for a continuation
+-- of the previous level stride. No per-packet tolerance or remaining credit.
+local function coalesced_stride(last,target,d,elapsed,credit,speed)
+ local origin=last.stride_origin
+ if not origin or credit<=0 or elapsed<90 or elapsed>150 or
+    d>speed*math.min(150,elapsed+credit)*.001 or math.abs(target.z-last.target.z)>.001 then return false end
+ local dx=target.x-last.target.x-3*(last.target.x-origin.x)
+ local dy=target.y-last.target.y-3*(last.target.y-origin.y)
+ return dx*dx+dy*dy<=.01
+end
 -- Vanilla advances in 50 ms ticks. A server observation can repeat the
 -- previous position while the next one contains two accepted moves. Keep at
--- most one unused tick from the immediately preceding interval. Consume it
+-- most one unused tick from the preceding intervals. Consume it
 -- once. Do not pool the fixed tolerance, bank idle time, carry credit over
 -- lifecycle changes or change a diagnostic profile's speed checks.
-local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,riptide,mount,mount_change)
+local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,riptide,mount,mount_change,requested_mode)
  local last=p.latest
  local elapsed=source_ms-last.source_ms
  local d=distance(target,last.target)
@@ -681,9 +692,8 @@ local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,ri
  local speed=rapid and 80 or p.max_speed
  local spent=d*1000/speed
  local buffered=p.flight and p.allow_perspective and not p.lifecycle and not lifecycle and (riptide==true)==last.riptide
- -- The latest-only file may coalesce a full tick. Across that interval
- -- preserve any unspent time for the next observation without raising
- -- this gap's displacement limit. A sequence gap alone grants no credit.
+ -- An overwritten observation can preserve unspent credit. Only the
+ -- bounded steady-stride case below may use it in the gap itself.
  local credit=buffered and (gliding==true)==last.gliding and (last.spare or 0) or 0
  local extra=elapsed<90 and credit or 0
  local carry=seq>last.seq+1 and elapsed<=150 and credit or extra
@@ -697,6 +707,9 @@ local function motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,ri
   ok=d<=.5+80*budget and lateral<=.5+p.max_speed*budget
   spent=math.max(lateral*1000/p.max_speed,d*1000/80)
  end
+ if not ok and buffered and not rapid and not falling and not last.falling and not mount and
+    requested_mode==p.requested_mode and seq==last.seq+2 and
+    coalesced_stride(last,target,d,elapsed,credit,speed) then return true,0,true end
  local spare=0
  -- A duplicate, one normal step and a double step may land across
  -- three observations. Carry only unspent time through the middle
@@ -824,7 +837,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  end
  local spare=0
  if not reason and not relocate and p.latest then
-  local ok,remaining,used=motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,riptide,mount,mount_change)
+  local ok,remaining,used=motion_window(p,target,seq,source_ms,lifecycle,gliding,falling,riptide,mount,mount_change,requested_mode)
   if not ok then reason='source_velocity_invalid'
   elseif used then p.batched_steps=(p.batched_steps or 0)+1 end
   spare=remaining
@@ -918,7 +931,16 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    scan_z=target.z+math.max(-1.5,math.min(1.5,(target.z-p.latest.target.z)*150/dt))
   end
  end
- p.latest={seq=seq,source_ms=source_ms,target=copy(target),scan_z=scan_z,received=t,first=first,camera_generation=camera_generation,
+ -- Retain only a position, never a chain of earlier observations. A
+ -- duplicate, cadence gap or change of state breaks the run.
+ local stride_origin
+ if ordinary and p.flight and not hold and not mount and not gliding and not riptide and
+    not falling and not p.latest.falling and seq==p.latest.seq+1 and
+    math.abs(target.z-p.latest.target.z)<=.001 and
+    math.abs(source_ms-p.latest.source_ms-50)<=20 then
+  stride_origin=p.latest.target
+ end
+ p.latest={seq=seq,stride_origin=stride_origin,source_ms=source_ms,target=copy(target),scan_z=scan_z,received=t,first=first,camera_generation=camera_generation,
   gliding=gliding==true,riptide=riptide==true,minecart=minecart==true,horse=horse==true,boat=boat==true,
   falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end

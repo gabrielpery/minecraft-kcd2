@@ -69,6 +69,69 @@ try{
   [IO.File]::WriteAllText($path,[IO.File]::ReadAllText($path).Replace([string]$expiry,[string]$future))
  }
  Assert-Preserved 'unexpired arm'
+ # A closed terminal can leave an activation with most of its 24 hours
+ # remaining. Require complete, matching Play, Java and producer receipts.
+ $launcherStart=[DateTime]::UtcNow.AddHours(-4).ToFileTimeUtc().ToString()
+ $release="MineComePlay1 $run 789-$launcherStart 123-$targetStart"
+ $worldRelease=Join-Path $dir 'play-world.ready'
+ $readyRelease=Join-Path $dir 'play-resources.ready'
+ $notice=Join-Path $dir 'gameplay-stopping.json'
+ $interrupted=$session+@{scripted_world=$false;input_armed_seen=$true;controls_released=$true;stop_reason='launcher_closed'}
+ $closing=@{schema=1;kind='minecome_gameplay_stopping_v1';run=$run;reason='launcher_closed'}
+ Write-Receipt $sessionPath $interrupted
+ [IO.File]::WriteAllText($worldRelease,$release)
+ [IO.File]::WriteAllText($readyRelease,$release)
+ Assert-Preserved 'interruption with missing stop notice'
+ Write-Receipt $notice $closing
+ $reopen=Get-MineComeExpiredPlayArm $instance 'trosecko'
+ if(!$reopen.Interrupted -or $reopen.Launcher -ne 789 -or $reopen.TargetStart -cne $targetStart){throw 'Wrong interrupted Play identity.'}
+ [IO.File]::WriteAllText($readyRelease,$release+' ')
+ Assert-Preserved 'mismatched handoff'
+ foreach($malformed in @($release.Replace($launcherStart,$producerStart),$release.Replace('789-','456-'),$release.Replace('123-','124-'))){
+  foreach($path in @($worldRelease,$readyRelease)){[IO.File]::WriteAllText($path,$malformed)}
+  Assert-Preserved 'wrong launcher, producer or target identity'
+ }
+ foreach($path in @($worldRelease,$readyRelease)){[IO.File]::WriteAllText($path,$release)}
+ foreach($field in 'controls_released','input_armed_seen','scripted_world'){
+  $bad=$interrupted.Clone();$bad[$field]=!$bad[$field];Write-Receipt $sessionPath $bad
+  Assert-Preserved "interrupted Play with wrong $field"
+ }
+ Write-Receipt $sessionPath $interrupted
+ foreach($p in @(@{Id=789;ProcessName='pwsh'},@{Id=456;ProcessName='java'},@{Id=121;ProcessName='KingdomCome'},@{Id=123;ProcessName='other'})){
+  $script:processList=@($p);Assert-Preserved 'live launcher, client or other game'
+  $blocked=$false
+  try{$null=Get-MineComeExpiredPlayArm $instance 'trosecko' -InspectInterrupted}catch{$blocked=$true}
+  if(!$blocked){throw 'Inspection accepted an unrelated or live owner.'}
+ }
+ $script:processList=@(@{Id=123;ProcessName='KingdomCome'})
+ # Reproduce a second Play launch in the gap after Java exits but before
+ # the helper has written the final receipt. Never accept an empty file.
+ [IO.File]::WriteAllText($exitPath,'')
+ Assert-Preserved 'incomplete helper exit'
+ $started=[Threading.ManualResetEventSlim]::new($false)
+ $job=Start-ThreadJob -ArgumentList $exitPath,$run,$started -ScriptBlock {
+  param($file,$id,$signal)
+  $signal.Set()
+  Start-Sleep -Milliseconds 300
+  [IO.File]::WriteAllText($file,(@{run=$id;exit_code=0}|ConvertTo-Json -Compress))
+ }
+ try{
+  if(!$started.Wait(10000)){throw 'Delayed exit writer did not start.'}
+  $waiting=Get-MineComeExpiredPlayArm $instance 'trosecko' -InspectInterrupted
+  $null=Receive-Job -Job $job -Wait -ErrorAction Stop
+ }finally{
+  Remove-Job -Job $job -Force;$started.Dispose()
+ }
+ if($waiting.Hash -cne $reopen.Hash){throw 'Live game inspection lost the earlier activation.'}
+ Assert-Preserved 'matching KCD2 still in use' $waiting.Hash
+ $script:processList=@()
+ $closing.reason='play_cancelled';Write-Receipt $notice $closing
+ Assert-Preserved 'inconsistent stop reason'
+ $interrupted.stop_reason='play_cancelled';$interrupted.input_armed_seen=$false;Write-Receipt $sessionPath $interrupted
+ $recovered=Move-MineComeExpiredPlayArm $instance 'trosecko' $waiting.Hash
+ if($recovered -cne $archive -or [IO.File]::Exists($arm) -or (Get-MineComeGameplayHash $archive) -cne $waiting.Hash){throw 'Cancelled activation archive differs.'}
+ [IO.File]::Move($recovered,$arm)
+ Write-Receipt $sessionPath $session
  foreach($path in @($arm,$copy,$readyPath,$resultPath)){
   [IO.File]::WriteAllText($path,[IO.File]::ReadAllText($path).Replace([string]$future,[string]$expiry))
  }
@@ -95,7 +158,7 @@ try{
  if($dest -cne $archive -or [IO.File]::Exists($arm) -or [IO.File]::ReadAllText($archive) -cne $text -or [IO.File]::ReadAllText($copy) -cne $text){throw 'Exact archive or saved evidence differs.'}
  if($null -ne (Move-MineComeExpiredPlayArm)){throw 'Repeated recovery changed an unarmed install.'}
  Assert-MineComeGameplayNoArms $binPath
- Write-Output 'PASS Play expired activation archival, evidence ownership, stale PID, unlinked paths, preflight and preservation cases.'
+ Write-Output 'PASS Play interrupted and expired activation archival, evidence ownership, stale PID, unlinked paths, preflight and preservation cases.'
 }finally{
  $resolved=Resolve-MineComeGameplayPath $fixture
  if([IO.Path]::GetDirectoryName($resolved) -ine $fixtureParent -or [IO.Path]::GetFileName($resolved) -cne $fixtureName){throw 'Unexpected test directory.'}
