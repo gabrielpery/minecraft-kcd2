@@ -26,12 +26,13 @@ connected worlds. The ray to each secondary must exclude the actor
 first. The other exclusion slot can still hit its body. Local details
 are in `runtime/evidence/sword-sweep-20261230-1444/RESULTS.md`.
 
-[Projectile timing](PROGRESS.md#projectile-handoff-and-landing-pixels)
-and [late replies](PROGRESS.md#drawing-arrows-through-a-late-reply)
-passed the connected crossbow and Piercing scenarios. The latest
-crossbow run drew 21 samples during seven missed follow-up polls.
-The standalone delay test and limits are in
-`runtime/evidence/confirmed-motion-20261230-1435/RESULTS.md`.
+[Projectile replies](PROGRESS.md#timing-projectile-replies) use one
+strict decoder across XML and the log. Compare the first request with
+the most recent 48, matching by sequence. Grouped arrows share a
+publication time. Both latest crossbow runs had zero waits after launch.
+The first flight tick can still wait for KCD2. Preserve the
+[late-reply fallback](PROGRESS.md#drawing-arrows-through-a-late-reply)
+for busy frames. See `runtime/evidence/flight-reply-20261230-1540/TIMING.md`.
 
 [Connected minecart travel](PROGRESS.md#riding-a-minecart-in-kcd2)
 passed. The two-game test checks boarding, a 3.01 m powered ride,
@@ -100,15 +101,11 @@ regression covers a 1.397 m native head after landing. The passing
 live repeat settled at 1.606 m without the correction.
 
 Ordinary Play uses the shared projectile channel. Compare
-`Combat.Projectiles.Timing.Recent` in `host-movement.json` with
-`combat.projectiles.recent_traces` in `gameplay-session.json`. Sort by
-sequence and distinguish the first tick at launch from in-flight delays.
-The [latest combined check](PROGRESS.md#multishot-timing-during-the-combined-combat-run)
-recorded three launch waits and zero later waits across 47 Multishot
-traces. An earlier comparison missed seven in-flight polls. Compare
-individual traces with grouped message counts and check
-`ViewTiming.SplitVolleyRequests` for URL splits. Never extrapolate
-through an unconfirmed segment or retry an impact.
+`Combat.Projectiles.Timing.First` and `Timing.Recent` in `host-movement.json`
+with `combat.projectiles.recent_traces` in `gameplay-session.json`.
+`BlockedByPriorMs` is part of `QueuedMs`. Add queue, HTTP, receipt and
+publication once. Check `ViewTiming.SplitVolleyRequests` for URL splits.
+Never extrapolate through an unconfirmed segment or retry an impact.
 
 [Offhand tridents](PROGRESS.md#offhand-tridents) passed an offhand
 Riptide contact in a Minecraft pool and a connected Loyalty throw

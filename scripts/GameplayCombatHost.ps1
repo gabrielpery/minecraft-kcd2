@@ -372,9 +372,9 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
 # reply. The original request, deadline and damage grant stay unchanged.
 function Receive-GameplayDirectCombatReply($Stream,[string]$Path,[bool]$Projectile){
     if($Stream.LogReplies -or (!$Stream.Pending -and !($Stream.Stopped -and $Stream.AbandonedRequest -and !$Stream.AbandonedReceipt))){return}
-    $text=[MineCome.Probes.GameplayCameraReply]::ReadCombat($Path,$Stream.LastDirectText)
-    if(!$text){return}
-    $receipt=ConvertFrom-Json -InputObject $text -Depth 6
+    $text=[MineCome.Probes.GameplayCameraReply]::Read($Path)
+    if(!$text -or $text.Equals($Stream.LastDirectText)){return}
+    $receipt=[MineCome.Probes.GameplayCameraReply]::DecodeCombat($text)
     $expected=if($Stream.Pending){$Stream.Pending}else{$Stream.AbandonedRequest}
     if($receipt.seq -ne $expected.seq){throw 'Direct combat acknowledgement sequence differs.'}
     $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()

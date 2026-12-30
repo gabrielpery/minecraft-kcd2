@@ -5,8 +5,7 @@ if(-not ('MineCome.Probes.GameplayProjectileFields' -as [type])){
     Add-Type -Path (Join-Path $PSScriptRoot 'GameplayBridgeFiles.cs')
 }
 function Assert-GameplayProjectilePoint($Point){
-    Assert-GameplayCombatKeys $Point @('x','y','z')
-    foreach($axis in @('x','y','z')){if(-not(Test-GameplayCombatNumber $Point.$axis) -or [Math]::Abs($Point.$axis) -ge 10000000){throw 'Projectile point invalid.'}}
+    [MineCome.Probes.GameplayProjectileFields]::CheckPoint($Point)
 }
 function Read-GameplayProjectileRequest([string]$Path,$Identity,[long]$Now){
     $json=Read-GameplayCombatText $Path
@@ -26,13 +25,26 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     # First cover the straight flight seen on most ticks. Follow with a
     # separate terminal hit so the actor-specific checks are also compiled.
     $straight=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='clear';reason='';actor_token=0;contact=$request.to;normal=@{x=0.;y=0.;z=0.};before=$null;after=$null;actor=$null}
-    $clear=$straight|ConvertTo-Json -Depth 4 -Compress|ConvertFrom-Json
+    $clear=[MineCome.Probes.GameplayCameraReply]::DecodeCombat(($straight|ConvertTo-Json -Depth 4 -Compress))
+    # Warm the real approval, single publication and timing paths as well.
+    # The sink records one wire per message and has no external handles.
+    $newSink={
+        $sink=[pscustomobject]@{Payload=$null;Next=1}
+        $sink|Add-Member -MemberType ScriptMethod -Name PublishProjectile -Value {
+            param([long]$number,[string]$body)
+            if($number -ne $this.Next -or $this.Payload){throw 'Duplicate projectile preflight publication.'}
+            $this.Payload=$body
+            $this.Next++
+        }
+        $sink
+    }
     $preview=New-GameplayProjectileCodecState $id
+    $preview.Exchange=& $newSink
     $null=ConvertTo-GameplayProjectileCommand $preview $json 1000
-    $publication=ConvertTo-GameplayProjectilePublication $preview $clear 1020
-    if(!$publication -or $publication.Grantable){throw 'Invalid clear flight preflight.'}
-    Complete-GameplayProjectilePublication $preview $clear 1020 $publication
-    if($preview.Traces -ne 1 -or $preview.TraceGrants.Count){throw 'Unexpected preflight collision.'}
+    $preview.FlightDispatch=@{Message=1L;WithView=$false;PriorEndUtc=999L;StartUtc=1001L;HttpEndUtc=1019L}
+    Accept-GameplayProjectileReceipt $preview $clear 1020
+    if($preview.Pending -or $preview.Traces -ne 1 -or $preview.TraceGrants.Count -or !$preview.Exchange.Payload -or
+        $preview.Timing.First.HttpMs -ne 18){throw 'Unexpected preflight collision or timing.'}
     $contact=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='actor';reason='';actor_token=1;contact=@{x=0.;y=2.;z=1.5};normal=@{x=0.;y=-1.;z=0.};before=$null;after=$null
         actor=@{token=1;x=0.;y=2.;z=0.;width=.6;height=1.8;health=20.;max_health=20.;alive=$true}}
     $receipt=$contact|ConvertTo-Json -Depth 4 -Compress|ConvertFrom-Json
@@ -76,13 +88,7 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     # Prepare the batch decoder and atomic reply before any arrow is in
     # flight. This isolated sink has no mapping, console or file handles.
     $group=New-GameplayProjectileCodecState $id
-    $group.Exchange=[pscustomobject]@{Payload=$null;Next=1}
-    $group.Exchange|Add-Member -MemberType ScriptMethod -Name PublishProjectile -Value {
-        param([long]$number,[string]$body)
-        if($number -ne $this.Next -or $this.Payload){throw 'Duplicate volley preflight publication.'}
-        $this.Payload=$body
-        $this.Next++
-    }
+    $group.Exchange=& $newSink
     # Exercise both launch and continued flight. This also moves the
     # first repeated-call compilation out of the first real volley.
     foreach($segment in 1,2){
@@ -101,6 +107,7 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
         }
         $null=ConvertTo-GameplayVolleyCommand $group (ConvertTo-Json -InputObject $packets -Depth 5 -Compress) 1000
         $envelope=@{schema=1;run=$id.Run;event='projectile_volley';seq=$packets[0].seq;replies=$replies}|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+        $group.FlightDispatch=@{Message=$group.Messages;WithView=$true;PriorEndUtc=999L;StartUtc=1001L;HttpEndUtc=1019L}
         Accept-GameplayProjectileReceipt $group $envelope 1020
         if($group.Pending -or $group.Volley -or $group.TraceGrants.Count -or $group.Traces -ne 3*$segment -or
             @(ConvertFrom-Json -InputObject $group.Exchange.Payload).Count -ne 3){throw 'Volley codec preflight failed.'}
@@ -115,8 +122,9 @@ function New-GameplayProjectilesState($Identity,[string]$Directory){
 function New-GameplayProjectileCodecState($Identity){
     [pscustomobject]@{Identity=$Identity;SnapshotFile=$null;HostFile=$null;Exchange=$null;Messages=0L;Volleys=0L;Volley=$null;
         Trajectories=@{};
+        FlightDispatch=$null;
         LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastDirectText='';DirectReplies=0L;LogReplies=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
-        Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L;Recent=[Collections.Generic.Queue[object]]::new(48)};
+        Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L;First=$null;Recent=[Collections.Generic.Queue[object]]::new(48)};
         TraceGrants=@{};Requests=0L;Traces=0L;Impacts=0L;Scenery=0L;Actors=0L;Damaged=0L;Rejected=0L;Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
 function Get-GameplayProjectileCommands($State,[long]$Now){
@@ -276,26 +284,6 @@ function Assert-GameplayProjectileActor($a,[bool]$Live){
     foreach($field in @('x','y','z','width','height','health','max_health')){if(!(Test-GameplayCombatNumber $a.$field)){throw 'Projectile actor numeric field invalid.'}}
     if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 8 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Projectile actor bounds invalid.'}
 }
-function Get-GameplayProjectileProgress($Request,$Point,[bool]$ActorContact=$false){
-    $lengthSquared=0.;$along=0.
-    foreach($axis in @('x','y','z')){$d=$Request.to.$axis-$Request.from.$axis;$lengthSquared+=$d*$d;$along+=($Point.$axis-$Request.from.$axis)*$d}
-    $progress=$along/$lengthSquared
-    if($progress -lt -.01 -or $progress -gt 1.01){throw 'Projectile contact leaves its segment.'}
-    # Native actor intersections are calculated directly on the ray. Clamp
-    # the projection and allow only endpoint float conversion and log rounding.
-    if($ActorContact){$progress=[Math]::Clamp($progress,0.,1.)}
-    $offRay=0.;$rounding=0.
-    foreach($axis in @('x','y','z')){
-        $a=$Request.from.$axis;$b=$Request.to.$axis
-        $delta=$Point.$axis-($a+$progress*($b-$a));$offRay+=$delta*$delta
-        if($ActorContact){
-            $error=[Math]::Max([Math]::Abs([double][float]$a-$a),[Math]::Abs([double][float]$b-$b))+5.01e-12*[Math]::Max(1.,[Math]::Abs([double]$Point.$axis))
-            $rounding+=$error*$error
-        }
-    }
-    if($offRay -gt .0025 -or ($ActorContact -and $offRay -gt $rounding)){throw 'Projectile contact is not on its segment.'}
-    return $progress
-}
 function Assert-GameplayPiercingContacts($Request,$Receipt,$Track,$EndProgress){
     # The extra contact lets vanilla stop the bolt after spending its final hit.
     if($Receipt.contacts -isnot [Array] -or $Receipt.contacts.Count -gt $Track.Limit+1-$Track.Hits.Count){throw 'Piercing contact count exceeds allowance.'}
@@ -306,8 +294,7 @@ function Assert-GameplayPiercingContacts($Request,$Receipt,$Track,$EndProgress){
         Assert-GameplayProjectileActor $entry.actor $true
         $token=[long]$entry.actor.token
         if(!$seen.Add($token) -or $Track.Hits.Contains($token)){throw 'Piercing actor repeated.'}
-        Assert-GameplayProjectilePoint $entry.contact
-        $progress=Get-GameplayProjectileProgress $Request $entry.contact $true
+        $progress=[MineCome.Probes.GameplayProjectileFields]::ActorProgress($Request.from,$Request.to,$entry.contact)
         if($progress -lt $previous -or ($Receipt.result -ceq 'scenery' -and $progress -ge $EndProgress)){throw 'Piercing contact out of order or occluded.'}
         $previous=$progress
     }
@@ -334,12 +321,9 @@ function Assert-GameplayPiercingOutcomes($Request,$Receipt){
     }
 }
 function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Member=$null){
-    if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
-       $Receipt.event -isnot [string] -or $Receipt.projectile -isnot [string] -or
-       !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or
-       $Receipt.PSObject.Properties['profile'] -or $Receipt.PSObject.Properties['motion']){throw 'Projectile acknowledgement identity differs.'}
+    [MineCome.Probes.GameplayProjectileFields]::CheckHeader($Receipt,$State.Identity.Run)
     # A volley has one replay identity covering every member, in order.
-    $receiptCanonical=if(!$Member){$Receipt|ConvertTo-Json -Depth 8 -Compress}
+    $receiptCanonical=if(!$Member){ConvertTo-Json -InputObject $Receipt -Depth 8 -Compress}
     # SaveXML may leave a complete file even on an ambiguous failure.
     # Ignore just the identical last direct reply if its logged copy is
     # drained after the next request. Never consume a new operation here.
@@ -360,10 +344,7 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Mem
     if($State.Stopped -or $Now-$State.PendingSinceUtcMs -gt 1500 -or
         $Receipt.active -isnot [bool] -or -not $Receipt.active -or !$Receipt.event.Equals('projectile_'+$request.operation) -or
         $Receipt.seq -ne $pending.seq -or !$Receipt.projectile.Equals($request.projectile) -or $Receipt.segment -ne $request.segment -or
-        $Receipt.reason -isnot [string] -or $Receipt.reason -cnotmatch '\A[a-z_]{0,80}\z' -or
-        -not(Test-GameplayCombatToken $Receipt.actor_token 0)){throw 'Projectile acknowledgement identity differs.'}
-    Assert-GameplayProjectilePoint $Receipt.contact;Assert-GameplayProjectilePoint $Receipt.normal
-    foreach($axis in @('x','y','z')){if([Math]::Abs($Receipt.normal.$axis) -gt 1.00001){throw 'Projectile normal invalid.'}}
+        $Receipt.reason -isnot [string] -or $Receipt.reason -cnotmatch '\A[a-z_]{0,80}\z'){throw 'Projectile acknowledgement identity differs.'}
     $trace=$request.operation -ceq 'trace'
     $track=$State.Trajectories[$request.projectile]
     $piercing=$request.PSObject.Properties['profile'] -and $request.profile -cmatch '\Apierce[1-4]\z'
@@ -374,26 +355,9 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Mem
         ($Receipt.result -ceq 'rejected' -and -not $Receipt.reason) -or ($Receipt.result -cne 'rejected' -and $Receipt.reason) -or
         (($trace -or $piercing) -and $Receipt.result -ceq 'rejected' -and ($Receipt.reason -ceq 'damage_unconfirmed' -or $Receipt.actor_token -ne 0))){throw 'Projectile result differs.'}
     $batch=$piercing -and $Receipt.result -cne 'rejected'
-    $keys=@('schema','run','event','active','seq','projectile','segment','result','reason','actor_token','contact','normal','actor','before','after')
-    # The combat logger adds these fields to every native event. They stay
-    # on the log side of the bridge, including for an empty contacts array.
-    foreach($name in 'timers_cancelled','lock_policy_active','lock_policy_restored','hit_ack'){if($Receipt.PSObject.Properties[$name]){$keys+=$name}}
-    if($batch){if($trace){$keys+='contacts'}else{$keys+='outcomes'}}
-    Assert-GameplayCombatKeys $Receipt $keys
-    if($Receipt.result -cne 'rejected'){
-        $progress=Get-GameplayProjectileProgress $request $Receipt.contact
-        $normalSquared=$Receipt.normal.x*$Receipt.normal.x+$Receipt.normal.y*$Receipt.normal.y+$Receipt.normal.z*$Receipt.normal.z
-        if($batch -and $Receipt.result -cne 'scenery'){
-            # The console can round arguments to binary32 and Lua logs %.12g.
-            # The applied batch echoes the TRACE target even on a scenery hit.
-            foreach($axis in 'x','y','z'){
-                $end=$request.to.$axis;$rounded=[double][float]$end
-                if($Receipt.normal.$axis -ne 0 -or ($Receipt.contact.$axis -ne $end -and
-                    [Math]::Abs($Receipt.contact.$axis-$rounded) -gt 5.01e-12*[Math]::Abs($rounded))){throw 'Piercing endpoint differs.'}
-            }
-        }elseif(($Receipt.result -ceq 'clear' -and ([Math]::Abs($progress-1) -gt .01 -or $normalSquared -gt .00001)) -or
-                ($Receipt.result -cne 'clear' -and [Math]::Abs($normalSquared-1) -gt .05)){throw 'Projectile contact normal or clear endpoint differs.'}
-    }
+    [MineCome.Probes.GameplayProjectileFields]::CheckReplyFields($Receipt,$batch,$trace)
+    $progress=[MineCome.Probes.GameplayProjectileFields]::CheckContact(
+        $request.from,$request.to,$Receipt.contact,$Receipt.normal,$Receipt.result,$batch)
     if($batch){
         if($Receipt.actor_token -ne 0){throw 'Piercing batch identifies a single actor.'}
         if($trace){Assert-GameplayPiercingContacts $request $Receipt $track $progress}
@@ -420,14 +384,14 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Mem
     $reply=[ordered]@{operation=$request.operation;projectile=$request.projectile;segment=$request.segment;result=$Receipt.result;reason=$Receipt.reason;actor_token=$Receipt.actor_token;contact=$Receipt.contact;normal=$Receipt.normal;actor=$Receipt.actor;before=$Receipt.before;after=$Receipt.after}
     if($batch){if($trace){$reply.contacts=$Receipt.contacts}else{$reply.outcomes=$Receipt.outcomes}}
     $id=$State.Identity;$value=[ordered]@{schema=1;kind='minecome_gameplay_projectiles_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=$pending.seq;utc_ms=$Now;request_utc_ms=$pending.utc_ms;reply=$reply}
-    return [pscustomobject]@{Canonical=$receiptCanonical;Text=($value|ConvertTo-Json -Depth 8 -Compress);Batch=$batch;Grantable=$grantable}
+    return [pscustomobject]@{Canonical=$receiptCanonical;Text=(ConvertTo-Json -InputObject $value -Depth 8 -Compress);Batch=$batch;Grantable=$grantable}
 }
 function Accept-GameplayVolleyReceipt($State,$Receipt,[long]$Now){
     Assert-GameplayCombatKeys $Receipt @('schema','run','event','seq','replies')
     if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
        $Receipt.event -isnot [string] -or !$Receipt.event.Equals('projectile_volley') -or !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or
        $Receipt.replies -isnot [array] -or $Receipt.replies.Count -notin 2,3){throw 'Unexpected volley envelope.'}
-    $canonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
+    $canonical=ConvertTo-Json -InputObject $Receipt -Depth 8 -Compress
     if(($State.LastDirectText -or !$State.Pending) -and $State.LastReceiptCanonical.Equals($canonical)){return}
     $items=$State.Volley
     if(!$State.Exchange -or !$items -or $items.Count -ne $Receipt.replies.Count -or $items[0].seq -ne $Receipt.seq){
@@ -457,9 +421,12 @@ function Accept-GameplayVolleyReceipt($State,$Receipt,[long]$Now){
         $wires.Add($wire)
     }
     $State.Exchange.PublishProjectile([long]$State.Messages,('['+($wires.Text -join ',')+']'))
+    # The mapping changes generation once. Use one timestamp for every
+    # member, before decoding detached evidence or updating grant state.
+    $publishedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     for($i=0;$i -lt $items.Count;$i++){
         $State.Pending=$items[$i]
-        Complete-GameplayProjectilePublication $State $Receipt.replies[$i] $Now $wires[$i]
+        Complete-GameplayProjectilePublication $State $Receipt.replies[$i] $Now $wires[$i] $publishedUtcMs
     }
     $State.LastReceiptCanonical=$canonical;$State.Volley=$null
 }
@@ -473,16 +440,16 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
         $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
         [IO.File]::WriteAllText($temp,$wire.Text,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
     }
-    Complete-GameplayProjectilePublication $State $Receipt $Now $wire
+    Complete-GameplayProjectilePublication $State $Receipt $Now $wire ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
-function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire){
+function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire,[long]$PublishedUtcMs=0){
     $pending=$State.Pending;$request=$pending.request;$track=$State.Trajectories[$request.projectile]
     $trace=$request.operation -ceq 'trace';$batch=$wire.Batch;$grantable=$wire.Grantable
     $receiptCanonical=$wire.Canonical;$published=$wire.Text
     # Keep detached publication snapshots; caller-owned native receipt objects
     # or subsequent replies cannot alter the historical impact/scenery evidence.
     $keepReply=!$State.Volley -or $pending.seq -eq $State.LastSequence
-    if($keepReply){$State.LastReply=$published|ConvertFrom-Json -Depth 8}
+    if($keepReply){$State.LastReply=ConvertFrom-Json -InputObject $published -Depth 8}
     # Count only the first accepted publication. Immutable request UTC includes
     # queue delay; PendingSince splits host dispatch wait from native/log wait.
     # The worker's poll can straddle publication. Clip only the timing
@@ -497,11 +464,23 @@ function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire
     # Keep wire UTC unchanged even when a just-published request crossed this pass.
     $recent=$State.Timing.Recent
     if($recent.Count -eq 48){$null=$recent.Dequeue()}
-    $recent.Enqueue([ordered]@{Seq=$pending.seq;Projectile=$request.projectile;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total})
+    $sample=[ordered]@{Seq=$pending.seq;Projectile=$request.projectile;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total}
+    $sent=$State.FlightDispatch
+    if($sent -and $sent.Message -eq $State.Messages -and $sent.StartUtc -ge [long]$pending.utc_ms -and
+        $sent.HttpEndUtc -ge $sent.StartUtc -and $Now -ge $sent.HttpEndUtc -and $PublishedUtcMs -ge $Now){
+        $sample.WithView=$sent.WithView
+        $sample.BlockedByPriorMs=[Math]::Max(0L,$sent.PriorEndUtc-[long]$pending.utc_ms)
+        $sample.QueuedMs=$sent.StartUtc-[long]$pending.utc_ms
+        $sample.HttpMs=$sent.HttpEndUtc-$sent.StartUtc
+        $sample.ReceiptMs=$Now-$sent.HttpEndUtc
+        $sample.PublicationMs=$PublishedUtcMs-$Now
+    }
+    if($State.Timing.Count -eq 1){$State.Timing.First=$sample}
+    $recent.Enqueue($sample)
     $State.TemporaryClean=$true;$State.Pending=$null
     if(!$State.Volley){$State.LastReceiptCanonical=$receiptCanonical}
-    if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
-    if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
+    if($request.operation -ceq 'impact'){$State.LastImpact=ConvertFrom-Json -InputObject $published -Depth 8}
+    if($Receipt.result -ceq 'scenery'){$State.LastScenery=ConvertFrom-Json -InputObject $published -Depth 8}
     if($trace){
         $track.Open=($grantable -or $Receipt.result -ceq 'clear')
         $State.Traces++

@@ -39,8 +39,27 @@ try{
                 Receive-GameplayDirectCombatReply $arrows $shotFile $true
                 Assert-CombatReply ($arrows.Pending.seq -eq 1 -and !$arrows.DirectReplies) 'Incomplete XML consumed a request'
             }
+            # A delayed log copy and the direct reply share this decoder.
+            # Duplicate nested names and fractions that round to valid
+            # sequence/token doubles must fail before any capture or grant.
+            foreach($broken in @(
+                '{"replies":[{"contact":{"x":1,"\u0078":2}}]}',
+                '{"outcomes":[{"actor_token":1,"actor_token":2}]}',
+                '{"event":"burn","actors":[{"token":1.000000000000000001}]}',
+                '{"seq":1.000000000000000001}', '{"seq":1e-400}',
+                '{"contact":{"X":1}}', '{"normal":{"x":1e1000}}', '[]'
+            )){
+                $refused=$false
+                try{$null=[MineCome.Probes.GameplayCameraReply]::DecodeCombat($broken)}catch{$refused=$true}
+                Assert-CombatReply $refused 'Malformed combat packet accepted before routing'
+            }
+            $nested=[MineCome.Probes.GameplayCameraReply]::DecodeCombat('{"s\u0065q":1e0,"contacts":[{"actor":{"token":1.0,"alive":true}}],"outcomes":[],"before":null}')
+            Assert-CombatReply ($nested.seq -eq 1 -and $nested.contacts -is [array] -and $nested.contacts.Count -eq 1 -and
+                $nested.contacts[0].actor.token -eq 1 -and $nested.contacts[0].actor.alive -is [bool] -and
+                $nested.outcomes -is [array] -and !$nested.outcomes.Count -and $null -eq $nested.before) 'Nested combat type or shape lost'
             foreach($invalid in @($raw.Replace($id.Run,'b'*32),$raw.Replace('"seq":1','"seq":2'),
               $raw.Replace('"seq":1','"seq":0,"seq":1'),$raw.Replace('"contact":{','"contact":{"x":11,'),
+              $raw.Replace('"seq":1','"seq":1.000000000000000001'),$raw.Replace('"actor_token":0','"actor_token":1e-400'),
               $raw.Replace('"segment":1','"segment":2'),$rawBlast,'[]',('x'*4097))){
                 Write-CombatSample $shotFile $invalid
                 $refused=$false
@@ -56,12 +75,12 @@ try{
             # A write that reported failure can still leave a complete file.
             # Its logged copy must never consume the following request.
             $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            Accept-GameplayCombatReceipt $owner ($arrows.LastDirectText|ConvertFrom-Json) $now
+            Accept-GameplayCombatReceipt $owner ([MineCome.Probes.GameplayCameraReply]::DecodeCombat($arrows.LastDirectText)) $now
             Assert-CombatReply ($arrows.Pending.seq -eq $i) 'Late duplicate displaced the current operation'
             Write-CombatSample $shotFile $raw
             Receive-GameplayDirectCombatReply $arrows $shotFile $true
             Assert-CombatReply ($arrows.Pending.seq -eq $i) 'Failed channel rearmed itself'
-            Accept-GameplayCombatReceipt $owner ($raw|ConvertFrom-Json) $now
+            Accept-GameplayCombatReceipt $owner ([MineCome.Probes.GameplayCameraReply]::DecodeCombat($raw)) $now
         }else{
             Write-CombatSample $shotFile $raw
             $at=[Diagnostics.Stopwatch]::GetTimestamp()

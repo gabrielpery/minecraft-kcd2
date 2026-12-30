@@ -66,6 +66,36 @@ namespace MineCome.Probes {
             if (Count(point) != 3) throw new FormatException("Gameplay position fields differ.");
             return (Number(point.GetProperty("x")), Number(point.GetProperty("y")), Number(point.GetProperty("z")));
         }
+        // Requests have already been checked field by field. Native replies
+        // come from either SaveXML or the log. Validate their keys before
+        // PowerShell can fold duplicates and preserve nested arrays and nulls.
+        internal static object Copy(JsonElement node, bool combat = false) {
+            if (node.ValueKind == JsonValueKind.Array) {
+                var array = new object[node.GetArrayLength()];
+                int i = 0;
+                foreach (var item in node.EnumerateArray()) array[i++] = Copy(item, combat);
+                return array;
+            }
+            if (node.ValueKind != JsonValueKind.Object) return Scalar(node);
+            var result = new PSObject();
+            var names = combat ? new HashSet<string>(StringComparer.Ordinal) : null;
+            foreach (var entry in node.EnumerateObject()) {
+                var name = entry.Name;
+                if (combat) {
+                    if (name.Length == 0 || !names.Add(name)) throw new FormatException("Empty or duplicate combat reply field.");
+                    foreach (char c in name)
+                        if ((c < 'a' || c > 'z') && c != '_' && (c < '0' || c > '9'))
+                            throw new FormatException("Invalid combat reply field.");
+                }
+                // Don't let a fractional sequence or token silently round
+                // to a valid integer during conversion to double.
+                var value = combat && entry.Value.ValueKind == JsonValueKind.Number &&
+                        name is "schema" or "seq" or "segment" or "token" or "actor_token" or "hit_ack" or "prepare_seq"
+                    ? Integer(entry.Value, 0, long.MaxValue) : Copy(entry.Value, combat);
+                result.Properties.Add(new PSNoteProperty(name, value));
+            }
+            return result;
+        }
         internal static void CheckIdentity(JsonElement root, PSObject identity, string kind) {
             Integer(root.GetProperty("schema"), 1, 1);
             if (Text(root.GetProperty("kind")) != kind ||
@@ -297,11 +327,109 @@ namespace MineCome.Probes {
     // movement. Parse once per transport packet, including an entire volley.
     // Only an exact, validated shape is projected into a detached PSObject.
     public static class GameplayProjectileFields {
+        static long ReplyInteger(PSObject value, string name, long min, long max) {
+            double n = HostNumber(value, name);
+            if (n < min || n > max || Math.Truncate(n) != n ||
+                (Property(value, name) is decimal d && decimal.Truncate(d) != d))
+                throw new FormatException("Invalid projectile " + name + ".");
+            return (long)n;
+        }
+        // Even a repeated or stopped request must have the original
+        // typed header before consulting replay or abandonment state.
+        public static void CheckHeader(PSObject row, string run) {
+            ReplyInteger(row, "schema", 1, 1);
+            ReplyInteger(row, "seq", 1, 10000000);
+            ReplyInteger(row, "segment", 1, 4096);
+            if (Property(row, "run") is not string id || id != run ||
+                Property(row, "event") is not string || Property(row, "projectile") is not string ||
+                row.Properties["profile"] != null || row.Properties["motion"] != null)
+                throw new FormatException("Projectile acknowledgement identity differs.");
+        }
+        static readonly HashSet<string> ReplyFields = new(StringComparer.Ordinal) {
+            "schema","run","event","active","seq","projectile","segment","result","reason","actor_token",
+            "contact","normal","actor","before","after"
+        };
+        public static void CheckReplyFields(PSObject row, bool batch, bool trace) {
+            ReplyInteger(row, "actor_token", 0, 10000000);
+            int required = 0;
+            bool extra = false;
+            foreach (var field in row.Properties) {
+                // A PSObject cannot contain two properties with the same
+                // name. The XML and log decoders check before object creation.
+                if (ReplyFields.Contains(field.Name)) { required++; continue; }
+                if (field.Name is "timers_cancelled" or "lock_policy_active" or "lock_policy_restored" or "hit_ack")
+                    continue;
+                if (batch && field.Name == (trace ? "contacts" : "outcomes")) { extra = true; continue; }
+                throw new FormatException("Unexpected projectile reply field.");
+            }
+            if (required != ReplyFields.Count || batch != extra)
+                throw new FormatException("Missing projectile reply fields.");
+        }
         static (double X, double Y, double Z) Position(JsonElement node) {
             var p = Point(node);
             if (Math.Abs(p.X) >= 10000000 || Math.Abs(p.Y) >= 10000000 || Math.Abs(p.Z) >= 10000000)
                 throw new FormatException("Projectile point invalid.");
             return p;
+        }
+        // The request endpoints have already passed ReadMember. Recheck
+        // every returned point, including rejected shots, without allowing
+        // PowerShell's arithmetic operators to coerce strings or Booleans.
+        static (double X, double Y, double Z) HostPoint(PSObject point) {
+            if (point == null) throw new FormatException("Missing projectile point.");
+            int axes = 0;
+            foreach (var p in point.Properties)
+                axes |= p.Name switch { "x" => 1, "y" => 2, "z" => 4, _ => 8 };
+            if (axes != 7) throw new FormatException("Unexpected projectile point fields.");
+            double x = HostNumber(point, "x"), y = HostNumber(point, "y"), z = HostNumber(point, "z");
+            if (Math.Abs(x) >= 10000000 || Math.Abs(y) >= 10000000 || Math.Abs(z) >= 10000000)
+                throw new FormatException("Projectile point invalid.");
+            return (x, y, z);
+        }
+        public static void CheckPoint(PSObject point) => HostPoint(point);
+
+        static double Progress((double X, double Y, double Z) a, (double X, double Y, double Z) b,
+                               (double X, double Y, double Z) p, bool actor) {
+            var dx = b.X - a.X; var dy = b.Y - a.Y; var dz = b.Z - a.Z;
+            double along = (p.X - a.X)*dx + (p.Y - a.Y)*dy + (p.Z - a.Z)*dz;
+            double t = along / (dx*dx + dy*dy + dz*dz);
+            if (!double.IsFinite(t) || t < -.01 || t > 1.01)
+                throw new FormatException("Projectile contact leaves its segment.");
+            // Piercing actor intersections lie on the ray. Allow only
+            // endpoint float conversion and %.12g text rounding there.
+            if (actor) t = Math.Clamp(t, 0, 1);
+            static double Square(double value) => value * value;
+            static double Rounding(double lo, double hi, double coord) =>
+                Math.Max(Math.Abs((float)lo - lo), Math.Abs((float)hi - hi)) + 5.01e-12 * Math.Max(1, Math.Abs(coord));
+            double off = Square(p.X - (a.X + t*dx)) + Square(p.Y - (a.Y + t*dy)) + Square(p.Z - (a.Z + t*dz));
+            if (off > .0025 || (actor && off > Square(Rounding(a.X, b.X, p.X)) +
+                    Square(Rounding(a.Y, b.Y, p.Y)) + Square(Rounding(a.Z, b.Z, p.Z))))
+                throw new FormatException("Projectile contact is not on its segment.");
+            return t;
+        }
+        public static double ActorProgress(PSObject from, PSObject to, PSObject point) =>
+            Progress(HostPoint(from), HostPoint(to), HostPoint(point), true);
+
+        public static double CheckContact(PSObject from, PSObject to, PSObject point, PSObject normal,
+                                          string result, bool batch) {
+            var p = HostPoint(point); var n = HostPoint(normal);
+            if (Math.Abs(n.X) > 1.00001 || Math.Abs(n.Y) > 1.00001 || Math.Abs(n.Z) > 1.00001)
+                throw new FormatException("Projectile normal invalid.");
+            if (result == "rejected") return 0;
+            var end = HostPoint(to);
+            double t = Progress(HostPoint(from), end, p, false);
+            double length = n.X*n.X + n.Y*n.Y + n.Z*n.Z;
+            if (batch && result != "scenery") {
+                // Applied Piercing batches echo the trace endpoint even
+                // after a scenery hit. Console arguments can be binary32.
+                static bool AtEnd(double coord, double target) {
+                    double rounded = (float)target;
+                    return coord == target || Math.Abs(coord - rounded) <= 5.01e-12 * Math.Abs(rounded);
+                }
+                if (n.X != 0 || n.Y != 0 || n.Z != 0 || !AtEnd(p.X, end.X) || !AtEnd(p.Y, end.Y) || !AtEnd(p.Z, end.Z))
+                    throw new FormatException("Piercing endpoint differs.");
+            } else if (result == "clear" ? Math.Abs(t - 1) > .01 || length > .00001 : Math.Abs(length - 1) > .05)
+                throw new FormatException("Projectile contact normal or clear endpoint differs.");
+            return t;
         }
         static string Projectile(JsonElement field) {
             string id = Text(field);
@@ -310,19 +438,6 @@ namespace MineCome.Probes {
                 if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
                     throw new FormatException("Invalid projectile ID.");
             return id;
-        }
-        static object Copy(JsonElement node) {
-            if (node.ValueKind == JsonValueKind.Array) {
-                var array = new object[node.GetArrayLength()];
-                int i = 0;
-                foreach (var item in node.EnumerateArray()) array[i++] = Copy(item);
-                return array;
-            }
-            if (node.ValueKind != JsonValueKind.Object) return Scalar(node);
-            var result = new PSObject();
-            foreach (var entry in node.EnumerateObject())
-                result.Properties.Add(new PSNoteProperty(entry.Name, Copy(entry.Value)));
-            return result;
         }
         static long Damage(JsonElement node, bool direct, bool target = false) {
             var actor = Integer(node.GetProperty("actor_token"), direct ? 1 : 0, direct ? 10000000 : 0);
@@ -528,31 +643,13 @@ namespace MineCome.Probes {
                 return new Frame(a,v);
             }
         }
-        // Piercing contacts and blast outcomes include arrays. The camera
-        // grammar stays object-only. Check repeated keys before PowerShell
-        // constructs the exact same receipt objects as the log path.
-        static void CheckCombatNames(JsonElement item) {
-            if (item.ValueKind == JsonValueKind.Array) {
-                foreach (var value in item.EnumerateArray()) CheckCombatNames(value);
-            } else if (item.ValueKind == JsonValueKind.Object) {
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var field in item.EnumerateObject()) {
-                    if (!names.Add(field.Name)) throw new FormatException("Duplicate combat reply field.");
-                    foreach (char c in field.Name)
-                        if ((c < 'a' || c > 'z') && c != '_' && (c < '0' || c > '9'))
-                            throw new FormatException("Invalid combat reply field.");
-                    CheckCombatNames(field.Value);
-                }
-            }
-        }
-        public static string ReadCombat(string path, string previous) {
-            string payload = Read(path);
-            if (payload == null || payload == previous) return null;
+        public static PSObject DecodeCombat(string payload) {
+            if (string.IsNullOrEmpty(payload) || payload.Length > 4096)
+                throw new FormatException("Invalid gameplay combat reply payload.");
             using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 6 });
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 throw new FormatException("Expected a combat reply.");
-            CheckCombatNames(doc.RootElement);
-            return payload;
+            return (PSObject)Copy(doc.RootElement, true);
         }
         public static string Read(string path) {
             try {

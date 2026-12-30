@@ -1,5 +1,43 @@
 # MineCome progress — 2026-12-30
 
+## Timing projectile replies
+
+The worker checks the same reply fields for direct XML and log fallback,
+including duplicate names inside arrays. It uses the compiled reader for
+the segment projection, normals and Piercing tolerances. The worker
+prepares the single-arrow publish path in memory before entering play.
+The first sample is retained separately from the latest 48. Correlate
+each request by sequence. A volley has one publication timestamp for
+every member, taken before writing diagnostic copies.
+
+Three fresh processes per version handled 100 steps each, first with
+one arrow and then groups of three. The benchmark included decoding the
+guest request, reading the XML, validating the answer and publishing to
+an in-memory test sink. Median times fell from 1.30 to 0.95 ms for
+singles and 3.48 to 2.12 ms for groups. The comparison excludes KCD2
+frame time and transport. All 313 recorded XML and log replies matched
+after decoding. The PowerShell fixtures passed 525 projectile checks,
+472 movement checks and 160 simulated direct shots with 161 blast replies.
+
+In connected Survival, the two crossbow runs each completed 64 traces
+without waiting mid-flight. The newer run used 37 direct replies,
+including 15 volleys. A three-arrow launch checked at 9.6–10.0 ms and
+received its reply at 30.7–31.2 ms. All three waited one tick before
+moving. The median of the latest 48 replies was 29.2 ms, close to the
+earlier 29.3 ms. The faster host work does not remove the game-frame
+wait. KCD2 used both camera matrices on 2,348/2,348 reprojected frames.
+
+The close bow repeat at 3.86 m had 17 tracking corrections and no
+rotation or position change over 140 settled draws. All 35 matched
+samples contained the shaft over 2.348 seconds. Relative variation
+stayed below 0.22 source pixels per axis. Replaying the captured image
+through the compiled shader changed up to 552 or 540 pixels with the
+old projection, and zero with the new one.
+A separate Piercing I bolt damaged two NPCs from 100 to 40 each, then
+landed. It waited one tick for damage confirmation. The real inventory,
+weapon wear, movement and session cleanup checks passed. See
+`runtime/evidence/flight-reply-20261230-1540/TIMING.md`.
+
 ## Resting arrows
 
 Two effects moved an embedded shaft after its normal seven shake ticks.

@@ -400,6 +400,11 @@ function Test-InterleavedTrace{
     Stop-GameplayProjectilesHost $s
 }
 function Test-MappedProjectileCommands{
+    # Keep synthetic receipt instants behind the real publication clock,
+    # regardless of how fast the harness runs.
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-100L
+    $document=$document|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json
+    $document.utc_ms=$now
     $shots=New-GameplayProjectilesState $id $dir
     $channel=[pscustomobject]@{Next=$null;Sequence=0L;Reply=$null}
     $channel|Add-Member -MemberType ScriptMethod -Name ReadProjectile -Value {
@@ -419,8 +424,12 @@ function Test-MappedProjectileCommands{
     Require ($first -ceq "MineCome.GameplayProjectileTrace('$($id.Run)',1,'$($request.projectile)',1,120,2040,57.6,120,2043,57.6)") 'First mapped flight missed by the urgent command pass.'
     Require (!(Get-GameplayCombatUrgentCommands $combat ($now+1) -SkipIncoming)) 'Pending generation replayed.'
     $accepted=Receipt
+    $shots.FlightDispatch=@{Message=1L;WithView=$true;PriorEndUtc=$now-1;StartUtc=$now;HttpEndUtc=$now+1}
     Accept-GameplayProjectileReceipt $shots $accepted ($now+2)
     Accept-GameplayProjectileReceipt $shots $accepted ($now+3)
+    $first=$shots.Timing.First
+    Require ($first.WithView -and !$first.BlockedByPriorMs -and !$first.QueuedMs -and $first.HttpMs -eq 1 -and $first.ReceiptMs -eq 1 -and
+        $first.PublicationMs -ge 0 -and $first.TotalMs -eq 2) 'Mapped trace intervals do not match the send.'
     $answer=$channel.Reply|ConvertFrom-Json
     Require ($channel.Sequence -eq 1 -and $answer.seq -eq 1 -and $answer.request_utc_ms -eq $now -and
         $answer.utc_ms -eq $now+2 -and $answer.reply.projectile -ceq $request.projectile -and $shots.Traces -eq 1) 'Mapped request did not retain the first receipt.'
@@ -475,8 +484,13 @@ function Test-MappedProjectileCommands{
     Refuses {Accept-GameplayProjectileReceipt $shots $reply ($now+10)}
     Require (!$channel.Reply -and !$shots.TraceGrants.Count -and $shots.Traces -eq 1) 'A partial reply leaked an actor grant.'
     $reply.replies[2].seq=4
+    $shots.FlightDispatch=@{Message=2L;WithView=$false;PriorEndUtc=$now+7;StartUtc=$now+9;HttpEndUtc=$now+10}
     Accept-GameplayCombatReceipt $combat $reply ($now+11)
     Accept-GameplayCombatReceipt $combat $reply ($now+12)
+    $times=$shots.Timing.Recent.ToArray()[1..3]
+    Require ($shots.Timing.First.Seq -eq 1 -and $times.Count -eq 3 -and @($times.PublicationMs|Select-Object -Unique).Count -eq 1 -and
+        !@($times|Where-Object {$_.WithView -or $_.BlockedByPriorMs -ne 1 -or $_.QueuedMs -ne 3 -or $_.HttpMs -ne 1 -or
+            $_.ReceiptMs -ne 1 -or $_.PublicationMs -lt 0 -or $_.TotalMs -ne 5}).Count) 'Volley publication was timed per member or changed on replay.'
     $published=@($channel.Reply|ConvertFrom-Json)
     Require ($channel.Sequence -eq 2 -and $published.Count -eq 3 -and ($published.seq -join ',') -ceq '2,3,4' -and
         $shots.TraceGrants.Count -eq 1 -and $shots.TraceGrants.ContainsKey('0'*32) -and $shots.Trajectories['1'*32].Next -eq 2 -and
@@ -498,6 +512,7 @@ function Test-MappedProjectileCommands{
     $impact.actor.health=95.;$impact.before=100.;$impact.after=95.
     Accept-GameplayProjectileReceipt $shots $impact ($now+14)
     Require ($channel.Sequence -eq 3 -and $shots.Damaged -eq 1 -and !$shots.TraceGrants.Count) 'Single impact lost the mapped generation.'
+    Require (!$shots.Timing.Recent.ToArray()[-1].Contains('HttpMs')) 'Previous volley send timing leaked across generations.'
     $channel.Reply=$null
     $pair=@(foreach($i in 0..1){
         $v=$document|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json
@@ -575,6 +590,26 @@ try{
      $state.PendingSinceUtcMs -eq ($now-3)) 'Duplicate projectile packet altered dispatch or its deadline.'
  $document.utc_ms++;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.utc_ms=$now;Write-Request
  $document.seq=2;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.seq=1;Write-Request
+ foreach($name in 'contact','normal'){
+     foreach($value in $true,$false,[double]::NaN,[double]::NegativeInfinity,[double]::PositiveInfinity,'0',10000000,-10000000,$null){
+         $bad=Receipt;$bad.$name.x=$value
+         Refuses {Accept-GameplayProjectileReceipt $state $bad ($now+20)}
+     }
+     $bad=Receipt;$bad.$name|Add-Member NoteProperty q 0
+     Refuses {Accept-GameplayProjectileReceipt $state $bad ($now+20)}
+     $bad=Receipt;$bad.$name.PSObject.Properties.Remove('x')
+     Refuses {Accept-GameplayProjectileReceipt $state $bad ($now+20)}
+ }
+ foreach($name in 'schema','seq','segment','actor_token'){
+     foreach($value in $true,$false,'0','1',[decimal]::Parse('1.000000000000000001',[Globalization.CultureInfo]::InvariantCulture)){
+         $bad=Receipt;$bad.$name=$value;Refuses {Accept-GameplayProjectileReceipt $state $bad ($now+20)}
+     }
+ }
+ foreach($extra in 'contacts','outcomes','unexpected'){
+     $bad=Receipt;$bad|Add-Member NoteProperty $extra @()
+     Refuses {Accept-GameplayProjectileReceipt $state $bad ($now+20)}
+ }
+ Require ($state.Pending.seq -eq 1 -and !$state.Traces -and !$state.TraceGrants.Count -and !$state.Timing.Count) 'Invalid contact advanced pending request.'
  $clear=Receipt;Accept-GameplayProjectileReceipt $state $clear ($now+20)
  $response=Get-Content -LiteralPath $state.HostFile -Raw|ConvertFrom-Json -Depth 8
  Require ($response.seq -eq 1 -and $response.utc_ms -eq $now+20 -and $response.request_utc_ms -eq $now -and $response.reply.operation -ceq 'trace' -and $state.Pending -eq $null) 'Trace response identity/time differs.'

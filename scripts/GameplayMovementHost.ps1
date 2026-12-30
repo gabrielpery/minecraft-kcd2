@@ -488,7 +488,7 @@ function Get-GameplayMovementWorker {
         $lastMount=$null
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
         $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false;RecheckStride=$false
-                LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
+                HttpEndUtc=0L;LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
@@ -697,6 +697,14 @@ function Get-GameplayMovementWorker {
                 $readOnly=$ViewCall -and $Bodies.Count -eq 1 -and $request.Command.Contains($ViewCall) -and
                     $viewTiming.DirectReplies -and !$viewTiming.LogReplies
                 $timeout=if($readOnly){225}else{150}
+                # Measure only matching flights. Telemetry never affects
+                # dispatch order, readiness or the underlying request clock.
+                $flightDispatch=$null
+                if($directCombat -and $CombatState.Projectiles.Pending -and $request.Command.Contains('MineCome.GameplayProjectile')){
+                    $flightDispatch=@{Message=$CombatState.Projectiles.Messages;WithView=[bool]($ViewCall -and $request.Command.Contains($ViewCall))
+                        PriorEndUtc=$wire.HttpEndUtc;StartUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();HttpEndUtc=0L}
+                    $CombatState.Projectiles.FlightDispatch=$flightDispatch
+                }
                 $httpStartedAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($AfterViewDispatch){
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -AfterDispatch $AfterViewDispatch
@@ -774,6 +782,10 @@ function Get-GameplayMovementWorker {
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
+                if($directCombat){
+                    $wire.HttpEndUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                    if($flightDispatch){$flightDispatch.HttpEndUtc=$wire.HttpEndUtc}
+                }
                 if($ViewCall -and $request.Command.Contains($ViewCall)){
                     $wire.ViewHttpCompletedUtc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                     $wire.ViewHttpElapsedMs=$stopwatch.Elapsed.TotalMilliseconds-$httpStartedAt
@@ -807,7 +819,9 @@ function Get-GameplayMovementWorker {
                         continue
                     }
                     if($m.Groups[2].Length -gt 4096){throw 'Gameplay native receipt exceeded bound.'}
-                    $r=ConvertFrom-Json -InputObject $m.Groups[2].Value -Depth 6
+                    if($m.Groups[1].Value -ceq 'Combat'){
+                        $r=[MineCome.Probes.GameplayCameraReply]::DecodeCombat($m.Groups[2].Value)
+                    }else{$r=ConvertFrom-Json -InputObject $m.Groups[2].Value -Depth 6}
                     if($pendingViewTiming){
                         $pendingViewTiming.ReceiptParseCount++
                         if($m.Groups[1].Value -ceq 'Movement' -and $r.run -ceq $run -and $r.event -ceq 'view' -and $r.seq -eq $viewSequence){$pendingViewTiming.ViewReceiptParsedUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
@@ -838,12 +852,6 @@ function Get-GameplayMovementWorker {
                     if($m.Groups[1].Value -ceq 'Terrain'){if($TerrainState){Accept-GameplayTerrainReceipt $TerrainState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
                     if($m.Groups[1].Value -ceq 'Combat'){
                         if($CombatState){
-                            if($r.event -ceq 'burn'){
-                                # ConvertFrom-Json collapses duplicate keys, including
-                                # actor/source substitutions inside a burn row.
-                                $doc=[Text.Json.JsonDocument]::Parse($m.Groups[2].Value)
-                                try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
-                            }
                             Accept-GameplayCombatReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
                         }
                         continue
