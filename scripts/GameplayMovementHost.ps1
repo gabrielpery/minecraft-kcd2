@@ -762,6 +762,7 @@ function Get-GameplayMovementWorker {
                 }elseif($directCombat -and !$ViewCall -and $stage -ceq 'running' -and
                         !$CombatState.Projectiles.LogReplies -and
                         ($request.Command.Contains('MineCome.GameplayProjectileTrace(') -or
+                         $request.Command.Contains('MineCome.GameplayProjectileVolley(') -or
                          $request.Command.Contains('MineCome.GameplayProjectileImpact('))){
                     # A collision request can land between camera samples. Reuse
                     # the same single-flight connection with automatic reconnect
@@ -1075,9 +1076,9 @@ function Get-GameplayMovementWorker {
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
                 # any pose carrying that same vanilla knockback is dispatched.
-                $combatCommand=''
+                $combatCommand='';$volley=''
                 if($CombatState){
-                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied
+                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied -SeparateVolley ([ref]$volley)
                     $applied=Get-GameplayIncomingAppliedCommand $CombatState $utc;if($applied){$parts.Add((RejectWrapper $applied))}
                 }
                 if($WorldBlocks -and $pose){
@@ -1123,6 +1124,8 @@ function Get-GameplayMovementWorker {
                 }
                 if($BlocksState){$command=Get-GameplayBlocksCommands $BlocksState $utc;if($command){$parts.Add((RejectWrapper $command))}}
                 if($combatCommand){$parts.Add((RejectWrapper $combatCommand))}
+                # Let the URL guard split only between complete statements.
+                if($volley){$parts.Add((RejectWrapper $volley))}
                 if($pose){
                     $parts.Add((RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $WorldBlocks)))
                 }
@@ -1244,9 +1247,12 @@ function Get-GameplayMovementWorker {
                     # inside the original camera deadline. This request also
                     # flushes pending native log lines. Never renew either UTC.
                     if($CombatState -and -not $Token.IsCancellationRequested -and $until-$stopwatch.Elapsed.TotalMilliseconds -ge 165){
-                        $urgent=Get-GameplayCombatUrgentCommands $CombatState ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-                        if($urgent){
-                            Send (RejectWrapper $urgent)
+                        $volley=''
+                        $urgent=Get-GameplayCombatUrgentCommands $CombatState ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) -SeparateVolley ([ref]$volley)
+                        if($urgent -or $volley){
+                            if($urgent -and $volley){Send @((RejectWrapper $urgent),(RejectWrapper $volley))}
+                            elseif($volley){Send (RejectWrapper $volley)}
+                            else{Send (RejectWrapper $urgent)}
                             $pendingViewRequest.LastFlushAt=$stopwatch.Elapsed.TotalMilliseconds
                             continue
                         }

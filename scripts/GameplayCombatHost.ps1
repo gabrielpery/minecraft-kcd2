@@ -151,7 +151,7 @@ function Write-GameplayCombatSnapshot($State,[long]$Now){
     $State.TemporaryClean=$true
     $State.LastPublicationUtcMs=$Now
 }
-function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied){
+function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
     $run=$State.Identity.Run
     # Native archers retreat beyond 16m. Keep their exact generation observable
@@ -183,7 +183,7 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied){
         if($State.Sequence-$State.PublishedSequence -gt 3 -or ($State.LastSampleUtcMs -gt 0 -and $Now-$State.LastSampleUtcMs -gt 1500)){throw 'Native combat samples expired.'}
         $State.Sequence++;$State.LastSendUtcMs=$Now;$commands.Add("MineCome.GameplayCombatSample('$run',$($State.Sequence))")
     }
-    $projectileCommand=Get-GameplayCombatUrgentCommands $State $Now -SkipIncoming;if($projectileCommand){$commands.Add($projectileCommand)}
+    $projectileCommand=Get-GameplayCombatUrgentCommands $State $Now -SkipIncoming -SeparateVolley $SeparateVolley;if($projectileCommand){$commands.Add($projectileCommand)}
     return [string]::Join(';',$commands)
 }
 function Read-GameplayCombatGuest($State,[long]$Now){
@@ -209,7 +209,7 @@ function Read-GameplayCombatGuest($State,[long]$Now){
     if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
     return $snapshot
 }
-function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming){
+function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming,$SeparateVolley=$null){
     # Projectile flight waits for native collision, so it may use the existing
     # console owner's camera-ACK wait. Do not advance melee/sample cadence here.
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
@@ -224,6 +224,9 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
     }elseif(!$State.Projectiles.Exchange -and !$State.Projectiles.LastSequence -and
             ![IO.File]::Exists($State.Projectiles.SnapshotFile)){return $applied}
     $projectile=Get-GameplayProjectileCommands $State.Projectiles $Now
+    if($projectile -and $SeparateVolley -is [ref] -and $State.Projectiles.Volley){
+        $SeparateVolley.Value=$projectile;$projectile=''
+    }
     if(!$blast -and !$projectile){return $applied}
     return (@($applied,$blast,$projectile)|Where-Object {$_}) -join ';'
 }
@@ -244,7 +247,7 @@ function Receive-GameplayDirectCombatReply($Stream,[string]$Path,[bool]$Projecti
 }
 function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
     if(-not(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -cne $State.Identity.Run){throw 'Combat receipt identity differs.'}
-    if($Receipt.event -cin @('projectile_trace','projectile_impact')){Accept-GameplayProjectileReceipt $State.Projectiles $Receipt $Now;$State.Projectiles.LogReplies++;return}
+    if($Receipt.event -cin @('projectile_trace','projectile_impact','projectile_volley')){Accept-GameplayProjectileReceipt $State.Projectiles $Receipt $Now;$State.Projectiles.LogReplies++;return}
     if($Receipt.event -cin @('blast_prepare','blast_commit')){Accept-GameplayBlastReceipt $State.Blasts $Receipt $Now;$State.Blasts.LogReplies++;return}
     switch -CaseSensitive ($Receipt.event){
         'begin'{if($State.Begin -or $Receipt.result -cne 'ready' -or $Receipt.active -ne $true -or $Receipt.lock_policy_active -isnot [bool] -or $Receipt.lock_policy_active -ne $true){throw 'Combat begin differs.'};$State.Begin=$Receipt}

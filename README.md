@@ -175,10 +175,10 @@ one shot. This was tested with real Minecraft arrows and simulated NPCs.
 offhand loading, Multishot, flight and area damage. Minecraft and simulated
 host checks passed. Live rocket damage in KCD2 remains unverified.
 Tipped and spectral arrows use the collision path, but their special
-effects are not transferred to KCD2 NPCs. Automatic two-game acceptance passed
-crossbow NPC damage, native scenery collision, later walking and continued HUD
-rendering. Separate actual-Minecraft checks passed Quick Charge III and Multishot I
-with three simultaneous arrows against explicitly synthetic native contacts.
+effects are not transferred to KCD2 NPCs. In the [two-game check](docs/PROGRESS.md#multishot-and-hand-changes)
+an ordinary bolt damaged a KCD2 NPC. A Quick Charge III crossbow with
+Multishot I then sent three arrows into KCD2 scenery. All three landed
+before the inventory and walking checks.
 
 See [combat testing and limits](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
 

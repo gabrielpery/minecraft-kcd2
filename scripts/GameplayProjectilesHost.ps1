@@ -117,7 +117,7 @@ function New-GameplayProjectilesState($Identity,[string]$Directory){
     return $state
 }
 function New-GameplayProjectileCodecState($Identity){
-    [pscustomobject]@{Identity=$Identity;SnapshotFile=$null;HostFile=$null;Exchange=$null;
+    [pscustomobject]@{Identity=$Identity;SnapshotFile=$null;HostFile=$null;Exchange=$null;Messages=0L;Volleys=0L;Volley=$null;
         Trajectories=@{};
         LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastDirectText='';DirectReplies=0L;LogReplies=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
         Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L;Recent=[Collections.Generic.Queue[object]]::new(48)};
@@ -130,11 +130,55 @@ function Get-GameplayProjectileCommands($State,[long]$Now){
     if($State.Exchange){
         $text=$State.Exchange.ReadProjectile()
         if($null -eq $text){return ''}
+        if($text.StartsWith('[')){return ConvertTo-GameplayVolleyCommand $State $text $Now}
     }else{
         $text=Read-GameplayCombatText $State.SnapshotFile
         if($null -eq $text -or (Test-GameplayCombatRepeat $State $text $Now)){return ''}
     }
     return ConvertTo-GameplayProjectileCommand $State $text $Now
+}
+# A mapped packet can contain two or three ordinary rays. Validate the whole
+# set before consuming any trajectory. Damage, Piercing and retirements always
+# use the single-request path and keep their original ordering.
+function ConvertTo-GameplayVolleyCommand($State,[string]$Text,[long]$Now){
+    if(!$State.Exchange -or $State.Pending -or $State.Stopped){throw 'Unexpected projectile volley.'}
+    $doc=[Text.Json.JsonDocument]::Parse($Text)
+    $packets=[Collections.Generic.List[object]]::new(3)
+    $lines=[Collections.Generic.List[string]]::new(3)
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $new=0;$seq=$State.LastSequence+1
+    try{
+        if($doc.RootElement.GetArrayLength() -notin 2,3){throw 'Invalid projectile volley size.'}
+        foreach($part in $doc.RootElement.EnumerateArray()){
+            $v=ConvertFrom-GameplayProjectileRequest ($part.GetRawText()) $State.Identity $Now
+            $r=$v.request
+            if($v.seq -ne $seq+$packets.Count -or $v.utc_ms -lt $State.LastUtcMs -or $Now-$v.utc_ms -gt 500 -or
+               ($packets.Count -and $v.utc_ms -ne $packets[0].utc_ms) -or !$seen.Add($r.projectile) -or
+               $r.operation -cne 'trace' -or $r.PSObject.Properties['profile'] -or $r.PSObject.Properties['retired']){
+                throw 'Projectile volley identity, order, clock or operation differs.'
+            }
+            $track=$State.Trajectories[$r.projectile]
+            if($track){
+                if($track.Profile -or $track.Next -ne $r.segment){throw 'Volley flight changed or ended.'}
+            }else{
+                $new++
+                if($r.segment -ne 1 -or $State.Trajectories.Count+$new -gt 4096){throw 'Unknown volley flight or exhausted trajectory capacity.'}
+            }
+            $lines.Add([string]::Format([Globalization.CultureInfo]::InvariantCulture,
+                "{{'{0}',{1},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R}}}",$r.projectile,$r.segment,
+                [double]$r.from.x,[double]$r.from.y,[double]$r.from.z,[double]$r.to.x,[double]$r.to.y,[double]$r.to.z))
+            $packets.Add($v)
+        }
+    }finally{$doc.Dispose()}
+    foreach($v in $packets){
+        $id=$v.request.projectile
+        if($v.request.segment -eq 1){$State.Trajectories[$id]=@{Profile='';Next=0;Open=$false}}
+        else{$State.Trajectories[$id].Next=0}
+    }
+    $State.Volley=$packets.ToArray();$State.Pending=$packets[0];$State.PendingSinceUtcMs=$Now
+    $State.LastSequence=[long]$packets[-1].seq;$State.LastUtcMs=[long]$packets[0].utc_ms
+    $State.Requests+=$packets.Count;$State.Messages++;$State.Volleys++
+    return "MineCome.GameplayProjectileVolley('$($State.Identity.Run)',$seq,$($lines -join ','))"
 }
 function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
     $v=ConvertFrom-GameplayProjectileRequest $text $State.Identity $Now
@@ -200,7 +244,7 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
         }
         $track.Open=$false
     }
-    $State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++
+    $State.LastSequence=[long]$v.seq;$State.LastUtcMs=[long]$v.utc_ms;$State.LastCanonical=$canonical;$State.Pending=$v;$State.PendingSinceUtcMs=$Now;$State.Requests++;$State.Messages++
     $State.LastPacket=New-GameplayCombatPacket $text $v
     $run=$State.Identity.Run
     if($r.operation -ceq 'trace'){
@@ -289,7 +333,7 @@ function Assert-GameplayPiercingOutcomes($Request,$Receipt){
                ($outcome.result -ceq 'no_damage' -and $outcome.after -ne $outcome.before)){throw 'Piercing damage outcome invalid.'}
     }
 }
-function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now){
+function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Member=$null){
     if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
        $Receipt.event -isnot [string] -or $Receipt.projectile -isnot [string] -or
        !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or
@@ -299,6 +343,7 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now){
     # Ignore just the identical last direct reply if its logged copy is
     # drained after the next request. Never consume a new operation here.
     if($State.LastDirectText -and $State.LastReceiptCanonical.Equals($receiptCanonical)){return}
+    if($State.Volley -and !$Member){throw 'Single reply cannot resolve a volley.'}
     if($State.Stopped -and $State.AbandonedRequest){
         $abandoned=$State.AbandonedRequest;$r=$abandoned.request
         if($Receipt.seq -ne $abandoned.seq -or !$Receipt.projectile.Equals($r.projectile) -or $Receipt.segment -ne $r.segment -or
@@ -309,7 +354,8 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now){
         $State.AbandonedReceipt=$Receipt;$State.AbandonedReceiptCanonical=$receiptCanonical;return
     }
     if(-not $State.Pending){if($State.LastReceiptCanonical.Equals($receiptCanonical)){return};throw 'Unexpected projectile acknowledgement.'}
-    $pending=$State.Pending;$request=$pending.request
+    $pending=if($Member){$Member}else{$State.Pending}
+    $request=$pending.request
     if($State.Stopped -or $Now-$State.PendingSinceUtcMs -gt 1500 -or
         $Receipt.active -isnot [bool] -or -not $Receipt.active -or !$Receipt.event.Equals('projectile_'+$request.operation) -or
         $Receipt.seq -ne $pending.seq -or !$Receipt.projectile.Equals($request.projectile) -or $Receipt.segment -ne $request.segment -or
@@ -375,11 +421,53 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now){
     $id=$State.Identity;$value=[ordered]@{schema=1;kind='minecome_gameplay_projectiles_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=$pending.seq;utc_ms=$Now;request_utc_ms=$pending.utc_ms;reply=$reply}
     return [pscustomobject]@{Canonical=$receiptCanonical;Text=($value|ConvertTo-Json -Depth 8 -Compress);Batch=$batch;Grantable=$grantable}
 }
+function Accept-GameplayVolleyReceipt($State,$Receipt,[long]$Now){
+    Assert-GameplayCombatKeys $Receipt @('schema','run','event','seq','replies')
+    if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
+       $Receipt.event -isnot [string] -or !$Receipt.event.Equals('projectile_volley') -or !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or
+       $Receipt.replies -isnot [array] -or $Receipt.replies.Count -notin 2,3){throw 'Unexpected volley envelope.'}
+    $canonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
+    if(($State.LastDirectText -or !$State.Pending) -and $State.LastReceiptCanonical.Equals($canonical)){return}
+    $items=$State.Volley
+    if(!$State.Exchange -or !$items -or $items.Count -ne $Receipt.replies.Count -or $items[0].seq -ne $Receipt.seq){
+        throw 'Unexpected volley length or first sequence.'
+    }
+    if($State.Stopped){
+        if(!$State.AbandonedRequest -or ($State.AbandonedReceiptCanonical -and !$State.AbandonedReceiptCanonical.Equals($canonical))){
+            throw 'Late volley changed.'
+        }
+        foreach($i in 0..($items.Count-1)){
+            $r=$Receipt.replies[$i];$v=$items[$i]
+            if($r.run -cne $Receipt.run -or $r.event -cne 'projectile_trace' -or $r.seq -ne $v.seq -or
+               $r.projectile -cne $v.request.projectile -or $r.segment -ne $v.request.segment){throw 'Late volley identity differs.'}
+        }
+        $State.AbandonedReceipt=$Receipt;$State.AbandonedReceiptCanonical=$canonical
+        return
+    }
+    # Never make a partial group visible. A bad later contact must not give
+    # the first projectile a grant. The guest performs its own full check.
+    $wires=[Collections.Generic.List[object]]::new(3)
+    $grants=$State.TraceGrants.Count
+    for($i=0;$i -lt $items.Count;$i++){
+        $wire=ConvertTo-GameplayProjectilePublication $State $Receipt.replies[$i] $Now $items[$i]
+        if(!$wire){throw 'Volley contains a duplicate response.'}
+        if($wire.Grantable){$grants++}
+        if($grants -gt 16){throw 'Volley exceeds native-contact capacity.'}
+        $wires.Add($wire)
+    }
+    $State.Exchange.PublishProjectile([long]$State.Messages,('['+($wires.Text -join ',')+']'))
+    for($i=0;$i -lt $items.Count;$i++){
+        $State.Pending=$items[$i]
+        Complete-GameplayProjectilePublication $State $Receipt.replies[$i] $Now $wires[$i]
+    }
+    $State.LastReceiptCanonical=$canonical;$State.Volley=$null
+}
 function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
+    if($Receipt.event -ceq 'projectile_volley'){Accept-GameplayVolleyReceipt $State $Receipt $Now;return}
     $wire=ConvertTo-GameplayProjectilePublication $State $Receipt $Now
     if(!$wire){return}
     if($State.Exchange){
-        $State.Exchange.PublishProjectile([long]$State.Pending.seq,$wire.Text)
+        $State.Exchange.PublishProjectile([long]$State.Messages,$wire.Text)
     }else{
         $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
         [IO.File]::WriteAllText($temp,$wire.Text,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
@@ -407,7 +495,7 @@ function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire
     # Keep wire UTC unchanged even when a just-published request crossed this pass.
     $recent=$State.Timing.Recent
     if($recent.Count -eq 48){$null=$recent.Dequeue()}
-    $recent.Enqueue([ordered]@{Seq=$pending.seq;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total})
+    $recent.Enqueue([ordered]@{Seq=$pending.seq;Projectile=$request.projectile;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total})
     $State.TemporaryClean=$true;$State.LastReceiptCanonical=$receiptCanonical;$State.LastReply=$accepted;$State.Pending=$null
     if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
     if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
@@ -437,7 +525,12 @@ function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire
     switch -CaseSensitive ($Receipt.result){'scenery'{$State.Scenery++};'actor'{$State.Actors++};'damaged'{$State.Damaged++};'rejected'{$State.Rejected++}}
 }
 function Stop-GameplayProjectilesHost($State){
-    $State.Stopped=$true;if($State.Pending){$State.Abandoned++;$State.AbandonedRequest=$State.Pending;$State.Pending=$null};$State.TraceGrants.Clear();$State.Trajectories.Clear()
+    $State.Stopped=$true
+    if($State.Pending){
+        $State.Abandoned+=if($State.Volley){$State.Volley.Count}else{1}
+        $State.AbandonedRequest=$State.Pending;$State.Pending=$null
+    }
+    $State.TraceGrants.Clear();$State.Trajectories.Clear()
     if($State.Exchange){return}
     try{[IO.File]::Delete($State.HostFile+'.tmp');$State.TemporaryClean=$true}catch{$State.TemporaryClean=$false;throw}
 }
@@ -447,5 +540,5 @@ function Get-GameplayProjectilesHostState($State){
     $timing=[ordered]@{}
     foreach($name in $State.Timing.Keys){$timing[$name]=$State.Timing[$name]}
     $timing.Recent=$State.Timing.Recent.ToArray()
-    [pscustomobject]@{MemoryBridge=[bool]$State.Exchange;Requests=$State.Requests;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
+    [pscustomobject]@{MemoryBridge=[bool]$State.Exchange;Requests=$State.Requests;Messages=$State.Messages;Volleys=$State.Volleys;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
 }

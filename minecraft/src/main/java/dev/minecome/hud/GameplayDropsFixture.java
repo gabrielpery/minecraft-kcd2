@@ -188,8 +188,29 @@ public final class GameplayDropsFixture {
             }
             // Adjacent events deliberately leave no intervening tick to
             // update the server's selected slot before the action.
-            case 4->{if(ticks>=3&&c.currentScreen==null){key(c,'2');key(c,'F');next(5,now);}}
-            case 5->{if(itemState(c,s,1,5,true)){sampleKey("swapped",s);key(c,'F');next(6,now);}}
+            case 4->{
+                if(ticks<3||c.currentScreen!=null)return;
+                key(c,'2');key(c,'F');
+                // Same batch as the swap, while the client still knows the
+                // old hands. No use must target the shield in the wrong hand.
+                GameplaySession.worldButton(c,event(7,1));
+                if(c.player.isUsingItem())throw new IllegalStateException("Pending swap admitted a stale item use");
+                GameplaySession.worldButton(c,event(8,1));next(5,now);
+            }
+            case 5->{
+                if(!itemState(c,s,1,5,true))return;
+                sampleKey("swapped",s);
+                // Exercise the first render-frame click after restoring the
+                // block controller, with no simulation tick in between.
+                blocks.pauseInput(c);blocks.resumeInput(c);
+                GameplaySession.worldButton(c,event(7,1));
+                if(!c.player.isUsingItem()||!c.player.getActiveItem().isOf(Items.SHIELD)||
+                        c.player.getActiveHand()!=net.minecraft.util.Hand.MAIN_HAND)
+                    throw new IllegalStateException("First resumed press missed the acknowledged main hand");
+                GameplaySession.worldButton(c,event(8,1));
+                if(c.player.isUsingItem())throw new IllegalStateException("Resumed shield did not lower");
+                key(c,'F');next(6,now);
+            }
             case 6->{if(itemState(c,s,1,5,false)){sampleKey("returned",s);key(c,'1');key(c,'Q');next(7,now);}}
             case 7->{
                 if(!itemState(c,s,0,4,false))return;

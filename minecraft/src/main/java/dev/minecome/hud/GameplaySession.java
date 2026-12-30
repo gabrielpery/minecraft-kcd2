@@ -458,6 +458,10 @@ public final class GameplaySession {
             if(input!=null&&stopForClosedInput(client))return;
             if(!reconcileRespawn(client))return;
             itemKeys.observe(client.player);
+            if(itemKeys.recoveryDue(gate.heldKeyCount(),gate.heldButtonCount()))
+                itemKeys.recover(client,()->blocks!=null&&owns(client)&&blockAuthorityFresh()&&blocks.itemKeyReady(client)&&
+                        client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused()&&!pendingInput(client)&&
+                        gate.heldKeyCount()==0&&gate.heldButtonCount()==0);
             // END_CLIENT_TICK is too late to affect this movement sample. Drain
             // the same ordered queue before vanilla polls keys, including any
             // UI transition that must cancel an earlier world press.
@@ -591,13 +595,16 @@ public final class GameplaySession {
     static void worldButton(MinecraftClient client,HudInputProtocol.Event event){
         var s=active;
         if(s==null||s.blocks==null||!client.isOnThread()||!s.owns(client))return;
+        if(event.kind()==7&&(!s.blockAuthorityFresh()||client.currentScreen!=null||client.getOverlay()!=null||
+                client.isPaused()||client.player.currentScreenHandler!=client.player.playerScreenHandler))return;
         if(event.code()==2){
             if(event.kind()==7&&s.worldBlocksMode&&s.chatMode&&s.movement!=null){
                 boolean ready=s.blockAuthorityFresh()&&s.blocks.itemKeyReady(client);
                 s.itemKeys.pick(client,ready?s.blocks.pickTarget(client,s.combat):null,ready);
             }
-        }else if(event.kind()==7&&s.itemKeys.picking(client.player)){
-            // The server may still hold the previous item until the selection receipt.
+        }else if(s.itemKeys.blocksWorldEdge(client.player,event)){
+            // The use packet only names a hand. Never replay this down on a
+            // different stack. Its matching up still retires a prior hold.
             return;
         }else if(s.combat==null||!s.combat.event(client,event))s.blocks.event(client,event,s.combat);
     }
@@ -1069,10 +1076,14 @@ public final class GameplaySession {
                         LOG.info("MINECOME_FOCUS_SUSPENDED run={} sequence={}",identity.run(),gate.sequence());
                     }else{
                         if(movement!=null)movement.authority(client,System.nanoTime(),true);
-                        // The first click after resume can be in this same batch.
+                        if(blocks!=null)blocks.resumeInput(client);
                         audio.tick(client,movement==null?null:movement.surface());
                         focusResumes++;
                         LOG.info("MINECOME_FOCUS_RESUMED run={} sequence={}",identity.run(),gate.sequence());
+                        // Acknowledge this edge now. Leave following presses in
+                        // order for the next regular input pass, which refreshes
+                        // the native aim and actor targets before draining them.
+                        break;
                     }
                     continue;
                 }

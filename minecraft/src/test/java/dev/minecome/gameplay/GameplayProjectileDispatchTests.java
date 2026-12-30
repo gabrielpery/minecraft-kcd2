@@ -3,12 +3,14 @@ package dev.minecome.gameplay;
 import dev.minecome.gameplay.GameplayCombatProtocol.Point;
 import dev.minecome.gameplay.GameplayProjectileProtocol.Request;
 import dev.minecome.gameplay.GameplayProjectileProtocol.Reply;
+import java.util.List;
 
 final class GameplayProjectileDispatchTests {
     private static int checks;
     private static final Point ORIGIN=new Point(123.5,97.5,70);
     private static final Point END=new Point(126.5,97.5,70);
     private static final String A="1".repeat(32),B="2".repeat(32),C="3".repeat(32);
+    private static final String D="4".repeat(32),E="5".repeat(32);
 
     private static void check(boolean condition,String why){
         checks++;
@@ -66,13 +68,147 @@ final class GameplayProjectileDispatchTests {
         queue.reset(true);
         var samples=queue.recentTraces();
         check(samples.size()==48&&samples.getFirst().seq()==4,"Keep only the last 48 verified traces after close");
-        check(samples.get(46).equals(new GameplayProjectileDispatch.TraceTiming(50,1,2,2,20,27,40)),"Preserve earliest poll and wait ticks");
-        check(samples.getLast().equals(new GameplayProjectileDispatch.TraceTiming(51,1,0,2,40,27,40)),"Measure a timely reply against the same offer");
+        check(samples.get(46).equals(new GameplayProjectileDispatch.TraceTiming(50,String.format(java.util.Locale.ROOT,"%032x",50),1,2,2,20,27,40)),"Preserve earliest poll and wait ticks");
+        check(samples.getLast().equals(new GameplayProjectileDispatch.TraceTiming(51,String.format(java.util.Locale.ROOT,"%032x",51),1,0,2,40,27,40)),"Measure a timely reply against the same offer");
+    }
+    private static List<Reply> clears(List<Request> batch){
+        return batch.stream().map(q->receipt(q,"clear",0,q.to())).toList();
+    }
+    private static void volleyTiming(){
+        var clock=new java.util.concurrent.atomic.AtomicLong();
+        var d=new GameplayProjectileDispatch(clock::get);
+        check(d.nextFlight(100,0).isEmpty()&&!d.formingVolley(),"No idle gather");
+        d.offerVolley(trace(A),0);
+        check(d.formingVolley(),"One eligible launch can still gather");
+        d.offerVolley(trace(B),1);reject(()->d.offerVolley(trace(A),1));
+        check(d.formingVolley(),"Two eligible launches can still gather");
+        d.offerVolley(trace(C),2);
+        check(!d.formingVolley(),"Three traces already fill a volley");
+        clock.set(10);var batch=d.nextFlight(100,10);
+        check(batch.size()==3&&batch.getFirst().seq()==1&&batch.getLast().seq()==3&&
+                batch.stream().allMatch(q->q.utc()==100&&q.retired().isEmpty()),"Consecutive one-clock flight");
+        check(batch==d.nextFlight(103,12)&&d.waitingFor(1)&&!d.waitingFor(2)&&!d.formingVolley(),"Immutable retry waits for the first sequence");
+        var a=batch.get(0);var b=batch.get(1);var c=batch.get(2);
+        var good=clears(batch);var actor=receipt(a,"actor",7,END);
+        reject(()->d.next(101,11));
+        reject(()->d.deliver(a,actor,101));
+        reject(()->d.deliverFlight(batch,List.of(actor),101));
+        reject(()->d.deliverFlight(List.of(a,c,b),good,101));
+        reject(()->d.deliverFlight(batch,List.of(actor,good.get(2),good.get(1)),101));
+        reject(()->d.deliverFlight(batch,List.of(actor,good.get(1),receipt(c,"actor",0,END)),101));
+        reject(()->d.deliverFlight(batch,List.of(actor,good.get(1),receipt(c,"clear",0,new Point(135,97.5,70))),101));
+        reject(()->d.deliverFlight(batch,good,402));
+        clock.set(14);
+        check(!d.retains(7)&&d.poll(B,"trace",101)==null&&d.waitingFor(1)&&d.pipelined()==0,
+                "Bad final member cannot expose an earlier grant or ready sample");
+        clock.set(26);d.deliverFlight(batch,good,101);
+        reject(()->d.deliverFlight(batch,good,101));
+        clock.set(30);check(d.poll(B,"trace",102)==good.get(1)&&d.poll(B,"trace",102)==null,"Independent consumption");
+        check(d.recentTraces().getFirst().equals(new GameplayProjectileDispatch.TraceTiming(2,B,1,1,9,13,25,29)),
+                "Shared commit retains individual projectile ID, poll and offer clocks");
+        check(d.poll(A,"trace",102)==good.getFirst()&&d.poll(C,"trace",102)==good.getLast()&&d.pipelined()==2,
+                "Three verified clear traces pipeline before a game tick");
+        for(var id:List.of(A,B))d.offerVolley(new Request(0,0,"trace",id,2,END,ORIGIN,0,0),32);
+        d.wakeCombat();check(!d.formingVolley(),"A combat wake suppresses gathering");
+        var pair=d.nextFlight(103,33);
+        check(pair.size()==2&&pair.getFirst().seq()==4&&pair.getLast().seq()==5,"Two continuations share the next transaction");
+        d.deliverFlight(pair,clears(pair),104);
+    }
+    private static void volleyBarriers(){
+        var d=new GameplayProjectileDispatch();
+        d.offerVolley(trace(A),0);d.offer(trace(B),0);
+        d.offerVolley(trace(C),0);d.offerVolley(trace(D),0);
+        d.offerVolley(new Request(0,0,"trace",E,1,ORIGIN,END,0,0,"pierce1",null),0);
+        for(var ids:List.of(List.of(A),List.of(B),List.of(C,D),List.of(E))){
+            check(!d.formingVolley(),"Do not wait across a queue barrier");
+            var qs=d.nextFlight(100,1);
+            check(qs.stream().map(Request::projectile).toList().equals(ids),"Only adjacent opted-in ordinary traces group");
+            if(!ids.contains(E))d.deliverFlight(qs,clears(qs),101);
+        }
+        var files=new GameplayProjectileDispatch();
+        for(var id:List.of(A,B,C))files.offerVolley(trace(id),0);
+        int seq=0;
+        for(var id:List.of(A,B,C)){
+            var q=files.next(100,1);
+            check(q.projectile().equals(id)&&q.seq()==++seq&&files.next(102,2)==q,"File fallback remains serial and stable");
+            files.deliver(q,receipt(q,"clear",0,END),101);
+        }
+    }
+    private static void volleyContacts(){
+        var d=new GameplayProjectileDispatch();
+        for(var id:List.of(A,B,C,D,E))d.offerVolley(trace(id),0);
+        var batch=d.nextFlight(100,1);check(batch.size()==3,"Limit to three even with more pending");
+        d.deliverFlight(batch,List.of(receipt(batch.get(0),"actor",7,END),receipt(batch.get(1),"actor",8,END),
+                receipt(batch.get(2),"actor",9,END)),101);
+        check(d.retains(7)&&d.retains(8)&&d.retains(9)&&!d.permits(A,1,7)&&d.nextFlight(101,2).isEmpty(),
+                "All contacts block later traces until vanilla decides each one");
+        d.poll(A,"trace",102);d.poll(B,"trace",102);
+        check(d.permits(A,1,7)&&d.permits(B,1,8)&&!d.permits(B,1,7)&&!d.permits(A,2,7),"Independent target and segment binding");
+        reject(()->d.offer(impact(B,7),3));reject(()->d.offer(impact(C,9),3));
+        reject(()->d.offer(new Request(0,0,"impact",A,2,ORIGIN,END,7,5),3));
+        reject(()->d.offer(new Request(0,0,"impact",A,1,END,ORIGIN,7,5),3));
+        d.offer(impact(A,7),3);d.removed(A);d.finishActor(A);d.offer(impact(B,8),4);
+        check(!d.permits(A,1,7)&&d.retains(7)&&!d.formingVolley(),"An accepted impact consumes its own grant once");
+        for(var id:List.of(A,B)){
+            var impact=d.nextFlight(105,5);
+            check(impact.size()==1&&impact.getFirst().projectile().equals(id)&&impact.getFirst().operation().equals("impact"),
+                    "FIFO impacts bypass an unrelated held contact without batching");
+            var q=impact.getFirst();
+            reject(()->d.deliverFlight(impact,List.of(receipt(q,"damaged",9,END)),106));
+            d.deliverFlight(impact,List.of(receipt(q,"damaged",q.token(),END)),106);
+            check(d.poll(id,"impact",106).token()==q.token()&&!d.retains(q.token())&&d.retains(9),"Impact completion is isolated");
+        }
+        check(d.nextFlight(107,6).isEmpty(),"One unconsumed contact still blocks pending traces");
+        d.poll(C,"trace",107);d.finishActor(C);
+        check(!d.formingVolley(),"A launch carrying retirements never gathers");
+        var next=d.nextFlight(108,7);
+        check(next.size()==1&&next.getFirst().projectile().equals(D)&&next.getFirst().retired().equals(List.of(C))&&
+                next.getFirst().seq()==6,"A suppressed contact retires on one solitary launch");
+        d.deliverFlight(next,clears(next),109);
+        check(d.formingVolley()&&d.nextFlight(110,8).getFirst().retired().isEmpty(),"Retirements are sent once");
+    }
+    private static void volleyLifetime(){
+        var d=new GameplayProjectileDispatch();
+        for(var id:List.of(A,B,C))d.offerVolley(trace(id),0);
+        var sent=d.nextFlight(100,1);d.removed(B);d.reset(false);
+        d.offerVolley(trace(D),2);d.offerVolley(trace(E),2);
+        check(d.nextFlight(102,3)==sent,"A numbered group drains across respawn");
+        d.deliverFlight(sent,List.of(receipt(sent.get(0),"clear",0,END),receipt(sent.get(1),"actor",7,END),
+                receipt(sent.get(2),"scenery",0,END)),102);
+        check(!d.retains(7)&&d.poll(A,"trace",103)==null,"Old generations cannot rearm or grant");
+        var fresh=d.nextFlight(104,4);
+        check(fresh.size()==1&&fresh.getFirst().seq()==4&&fresh.getFirst().retired().equals(List.of(A,B)),
+                "Drained grants retire together before another group");
+        d.reset(true);d.deliverFlight(fresh,clears(fresh),105);
+        check(!d.busy()&&d.nextFlight(106,6).isEmpty(),"Close cannot revive an in-flight group");
+
+        var expired=new GameplayProjectileDispatch();
+        expired.offerVolley(trace(A),50);expired.offerVolley(trace(B),1);
+        reject(()->expired.nextFlight(100,1_500_000_002L));
+        expired.removed(B);expired.offerVolley(trace(C),51);
+        var pair=expired.nextFlight(101,1_500_000_003L);
+        check(pair.size()==2&&pair.getFirst().seq()==1,"Expired tail cannot partially issue or consume sequence");
+        expired.removed(A);
+        check(expired.expired(1_500_000_051L),"Draining a removed member keeps its original deadline");
+        expired.deliverFlight(pair,List.of(receipt(pair.get(0),"actor",7,END),receipt(pair.get(1),"clear",0,END)),102);
+        check(!expired.retains(7)&&expired.poll(C,"trace",102)!=null,"One removed member does not discard its sibling");
+
+        var full=new GameplayProjectileDispatch();
+        full.offerVolley(trace(A),0);full.offerVolley(trace(B),1);
+        for(int i=0;i<14;i++)full.offer(trace(String.format("%032x",i)),2);
+        var hits=full.nextFlight(100,3);
+        full.deliverFlight(hits,List.of(receipt(hits.get(0),"actor",7,END),receipt(hits.get(1),"actor",7,END)),101);
+        full.poll(A,"trace",102);full.poll(B,"trace",102);
+        check(!full.roomForLaunch()&&full.peak()==16&&full.expired(1_500_000_001L),"Polled contacts reserve impact slots and retain deadlines");
+        reject(()->full.offerVolley(trace(C),4));
+        full.offer(impact(A,7),5);full.finishActor(B);
+        check(full.roomForLaunch()&&full.retains(7)&&full.peak()==16,"Suppressing one same-target shot cannot release another");
     }
     static int run(){
         checks=0;
         verifyWake();
         traceTiming();
+        volleyTiming();volleyBarriers();volleyContacts();volleyLifetime();
         var d=new GameplayProjectileDispatch();
         try{
             d.wakeCombat();d.wakeCombat();

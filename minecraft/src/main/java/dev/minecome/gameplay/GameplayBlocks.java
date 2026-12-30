@@ -408,7 +408,7 @@ public final class GameplayBlocks {
             clientWorld=client.world;clientPlayer=client.player;playerId=client.player.getUuid();if(server!=null&&server!=client.getServer())throw new IllegalStateException("Block server changed");server=client.getServer();}
         requireClient(client);tnt.client(client);long now=System.nanoTime();var observed=observation.get();
         ready=serverInitialized&&observed!=null&&now-observed.at()<250_000_000L;
-        actions=ready&&enabled&&client.player.isAlive()&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();
+        actions=allowInput(client,enabled);
         if(!actions)suspend(client);
         if(pending!=null){
             if(!dispatched){
@@ -589,6 +589,20 @@ public final class GameplayBlocks {
     public void pauseInput(MinecraftClient client){
         suspend(client);
         if(pending!=null&&!dispatched)finish(client,"cancelled_before_dispatch",false);
+    }
+    /** A render-frame press may arrive before the next client tick. Restore
+     * only admission, never a held action, mining progress or a queued click. */
+    public void resumeInput(MinecraftClient client){
+        actions=freshClientOwner(client)&&client.interactionManager!=null&&!client.player.isSpectator()&&
+                client.player.currentScreenHandler==client.player.playerScreenHandler&&
+                client.player.currentScreenHandler.getCursorStack().isEmpty()&&
+                allowInput(client,dev.minecome.hud.GameplaySession.freshBlockInput(client,this));
+    }
+    private boolean allowInput(MinecraftClient client,boolean enabled){
+        return allowInput(ready(),enabled,client.player.isAlive(),client.currentScreen!=null,client.getOverlay()!=null,client.isPaused());
+    }
+    static boolean allowInput(boolean ready,boolean enabled,boolean alive,boolean screen,boolean overlay,boolean paused){
+        return ready&&enabled&&alive&&!screen&&!overlay&&!paused;
     }
     /** Recheck ownership before vanilla continues an active item. */
     public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);shieldUse.tick(client,allowed);}

@@ -647,8 +647,9 @@ finally{
    if($passed -and $Combat -and $exchange){
     $shots=$hostProof.Combat.Projectiles
     $channel=$hostProof.ViewTiming.Exchange
-    if(!$shots.MemoryBridge -or $channel.projectile_requests -ne $shots.Requests -or
-       $channel.projectile_replies -ne ($shots.Requests-$shots.Abandoned) -or
+    if(!$shots.MemoryBridge -or $channel.projectile_requests -ne $shots.Messages -or
+       $channel.projectile_replies -ne ($shots.Messages-[int]($shots.Abandoned -gt 0)) -or
+       $shots.Timing.Count -ne ($shots.Requests-$shots.Abandoned) -or
        ($channel.projectile_requests -gt 0 -and ![IO.File]::Exists((Join-Path $directory 'projectiles.json'))) -or
        ($channel.projectile_replies -gt 0 -and ![IO.File]::Exists((Join-Path $directory 'host-projectiles.json')))){
      $passed=$false;$failure='Gameplay projectile exchange or final archives incomplete.'

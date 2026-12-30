@@ -9,6 +9,7 @@ import dev.minecome.terrain.mixin.ProjectileOwnerAccessor;
 import dev.minecome.terrain.mixin.TridentDamageAccessor;
 import dev.minecome.terrain.mixin.RocketBurstInvoker;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
@@ -40,7 +41,7 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
-        boolean spent,parkedRocket,burst,offeredOnSpawn,nativeAnchor;
+        boolean spent,parkedRocket,burst,offeredOnSpawn,nativeAnchor,volley;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
@@ -65,7 +66,7 @@ public final class GameplayProjectiles {
     private volatile GameplayProjectileProtocol.Reply lastReply,lastImpact,lastScenery;private volatile boolean closed,workerClosed,serverClosed,ready;
     private Object clientWorld,clientPlayer;private volatile MinecraftServer server;private ServerPlayerEntity player;
     private volatile boolean memoryBridge;
-    private volatile long replyWakes;
+    private volatile long replyWakes,flightMessages,volleyMessages;
     private long published,readSequence;private String readText;private volatile long traces,clear,scenery,actorHits,impacts,rejected,waitTicks,prequeuedSegments,mirroredTicks,removedOnStop,renderedIntermediateSamples,bowArrows,crossbowArrows,tridents,tridentReturns,tridentDrops,tridentsSaved,tridentLandings,peakActive,pearls,pearlContacts;
     private volatile long snowballs,eggs,splashes,bottles,throwContacts,movingLaunches,invalidLaunches;
     private int embeddedCount;
@@ -318,7 +319,14 @@ public final class GameplayProjectiles {
         else if(arrow instanceof EggEntity)eggs++;
         else if(arrow instanceof PotionEntity)splashes++;
         else if(arrow instanceof ExperienceBottleEntity)bottles++;
-        else if(arrow instanceof PersistentProjectileEntity p&&p.getWeaponStack().isOf(Items.CROSSBOW))crossbowArrows++;else bowArrows++;
+        else if(arrow instanceof PersistentProjectileEntity p&&p.getWeaponStack().isOf(Items.CROSSBOW)){
+            crossbowArrows++;
+            // Only ordinary Multishot shafts can share a collision pass. The
+            // weapon is inspected once on the server. Piercing, rockets and
+            // every damage event retain their individual receipts.
+            track.volley=track.piercing==null&&p.getWeaponStack().getEnchantments().getEnchantmentEntries().stream()
+                    .anyMatch(e->e.getKey().matchesKey(Enchantments.MULTISHOT)&&e.getIntValue()>0);
+        }else bowArrows++;
         publishPose(track);
         return track;
     }
@@ -463,7 +471,8 @@ public final class GameplayProjectiles {
         }
         var request=new GameplayProjectileProtocol.Request(0,0,"trace",track.id,++track.segment,
                 nativePoint(from),nativePoint(to),0,0,profile,motion);
-        dispatch.offer(request,System.nanoTime());
+        if(track.volley)dispatch.offerVolley(request,System.nanoTime());
+        else dispatch.offer(request,System.nanoTime());
         if(track.segment==1)peakActive=Math.max(peakActive,tracks.values().stream()
                 .filter(t->t.segment>0&&!t.embedded&&!t.spent&&!t.finished&&!t.arrow.isRemoved()).count());
     }
@@ -739,27 +748,61 @@ public final class GameplayProjectiles {
     }
     public boolean retains(int token){return dispatch.retains(token);}
     void wakeCombat(){dispatch.wakeCombat();}
+    private void mappedStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException{
+        // Only this I/O worker waits. Allow siblings created in the same
+        // server tick to join, without waiting on ordinary shots or impacts.
+        if(dispatch.formingVolley())java.util.concurrent.locks.LockSupport.parkNanos(750_000L);
+        if(closed)return;
+        var requests=dispatch.nextFlight(System.currentTimeMillis(),System.nanoTime());
+        if(requests.isEmpty())return;
+        var first=requests.getFirst();
+        boolean volley=requests.size()>1;
+        if(published!=first.seq()){
+            var patch=surface;
+            String payload;
+            if(volley){
+                var group=new JsonArray();
+                for(var request:requests)group.add(GameplayProjectileProtocol.request(request,identity,worldId,patch));
+                payload=group.toString();
+            }else payload=GameplayProjectileProtocol.request(first,identity,worldId,patch).toString();
+            // The transport identifies the packet. Each trace retains its own
+            // consecutive request number inside the packet and native receipt.
+            if(!flight.writeProjectile(flightMessages+1,payload))return;
+            flightMessages++;
+            if(volley)volleyMessages++;
+            published=first.seq();
+            wake.signal();
+        }
+        var text=flight.readProjectileReply();
+        if(text==null||closed)return;
+        if(volley){
+            var replies=GameplayProjectileProtocol.parseVolley(text,requests.size(),identity,worldId,surface);
+            dispatch.deliverFlight(requests,replies,System.currentTimeMillis());
+        }else{
+            var reply=GameplayProjectileProtocol.parse(text,identity,worldId,surface);
+            dispatch.deliver(first,reply,System.currentTimeMillis());
+        }
+    }
     void filesStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException{
         if(!enabled||closed)return;
-        memoryBridge=flight!=null;
+        if(flight!=null){
+            if(!memoryBridge)memoryBridge=true;
+            mappedStep(wake,flight);
+            return;
+        }
         var request=dispatch.next(System.currentTimeMillis(),System.nanoTime());
         if(request==null)return;
         if(published!=request.seq()){
             String payload=GameplayProjectileProtocol.request(request,identity,worldId,surface).toString();
-            if(flight!=null){
-                if(!flight.writeProjectile(request.seq(),payload))return; // Brief contention, keep the same dispatch.
-            }else{
-                Files.writeString(temporary,payload,StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-                try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
-                catch(FileSystemException busy){return;} // Original immutable UTC/deadline remain unchanged.
-            }
+            Files.writeString(temporary,payload,StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
+            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+            catch(FileSystemException busy){return;} // Original immutable UTC/deadline remain unchanged.
             published=request.seq();
             wake.signal();
         }
-        String text=flight!=null?flight.readProjectileReply():GameplayCombatSnapshot.read(hostFile);
-        if(text==null||flight==null&&text.equals(readText))return;
+        String text=GameplayCombatSnapshot.read(hostFile);
+        if(text==null||text.equals(readText))return;
         var reply=GameplayProjectileProtocol.parse(text,identity,worldId,surface);
-        if(flight!=null&&reply.seq()!=request.seq())throw new IOException("Mapped projectile receipt sequence differs");
         if(reply.seq()<readSequence||reply.seq()==readSequence&&!text.equals(readText)||reply.seq()>request.seq())throw new IOException("Projectile receipt replay/future");
         readText=text;readSequence=reply.seq();
         if(reply.seq()==request.seq()&&!closed)dispatch.deliver(request,reply,System.currentTimeMillis());
@@ -811,6 +854,7 @@ public final class GameplayProjectiles {
         j.addProperty("released_arrows",releasedArrows);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);
+        j.addProperty("mapped_messages",flightMessages);j.addProperty("mapped_volleys",volleyMessages);
         j.addProperty("rendered_intermediate_samples",renderedIntermediateSamples);
         j.addProperty("outside_terrain_arrow_samples",outsideTerrainArrowSamples);
         j.addProperty("outside_terrain_trident_samples",outsideTerrainTridentSamples);
@@ -820,7 +864,7 @@ public final class GameplayProjectiles {
             var recent=new JsonArray();
             for(var t:dispatch.recentTraces()){
                 var row=new JsonObject();
-                row.addProperty("seq",t.seq());row.addProperty("segment",t.segment());row.addProperty("wait_ticks",t.waits());
+                row.addProperty("seq",t.seq());row.addProperty("projectile",t.projectile());row.addProperty("segment",t.segment());row.addProperty("wait_ticks",t.waits());
                 row.addProperty("wire_start_ms",t.sent()/1_000_000.);row.addProperty("first_poll_ms",t.firstPoll()/1_000_000.);
                 row.addProperty("received_ms",t.ready()/1_000_000.);row.addProperty("consumed_ms",t.consumed()/1_000_000.);
                 recent.add(row);

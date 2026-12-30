@@ -18,8 +18,11 @@ Ordinary Play uses the shared projectile channel. Compare
 `Combat.Projectiles.Timing.Recent` in `host-movement.json` with
 `combat.projectiles.recent_traces` in `gameplay-session.json`. Sort by
 sequence and distinguish the first tick at launch from in-flight delays.
-The crossbow check recorded a single launch wait and no in-flight waits.
-Never extrapolate through an unconfirmed segment or retry an impact.
+The single-arrow check recorded one launch wait. In the [Multishot
+check](PROGRESS.md#multishot-and-hand-changes), three arrows each waited
+one tick at launch and none paused in flight. Check grouped message
+counts separately from individual traces. Never extrapolate through an
+unconfirmed segment or retry an impact.
 
 The same check switched to a sword after firing, finished an offhand
 healing potion and kept the bottle. The bow check covered an empty swing

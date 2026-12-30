@@ -446,6 +446,32 @@ public final class HudInputTests {
         check(!gate.suspended()&&gate.sequence()==10&&gate.heldKeyCount()==0,"repeat without resetting sequence");
     }
 
+    private static void handReceipts(){
+        for(int mask=0;mask<4;mask++)for(int button=0;button<=1;button++){
+            boolean swap=(mask&1)!=0,pick=(mask&2)!=0;
+            var gate=new HudInputGate(true,true,true);
+            var press=key(1,7,button);var release=key(2,8,button);
+            gate.apply(press,NOW);
+            check(GameplayItemKeys.blocksWorldEdge(press.kind(),swap,pick)==(mask!=0),
+                    "A world press needs both the swap and storage pick receipts");
+            gate.apply(release,NOW);
+            check(!GameplayItemKeys.blocksWorldEdge(release.kind(),swap,pick)&&gate.heldButtonCount()==0,
+                    "Even a rejected press retires its matching button up");
+            rejects(()->gate.apply(press,NOW),"replayed press after receipt");
+            var fresh=key(3,7,button);gate.apply(fresh,NOW);
+            check(!GameplayItemKeys.blocksWorldEdge(fresh.kind(),false,false),"A fresh click after both receipts is allowed");
+        }
+        for(long elapsed:new long[]{-1,0,499_999_999L})
+            check(!GameplayItemKeys.recoveryDue(elapsed,0,0),"Do not probe an unexpired or future hand request");
+        for(long elapsed:new long[]{500_000_000L,1_000_000_000L}){
+            check(GameplayItemKeys.recoveryDue(elapsed,0,0),"An idle client can request a corrected server receipt");
+            check(!GameplayItemKeys.recoveryDue(elapsed,1,0)&&!GameplayItemKeys.recoveryDue(elapsed,0,1),
+                    "Never recover a hand transfer with keys or buttons held");
+            check(GameplayItemKeys.blocksWorldEdge(7,true,false)&&GameplayItemKeys.blocksWorldEdge(7,false,true),
+                    "Expiry alone never authorizes a world action");
+        }
+    }
+
     public static void main(String[] args) throws InterruptedException {
         headerAndIdentity();
         acknowledgement();
@@ -455,6 +481,7 @@ public final class HudInputTests {
         recordValidation();
         clientGate();
         focus();
+        handReceipts();
         if (System.getProperty("os.name", "").startsWith("Windows")) inputReadyEvent();
         System.out.println("HudInputTests: " + checks + " checks passed; no games launched.");
     }

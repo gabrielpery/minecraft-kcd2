@@ -171,6 +171,7 @@ public final class GameplayBlocksTests {
         wireOwnershipTests(root);
         slotSyncTests();
         miningTimingTests();
+        resumeAdmissionTests();
         airSwingTests();
         for(String reason:List.of("wire_requires_owned_solid_support","unsupported_block_item","block_capacity",
                 "occupied_target","unowned_switch_support","vanilla_placement_collision","terrain_hit_outside_capture"))
@@ -331,6 +332,23 @@ public final class GameplayBlocksTests {
         check(new GameplayBlocksLedger(save,SURFACE,true).initialStates.equals(pair),"Both panels reopen together");
         Files.writeString(ledger.path,Files.readString(ledger.path).replace("half=upper","half=lower"));
         reject(()->new GameplayBlocksLedger(save,SURFACE,true),"A corrupt second panel cannot be adopted on reopen");
+    }
+    private static void resumeAdmissionTests(){
+        var gate=new dev.minecome.hud.HudInputGate(true,true,true);
+        long utc=5_000;
+        gate.apply(new HudInputProtocol.Event(1,utc,HudInputProtocol.FOCUS,0,0,0,0),utc);
+        check(!GameplayBlocks.allowInput(true,!gate.suspended(),true,false,false,false),
+                "Losing focus disables block and item actions");
+        gate.apply(new HudInputProtocol.Event(2,utc,HudInputProtocol.FOCUS,1,0,0,0),utc);
+        gate.apply(new HudInputProtocol.Event(3,utc,7,1,0,0,0),utc);
+        check(GameplayBlocks.allowInput(true,!gate.suspended(),true,false,false,false)&&gate.heldButtonCount()==1,
+                "The first fresh use after a resume is admitted before another simulation tick");
+        gate.apply(new HudInputProtocol.Event(4,utc,8,1,0,0,0),utc);
+        check(gate.heldButtonCount()==0&&gate.sequence()==4,"Resume does not synthesize another press");
+        for(int blocked=1;blocked<64;blocked++)
+            check(!GameplayBlocks.allowInput((blocked&1)==0,(blocked&2)==0,(blocked&4)==0,
+                    (blocked&8)!=0,(blocked&16)!=0,(blocked&32)!=0),
+                    "Reject stale authority, unavailable player, menu, overlay or pause after resume");
     }
     private static void airSwingTests(){
         long utc=5_000,now=1_000_000_000L;

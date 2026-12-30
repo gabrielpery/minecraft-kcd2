@@ -130,16 +130,19 @@ if($ProjectileCheck){
  if($p.memory_bridge -ne $native.MemoryBridge -or $p.memory_bridge -ne $s.memory_bridge -or ($FileBridge -and $p.memory_bridge)){
   throw 'Unexpected combat transport.'
  }
- $lastShot=Get-Content -LiteralPath (Join-Path $saved 'projectiles.json') -Raw|ConvertFrom-Json -Depth 16
- $lastReply=Get-Content -LiteralPath (Join-Path $saved 'host-projectiles.json') -Raw|ConvertFrom-Json -Depth 16
- if($lastShot.run -cne $s.run -or $lastReply.run -cne $s.run -or $lastShot.world_id -cne $s.world_id -or
-    $lastReply.world_id -cne $s.world_id -or $lastShot.seq -ne $native.Requests -or $lastShot.seq -ne $lastReply.seq -or
-    $lastShot.utc_ms -ne $lastReply.request_utc_ms -or $lastShot.request.projectile -cne $lastReply.reply.projectile -or
-    $lastShot.request.segment -ne $lastReply.reply.segment -or $lastShot.request.operation -cne $lastReply.reply.operation){
-  throw 'Final projectile request and receipt differ.'
+ $lastShots=@(Get-Content -LiteralPath (Join-Path $saved 'projectiles.json') -Raw|ConvertFrom-Json -Depth 16)
+ $lastReplies=@(Get-Content -LiteralPath (Join-Path $saved 'host-projectiles.json') -Raw|ConvertFrom-Json -Depth 16)
+ if($lastShots.Count -notin 1,2,3 -or $lastShots.Count -ne $lastReplies.Count){throw 'Invalid final projectile group.'}
+ for($i=0;$i -lt $lastShots.Count;$i++){
+  $lastShot=$lastShots[$i];$lastReply=$lastReplies[$i]
+  if($lastShot.run -cne $s.run -or $lastReply.run -cne $s.run -or $lastShot.world_id -cne $s.world_id -or
+     $lastReply.world_id -cne $s.world_id -or $lastShot.seq -ne $native.Requests-$lastShots.Count+1+$i -or
+     $lastShot.seq -ne $lastReply.seq -or $lastShot.utc_ms -ne $lastReply.request_utc_ms -or
+     $lastShot.request.projectile -cne $lastReply.reply.projectile -or $lastShot.request.segment -ne $lastReply.reply.segment -or
+     $lastShot.request.operation -cne $lastReply.reply.operation){throw 'Final projectile request and receipt differ.'}
  }
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
-  $p.crossbow_arrows -ne 2 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
+  $p.crossbow_arrows -ne 5 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
  if($CrossbowCheck -and (-not $f.offhand_drink_verified -or $s.blocks.food_use.offhand_starts -ne 1 -or
         $s.blocks.food_use.offhand_server_consumptions -ne 1 -or $s.blocks.food_use.offhand_interruptions -or
         -not $s.blocks.food_use.controls_released)){throw 'Missing completed offhand drink after both crossbow shots.'}
@@ -152,8 +155,9 @@ if($ProjectileCheck){
   throw 'Expected one animated empty attack and no melee dispatch after NPC removal.'
  }
  if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
- if(-not $f.projectile_check -or -not $f.native_projectile_scenery_verified -or $p.impacts -ne 1 -or $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or -not $p.cleanup_complete -or
-  $native.Impacts -ne 1 -or $native.Scenery -ne 1 -or $native.Damaged -ne 1 -or $native.Rejected -ne 0 -or $native.Pending -or -not $native.CleanupComplete -or
+ $expectedScenery=if($CrossbowCheck){4}else{1}
+ if(-not $f.projectile_check -or -not $f.native_projectile_scenery_verified -or $p.impacts -ne 1 -or $p.scenery_hits -ne $expectedScenery -or $p.rejected -ne 0 -or $p.pending -or -not $p.cleanup_complete -or
+  $native.Impacts -ne 1 -or $native.Scenery -ne $expectedScenery -or $native.Damaged -ne 1 -or $native.Rejected -ne 0 -or $native.Pending -or -not $native.CleanupComplete -or
   $impact.result -cne 'damaged' -or $impact.before -ne $f.native_health_before -or [Math]::Abs($impact.after-$f.native_health_after) -gt .01 -or
   $p.damage -le 0 -or [Math]::Abs($p.damage-$f.vanilla_damage) -gt .001 -or [Math]::Abs(($impact.before-$impact.after)/$f.native_max_health-$p.damage/20) -gt .02 -or
   $native.LastScenery.reply.result -cne 'scenery' -or $c.outgoing_hits -ne 0 -or $c.incoming_hurts -ne 0){throw 'Native scenery/NPC and vanilla projectile evidence disagree.'}
@@ -161,13 +165,48 @@ if($ProjectileCheck){
  $sceneProjectiles=@($sceneCapture.metadata.projectiles)
  $projectileType=if($TridentCheck){'minecraft:trident'}else{'minecraft:arrow'}
  if($sceneProjectiles.Count -ne 1 -or $sceneCapture.metadata.projectile_render_count -ne 1 -or $sceneCapture.metadata.projectiles_truncated -or
-  $sceneProjectiles[0].id.Replace('-','') -cne $native.LastScenery.reply.projectile -or $sceneProjectiles[0].type -cne $projectileType -or
+  $sceneProjectiles[0].id.Replace('-','') -cne $f.scenery_proof.last_scenery.projectile -or $sceneProjectiles[0].type -cne $projectileType -or
   ($TridentCheck -and $sceneProjectiles[0].owner -cne $f.player_id) -or
   $sceneCapture.metadata.player_pixels -or $sceneCapture.metadata.rendered_world_blocks -ne 0 -or $sceneCapture.metadata.dropped_item_render_count -ne 0){throw 'Native scenery frame must isolate the contacted projectile.'}
  if($sceneCapture.world_file -cne 'native-combat-scenery-world.png' -or $sceneCapture.world_pixels -lt 1 -or $sceneCapture.world_depth_pixels -lt 1 -or $sceneCapture.metadata.projectile_render_count -lt 1 -or
   (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery projectile capture/depth proof differs.'}
+ if($CrossbowCheck){
+  if($p.memory_bridge -and ($p.mapped_volleys -lt 1 -or $p.mapped_volleys -ne $native.Volleys -or
+     $p.mapped_messages -ne $native.Messages -or $native.Messages -ge $native.Requests)){
+   throw 'Expected matching grouped Multishot request and reply totals on the shared channel.'
+  }
+  $shots=@($f.crossbow_bolts)
+  $volley=@($f.images|Where-Object stage -ceq 'volley')[0]
+  $load=@($f.points|Where-Object stage -ceq 'multishot_loaded')[0]
+  $landed=@($f.points|Where-Object stage -ceq 'multishot_landed')[0]
+  if(!$f.multishot_verified -or $f.multishot_ms -le 0 -or $shots.Count -ne 5 -or
+     @($shots.id|Sort-Object -Unique).Count -ne 5 -or $shots[0].id.Replace('-','') -cne $native.LastImpact.reply.projectile -or
+     $shots[1].id.Replace('-','') -cne $f.scenery_proof.last_scenery.projectile -or $p.peak_active -lt 3 -or
+     !$load.charged -or $load.arrows -ne 1 -or $load.held_damage -ne 0 -or
+     $landed.charged -or $landed.arrows -ne 1 -or $landed.held_damage -ne 3){
+   throw 'Expected one loaded Multishot volley with three bolts and three points of wear.'
+  }
+  $triple=$shots[2..4]
+  if(@($triple.tick|Sort-Object -Unique).Count -ne 1 -or @($triple|Where-Object collectible).Count -ne 1 -or
+     $volley.metadata.projectiles_truncated -or $volley.metadata.projectile_render_count -lt 3 -or
+     $volley.world_file -cne 'native-combat-volley-world.png' -or $volley.world_depth_pixels -lt 3 -or
+     (Get-FileHash -LiteralPath (Join-Path $saved $volley.world_file)).Hash.ToLowerInvariant() -cne $volley.world_sha256){
+   throw 'Missing simultaneous Survival arrows or their render and depth evidence.'
+  }
+  foreach($bolt in $triple){
+   $id=$bolt.id.Replace('-','')
+   $contacts=@($native.Timing.Recent|Where-Object {$_.Projectile -ceq $id -and $_.Result -ceq 'scenery'})
+   $drawn=@($volley.metadata.projectiles|Where-Object {$_.id -ceq $bolt.id -and $_.owner -ceq $f.player_id -and $_.type -ceq 'minecraft:arrow'})
+   if($contacts.Count -ne 1 -or $drawn.Count -ne 1 -or $contacts[0].Segment -lt 2 -or
+        @($p.recent_traces|Where-Object {$_.projectile -ceq $id -and $_.seq -eq $contacts[0].Seq -and $_.segment -eq $contacts[0].Segment}).Count -ne 1){
+    throw "Unmatched Multishot rendering or native scenery reply for $id"
+   }
+  }
+ }elseif($f.scenery_proof.last_scenery.projectile -cne $native.LastScenery.reply.projectile){
+  throw 'Scenery attachment changed before shutdown.'
+ }
 }
-$expectedCaptures=if($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
+$expectedCaptures=if($CrossbowCheck){'before|hit|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
 $windowStart=[long]$f.native_composition_window_started_utc_ms;$windowEnd=[long]$f.native_composition_window_completed_utc_ms
 if($windowStart -le 0 -or $windowEnd-$windowStart -lt 11000 -or $windowEnd-$windowStart -gt 14000){throw 'Native post-walk composition observation window differs.'}
@@ -196,6 +235,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$false;hostile_free_aim_verified=$false;
  crossbow_check=[bool]$CrossbowCheck;projectile_check=[bool]$ProjectileCheck;native_damage_receipt=$(if($ProjectileCheck){$h.Combat.Projectiles.LastImpact.reply}else{$h.Combat.LastHit});projectiles=$h.Combat.Projectiles;vanilla_damage=$f.vanilla_damage;walk_distance=$f.walk_distance;fixture_evidence=$probe.Directory;
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
+ multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;
  native_post_walk_composited_frames=$compositedDelta;native_post_walk_reprojected_frames=$reprojectedDelta;native_post_walk_counter_samples=$window;

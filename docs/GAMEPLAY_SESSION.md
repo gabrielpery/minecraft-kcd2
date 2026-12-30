@@ -3510,13 +3510,19 @@ cancellation, loaded inventory retention, no-ammunition behavior, and Quick Char
 with Multishot I. It observes five distinct arrow UUIDs, including three concurrent
 arrows, four synthetic scenery contacts and one synthetic NPC contact. Receipt:
 `runtime/evidence/gameplay-combat-20261114-224304-bcbbdc1fe7f24cd487b0c8a3ac785abb/verification.json`.
-The current `-CrossbowCheck` uses a [13.5 m Multishot test](PROGRESS.md#faster-multishot-flight)
+The separate Minecraft fixture uses a [13.5 m target](PROGRESS.md#faster-multishot-flight)
 for the last three arrows so that each flies multiple ticks before impact.
+The current two-game `-CrossbowCheck` also exercises
+[Quick Charge III and Multishot I](PROGRESS.md#multishot-and-hand-changes).
+It checks an ordinary NPC hit and an ordinary scenery hit first. After
+the NPC is removed, the three-arrow volley must land on native scenery.
+It checks each projectile's identity, the rendered volley, ammunition,
+wear and Survival pickup eligibility. The check supplies gameplay input
+directly. It does not measure physical mouse timing.
 
-Enchanted item snapshots compare serialized registry keys across client/server
-registries; same-server cancellation still verifies the exact active components.
-The native acceptance uses an ordinary crossbow; native Multishot and physical
-mouse input are not separately claimed by those automated checks.
+Enchanted item snapshots compare serialized registry keys across client and
+server registries. Cancellation on the same server still verifies the exact
+active components.
 
 The server queues the first collision query when vanilla spawns a new
 arrow, trident or crossbow rocket. If the reply is ready on its first tick,
@@ -3524,13 +3530,17 @@ that tick can advance immediately. Otherwise the projectile waits at its
 last confirmed point. A loaded arrow in a block stays embedded. It never
 generates a new launch query just because the world reopened.
 
-In ordinary Play the combat worker uses a separate shared-memory channel
-for arrows and other projectile traces. Only one request can be on the
-wire. A reply has to match that request before the next one can start.
-The worker can wake on a reply or check again after four milliseconds.
-Neither game thread waits on the event. At shutdown the host saves the
-last accepted request in `projectiles.json` and the latest reply, if any,
-in `host-projectiles.json`. The file transport uses the same validation.
+Play uses a separate shared-memory channel for projectile traces. Only
+one message can be in flight. It carries a single request or up to three
+consecutive Multishot traces. The entire reply must match before the next
+message can start. Each arrow still needs its own collision result. Damage
+and pickups stay separate. The worker can wake on a reply or check again
+after four milliseconds. Neither game thread waits on the event.
+
+At shutdown the host saves the last accepted message in `projectiles.json`
+and the latest reply, if any, in `host-projectiles.json`. A group is an
+ordered JSON array in both files. The fallback file transport sends one
+request at a time.
 
 The guest signals the movement worker when a request is ready. The worker
 also polls if the signal is unavailable. With the direct camera channel,

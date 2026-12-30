@@ -34,7 +34,9 @@ if($m.failure -or -not $m.cleanup_complete -or -not $m.controls_released -or -no
 }
 $counts=$s.item_keys
 if($counts.swap_requests -ne 2 -or $counts.single_drops -ne 1 -or $counts.stack_drops -ne 1 -or
-   $counts.empty -ne 1 -or $counts.blocked -ne 0){throw 'Unexpected item actions or a blocked hand.'}
+   $counts.empty -ne 1 -or $counts.blocked -ne 1 -or $counts.corrected_receipts -ne 0 -or
+   $b.shield_use.starts -ne 1 -or $b.shield_use.offhand_starts -ne 0 -or $b.shield_use.rejected -ne 0 -or
+   !$b.shield_use.controls_released){throw 'Swap gating or shield use on the first resumed press differed.'}
 $keys=$f.item_keys
 if($f.commands.Count -ne 4 -or -not $f.durability_verified -or -not $f.real_drop_verified -or -not $f.render_pixels_verified -or
    ($keys.name -join ',') -cne 'inventory,swapped,returned,single,stack,settled' -or

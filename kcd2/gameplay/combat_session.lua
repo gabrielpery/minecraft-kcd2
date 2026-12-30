@@ -83,18 +83,23 @@ local function apply_lock_policy(p)
  end
  p.lock_policy_active=true;return true
 end
-local function emit(p,event,result,extra)
+local function receipt(p,event,result,extra)
+ return '{"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)..',"lock_policy_active":'..boolean(p.lock_policy_active==true)..',"lock_policy_restored":'..boolean(p.lock_policy_restored)..',"hit_ack":'..p.hit_ack..(extra or '')..'}'
+end
+local function publish(p,kind,payload)
  local prefix='[MineComeGameplayCombat] '
- local payload='{"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)..',"lock_policy_active":'..boolean(p.lock_policy_active==true)..',"lock_policy_restored":'..boolean(p.lock_policy_restored)..',"hit_ack":'..p.hit_ack..(extra or '')..'}'
  if #prefix+#payload>4000 then return false end
- local kind=(event=='projectile_trace' or event=='projectile_impact') and 'projectile' or
-    (event=='blast_prepare' or event=='blast_commit') and 'blast'
  local send=MineCome.GameplayMovementCombatReply
  if kind and type(send)=='function' then
   local ok,written=pcall(send,p.run,kind,payload)
   if ok and written==true then return true end
  end
  local ok,v=pcall(System.LogAlways,prefix..payload);return ok and v~=false
+end
+local function emit(p,event,result,extra)
+ local kind=(event=='projectile_trace' or event=='projectile_impact') and 'projectile' or
+    (event=='blast_prepare' or event=='blast_commit') and 'blast'
+ return publish(p,kind,receipt(p,event,result,extra))
 end
 local function stop(p,why)
  if p.stopped then return p.cleanup_complete==true end;p.stopped=true;p.reason=why
@@ -361,6 +366,12 @@ local function projectile_reply(p,request,result,reason,point,normal,a,before,af
   local key=request[2]=='projectile_trace' and 'contacts' or 'outcomes'
   extra=extra..',"'..key..'":['..table.concat(rows,',')..']'
  end
+ -- Never cache a partial volley as a standalone retry, or retain its buffer.
+ if request.replies then
+  p.projectile_last=nil
+  request.replies[#request.replies+1]=receipt(p,request[2],result,extra)
+  return true,result
+ end
  p.projectile_last={request=request,event=request[2],result=result,extra=extra}
  if not emit(p,request[2],result,extra)then stop(p,'log_failed');return false,'log_failed'end
  return true,result
@@ -369,6 +380,7 @@ local function projectile_request(run,request)
  local p=state.active;if not p or p.run~=run then return nil,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return nil,why end
  if not integer(request[1],1,10000000) or not token(request[3]) or not integer(request[4],1,10000)then return nil,'invalid_request'end
+ if request.replies and request[1]<=p.projectile_ack then return nil,'replayed_request'end
  if request[1]==p.projectile_ack and p.projectile_last then
   local previous=p.projectile_last
   -- An invalid request can have holes in its optional motion fields. Lua's
@@ -507,8 +519,20 @@ local function retire_flights(p,id,segment,batch)
  for old in pairs(seen)do projectile_close(p,old)end
  return true
 end
-function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired)
- local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired}
+local function segment_geometry(ox,oy,oz,tx,ty,tz,rocket)
+ local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
+ if not vector(origin) or not vector(target)then return nil end
+ local length=distance(origin,target)
+ if length<.000001 or length>4 or rocket and (length<1.45 or length>1.75)then return nil end
+ return origin,target,length
+end
+local function continuation_error(trajectory,profile,segment,origin)
+ if trajectory.done or trajectory.collision then return 'projectile_finished'end
+ if trajectory.profile~=profile then return 'profile_changed'end
+ if segment~=trajectory.segment+1 or distance(origin,trajectory.endpoint)>.03 then return 'trajectory_changed'end
+end
+local function projectile_trace(replies,run,sequence,id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired)
+ local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired,replies=replies}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local level,rocket=PIERCE_LEVEL[profile],profile=='rocket'
  if profile~=nil and not rocket and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
@@ -517,17 +541,17 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
   if not THROW_SPEED[profile] or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
    mx*mx+my*my>.160000001 or math.abs(mz)>.65 then return projectile_reject(p,request,'invalid_motion')end
  end
- local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
- if not vector(origin) or not vector(target)then return projectile_reject(p,request,'invalid_segment')end
- local length=distance(origin,target)
- if length<.000001 or length>4 or rocket and (length<1.45 or length>1.75)then return projectile_reject(p,request,'invalid_segment')end
+ local origin,target,length=segment_geometry(ox,oy,oz,tx,ty,tz,rocket)
+ if not origin then return projectile_reject(p,request,'invalid_segment')end
  local direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
  if retired~=nil and not retire_flights(p,id,segment,retired)then return projectile_reject(p,request,'invalid_retirement')end
  local trajectory=p.projectiles[id]
  if trajectory then
-  if trajectory.done or trajectory.collision then return projectile_reject(p,request,'projectile_finished')end
-  if trajectory.profile~=profile then return projectile_reject(p,request,'profile_changed')end
-  if segment~=trajectory.segment+1 or distance(origin,trajectory.endpoint)>.03 or t-trajectory.started>10 or trajectory.distance+length>(rocket and 96 or 64)then return projectile_reject(p,request,'trajectory_changed')end
+  local why=continuation_error(trajectory,profile,segment,origin)
+  if why then return projectile_reject(p,request,why)end
+  -- An otherwise valid volley may cross the distance or age limit on just
+  -- one flight. Return its ordinary terminal rejection alongside the others.
+  if t-trajectory.started>10 or trajectory.distance+length>(rocket and 96 or 64)then return projectile_reject(p,request,'trajectory_changed')end
  else
   if segment~=1 or p.projectile_count>=4096 then return projectile_reject(p,request,'projectile_capacity')end
   local active=0
@@ -579,6 +603,49 @@ function MineCome.GameplayProjectileTrace(run,sequence,id,segment,ox,oy,oz,tx,ty
   return projectile_reply(p,request,'actor','',nearest.point,nearest.normal,current)
  end
  return projectile_reply(p,request,'clear','',target,{x=0,y=0,z=0})
+end
+function MineCome.GameplayProjectileTrace(...)
+ return projectile_trace(nil,...)
+end
+-- Multishot batches only ordinary arrows. Check every row before the first
+-- sweep and freeze its values before calling the engine. Each flight keeps
+-- the single-arrow grant and requires its own later impact to deal damage.
+function MineCome.GameplayProjectileVolley(run,sequence,...)
+ local p=state.active;if not p or p.run~=run then return false,'session_missing'end
+ local count=select('#',...)
+ if count<2 or count>3 or not integer(sequence,1,10000001-count)then return false,'invalid_volley'end
+ if sequence<=p.projectile_ack then return false,'replayed_request'end
+ local seen,rows,replies={},{},{}
+ for i=1,count do
+  local input=select(i,...)
+  if type(input)~='table'then return false,'invalid_volley'end
+  local row={}
+  for key,value in next,input do
+   if not integer(key,1,8)then return false,'invalid_volley'end
+   row[key]=value
+  end
+  local id,segment=row[1],row[2]
+  if not token(id) or seen[id] or not integer(segment,1,10000)then return false,'invalid_volley'end
+  local origin=segment_geometry(row[3],row[4],row[5],row[6],row[7],row[8])
+  if not origin then return false,'invalid_segment'end
+  local trajectory=p.projectiles[id]
+  if trajectory then
+   local reason=continuation_error(trajectory,nil,segment,origin)
+   if reason then return false,reason end
+  elseif segment~=1 then return false,'trajectory_changed'end
+  seen[id]=true;rows[i]=row
+ end
+ for i,row in ipairs(rows)do
+  local seq=sequence+i-1
+  local ok,traced=pcall(projectile_trace,replies,run,seq,row[1],row[2],row[3],row[4],row[5],row[6],row[7],row[8])
+  if not ok or not traced or #replies~=i or state.active~=p or p.projectile_ack~=seq then
+   if state.active==p then stop(p,'volley_failed')end
+   return false,'volley_failed'
+  end
+ end
+ local payload='{"schema":1,"run":"'..run..'","event":"projectile_volley","seq":'..sequence..',"replies":['..table.concat(replies,',')..']}'
+ if not publish(p,'projectile',payload)then stop(p,'log_failed');return false,'log_failed'end
+ return true,'projectile_volley'
 end
 local function pierce_targets(trajectory,packed)
  if type(packed)~='string' or #packed==0 or #packed>512 then return nil end

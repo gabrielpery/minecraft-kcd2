@@ -76,44 +76,71 @@ public final class GameplayProjectileProtocol {
     public static Reply parse(String text,HudInputProtocol.Identity id,String world,GroundSurface surface){
         if(text==null||text.length()>8192)throw new IllegalArgumentException("Oversized projectile reply");
         try(var reader=new JsonReader(new StringReader(text))){
-            // reply.contacts[i].actor.token is the deepest accepted field.
-            reader.setLenient(false);var j=element(reader,0,true,5).getAsJsonObject();if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing projectile reply");keys(j,ROOT);
-            if(integer(j,"schema",1,1)!=1||!string(j,"kind").equals("minecome_gameplay_projectiles_host_v1")||!string(j,"run").equals(id.run())||!string(j,"world_id").equals(world)||
-                integer(j,"target_pid",1,Integer.MAX_VALUE)!=id.targetPid()||!string(j,"target_start_filetime").equals(Long.toUnsignedString(id.targetStart()))||
-                !string(j,"patch_run").equals(surface.run())||!string(j,"patch_sha256").equals(surface.sha256()))throw new IOException("Projectile reply identity differs");
-            long seq=integer(j,"seq",1,10_000_000),utc=integer(j,"utc_ms",1,Long.MAX_VALUE),requestUtc=integer(j,"request_utc_ms",1,Long.MAX_VALUE);
-            var r=j.getAsJsonObject("reply");
-            boolean batch=r.has("contacts")||r.has("outcomes");
-            if(batch){
-                var expected=new java.util.HashSet<>(REPLY);
-                expected.add(string(r,"operation").equals("trace")?"contacts":"outcomes");keys(r,expected);
-            }else keys(r,REPLY);
-            String operation=string(r,"operation"),projectile=string(r,"projectile"),result=string(r,"result"),reason=string(r,"reason");
-            if(!Set.of("trace","impact").contains(operation)||!projectile.matches("[0-9a-f]{32}")||reason.length()>128)throw new IOException("Projectile reply operation/identity differs");
-            int segment=(int)integer(r,"segment",1,4096),token=(int)integer(r,"actor_token",0,MAX_ACTOR_TOKEN);Point contact=point(r.getAsJsonObject("contact")),normal=point(r.getAsJsonObject("normal"));
-            double normalSquared=normal.x()*normal.x()+normal.y()*normal.y()+normal.z()*normal.z();if(normalSquared>1.01)throw new IOException("Projectile normal bounds");
-            Actor actor=null;
-            if(!r.get("actor").isJsonNull()){
-                var a=r.getAsJsonObject("actor");keys(a,Set.of("token","x","y","z","width","height","health","max_health","alive"));
-                int actorToken=(int)integer(a,"token",1,MAX_ACTOR_TOKEN);double maximum=number(a,"max_health",.001,1_000_000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
-                if(actorToken!=token||alive&&health<=0)throw new IOException("Projectile actor identity/health differs");
-                actor=new Actor(actorToken,number(a,"x",-100000,100000),number(a,"y",-100000,100000),number(a,"z",-10000,10000),
-                    (float)number(a,"width",.05,4),(float)number(a,"height",.05,8),health,maximum,alive);
-            }
-            Double before=r.get("before").isJsonNull()?null:number(r,"before",0,1_000_000),after=r.get("after").isJsonNull()?null:number(r,"after",0,1_000_000);
-            if(batch){
-                if(token!=0||actor!=null||before!=null||after!=null||!reason.isEmpty()||
-                        (result.equals("scenery")?normalSquared<.9:normalSquared>.00001))
-                    throw new IOException("Mixed or invalid piercing receipt");
-                return new Reply(seq,utc,requestUtc,operation,projectile,segment,result,reason,0,contact,normal,null,null,null,
-                        GameplayPiercingProtocol.decode(r,operation,result));
-            }
-            if(operation.equals("trace")){
-                if(!Set.of("clear","scenery","actor","rejected").contains(result)||before!=null||after!=null||result.equals("actor")&&(actor==null||!actor.alive())||
-                    (result.equals("clear")||result.equals("scenery"))&&(token!=0||actor!=null)||result.equals("scenery")&&normalSquared<.9)throw new IOException("Projectile trace result differs");
-            }else if(!Set.of("damaged","no_damage","rejected").contains(result)||(!result.equals("rejected")&&(token==0||before==null||after==null||after>before+.01)))throw new IOException("Projectile impact result differs");
-            return new Reply(seq,utc,requestUtc,operation,projectile,segment,result,reason,token,contact,normal,actor,before,after);
+            reader.setLenient(false);
+            var value=readReply(reader,id,world,surface);
+            if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing projectile reply");
+            return value;
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid projectile reply",e);}
+    }
+    static List<Reply> parseVolley(String text,int count,HudInputProtocol.Identity id,String world,GroundSurface surface){
+        if(count<2||count>3||text==null||text.length()>8192)
+            throw new IllegalArgumentException("Invalid projectile volley bounds");
+        try(var reader=new JsonReader(new StringReader(text))){
+            reader.setLenient(false);
+            reader.beginArray();
+            var values=new java.util.ArrayList<Reply>(count);
+            for(int i=0;i<count;i++){
+                var reply=readReply(reader,id,world,surface);
+                if(!reply.operation().equals("trace")||reply.batch()!=null||
+                        i>0&&(reply.seq()!=values.getFirst().seq()+i||reply.utc()!=values.getFirst().utc()||
+                            reply.requestUtc()!=values.getFirst().requestUtc())||
+                        values.stream().anyMatch(v->v.projectile().equals(reply.projectile())))
+                    throw new IOException("Inconsistent projectile volley");
+                values.add(reply);
+            }
+            reader.endArray();
+            if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing volley reply");
+            return List.copyOf(values);
+        }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid projectile volley reply",e);}
+    }
+    private static Reply readReply(JsonReader reader,HudInputProtocol.Identity id,String world,GroundSurface surface)throws IOException{
+        // reply.contacts[i].actor.token is the deepest accepted field.
+        var j=element(reader,0,true,5).getAsJsonObject();keys(j,ROOT);
+        if(integer(j,"schema",1,1)!=1||!string(j,"kind").equals("minecome_gameplay_projectiles_host_v1")||!string(j,"run").equals(id.run())||!string(j,"world_id").equals(world)||
+            integer(j,"target_pid",1,Integer.MAX_VALUE)!=id.targetPid()||!string(j,"target_start_filetime").equals(Long.toUnsignedString(id.targetStart()))||
+            !string(j,"patch_run").equals(surface.run())||!string(j,"patch_sha256").equals(surface.sha256()))throw new IOException("Projectile reply identity differs");
+        long seq=integer(j,"seq",1,10_000_000),utc=integer(j,"utc_ms",1,Long.MAX_VALUE),requestUtc=integer(j,"request_utc_ms",1,Long.MAX_VALUE);
+        var r=j.getAsJsonObject("reply");
+        boolean batch=r.has("contacts")||r.has("outcomes");
+        if(batch){
+            var expected=new java.util.HashSet<>(REPLY);
+            expected.add(string(r,"operation").equals("trace")?"contacts":"outcomes");keys(r,expected);
+        }else keys(r,REPLY);
+        String operation=string(r,"operation"),projectile=string(r,"projectile"),result=string(r,"result"),reason=string(r,"reason");
+        if(!Set.of("trace","impact").contains(operation)||!projectile.matches("[0-9a-f]{32}")||reason.length()>128)throw new IOException("Projectile reply operation/identity differs");
+        int segment=(int)integer(r,"segment",1,4096),token=(int)integer(r,"actor_token",0,MAX_ACTOR_TOKEN);Point contact=point(r.getAsJsonObject("contact")),normal=point(r.getAsJsonObject("normal"));
+        double normalSquared=normal.x()*normal.x()+normal.y()*normal.y()+normal.z()*normal.z();if(normalSquared>1.01)throw new IOException("Projectile normal bounds");
+        Actor actor=null;
+        if(!r.get("actor").isJsonNull()){
+            var a=r.getAsJsonObject("actor");keys(a,Set.of("token","x","y","z","width","height","health","max_health","alive"));
+            int actorToken=(int)integer(a,"token",1,MAX_ACTOR_TOKEN);double maximum=number(a,"max_health",.001,1_000_000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
+            if(actorToken!=token||alive&&health<=0)throw new IOException("Projectile actor identity/health differs");
+            actor=new Actor(actorToken,number(a,"x",-100000,100000),number(a,"y",-100000,100000),number(a,"z",-10000,10000),
+                (float)number(a,"width",.05,4),(float)number(a,"height",.05,8),health,maximum,alive);
+        }
+        Double before=r.get("before").isJsonNull()?null:number(r,"before",0,1_000_000),after=r.get("after").isJsonNull()?null:number(r,"after",0,1_000_000);
+        if(batch){
+            if(token!=0||actor!=null||before!=null||after!=null||!reason.isEmpty()||
+                    (result.equals("scenery")?normalSquared<.9:normalSquared>.00001))
+                throw new IOException("Mixed or invalid piercing receipt");
+            return new Reply(seq,utc,requestUtc,operation,projectile,segment,result,reason,0,contact,normal,null,null,null,
+                    GameplayPiercingProtocol.decode(r,operation,result));
+        }
+        if(operation.equals("trace")){
+            if(!Set.of("clear","scenery","actor","rejected").contains(result)||before!=null||after!=null||result.equals("actor")&&(actor==null||!actor.alive())||
+                (result.equals("clear")||result.equals("scenery"))&&(token!=0||actor!=null)||result.equals("scenery")&&normalSquared<.9)throw new IOException("Projectile trace result differs");
+        }else if(!Set.of("damaged","no_damage","rejected").contains(result)||(!result.equals("rejected")&&(token==0||before==null||after==null||after>before+.01)))throw new IOException("Projectile impact result differs");
+        return new Reply(seq,utc,requestUtc,operation,projectile,segment,result,reason,token,contact,normal,actor,before,after);
     }
     static Point point(JsonObject j)throws IOException{keys(j,Set.of("x","y","z"));return new Point(number(j,"x",-100000,100000),number(j,"y",-100000,100000),number(j,"z",-100000,100000));}
     private static JsonObject point(Point point){var j=new JsonObject();j.addProperty("x",point.x());j.addProperty("y",point.y());j.addProperty("z",point.z());return j;}

@@ -1,5 +1,41 @@
 # MineCome progress — 2026-12-30
 
+## Multishot and hand changes
+
+### Three simultaneous arrows against KCD2 scenery
+
+Two runs of `Test-KcdCombat.ps1 -CrossbowCheck` sent the same three
+arrows along 14, 18 and 12 verified segments. The shared channel now
+groups up to three pending Multishot traces. Each arrow still needs
+its own contact and each impact still needs its own acknowledgement.
+
+| In the three-arrow shot | Separate messages | Grouped messages |
+| --- | ---: | ---: |
+| Mean queue time | 19.6 ms | 1.4 ms |
+| Mean time from submission to reply | 43.5 ms | 37.1 ms |
+| Wait ticks at launch, total | 5 | 3 |
+| Wait ticks in flight, total | 15 | 0 |
+| Time to last contact | 1,258 ms | 940 ms |
+
+Across the full scenario, 60 queries took 34 messages including 14
+groups. The first shot hit a native NPC, the second hit scenery, and
+all three Multishot arrows landed on scenery. Minecraft charged one
+arrow and three points of wear for the volley. One arrow was eligible
+for Survival pickup. Inventory and walking continued. Results can vary under load.
+
+The evidence IDs are `ce2316740c5c478b8ccc1a7774caa88a` and
+`9b22d3ad83e74e078e917013830b047a`.
+
+### Swapping an item before use
+
+World actions held back during F or pick-block now wait for matching
+server and client hands. Releases still get through. The Survival
+fixture rejected a right-click in the same input batch as a swap.
+The first use after input resumed raised the shield in the correct
+hand. Release, swap back, Q and Ctrl+Q passed. The Creative and
+Survival pick-block checks also passed. Evidence IDs are
+`85be5b2a4ecd4e64b08c51da5515bca6` and `2bb9e09d9cec4ad3b68c19ac6cefd296`.
+
 ## Play focus, sound and projectile motion
 
 ### Installed and checked in both games

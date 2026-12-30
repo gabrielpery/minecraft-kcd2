@@ -153,6 +153,19 @@ public final class GameplayCombatProtocolTests {
         var wrong=actor.deepCopy();wrong.getAsJsonObject("reply").addProperty("actor_token",2);rejectProjectile(wrong.toString(),"Actor token mismatch");wrong=actor.deepCopy();wrong.getAsJsonObject("reply").getAsJsonObject("actor").addProperty("alive",false);rejectProjectile(wrong.toString(),"Dead actor cannot admit arrow trace");
         var impact=actor.deepCopy();var h=impact.getAsJsonObject("reply");h.addProperty("operation","impact");h.addProperty("result","damaged");h.addProperty("before",100);h.addProperty("after",0);h.getAsJsonObject("actor").addProperty("health",0);h.getAsJsonObject("actor").addProperty("alive",false);check(projectile(impact.toString()).after()==0,"Lethal native impact accepted with dead actor snapshot");
         wrong=impact.deepCopy();wrong.getAsJsonObject("reply").addProperty("after",101);rejectProjectile(wrong.toString(),"Native damage cannot heal");wrong=impact.deepCopy();wrong.getAsJsonObject("reply").add("before",JsonNull.INSTANCE);rejectProjectile(wrong.toString(),"Damage needs real outcome");
+        var second=scene.deepCopy();second.addProperty("seq",2);second.getAsJsonObject("reply").addProperty("projectile","e".repeat(32));
+        var third=actor.deepCopy();third.addProperty("seq",3);third.getAsJsonObject("reply").addProperty("projectile","f".repeat(32));
+        String pair="["+envelope+","+second+"]",triple="["+envelope+","+second+","+third+"]";
+        check(GameplayProjectileProtocol.parseVolley(pair,2,ID,WORLD,SURFACE).getLast().result().equals("scenery"),"Two independent traces");
+        check(GameplayProjectileProtocol.parseVolley(triple,3,ID,WORLD,SURFACE).getLast().actor().token()==1,"Third contact kept its actor");
+        for(var raw:List.of(pair,triple+"{}",triple+"1","["+envelope+","+third+","+second+"]",
+                "["+impact+","+second+","+third+"]","["+envelope+","+second+","+third+","+third+"]",
+                triple.replace("e".repeat(32),"d".repeat(32)),triple.replace("\"seq\":2","\"seq\":2,\"seq\":2"),
+                triple.replace("\"seq\":3","\"seq\":33"),triple.replace("\"seq\":3","\"seq\":\"3\""),
+                triple.replace("\"seq\":3","\"seq\":3,\"bad\":true"),triple.replace(WORLD,"wrong"))){
+            try{GameplayProjectileProtocol.parseVolley(raw,3,ID,WORLD,SURFACE);throw new AssertionError("Invalid volley accepted");}
+            catch(IllegalArgumentException expected){checks++;}
+        }
         var refused=envelope.deepCopy();refused.getAsJsonObject("reply").addProperty("operation","impact");refused.getAsJsonObject("reply").addProperty("result","rejected");refused.getAsJsonObject("reply").addProperty("reason","stale_contact");check(projectile(refused.toString()).result().equals("rejected"),"Rejected impact may have no actor/outcome");
         for(String raw:List.of("true","\"1\"","1e999","null"))rejectProjectile(scene.toString().replace("\"z\":1","\"z\":"+raw),"Invalid native normal "+raw);
         var request=new GameplayProjectileProtocol.Request(3,NOW,"impact","d".repeat(32),2,new GameplayCombatProtocol.Point(1,2,3),new GameplayCombatProtocol.Point(2,3,4),1,7);

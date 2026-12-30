@@ -430,9 +430,72 @@ function Test-MappedProjectileCommands{
     $skipped.seq=3
     $channel.Next=$skipped|ConvertTo-Json -Depth 8 -Compress
     Refuses {Get-GameplayCombatUrgentCommands $combat ($now+5) -SkipIncoming}
+    $combat|Add-Member -NotePropertyName Identity -NotePropertyValue $id
+    $packets=@(foreach($i in 0..2){
+        $v=$document|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json
+        $v.seq=2+$i;$v.utc_ms=$now+6;$v.request.projectile=([string]$i)*32
+        $v
+    })
+    $group=$packets|ConvertTo-Json -Depth 8 -Compress
+    $channel.Reply=$null
+    foreach($bad in @(
+        ('['+($packets[0]|ConvertTo-Json -Depth 8 -Compress)+']'),
+        ($group.Substring(0,$group.Length-1)+','+($packets[0]|ConvertTo-Json -Depth 8 -Compress)+']'),
+        $group.Replace('2'*32,'1'*32),
+        $group.Replace('"seq":4','"seq":5'),
+        $group.Replace('"seq":4','"seq":4,"seq":4'),
+        $group.Replace('"segment":1','"segment":2'),
+        $group.Replace('"actor_token":0','"profile":"throw","actor_token":0'),
+        $group.Replace('"operation":"trace"','"operation":"impact"')
+    )){
+        $channel.Next=$bad;Refuses {Get-GameplayProjectileCommands $shots ($now+7)}
+        Require ($shots.Requests -eq 1 -and $shots.Trajectories.Count -eq 1 -and !$shots.Pending) 'Partial volley was accepted.'
+    }
+    $channel.Next=$group;$call=''
+    $other=Get-GameplayCombatUrgentCommands $combat ($now+8) -SkipIncoming -SeparateVolley ([ref]$call)
+    $expected=($packets|ForEach-Object {"{'$($_.request.projectile)',1,120,2040,57.6,120,2043,57.6}"}) -join ','
+    Require (!$other -and $call -ceq "MineCome.GameplayProjectileVolley('$($id.Run)',2,$expected)") 'Ordered volley statement differs.'
+    $rows=@((New-ActorContact),(Receipt),(Receipt 'scenery'));$rows[2].normal.y=-1.
+    foreach($i in 0..2){$rows[$i].projectile=$packets[$i].request.projectile;$rows[$i].seq=2+$i}
+    $reply=[pscustomobject]@{schema=1;run=$id.Run;event='projectile_volley';seq=2;replies=$rows}
+    Refuses {Accept-GameplayProjectileReceipt $shots $rows[0] ($now+10)}
+    $reply.replies[2].normal.y=0.
+    Refuses {Accept-GameplayProjectileReceipt $shots $reply ($now+10)}
+    $reply.replies[2].normal.y=-1.;$reply.replies[2].seq=3
+    Refuses {Accept-GameplayProjectileReceipt $shots $reply ($now+10)}
+    Require (!$channel.Reply -and !$shots.TraceGrants.Count -and $shots.Traces -eq 1) 'A partial reply leaked an actor grant.'
+    $reply.replies[2].seq=4
+    Accept-GameplayCombatReceipt $combat $reply ($now+11)
+    Accept-GameplayCombatReceipt $combat $reply ($now+12)
+    $published=@($channel.Reply|ConvertFrom-Json)
+    Require ($channel.Sequence -eq 2 -and $published.Count -eq 3 -and ($published.seq -join ',') -ceq '2,3,4' -and
+        $shots.TraceGrants.Count -eq 1 -and $shots.TraceGrants.ContainsKey('0'*32) -and $shots.Trajectories['1'*32].Next -eq 2 -and
+        !$shots.Trajectories['2'*32].Open -and $shots.Actors -eq 1 -and $shots.Scenery -eq 1 -and !$shots.Pending) 'Unexpected grant or missing member of acknowledged volley.'
+    $next=$packets[0];$next.seq=5;$next.utc_ms=$now+13
+    $next.request.operation='impact';$next.request.actor_token=1;$next.request.damage_mc=1.;$next.request.damage_fraction=.05
+    $channel.Next=$next|ConvertTo-Json -Depth 8 -Compress;$channel.Reply=$null
+    $action=Get-GameplayProjectileCommands $shots ($now+13)
+    Require ($action.StartsWith("MineCome.GameplayProjectileImpact('$($id.Run)',5,")) 'Separate impact did not retain its sequence.'
+    $impact=$rows[0];$impact.event='projectile_impact';$impact.seq=5;$impact.result='damaged'
+    $impact.actor.health=95.;$impact.before=100.;$impact.after=95.
+    Accept-GameplayProjectileReceipt $shots $impact ($now+14)
+    Require ($channel.Sequence -eq 3 -and $shots.Damaged -eq 1 -and !$shots.TraceGrants.Count) 'Single impact lost the mapped generation.'
+    $channel.Reply=$null
+    $pair=@(foreach($i in 0..1){
+        $v=$document|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json
+        $v.seq=6+$i;$v.utc_ms=$now+15;$v.request.projectile=([string]($i+4))*32
+        $v
+    })
+    $channel.Next=$pair|ConvertTo-Json -Depth 8 -Compress
+    $null=Get-GameplayProjectileCommands $shots ($now+15)
     Stop-GameplayProjectilesHost $shots
+    $late=@((Receipt),(Receipt))
+    foreach($i in 0..1){$late[$i].seq=6+$i;$late[$i].projectile=$pair[$i].request.projectile}
+    $reply.replies=$late;$reply.seq=6
+    Accept-GameplayProjectileReceipt $shots $reply ($now+20)
+    Require (!$channel.Reply -and $shots.Abandoned -eq 2 -and $shots.AbandonedReceipt.seq -eq 6) 'Late volley was published or lost.'
     $proof=Get-GameplayProjectilesHostState $shots
-    Require ($proof.MemoryBridge -and $proof.CleanupComplete -and $proof.Requests -eq 1 -and
+    Require ($proof.MemoryBridge -and $proof.CleanupComplete -and $proof.Requests -eq 7 -and $proof.Messages -eq 4 -and $proof.Volleys -eq 2 -and
         @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq 0) 'Mapped transport unexpectedly used a file or failed cleanup.'
 }
 try{
@@ -478,7 +541,7 @@ try{
  Require ((Get-Content -LiteralPath $state.HostFile -Raw) -ceq $published) 'Duplicate receipt refreshed response timestamp.'
  Require ($state.Timing.Count -eq 1 -and $state.Timing.TotalMs -eq 20 -and $state.Timing.MaxMs -eq 20 -and $state.Timing.DispatchWaitTotalMs -eq 0 -and $state.Timing.NativeWaitTotalMs -eq 20) 'Receipt timing omitted original UTC or counted a duplicate.'
  $first=$state.Timing.Recent.Peek()
- Require ($state.Timing.Recent.Count -eq 1 -and $first.Seq -eq 1 -and $first.Segment -eq 1 -and $first.TotalMs -eq 20 -and $first.DispatchMs -eq 0 -and $first.NativeMs -eq 20) 'Trace history differs or duplicates refreshed it.'
+ Require ($state.Timing.Recent.Count -eq 1 -and $first.Seq -eq 1 -and $first.Projectile -ceq $request.projectile -and $first.Segment -eq 1 -and $first.TotalMs -eq 20 -and $first.DispatchMs -eq 0 -and $first.NativeMs -eq 20) 'Trace history differs or duplicates refreshed it.'
  $firstReport=Get-GameplayProjectilesHostState $state
  Require ((Get-GameplayProjectileCommands $state ($now+40)) -ceq '') 'Acknowledged request replayed.'
  $document.seq=2;$document.utc_ms=$now+50;$request.operation='impact';$request.actor_token=1;$request.damage_mc=7.;$request.damage_fraction=.35;Write-Request

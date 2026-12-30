@@ -226,6 +226,115 @@ do
   damage_calls==before+1,'arrow fallback lost payload or repeated damage')
  MineCome.GameplayMovementCombatReply=nil;finish()
 end
+-- Multishot must produce exactly the same ordinary trace payloads in one
+-- envelope, with no partial replay and no impact until a later command.
+do
+ local volley=MineCome.GameplayProjectileVolley
+ local prefix='[MineComeGameplayCombat] '
+ local left,right,middle=arrow,string.rep('c',32),string.rep('d',32)
+ local function row(id,x,y)return{id,y and 2 or 1,x,y or 0,1.6,x,(y or 0)+3,1.6}end
+ local l,r,m=row(left,-.5),row(right,.5),row(middle,0)
+ local one,two=npc(30,2),npc(31,2);one.pos.x=-1;two.pos.x=1
+ entities={two,one};start();local singles={}
+ for i,shot in ipairs({l,r,m})do
+  require_true(MineCome.GameplayProjectileTrace(run,i,shot[1],shot[2],shot[3],shot[4],shot[5],shot[6],shot[7],shot[8]),'reference trace failed')
+  singles[i]=projectile_receipt('projectile_trace',i<3 and 'actor' or 'clear'):sub(#prefix+1)
+ end
+ finish()
+ local expected='{"schema":1,"run":"'..run..'","event":"projectile_volley","seq":1,"replies":['..table.concat(singles,',')..']}'
+ local sent,rays,prior={},0
+ start();prior=#logs;before=damage_calls
+ MineCome.GameplayMovementCombatReply=function(k,stream,text)
+  sent[#sent+1]={k,stream,text};return true
+ end
+ on_ray=function()rays=rays+1;if rays==1 then r[7]=999 end end
+ require_true(volley(run,1,l,r,m),'three-arrow dispatch refused');r[7]=3
+ require_true(#logs==prior and #sent==1 and sent[1][1]==run and sent[1][2]=='projectile' and sent[1][3]==expected and
+    #prefix+#expected<=4000 and rays==3 and damage_calls==before,'partial, malformed or mutating volley')
+ require_true(not volley(run,1,l,r,m) and not volley(run,3,l,r) and not trace(3,middle),'partial retry admitted')
+ require_true(not volley(run,4,row(middle,0,3),l) and rays==3 and #sent==1 and #logs==prior,'duplicate contact revoked a grant or retraced a row')
+ local p=MineCome._gameplay_combat.active
+ require_true(p.projectile_ack==3 and p.projectiles[middle].segment==1 and p.projectile_last==nil,'volley leaked a partial continuation')
+ MineCome.GameplayMovementCombatReply=nil;on_ray=nil
+ require_true(impact(4,right,1,2) and impact(5,left,1,1) and impact(5,left,1,1) and
+    one.health==75 and two.health==75 and damage_calls==before+2,'independent actor grants not retained or replayed')
+ finish()
+
+ -- All rows must pass before the first ray, including holes hidden by #.
+ entities={};start();prior=#logs;p=MineCome._gameplay_combat.active
+ rays=0;on_ray=function()rays=rays+1 end
+ require_true(not volley(run,1) and not volley(run,1,l) and not volley(run,1,l,nil,m) and not volley(run,1,l,r,nil) and
+    not volley(run,1,l,r,m,l) and not volley(run,1,l,l) and not volley(middle,1,l,r),'invalid count, id or owner accepted')
+ for _,seq in ipairs({0,.5,0/0,math.huge,9999999})do require_true(not volley(run,seq,l,r,m),'invalid sequence range')end
+ for _,bad in ipairs({{1,'bad'},{2,0},{2,1.1},{2,2},{2,10001},{3,0/0},{4,math.huge},{5,-10000000},{6,'0'},
+    {7,0},{7,4.01},{8,false},{9,'rocket'},{11,0},{0,0},{1.5,1},{'profile','pierce1'},{'retired',middle}})do
+  local changed=row(right,.5);changed[bad[1]]=bad[2]
+  require_true(not volley(run,1,l,m,changed),'invalid last row accepted: '..tostring(bad[1]))
+ end
+ for index=1,8 do
+  local hole=row(right,.5);hole[index]=nil
+  require_true(not volley(run,1,l,setmetatable(hole,{__index=r})),'missing required field accepted')
+ end
+ require_true(rays==0 and #logs==prior and p.projectile_ack==0 and next(p.projectiles)==nil,'malformed volley partly dispatched')
+ local writes=0
+ MineCome.GameplayMovementCombatReply=function()writes=writes+1;error('pipe unavailable')end
+ require_true(volley(run,1,l,r) and rays==2 and writes==1 and #logs==prior+1 and #logs[#logs]<=4000,'log fallback retried or split')
+ require_true(logs[#logs]:match('^%[MineComeGameplayCombat%] {"schema":1,"run":"'..run..'","event":"projectile_volley","seq":1,"replies":%[')
+   and logs[#logs]:match('"seq":1,"projectile":"'..left..'".-"result":"clear".-"seq":2,"projectile":"'..right..'"'),'fallback rows missing or unordered')
+ MineCome.GameplayMovementCombatReply=nil
+ require_true(not volley(run,3,row(left,-.5,3),row(right,.5,3.04)) and rays==2 and p.projectile_ack==2,'discontinuous continuation swept an arrow')
+ local saved=MineCome.GameplayMovementCombatView
+ MineCome.GameplayMovementCombatView=function()error('continuation queried aim')end
+ on_ray=function()rays=rays+1;ray_hits=rays==3 and {{dist=1,pos={x=-.5,y=4,z=1.6},normal={x=0,y=-1,z=0}}} or {} end
+ require_true(volley(run,9999999,row(left,-.5,3),row(right,.5,3)) and rays==4 and p.projectile_ack==10000000 and
+   logs[#logs]:match('"result":"scenery".-"seq":9999999.-"result":"clear".-"seq":10000000') and p.projectiles[left].done and
+   p.projectiles[right].segment==2,'scenery and clear rows were not independent')
+ MineCome.GameplayMovementCombatView=saved;on_ray=nil;ray_hits={};finish()
+
+ -- A legitimate clear flight may exhaust its 64 m before its sibling.
+ start();p=MineCome._gameplay_combat.active;rays=0;on_ray=function()rays=rays+1 end
+ for i=1,17 do
+  require_true(volley(run,i*2-1,{left,i,0,(i-1)*4,1.6,0,i*4,1.6},{right,i,0,(i-1)*3,1.6,0,i*3,1.6}),'distance boundary lost volley')
+ end
+ require_true(rays==33 and p.projectiles[left].done and p.projectiles[right].segment==17 and
+   logs[#logs]:match('"reason":"trajectory_changed".-"result":"clear"'),'distance boundary affected wrong flight')
+ on_ray=nil;finish()
+
+ -- Reject a profiled continuation without retiring the original flight.
+ start();p=MineCome._gameplay_combat.active
+ require_true(MineCome.GameplayProjectileTrace(run,1,left,1,0,0,1.6,0,1.6,1.6,'rocket'),'rocket launch failed')
+ local grant=p.rockets[left];prior=#logs;rays=0;on_ray=function()rays=rays+1 end
+ require_true(grant and not volley(run,2,r,row(left,0,1.6)) and #logs==prior and rays==0 and
+   p.rockets[left]==grant and p.projectile_ack==1,'volley stole a profiled trajectory')
+ local backward=row(middle,0);backward[7]=-3
+ require_true(volley(run,2,r,backward) and rays==1 and logs[#logs]:match('"result":"clear".-"result":"rejected".-"reason":"launch_changed"'),
+    'volley bypassed independent launch checks')
+ on_ray=nil;finish()
+ -- An unknown native result stays a refusal, never a fabricated clear ray.
+ start();prior=#logs;before=damage_calls;rays=0
+ on_ray=function()rays=rays+1;ray_hits=rays==1 and {{dist=1}} or {} end
+ require_true(volley(run,1,l,r) and rays==2 and #logs==prior+1 and
+    logs[#logs]:match('"result":"rejected".-"reason":"scenery_unknown".-"result":"clear"'),'native uncertainty leaked across rows')
+ on_ray=nil;ray_hits={};finish()
+ -- An interrupted group must leave neither an individual receipt nor an
+ -- actionable grant. A fresh session must immediately support normal traces.
+ entities={one,two};start();prior=#logs;rays=0;p=MineCome._gameplay_combat.active
+ on_ray=function()rays=rays+1;if rays==2 then clock=clock+3 end end
+ require_true(not volley(run,1,l,r,m) and rays==2 and #logs==prior+1 and logs[#logs]:match('"event":"terminal"') and
+    not next(p.projectiles) and not next(timers) and not impact(4,left) and damage_calls==before,'partial volley survived lease loss')
+ on_ray=nil;restored()
+ -- A failed fallback must revoke every newly issued damage grant.
+ start();p=MineCome._gameplay_combat.active;prior=#logs
+ local log=System.LogAlways;writes=0
+ System.LogAlways=function(text)
+  if text:match('"event":"projectile_volley"')then writes=writes+1;return false end
+  return log(text)
+ end
+ require_true(not volley(run,1,l,r) and writes==1 and #logs==prior+1 and logs[#logs]:match('"result":"log_failed"') and
+   not next(p.projectiles) and not next(timers) and not impact(3,right,1,2) and damage_calls==before,'lost publication retained grants or retried')
+ System.LogAlways=log;restored();entities={};start();require_true(trace(1),'normal trace lost after interrupted volley')
+ projectile_receipt('projectile_trace','clear');finish()
+end
 
 a=npc(1,2);entities={a};start();before=damage_calls
 local projectile_rays=0;on_ray=function()projectile_rays=projectile_rays+1 end
@@ -945,4 +1054,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Multishot, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')
