@@ -60,6 +60,9 @@ public final class GameplayMode {
            (!projectileFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplayCrossbowFixture","false"))))
             throw new IllegalArgumentException("Trident fixture requires its own standalone projectile fixture");
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayCrossbowFixture","false"))&&!projectileFixtureEnabled(properties))throw new IllegalArgumentException("Crossbow fixture requires the standalone projectile fixture");
+        if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayOffhandRanged","false"))&&
+           (!projectileFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplayTridentFixture","false"))))
+            throw new IllegalArgumentException("Offhand ranged fixture requires standalone bow or crossbow projectile checks");
         for(String key:properties.stringPropertyNames()){
             if(!key.startsWith("minecome.")||!"true".equalsIgnoreCase(properties.getProperty(key)))continue;
             if(key.endsWith("Lab")||key.endsWith("Fixture")&&!Set.of("minecome.gameplayFixture","minecome.gameplayBowFixture","minecome.gameplayProjectileFixture","minecome.gameplayCrossbowFixture","minecome.gameplayTridentFixture").contains(key)||

@@ -35,7 +35,7 @@ import java.util.function.Consumer;
  * Its external native helper owns one isolated test NPC and removes it afterward.
  */
 public final class GameplayNativeCombatFixture implements AutoCloseable {
-    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int loadedArrows,int pullTicks,JsonElement components){}
+    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedArrows,int pullTicks,JsonElement components){}
     private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures){}
     private record Throw(UUID id,UUID owner,double speed,boolean critical,JsonElement identity){}
     private record Bolt(UUID id,int tick,Vec3d origin,Vec3d velocity,boolean collectible){}
@@ -64,6 +64,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private HudReadback.Completed tridentFallback;
     private boolean tridentOutside;
     private boolean offhandDrinkUsing,offhandDrinkVerified;
+    private boolean offhandShotVerified;
     private final List<Bolt> bolts=new CopyOnWriteArrayList<>();
     private long volleyFired,volleyElapsed;
     private boolean volleyVerified;
@@ -180,7 +181,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                         throw new IllegalStateException("Missing air attack: "+blocks.evidence(c).get("last_result"));
                     next(27,now);return;
                 }
-                bowPress(c);next(23,now);
+                if(tridentCheck){bowPress(c);next(23,now);}
+                else swapForScenery(c,s,now);
             }
             case 27->{
                 if(c.player.handSwinging){
@@ -190,19 +192,36 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(!airSwingAnimated||s.damage()!=1||s.arrows()!=3||s.using()||
                         blocks.evidence(c).get("air_swings").getAsLong()!=1)
                     throw new IllegalStateException("Miss animation or bow state differs");
-                bowPress(c);next(23,now);
+                swapForScenery(c,s,now);
             }
-            case 23->{if(!s.using()||s.useTicks()<(tridentCheck?12:crossbowCheck?25:3))return;blocks.event(c,event(8,1));next(crossbowCheck?26:24,now);}
+            case 35->{
+                if(!offhandWeapon(c,s,1)||s.using()||s.arrows()!=3||!delayAfter(s,3)||!readyToSwap(c))return;
+                GameplaySession.worldButton(c,event(7,1));
+                if(!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND)
+                    throw new IllegalStateException("Offhand draw failed after F: "+blocks.evidence(c).get("ranged_use"));
+                next(23,now);
+            }
+            case 23->{
+                if(!s.using()||s.useTicks()<(tridentCheck?12:crossbowCheck?25:3))return;
+                if(tridentCheck)blocks.event(c,event(8,1));
+                else{
+                    if(!s.usingOffhand()||!offhandWeapon(c,s,1)||!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND)
+                        throw new IllegalStateException("Scenery shot lost its offhand owner during draw");
+                    GameplaySession.worldButton(c,event(8,1));
+                }
+                next(crossbowCheck?26:24,now);
+            }
             case 26->{
-                if(s.using()||!s.charged()||!CrossbowItem.isCharged(c.player.getMainHandStack())||s.arrows()!=2||s.damage()!=1)return;
+                if(s.using()||!s.offCharged()||!CrossbowItem.isCharged(c.player.getOffHandStack())||s.arrows()!=2||!offhandWeapon(c,s,1))return;
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
                 if(proof.get("impacts").getAsLong()!=1||proof.get("scenery_hits").getAsLong()!=0)throw new IllegalStateException("Second crossbow load changed projectile contacts");
-                point("crossbow_scenery_loaded",c,s);crossbowFire(c);next(24,now);
+                point("crossbow_scenery_loaded",c,s);
+                GameplaySession.worldButton(c,event(7,1));GameplaySession.worldButton(c,event(8,1));next(24,now);
             }
             case 24->{
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
                 if(proof.get("scenery_hits").getAsLong()!=1||proof.get("pending").getAsBoolean())return;
-                if(tridentCheck?!returned(c,s,proof,2):s.damage()!=2||s.arrows()!=2)return;
+                if(tridentCheck?!returned(c,s,proof,2):!offhandWeapon(c,s,2)||s.offCharged()||s.arrows()!=2)return;
                 if(proof.get("impacts").getAsLong()!=1)throw new IllegalStateException("Scenery shot changed native NPC damage");
                 returnVerified=tridentCheck;
                 if(tridentCheck&&tridentFallback!=null&&!queued.contains("scenery")){
@@ -210,7 +229,18 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     tridentFallback=null;
                 }
                 sceneryVerified=true;sceneryProof=proof.deepCopy();if(!images.containsKey("scenery"))return;
+                if(!tridentCheck&&!readyToSwap(c))return;
                 point("scenery",c,s);
+                if(tridentCheck){openInventory(c,now);return;}
+                GameplaySession.itemAction(c,'F');next(36,now);
+            }
+            case 36->{
+                if(!mainWeapon(c,s,2)||s.arrows()!=2||!delayAfter(s,3))return;
+                var uses=blocks.evidence(c).getAsJsonObject("ranged_use");
+                if(uses.get("offhand_starts").getAsInt()!=1||uses.get("offhand_fires").getAsInt()!=(crossbowCheck?1:0))
+                    throw new IllegalStateException("F did not route one shot through the offhand");
+                point("weapon_returned",c,s);
+                offhandShotVerified=true;
                 if(crossbowCheck){
                     // Once both missiles are accounted for, use the actual
                     // second hand with a passive weapon in the main hand.
@@ -418,6 +448,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(closed||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Native combat server owner changed");
         var held=p.getMainHandStack();observed.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),tridentCheck?stock(p):null,
                 Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),
+                p.getOffHandStack().getDamage(),CrossbowItem.isCharged(p.getOffHandStack()),p.isUsingItem()&&p.getActiveHand()==Hand.OFF_HAND,
                 crossbowCheck?held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size():0,
                 crossbowCheck&&held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,
                 crossbowCheck?GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()):null));
@@ -427,6 +458,25 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         inventoryStart=c.player.getPos();inventoryEyeStart=sample.aim().origin();key(c,'E');next(3,now);
     }
     private void send(MinecraftClient c,String command){owner(c);c.getNetworkHandler().sendChatCommand(command);commands.add(command);}
+    private boolean readyToSwap(MinecraftClient c){
+        return GameplaySession.freshBlockInput(c,blocks)&&blocks.itemKeyReady(c)&&!c.player.isUsingItem();
+    }
+    private boolean mainWeapon(MinecraftClient c,State s,int wear){
+        var stack=c.player.getMainHandStack();
+        return !s.using()&&s.held().equals("minecraft:"+weapon)&&s.offhand().equals("minecraft:air")&&
+                c.player.getOffHandStack().isEmpty()&&stack.isOf(crossbowCheck?Items.CROSSBOW:Items.BOW)&&
+                s.damage()==wear&&stack.getDamage()==wear&&!s.charged()&&!CrossbowItem.isCharged(stack);
+    }
+    private boolean offhandWeapon(MinecraftClient c,State s,int wear){
+        var stack=c.player.getOffHandStack();
+        return s.held().equals("minecraft:air")&&s.offhand().equals("minecraft:"+weapon)&&
+                c.player.getMainHandStack().isEmpty()&&stack.isOf(crossbowCheck?Items.CROSSBOW:Items.BOW)&&
+                s.offDamage()==wear&&stack.getDamage()==wear;
+    }
+    private void swapForScenery(MinecraftClient c,State s,long now){
+        if(!mainWeapon(c,s,1)||s.arrows()!=3||!readyToSwap(c))return;
+        GameplaySession.itemAction(c,'F');next(35,now);
+    }
     private void bowPress(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));if(!c.player.isUsingItem())throw new IllegalStateException("Connected "+weapon+" use did not start: "+blocks.evidence(c).get("ranged_use"));}
     private void crossbowFire(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));blocks.event(c,event(8,1));}
     private boolean delayAfter(State s,int duration){if(readyTick<0){readyTick=s.tick();return false;}return s.tick()-readyTick>=duration;}
@@ -439,7 +489,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.add("client_position",vector(c.player.getPos()));p.add("server_position",vector(s.position()));
         p.add("native_eye",vector(sample.aim().origin()));p.add("native_camera",vector(sample.view().origin()));
         p.add("native_direction",vector(sample.aim().direction()));p.addProperty("native_sample_utc_ms",sample.aim().capturedUtcMs());
-        p.addProperty("held_damage",s.damage());p.addProperty("arrows",s.arrows());p.addProperty("charged",s.charged());
+        boolean off=!tridentCheck&&(label.equals("crossbow_scenery_loaded")||label.equals("scenery"));
+        p.addProperty("weapon_hand",off?"OFF_HAND":"MAIN_HAND");
+        p.addProperty("held_damage",off?s.offDamage():s.damage());p.addProperty("arrows",s.arrows());p.addProperty("charged",off?s.offCharged():s.charged());
         if(tridentCheck){
             int wear=switch(label){case "before"->0;case "hit"->1;default->2;};
             if(!holdingTrident(c,s,wear))throw new IllegalStateException("Trident stock changed at "+label);
@@ -530,6 +582,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("air_swing_verified",airSwingStarted&&airSwingAnimated);
         p.addProperty("draw_attack_suppressed",drawAttackSuppressed);
         p.addProperty("offhand_drink_verified",offhandDrinkVerified);
+        p.addProperty("offhand_shot_verified",offhandShotVerified);
         if(crossbowCheck){
             p.addProperty("player_id",String.valueOf(playerId));p.addProperty("multishot_verified",volleyVerified);
             p.addProperty("multishot_ms",volleyElapsed);

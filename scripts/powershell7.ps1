@@ -59,7 +59,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
     $switchNames=@(
         'AimedBlocks','AnvilCheck','AnvilKeyboardCheck','Automatic','Blocks','BowCheck','Capacity','CapacityFrames',
         'Chat','Circuit','Combat','CombatCheck','CorridorWalking','Courtyard','CourtyardCheck','CraftingCheck',
-        'CrossbowCheck','DelayHandoff','Doors','DropsCheck','Effects','ElytraCheck','OffhandElytra','EnchantingCheck',
+        'CrossbowCheck','DelayHandoff','Doors','DropsCheck','Effects','ElytraCheck','OffhandElytra','OffhandRanged','EnchantingCheck',
         'Entrances','Explore','ExploreCapacity',
         'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds','Graze',
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','KeepTestWorld',

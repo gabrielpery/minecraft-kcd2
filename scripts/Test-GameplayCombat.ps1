@@ -1,11 +1,12 @@
 # Actual vanilla melee/armour and optional bow use/rendering; synthetic host only.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$OffhandRanged,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
 if($CrossbowCheck -or $TridentCheck){$ProjectileCheck=$true};if($ProjectileCheck){$BowCheck=$true}
+if($OffhandRanged -and (!$ProjectileCheck -or $TridentCheck)){throw 'OffhandRanged requires ProjectileCheck or CrossbowCheck without TridentCheck.'}
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 $run=[guid]::NewGuid().ToString('N');$directory=Join-Path $root ('runtime/evidence/gameplay-combat-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$run)
@@ -18,6 +19,7 @@ try{
  $arguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory 'combat');FixturePhase='combat';WorldBlocks=$true;Combat=$true;GroundPatchFile=$patch}
  if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
  if($BowCheck){$arguments.BowCheck=$true};if($ProjectileCheck){$arguments.ProjectileCheck=$true};if($CrossbowCheck){$arguments.CrossbowCheck=$true};if($TridentCheck){$arguments.TridentCheck=$true}
+ if($OffhandRanged){$arguments.OffhandRanged=$true}
  $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments|ForEach-Object {if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}})
  if($result.Count -ne 1){throw 'Missing combat result.'}
  $v=Get-Content -LiteralPath $result[0].VerificationFile -Raw|ConvertFrom-Json
@@ -50,6 +52,16 @@ try{
   $capture.metadata.world_id -cne $session.world_id -or $capture.metadata.combat_fixture_stage -cne $capture.stage -or -not $capture.metadata.PSObject.Properties['world_camera']){throw 'Combat capture bytes/identity differ.'}}
  if($BowCheck){
   $bow=if($TridentCheck){$f.trident}elseif($CrossbowCheck){$f.crossbow}else{$f.bow}
+  if($OffhandRanged){
+    $draws=if($CrossbowCheck){6}else{4}
+    $fires=if($CrossbowCheck){3}else{0}
+    if(!$bow.offhand_verified -or $bow.offhand_draws_verified -ne $draws -or
+       $bow.controller.offhand_starts -ne $draws -or $bow.controller.offhand_fires -ne $fires -or
+       $bow.final_state.main_hand -cne 'minecraft:iron_sword' -or $bow.final_state.main_hand_damage -ne 0 -or
+       $bow.final_state.held -cne $bow.final_state.offhand -or $bow.final_state.held_damage -ne $bow.final_state.offhand_damage){
+       throw 'Expected offhand use with the original iron sword unchanged.'
+    }
+  }elseif($bow.controller.offhand_starts -or $bow.controller.offhand_fires){throw 'Expected main-hand use only.'}
   $flags=@('experimental_fixture_only','inventory_cancel_verified','short_charge_verified','full_charge_verified','projectile_render_pixels_verified')
   if(!$TridentCheck){$flags+=@('authority_cancel_verified','no_ammunition_verified')}
   foreach($flag in $flags){if($bow.$flag -isnot [bool] -or !$bow.$flag){throw "Missing actual ranged capability: $flag"}}
@@ -140,5 +152,5 @@ try{
  }
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
-finally{[ordered]@{schema=1;kind='minecome_gameplay_combat_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;synthetic_host=$true;bow_check=[bool]$BowCheck;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;session=$session;reopen=$reopened}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
+finally{[ordered]@{schema=1;kind='minecome_gameplay_combat_verification_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;actual_minecraft=$true;synthetic_host=$true;bow_check=[bool]$BowCheck;offhand_ranged=[bool]$OffhandRanged;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;scripted_guest_input=$true;native_input_verified=$false;kcd_connected=$false;instance=$instance;patch_sha256=$hash;session=$session;reopen=$reopened}|ConvertTo-Json -Depth 30|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM}
 Write-Output "GAMEPLAY_COMBAT_PASS evidence=$directory"

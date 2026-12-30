@@ -148,6 +148,18 @@ if($ProjectileCheck){
         -not $s.blocks.food_use.controls_released)){throw 'Missing completed offhand drink after both crossbow shots.'}
 
  if($TridentCheck){Assert-NativeTridentProof $s $v $native $run}
+ if(!$TridentCheck){
+  $shot=@($f.points|Where-Object stage -ceq 'scenery')
+  $restored=@($f.points|Where-Object stage -ceq 'weapon_returned')
+  $expectedFires=if($CrossbowCheck){1}else{0}
+  if(!$f.offhand_shot_verified -or $s.item_keys.swap_requests -ne 2 -or $s.item_keys.blocked -or
+     $s.blocks.ranged_use.offhand_starts -ne 1 -or $s.blocks.ranged_use.offhand_fires -ne $expectedFires -or
+     $shot.Count -ne 1 -or $shot[0].weapon_hand -cne 'OFF_HAND' -or $shot[0].arrows -ne 2 -or $shot[0].held_damage -ne 2 -or
+     $restored.Count -ne 1 -or $restored[0].weapon_hand -cne 'MAIN_HAND' -or $restored[0].arrows -ne 2 -or
+     $restored[0].held_damage -ne 2 -or $restored[0].charged -or $restored[0].server_tick -le $shot[0].server_tick){
+     throw 'Missing offhand scenery shot, F swap or weapon return.'
+  }
+ }
  if(-not $TridentCheck -and (-not $f.draw_attack_suppressed -or $c.attacks_dispatched -ne 0)){
   throw 'A targeted primary press during draw must leave the weapon active and must not attack the NPC.'
  }

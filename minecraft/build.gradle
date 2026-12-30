@@ -63,6 +63,8 @@ loom {
                     vmArgs '-Dminecome.gameplayCombat=true'
                 if (project.hasProperty('minecomeGameplayBowFixture'))
                     vmArgs '-Dminecome.gameplayBowFixture=true'
+                if (project.hasProperty('minecomeGameplayOffhandRanged'))
+                    vmArgs '-Dminecome.gameplayOffhandRanged=true'
                 if (project.hasProperty('minecomeGameplayProjectileFixture'))
                     vmArgs '-Dminecome.gameplayProjectileFixture=true'
                 if (project.hasProperty('minecomeGameplayProjectileCheck'))

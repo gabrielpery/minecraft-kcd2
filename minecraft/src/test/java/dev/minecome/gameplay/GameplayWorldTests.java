@@ -58,6 +58,18 @@ public final class GameplayWorldTests {
         }
         profile.setProperty("minecome.someOtherFixture","true");reject(()->GameplayMode.requireExclusive(profile),"Bow gate does not permit other diagnostic ownership");
         profile.remove("minecome.someOtherFixture");profile.setProperty("minecome.gameplayProjectileFixture","true");GameplayMode.requireExclusive(profile);check(GameplayMode.projectileFixtureEnabled(profile),"Projectile simulator requires exact standalone bow fixture");
+        // Exercise the same fixture and server receipts in either hand. This
+        // switch must never create its own input owner in Play or a trident run.
+        var offhand=new java.util.Properties();offhand.putAll(profile);
+        offhand.setProperty("minecome.gameplayOffhandRanged","true");GameplayMode.requireExclusive(offhand);
+        offhand.setProperty("minecome.gameplayCrossbowFixture","true");GameplayMode.requireExclusive(offhand);
+        offhand.remove("minecome.gameplayCrossbowFixture");
+        offhand.setProperty("minecome.gameplayTridentFixture","true");
+        reject(()->GameplayMode.requireExclusive(offhand),"Offhand ranged fixture cannot claim a trident run");
+        offhand.remove("minecome.gameplayTridentFixture");offhand.remove("minecome.gameplayProjectileFixture");
+        reject(()->GameplayMode.requireExclusive(offhand),"Offhand check needs actual projectile ownership");
+        offhand.remove("minecome.gameplayBowFixture");offhand.remove("minecome.gameplayStandalone");offhand.remove("minecome.gameplayFixture");
+        reject(()->GameplayMode.requireExclusive(offhand),"Offhand check may not attach to normal Play");
         profile.setProperty("minecome.gameplayTridentFixture","true");GameplayMode.requireExclusive(profile);
         profile.setProperty("minecome.gameplayCrossbowFixture","true");
         reject(()->GameplayMode.requireExclusive(profile),"Trident and crossbow trajectories need separate fixtures");

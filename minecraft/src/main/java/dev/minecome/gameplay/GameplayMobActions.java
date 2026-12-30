@@ -166,6 +166,7 @@ final class GameplayMobActions {
         // this tag, plays the effect and changes the fuse and item on the server.
         boolean ignite=e.getType()==EntityType.CREEPER&&stack.isIn(ItemTags.CREEPER_IGNITERS);
         if(!care&&!ignite){
+            if(stack.isEmpty()&&GameplayRangedUse.offhandCandidate(player)&&GameplayRangedUse.enabled())return false;
             if(stack.getItem() instanceof BlockItem||egg||stack.isEmpty())return refuse("mob_in_front");
             return false;
         }

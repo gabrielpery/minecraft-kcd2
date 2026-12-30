@@ -33,6 +33,8 @@ Invoke-MineComeGameplayScenario -Phase rocket -JavaHome $JavaHome -ReceiverPath 
     $p.traces -lt 55 -or $p.peak_active -ne 3 -or $p.impacts -or $p.actor_hits -or $p.damage -or $p.native_damage -or
     $Blocks.places -ne 3 -or $Blocks.ground_places -ne 2 -or $Blocks.breaks -ne 1 -or $Blocks.owned_count -ne 2 -or
     !$bow.enabled -or $bow.crossbow_fires -ne 6 -or $bow.crossbow_load_releases -ne 2 -or $bow.unsupported -or $bow.rejected -or
+    $bow.offhand_starts -ne 1 -or $bow.offhand_fires -ne 1 -or $Session.item_keys.swap_requests -ne 1 -or
+    $Session.item_keys.blocked -or $Blocks.rocket_use.attempts -or
     $bow.projectiles_created_directly -or $bow.held -or $bow.active -or $bow.crossbow_fire_pending){
    throw 'Unexpected crossbow, rocket, trace or range result.'
  }
@@ -45,6 +47,7 @@ Invoke-MineComeGameplayScenario -Phase rocket -JavaHome $JavaHome -ReceiverPath 
  }
  $done=$Checks.completed;$proof=$done.peer
  if(!$proof.synthetic_host -or $Checks.loaded.rounds -ne 1 -or $Checks.triple.rounds -ne 3 -or
+    $Checks.loaded.crossbow_offhand -or !$Checks.triple.crossbow_offhand -or !$done.crossbow_offhand -or
     !$Checks.timer.creative -or $Checks.survival.creative -or $Checks.triple.creative -or $done.creative -or
     $Checks.survival.ammo-$Checks.triple.ammo -ne 1 -or $done.ammo -ne $Checks.triple.ammo -or
     $Checks.triple.wear -or $done.wear -ne 9 -or $done.health -ge 20 -or $done.health -le 0 -or

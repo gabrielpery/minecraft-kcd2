@@ -471,7 +471,12 @@ public final class GameplayBlocks {
             blockPress=true;
         if(!blockPress&&event.code()==1){
             boolean allowed=actions&&pending==null&&!left&&freshClientOwner(client);
-            if(rocketUse.event(client,event,allowed)||foodUse.event(client,event,allowed)||
+            // FireworkRocketItem.use returns PASS outside a glide. A main-hand
+            // firework used in air can feed an offhand crossbow. Do not take a
+            // rocket away from a block interaction or a flight boost.
+            boolean ammunition=down&&allowed&&client.player.getMainHandStack().isOf(Items.FIREWORK_ROCKET)&&
+                    GameplayRangedUse.offhandCandidate(client.player)&&GameplayRangedUse.enabled()&&pickTarget(client,combat)==null;
+            if((!ammunition&&rocketUse.event(client,event,allowed))||foodUse.event(client,event,allowed)||
                     rangedUse.event(client,event,allowed)||shieldUse.event(client,event,allowed)||
                     (down&&instantItem(client,allowed))){
                 right=false;return;
@@ -1505,7 +1510,8 @@ public final class GameplayBlocks {
         // offhand item, including a drink or meal held beside a tool.
         var off=client.player.getOffHandStack();
         if(!off.isOf(Items.SHIELD)&&!(client.player.isFallFlying()&&off.isOf(Items.FIREWORK_ROCKET))&&
-                !GameplayFoodUse.offhandCandidate(client.player))return false;
+                !GameplayFoodUse.offhandCandidate(client.player)&&
+                !(GameplayRangedUse.offhandCandidate(client.player)&&GameplayRangedUse.enabled()))return false;
         try{select(client.world,client.player,aim,ITEM_USE,build.states.keySet());return true;}
         catch(IllegalArgumentException miss){return false;}
     }

@@ -3461,9 +3461,35 @@ a grounded click. The regular check still exercises the main hand.
 The [two-game check](#elytra-flight) covers the boost, sound, native
 camera and saved glide with a main-hand sword.
 
+## Offhand archery
+
+Press F with a bow or crossbow selected. Keep the main hand empty or
+hold a sword, mace, ordinary tool, arrows or a plain non-food item.
+For a bow, hold right-click and release to shoot. A crossbow loads
+on release and fires on the next click. Press F again to swap the items
+back. With a sword and bow equipped, left-click attacks with the sword
+when you are not drawing. Right-click draws the bow.
+
+An interactive block, a compatible tool action or a usable main-hand
+item takes precedence. Opening a menu or leaving KCD2 cancels a partial
+draw without firing. A loaded crossbow keeps its charge. Trident throws
+still use the main hand.
+
+The [offhand tests](PROGRESS.md#offhand-archery) exercise both load and
+release timing in a disposable Minecraft world. Use either of these
+commands from the repository root.
+
+```powershell
+& ./scripts/Test-GameplayCombat.ps1 -ProjectileCheck -OffhandRanged
+& ./scripts/Test-GameplayCombat.ps1 -CrossbowCheck -OffhandRanged
+```
+
 ## Crossbow rockets
 
 Put a rocket in your offhand and hold a crossbow in your main hand.
+You can also hold the crossbow in your offhand and use main-hand
+rockets while aiming into clear air on foot. A main-hand rocket
+takes priority during an Elytra glide.
 Hold right-click to draw, release to load and right-click again to fire.
 Multishot loads three rockets from one item. A star gives the rocket a
 damaging burst. Firing at a nearby wall can hurt you in Survival. Plain
@@ -3529,8 +3555,10 @@ The separate Minecraft fixture uses a [13.5 m target](PROGRESS.md#faster-multish
 for the last three arrows so that each flies multiple ticks before impact.
 The current two-game `-CrossbowCheck` also exercises
 [Quick Charge III and Multishot I](PROGRESS.md#multishot-and-hand-changes).
-It checks an ordinary NPC hit and an ordinary scenery hit first. After
-the NPC is removed, the three-arrow volley must land on native scenery.
+It fires a main-hand bolt at an NPC, uses the Play swap action and
+fires an offhand bolt at scenery. A second swap returns the weapon to
+the main hand with its ammunition and wear accounted for. The
+three-arrow volley must then land on native scenery.
 It checks each projectile's identity, the rendered volley, ammunition,
 wear and Survival pickup eligibility. The check supplies gameplay input
 directly. It does not measure physical mouse timing.

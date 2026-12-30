@@ -24,10 +24,12 @@ one tick at launch and none paused in flight. Check grouped message
 counts separately from individual traces. Never extrapolate through an
 unconfirmed segment or retry an impact.
 
-The same check switched to a sword after firing, finished an offhand
-healing potion and kept the bottle. The bow check covered an empty swing
-and input during a draw. The returning trident stayed visible beyond the
-walking area. Combat fixtures use disposable worlds.
+[Offhand archery](PROGRESS.md#offhand-archery) passed with bows and
+crossbows. The two-game checks use the same F action as Play before
+and after the scenery shot. The crossbow check then drinks an offhand
+potion and fires Multishot. The bow check covers an empty swing and
+attacking during a draw. The Loyalty trident stayed visible beyond
+the walking area. All checks use disposable worlds.
 
 [Play startup, movement and TNT](PROGRESS.md#play-startup-walking-response-and-tnt-cleanup)
 passed in the development game. Play now waits for a post-load pose

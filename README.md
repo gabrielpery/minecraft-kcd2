@@ -154,8 +154,12 @@ contact and both Loyalty returns, including a throw beyond the sampled ground.
 [Riptide](docs/GAMEPLAY_SESSION.md#riptide) launches you along your aim
 while wet. Its camera still needs a live check.
 
-To use a bow, hold right-click to draw and
-release to fire. Arrows test their actual flight segments against KCD2 scenery
+**Bows and crossbows work in either hand.** Select one and press F to
+move it to your offhand. Keep the main hand empty or switch to a sword.
+Hold right-click to draw a bow and release to fire. Normal main-hand use
+and interactive blocks keep priority. See [offhand archery](docs/GAMEPLAY_SESSION.md#offhand-archery).
+
+Arrows test their actual flight segments against KCD2 scenery
 and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
 native NPC health. Minecraft retains charge, ammunition, durability, embedded
 arrow pickup and rendering. Opening inventory or losing focus cancels

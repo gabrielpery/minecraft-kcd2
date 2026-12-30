@@ -1,5 +1,39 @@
 # MineCome progress — 2026-12-30
 
+## Offhand archery
+
+Bows and crossbows now use either hand in Play. During a draw the client
+checks its active hand, selected slot and the passive item in its other
+hand. Before starting it also compares the server's weapon components.
+Cancelling a draw clears the matching use on the server without firing.
+Main-hand items, compatible tool actions and interactive blocks have
+priority.
+
+Two fresh development KCD2 runs used the same F swap and right-click
+code as Play. Each hit an NPC with the main hand, swapped the weapon,
+landed an offhand shot against KCD2 scenery and swapped it back. Both
+weapons returned with two points of wear and two arrows remaining.
+Inventory, walking, HUD rendering and save cleanup passed. These runs
+supplied guest actions programmatically.
+
+| Check | NPC health | Native scenery contacts | Input swaps | Run ID |
+| --- | --- | ---: | ---: | --- |
+| Bow | 100 → 60 | 1 | 2 | `7123ece775e94488a939b820e9a7f8cc` |
+| Crossbow | 100 → 45 | 4 | 2 | `cff9761565c54fd9a092f8d4be5d43d9` |
+
+In this bow run, each arrow waited one tick at launch. No later segment
+waited. The crossbow's last three arrows made 44 checks with one wait
+per arrow at launch and none in flight. The last impact took 955 ms.
+Unconfirmed positions are never drawn past the last checked segment.
+
+The separate Survival checks with a main-hand iron sword verified four
+offhand bow draws and six crossbow draws on the client and server.
+Cancellation, partial charges, no ammunition, wear and Multishot passed.
+The crossbow rocket fixture also swapped a Multishot crossbow into the
+offhand. It loaded three rockets from one main-hand item and used nine
+points of durability without trying to boost the player. The rocket,
+Piercing, Riptide and trident reload checks used simulated host contacts.
+
 ## Offhand flight with sound
 
 The development KCD2 session and Minecraft ran together with an iron

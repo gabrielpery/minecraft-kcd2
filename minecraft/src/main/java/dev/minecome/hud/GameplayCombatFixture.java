@@ -6,6 +6,8 @@ import dev.minecome.terrain.GameplayMovement;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.Hand;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
@@ -35,7 +37,8 @@ import java.util.function.Consumer;
  */
 public final class GameplayCombatFixture {
     private record State(long at,int tick,UUID player,String mode,Vec3d position,float health,
-                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity,String offhand,int offDamage,boolean blocking,int tridentCount){}
+                         String held,int heldDamage,String chest,int chestDamage,int armor,boolean chestEnchanted,int arrows,boolean using,int useTicks,boolean charged,int chargedCount,int pullTicks,JsonElement heldIdentity,String offhand,int offDamage,boolean blocking,int tridentCount,OffhandState ranged){}
+    private record OffhandState(String main,int damage,boolean intactSword,boolean activeWeapon){}
     private record Shot(UUID id,UUID owner,double speed,boolean critical){}
     private record Sample(String stage,HudReadback.Completed frame){}
     private final GameplayCombat combat;private final GameplayBlocks blocks;private final GameplayMovement movement;
@@ -67,6 +70,10 @@ public final class GameplayCombatFixture {
     private BlockPos bowWall;
     private final boolean projectileCheck=Boolean.getBoolean("minecome.gameplayProjectileFixture");
     private volatile Vec3d projectileOrigin;
+    private final boolean offhandRanged;
+    private boolean offhandEquipped,awaitingOffhandDraw;
+    private int offhandDrawsVerified;
+    private State verifiedOffhandState;
     private volatile long projectileSequence,projectileScenery,projectileImpacts;
     // Five swept segments per Multishot arrow. A wall under 3 m away
     // ends all three on the first tick and hides transport stalls.
@@ -78,6 +85,7 @@ public final class GameplayCombatFixture {
     public GameplayCombatFixture(String mode,GameplayCombat combat,GameplayBlocks blocks,GameplayMovement movement,
                                  GameplayWorld save,HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException{
         shieldCheck=mode.equals("combat-shield");
+        offhandRanged=Boolean.getBoolean("minecome.gameplayOffhandRanged")&&bowCheck&&projectileCheck&&!tridentCheck&&!shieldCheck;
         if((!mode.equals("combat")&&!shieldCheck)||!Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayWorldBlocks"))
             throw new IllegalArgumentException("Explicit standalone WorldBlocks combat fixture required");
         this.combat=combat;this.blocks=blocks;this.movement=movement;this.save=save;this.identity=identity;this.directory=directory.toRealPath();this.completed=completed;
@@ -141,6 +149,7 @@ public final class GameplayCombatFixture {
                 key(c,'2');next(98,now);return;
             }
             if(tridentCheck&&stage>=80){trident(c,s,now);return;}
+            if(offhandEquipped&&!offhandReady(c,s))return;
             switch(stage){
                 case 0->{send(c,"gamemode survival");send(c,"difficulty normal");send(c,"gamerule naturalRegeneration false");next(1,now);}
                 case 1->{if(!s.mode().equals("survival")||!s.held().equals("minecraft:air")||s.health()!=20||!ready(c))return;if(!delay(s,25))return;attack(c);actionTick=s.tick();next(2,now);}
@@ -162,31 +171,31 @@ public final class GameplayCombatFixture {
                 case 12->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isOf(Blocks.STONE))return;if(combat.aimedTargetDistance(c,renderAim())>=0||combat.event(c,event(7,0)))throw new IllegalStateException("Minecraft wall permitted actor attack");combat.event(c,event(8,0));actionTick=s.tick();next(13,now);}
                 case 13->{if(s.tick()-actionTick<5)return;if(hits.size()!=4||hitAck!=4)throw new IllegalStateException("Occluded actor attack changed host health");send(c,"fill 1 65 -1 1 65 1 minecraft:air");next(14,now);}
                 case 14->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isAir()||combat.aimedTargetDistance(c,renderAim())<0)return;occlusionVerified=true;beforeHurt=s.health();requestedHurt=1;next(9,now);}
-                case 20->{if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;prepareRangedAim(s);send(c,"item replace entity @s hotbar.0 with minecraft:bow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();if(!projectileCheck)send(c,bowWallCommand("stone"));next(21,now);}
-                case 21->{if(!s.held().equals("minecraft:bow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!c.player.getMainHandStack().isOf(Items.BOW)||!delay(s,6))return;bowPress(c);next(22,now);}
+                case 20->{if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;prepareRangedAim(s);equipRanged(c,"bow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();if(!projectileCheck)send(c,bowWallCommand("stone"));next(21,now);}
+                case 21->{if(!s.held().equals("minecraft:bow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!rangedStack(c).isOf(Items.BOW)||!delay(s,6))return;bowPress(c);next(22,now);}
                 case 22->{if(!s.using()||s.useTicks()<25)return;blocks.suspend(c);key(c,'E');actionTick=s.tick();next(23,now);}
                 case 23->{if(!(c.currentScreen instanceof InventoryScreen)||s.tick()-actionTick<6)return;unchangedBow(c,s);bowInventoryCancel=true;key(c,'E');next(24,now);}
                 case 24->{if(c.currentScreen!=null||!delay(s,3))return;bowPress(c);next(25,now);}
                 case 25->{if(!s.using()||s.useTicks()<25)return;blocks.beforeTick(c,false);actionTick=s.tick();next(26,now);}
                 case 26->{if(s.tick()-actionTick<6)return;unchangedBow(c,s);bowAuthorityCancel=true;bowPress(c);next(27,now);}
                 case 27->{if(!s.using()||s.useTicks()<5)return;bowRelease(c);next(28,now);}
-                case 28->{if(s.using()||s.arrows()!=3||s.heldDamage()!=1||c.player.getMainHandStack().getDamage()!=1||shots.size()!=1)return;var shot=shots.getFirst();if(shot.critical()||shot.speed()<=.3||shot.speed()>=2.5)throw new IllegalStateException("Short vanilla bow charge differs: "+shot);bowShortRelease=true;bowPress(c);next(29,now);}
+                case 28->{if(s.using()||s.arrows()!=3||s.heldDamage()!=1||rangedStack(c).getDamage()!=1||shots.size()!=1)return;var shot=shots.getFirst();if(shot.critical()||shot.speed()<=.3||shot.speed()>=2.5)throw new IllegalStateException("Short vanilla bow charge differs: "+shot);bowShortRelease=true;bowPress(c);next(29,now);}
                 case 29->{if(!s.using()||s.useTicks()<25)return;bowRelease(c);next(30,now);}
                 case 30->{if(s.using()||s.arrows()!=2||s.heldDamage()!=2||shots.size()!=2)return;var shot=shots.get(1);if(!shot.critical()||shot.speed()<2.8||shot.speed()>3.2||shot.speed()<=shots.getFirst().speed())throw new IllegalStateException("Full vanilla bow charge differs: "+shot);bowFullRelease=true;next(31,now);}
                 case 31->{if(projectileCheck&&(projectileScenery!=1||projectileImpacts!=1||combat.evidence(c).getAsJsonObject("projectiles").get("pending").getAsBoolean()))return;if(!images.containsKey("bow"))return;validateBowImage();bowRendered=true;
-                    if(crossbowCheck){send(c,"item replace entity @s hotbar.0 with minecraft:crossbow[minecraft:enchantments={levels:{\"minecraft:quick_charge\":3,\"minecraft:multishot\":1}}]");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 2");next(67,now);}
+                    if(crossbowCheck){equipRanged(c,"crossbow[minecraft:enchantments={levels:{\"minecraft:quick_charge\":3,\"minecraft:multishot\":1}}]");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 2");next(67,now);}
                     else{send(c,"clear @s minecraft:arrow");send(c,bowWallCommand("air"));next(32,now);}}
                 case 32->{if(s.arrows()!=0||c.player.getInventory().count(Items.ARROW)!=0||!c.world.getBlockState(bowWall.up()).isAir()||!delay(s,3))return;blocks.tick(c,true);blocks.event(c,event(7,1));actionTick=s.tick();next(33,now);}
-                case 33->{if(s.tick()-actionTick<6)return;blocks.event(c,event(8,1));if(s.using()||c.player.isUsingItem()||shots.size()!=2||s.heldDamage()!=2)throw new IllegalStateException("Bow fired without ammunition");bowNoAmmo=true;complete(c,true,null);}
+                case 33->{if(s.tick()-actionTick<6)return;blocks.event(c,event(8,1));if(s.using()||c.player.isUsingItem()||shots.size()!=2||s.heldDamage()!=2)throw new IllegalStateException("Bow fired without ammunition");finishNoAmmo(c,s);}
                 // Crossbow keeps vanilla's load-on-release and fire-on-second-use phases.
                 // Source: pinned CrossbowItem.use/onStoppedUsing/getPullTime (1.21.1).
                 case 50->{
                     if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;
                     prepareRangedAim(s);
-                    send(c,"item replace entity @s hotbar.0 with minecraft:crossbow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();
+                    equipRanged(c,"crossbow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();
                     if(!projectileCheck)send(c,bowWallCommand("stone"));next(51,now);
                 }
-                case 51->{if(!s.held().equals("minecraft:crossbow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!c.player.getMainHandStack().isOf(Items.CROSSBOW)||!delay(s,6))return;bowPress(c);next(52,now);}
+                case 51->{if(!s.held().equals("minecraft:crossbow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!rangedStack(c).isOf(Items.CROSSBOW)||!delay(s,6))return;bowPress(c);next(52,now);}
                 case 52->{if(!s.using()||s.useTicks()<5)return;blocks.suspend(c);key(c,'E');actionTick=s.tick();next(53,now);}
                 case 53->{if(!(c.currentScreen instanceof InventoryScreen)||s.tick()-actionTick<6)return;unchangedCrossbow(c,s);bowInventoryCancel=true;key(c,'E');next(54,now);}
                 case 54->{if(c.currentScreen!=null||!delay(s,3))return;bowPress(c);next(55,now);}
@@ -196,7 +205,7 @@ public final class GameplayCombatFixture {
                 case 58->{if(s.tick()-actionTick<6)return;unchangedCrossbow(c,s);bowShortRelease=true;bowPress(c);next(59,now);}
                 case 59->{if(!s.using()||s.useTicks()<25)return;bowRelease(c);next(60,now);}
                 case 60->{
-                    if(s.using()||!s.charged()||s.chargedCount()!=1||!CrossbowItem.isCharged(c.player.getMainHandStack())||s.arrows()!=3)return;
+                    if(s.using()||!s.charged()||s.chargedCount()!=1||!CrossbowItem.isCharged(rangedStack(c))||s.arrows()!=3)return;
                     if(s.heldDamage()!=0||!shots.isEmpty())throw new IllegalStateException("Loading crossbow fired or damaged it before second click");
                     crossbowLoaded=true;key(c,'E');actionTick=s.tick();next(61,now);
                 }
@@ -207,20 +216,20 @@ public final class GameplayCombatFixture {
                 }
                 case 62->{if(c.currentScreen!=null||!delay(s,3))return;crossbowFire(c);next(63,now);}
                 case 63->{
-                    if(s.using()||s.charged()||s.arrows()!=3||s.heldDamage()!=1||c.player.getMainHandStack().getDamage()!=1||shots.size()!=1)return;
+                    if(s.using()||s.charged()||s.arrows()!=3||s.heldDamage()!=1||rangedStack(c).getDamage()!=1||shots.size()!=1)return;
                     checkCrossbowShot(shots.getFirst());crossbowSecondClick=true;
                     if(projectileCheck&&(projectileScenery!=1||combat.evidence(c).getAsJsonObject("projectiles").get("pending").getAsBoolean()))return;
                     bowPress(c);next(64,now);
                 }
                 case 64->{if(!s.using()||s.useTicks()<25)return;bowRelease(c);next(65,now);}
                 case 65->{
-                    if(s.using()||!s.charged()||s.chargedCount()!=1||!CrossbowItem.isCharged(c.player.getMainHandStack())||s.arrows()!=2)return;
+                    if(s.using()||!s.charged()||s.chargedCount()!=1||!CrossbowItem.isCharged(rangedStack(c))||s.arrows()!=2)return;
                     if(s.heldDamage()!=1||shots.size()!=1)throw new IllegalStateException("Second crossbow load fired before second click");
                     crossbowFire(c);next(66,now);
                 }
                 case 66->{if(s.using()||s.charged()||s.arrows()!=2||s.heldDamage()!=2||shots.size()!=2)return;checkCrossbowShot(shots.get(1));bowFullRelease=true;next(31,now);}
                 case 67->{
-                    var held=c.player.getMainHandStack();
+                    var held=rangedStack(c);
                     boolean multishot=held.getEnchantments().getEnchantmentEntries().stream().anyMatch(e->e.getKey().matchesKey(Enchantments.MULTISHOT)&&e.getIntValue()==1);
                     // Command ACK and the client's item packet can arrive on different
                     // ticks. Start the settle interval only after exact component readback.
@@ -232,7 +241,7 @@ public final class GameplayCombatFixture {
                 }
                 case 68->{if(!s.using()||s.useTicks()<10)return;if(s.pullTicks()!=10)throw new IllegalStateException("Quick Charge III pull time differs");bowRelease(c);next(69,now);}
                 case 69->{
-                    if(s.using()||!s.charged()||s.chargedCount()!=3||!CrossbowItem.isCharged(c.player.getMainHandStack())||s.arrows()!=1)return;
+                    if(s.using()||!s.charged()||s.chargedCount()!=3||!CrossbowItem.isCharged(rangedStack(c))||s.arrows()!=1)return;
                     if(s.heldDamage()!=0||shots.size()!=2)throw new IllegalStateException("Quick Charge/Multishot loaded incorrectly");
                     crossbowQuickCharge=true;crossbowFire(c);next(70,now);
                 }
@@ -243,7 +252,7 @@ public final class GameplayCombatFixture {
                     crossbowMultishot=true;send(c,"clear @s minecraft:arrow");send(c,bowWallCommand("air"));next(71,now);
                 }
                 case 71->{if(s.arrows()!=0||c.player.getInventory().count(Items.ARROW)!=0||!c.world.getBlockState(bowWall.up()).isAir()||!delay(s,3))return;blocks.tick(c,true);blocks.event(c,event(7,1));actionTick=s.tick();next(72,now);}
-                case 72->{if(s.tick()-actionTick<6)return;blocks.event(c,event(8,1));if(s.using()||s.charged()||c.player.isUsingItem()||shots.size()!=5||s.heldDamage()!=3)throw new IllegalStateException("Crossbow fired without ammunition");bowNoAmmo=true;complete(c,true,null);}
+                case 72->{if(s.tick()-actionTick<6)return;blocks.event(c,event(8,1));if(s.using()||s.charged()||c.player.isUsingItem()||shots.size()!=5||s.heldDamage()!=3)throw new IllegalStateException("Crossbow fired without ammunition");finishNoAmmo(c,s);}
                 default->throw new IllegalStateException("Unknown combat fixture stage");
             }
         }catch(Exception e){complete(c,false,e.toString());}
@@ -350,10 +359,63 @@ public final class GameplayCombatFixture {
     private double damage(int index){return hits.get(index).get("damage_mc").getAsDouble();}
     private static void near(double value,double expected,String label){if(Math.abs(value-expected)>.01)throw new IllegalStateException(label+" differs: "+value);}
     private void attack(MinecraftClient c){combat.tick(c,true,renderAim(),-1);if(!combat.event(c,event(7,0)))throw new IllegalStateException("Combat controller did not consume aimed attack");combat.event(c,event(8,0));}
-    private void bowPress(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));if(!c.player.isUsingItem())throw new IllegalStateException("Bow draw did not start: "+blocks.evidence(c).get("ranged_use"));}
+    private void equipRanged(MinecraftClient c,String weapon){
+        if(offhandRanged&&!offhandEquipped)send(c,"item replace entity @s hotbar.0 with minecraft:iron_sword");
+        send(c,"item replace entity @s "+(offhandRanged?"weapon.offhand":"hotbar.0")+" with minecraft:"+weapon);
+        offhandEquipped=offhandRanged;
+    }
+    private ItemStack rangedStack(MinecraftClient c){return offhandRanged?c.player.getOffHandStack():c.player.getMainHandStack();}
+    private static boolean intactSword(PlayerEntity p){
+        return p.getInventory().selectedSlot==0&&ItemStack.areEqual(p.getMainHandStack(),Items.IRON_SWORD.getDefaultStack());
+    }
+    private boolean activeOffhandWeapon(PlayerEntity p){
+        return p.isUsingItem()&&p.getActiveHand()==Hand.OFF_HAND&&
+                p.getActiveItem().isOf(crossbowCheck?Items.CROSSBOW:Items.BOW)&&
+                ItemStack.areItemsAndComponentsEqual(p.getActiveItem(),p.getOffHandStack());
+    }
+    private boolean offhandReady(MinecraftClient c,State s){
+        var hands=s.ranged();
+        if(hands==null||!hands.intactSword()||!intactSword(c.player)||
+                !s.held().equals(crossbowCheck?"minecraft:crossbow":"minecraft:bow")||
+                !rangedStack(c).isOf(crossbowCheck?Items.CROSSBOW:Items.BOW)){
+            // Setup commands and their client slot updates are asynchronous.
+            if(offhandDrawsVerified==0&&!awaitingOffhandDraw)return false;
+            throw new IllegalStateException("Offhand weapon or passive sword changed at stage "+stage);
+        }
+        if(c.player.isUsingItem()&&!activeOffhandWeapon(c.player)||s.using()&&!hands.activeWeapon())
+            throw new IllegalStateException("Client or server used the wrong ranged hand at stage "+stage);
+        if(awaitingOffhandDraw&&s.using()){
+            offhandDrawsVerified++;
+            awaitingOffhandDraw=false;
+        }
+        return true;
+    }
+    private void bowPress(MinecraftClient c){
+        blocks.tick(c,true);blocks.event(c,event(7,1));
+        if(!c.player.isUsingItem())throw new IllegalStateException("Bow draw did not start: "+blocks.evidence(c).get("ranged_use"));
+        if(offhandRanged){
+            if(awaitingOffhandDraw||!activeOffhandWeapon(c.player))throw new IllegalStateException("Offhand draw did not start or previous draw was unconfirmed");
+            awaitingOffhandDraw=true;
+        }
+    }
+    private void finishNoAmmo(MinecraftClient c,State s){
+        if(offhandRanged){
+            // A finished draw clears the active stack. Compare the actual
+            // equipped stacks and the controller's cumulative receipts instead.
+            var use=blocks.evidence(c).getAsJsonObject("ranged_use");
+            if(awaitingOffhandDraw||offhandDrawsVerified!=(crossbowCheck?6:4)||
+                    use.get("offhand_starts").getAsInt()!=offhandDrawsVerified||
+                    use.get("offhand_fires").getAsInt()!=(crossbowCheck?3:0)||
+                    !s.heldIdentity().equals(GameplayRangedUse.componentIdentity(rangedStack(c),c.world.getRegistryManager()))||
+                    rangedStack(c).getDamage()!=s.heldDamage()||c.player.getInventory().count(Items.ARROW)!=0)
+                throw new IllegalStateException("Offhand controller, ammunition or wear mismatch: "+use);
+            verifiedOffhandState=s;
+        }
+        bowNoAmmo=true;complete(c,true,null);
+    }
     private void crossbowFire(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));blocks.event(c,event(8,1));}
     private static void checkCrossbowShot(Shot shot){if(!shot.critical()||shot.speed()<3||shot.speed()>3.3)throw new IllegalStateException("Vanilla crossbow arrow differs: "+shot);}
-    private void unchangedCrossbow(MinecraftClient c,State s){unchangedBow(c,s);if(s.charged()||CrossbowItem.isCharged(c.player.getMainHandStack()))throw new IllegalStateException("Partial/cancelled crossbow retained loaded ammunition");}
+    private void unchangedCrossbow(MinecraftClient c,State s){unchangedBow(c,s);if(s.charged()||CrossbowItem.isCharged(rangedStack(c)))throw new IllegalStateException("Partial/cancelled crossbow retained loaded ammunition");}
     private void bowRelease(MinecraftClient c){blocks.event(c,event(8,1));}
     // Exercise the actual vanilla trident from charge to Loyalty return.
     private void plainTrident(MinecraftClient c,State s,long now){
@@ -494,10 +556,12 @@ public final class GameplayCombatFixture {
     }
     private void unchangedBow(MinecraftClient c,State s){if(s.using()||c.player.isUsingItem()||s.arrows()!=4||s.heldDamage()!=0||!shots.isEmpty()||blocks.evidence(c).getAsJsonObject("ranged_use").get("cancel_pending").getAsBoolean())throw new IllegalStateException("Cancelled bow fired or retained draw: "+state(s));}
     private void owner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Combat fixture owner changed");}
-    private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{
+    private void observe(){if(!observing.compareAndSet(false,true))return;boolean offhand=offhandEquipped;server.execute(()->{try{
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Combat fixture server owner changed");
-        var held=p.getMainHandStack();var chest=p.getEquippedStack(EquipmentSlot.CHEST);observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getHealth(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),Registries.ITEM.getId(chest.getItem()).toString(),chest.getDamage(),p.getArmor(),chest.hasEnchantments(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size(),held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),
-                Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),p.getOffHandStack().getDamage(),p.isBlocking(),p.getInventory().count(Items.TRIDENT)));
+        var held=offhand?p.getOffHandStack():p.getMainHandStack();var chest=p.getEquippedStack(EquipmentSlot.CHEST);observation.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.interactionManager.getGameMode().getName(),p.getPos(),p.getHealth(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),Registries.ITEM.getId(chest.getItem()).toString(),chest.getDamage(),p.getArmor(),chest.hasEnchantments(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size(),held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),
+                Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),p.getOffHandStack().getDamage(),p.isBlocking(),p.getInventory().count(Items.TRIDENT),
+                offhand?new OffhandState(Registries.ITEM.getId(p.getMainHandStack().getItem()).toString(),
+                        p.getMainHandStack().getDamage(),intactSword(p),activeOffhandWeapon(p)):null));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++events,System.currentTimeMillis(),kind,code,0,0,0);}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
@@ -604,7 +668,17 @@ public final class GameplayCombatFixture {
                 var segments=new JsonArray();for(int n:volleySegments)segments.add(n);
                 bow.add("volley_segments",segments);
             }
-            bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());bow.add("final_state",state(observation.get()));var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(tridentCheck){
+            bow.add("controller",blocks.evidence(c).get("ranged_use").deepCopy());
+            var last=verifiedOffhandState!=null?verifiedOffhandState:observation.get();var snapshot=state(last);
+            if(offhandRanged){
+                bow.addProperty("offhand_verified",passed&&verifiedOffhandState!=null);
+                bow.addProperty("offhand_draws_verified",offhandDrawsVerified);
+                if(last!=null&&last.ranged()!=null){
+                    snapshot.addProperty("main_hand",last.ranged().main());
+                    snapshot.addProperty("main_hand_damage",last.ranged().damage());
+                }
+            }
+            bow.add("final_state",snapshot);var arrows=new JsonArray();for(var shot:shots){var j=new JsonObject();j.addProperty("id",shot.id().toString());j.addProperty("owner",shot.owner().toString());j.addProperty("initial_speed",shot.speed());j.addProperty("critical",shot.critical());arrows.add(j);}bow.add("shots",arrows);if(tridentCheck){
             bow.addProperty("wall_trace",wallTrace);bow.addProperty("retained_flight",heldTrace);
             p.add("trident",bow);
             if(images.containsKey("trident"))p.getAsJsonArray("images").add(images.get("trident").deepCopy());

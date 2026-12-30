@@ -17,7 +17,7 @@ import net.minecraft.util.math.Vec3d;
 import java.util.List;
 
 /** Actual crossbow input, including two offhand charges, a three-shot
- * volley, timer expiry, native contacts and a nearer breakable wall. */
+ * volley with the crossbow in the offhand, timer expiry, native contacts and a nearer breakable wall. */
 final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocketFixture.State> {
     private static final BlockPos MARK=new BlockPos(2,64,-1);
     private static final BlockPos FLOOR=new BlockPos(2,64,0),WALL=FLOOR.up();
@@ -38,13 +38,17 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
         super(setup);peer=new GameplayRocketPeer(setup);
         heading=new Vec3d(1,0,.16).normalize();
     }
-    record Scene(int slot,int loaded,int count,boolean ready,boolean mark,boolean base,boolean wall,boolean using,int live){
+    record Scene(int slot,int loaded,int count,boolean ready,boolean mark,boolean base,boolean wall,boolean using,boolean reversed,int live){
         static Scene read(PlayerEntity p){
             var inv=p.getInventory();var w=p.getWorld();int mask=0,count=0;
-            boolean ready=p.getOffHandStack().isOf(Items.FIREWORK_ROCKET)&&
+            boolean reversed=inv.selectedSlot==5&&p.getMainHandStack().isOf(Items.FIREWORK_ROCKET)
+                    &&p.getOffHandStack().isOf(Items.CROSSBOW);
+            boolean ready=(reversed||p.getOffHandStack().isOf(Items.FIREWORK_ROCKET))&&
                     inv.getStack(6).isOf(Items.STONE)&&inv.getStack(7).isOf(Items.TARGET);
+            if(p.isUsingItem()&&reversed&&p.getActiveHand()!=net.minecraft.util.Hand.OFF_HAND)
+                throw new IllegalStateException("Rocket charge used the wrong hand");
             for(int i=0;i<6;i++){
-                var weapon=inv.getStack(i);ready&=weapon.isOf(Items.CROSSBOW);
+                var weapon=reversed&&i==5?p.getOffHandStack():inv.getStack(i);ready&=weapon.isOf(Items.CROSSBOW);
                 var charge=weapon.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT);
                 if(charge.isEmpty())continue;
                 mask|=1<<i;
@@ -53,7 +57,7 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
                 if(i==inv.selectedSlot)count=charge.getProjectiles().size();
             }
             return new Scene(inv.selectedSlot,mask,count,ready,w.getBlockState(MARK).isOf(Blocks.STONE),w.getBlockState(FLOOR).isOf(Blocks.STONE),
-                    w.getBlockState(WALL).isOf(Blocks.TARGET),p.isUsingItem(),
+                    w.getBlockState(WALL).isOf(Blocks.TARGET),p.isUsingItem(),reversed,
                     w.getEntitiesByClass(FireworkRocketEntity.class,AREA,a->!a.isRemoved()).size());
         }
     }
@@ -61,9 +65,12 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
     @Override void publishServices(long seq)throws Exception{peer.step(seq);}
     @Override State read(ServerPlayerEntity p){
         var stats=p.getStatHandler();
-        return new State(Scene.read(p),stats.getStat(Stats.USED,Items.CROSSBOW),
-            stats.getStat(Stats.CUSTOM,Stats.TARGET_HIT),p.getRotationVector(),p.isCreative(),p.getOffHandStack().getCount(),
-            p.getInventory().getStack(5).getDamage(),p.getHealth());
+        var scene=Scene.read(p);
+        var ammo=scene.reversed?p.getMainHandStack():p.getOffHandStack();
+        var weapon=scene.reversed?p.getOffHandStack():p.getInventory().getStack(5);
+        return new State(scene,stats.getStat(Stats.USED,Items.CROSSBOW),
+            stats.getStat(Stats.CUSTOM,Stats.TARGET_HIT),p.getRotationVector(),p.isCreative(),ammo.getCount(),
+            weapon.getDamage(),p.getHealth());
     }
     @Override String detail(MinecraftClient c){
         var proof=peer.evidence();proof.remove("events");
@@ -82,6 +89,7 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
     private void mark(State s){
         var j=new JsonObject();var v=s.scene;
         j.addProperty("tick",tick);j.addProperty("slot",v.slot);j.addProperty("loaded",v.loaded);
+        j.addProperty("crossbow_offhand",v.reversed);
         j.addProperty("rounds",v.count);j.addProperty("rockets",v.live);j.addProperty("uses",s.uses);
         j.addProperty("creative",s.creative);j.addProperty("ammo",s.ammo);
         j.addProperty("wear",s.wear);j.addProperty("health",s.health);
@@ -98,7 +106,7 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
         if(supplied<LOAD.size()){command(c,LOAD.get(supplied++));return;}
         var v=s.scene;var local=Scene.read(c.player);
         if(c.player.isCreative()!=s.creative||c.currentScreen!=null||!v.ready||!local.ready||v.slot!=local.slot||
-                v.loaded!=local.loaded||v.base!=local.base||v.wall!=local.wall||!GameplayProjectiles.readyForDraw(c)||
+                v.reversed!=local.reversed||v.loaded!=local.loaded||v.base!=local.base||v.wall!=local.wall||!GameplayProjectiles.readyForDraw(c)||
                 s.look.dotProduct(heading)<.999||c.player.getRotationVector().dotProduct(heading)<.999)return;
         if(stage.equals("charge")){
             aim(c,c.player.getEyePos().add(heading.multiply(3)),false);
@@ -161,7 +169,13 @@ final class GameplayRocketFixture extends GameplayScenarioFixture<GameplayRocket
                 if(s.creative||s.health!=20||s.wear!=0||elapsed()<5)return;
                 mark(s);key(c,'6');next("selecttriple");
             }
-            case "selecttriple"->{if(v.slot==5&&elapsed()>=5)load(c);}
+            case "selecttriple"->{
+                // Swap the passive ammunition with the unloaded Multishot weapon.
+                // In clear air a non-gliding rocket use must yield to the crossbow.
+                if(v.slot!=5||elapsed()<5)return;
+                GameplaySession.itemAction(c,'F');next("reversed");
+            }
+            case "reversed"->{if(v.reversed&&elapsed()>=5)load(c);}
             case "triple"->{
                 if(!clear||v.loaded!=32||v.count!=3||elapsed()<5)return;
                 mark(s);shoot(c,"completed");
