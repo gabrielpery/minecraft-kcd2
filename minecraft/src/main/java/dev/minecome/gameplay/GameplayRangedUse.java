@@ -52,8 +52,10 @@ public final class GameplayRangedUse {
     // Each snapshot belongs to the server that observed it. Client code
     // compares registry keys only and never calls into a ServerPlayerEntity.
     private record Passive(ItemStack stack,JsonElement identity,int count){}
+    // One opaque identity per continuous server-observed charge in a physical
+    // slot. Only the client remembers which identities have already been used.
     private record ServerOwner(long at,ServerPlayerEntity player,Object world,Object server,UUID id,
-            int slot,Hand hand,ItemStack stack,JsonElement identity,Passive passive,String unsupported,boolean charged,boolean wet){}
+            int slot,Hand hand,ItemStack stack,JsonElement identity,Passive passive,String unsupported,Object charge,boolean wet){}
     private static final class Cancellation {
         final ServerOwner owner;final long at=System.nanoTime();
         volatile boolean done;volatile String failure;
@@ -94,7 +96,7 @@ public final class GameplayRangedUse {
     private GameMode mode;private int slot=-1;private ItemStack selected=ItemStack.EMPTY;
     private ItemStack passiveMain=ItemStack.EMPTY;
     private long offhandStarts,offhandFires;
-    private boolean held,active,fired,firePending;private long firedAt;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,tridentReleases,unsupported,riptideReleases,dryStarts,unsafeReleases;
+    private boolean held,active,fired;private long starts,releases,cancelled,rejected,preserved,crossbowLoadReleases,crossbowFires,tridentReleases,unsupported,riptideReleases,dryStarts,unsafeReleases;
     private record Weapons(int selected,ServerOwner[] slots,ServerOwner offhand) {
         private static final ServerOwner[] NONE=new ServerOwner[0];
         private static final Weapons EMPTY=new Weapons(-1,NONE,null);
@@ -103,7 +105,18 @@ public final class GameplayRangedUse {
     }
     private String result="idle";private volatile Weapons observed=Weapons.EMPTY;private ServerOwner drawOwner;
     private volatile long encodes,reuses;
-    private long quickUses;
+    private long quickUses,staleFiresBlocked;
+    private final Object[] spentCharges=new Object[PlayerInventory.getHotbarSize()+1];
+    private int chargeSlot(Hand hand,int slot){return hand==Hand.OFF_HAND?spentCharges.length-1:slot;}
+    private boolean firePending(){
+        var weapons=observed;
+        for(int i=0;i<spentCharges.length;i++){
+            if(spentCharges[i]==null)continue;
+            var owner=i==spentCharges.length-1?weapons.offhand():weapons.slot(i);
+            if(owner!=null&&owner.charge()==spentCharges[i])return true;
+        }
+        return false;
+    }
     private Cancellation cancellation;private UUID cancellationId;
 
     /** Workstations, entity actions and usable main hands take priority. */
@@ -134,23 +147,35 @@ public final class GameplayRangedUse {
         }
         Hand chosen=choose(client.player);
         if(chosen==null)return false;
-        settleCancellation();settleFire(client);
-        if(held||active||firePending)return true;
+        settleCancellation();
+        if(held||active)return true;
         // A number key or wheel and use can arrive before the next server tick.
         // Yarn 1.21.1+build.3 ClientPlayerInteractionManager.interactItem 15
         // calls syncSelectedSlot (14..42) before sending the use. The server
         // applies onUpdateSelectedSlot 9..101 on the same ordered connection.
         // Admit only the exact ranged stack already observed in that slot.
         var hotbar=observed;
-        var owner=hotbar.get(chosen,client.player.getInventory().selectedSlot);
+        int index=client.player.getInventory().selectedSlot;
+        if(index<0||index>=spentCharges.length-1){rejected++;result="bow_unavailable";return true;}
+        var owner=hotbar.get(chosen,index);
+        var weapon=client.player.getStackInHand(chosen);
+        boolean loaded=weapon.isOf(Items.CROSSBOW)&&CrossbowItem.isCharged(weapon);
+        int location=chargeSlot(chosen,index);
+        // CrossbowItem.shootAll (1.21.1, 0..33) consumes only on the server.
+        // Client slot changes, focus loss and button-up are not acknowledgments.
+        // If the server has discharged but the client still displays the old
+        // charge, swallow the click as well. A different load can fire at once.
+        if(loaded&&spentCharges[location]!=null&&
+                (owner==null||owner.charge()==null||owner.charge()==spentCharges[location])){
+            staleFiresBlocked++;result="ignored_spent_crossbow";return true;
+        }
         long now=System.nanoTime();
         if(cancellation!=null||!allowed||!usable(client)||client.player.isUsingItem()||
                 !GameplayMode.bowFixtureEnabled(System.getProperties())&&!GameplayProjectiles.readyForDraw(client)||
-                owner==null||now<owner.at()||now-owner.at()>500_000_000L||!matches(client,owner)||
+                owner==null||loaded!=(owner.charge()!=null)||now<owner.at()||now-owner.at()>500_000_000L||!matches(client,owner)||
                 !ClientPlayNetworking.canSend(Cancel.ID)){
             rejected++;result="bow_unavailable";return true;
         }
-        var weapon=client.player.getStackInHand(chosen);
         int level=riptideLevel(weapon);
         String unsupportedReason=unsupportedUse(client.player,weapon);
         if(unsupportedReason==null)unsupportedReason=owner.unsupported();
@@ -176,7 +201,6 @@ public final class GameplayRangedUse {
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
         mode=interaction.getCurrentGameMode();slot=player.getInventory().selectedSlot;selected=weapon.copy();drawOwner=owner;
         passiveMain=chosen==Hand.OFF_HAND?player.getMainHandStack().copy():ItemStack.EMPTY;
-        boolean loaded=selected.isOf(Items.CROSSBOW)&&CrossbowItem.isCharged(selected);
         held=true;fired=false;var accepted=GameplayItemUse.interact(client,chosen);
         if(accepted.isAccepted()&&hotbar.selected()!=slot)quickUses++;
         active=accepted.isAccepted()&&!loaded&&player.isUsingItem()&&player.getActiveHand()==chosen&&ranged(player.getActiveItem());
@@ -188,7 +212,7 @@ public final class GameplayRangedUse {
             // Charged crossbow use consumes the charge immediately, without an
             // active-use interval. Swallow its later button-up; do not cancel,
             // send a release, reload it, or edit its charged component ourselves.
-            fired=true;firePending=true;firedAt=now;crossbowFires++;result="fired_vanilla_crossbow";
+            fired=true;spentCharges[location]=owner.charge();crossbowFires++;result="fired_vanilla_crossbow";
         }else if(active){starts++;result=selected.isOf(Items.CROSSBOW)?"charging_vanilla_crossbow":selected.isOf(Items.TRIDENT)?"charging_vanilla_trident":"drawing_vanilla_bow";}else{
             // interactItem already sent a packet even when client prediction
             // rejected it. Cancel in order in case server ammunition differed.
@@ -197,7 +221,7 @@ public final class GameplayRangedUse {
         return true;
     }
     public void tick(MinecraftClient client,boolean allowed){
-        if(!enabled())return;settleCancellation();settleFire(client);
+        if(!enabled())return;settleCancellation();
         if(fired){if(!allowed||!usable(client)||!owns(client)){held=false;fired=false;}return;}
         if((held||active)&&!valid(client,allowed))suspend(client);
     }
@@ -232,17 +256,6 @@ public final class GameplayRangedUse {
             held=false;active=false;result="bow_cancelled_without_release";
         }
     }
-    private void settleFire(MinecraftClient client){
-        if(!firePending)return;
-        Hand hand=drawOwner.hand();
-        // CrossbowItem.shootAll consumes its charge on the server. Switching
-        // the passive main slot must not admit a second use of a stale load.
-        if(!owns(client)||hand!=choose(player)){firePending=false;return;}
-        var weapons=observed;
-        var owner=weapons.get(hand,weapons.selected());
-        if(owner!=null&&owner.at()>firedAt&&matches(client,owner)&&
-                (hand==Hand.MAIN_HAND&&owner.slot()!=slot||!owner.charged()))firePending=false;
-    }
     private void settleCancellation(){
         var pending=cancellation;if(pending==null)return;
         if(pending.done){cancellation=null;cancellationId=null;if(pending.failure!=null)throw new IllegalStateException(pending.failure);}
@@ -261,8 +274,11 @@ public final class GameplayRangedUse {
             if(slots==null)slots=new ServerOwner[size];
             slots[i]=snapshot(player,current,Hand.MAIN_HAND,i,now,before.slot(i));
         }
-        ServerOwner off=offhandCandidate(player)?
-                snapshot(player,player.getOffHandStack(),Hand.OFF_HAND,inventory.selectedSlot,now,before.offhand()):null;
+        var offStack=player.getOffHandStack();
+        // Even an ineligible main hand may temporarily hide the fired crossbow.
+        // Track its charge until the server actually removes or changes it.
+        ServerOwner off=offhandCandidate(player)||offStack.isOf(Items.CROSSBOW)&&CrossbowItem.isCharged(offStack)?
+                snapshot(player,offStack,Hand.OFF_HAND,inventory.selectedSlot,now,before.offhand()):null;
         observed=slots==null&&off==null?Weapons.EMPTY:
                 new Weapons(inventory.selectedSlot,slots==null?Weapons.NONE:slots,off);
     }
@@ -275,7 +291,7 @@ public final class GameplayRangedUse {
         var key=same?old.identity():componentIdentity(stack,registries);
         if(same)reuses++;else encodes++;
         Passive passive=null;
-        if(hand==Hand.OFF_HAND){
+        if(hand==Hand.OFF_HAND&&offhandCandidate(player)){
             var main=player.getMainHandStack();
             var previous=owner?old.passive():null;
             passive=previous!=null&&ItemStack.areEqual(previous.stack(),main)?previous:
@@ -283,9 +299,10 @@ public final class GameplayRangedUse {
         }
         // Recheck ammunition on every uncharged crossbow observation.
         boolean charged=stack.isOf(Items.CROSSBOW)&&CrossbowItem.isCharged(stack);
+        Object charge=charged?(same?old.charge():new Object()):null;
         String reason=same&&(!stack.isOf(Items.CROSSBOW)||charged)?old.unsupported():unsupportedUse(player,stack);
         return new ServerOwner(now,player,player.getWorld(),player.getServer(),player.getUuid(),index,hand,stack,key,
-                passive,reason,charged,stack.isOf(Items.TRIDENT)&&player.isTouchingWaterOrRain());
+                passive,reason,charge,stack.isOf(Items.TRIDENT)&&player.isTouchingWaterOrRain());
     }
     private static boolean matches(MinecraftClient c,ServerOwner owner){
         var p=c.player;
@@ -294,13 +311,13 @@ public final class GameplayRangedUse {
         if(!owner.identity().equals(componentIdentity(p.getStackInHand(owner.hand()),registries)))return false;
         if(owner.hand()==Hand.MAIN_HAND)return true;
         var main=p.getMainHandStack();
-        return main.getCount()==owner.passive().count()&&owner.passive().identity().equals(componentIdentity(main,registries));
+        return owner.passive()!=null&&main.getCount()==owner.passive().count()&&owner.passive().identity().equals(componentIdentity(main,registries));
     }
     public JsonObject evidence(){
         var j=new JsonObject();j.addProperty("experimental_fixture_only",GameplayMode.bowFixtureEnabled(System.getProperties()));j.addProperty("enabled",enabled());j.addProperty("held",held);j.addProperty("active",active);
         j.addProperty("same_tick_uses",quickUses);j.addProperty("identity_encodes",encodes);j.addProperty("identity_reuses",reuses);
         j.addProperty("offhand_starts",offhandStarts);j.addProperty("offhand_fires",offhandFires);
-        j.addProperty("crossbow_fire_pending",firePending);j.addProperty("crossbow_load_releases",crossbowLoadReleases);j.addProperty("crossbow_fires",crossbowFires);j.addProperty("unsupported",unsupported);
+        j.addProperty("crossbow_fire_pending",firePending());j.addProperty("stale_fires_blocked",staleFiresBlocked);j.addProperty("crossbow_load_releases",crossbowLoadReleases);j.addProperty("crossbow_fires",crossbowFires);j.addProperty("unsupported",unsupported);
         j.addProperty("riptide_releases",riptideReleases);j.addProperty("riptide_dry",dryStarts);j.addProperty("riptide_cancelled",unsafeReleases);
         j.addProperty("trident_releases",tridentReleases);j.addProperty("starts",starts);j.addProperty("vanilla_releases",releases);j.addProperty("cancellations",cancelled);j.addProperty("rejected",rejected);j.addProperty("preserved_ticks",preserved);
         j.addProperty("cancel_pending",cancellation!=null&&!cancellation.done);j.addProperty("last_result",result);j.addProperty("synthetic_use_key",false);j.addProperty("projectiles_created_directly",false);return j;

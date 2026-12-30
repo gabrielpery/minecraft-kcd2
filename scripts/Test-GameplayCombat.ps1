@@ -83,7 +83,7 @@ try{
    foreach($flag in @('load_without_shot_verified','charged_inventory_retention_verified','second_click_fire_verified','quick_charge_verified','multishot_verified')){if($bow.$flag -isnot [bool] -or -not $bow.$flag){throw "Missing actual crossbow capability: $flag"}}
    if($bow.native_projectile_collision_verified -isnot [bool] -or $bow.native_projectile_collision_verified -or
     $bow.controller.starts -ne 6 -or $bow.controller.vanilla_releases -ne 4 -or $bow.controller.cancellations -ne 3 -or $bow.controller.rejected -ne 1 -or
-    $bow.controller.crossbow_load_releases -ne 4 -or $bow.controller.crossbow_fires -ne 3 -or $bow.controller.unsupported -ne 0 -or $bow.controller.crossbow_fire_pending -or
+    $bow.controller.crossbow_load_releases -ne 4 -or $bow.controller.crossbow_fires -ne 3 -or $bow.controller.stale_fires_blocked -ne 1 -or $bow.controller.unsupported -ne 0 -or $bow.controller.crossbow_fire_pending -or
     $bow.controller.cancel_pending -or $bow.controller.held -or $bow.controller.active -or $bow.controller.synthetic_use_key -or $bow.controller.projectiles_created_directly -or
     $bow.final_state.arrows -ne 0 -or $bow.final_state.held -cne 'minecraft:crossbow' -or $bow.final_state.held_damage -ne 3 -or $bow.final_state.charged){throw 'Crossbow ownership, vanilla load/fire or cleanup differs.'}
    if($bow.shots.Count -ne 5 -or @($bow.shots|Where-Object {-not $_.critical -or $_.initial_speed -lt 3 -or $_.initial_speed -gt 3.3}).Count -or

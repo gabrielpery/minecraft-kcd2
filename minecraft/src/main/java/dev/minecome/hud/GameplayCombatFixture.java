@@ -193,6 +193,7 @@ public final class GameplayCombatFixture {
                     if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;
                     prepareRangedAim(s);
                     equipRanged(c,"crossbow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();
+                    send(c,"item replace entity @s hotbar.2 with minecraft:stone");
                     if(!projectileCheck)send(c,bowWallCommand("stone"));next(51,now);
                 }
                 case 51->{if(!s.held().equals("minecraft:crossbow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!rangedStack(c).isOf(Items.CROSSBOW)||!delay(s,6))return;bowPress(c);next(52,now);}
@@ -214,7 +215,7 @@ public final class GameplayCombatFixture {
                     if(!s.charged()||s.chargedCount()!=1||s.arrows()!=3||s.heldDamage()!=0||!shots.isEmpty())throw new IllegalStateException("Inventory lost or fired loaded crossbow");
                     crossbowRetained=true;key(c,'E');next(62,now);
                 }
-                case 62->{if(c.currentScreen!=null||!delay(s,3))return;crossbowFire(c);next(63,now);}
+                case 62->{if(c.currentScreen!=null||!delay(s,3))return;crossbowFireThenReselect(c);next(63,now);}
                 case 63->{
                     if(s.using()||s.charged()||s.arrows()!=3||s.heldDamage()!=1||rangedStack(c).getDamage()!=1||shots.size()!=1)return;
                     checkCrossbowShot(shots.getFirst());crossbowSecondClick=true;
@@ -414,6 +415,22 @@ public final class GameplayCombatFixture {
         bowNoAmmo=true;complete(c,true,null);
     }
     private void crossbowFire(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));blocks.event(c,event(8,1));}
+    private void crossbowFireThenReselect(MinecraftClient c){
+        crossbowFire(c);
+        // Leave the firing slot for a block (also ineligible for offhand use)
+        // and retry in this same client callback, before the discharge sync.
+        key(c,'3');
+        if(!c.player.getMainHandStack().isOf(Items.STONE))throw new IllegalStateException("Rapid switch missed stone slot");
+        blocks.beforeTick(c,true);
+        key(c,'1');
+        if(c.player.getInventory().selectedSlot!=0||!CrossbowItem.isCharged(rangedStack(c)))
+            throw new IllegalStateException("Rapid switch lost the predicted charged stack");
+        crossbowFire(c);
+        var use=blocks.evidence(c).getAsJsonObject("ranged_use");
+        if(use.get("crossbow_fires").getAsInt()!=1||use.get("stale_fires_blocked").getAsInt()!=1||
+                use.get("held").getAsBoolean()||use.get("active").getAsBoolean()||c.player.isUsingItem())
+            throw new IllegalStateException("Rapid reselection reused the same crossbow charge: "+use);
+    }
     private static void checkCrossbowShot(Shot shot){if(!shot.critical()||shot.speed()<3||shot.speed()>3.3)throw new IllegalStateException("Vanilla crossbow arrow differs: "+shot);}
     private void unchangedCrossbow(MinecraftClient c,State s){unchangedBow(c,s);if(s.charged()||CrossbowItem.isCharged(rangedStack(c)))throw new IllegalStateException("Partial/cancelled crossbow retained loaded ammunition");}
     private void bowRelease(MinecraftClient c){blocks.event(c,event(8,1));}

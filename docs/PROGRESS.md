@@ -34,6 +34,22 @@ offhand. It loaded three rockets from one main-hand item and used nine
 points of durability without trying to boost the player. The rocket,
 Piercing, Riptide and trident reload checks used simulated host contacts.
 
+A crossbow charge now belongs to the physical slot that holds it.
+Firing, briefly selecting a block and immediately returning to the
+weapon used to let a stale client state start another use. The server
+now identifies each uninterrupted charge. Spending one leaves other
+weapons available. The Survival regression retries in the same client
+callback, before the discharge arrives. Main-hand and offhand runs
+each blocked one duplicate and completed three real shots, including
+the Multishot volley. The separate eight-rocket range also passed.
+The runs used Minecraft with simulated host contacts.
+
+| Check | Run ID |
+| --- | --- |
+| Rapid main-hand reselection | `874234fe3bfc47cb8251e802ffe4cb84` |
+| Rapid offhand reselection | `bcc5b1be231144058fca94eee8aaeaa8` |
+| Loaded firework crossbows | `cd36a24321834722813843486c73fdd8` |
+
 ## Offhand flight with sound
 
 The development KCD2 session and Minecraft ran together with an iron
@@ -110,6 +126,11 @@ listener while away. The simulation can continue. F8 is still the stop key.
   two restores and a clean save after 134.5 seconds. A separate keyboard
   check kept the Creative tab open across a switch, walked after returning
   and showed the effect of F1. Both checks used real foreground changes.
+* An additional Play run sent the Windows Alt+Tab shortcut while switching
+  between KCD2 and Calculator. Across 65.95 seconds the same session recorded
+  two ordered suspend/resume pairs, two mutes, two restores, no gameplay
+  inputs from the shortcut and a clean save. The run ID was
+  `d0dce0b033314d01a0685378e847ddbc`.
 * The KCD2 `Cursor` clip disappeared with the health and equipment UI.
   Live frames showed the Minecraft crosshair, then no crosshair with F1.
   Native visibility returned on shutdown.
