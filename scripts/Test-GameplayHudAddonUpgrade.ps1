@@ -203,6 +203,36 @@ try{
     Require ($recovered.backup_directory -ceq $initial.backup_directory -and $recovered.addon_previous_receipt_sha256 -ceq $focusDigest -and
         [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'recovered') 'Three-hop install lost its predecessor or baseline.'
     & $installer -Chat -BundleDirectory $to -Restore -PreflightOnly|Out-Null
+    # Full recovery -> focus -> pick -> baseline, including a forced
+    # collision during the swap and an exact one-file undo.
+    $relaunchHash=Digest (Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-relaunch.json')
+    Require ($relaunchHash -ceq '5502c39b160f7c8a09ea8323d0f466a6445dff82c7c9989ecec615b19921cebb') 'Unexpected production pre-relaunch pin.'
+    $frozenRelaunch=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-relaunch.json'
+    [IO.File]::Copy($config,$frozenRelaunch)
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($relaunchHash,(Digest $frozenRelaunch)))
+    $recoveryBundle=$to;$recoveryReceipt=$newReceipt;$recoveryDigest=Digest $recoveryReceipt
+    $to=Join-Path $fixture 'runtime/hud-relaunch';MakeBundle $to $fixtureProfile 'relaunch'
+    $fourthHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$recoveryBundle;BundleDirectory=$to}
+    $fourthReceipt=Join-Path $to 'installed.json'
+    & $installer @fourthHop -PreflightOnly|Out-Null
+    Require (!(Test-Path $fourthReceipt) -and (Digest $recoveryReceipt) -ceq $recoveryDigest) 'Relaunch preflight modified history.'
+    foreach($file in $oldReceipt,$focusReceipt,$frozenRelaunch,(Join-Path $recovered.evidence "backup/$addon")){
+        $original=[IO.File]::ReadAllText($file);PutFile $file ($original+' ')
+        $why=if($file -in $oldReceipt,$focusReceipt){'Inherited chat upgrade receipt'}elseif($file -ceq $frozenRelaunch){'pre-relaunch'}else{'owned gameplay file differs'}
+        Refuse {& $installer @fourthHop -PreflightOnly} $why
+        PutFile $file $original
+    }
+    $fixtureCollision='relaunch';Refuse {& $installer @fourthHop} 'verified backups retained';$fixtureCollision=$false
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'recovered' -and [IO.File]::ReadAllText($fourthReceipt) -ceq 'unowned') 'Relaunch rollback failed.'
+    [IO.File]::Delete($fourthReceipt)
+    & $installer @fourthHop|Out-Null
+    $fourth=Get-Content -LiteralPath $fourthReceipt -Raw|ConvertFrom-Json
+    Require ($fourth.backup_directory -ceq $initial.backup_directory -and $fourth.addon_previous_receipt_sha256 -ceq $recoveryDigest -and
+        [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'relaunch') 'Four-hop install lost its predecessor or baseline.'
+    & $installer @fourthHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'recovered' -and (Digest $recoveryReceipt) -ceq $recoveryDigest) 'Recovery rollback failed.'
+    [IO.File]::Copy($frozenRelaunch,$config,$true)
+    $to=$recoveryBundle
     Refuse {& $installer -Chat -BundleDirectory $to -PreviousBundleDirectory $via -UpgradeAddon -Restore -PreflightOnly} 'rollback chain differs'
     & $installer @thirdHop -Restore|Out-Null
     Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'after' -and (Digest $focusReceipt) -ceq $focusDigest) 'Focus rollback failed.'
@@ -227,7 +257,7 @@ try{
     foreach($pin in $fixtureProfile.files){
         Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
     }
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}

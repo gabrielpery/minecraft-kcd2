@@ -166,7 +166,9 @@ while($true){
   }}
   Assert-MineComeProbeContext $context
   if(-not $restartChecked){
-   $consumed=Get-GameplayHudConsumedRun $context $plan.ToolsBin;$restartChecked=$true
+   $reuse=@{}
+   if($interactive){$reuse=@{PlayInstance=$InstanceDirectory;PlayBundle=$plan.Bundle}}
+   $consumed=Get-GameplayHudConsumedRun $context $plan.ToolsBin @reuse;$restartChecked=$true
    if($consumed){
     # The official CommandExecutor/test_capture_cutscene.xml:20 uses normal
     # console 'quit'. Only a confirmed saved session of this exact persistent
@@ -239,9 +241,15 @@ $playReceipt=[ordered]@{schema=1;kind='minecome_play_saved_v1';run=$verification
 if($interactive){$playReceipt['activation']=if($preloadUntil -and !$prepareOnly){'parallel'}else{'sequential'}}
 if(-not(Test-MineComePlaySavedProcess $verification ([pscustomobject]$playReceipt) $context $verification.run $InstanceDirectory)){throw 'The completed session save identity did not match this launcher.'}
 Write-MineComeGameplayJson (Join-Path $savedDirectory 'play-launch.json') $playReceipt
+$canReopen=$false
+if($interactive){
+ try{$canReopen=Complete-MineComePlayHandoff $context $savedDirectory $verification.run $InstanceDirectory $plan.Bundle}
+ catch{Write-Warning "Saved successfully. Fast restart unavailable. $($_.Exception.Message)"}
+}
 if($Survival){Write-Host 'MineCome saved and stopped. Run Play-Survival.cmd again with the same options to reopen this world.'}
 else{Write-Host 'MineCome saved and stopped. Run Play-MineCome.cmd again to reopen this same world.'}
-Write-Host 'The completed KCD2 development session can now be closed normally.'
+if($canReopen){Write-Host 'For a faster restart, leave KCD2 open and run the same launcher again.'}
+else{Write-Host 'The completed KCD2 development session can now be closed normally.'}
 }finally{
  if($playLocked){$playMutex.ReleaseMutex()}
  $playMutex.Dispose()

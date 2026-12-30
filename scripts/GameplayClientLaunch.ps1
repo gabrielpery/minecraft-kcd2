@@ -2,6 +2,29 @@
 # Boot the locally resolved Fabric client without a long-lived Gradle parent.
 # Only accept a plan from this offline invocation. Never cache a Play identity
 # or evaluate command text read from a file or from build output.
+# Keep build-only JIT tuning out of the long-lived Minecraft JVM. Respect
+# custom Gradle, toolchain and VM settings and use the normal offline build
+# on an unfamiliar JDK. The client plan is still resolved on each launch.
+function Test-MineComeShortGradleBuild([string]$Release,[string]$Properties) {
+    return ($Release -cmatch '(?m)^IMPLEMENTOR="Oracle Corporation"\r?$' -and
+        $Release -cmatch '(?m)^JAVA_VERSION="(?:21|24)(?:\.[0-9]+)*"\r?$' -and
+        $Properties -cmatch '(?m)^org\.gradle\.jvmargs=-Xmx2G\r?$' -and
+        [regex]::Matches($Properties,'(?im)^\s*org\.gradle\.(jvmargs|java\.home)\b').Count -eq 1)
+}
+function Get-MineComeGradlePreparationOption([string]$Root,[string]$JavaHome) {
+    if($env:GRADLE_OPTS -or $env:JAVA_OPTS -or $env:_JAVA_OPTIONS -or $env:JAVA_TOOL_OPTIONS -or $env:JDK_JAVA_OPTIONS){return}
+    try {
+        if([IO.File]::Exists((Join-Path $Root 'minecraft/.gradle-user-home/gradle.properties')) -or
+           [IO.File]::Exists((Join-Path $Root 'minecraft/gradle/gradle-daemon-jvm.properties'))){return}
+        $release=[IO.File]::ReadAllText((Join-Path $JavaHome 'release'))
+        $properties=[IO.File]::ReadAllText((Join-Path $Root 'minecraft/gradle.properties'))
+        if(Test-MineComeShortGradleBuild $release $properties){
+            return '-Dorg.gradle.jvmargs=-Xmx2G -XX:TieredStopAtLevel=1'
+        }
+    }catch [IO.IOException]{return}
+    catch [UnauthorizedAccessException]{return}
+}
+
 function ConvertFrom-MineComeClientPlan {
     param([string]$Payload,[string]$Root,[string]$InstanceDirectory,[string]$Run,
           [string]$Capture,[int]$TargetPid,[string]$TargetStart,[long]$Expires,[string]$StandaloneFixture)

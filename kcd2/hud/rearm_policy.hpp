@@ -1,17 +1,26 @@
 #pragma once
-// Used by the opt-in repeat-session addon; original profiles remain one-shot.
+// Reuse requires full retirement and an explicit new arm. The short
+// repeat-session lab stays independent of the longer Play lease.
 // A single owner serializes calls. Adapters must obtain real, identity-checked
 // receipts; this policy validates their scope and completeness, not their truth.
 // It neither resets one-shot channels nor grants input/render/engine authority.
+#include "stream_contract.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace minecome::hud::rearm {
+enum class Profile { lab, gameplay };
 inline constexpr unsigned maximum_sessions = 2;
-inline constexpr std::uint64_t maximum_arm_lease_ms = 180000;
+inline constexpr unsigned maximum_gameplay_sessions = 64;
+inline constexpr std::uint64_t maximum_arm_lease_ms = stream::max_lease_ms;
+inline constexpr unsigned session_limit(Profile profile) noexcept {
+    return profile == Profile::gameplay ? maximum_gameplay_sessions : maximum_sessions;
+}
 struct Identity {
     std::string run, arm_sha256;
     std::uint32_t target_pid = 0, producer_pid = 0;
@@ -75,6 +84,8 @@ enum class Outcome { completed, failed };
 
 class Policy {
 public:
+    Policy() = default;
+    explicit Policy(Profile profile) : profile_(profile) {}
     Phase phase() const noexcept { return phase_; }
     // Return an immutable snapshot, never an alias that could acquire the next
     // generation when an asynchronous callback finally checks its old owner.
@@ -98,13 +109,20 @@ public:
             const auto &old = current_.arm.identity;
             const auto &next = arm.identity;
             if (next.target_pid != old.target_pid || next.target_start != old.target_start) return Result::wrong_target;
-            if (next.run == old.run || next.arm_sha256 == old.arm_sha256) return Result::replayed_arm;
-            // First experiment deliberately excludes recycled producer PIDs.
-            if (next.producer_pid == old.producer_pid || next.producer_start <= old.producer_start)
+            // The history never rolls over. A later session must not reuse
+            // any earlier channel name or previously accepted arm.
+            for (const auto &id : admitted_)
+                if (next.run == id.run || next.arm_sha256 == id.arm_sha256) return Result::replayed_arm;
+            // Strictly increasing process creation times rule out every
+            // previous producer, including after Windows recycles its PID.
+            if (next.producer_start <= old.producer_start ||
+                (profile_ != Profile::gameplay && next.producer_pid == old.producer_pid))
                 return Result::reused_producer;
             if (arm.image != current_.arm.image) return Result::image_changed;
         }
-        current_ = {current_.ordinal + 1, arm};
+        Generation next{current_.ordinal + 1, arm};
+        admitted_.push_back(arm.identity);
+        current_ = std::move(next);
         deadline_ = steady + (arm.expires_utc_ms - utc);
         last_steady_ = steady;
         retiring_at_ = 0;
@@ -149,7 +167,7 @@ public:
             !capture.released || !capture.drained || capture.active || !proof.producer.value.exited ||
             !cleanup.verified || !cleanup.aimed_cleanup || !cleanup.movement_restored || !cleanup.guest_cleanup ||
             !hex(cleanup.verification_sha256, 64)) return Result::incomplete_cleanup;
-        phase_ = current_.ordinal == maximum_sessions ? Phase::exhausted : Phase::idle;
+        phase_ = current_.ordinal == session_limit(profile_) ? Phase::exhausted : Phase::idle;
         return Result::accepted;
     }
 private:
@@ -158,14 +176,17 @@ private:
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         });
     }
-    static bool valid(const Arm &arm, std::uint64_t utc) noexcept {
+    bool valid(const Arm &arm, std::uint64_t utc) const noexcept {
         const auto &id = arm.identity;
+        const auto lease = profile_ == Profile::gameplay ? stream::gameplay_max_lease_ms : maximum_arm_lease_ms;
         return hex(id.run, 32) && hex(id.arm_sha256, 64) && id.target_pid && id.producer_pid &&
             id.target_pid != id.producer_pid && id.target_start && id.producer_start && utc &&
-            arm.expires_utc_ms > utc && arm.expires_utc_ms - utc <= maximum_arm_lease_ms &&
+            arm.expires_utc_ms > utc && arm.expires_utc_ms - utc <= lease &&
             arm.image.width && arm.image.width <= 1920 && arm.image.height && arm.image.height <= 1080 &&
             arm.image.pitch == arm.image.width * 4;
     }
+    Profile profile_ = Profile::lab;
+    std::vector<Identity> admitted_;
     Phase phase_ = Phase::empty;
     Generation current_;
     std::uint64_t last_steady_ = 0, retiring_at_ = 0, deadline_ = 0;

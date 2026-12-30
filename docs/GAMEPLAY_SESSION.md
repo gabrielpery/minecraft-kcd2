@@ -128,12 +128,33 @@ Live callbacks still run. Local bytecode inspection is under
 The checks record initial visibility, focus gains, framebuffer dimensions
 and the final window identity. They never request focus or move the pointer.
 
-The Play save is separate from diagnostics:
-`runtime/gameplay/play/instance/saves/MineCome-Gameplay`. Run the same launcher to
-resume it. The launcher normally restarts its completed KCD2 session because the
-renderer currently permits one session per process. If the open game cannot be
-identified as a successfully saved Play session, it waits for you to close it
-normally. It never loads retail KCD2 saves or resets a Minecraft world.
+### Reopening Play
+
+**F8 saves and stops Minecraft.** Wait for the terminal to confirm the
+save. If it offers a faster restart, keep the KCD2 development world open
+and run the same launcher with the same options. Minecraft starts a fresh
+client and reopens the save. Bring KCD2 to the front, close menus and release
+the controls. The HUD and controls activate automatically. When reopening a
+saved death, use the buttons on the death screen once the terminal
+reports **MineCome ready**. The hotbar hint stays hidden in menus.
+
+Play stores its save in `runtime/gameplay/play/instance/saves/MineCome-Gameplay`.
+Play Survival has its own save. Each launcher checks the exact instance,
+world ID, level, HUD bundle and KCD2 process before reconnecting.
+A normal exit from the death screen can also use this path. The world still
+opens at the death screen until you choose Respawn.
+
+Fast restart requires a clean shared-memory Play session. The controller
+checks save completion, input acknowledgements, camera and body restoration,
+the native HUD, terrain and combat cleanup. The renderer independently
+checks the previous client exited, released the mouse and keyboard, hid
+the overlay and finished the previous GPU work. Only then can a new client
+request a fresh session. Each KCD2 process accepts at most 64 sessions.
+
+A missing acknowledgement, an interrupted launch, a different save or
+`-FileBridge` can require a fresh KCD2 process. Play can restart its own
+confirmed saved development session. For an unknown or incomplete session,
+close KCD2 normally if prompted. Retail KCD2 saves remain separate.
 
 If Play was interrupted after both clients closed cleanly, an expired HUD
 activation may remain behind. Play can archive it in the original evidence
@@ -416,9 +437,9 @@ Creative and Elytra flight are not connected in this profile; activating flight
 pauses forwarded walking without changing the saved abilities. It also does not
 yet connect block placement/breaking or command typing from KCD2.
 
-Only one connected session is accepted per KCD2 process. Restart the tools world
-before another connected launch; the owned Minecraft world and terrain mapping
-survive. To restore the preceding renderer installation after closing KCD2:
+This movement-only profile uses one connected session per KCD2 process.
+Restart the tools world before another connected launch. The owned world and
+terrain mapping survive. After closing KCD2, restore the previous renderer with
 
 ```powershell
 & './scripts/Install-GameplayHud.ps1' -Movement -BundleDirectory $bundle -Restore
@@ -3161,9 +3182,8 @@ also cover running all three stages with KCD2. That check follows the
 same dropped stack across restart, checks the pickup statistic and
 verifies the inventory after saving again.
 
-The sustained gameplay HUD accepts one session per KCD2 process. Restart KCD2
-normally before another session; the launcher now detects an already consumed
-session before starting Minecraft.
+Use a fresh KCD2 process for each scripted recovery stage. For an ordinary
+interactive session, follow [Reopening Play](#reopening-play).
 
 ## TNT and owned construction
 

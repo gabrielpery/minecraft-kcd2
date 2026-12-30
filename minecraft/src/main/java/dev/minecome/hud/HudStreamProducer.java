@@ -84,6 +84,8 @@ public final class HudStreamProducer implements AutoCloseable {
     private volatile Thread worker;
     private volatile int producerPid;
     private volatile long producerStart,lastPublishedAt,firstPublishedAt;
+    private volatile HudRespawnPublication.Published respawnPublication;
+    HudRespawnPublication.Published respawnPublication(){return respawnPublication;}
     private volatile PublicationStage publicationStage=new PublicationStage("not_started",System.nanoTime());
     private volatile long maxPublicationGapNanos,maxConversionNanos,maxMapWriteNanos,maxPublishedCaptureAgeMs,lastPublishedCaptureUtcMs,lastPublishedUtcMs;
     private volatile HudEvidenceWriter evidenceWriter;
@@ -405,6 +407,14 @@ public final class HudStreamProducer implements AutoCloseable {
                     lastPublishedAt=publishedAt;
                     published.incrementAndGet();
                     lastPublishedUtcMs=System.currentTimeMillis();lastPublishedCaptureUtcMs=frame.capturedUtcMs();maxPublishedCaptureAgeMs=Math.max(maxPublishedCaptureAgeMs,lastPublishedUtcMs-frame.capturedUtcMs());publicationStage("frame_metadata");
+                    // A queued readback, a replaced mailbox entry and a busy mapping
+                    // are not a published replacement. Confirm only after unlock.
+                    if(meta.has("respawn_frame_epoch")&&lastPublishedUtcMs>=lastPublishedCaptureUtcMs&&
+                            lastPublishedUtcMs-lastPublishedCaptureUtcMs<=250){
+                        long epoch=meta.get("respawn_frame_epoch").getAsLong();
+                        if(epoch>0&&(respawnPublication==null||epoch>respawnPublication.epoch()))
+                            respawnPublication=new HudRespawnPublication.Published(epoch,publishedAt,lastPublishedUtcMs);
+                    }
                     publishAges[(int)Math.min(251,Math.max(0,lastPublishedUtcMs-frame.capturedUtcMs()))]++;
                     if(rateProbe!=null)rateProbe.published(meta,lastPublishedUtcMs,frame.capturedUtcMs());
                     String stage=meta.get("state").getAsString();

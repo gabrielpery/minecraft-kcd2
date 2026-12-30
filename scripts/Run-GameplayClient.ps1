@@ -202,6 +202,10 @@ try{
  if(!$instance.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
     throw 'Gameplay instance must stay in the project.'
  }
+ if($Connected -and $PlayLaunch){
+    $buildOption=Get-MineComeGradlePreparationOption $root $JavaHome
+    if($buildOption){$arguments+=$buildOption}
+ }
  $timer=[Diagnostics.Stopwatch]::StartNew()
  $prefix="MINECOME_CLIENT_$Run="
  $payload=$null

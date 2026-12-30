@@ -23,8 +23,8 @@
 #ifdef MINECOME_HUD_REPEAT_SESSION
 #include "rearm_receipt.hpp"
 #include "rearm_native.hpp"
-#if !defined(MINECOME_HUD_WALKING_AIMED)
-#error Repeat sessions require the explicit walking aimed profile.
+#if !defined(MINECOME_HUD_WALKING_AIMED) && !defined(MINECOME_HUD_GAMEPLAY_CHAT)
+#error Repeat sessions require walking aimed or the full Play input profile.
 #endif
 #endif
 #if defined(MINECOME_HUD_WALKING_AIMED) && (!defined(MINECOME_HUD_PHYSICAL_MOVEMENT) || !defined(MINECOME_HUD_WORLD_CLICKS) || !defined(MINECOME_HUD_SELECTIVE_MOUSE))
@@ -333,9 +333,15 @@ struct Session {
 };
 #ifdef MINECOME_HUD_REPEAT_SESSION
 namespace rearm = minecome::hud::rearm;
-bool prepare_repeat_generation();
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+constexpr auto repeat_profile=rearm::Profile::gameplay;
+#else
+constexpr auto repeat_profile=rearm::Profile::lab;
+#endif
+bool prepare_repeat_generation(const st::Header &header);
 bool repeat_render_retired();
 #endif
+std::mutex runtimes_mutex;
 bool owned_window(HWND window);
 struct Service {
     st::Handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
@@ -389,7 +395,7 @@ struct Service {
     std::atomic<std::uint32_t> prearm_mouse_buttons{0},prearm_mouse_devices{0},prearm_mouse_eligible{0};
 #endif
 #ifdef MINECOME_HUD_REPEAT_SESSION
-    rearm::Policy rearm_policy;
+    rearm::Policy rearm_policy{repeat_profile};
     std::atomic<bool> retiring{false};
     st::Handle producer;
 #endif
@@ -499,7 +505,9 @@ struct Service {
         terminal.store(true,std::memory_order_release);
         publication.store({},std::memory_order_release);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-        depth::instance().arm(false,{});
+        // Wait for any in-progress update_layers before disarming. No
+        // render callback can publish an old camera after this boundary.
+        {std::lock_guard lock(runtimes_mutex);depth::instance().arm(false,{});}
 #endif
         receipt("session_end",why,run);
         std::ostringstream counters;
@@ -521,15 +529,23 @@ struct Service {
     bool retire_session(const ui::Status &closed,std::string_view reason,std::vector<ui::Event> &pending) {
         const auto owner=rearm_policy.current();
         ui::CloseSnapshot closure;
-        if(!input_signals.load()->first_close.read(closure)||!rearm::normal_input_close(closure.cause,reason)||
+        if(!input_signals.load()->first_close.read(closure)||
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+           !rearm::normal_gameplay_close(closure.cause,reason)||
+#else
+           !rearm::normal_input_close(closure.cause,reason)||world_clicks->overflowed()||
+#endif
            closed.state!=2||closed.ack.state!=2||closed.sequence!=closed.ack.sequence||renderer_error.load()||
-           input_mailbox->overflowed()||world_clicks->overflowed()) {
+           input_mailbox->overflowed()) {
             rearm_policy.fail(owner);receipt("rearm","unclean_native_close",owner.arm.identity.run);return false;
         }
         if(rearm_policy.begin_retirement(owner,rearm::Outcome::completed,st::steady_ms())!=rearm::Result::accepted)return false;
         // Render callbacks hide and relinquish capture on their own thread.
         // The worker only observes their receipts under the lifetime lock.
         retiring.store(true,std::memory_order_release);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        receipt("rearm","retiring",owner.arm.identity.run);
+#endif
         const auto prefix=config+L"."+std::wstring(owner.arm.identity.run.begin(),owner.arm.identity.run.end());
         const auto until=st::steady_ms()+60000;
         while(!stopping()&&st::steady_ms()<until) {
@@ -541,14 +557,17 @@ struct Service {
             if(!st::read_file(prefix+L".cleanup.ini",4096,stop.value,&bytes,nullptr)) {
                 WaitForSingleObject(stop.value,25);continue;
             }
-            if(!rearm::parse_cleanup(std::string_view(reinterpret_cast<const char *>(bytes.data()),bytes.size()),owner,cleanup,error)||
+            if(!rearm::parse_cleanup(std::string_view(reinterpret_cast<const char *>(bytes.data()),bytes.size()),owner,cleanup,error,repeat_profile)||
                !st::read_file(prefix+L".verification.json",1024u*1024u,stop.value,nullptr,&digest)||digest!=cleanup.verification_sha256) {
                 receipt("rearm","controller_proof_rejected",owner.arm.identity.run);rearm_policy.fail(owner);return false;
             }
             // With callbacks retired, discard only this closed generation's
             // undelivered records. Fresh queues are allocated before next arm.
             pending.clear();ui::Event ignored;while(input_mailbox->pop(ignored)){}
+#ifdef MINECOME_HUD_WORLD_CLICKS
             world::Click click;while(world_clicks->pop(click)){}pending_click={};
+#endif
+            drain_mouse_receipts(owner.arm.identity.run);
             const auto now=st::steady_ms();rearm::Retirement proof;
             proof.input={owner,now,{true,true,closed.sequence,closed.ack.sequence}};
             proof.queues={owner,now,{true,0,0,false}};
@@ -557,7 +576,7 @@ struct Service {
             proof.producer={owner,now,{true}};
             proof.controller={owner,now,cleanup};
             if(rearm_policy.retire(proof,now)!=rearm::Result::accepted)return false;
-            const auto text=rearm::format_retired(owner,cleanup,rearm_policy.phase());
+            const auto text=rearm::format_retired(owner,cleanup,rearm_policy.phase(),repeat_profile);
             const auto temporary=prefix+L".retired.ini.tmp",destination=prefix+L".retired.ini";
             st::Handle file(CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
             DWORD written=0;
@@ -614,7 +633,7 @@ struct Service {
             const auto pid=GetCurrentProcessId(); const auto start=st::process_start();
             if(!start)return;
 #ifdef MINECOME_HUD_REPEAT_SESSION
-            for(unsigned attempt=0;attempt<rearm::maximum_sessions&&!stopping();++attempt) {
+            for(unsigned attempt=0;attempt<rearm::session_limit(repeat_profile)&&!stopping();++attempt) {
             bool repeat_ready=false;
             std::string arm_digest;
 #endif
@@ -646,7 +665,7 @@ struct Service {
                 WaitForSingleObject(stop.value,100);
             }
             if (stopping()) return;
-            // One accepted immutable arm per process. No runtime reload, bad
+            // One immutable arm per generation. No runtime reload, bad
             // producer or replacement config can reopen or renew this session.
             auto accepted=std::make_shared<Session>(); accepted->identity=identity;
             const auto utc=st::utc_ms(); accepted->begun=st::steady_ms();
@@ -677,13 +696,16 @@ struct Service {
             if(stopping())return;
             rearm::Arm arm{{identity.run,arm_digest,identity.target_pid,identity.producer_pid,identity.target_start,identity.producer_start},
                 {initial->header.width,initial->header.height,initial->header.pitch},identity.expires_utc_ms};
-            if(rearm_policy.admit(arm,true,st::utc_ms(),st::steady_ms())!=rearm::Result::accepted||!prepare_repeat_generation()) {
+            if(rearm_policy.admit(arm,true,st::utc_ms(),st::steady_ms())!=rearm::Result::accepted||!prepare_repeat_generation(initial->header)) {
                 end("rearm_admission_failed",identity.run);return;
             }
             publication.store(initial,std::memory_order_release);
 #endif
             session.store(accepted,std::memory_order_release); has_armed.store(true,std::memory_order_release);
             receipt("arm","accepted",identity.run);
+#if defined(MINECOME_HUD_REPEAT_SESSION) && defined(MINECOME_HUD_GAMEPLAY_CHAT)
+            receipt("play_generation",std::to_string(rearm_policy.admitted_count())+"."+std::to_string(pid)+"."+std::to_string(start),identity.run);
+#endif
             ui::Writer inputs;
             bool input_created=inputs.create(identity
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
@@ -1036,6 +1058,10 @@ struct FrameTiming {
 struct RuntimeState {
 #ifdef MINECOME_HUD_REPEAT_SESSION
     bool repeat_retired=false;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    bool keyboard_released=false;
+    std::uint64_t retirement_fence=0;
+#endif
 #endif
     HWND window=nullptr;
     api::resource texture{};
@@ -1076,6 +1102,7 @@ struct RuntimeState {
     bool align_input_sequence=false;
     ui::ChatKeyboard chat_keyboard;
     ui::ReleasedTapGate chat_taps;
+    ui::GameplayStopTap stop_tap;
     std::uint32_t chat_world_held=0;
     bool chat_caps=false,chat_caps_initialized=false,chat_caps_down=false;
 #endif
@@ -1109,7 +1136,7 @@ struct RuntimeState {
 #endif
 #endif
 };
-std::mutex runtimes_mutex;
+// Guards runtime resources, input owner and the generation transition.
 std::unordered_map<api::effect_runtime *,RuntimeState> runtimes;
 bool owned_window(HWND window) {
     DWORD pid=0;
@@ -1182,8 +1209,21 @@ bool queue_movement(RuntimeState &state,const ui::MovementEdges &edges,std::uint
 }
 #endif
 #endif
+#if defined(MINECOME_HUD_REPEAT_SESSION) && defined(MINECOME_HUD_GAMEPLAY_CHAT)
+// gameplay_keyboard_adapter.hpp:28-30 and gameplay_keyboard_policy.hpp:21.
+// release succeeds only for the exact lease, and only once. Preserve that
+// proof if F8 releases the lease several frames before the guest finishes.
+void release_play_keyboard(api::effect_runtime *runtime,RuntimeState &state) noexcept {
+    if(!state.gameplay_keyboard_leased||!gameplay_keyboard_api)return;
+    if(gameplay_keyboard_api->release(reinterpret_cast<std::uintptr_t>(state.window),reinterpret_cast<std::uintptr_t>(runtime))) {
+        state.gameplay_keyboard_leased=false;state.keyboard_released=true;
+    }
+}
+#endif
 void close_keyboard(api::effect_runtime *runtime,ui::CloseCause cause,const ui::CloseSnapshot *snapshot=nullptr) noexcept {
-#ifdef MINECOME_HUD_GAMEPLAY
+#if defined(MINECOME_HUD_REPEAT_SESSION) && defined(MINECOME_HUD_GAMEPLAY_CHAT)
+    if(const auto it=runtimes.find(runtime);it!=runtimes.end())release_play_keyboard(runtime,it->second);
+#elif defined(MINECOME_HUD_GAMEPLAY)
     if(gameplay_keyboard_api)gameplay_keyboard_api->release(reinterpret_cast<std::uintptr_t>(runtime->get_hwnd()),reinterpret_cast<std::uintptr_t>(runtime));
 #endif
     if(service&&service->input_owner.load(std::memory_order_acquire)==runtime) {
@@ -1197,12 +1237,16 @@ void close_keyboard(api::effect_runtime *runtime,ui::CloseCause cause,const ui::
 // a different screen. GPU handles and the live stream belong to the session.
 void detach_controls(api::effect_runtime *runtime,RuntimeState &state){
     if(state.gameplay_keyboard_leased){
+#ifdef MINECOME_HUD_REPEAT_SESSION
+        release_play_keyboard(runtime,state);
+#else
         gameplay_keyboard_api->release(reinterpret_cast<std::uintptr_t>(state.window),reinterpret_cast<std::uintptr_t>(runtime));
+#endif
         state.gameplay_keyboard_leased=false;
     }
     release_mouse(runtime,state);
     state.keyboard=ui::KeyboardGate{true};state.startup={};state.previous_keys=0;
-    state.chat_keyboard={};state.chat_taps={};state.chat_world_held=0;
+    state.chat_keyboard={};state.chat_taps={};state.stop_tap={};state.chat_world_held=0;
     state.chat_caps=state.chat_caps_initialized=state.chat_caps_down=false;
     state.movement=ui::MovementGate{127u,true};state.pointer={};
     state.world_buttons=ui::GameplayWorldButtons{world_input_profile};
@@ -1359,8 +1403,12 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     if(!state.keyboard.consumed())
         eligible=state.startup.ready(eligible&&!gate_controls&&!f8,mouse_status.generation,now);
+    const bool short_stop=state.stop_tap.update(eligible&&!recovering&&state.keyboard.consumed()&&
+        state.gameplay_keyboard_leased&&peer->state==1,f8,runtime->is_key_released(VK_F8));
+#else
+    constexpr bool short_stop=false;
 #endif
-    const auto step=state.keyboard.update(eligible,f8,gate_controls,now);
+    const auto step=state.keyboard.update(eligible,f8||short_stop,gate_controls,now);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     const auto taps=state.chat_taps.update(!recovering&&step==ui::KeyboardGate::Step::active&&peer->state==1&&failures==0&&
         !state.transition&&!state.observation_recovery.pending()&&!defer_mouse_query&&
@@ -1474,6 +1522,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         close_keyboard(runtime,ui::CloseCause::eligibility_lost);release_mouse(runtime,state);return;
     }
     state.gameplay_keyboard_leased=true;
+#if defined(MINECOME_HUD_REPEAT_SESSION) && defined(MINECOME_HUD_GAMEPLAY_CHAT)
+    state.keyboard_released=false;
+#endif
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
     // World capture absorbs buttons, not camera motion. Inventory still uses
     // the established full capture and device drain before any UI dispatch.
@@ -2290,10 +2341,21 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
 }
 #endif
 #ifdef MINECOME_HUD_REPEAT_SESSION
-bool prepare_repeat_generation() {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+bool play_owner_present() {
+    const auto it=runtimes.find(service->input_owner.load());
+    return it!=runtimes.end()&&owned_window(it->second.window)&&it->second.window==service->input_window.load()&&
+        it->second.keyboard_released&&!it->second.gameplay_keyboard_leased&&it->second.retirement_fence;
+}
+#endif
+bool prepare_repeat_generation(const st::Header &header) {
     std::lock_guard lock(runtimes_mutex);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(service->rearm_policy.admitted_count()>1&&!play_owner_present())return false;
+#endif
     for(const auto &[runtime,state]:runtimes) {
         if(state.failed||(service->rearm_policy.admitted_count()>1&&!state.repeat_retired))return false;
+        if(state.texture!=0&&(state.width!=header.width||state.height!=header.height||state.format!=header.format))return false;
     }
     // New input gates and sequence state; keep same-sized GPU storage and its
     // fences. Same-queue ordering protects reuse without a render-thread wait.
@@ -2311,11 +2373,29 @@ bool prepare_repeat_generation() {
         state=std::move(next);
     }
     service->session.store({});service->publication.store({});service->input_status.store({});
-    service->input_mailbox=std::make_unique<ui::Mailbox>();service->world_clicks=std::make_unique<world::Queue>();
-    service->pending_click={};service->input_request.store(0);service->input_owner.store(nullptr);service->last_input_render.store(0);
+    service->input_mailbox=std::make_unique<ui::Mailbox>();
+#ifdef MINECOME_HUD_WORLD_CLICKS
+    service->world_clicks=std::make_unique<world::Queue>();service->pending_click={};
+#endif
+    service->input_request.store(0);service->input_owner.store(nullptr);service->last_input_render.store(0);
     service->uploaded.store(0);service->dropped.store(0);service->submitted.store(0);
     service->payload_bytes.store(0);service->copied_bytes.store(0);service->metadata_only.store(0);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    service->focus.reset_after_retirement();service->input_window=nullptr;
+    service->busy_renewals_deferred=0;
+    service->prearm_samples=0;service->prearm_observed=0;
+    service->prearm_failures=0;service->prearm_keys=0;service->prearm_f8=0;service->prearm_stage=0;
+    service->prearm_mouse_result=0;service->prearm_mouse_flags=0;service->prearm_mouse_reason=0;
+    service->prearm_mouse_buttons=0;service->prearm_mouse_devices=0;service->prearm_mouse_eligible=0;
+    {
+        std::lock_guard counters(depth_counters_mutex);
+        depth_frames=0;depth_considered=0;depth_no_sample=0;depth_bad_view=0;depth_bad_source=0;depth_ready_changes=0;
+        depth_sample_age=0;depth_camera_age=0;depth_position=0;depth_basis=0;depth_projection=0;depth_other=0;
+        depth_reprojected=0;depth_warp_rejected=0;depth_strict_fallback=0;
+        depth_surround=0;depth_reverse=0;depth_rotation=0;depth_adaptive=0;depth_full_height=0;
+        depth_compact=0;depth_empty=0;depth_half_rows=0;depth_wide_rows=0;depth_offscreen_strip=0;
+        first_warp_rejection.reset();warp_rejection_reported=false;
+    }
     service->frame_totals.reset();
     service->worker_copies=0;
 #endif
@@ -2327,12 +2407,22 @@ bool prepare_repeat_generation() {
 bool repeat_render_retired() {
     std::unique_lock lock(runtimes_mutex,std::try_to_lock);
     if(!lock.owns_lock()||runtimes.empty()||service->publication.load())return false;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(!play_owner_present())return false;
+#endif
     for(const auto &[runtime,state]:runtimes)if(!state.repeat_retired||state.failed)return false;
     return true;
 }
 void retire_render_generation(api::effect_runtime *runtime,RuntimeState &state) {
+    if(state.repeat_retired||state.failed)return;
     hide(runtime,state);
-    state.repeat_retired=false;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(!owned_window(state.window)||state.window!=reinterpret_cast<HWND>(runtime->get_hwnd()))return;
+    if(service->input_owner.load()==runtime) {
+        release_play_keyboard(runtime,state);
+        if(!state.keyboard_released)return;
+    } else if(state.gameplay_keyboard_leased)return;
+#endif
     if(service->input_owner.load(std::memory_order_acquire)==runtime) {
         mouse::Snapshot capture;
         // query alone does not assert token ownership in API2. Release checks
@@ -2342,6 +2432,22 @@ void retire_render_generation(api::effect_runtime *runtime,RuntimeState &state) 
         if(!rearm::capture_released(result,capture,token,state.mouse_generation))return;
         state.mouse_leased=false;state.selective_lease.released();
     } else if(state.mouse_leased) return;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    // ReShade 6.8.0 D3D12 signal (see source references above) also flushes
+    // the immediate list. Observe the boundary on a later frame, without a
+    // render-thread wait, before recycling textures, timestamps or mappings.
+    if(state.texture!=0) {
+        if(!state.retirement_fence) {
+            if(state.fence==0||state.next_fence>=UINT64_MAX-1||
+               !runtime->get_command_queue()->signal(state.fence,++state.next_fence)){fail(state,4);return;}
+            state.retirement_fence=state.next_fence;
+            return;
+        }
+        const auto completed=runtime->get_device()->get_completed_fence_value(state.fence);
+        if(completed==UINT64_MAX){fail(state,4);return;}
+        if(completed<state.retirement_fence)return;
+    }
+#endif
     state.uploaded_sequence=0;state.uploaded_observation=0;state.uploaded_screen=0;
     state.repeat_retired=true;
 }

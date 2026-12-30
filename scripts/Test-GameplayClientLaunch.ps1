@@ -20,6 +20,18 @@ $launch=@{instance=$instance;main='net.fabricmc.devlaunchinjector.Main';args=@('
 function Get-LaunchData($Data){
     [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Data|ConvertTo-Json -Depth 5 -Compress)))
 }
+$release='IMPLEMENTOR="Oracle Corporation"'+[Environment]::NewLine+'JAVA_VERSION="24"'
+$defaults='org.gradle.jvmargs=-Xmx2G'
+if(!(Test-MineComeShortGradleBuild $release $defaults) -or
+    !(Test-MineComeShortGradleBuild ($release.Replace('"24"','"21.0.7"')) $defaults) -or
+    (Test-MineComeShortGradleBuild ($release.Replace('"24"','"240"')) $defaults) -or
+    (Test-MineComeShortGradleBuild '' $defaults) -or
+    (Test-MineComeShortGradleBuild ($release.Replace('Oracle','Other')) $defaults) -or
+    (Test-MineComeShortGradleBuild $release ($defaults+' -Xss2M')) -or
+    (Test-MineComeShortGradleBuild $release ($defaults+"`n org.gradle.java.home=other")) -or
+    (Test-MineComeShortGradleBuild $release ($defaults+"`n"+$defaults))){
+    throw 'Build JVM override would affect an unexpected configuration.'
+}
 $script:checks=0
 function Assert-BadLaunchData([string]$Payload){
     try{$null=ConvertFrom-MineComeClientPlan -Payload $Payload @identity}
@@ -33,7 +45,7 @@ foreach($key in @('main','instance','args','vm')){
     $bad=$launch.Clone();$bad[$key]='other'
     Assert-BadLaunchData (Get-LaunchData $bad)
 }
-foreach($item in @('-Xmx12g','-Dminecome.hudStreamTargetPid=501','-jar','--class-path','@extra','-Dminecome.gameplay=true',
+foreach($item in @('-XX:TieredStopAtLevel=1','-Dorg.gradle.jvmargs=-Xmx2G','-Xmx12g','-Dminecome.hudStreamTargetPid=501','-jar','--class-path','@extra','-Dminecome.gameplay=true',
                    '-Duser.variant=two','--username','-Dfabric.dli.main=unexpected','-Dother.setting=true',
                    ('-Dminecome.option=value'+[char]10+'outside'),'--add-opens','-Djava.library.path=test')){
     $bad=$launch.Clone();$bad.vm=$vm+$item

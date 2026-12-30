@@ -34,8 +34,71 @@ r::Policy idle() {
     check(p.retire(proof(p.current()), 220) == r::Result::accepted, "complete retirement");
     return p;
 }
+r::Arm play_arm(unsigned index) {
+    auto a = arm();
+    const auto digits = std::to_string(index);
+    a.identity.run = std::string(32 - digits.size(), '0') + digits;
+    a.identity.arm_sha256 = std::string(64 - digits.size(), 'b') + digits;
+    // Reuse the same Windows PID but always advance its creation time.
+    a.identity.producer_start = 2000 + index;
+    a.expires_utc_ms = 1000 + minecome::hud::stream::gameplay_max_lease_ms;
+    return a;
+}
+void gameplay() {
+    constexpr auto profile = r::Profile::gameplay;
+    r::Policy lab, play(profile);
+    auto first = play_arm(1);
+    check(lab.admit(first, true, 1000, 100) == r::Result::invalid_arm, "ordinary lab rejects Play lease");
+    auto long_arm = first;
+    ++long_arm.expires_utc_ms;
+    check(play.admit(long_arm, true, 1000, 100) == r::Result::invalid_arm, "Play lease bounded at 24 hours");
+    check(play.admit(first, false, 1000, 100) == r::Result::explicit_request_required, "Play requires explicit launch");
+    for (unsigned i = 1; i <= r::maximum_gameplay_sessions; ++i) {
+        const auto start = 100u * i;
+        const auto a = play_arm(i);
+        const auto previous = play.current();
+        if (i == 3 || i == r::maximum_gameplay_sessions) {
+            auto invalid = a;
+            invalid.identity.run = first.identity.run;
+            check(play.admit(invalid, true, 1000, start) == r::Result::replayed_arm, "nonadjacent run replay");
+            invalid = a; invalid.identity.arm_sha256 = first.identity.arm_sha256;
+            check(play.admit(invalid, true, 1000, start) == r::Result::replayed_arm, "nonadjacent arm replay");
+            invalid = a; invalid.identity.producer_start = first.identity.producer_start;
+            check(play.admit(invalid, true, 1000, start) == r::Result::reused_producer, "nonadjacent producer replay");
+            ++invalid.identity.producer_pid;
+            check(play.admit(invalid, true, 1000, start) == r::Result::reused_producer, "different stale producer");
+            invalid = a; ++invalid.identity.target_start;
+            check(play.admit(invalid, true, 1000, start) == r::Result::wrong_target, "reused game PID");
+            invalid = a; --invalid.image.height;
+            check(play.admit(invalid, true, 1000, start) == r::Result::image_changed, "Play retains image contract");
+            check(play.phase() == r::Phase::idle && play.current() == previous, "rejected arms preserve owner");
+        }
+        check(play.admit(a, true, 1000, start) == r::Result::accepted, "new producer after complete cleanup");
+        const auto current = play.current();
+        check(current.ordinal == i && play.accepts_callbacks(current) && !play.accepts_callbacks(previous),
+              "only current Play callbacks accepted");
+        check(play.deadline_steady_ms() == start + 86'400'000, "Play lease calculated from steady time");
+        check(play.begin_retirement(current, r::Outcome::completed, start + 1) == r::Result::accepted,
+              "begin Play retirement");
+        check(play.retire(proof(previous, start + 2), start + 2) == r::Result::receipt_identity,
+              "previous Play receipt never sufficient");
+        auto unacknowledged = proof(current, start + 3);
+        --unacknowledged.input.value.events_acknowledged;
+        check(play.retire(unacknowledged, start + 3) == r::Result::incomplete_cleanup,
+              "pending button release blocks reuse");
+        check(play.admit(play_arm(i + 1), true, 1000, start + 4) == r::Result::wrong_phase,
+              "Play cannot launch while retiring");
+        check(play.retire(proof(current, start + 5), start + 5) == r::Result::accepted,
+              "clean Play retirement");
+        check(play.phase() == (i == r::maximum_gameplay_sessions ? r::Phase::exhausted : r::Phase::idle),
+              "Play never forgets history by rolling over");
+    }
+    check(play.admit(play_arm(r::maximum_gameplay_sessions + 1), true, 1000, 10000) == r::Result::session_limit,
+          "restart required after bounded Play history");
+}
 }
 int main() {
+    gameplay();
     r::Policy p;
     check(p.phase() == r::Phase::empty && p.admitted_count() == 0, "initial state owns nothing");
     check(p.admit(arm(), false, 1000, 100) == r::Result::explicit_request_required, "no automatic initial arm");

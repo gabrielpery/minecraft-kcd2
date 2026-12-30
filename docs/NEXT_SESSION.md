@@ -3,9 +3,18 @@
 ## Play and current test results
 
 Open Steam and run `Play-MineCome.cmd`. The installed development bundle
-is `runtime/hud-play-recovery-20261230a`. No reinstall is needed on this PC.
+is `runtime/hud-play-restart-20261230b`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
+
+[Fast restart](PROGRESS.md#reopening-play-without-restarting-kcd2)
+passed two sets of three Survival launches in the KCD2 development window.
+Run the same launcher again when the terminal offers a faster restart.
+Every session still starts a fresh hidden Minecraft client. If a save or
+release check fails, keep the evidence and use a fresh KCD2 process.
+The last set saved on one short F8 tap after respawn, with inventory open
+and after walking. Check `runtime/evidence/play-restart-20261230-1203/RESULTS.md`
+for the exact records. The upgrade follows the pre-relaunch profile.
 
 [Survival recovery](PROGRESS.md#survival-recovery-across-restarts)
 passed in three launches of Minecraft and three connected stages.

@@ -53,6 +53,9 @@ final class HudVanillaUiAdapter {
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean textEntry(Screen screen){return chat(screen)||screen instanceof SignEditScreen;}
     static boolean death(Screen screen){return screen instanceof DeathScreen||screen instanceof GameplaySession.DeathPrompt;}
+    void releaseRespawnButton(int button){
+        if(pointer.awaitingRelease(button)){pointer.release(button);lateReleasesConsumed++;}
+    }
     static boolean transition(Screen screen){return screen instanceof DownloadingTerrainScreen;}
     private static boolean pointerScreen(Screen screen){return inventory(screen)||death(screen);}
     static int screenKind(Screen screen){return screen==null?0:textEntry(screen)?2:pointerScreen(screen)||transition(screen)?1:-1;}

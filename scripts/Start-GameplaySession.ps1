@@ -98,7 +98,7 @@ if(-not $BundleDirectory){$BundleDirectory=Join-Path $root $(if($Chat){'runtime/
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $BundleDirectory -RequireUnarmed -Movement:$Movement -Blocks:$Blocks -Chat:$Chat
 $context=Get-MineComeProbeContext
 if($context.GamePath -ine $installation.ToolsExe){throw 'Installed HUD and running game differ.'}
-$playDeadline=0L
+$playDeadline=0L;$playReuse=@{}
 if($PlayLaunch){
  if(!$Combat -or !$WorldBlocks -or !$Explore -or !$HideNativeVitals -or $ScriptedWorld -or $SmokeSeconds -or
     !$InstanceDirectory -or $GroundPatchFile -or
@@ -106,6 +106,7 @@ if($PlayLaunch){
   throw 'Automatic Play activation requires the interactive gameplay profile.'
  }
  . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+ $playReuse=@{PlayInstance=$InstanceDirectory;PlayBundle=$BundleDirectory}
  $playDeadline=Get-MineComePlayDeadline $PlayLaunch $context ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
 if($PrepareDuringLoad -and !$playDeadline){throw 'Early build preparation requires a returning Play session with a live world deadline.'}
@@ -132,7 +133,7 @@ if($ScriptedWorld){
     throw 'The scripted world requires a new disposable instance in runtime.'
  }
 }elseif($TravelMetres -or $ResumeScriptedFrom){throw 'Scripted test parameters require ScriptedWorld.'}
-elseif(!$playDeadline -or $PreflightOnly){Assert-GameplayHudSessionUnused $context $installation.ToolsBin}
+elseif(!$playDeadline -or $PreflightOnly){Assert-GameplayHudSessionUnused $context $installation.ToolsBin @playReuse}
 $run=[guid]::NewGuid().ToString('N')
 if($TradingCheck){
  $InstanceDirectory=Resolve-MineComeGameplayPath (Join-Path $root ('runtime/gameplay/trading-'+$run)) -InRuntime
@@ -325,7 +326,7 @@ try{
   }
   # A new ReShade log can briefly be empty during engine initialization.
   # The hidden client cannot open its save before this check succeeds.
-  Assert-GameplayHudSessionUnused $context $installation.ToolsBin
+  Assert-GameplayHudSessionUnused $context $installation.ToolsBin @playReuse
  }
  if($PlayLaunch){
   Assert-MineComeProbeContext $context

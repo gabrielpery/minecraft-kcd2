@@ -24,9 +24,12 @@ development machine. Have Steam open and signed in. Leave the launcher
 terminal and KCD2 open. The KCD2 world can appear 30–60 seconds before
 the Minecraft hotbar. The terminal shows which part is still loading.
 Keep KCD2 in front with menus closed and release all controls.
-Play starts automatically when **MineCome ready** appears above the
-hotbar. **F8 saves and stops an active session.** Wait for the
-terminal to confirm the save before closing KCD2. Use the same launcher to resume.
+Play starts automatically when the terminal reports **MineCome ready**.
+In the world, this also appears above the hotbar. **F8 saves and stops
+an active session.** Wait for the terminal to confirm the save. If it
+offers a faster restart, leave KCD2 open and run the same launcher to
+[resume that world](docs/GAMEPLAY_SESSION.md#reopening-play).
+You can also close KCD2 normally after saving.
 If the terminal closes early, run it once more and let it wait for the
 previous client to finish. Follow any [request to close KCD2](docs/GAMEPLAY_SESSION.md)
 in that terminal.

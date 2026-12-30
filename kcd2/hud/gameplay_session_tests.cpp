@@ -1,6 +1,7 @@
 #include "stream_contract.hpp"
 #include "input_contract.hpp"
 #include "gameplay_focus.hpp"
+#include "rearm_native.hpp"
 #include "gameplay_keyboard_policy.hpp"
 #include "movement_forwarding.hpp"
 #include "selective_forwarding.hpp"
@@ -93,6 +94,24 @@ void gameplay_focus_tests(){
     auto resume=f.plan(true,5);f.committed(resume,6);
     check(f.plan(true,6).action==Action::forward&&f.resume_sequence()==6,"preserve previous cursor and both focus pairs");
     check(!f.request_resume(f.snapshot())&&!f.render_ok(true,101000,100500),"active session never inherits grace");
+    const auto paused=f.plan(false,6);
+    f.committed(paused,7);f.plan(true,7);
+    const auto previous=f.snapshot();
+    f.composed(120000);f.render_ok(true,120001,120000);
+    f.reset_after_retirement();
+    check(f.plan(true,0).action==Action::forward&&f.resume_sequence()==0,"fresh ring starts at zero");
+    check(f.plan(false,0).action==Action::pause,"old unpaired pause discarded");
+    f.committed(f.plan(false,0),1);f.plan(true,1);
+    check(!f.request_resume(previous)&&f.request_resume(f.snapshot()),"previous session cannot resume the new stream");
+    check(f.render_ok(true,1000,1000)&&!f.render_ok(true,4001,4001),"new session cannot inherit a future composition");
+    using Cause=ui::CloseCause;
+    using minecome::hud::rearm::normal_gameplay_close;
+    check(normal_gameplay_close(Cause::second_f8,"ownership_closed")&&normal_gameplay_close(Cause::worker_terminal,"guest_closed"),
+          "explicit stops agree with the input channel");
+    for(const auto cause:{Cause::eligibility_lost,Cause::activation_expired,Cause::session_end,Cause::runtime_destroy,Cause::mouse_transition})
+        check(!normal_gameplay_close(cause,"ownership_closed")&&!normal_gameplay_close(cause,"guest_closed"),"fault cannot rearm Play");
+    check(!normal_gameplay_close(Cause::second_f8,"guest_closed")&&!normal_gameplay_close(Cause::worker_terminal,"ownership_closed")&&
+          !normal_gameplay_close(Cause::worker_terminal,"image_channel_closed"),"mismatched close pair rejected");
 }
 void input_tests(){
     ui::KeyboardGate gate(true);
@@ -122,6 +141,21 @@ void input_tests(){
     ui::KeyboardGate stop(true);stop.update(true,false,0,101);
     check(stop.update(true,true,1,102)==ui::KeyboardGate::Step::closed&&stop.close_reason()==ui::KeyboardGate::Close::second_f8,
           "explicit stop wins over settle retry");
+    ui::GameplayStopTap tap;
+    check(!tap.update(true,false,true),"a release on the first owned sample cannot stop Play");
+    check(!tap.update(true,false,false)&&tap.update(true,false,true)&&!tap.update(true,false,true),
+          "one pulse from a short stop press and no repeat from a latched release");
+    check(!tap.update(true,false,false)&&!tap.update(true,true,false)&&!tap.update(true,false,true),
+          "ordinary F8 down and release are not a second stop");
+    check(!tap.update(true,false,false)&&!tap.update(false,false,false)&&!tap.update(true,false,true),
+          "no release inferred across focus or keyboard lease loss");
+    check(!tap.update(true,false,false)&&!tap.update(false,false,true)&&!tap.update(true,false,true),
+          "release during startup or focus recovery stays suppressed");
+    ui::KeyboardGate quick(true);
+    quick.update(true,false,0,10);quick.update(true,false,0,20);quick.update(true,false,0,30);
+    check(quick.update(true,tap.update(true,false,false),0,40)==ui::KeyboardGate::Step::active&&
+          quick.update(true,tap.update(true,false,true),0,50)==ui::KeyboardGate::Step::closed&&
+          quick.close_reason()==ui::KeyboardGate::Close::second_f8,"short F8 takes the normal Play save path");
     ui::KeyboardGate legacy;legacy.update(true,false,0,100);legacy.update(true,true,0,101);
     check(legacy.update(true,false,0,30101)==ui::KeyboardGate::Step::closed&&legacy.close_reason()==ui::KeyboardGate::Close::expired,"legacy30s bound unchanged");
     const st::Identity id{"0123456789abcdef0123456789abcdef",17,19,100,200,100000+st::gameplay_max_lease_ms,3};

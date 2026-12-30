@@ -89,6 +89,24 @@ int main() {
     check(r::format_retired(second, proof, r::Phase::idle).empty(), "second generation cannot advertise idle");
     check(r::format_retired(owner, proof, r::Phase::exhausted).empty(), "first generation cannot advertise exhausted");
     check(r::format_retired(owner, proof, r::Phase::failed).empty(), "failed session cannot emit receipt");
+    constexpr auto gameplay = r::Profile::gameplay;
+    check(r::format_retired(owner, proof, r::Phase::idle, gameplay) == idle, "same ASCII wire for Play");
+    check(r::format_retired(second, proof, r::Phase::idle, gameplay).ends_with("Generation=2\nState=idle\n"),
+          "second Play generation retains a reusable lease");
+    check(r::format_retired(second, proof, r::Phase::exhausted, gameplay).empty(), "premature Play exhaustion rejected");
+    auto last = owner;
+    last.ordinal = r::maximum_gameplay_sessions;
+    check(!r::parse_cleanup(text, last, proof, error), "lab rejects Play ordinal");
+    check(!r::parse_cleanup(text + "GuestCleanup=1\n", last, proof, error, gameplay), "Play rejects duplicate keys");
+    check(r::parse_cleanup(text, last, proof, error, gameplay), "last Play generation may retire");
+    check(r::format_retired(last, proof, r::Phase::idle, gameplay).empty(), "exhausted Play cannot advertise idle");
+    const auto exhausted = r::format_retired(last, proof, r::Phase::exhausted, gameplay);
+    check(exhausted == replace(idle, "Generation=1\nState=idle",
+          "Generation=" + std::to_string(last.ordinal) + "\nState=exhausted"), "Play preserves receipt at its limit");
+    ++last.ordinal;
+    check(r::format_retired(last, proof, r::Phase::idle, gameplay).empty(), "invalid Play generation cannot retire");
+    check(!r::parse_cleanup(text, last, proof, error, gameplay) && !proof.verified, "invalid Play owner clears proof");
+    check(r::parse_cleanup(text, owner, proof, error), "valid lab receipt still accepted");
     proof.guest_cleanup = false;
     check(r::format_retired(owner, proof, r::Phase::idle).empty(), "incomplete controller proof cannot emit receipt");
     std::cout << "HUD_REARM_RECEIPT_PASS checks=" << checks << '\n';

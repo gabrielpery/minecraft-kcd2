@@ -35,8 +35,8 @@
     },
     {
       "path": "minecome-hud/addons/MineComeHudCompositor.addon64",
-      "bytes": 546304,
-      "sha256": "1b851357a11856b666edf433b1557a0c8c5b19bfd3b2a7f2df6a21c61ac82553"
+      "bytes": 575488,
+      "sha256": "8c5efdd89fbaf6380ba02f179c15cbac5a12ceb6899796b24f305dacd3eb5c30"
     },
     {
       "path": "minecome-hud/shaders/MineComeHud.fx",

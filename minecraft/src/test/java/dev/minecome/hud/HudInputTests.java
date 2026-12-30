@@ -477,6 +477,35 @@ public final class HudInputTests {
         }
     }
 
+    private static void respawnFrame(){
+        var gate=new HudRespawnPublication();
+        var active=HudRespawnPublication.State.ACTIVE;
+        var waiting=HudRespawnPublication.State.WAITING;
+        var expired=HudRespawnPublication.State.EXPIRED;
+        long last=1_000_000_000L,ms=1_000_000L;
+        check(gate.observe(null,last,last+250*ms)==active&&!gate.suppress(1),"normal HUD gate at limit");
+        check(gate.observe(null,last,last+250*ms+1)==expired,"ordinary publication still expires");
+        gate.replaced(1,last+207*ms);
+        check(gate.observe(null,last,last+231*ms)==waiting,"do not grant a dead player's frame to its replacement");
+        check(gate.observe(null,last,last+294*ms)==waiting&&gate.lateWaits()==1,"294ms captured respawn gap");
+        check(gate.suppress(1500)&&gate.pending(),"no input dispatch in the gap");
+        rejects(()->gate.replaced(2,last+295*ms),"overlapping player handoff");
+        var first=new HudRespawnPublication.Published(1,last+308*ms,1512);
+        check(gate.observe(first,first.atNanos(),last+321*ms)==active&&!gate.pending(),"release after replacement mapping");
+        check(gate.suppress(1511)&&gate.suppress(1512)&&!gate.suppress(1513)&&gate.suppressed()==3,"stale queued press cannot cross respawn");
+        check(gate.maxWaitMs()==101.0&&gate.waits()==2,"handoff timing counts accepted frame only");
+        check(gate.observe(first,first.atNanos(),first.atNanos()+250*ms+1)==expired,"no lasting extension");
+        rejects(()->gate.replaced(1,last+600*ms),"replayed respawn");
+        gate.replaced(2,last+600*ms);
+        check(gate.observe(first,last+590*ms,last+620*ms)==waiting,"ignore old player marker");
+        check(gate.observe(null,last+990*ms,last+1050*ms+1)==expired,"wrong player cannot extend wait with unrelated frames");
+        check(gate.observe(null,last+500*ms,last+950*ms+1)==expired,"last image age independently bounded");
+        check(gate.observe(null,last+600*ms,last+599*ms)==expired,"backwards clock");
+        check(gate.observe(new HudRespawnPublication.Published(2,last+599*ms,1600),last+610*ms,last+613*ms)==expired,"capture predates replacement");
+        check(gate.observe(new HudRespawnPublication.Published(3,last+610*ms,1600),last+610*ms,last+613*ms)==expired,"foreign replacement");
+        check(gate.observe(new HudRespawnPublication.Published(2,last+611*ms,1600),last+610*ms,last+613*ms)==expired,"unpublished marker");
+    }
+
     public static void main(String[] args) throws InterruptedException {
         headerAndIdentity();
         acknowledgement();
@@ -486,6 +515,7 @@ public final class HudInputTests {
         recordValidation();
         clientGate();
         focus();
+        respawnFrame();
         handReceipts();
         if (System.getProperty("os.name", "").startsWith("Windows")) inputReadyEvent();
         System.out.println("HudInputTests: " + checks + " checks passed; no games launched.");

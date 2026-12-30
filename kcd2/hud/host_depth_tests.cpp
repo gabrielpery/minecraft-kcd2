@@ -288,9 +288,37 @@ static void root_timing(){
     }
 }
 
+static void depth_session_checks() {
+    // Opaque identities only. No D3D12 device or real command list is needed.
+    auto *cmd=reinterpret_cast<api::command_list *>(0x2000);
+    auto *device=reinterpret_cast<api::device *>(0x1357);
+    auto *window=reinterpret_cast<void *>(0x5678);
+    auto state=std::make_unique<tracker>();
+    state->set_compatible(true);
+    const bool profiling=state->profile_counters().enabled;
+    for(unsigned run=0;run<2;++run){
+        state->set_presented_sampling(true);
+        state->arm(true,{1920,1080});
+        const auto fresh=state->profile_counters();
+        check(fresh.enabled==profiling,"profiling setting survives disarm");
+        for(const auto &row:fresh.categories)check(!row.calls,"no prior session or idle recording times");
+        check(!state->counters().presentation_identity,"presentation counters start fresh");
+        state->bind_pipeline(cmd,api::pipeline_stage::all_graphics,api::pipeline{9});
+        check(!state->take_current_presentation(device,window,{8},{9},10),"new session requires a fresh presentation");
+        check(state->counters().presentation_identity==1,"new session records its own diagnostics");
+        const auto active=state->profile_counters();
+        for(const auto category:{profile_category::read,profile_category::list_pipeline})
+            check(active.categories[static_cast<std::size_t>(category)].calls==(profiling?1:0),"current session profiles device and list");
+        state->arm(false,{});
+        check(!state->counters().presentation_identity,"disarm clears presentation counters");
+        state->reset_command_list(cmd,true); // Lifetime callbacks continue while disarmed.
+    }
+}
+
 int wmain(int argc,wchar_t **argv) {
     try {
         upload_checks();
+        depth_session_checks();
         {
             namespace fp=minecome::frame_profile;
             fp::ring ring;
@@ -451,6 +479,23 @@ int wmain(int argc,wchar_t **argv) {
                 check(!shard.find(cmd),"device teardown clears last command lookup");
             }
             lists.each([](auto *,unsigned){throw std::runtime_error("list retained after device reset");});
+            auto *device=reinterpret_cast<api::device *>(0x1357);
+            {
+                std::scoped_lock guard(shard.mutex);
+                shard.get(cmd)=7;
+                shard.metadata->remember({device,5,1,0,0,depth_access::read_only});
+                shard.metadata->remember({device,5,9,1,2,depth_access::writing});
+                check(shard.metadata->find(device,5,1,0)&&shard.metadata->secondary_hits()==1,"count first session cache hit");
+            }
+            lists.clear(true);
+            std::uint64_t hits=0;
+            check(!lists.cached_nonwriters(&hits)&&!hits,"session clears draw and cache counters");
+            total.reset_counts();lists.add_timings(total);
+            check(!push.calls&&total.enabled,"session clears shard timings while keeping profiling enabled");
+            {
+                std::scoped_lock guard(shard.mutex);
+                check(!shard.find(cmd)&&shard.metadata->find(device,5,1,0),"session retires commands but retains validated pipeline metadata");
+            }
         }
         {
             std::mutex mutex;std::atomic<std::uint64_t> contention{0};std::uint64_t waits=0;

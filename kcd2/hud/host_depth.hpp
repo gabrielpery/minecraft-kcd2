@@ -215,7 +215,7 @@ class presentation_samples {
     api::device *device_{};void *window_{};api::resource back_buffer_{};
     std::uint64_t epoch_{},presented_unix_ms_{};
 public:
-    void clear(){pending_.clear();sealed_.clear();device_=nullptr;window_=nullptr;back_buffer_={};++epoch_;}
+    void clear(){pending_.clear();sealed_.clear();device_=nullptr;window_=nullptr;back_buffer_={};presented_unix_ms_=0;++epoch_;}
     void erase(api::device *device,api::resource source){pending_.erase(device,source);sealed_.erase(device,source);}
     void submit(const unique_views &views){pending_.merge(views);}
     std::optional<sample> pending(api::device *device,api::resource source)const{return pending_.peek(device,source);}
@@ -735,6 +735,8 @@ struct profile_snapshot {
     static constexpr std::uint32_t sample_interval=256;
     std::array<profile_row,static_cast<std::size_t>(profile_category::count)> categories{};
     std::array<std::uint64_t,4> descriptor_copy_counts{}; // 1, 2-8, 9-64, >64; zero excluded
+    // enabled is immutable after publication and read before taking the lock.
+    void reset_counts() noexcept {categories={};descriptor_copy_counts={};}
 };
 inline bool profile_environment_enabled(){
     wchar_t value[2]{};return GetEnvironmentVariableW(L"MINECOME_DEPTH_PROFILE",value,2)==1&&value[0]==L'1';
@@ -798,6 +800,7 @@ public:
         first=m;
     }
     std::uint64_t secondary_hits()const{return secondary_hits_;}
+    void reset_counts() noexcept {secondary_hits_=0;}
     const draw_metadata *find(api::device *device,std::uint64_t epoch,std::uint64_t pipeline,std::uint64_t layout){
         const auto i=index(pipeline,layout);
         const auto exact=[&](const draw_metadata &m){
@@ -896,8 +899,16 @@ public:
             bucket.each(visit);
         }
     }
-    void clear(){
-        for(auto &bucket:shards_){std::scoped_lock lock(bucket.mutex);bucket.clear();}
+    void clear(bool reset_counts=false){
+        for(auto &bucket:shards_){
+            std::scoped_lock lock(bucket.mutex);
+            bucket.clear();
+            if(reset_counts){
+                bucket.cached_nonwriters=0;
+                bucket.metadata->reset_counts();
+                bucket.timings.reset_counts();
+            }
+        }
     }
 };
 
@@ -1311,7 +1322,7 @@ public:
     }
     void present(api::swapchain *swapchain){
         if(!armed_.load() || !swapchain)return;
-        auto lock=recording_lock(true,profile_category::present);if(!lock.owns_lock() || !presented_sampling_)return;
+        auto lock=recording_lock(true,profile_category::present);if(!lock.owns_lock() || !armed_.load() || !presented_sampling_)return;
         ++draw_epoch_;
         if(native_epoch_incomplete_)++diagnostics_.native_incomplete_epochs;
         presentations_.seal(swapchain->get_device(),swapchain->get_hwnd(),swapchain->get_current_back_buffer(),unix_milliseconds(),!native_epoch_incomplete_);
@@ -1339,10 +1350,19 @@ public:
         armed_.store(false);
         std::scoped_lock lock(mutex_);
         ++draw_epoch_;
-        expected_=view; ++generation_; frame_attempts_=0; submitted_.clear();presentations_.clear();++native_epoch_;native_attempts_=0;native_epoch_incomplete_=true;
-        publish_extent(view);
-        if(value){rejected_writer_.reset();rejected_writer_recorded_=false;copy_diagnostic_.reset();commands_.each([](auto *,auto &state){state.submission_guard={};});}
-        if (!value) commands_.clear();
+        expected_=value?view:expected_view{}; ++generation_; frame_attempts_=0; submitted_.clear();presentations_.clear();++native_epoch_;native_attempts_=0;native_epoch_incomplete_=true;
+        publish_extent(expected_);
+        rejected_writer_.reset();rejected_writer_recorded_=false;copy_diagnostic_.reset();
+        // A new producer can reuse the same swapchain and command-list addresses.
+        // Keep live device metadata, its reflection totals and monotonic epochs.
+        // Reset at both boundaries because descriptor callbacks also run while idle.
+        commands_.clear(true);
+        diagnostics fresh{};
+        fresh.shaders_reflected=diagnostics_.shaders_reflected;
+        fresh.reflection_rejected=diagnostics_.reflection_rejected;
+        diagnostics_=fresh;
+        contention_.store(0,std::memory_order_relaxed);
+        profile_.reset_counts();
         armed_.store(value && compatible_.load());
     }
     // Call with each new guest frame, preserving last published sample until read.

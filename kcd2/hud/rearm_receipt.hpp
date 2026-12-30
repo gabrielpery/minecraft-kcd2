@@ -11,9 +11,9 @@ inline bool hex(std::string_view value, std::size_t size) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });
 }
-inline bool valid_owner(const Generation &owner) {
+inline bool valid_owner(const Generation &owner, Profile profile) {
     const auto &id = owner.arm.identity;
-    return owner.ordinal && owner.ordinal <= maximum_sessions && hex(id.run, 32) &&
+    return owner.ordinal && owner.ordinal <= session_limit(profile) && hex(id.run, 32) &&
         hex(id.arm_sha256, 64) && id.target_pid && id.producer_pid &&
         id.target_pid != id.producer_pid && id.target_start && id.producer_start;
 }
@@ -33,12 +33,12 @@ inline void identity(std::ostream &out, const Identity &id) {
 // A successful parse proves binding/completeness only. The adapter must verify
 // the separate verification JSON digest and obtain the native retirement facts.
 inline bool parse_cleanup(std::string_view text, const Generation &expected,
-                          ControllerCleanup &out, std::string &error) {
+                          ControllerCleanup &out, std::string &error, Profile profile = Profile::lab) {
     out = {};
     error.clear();
     const auto reject = [&](const char *reason) { error = reason; return false; };
     if (text.empty() || text.size() > 4096) return reject("cleanup_size");
-    if (!receipt_detail::valid_owner(expected)) return reject("cleanup_owner");
+    if (!receipt_detail::valid_owner(expected, profile)) return reject("cleanup_owner");
     for (const unsigned char c : text)
         if ((c < 32 && c != '\r' && c != '\n') || c > 126) return reject("cleanup_encoding");
     constexpr std::array<std::string_view, 12> keys{
@@ -85,11 +85,12 @@ inline bool parse_cleanup(std::string_view text, const Generation &expected,
     return true;
 }
 
-inline std::string format_retired(const Generation &owner, const ControllerCleanup &cleanup, Phase phase) {
-    if (!receipt_detail::valid_owner(owner) || !receipt_detail::hex(cleanup.verification_sha256, 64) ||
+inline std::string format_retired(const Generation &owner, const ControllerCleanup &cleanup, Phase phase,
+                                  Profile profile = Profile::lab) {
+    if (!receipt_detail::valid_owner(owner, profile) || !receipt_detail::hex(cleanup.verification_sha256, 64) ||
         !cleanup.verified || !cleanup.aimed_cleanup || !cleanup.movement_restored || !cleanup.guest_cleanup ||
-        !((phase == Phase::idle && owner.ordinal == 1) ||
-          (phase == Phase::exhausted && owner.ordinal == maximum_sessions))) return {};
+        !((phase == Phase::idle && owner.ordinal < session_limit(profile)) ||
+          (phase == Phase::exhausted && owner.ordinal == session_limit(profile)))) return {};
     std::ostringstream out;
     out << "[MineComeRearmRetired]\nSchema=1\n";
     receipt_detail::identity(out, owner.arm.identity);

@@ -1,5 +1,48 @@
 # MineCome progress — 2026-12-30
 
+## Reopening Play without restarting KCD2
+
+After the terminal offers a faster restart, keep KCD2 open and run the
+same launcher again. [Reopening Play](GAMEPLAY_SESSION.md#reopening-play)
+starts a new Minecraft client on the saved world. The controls activate
+automatically. The old Minecraft process must finish saving and exit.
+
+- **Implementation.** The full gameplay renderer can accept up to 64
+  independent sessions. It checks the controller's completed save, the
+  previous client's identity and exit, released controls, hidden overlay
+  and completion of the last GPU submission. The controller archives
+  each acknowledgement. A failed handoff keeps the save and requires a
+  fresh KCD2 process. Diagnostic sessions retain their own restrictions.
+- **Respawn fix.** A 294 ms gap during player replacement ended an early
+  attempt. Minecraft now waits for the first published frame from the
+  confirmed replacement, suppresses old clicks and movement and accepts
+  releases. This wait is bounded at 450 ms. The usual 250 ms input and
+  active frame limits stay in place. A quick F8 tap also works when the
+  press and release land between render callbacks.
+- **Build and offline tests.** All 27 native HUD tests and the selected
+  Java regressions passed. The Play tests covered 50 save and cleanup
+  cases, 31 renderer handoffs, the four previous add-on profiles and both
+  launcher preflights. The replay check rejected duplicate, mixed, skipped,
+  reversed and unfinished sessions.
+- **Live tests.** Two sets of three interactive Survival launches ran
+  through the KCD2 window using disposable copies. Each set kept one
+  KCD2 process. The first reopened a saved death, respawned, walked
+  and restored the exact living position on the third launch. The final
+  build saved with one short F8 tap after respawn, a second in inventory
+  after reopening, and a third after walking on the next launch. All
+  nine input events in the final set were acknowledged. Each session
+  started with an empty input queue and advancing depth composition.
+- **Launch time.** Only the short-lived offline Gradle build uses the
+  faster Java startup mode on the tested configuration. Two comparisons
+  produced identical client arguments and classpaths. Preparation in
+  the last two connected runs took 10.65 and 8.53 seconds respectively.
+  This excludes opening Minecraft and loading the world.
+
+Local records are in `runtime/evidence/play-restart-20261230-1203/RESULTS.md`.
+Run `scripts/Test-PlayMineComeReopen.ps1` with the completed evidence
+directories in order to check a series with unchanged construction.
+The 64-session ceiling was tested offline. The live series reached three.
+
 ## Survival recovery across restarts
 
 Use `/minecome death` for the last death block or `/minecome death track`

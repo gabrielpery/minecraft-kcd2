@@ -254,7 +254,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/PlayProxy.cmake")
 minecome_verified_proxy("${play_json}" play_proxy_sha256)
 # Its separate arm/output leaves all previous installed profiles intact.
 add_library(minecome_hud_gameplay_chat_compositor SHARED hud_input_addon.cpp)
-target_compile_definitions(minecome_hud_gameplay_chat_compositor PRIVATE MINECOME_PLAY_PROXY_SHA256="${play_proxy_sha256}")
+target_compile_definitions(minecome_hud_gameplay_chat_compositor PRIVATE MINECOME_HUD_REPEAT_SESSION=1 MINECOME_PLAY_PROXY_SHA256="${play_proxy_sha256}")
 target_link_libraries(minecome_hud_gameplay_chat_compositor PRIVATE minecome_hud_input user32 d3dcompiler)
 target_include_directories(minecome_hud_gameplay_chat_compositor PRIVATE "${MINECOME_RESHADE_ROOT}/include")
 target_compile_definitions(minecome_hud_gameplay_chat_compositor PRIVATE MINECOME_HUD_UI_INPUT=1 MINECOME_HUD_LIVE_MOUSE=1 MINECOME_HUD_SELECTIVE_MOUSE=1 MINECOME_HUD_MOTION_FILTER=1 MINECOME_HUD_RAW_OWNER_FILTER=1 MINECOME_HUD_GAMEPLAY=1 MINECOME_HUD_GAMEPLAY_MOVEMENT=1 MINECOME_HUD_GAMEPLAY_BLOCKS=1 MINECOME_HUD_GAMEPLAY_CHAT=1 MINECOME_HUD_PHYSICAL_MOVEMENT=1)

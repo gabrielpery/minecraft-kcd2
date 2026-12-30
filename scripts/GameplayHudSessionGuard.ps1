@@ -1,7 +1,7 @@
 #Requires -Version 7.3
-# Read-only early rejection of the sustained compositor's consumed one-arm
-# process. Native run receipt + saved exact process-start identity are both
-# required; an old log, reused PID, or merely written arm proves nothing alone.
+# Only the interactive launcher may reuse its own completed generations.
+# Old logs, reused PIDs and written arms alone never establish acceptance.
+. (Join-Path $PSScriptRoot 'PlayMineComeRearm.ps1')
 function Read-GameplayHudSessionEvidence([string]$Path,[long]$Maximum){
     if(-not [IO.File]::Exists($Path)){return $null}
     if((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint){return $null}
@@ -29,35 +29,60 @@ function Get-GameplayClientError([string]$Directory,[string]$Run,[string]$Fallba
     }catch{}
     return $Fallback
 }
-function Get-GameplayHudConsumedRun($Context,[string]$ToolsBin){
+function Get-GameplayHudConsumedRun($Context,[string]$ToolsBin,[string]$PlayInstance,[string]$PlayBundle){
     $log=Read-GameplayHudSessionEvidence (Join-Path $ToolsBin 'ReShade.log') 64MB
     if(-not $log){return $null}
+    $runs=Get-MineComePlayTransitions $log
     $evidence=Join-Path $Context.ProjectRoot 'runtime/evidence'
-    if(-not [IO.Directory]::Exists($evidence)){return $null}
     $start=$Context.GameStartedUtc.ToFileTimeUtc().ToString()
-    $runs=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach($match in [regex]::Matches($log,'\[MineComeHudInput\] (\{[^\r\n]*\})\r?\n')){
-        if($match.Groups[1].Length -gt 4096){continue}
-        try{$r=$match.Groups[1].Value|ConvertFrom-Json -Depth 5}catch{continue}
-        if(-not $r.PSObject.Properties['schema'] -or -not $r.PSObject.Properties['event'] -or -not $r.PSObject.Properties['run'] -or
-           $r.schema -ne 1 -or $r.run -isnot [string] -or $r.run -cnotmatch '^[a-f0-9]{32}$'){continue}
-        if($r.event -ceq 'session_end' -or ($r.event -ceq 'arm' -and $r.PSObject.Properties['result'] -and $r.result -ceq 'accepted')){[void]$runs.Add($r.run)}
-    }
-    foreach($run in $runs){
-        foreach($directory in [IO.Directory]::EnumerateDirectories($evidence,"gameplay-kcd-*-$run",[IO.SearchOption]::TopDirectoryOnly)){
-            if((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
-            $arm=Read-GameplayHudSessionEvidence (Join-Path $directory 'arm.ini') 4096
-            if(-not $arm){continue}
-            $values=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal);$valid=$true;$header=$false
-            foreach($line in ($arm -split '\r?\n')){
-                if($line -ceq ''){continue}
-                if($line -ceq '[HudStream]' -and -not $header){$header=$true;continue}
-                if($line -cnotmatch '^(Schema|Run|TargetPid|TargetStart|ProducerPid|ProducerStart|ExpiresUtcMs)=([^\r\n]+)$' -or -not $values.TryAdd($Matches[1],$Matches[2])){$valid=$false;break}
+    $target="$($Context.GamePid).$start"
+    $reusable=[bool]($PlayInstance -and $PlayBundle)
+    $ordinal=0;$latest=$null;$lastProducer=0L
+    foreach($row in $runs.Values){
+        $run=$row.Run
+        if(!$row.Consumed -and $row.Target -cne $target){continue}
+        $saved=$null
+        if([IO.Directory]::Exists($evidence)){
+            foreach($directory in [IO.Directory]::EnumerateDirectories($evidence,"gameplay-kcd-*-$run",[IO.SearchOption]::TopDirectoryOnly)){
+                if((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+                $arm=Read-GameplayHudSessionEvidence (Join-Path $directory 'arm.ini') 4096
+                if(-not $arm){continue}
+                $values=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal);$valid=$true;$header=$false
+                foreach($line in ($arm -split '\r?\n')){
+                    if($line -ceq ''){continue}
+                    if($line -ceq '[HudStream]' -and -not $header){$header=$true;continue}
+                    if($line -cnotmatch '^(Schema|Run|TargetPid|TargetStart|ProducerPid|ProducerStart|ExpiresUtcMs)=([^\r\n]+)$' -or -not $values.TryAdd($Matches[1],$Matches[2])){$valid=$false;break}
+                }
+                if($valid -and $header -and $values.Count -eq 7 -and $values['Schema'] -ceq '3' -and $values['Run'] -ceq $run -and
+                   $values['TargetPid'] -ceq ([string]$Context.GamePid) -and $values['TargetStart'] -ceq $start){
+                    if($saved){throw 'Ambiguous Play session evidence. Close this KCD2 process normally.'}
+                    $saved=$directory
+                }
             }
-            if($valid -and $header -and $values.Count -eq 7 -and $values['Schema'] -ceq '3' -and $values['Run'] -ceq $run -and
-               $values['TargetPid'] -ceq ([string]$Context.GamePid) -and $values['TargetStart'] -ceq $start){return $run}
         }
+        # An authenticated current-process generation without its matching
+        # arm is not grounds to quit the game or to start another producer.
+        if(!$saved){
+            if($row.Target -ceq $target){throw 'Missing Play arm evidence. Close this KCD2 process normally.'}
+            continue
+        }
+        $latest=$run;$ordinal++
+        if(!$reusable -or $row.Trace -cne 'AGCRI' -or $row.Generation -ne $ordinal -or $ordinal -ge 64){
+            $reusable=$false;continue
+        }
+        try{
+            $proof=Get-MineComePlayHandoff $Context $saved $row $PlayInstance $PlayBundle
+            if($proof.Start -le $lastProducer){throw 'Out-of-order Minecraft process.'}
+            $lastProducer=$proof.Start
+            $archive=Join-Path $saved 'hud-retirement'
+            Assert-MineComePlayHandoffFile (Join-Path $archive 'verification.json') $proof.Verification
+            Assert-MineComePlayHandoffFile (Join-Path $archive 'cleanup.ini') $proof.Cleanup
+            Assert-MineComePlayHandoffFile (Join-Path $archive 'retired.ini') $proof.Retired
+        }catch{$reusable=$false}
     }
+    # Use only the last matching run for the normal saved-game restart.
+    # An older clean session cannot authorize closing a newer active one.
+    if(!$reusable){return $latest}
     return $null
 }
 function Assert-GameplayCourtyardDuration([int]$Seconds){
@@ -65,7 +90,7 @@ function Assert-GameplayCourtyardDuration([int]$Seconds){
         throw 'Courtyard walking requires -SmokeSeconds 54 plus zero to eight 20-second rate comparisons.'
     }
 }
-function Assert-GameplayHudSessionUnused($Context,[string]$ToolsBin){
-    $consumed=Get-GameplayHudConsumedRun $Context $ToolsBin
+function Assert-GameplayHudSessionUnused($Context,[string]$ToolsBin,[string]$PlayInstance,[string]$PlayBundle){
+    $consumed=Get-GameplayHudConsumedRun $Context $ToolsBin $PlayInstance $PlayBundle
     if($consumed){throw "KCD2 process $($Context.GamePid) already consumed its gameplay HUD session ($consumed). Close and restart KCD2 normally before starting another gameplay session."}
 }

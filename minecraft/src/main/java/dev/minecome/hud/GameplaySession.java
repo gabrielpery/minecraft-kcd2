@@ -122,6 +122,7 @@ public final class GameplaySession {
     private final boolean incomingCombatCheck=Boolean.getBoolean("minecome.gameplayIncomingCombatCheck");
     private final boolean nativeCombatCheck=Boolean.getBoolean("minecome.gameplayCombatCheck");
     private GameplayRespawn respawn;
+    private final HudRespawnPublication respawnPublication=new HudRespawnPublication();
     private boolean deathExitConfirmed,deathExitReleased;
     private long deathExitAt;
     private GameplayRespawnFixture respawnFixture;
@@ -487,6 +488,8 @@ public final class GameplaySession {
         if(respawn.awaitingCallback(client))return false;
         if(respawn.beforeTick(client)){
             if(ui!=null)ui=ui.respawned(client);player=client.player;itemKeys.reset();
+            if(!standalone&&!scriptedWorld&&inputArmedSeen)
+                respawnPublication.replaced(movement.respawnEpoch(),System.nanoTime());
             if(scenarioFixture!=null)scenarioFixture.clientReplaced(client);
         }
         return true;
@@ -595,7 +598,7 @@ public final class GameplaySession {
         return s!=null&&s.blocks==owner&&s.owns(client)&&!s.pendingInput(client)&&s.blockAuthorityFresh();
     }
     private boolean blockAuthorityFresh(){
-        if(stopping||movement==null||respawn!=null&&respawn.waiting())return false;
+        if(stopping||movement==null||respawnPublication.pending()||respawn!=null&&respawn.waiting())return false;
         if(standalone)return true;
         if(scriptedWorld)return scriptReady()&&nativeView.current()!=null&&nativeView.current().fresh();
         if(gate.suspended()||input==null||output==null||!input.connected()||input.hostState()!=1)return false;
@@ -1055,7 +1058,7 @@ public final class GameplaySession {
     }
 
     private boolean pendingInput(MinecraftClient client){
-        return input!=null&&input.hasEvents()&&input.connected()&&input.hostState()==1&&
+        return !respawnPublication.pending()&&input!=null&&input.hasEvents()&&input.connected()&&input.hostState()==1&&
             output!=null&&output.failure()==null&&owns(client)&&System.currentTimeMillis()<identity.expiresUtcMs()&&
             (respawn==null||!respawn.waiting());
     }
@@ -1085,12 +1088,17 @@ public final class GameplaySession {
         if(input==null||stopForClosedInput(client))return;
         if(input.connected())inputConnectedSeen=true;
         ui.synchronizeScreen(client);
-        long now=System.nanoTime(),utc=System.currentTimeMillis();
-        if(movement!=null)movement.authority(client,now,!gate.suspended()&&input.connected()&&input.hostState()==1);
+        // Minecraft can run several catch-up ticks between the first render
+        // of a replacement player and the next ordinary readback poll.
+        if(respawnPublication.pending()&&lastReadbackId<captureId)pollReadbacks();
+        var replacement=respawnPublication.pending()?output.respawnPublication():null;
+        long published=output.lastPublishedAt(),now=System.nanoTime(),utc=System.currentTimeMillis();
+        var publication=respawnPublication.observe(replacement,published,now);
+        if(movement!=null)movement.authority(client,now,publication==HudRespawnPublication.State.ACTIVE&&!gate.suspended()&&input.connected()&&input.hostState()==1);
         if(input.connected()&&input.hostState()==1){
             if(!hiddenClientUnfocused(client))throw new IllegalStateException("Gameplay guest window is not hidden and unfocused");
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
-            if(now-output.lastPublishedAt()>250_000_000L)throw new IllegalStateException("Gameplay HUD publication stale");
+            if(publication==HudRespawnPublication.State.EXPIRED)throw new IllegalStateException("Gameplay HUD publication stale");
             if(!inputArmedSeen){
                 inputArmedSeen=true;controlsAt=now;
                 if(startupHint)LOG.info("MINECOME_CONTROLS_ACTIVE run={}",identity.run());
@@ -1107,7 +1115,7 @@ public final class GameplaySession {
                         audio.loseFocus(client);focusPauses++;
                         LOG.info("MINECOME_FOCUS_SUSPENDED run={} sequence={}",identity.run(),gate.sequence());
                     }else{
-                        if(movement!=null)movement.authority(client,System.nanoTime(),true);
+                        if(movement!=null)movement.authority(client,System.nanoTime(),!respawnPublication.pending());
                         if(blocks!=null)blocks.resumeInput(client);
                         audio.tick(client,movement==null?null:movement.surface());
                         focusResumes++;
@@ -1126,6 +1134,12 @@ public final class GameplaySession {
                         ui.apply(client,event);
                         deathExitReleased=true;
                     }
+                }else if(respawnPublication.suppress(event.capturedUtcMs())){
+                    // Validate and acknowledge edges in order. Only release old
+                    // state. Never route a stale click or key to the new player.
+                    if(event.kind()==2&&movement!=null&&GameplayMovementKeys.movement(event.code()))
+                        movement.event(client,event,System.nanoTime());
+                    if(event.kind()==5)ui.releaseRespawnButton(event.code());
                 }else if(respawn!=null&&respawn.waiting()){
                     // The old player's releases still retire physical keys.
                     // Respawn must not carry a held direction into a new life.
@@ -1540,6 +1554,7 @@ public final class GameplaySession {
         meta.addProperty("selected_slot",client.player.getInventory().selectedSlot);meta.addProperty("screen",client.currentScreen==null?0:1);
         meta.addProperty("screen_kind",client.currentScreen==null?"none":client.currentScreen.getClass().getSimpleName());
         meta.addProperty("captured_utc_ms",readback.captureUtc());meta.addProperty("world_id",save.id().toString());
+        if(respawnPublication.pending())meta.addProperty("respawn_frame_epoch",respawnPublication.epoch());
         if(rateProbe!=null&&nativeView.directionUtc()>0)meta.addProperty("rate_direction_utc",nativeView.directionUtc());
         meta.addProperty("gameplay",true);meta.addProperty("no_world_pixels",(!standalone||handsMode)&&suppressWorldPixels());
         if(!standalone||handsMode)meta.addProperty("hand_pixels",handsMode&&handFrameRendered);
@@ -1711,6 +1726,16 @@ public final class GameplaySession {
         e.addProperty("kcd_terrain_imported",attached&&!standalone);e.addProperty("kcd_movement_connected",attached&&!standalone&&inputArmedSeen);e.addProperty("host_command_typing_verified",false);
         if(motion!=null)e.add("movement",motion);
         if(respawn!=null)e.add("respawn",respawn.evidence());
+        if(respawnPublication.epoch()>0){
+            var publication=new JsonObject();
+            publication.addProperty("epoch",respawnPublication.epoch());
+            publication.addProperty("pending",respawnPublication.pending());
+            publication.addProperty("ticks_waiting",respawnPublication.waits());
+            publication.addProperty("ticks_without_fresh_frame",respawnPublication.lateWaits());
+            publication.addProperty("suppressed_events",respawnPublication.suppressed());
+            publication.addProperty("max_wait_ms",respawnPublication.maxWaitMs());
+            e.add("respawn_publication",publication);
+        }
         e.addProperty("travel_hint_frames",travelHintFrames);
         e.addProperty("waypoint_frames",waypointFrames);
         if(blocks!=null)e.add("blocks",blocks.evidence(client));

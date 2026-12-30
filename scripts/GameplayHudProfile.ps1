@@ -46,12 +46,13 @@ function Get-MineComeChatPredecessor([string]$Hash){
     if($Hash -ceq '54f0f248d9f41d81c68a48f6d93049f66388d397278f50ce8f3dd448c5ab69fa'){return 'pre-pick'}
     if($Hash -ceq '4c5ca5b3aa845d1014ee10248ba0046f681ad5e2532857d835e591bdb9dfccdd'){return 'pre-focus'}
     if($Hash -ceq 'f624096b8e7c27455d5300cd93d83589c3b3c5f4766bea6d0be3d13d2d4a850a'){return 'pre-recovery'}
-    throw 'Expected a frozen pre-pick, pre-focus or pre-recovery chat profile hash.'
+    if($Hash -ceq '5502c39b160f7c8a09ea8323d0f466a6445dff82c7c9989ecec615b19921cebb'){return 'pre-relaunch'}
+    throw 'Expected a frozen pre-pick, pre-focus, pre-recovery or pre-relaunch chat profile hash.'
 }
-function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery){
-    if($PrePick -or $PreFocus -or $PreRecovery){
-        if(!$Chat -or $Movement -or $Blocks -or ($PrePick -and $PreFocus) -or ($PreRecovery -and ($PrePick -or $PreFocus))){throw 'Select one frozen chat profile only.'}
-        $version=if($PrePick){'pre-pick'}elseif($PreFocus){'pre-focus'}else{'pre-recovery'}
+function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch){
+    if($PrePick -or $PreFocus -or $PreRecovery -or $PreRelaunch){
+        if(!$Chat -or $Movement -or $Blocks -or ([int][bool]$PrePick+[int][bool]$PreFocus+[int][bool]$PreRecovery+[int][bool]$PreRelaunch) -ne 1){throw 'Select one frozen chat profile only.'}
+        $version=if($PrePick){'pre-pick'}elseif($PreFocus){'pre-focus'}elseif($PreRecovery){'pre-recovery'}else{'pre-relaunch'}
         $path=Join-Path $script:mcGameplayRoot "config/hud-gameplay-chat-profile-v5-$version.json"
         if((Get-MineComeChatPredecessor (Get-MineComeGameplayHash $path)) -cne $version){throw "Expected the exact $version chat profile."}
         return $path
@@ -96,6 +97,9 @@ function Get-MineComeGameplayArmFiles([string]$Bin){
         if($f.Name -ceq 'MineComeHudCompositor.addon64'){continue}
         # Old repeat-controller evidence has unique names and is never loaded as an arm.
         if($f.Name -cmatch '^MineComeHudWalkingRepeat(?:\.ini)?\.[a-f0-9]{32}\.(cleanup\.ini|retired\.ini|verification\.json)$'){continue}
+        # A crash while archiving a receipt must not strand the next game.
+        # No per-run receipt has the exact activation or add-on filename.
+        if($f.Name -cmatch '\AMineComeHudGameplayChat\.ini\.[a-f0-9]{32}\.(?:retired\.ini(?:\.tmp)?|(?:verification\.json|cleanup\.ini)(?:\.[a-f0-9]{32}\.tmp)?)\z'){continue}
         $f
     }
 }
@@ -116,10 +120,10 @@ function Get-MineComeGameplayRevision($Profile){
     }
     return 6
 }
-function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery){
+function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch){
     $bundle=Resolve-MineComeGameplayPath $BundleDirectory -InRuntime;$m=Read-MineComeGameplayJson (Join-Path $bundle 'bundle.json')
     $inputProtocol=Get-MineComeGameplayInputProtocol $Profile
-    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick -PreFocus:$PreFocus -PreRecovery:$PreRecovery
+    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick -PreFocus:$PreFocus -PreRecovery:$PreRecovery -PreRelaunch:$PreRelaunch
     if($m.schema -ne 3 -or $m.kind -cne 'minecome_gameplay_hud_bundle_v3' -or $m.stream_protocol -ne 3 -or $m.ui_input_protocol -ne $inputProtocol -or $m.gameplay_keyboard_api -ne 5 -or
        $m.tools_only -ne $true -or $m.arm_config_relative_path -cne $Profile.arm_config_relative_path -or $m.profile_sha256 -cne (Get-MineComeGameplayHash $profilePath)){throw 'Gameplay bundle profile differs.'}
     if($m.selective_revision -ne (Get-MineComeGameplayRevision $Profile) -or $m.mouse_capture_api -ne 2 -or

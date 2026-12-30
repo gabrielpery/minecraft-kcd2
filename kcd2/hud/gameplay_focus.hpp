@@ -14,6 +14,21 @@ inline bool background_window(const WindowSnapshot &w) noexcept {
     return (w.checked&identity)==identity&&(w.failed&identity)==0&&(w.failed&background)!=0;
 }
 
+// ReShade 6.8.0, source/input.cpp is_key_down / is_key_released and
+// source/runtime_api.cpp. Press + release between render callbacks leaves
+// only the 0x08 release bit. Accept it once, after an observed, owned,
+// neutral sample. The ordinary down edge is still handled by KeyboardGate.
+class GameplayStopTap {
+public:
+    bool update(bool owned,bool down,bool released) noexcept {
+        const bool tap=neutral_&&owned&&!down&&released;
+        neutral_=owned&&!down&&!released;
+        return tap;
+    }
+private:
+    bool neutral_=false;
+};
+
 // Render and transport can both observe a loss. Only the transport thread
 // writes the ring, even when the minimized renderer stops running. Never
 // reset the ring, clock, ACK cursor or session deadline across Alt-Tab.
@@ -24,6 +39,14 @@ public:
     static constexpr Phase phase(Ticket value) noexcept {return static_cast<Phase>(value&3);}
     static constexpr Ticket generation(Ticket value) noexcept {return value&~Ticket{3};}
     Ticket snapshot() const noexcept {return state_.load(std::memory_order_acquire);}
+    // Called by the worker between streams, under the render lifetime lock.
+    // A delayed resume from the retired ring must never match a new ticket.
+    void reset_after_retirement() noexcept {
+        pause_sequence_=foreground_since_=0;
+        composed_.store(0,std::memory_order_release);
+        resumed_.store(0,std::memory_order_release);
+        state_.store(generation(snapshot())+4+active,std::memory_order_release);
+    }
     bool interrupt() noexcept {
         Ticket old=snapshot();
         while(phase(old)!=lost)

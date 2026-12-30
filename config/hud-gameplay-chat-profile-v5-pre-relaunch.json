@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "kind": "minecome_gameplay_chat_hud_profile_v5",
+  "ui_input_protocol": 6,
+  "selective_revision": 6,
+  "tools_exe_sha256": "a32d077e6b54e5cd0c5a5f3194f473779706ff266a711e4745ccdb598843340a",
+  "upstream_commit": "18deaa52de0c425a78b329e9cb3c497281cd00ec",
+  "build_receipt": "runtime/dependencies/reshade-selective-r6-6.8.0/evidence/20261227-184405-9be9fcd116054b6d942740b9d47f9943/verification.json",
+  "build_receipt_sha256": "b6c53a288468e0ee8889bee92d884acdf17bf661ff9b2c6f2c64bbcfcdea95b3",
+  "addon_source": "build/native/kcd2/hud/gameplay_chat/Release/MineComeHudCompositor.addon64",
+  "previous_bundle": "runtime/hud-compositor-walking-corridor-aimed-20261029",
+  "previous_manifest_sha256": "5d34a9ba8f0de0c3a277ad63c21bcc9eaa4df935a949f252f32b7515707346e7",
+  "previous_receipt_sha256": "663d5f79979b157546a193534377463ae77635849de2eb29847ace6ddf88b1ab",
+  "arm_config_relative_path": "minecome-hud/addons/MineComeHudGameplayChat.ini",
+  "files": [
+    {
+      "path": "dxgi.dll",
+      "bytes": 5721088,
+      "sha256": "f146df6e8c7e1c3eee082c1c97bcf54087a45d1959a175f8b6eb49d76aef9fff"
+    },
+    {
+      "path": "ReShade.ini",
+      "bytes": 263,
+      "sha256": "5b34cc314c711b9e02c17538a4cdd0eb44e7f110072cca95ae9e33a099ff9228"
+    },
+    {
+      "path": "MineComeHudPreset.ini",
+      "bytes": 82,
+      "sha256": "34aeb1df7cc2afa0e4024ddc105cb1b4a8423ad99f7867f43590d41e5532051a"
+    },
+    {
+      "path": "ReShade-LICENSE.txt",
+      "bytes": 259951,
+      "sha256": "06a0946fe81aa79712f4455886a501bc1d219384cf93d6728cbd3e2003a9bded"
+    },
+    {
+      "path": "minecome-hud/addons/MineComeHudCompositor.addon64",
+      "bytes": 546304,
+      "sha256": "1b851357a11856b666edf433b1557a0c8c5b19bfd3b2a7f2df6a21c61ac82553"
+    },
+    {
+      "path": "minecome-hud/shaders/MineComeHud.fx",
+      "bytes": 21716,
+      "sha256": "2341015fd5f11b5ba2e5b2ca1804ade47226feb45599672cafb7cfd7bb77b196"
+    }
+  ],
+  "shader_source": "build/native/kcd2/hud/gameplay_chat/Release/MineComeHud.fx"
+}
