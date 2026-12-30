@@ -1,5 +1,35 @@
 # MineCome progress — 2026-12-30
 
+## Projectile handoff and landing pixels
+
+The projectile I/O worker releases the mapping after signalling the host.
+It waits for the reply event or the existing bounded poll. Busy and empty
+reads are counted separately. The worker now checks each JSON document
+once, including batched arrows. It still checks every field, trajectory,
+grant and replay before publication. The file fallback retains its own
+repeat checks. Integer tokens accept exact values such as `1.0` and
+reject rounded fractions and underflow.
+
+Across three alternating pairs of 100 synthetic packets per case, median
+host processing fell from 2.13 to 0.86 ms for one clear ray and 6.96 to
+2.20 ms for three. These include both directions on the host. They exclude
+Minecraft, KCD2 and the actual transport.
+
+The first connected crossbow check hit scenery but its single capture
+had no qualifying world pixels. The revised check matches the owner and
+arrow UUID, observes the shake and requires real colour and depth in a
+frame captured after at least ten further server ticks. A fresh Survival
+run passed all six landing samples, the NPC shot, both rocket targets and
+all three Multishot impacts. The volley took 1.043 s. One 66.7 ms group
+response cost all three shafts a tick on segment five. The separate
+Piercing I and Harming II run reduced two KCD2 actors from 100 to 40 each
+and landed on scenery. It recorded two launch waits, one impact wait and
+zero waits over the next 13 traces. Neither run observed lock contention.
+Both resumed walking and saved. These checks use scripted input.
+
+Results and limits are in
+`runtime/evidence/flight-timing-20261230-1414/RESULTS.md`.
+
 ## Riding a minecart in KCD2
 
 A fresh two-game Survival check laid six blocks, including two powered

@@ -78,6 +78,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private boolean airSwingStarted,airSwingAnimated,drawAttackSuppressed;
     private HudReadback.Completed tridentFallback,volleyFrame;
     private boolean tridentOutside;
+    private long lastLandingProbe,settledUtc;
+    private int impactTick=-1,landingTicks;
+    private int landingFrames,visibleLandings;
     private boolean offhandDrinkUsing,offhandDrinkVerified;
     private boolean offhandShotVerified;
     private final List<Bolt> bolts=new CopyOnWriteArrayList<>();
@@ -341,7 +344,16 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     queueImage("scenery",tridentFallback);
                     tridentFallback=null;
                 }
-                sceneryVerified=true;sceneryProof=proof.deepCopy();if(!images.containsKey("scenery"))return;
+                if(!sceneryVerified){
+                    sceneryVerified=true;sceneryProof=proof.deepCopy();impactTick=s.tick();
+                }
+                // The last observed server tick can predate the collision by
+                // one poll. Require a fresh observation before counting ticks.
+                if(!tridentCheck&&settledUtc==0&&s.tick()-impactTick>=10){
+                    landingTicks=s.tick()-impactTick;
+                    settledUtc=System.currentTimeMillis();
+                }
+                if(!images.containsKey("scenery"))return;
                 if(!tridentCheck&&!readyToSwap(c))return;
                 point("scenery",c,s);
                 if(tridentCheck){openInventory(c,now);return;}
@@ -859,7 +871,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             case 2,21,51->nativeHitVerified?"hit":null;
             // A Loyalty trident has already left the world by the time its
             // return is verified. Capture its flight, then match the UUID.
-            case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified)?"scenery":null;
+            case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified&&
+                    (lastLandingProbe==0||System.nanoTime()-lastLandingProbe>=60_000_000L))?"scenery":null;
             case 34->bolts.size()==5&&volleyFrame==null&&volleyElapsed==0?"volley":null;
             case 40->rocketShot==null?null:"burst";
             case 3->ticks>=10?"inventory":null;
@@ -899,12 +912,39 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         }
         if(name.equals("scenery")){
             if(meta.get("projectile_render_count").getAsInt()<1)return;
-            if(tridentCheck&&!visibleTrident(meta,frame))return;
+            if(tridentCheck?!visibleTrident(meta,frame):!visibleLanding(meta,frame))return;
         }
         queueImage(name,frame);
     }
     private void queueImage(String name,HudReadback.Completed frame){
         if(queued.add(name)&&!queue.offer(new Frame(name,frame)))failure.compareAndSet(null,"Native combat capture queue full");
+    }
+    // At 40+ metres the cutout of a shaking arrow can slip between
+    // samples. Observe the actual impact and the settled shaft separately.
+    // A submission count, the previous shot and HUD-only pixels cannot pass.
+    private boolean visibleLanding(JsonObject meta,HudReadback.Completed frame){
+        if(sceneryProof==null||!sceneryVerified)return false;
+        var items=meta.getAsJsonArray("projectiles");
+        if(items==null||items.size()!=1||meta.get("projectiles_truncated").getAsBoolean()||
+                meta.get("player_pixels").getAsBoolean()||meta.get("rendered_world_blocks").getAsInt()!=0||
+                meta.get("dropped_item_render_count").getAsInt()!=0)return false;
+        var item=items.get(0).getAsJsonObject();
+        if(!item.get("type").getAsString().equals("minecraft:arrow")||
+                !item.get("owner").getAsString().equals(playerId.toString())||
+                !item.get("id").getAsString().replace("-","").equals(
+                        sceneryProof.getAsJsonObject("last_scenery").get("projectile").getAsString()))return false;
+        long now=System.nanoTime();
+        long stamp=meta.get("captured_utc_ms").getAsLong();
+        lastLandingProbe=now;
+        landingFrames++;
+        boolean visible=hasWorldDepth(frame);
+        if(visible)visibleLandings++;
+        // PersistentProjectileEntity.onBlockHit sets seven vanilla shake
+        // ticks. Only keep a visible, settled frame after those ticks.
+        if(settledUtc==0||stamp<=settledUtc)return false;
+        if(!visible&&stamp-settledUtc>550)
+            failure.compareAndSet(null,"Settled arrow has no world colour/depth ("+visibleLandings+"/"+landingFrames+" visible)");
+        return visible;
     }
     private boolean visibleTrident(JsonObject meta,HudReadback.Completed frame){
         var projectiles=meta.getAsJsonArray("projectiles");
@@ -920,13 +960,15 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(!outside&&tridentFallback!=null)return false;
         // The first frame can be entirely inside the near clipping plane.
         // Keep sampling until there is a visible world pixel with valid depth.
+        if(!hasWorldDepth(frame))return false;
+        if(!outside){tridentFallback=frame;return false;}
+        tridentFallback=null;tridentOutside=true;return true;
+    }
+    private static boolean hasWorldDepth(HudReadback.Completed frame){
         var layers=frame.layersBottomUp();int plane=HudPixels.byteSize(frame.width(),frame.height());
         var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){
-            float depth=raw.getFloat(plane*2+i);if(depth>0&&depth<1){
-                if(!outside){tridentFallback=frame;return false;}
-                tridentFallback=null;tridentOutside=true;return true;
-            }
+            float depth=raw.getFloat(plane*2+i);if(depth>0&&depth<1)return true;
         }
         return false;
     }
@@ -940,6 +982,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
     private void finish(MinecraftClient c,boolean passed,String why){if(finished)return;finished=true;try{release(c);combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;why=e.toString();}
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_native_combat_fixture_v1");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",why);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("scripted_guest_input",true);p.addProperty("synthetic_host",false);p.addProperty("physical_native_keys_verified",false);p.addProperty("position_writes_used",false);p.addProperty("velocity_writes_used",false);p.addProperty("camera_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);
+        p.addProperty("player_id",String.valueOf(playerId));
+        p.addProperty("landing_frames",landingFrames);p.addProperty("visible_landings",visibleLandings);
+        p.addProperty("landing_ticks",landingTicks);p.addProperty("settled_utc_ms",settledUtc);
         p.addProperty("trident_check",tridentCheck);
         p.addProperty("riptide_check",riptideCheck);if(riptideCheck)p.add("spin",spin.deepCopy());
         p.addProperty("air_swing_verified",airSwingStarted&&airSwingAnimated);
@@ -949,7 +994,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("piercing_check",piercingCheck);
         if(piercingCheck)p.add("piercing_targets",piercingTargets);
         if(usesCrossbow){
-            p.addProperty("player_id",String.valueOf(playerId));p.addProperty("multishot_verified",volleyVerified);
+            p.addProperty("multishot_verified",volleyVerified);
             p.addProperty("multishot_ms",volleyElapsed);
             var shotRocket=rocketShot;
             if(shotRocket!=null){
@@ -974,7 +1019,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             p.add("crossbow_bolts",projectiles);
         }
         if(tridentCheck){
-            p.addProperty("player_id",String.valueOf(playerId));p.addProperty("trident_return_verified",returnVerified);
+            p.addProperty("trident_return_verified",returnVerified);
             p.addProperty("loyalty_inventory_return_beside_sword",offhandShotVerified);
             p.addProperty("trident_outside_surface_pixels",tridentOutside);
             var records=new JsonArray();

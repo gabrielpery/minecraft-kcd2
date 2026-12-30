@@ -3,8 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Management.Automation;
+using static MineCome.Probes.SnapshotValue;
 namespace MineCome.Probes {
-    // Gameplay positions and camera snapshots use bounded JSON objects,
+    // Positions, projectiles and camera snapshots use bounded JSON objects,
     // finite numbers, Booleans and strings. Preserve the original types:
     // PowerShell must never coerce a quoted value into a control flag.
     static class SnapshotValue {
@@ -17,6 +18,65 @@ namespace MineCome.Probes {
             JsonValueKind.Number when item.TryGetDouble(out var d) && double.IsFinite(d) => d,
             _ => throw new FormatException("Invalid gameplay scalar.")
         };
+        internal static double Number(JsonElement value) {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))
+                throw new FormatException("Expected finite gameplay packet number.");
+            return n;
+        }
+        internal static long Integer(JsonElement value, long low, long high) {
+            // JSON accepts 1.0 and 1e0. Parse the token directly as an
+            // integer so a tiny nonzero value cannot round to a zero token,
+            // or a fractional sequence to its adjacent integer.
+            if (value.ValueKind != JsonValueKind.Number ||
+                (!value.TryGetInt64(out var n) && !long.TryParse(value.GetRawText(),
+                    System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out n)) ||
+                n < low || n > high)
+                throw new FormatException("Invalid gameplay packet integer.");
+            return n;
+        }
+        internal static string Text(JsonElement value) {
+            if (value.ValueKind != JsonValueKind.String) throw new FormatException("Expected gameplay packet string.");
+            return value.GetString();
+        }
+        internal static bool Flag(JsonElement value) => value.ValueKind switch {
+            JsonValueKind.True => true, JsonValueKind.False => false,
+            _ => throw new FormatException("Expected gameplay packet Boolean.")
+        };
+        internal static object Property(PSObject value, string name) {
+            object member = value.Properties[name]?.Value;
+            return member is PSObject wrapped ? wrapped.BaseObject : member;
+        }
+        internal static double HostNumber(PSObject value, string name) {
+            object member = Property(value, name);
+            if (member is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal) {
+                double n = Convert.ToDouble(member, System.Globalization.CultureInfo.InvariantCulture);
+                if (double.IsFinite(n)) return n;
+            }
+            throw new FormatException("Expected finite host number for " + name + ".");
+        }
+        // A duplicate escaped property must fail before PowerShell can fold it.
+        internal static int Count(JsonElement element) {
+            if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay packet object.");
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject())
+                if (!fields.Add(property.Name)) throw new FormatException("Gameplay packet contains duplicate fields.");
+            return fields.Count;
+        }
+        internal static (double X, double Y, double Z) Point(JsonElement point) {
+            if (Count(point) != 3) throw new FormatException("Gameplay position fields differ.");
+            return (Number(point.GetProperty("x")), Number(point.GetProperty("y")), Number(point.GetProperty("z")));
+        }
+        internal static void CheckIdentity(JsonElement root, PSObject identity, string kind) {
+            Integer(root.GetProperty("schema"), 1, 1);
+            if (Text(root.GetProperty("kind")) != kind ||
+                Text(root.GetProperty("run")) != Property(identity, "Run") as string ||
+                Text(root.GetProperty("world_id")) != Property(identity, "WorldId") as string ||
+                Integer(root.GetProperty("target_pid"), 1, int.MaxValue) != HostNumber(identity, "Pid") ||
+                Text(root.GetProperty("target_start_filetime")) != Property(identity, "Start") as string ||
+                Text(root.GetProperty("patch_run")) != Property(identity, "PatchRun") as string ||
+                Text(root.GetProperty("patch_sha256")) != Property(identity, "PatchHash") as string)
+                throw new FormatException("Gameplay packet identity differs.");
+        }
     }
     public sealed class CameraGeometry {
         // Cache only immutable local box extents. The camera origin, pose,
@@ -103,60 +163,6 @@ namespace MineCome.Probes {
             }
             return Utf8.GetString(bytes.Slice(0, used));
         }
-        static double Number(JsonElement value) {
-            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var n) || !double.IsFinite(n))
-                throw new FormatException("Expected finite gameplay pose number.");
-            return n;
-        }
-        static long Integer(JsonElement value, long low, long high) {
-            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var n) ||
-                n < low || n > high || n != decimal.Truncate(n))
-                throw new FormatException("Invalid gameplay pose integer.");
-            return (long)n;
-        }
-        static string Text(JsonElement value) {
-            if (value.ValueKind != JsonValueKind.String) throw new FormatException("Expected gameplay pose string.");
-            return value.GetString();
-        }
-        static bool Flag(JsonElement value) => value.ValueKind switch {
-            JsonValueKind.True => true, JsonValueKind.False => false,
-            _ => throw new FormatException("Expected gameplay pose Boolean.")
-        };
-        static object Property(PSObject value, string name) {
-            object member = value.Properties[name]?.Value;
-            return member is PSObject wrapped ? wrapped.BaseObject : member;
-        }
-        static double HostNumber(PSObject value, string name) {
-            object member = Property(value, name);
-            if (member is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal) {
-                double n = Convert.ToDouble(member, System.Globalization.CultureInfo.InvariantCulture);
-                if (double.IsFinite(n)) return n;
-            }
-            throw new FormatException("Expected finite host number for " + name + ".");
-        }
-        // A duplicate escaped property must fail before PowerShell can fold it.
-        static int Count(JsonElement element) {
-            if (element.ValueKind != JsonValueKind.Object) throw new FormatException("Expected gameplay pose object.");
-            var fields = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var property in element.EnumerateObject())
-                if (!fields.Add(property.Name)) throw new FormatException("Gameplay pose contains duplicate fields.");
-            return fields.Count;
-        }
-        static (double X, double Y, double Z) Point(JsonElement point) {
-            if (Count(point) != 3) throw new FormatException("Gameplay position fields differ.");
-            return (Number(point.GetProperty("x")), Number(point.GetProperty("y")), Number(point.GetProperty("z")));
-        }
-        static void CheckIdentity(JsonElement root, PSObject identity) {
-            Integer(root.GetProperty("schema"), 1, 1);
-            if (Text(root.GetProperty("kind")) != "minecome_gameplay_pose_v1" ||
-                Text(root.GetProperty("run")) != Property(identity, "Run") as string ||
-                Text(root.GetProperty("world_id")) != Property(identity, "WorldId") as string ||
-                Integer(root.GetProperty("target_pid"), 1, int.MaxValue) != HostNumber(identity, "Pid") ||
-                Text(root.GetProperty("target_start_filetime")) != Property(identity, "Start") as string ||
-                Text(root.GetProperty("patch_run")) != Property(identity, "PatchRun") as string ||
-                Text(root.GetProperty("patch_sha256")) != Property(identity, "PatchHash") as string)
-                throw new FormatException("Gameplay pose identity differs.");
-        }
         static CameraGeometry CheckCamera(JsonElement camera, PSObject identity, double x, double y,
                 CameraGeometry previous) {
             if (Count(camera) != 4) throw new FormatException("Gameplay camera collision fields differ.");
@@ -198,7 +204,7 @@ namespace MineCome.Probes {
             using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 6 });
             var root = document.RootElement;
             int fields = Count(root), expected = 12;
-            CheckIdentity(root, identity);
+            CheckIdentity(root, identity, "minecome_gameplay_pose_v1");
             var pos = Point(root.GetProperty("position"));
             long sequence = Integer(root.GetProperty("seq"), 1, 10000000);
             long utc = Integer(root.GetProperty("utc_ms"), 1, now + 50);
@@ -285,6 +291,119 @@ namespace MineCome.Probes {
             if (!hasGlide) result.Properties.Add(new PSNoteProperty("gliding", false));
             if (!hasHeight) result.Properties.Add(new PSNoteProperty("eyeHeight", 1.62));
             return result;
+        }
+    }
+    // The projectile lane uses the same exact-name and scalar rules as
+    // movement. Parse once per transport packet, including an entire volley.
+    // Only an exact, validated shape is projected into a detached PSObject.
+    public static class GameplayProjectileFields {
+        static (double X, double Y, double Z) Position(JsonElement node) {
+            var p = Point(node);
+            if (Math.Abs(p.X) >= 10000000 || Math.Abs(p.Y) >= 10000000 || Math.Abs(p.Z) >= 10000000)
+                throw new FormatException("Projectile point invalid.");
+            return p;
+        }
+        static string Projectile(JsonElement field) {
+            string id = Text(field);
+            if (id.Length != 32) throw new FormatException("Projectile ID length differs.");
+            foreach (char c in id)
+                if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+                    throw new FormatException("Invalid projectile ID.");
+            return id;
+        }
+        static object Copy(JsonElement node) {
+            if (node.ValueKind == JsonValueKind.Array) {
+                var array = new object[node.GetArrayLength()];
+                int i = 0;
+                foreach (var item in node.EnumerateArray()) array[i++] = Copy(item);
+                return array;
+            }
+            if (node.ValueKind != JsonValueKind.Object) return Scalar(node);
+            var result = new PSObject();
+            foreach (var entry in node.EnumerateObject())
+                result.Properties.Add(new PSNoteProperty(entry.Name, Copy(entry.Value)));
+            return result;
+        }
+        static long Damage(JsonElement node, bool direct, bool target = false) {
+            var actor = Integer(node.GetProperty("actor_token"), direct ? 1 : 0, direct ? 10000000 : 0);
+            var damage = Number(node.GetProperty("damage_mc"));
+            var fraction = Number(node.GetProperty("damage_fraction"));
+            // Minecraft serializes Piercing damage as a float and its fraction as a double.
+            if (direct ? damage <= 0 || damage > 1000 || fraction <= 0 || fraction > 50 ||
+                    Math.Abs(damage / 20 - fraction) > (target ? 1e-7 * fraction : .00001)
+                : damage != 0 || fraction != 0)
+                throw new FormatException("Projectile damage fields differ.");
+            return actor;
+        }
+        public static PSObject Read(string json, PSObject identity, long now) {
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
+            return ReadMember(document.RootElement, identity, now);
+        }
+        public static PSObject ReadMember(JsonElement root, PSObject identity, long now) {
+            if (Count(root) != 11) throw new FormatException("Projectile envelope fields differ.");
+            CheckIdentity(root, identity, "minecome_gameplay_projectiles_guest_v1");
+            Integer(root.GetProperty("seq"), 1, 10000000);
+            Integer(root.GetProperty("utc_ms"), 1, checked(now + 50));
+            var r = root.GetProperty("request");
+            int fields = Count(r), expected = 8;
+            bool trace = Text(r.GetProperty("operation")) switch {
+                "trace" => true, "impact" => false,
+                _ => throw new FormatException("Invalid projectile operation.")
+            };
+            string id = Projectile(r.GetProperty("projectile"));
+            long segment = Integer(r.GetProperty("segment"), 1, 4096);
+            var a = Position(r.GetProperty("from"));
+            var b = Position(r.GetProperty("to"));
+            double x = b.X - a.X, y = b.Y - a.Y, z = b.Z - a.Z;
+            double lengthSquared = x*x + y*y + z*z;
+            if (lengthSquared <= 0 || lengthSquared > 16.000001)
+                throw new FormatException("Projectile segment length invalid.");
+
+            bool piercing = false;
+            if (r.TryGetProperty("profile", out var name)) {
+                expected++;
+                var profile = Text(name);
+                piercing = profile is "pierce1" or "pierce2" or "pierce3" or "pierce4";
+                if (piercing) {
+                    if (!trace) {
+                        expected++;
+                        var targets = r.GetProperty("targets");
+                        int count = targets.GetArrayLength();
+                        if (count < 1 || count > 1 + (profile[6] - '0'))
+                            throw new FormatException("Invalid Piercing target count.");
+                        var seen = new HashSet<long>();
+                        foreach (var target in targets.EnumerateArray())
+                            if (Count(target) != 3 || !seen.Add(Damage(target, true, true)))
+                                throw new FormatException("Invalid or repeated Piercing target.");
+                    }
+                } else if (!trace) {
+                    throw new FormatException("Profile cannot send a direct impact.");
+                } else if (profile == "rocket") {
+                    // Yarn 1.21.1+build.3 CrossbowItem.getSpeed/shoot/createArrowEntity and
+                    // FireworkRocketEntity.tick (runtime/evidence/latency-20261229).
+                    // Full proposed 1.6 m step before clipping.
+                    if (lengthSquared < 1.45*1.45 - 1e-8 || lengthSquared > 1.75*1.75 + 1e-8)
+                        throw new FormatException("Crossbow rocket step outside speed bounds.");
+                } else if (profile is "throw" or "experience" or "potion") {
+                    if (r.TryGetProperty("motion", out var motion)) {
+                        expected++;
+                        var m = Position(motion);
+                        if (segment != 1 || m.X*m.X + m.Y*m.Y > .160000001 || Math.Abs(m.Z) > .65)
+                            throw new FormatException("Invalid projectile launch motion.");
+                    }
+                } else throw new FormatException("Invalid projectile trace profile.");
+            }
+            Damage(r, !trace && !piercing);
+            if (r.TryGetProperty("retired", out var retired)) {
+                expected++;
+                if (!trace || segment != 1 || retired.GetArrayLength() is < 1 or > 16)
+                    throw new FormatException("Expected a bounded retirement list on launch.");
+                var seen = new HashSet<string>(StringComparer.Ordinal) { id };
+                foreach (var old in retired.EnumerateArray())
+                    if (!seen.Add(Projectile(old))) throw new FormatException("Invalid retired projectile ID.");
+            }
+            if (fields != expected) throw new FormatException("Projectile request fields differ.");
+            return (PSObject)Copy(root);
         }
     }
     // A SaveXML reply can be mid-write. Parse the bounded document with

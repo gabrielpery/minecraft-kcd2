@@ -3695,12 +3695,16 @@ for the last three arrows so that each flies multiple ticks before impact.
 The current two-game `-CrossbowCheck` also exercises
 [Quick Charge III and Multishot I](PROGRESS.md#multishot-and-hand-changes).
 It fires a main-hand bolt at an NPC, loads and fires a single-star
-rocket at a second NPC, then uses the Play swap action to fire
+rocket at a pair of NPCs, then uses the Play swap action to fire
 an offhand bolt at scenery. A second swap returns the original weapon to
 the main hand with its ammunition and wear accounted for. The
 three-arrow volley must then land on native scenery.
 It checks each projectile's identity, the rendered volley, ammunition,
-wear and Survival pickup eligibility. The check supplies gameplay input
+wear and Survival pickup eligibility. The offhand shot must match the
+player and arrow UUID, register a native contact and produce visible
+colour and depth after the shaft settles. See the [timing
+results](PROGRESS.md#projectile-handoff-and-landing-pixels).
+The check supplies gameplay input
 directly. It does not measure physical mouse timing.
 
 Enchanted item snapshots compare serialized registry keys across client and

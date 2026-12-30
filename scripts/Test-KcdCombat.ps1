@@ -383,7 +383,9 @@ elseif($ProjectileCheck){
  $projectileType=if($TridentCheck){'minecraft:trident'}else{'minecraft:arrow'}
  if($sceneProjectiles.Count -ne 1 -or $sceneCapture.metadata.projectile_render_count -ne 1 -or $sceneCapture.metadata.projectiles_truncated -or
   $sceneProjectiles[0].id.Replace('-','') -cne $f.scenery_proof.last_scenery.projectile -or $sceneProjectiles[0].type -cne $projectileType -or
-  ($TridentCheck -and $sceneProjectiles[0].owner -cne $f.player_id) -or
+  $sceneProjectiles[0].owner -cne $f.player_id -or
+  (!$TridentCheck -and ($f.landing_ticks -lt 10 -or $f.settled_utc_ms -le 0 -or $sceneCapture.metadata.captured_utc_ms -le $f.settled_utc_ms -or
+   $f.landing_frames -lt 1 -or $f.visible_landings -lt 1 -or $f.visible_landings -gt $f.landing_frames)) -or
   $sceneCapture.metadata.player_pixels -or $sceneCapture.metadata.rendered_world_blocks -ne 0 -or $sceneCapture.metadata.dropped_item_render_count -ne 0){throw 'Native scenery frame must isolate the contacted projectile.'}
  if($sceneCapture.world_file -cne 'native-combat-scenery-world.png' -or $sceneCapture.world_pixels -lt 1 -or $sceneCapture.world_depth_pixels -lt 1 -or $sceneCapture.metadata.projectile_render_count -lt 1 -or
   (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery projectile capture/depth proof differs.'}

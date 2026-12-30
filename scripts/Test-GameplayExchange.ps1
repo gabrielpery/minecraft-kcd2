@@ -133,6 +133,7 @@ public class FlightExercise {
   $mutex.ReleaseMutex();$locked=$false
   Wait-Checkpoint 'read-busy'
   if($null -ne $exchange.ReadProjectile()){throw 'Host consumed a locked request.'}
+  if($exchange.Counters().projectile_busy -ne 1 -or $exchange.Counters().projectile_empty -ne 1){throw 'Busy reads were conflated with empty polls.'}
   Wait-Checkpoint 'first'
   if($exchange.ReadProjectile() -cne ('Å🚀'+'a'*8186) -or $null -ne $exchange.ReadProjectile()){throw 'Initial request changed or replayed.'}
   Expect-Refusal { $exchange.PublishProjectile(2,'bad') }
@@ -170,6 +171,7 @@ public class FlightExercise {
   if([IO.File]::Exists($requestFile) -or [IO.File]::Exists($replyFile)){throw 'Exchange wrote gameplay files early.'}
   $stats=$exchange.Counters()
   if($stats.projectile_requests -ne 3 -or $stats.projectile_replies -ne 2 -or $stats.received -or $stats.published){throw 'Projectile counters differ.'}
+  if($stats.projectile_busy -ne 1 -or $stats.projectile_empty -ne 3){throw 'Projectile read diagnostics differ.'}
   $exchange.SaveProjectiles($requestFile,$replyFile)
   Expect-Refusal { $exchange.SaveProjectiles($requestFile,$replyFile) } ([IO.IOException])
   if([IO.File]::ReadAllText($requestFile) -cne 'pending' -or [IO.File]::ReadAllText($replyFile) -cne 'reply-2'){throw 'Shutdown archive differed.'}

@@ -7,6 +7,11 @@ is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Projectile timing](PROGRESS.md#projectile-handoff-and-landing-pixels)
+passed the connected crossbow and Piercing checks. One delayed
+Multishot response still held a whole group for a tick. See
+`runtime/evidence/flight-timing-20261230-1414/RESULTS.md`.
+
 [Connected minecart travel](PROGRESS.md#riding-a-minecart-in-kcd2)
 passed. The two-game test checks boarding, a 3.01 m powered ride,
 dismount, camera and resumed walking. See

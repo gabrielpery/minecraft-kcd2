@@ -444,10 +444,20 @@ function Test-MappedProjectileCommands{
         $group.Replace('2'*32,'1'*32),
         $group.Replace('"seq":4','"seq":5'),
         $group.Replace('"seq":4','"seq":4,"seq":4'),
+        $group.Replace('"seq":4','"s\u0065q":4,"seq":4'),
+        $group.Replace('"seq":4','"seq":4.000000000000001'),
+        $group.Replace('"segment":1','"s\u0065gment":1,"segment":1'),
+        $group.Replace('"actor_token":0','"actor_token":1e-50'),
+        $group.Replace('"actor_token":0','"actor_token":1e-400'),
+        $group.Replace('"actor_token":0','"actor_token":false'),
+        $group.Replace('"x":120.0','"x":120.0,"X":120.0'),
+        $group.Replace('"x":120.0','"\u0078":120.0,"x":120.0'),
+        $group.Replace('"x":120.0','"x":1e300'),
         $group.Replace('"segment":1','"segment":2'),
         $group.Replace('"actor_token":0','"profile":"throw","actor_token":0'),
         $group.Replace('"operation":"trace"','"operation":"impact"')
     )){
+        Require (!$bad.Equals($group)) 'Volley fixture substitution did not take effect.'
         $channel.Next=$bad;Refuses {Get-GameplayProjectileCommands $shots ($now+7)}
         Require ($shots.Requests -eq 1 -and $shots.Trajectories.Count -eq 1 -and !$shots.Pending) 'Partial volley was accepted.'
     }
@@ -471,6 +481,14 @@ function Test-MappedProjectileCommands{
     Require ($channel.Sequence -eq 2 -and $published.Count -eq 3 -and ($published.seq -join ',') -ceq '2,3,4' -and
         $shots.TraceGrants.Count -eq 1 -and $shots.TraceGrants.ContainsKey('0'*32) -and $shots.Trajectories['1'*32].Next -eq 2 -and
         !$shots.Trajectories['2'*32].Open -and $shots.Actors -eq 1 -and $shots.Scenery -eq 1 -and !$shots.Pending) 'Unexpected grant or missing member of acknowledged volley.'
+    Require ($shots.LastReply.seq -eq 4 -and $shots.LastScenery.seq -eq 4) 'Volley omitted the final receipt.'
+    $shots.LastReply.reply.normal.y=.5
+    Require ($shots.LastScenery.reply.normal.y -eq -1) 'Scenery snapshot shares mutable state with last reply.'
+    $reply.replies[1].contact.x+=.001
+    Refuses {Accept-GameplayCombatReceipt $combat $reply ($now+12)}
+    $reply.replies[1].contact.x-=.001
+    Accept-GameplayCombatReceipt $combat $reply ($now+12)
+    Require ($shots.Traces -eq 4 -and $shots.TraceGrants.Count -eq 1) 'Replaying a volley changed its effect.'
     $next=$packets[0];$next.seq=5;$next.utc_ms=$now+13
     $next.request.operation='impact';$next.request.actor_token=1;$next.request.damage_mc=1.;$next.request.damage_fraction=.05
     $channel.Next=$next|ConvertTo-Json -Depth 8 -Compress;$channel.Reply=$null
@@ -504,6 +522,29 @@ try{
  $preflight=@(Initialize-GameplayProjectileCodec;Initialize-GameplayProjectileCodec -IncludeVolley)
  Require ($preflight.Count -eq 0 -and @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq $entryFiles.Count) 'Projectile codec setup produced a command or wrote a file.'
  Write-Request;$parsed=Read-GameplayProjectileRequest $file $id $now;Require ($parsed.request.projectile -ceq $request.projectile) 'Projectile identity changed.'
+ $basePacket=$document|ConvertTo-Json -Depth 8 -Compress
+ # Exercise order independence, valid escaped keys and the numeric boundary
+ # used by Java snapshots. No JsonElement may escape its document lifetime.
+ $escaped=$basePacket.Replace('"segment":1','"s\u0065gment":1.0').Replace('"actor_token":0','"actor_token":0e0')
+ $clean=ConvertFrom-GameplayProjectileRequest $escaped $id ($now-50)
+ Require ($clean.request.segment -eq 1 -and $clean.request.actor_token -eq 0 -and $clean.request.from.z -eq 57.6) 'Valid numeric/escaped fields or detached point lost.'
+ foreach($bad in @(
+     $basePacket.Replace('"schema":1','"schema":1,"schem\u0061":1'),
+     $basePacket.Replace('"actor_token":0','"actor_token":1e-50'),
+     $basePacket.Replace('"damage_mc":0.0','"damage_mc":1e999'),
+     $basePacket.Replace('"segment":1','"segment":1.00000000000000001'),
+     $basePacket.Replace('"actor_token":0','"actor_token":1e-400'),
+     $basePacket.Replace('"segment":1','"segment":1.000000000000000000000000000001'),
+     $basePacket.Replace('"x":120.0','"x":120.0,"\u0078":120.0'),
+     $basePacket.Replace('"y":2043.0','"y":2043.0,"X":120.0'),
+     $basePacket.Replace('"y":2043.0','"y":[2043.0]'),
+     $basePacket.Replace('"x":120.0','"x":10000000'),
+     $basePacket.Replace('"y":2043.0','"y":2040'),
+     $basePacket.Replace('"request":','"request":null,"request":')
+ )){
+     Require (!$bad.Equals($basePacket)) 'Packet fixture substitution did not take effect.'
+     Refuses {ConvertFrom-GameplayProjectileRequest $bad $id $now}
+ }
  foreach($field in @('schema','target_pid','seq','utc_ms')){$original=$document[$field];$document[$field]=[string]$original;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$document[$field]=$original}
  foreach($field in @('segment','actor_token','damage_mc','damage_fraction')){$original=$request[$field];$request[$field]=[string]$original;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$request[$field]=$original}
  foreach($field in @('run','world_id','target_start_filetime','patch_run','patch_sha256')){$original=$document[$field];$document[$field]='wrong';Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$document[$field]=$original}

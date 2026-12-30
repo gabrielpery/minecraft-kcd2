@@ -1,6 +1,9 @@
 #Requires -Version 7.3
 # Separate immutable projectile requests on the existing guarded combat worker.
-# GameplayCombatHost.ps1 supplies strict number/JSON checks and atomic publication.
+# GameplayCombatHost.ps1 supplies receipt checks and atomic publication.
+if(-not ('MineCome.Probes.GameplayProjectileFields' -as [type])){
+    Add-Type -Path (Join-Path $PSScriptRoot 'GameplayBridgeFiles.cs')
+}
 function Assert-GameplayProjectilePoint($Point){
     Assert-GameplayCombatKeys $Point @('x','y','z')
     foreach($axis in @('x','y','z')){if(-not(Test-GameplayCombatNumber $Point.$axis) -or [Math]::Abs($Point.$axis) -ge 10000000){throw 'Projectile point invalid.'}}
@@ -11,79 +14,7 @@ function Read-GameplayProjectileRequest([string]$Path,$Identity,[long]$Now){
     ConvertFrom-GameplayProjectileRequest $json $Identity $Now
 }
 function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$Now){
-    $doc=[Text.Json.JsonDocument]::Parse($json)
-    try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
-    $v=$json|ConvertFrom-Json -Depth 8 -NoEnumerate
-    Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','request')
-    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -isnot [string] -or !$v.kind.Equals('minecome_gameplay_projectiles_guest_v1') -or
-        $v.run -isnot [string] -or !$v.run.Equals($Identity.Run) -or $v.world_id -isnot [string] -or !$v.world_id.Equals($Identity.WorldId) -or
-        -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_pid -ne $Identity.Pid -or $v.target_start_filetime -isnot [string] -or !$v.target_start_filetime.Equals($Identity.Start) -or
-        $v.patch_run -isnot [string] -or !$v.patch_run.Equals($Identity.PatchRun) -or $v.patch_sha256 -isnot [string] -or !$v.patch_sha256.Equals($Identity.PatchHash)){throw 'Projectile request identity differs.'}
-    if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50))){throw 'Projectile request clock/sequence invalid.'}
-    $r=$v.request;$keys=@('operation','projectile','segment','from','to','actor_token','damage_mc','damage_fraction')
-    # These strings reach Lua. Avoid culture-sensitive equality (which can
-    # ignore embedded NULs) and the newline exception of the regex $ anchor.
-    if($r.operation -isnot [string] -or $r.operation -cnotmatch '\A(?:trace|impact)\z'){throw 'Invalid projectile operation.'}
-    $piercing=$false;$rocket=$false
-    if($r.PSObject.Properties['profile']){
-        $keys+='profile'
-        if($r.profile -isnot [string]){throw 'Invalid projectile profile.'}
-        $piercing=$r.profile -cmatch '\Apierce[1-4]\z'
-        $rocket=$r.profile.Equals('rocket')
-        if($piercing){
-            if($r.operation -ceq 'impact'){$keys+='targets'}
-        }elseif($rocket){
-            if(!$r.operation.Equals('trace')){throw 'Firework rockets cannot send direct impacts.'}
-        }elseif($r.profile -cnotmatch '\A(?:throw|experience|potion)\z' -or !$r.operation.Equals('trace')){
-            throw 'Invalid projectile trace profile.'
-        }elseif($r.PSObject.Properties['motion']){
-            $keys+='motion'
-            if(!(Test-GameplayCombatInteger $r.segment 1 1)){throw 'Only a profiled launch may supply player motion.'}
-            $m=$r.motion;Assert-GameplayProjectilePoint $m
-            if($m.x*$m.x+$m.y*$m.y -gt .160000001 -or [Math]::Abs($m.z) -gt .65){throw 'Projectile launch motion exceeds bounds.'}
-        }
-    }
-    if($r.PSObject.Properties['retired']){
-        $keys+='retired'
-        if($r.retired -isnot [Array] -or $r.retired.Count -notin (1..16) -or
-           $r.operation -isnot [string] -or !$r.operation.Equals('trace') -or
-           !(Test-GameplayCombatInteger $r.segment 1 1)){throw 'Expected a bounded retirement list on launch.'}
-        $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach($old in $r.retired){
-            if($old -isnot [string] -or $old -cnotmatch '\A[0-9a-f]{32}\z' -or $old.Equals($r.projectile) -or !$seen.Add($old)){
-                throw 'Invalid retired projectile ID.'
-            }
-        }
-    }
-    Assert-GameplayCombatKeys $r $keys
-    if($r.projectile -isnot [string] -or $r.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or
-        -not(Test-GameplayCombatInteger $r.segment 1 4096) -or -not(Test-GameplayCombatToken $r.actor_token 0) -or
-        -not(Test-GameplayCombatNumber $r.damage_mc) -or $r.damage_mc -lt 0 -or $r.damage_mc -gt 1000 -or
-        -not(Test-GameplayCombatNumber $r.damage_fraction) -or $r.damage_fraction -lt 0 -or $r.damage_fraction -gt 50 -or
-        [Math]::Abs($r.damage_mc/20-$r.damage_fraction) -gt .00001){throw 'Projectile request payload invalid.'}
-    Assert-GameplayProjectilePoint $r.from;Assert-GameplayProjectilePoint $r.to
-    $lengthSquared=0.;foreach($axis in @('x','y','z')){$d=$r.to.$axis-$r.from.$axis;$lengthSquared+=$d*$d}
-    if($lengthSquared -le 0 -or $lengthSquared -gt 16.000001){throw 'Projectile segment length invalid.'}
-    # Yarn 1.21.1+build.3 CrossbowItem.getSpeed/shoot/createArrowEntity
-    # and FireworkRocketEntity.tick (runtime/evidence/latency-20261229).
-    # The request always contains the full proposed 1.6 m step, before clipping.
-    if($rocket -and ($lengthSquared -lt 1.45*1.45-1e-8 -or $lengthSquared -gt 1.75*1.75+1e-8)){throw 'Crossbow rocket step outside speed bounds.'}
-    if($r.operation -ceq 'trace' -or $piercing){
-        if($r.actor_token -ne 0 -or $r.damage_mc -ne 0 -or $r.damage_fraction -ne 0){throw 'Unexpected single-target projectile damage.'}
-    }elseif($r.actor_token -lt 1 -or $r.damage_mc -le 0 -or $r.damage_fraction -le 0){throw 'Projectile impact payload missing.'}
-    if($piercing -and $r.operation -ceq 'impact'){
-        if($r.targets -isnot [Array] -or !$r.targets.Count -or $r.targets.Count -gt 1+[int]$r.profile.Substring(6)){throw 'Invalid Piercing target count.'}
-        $seen=[Collections.Generic.HashSet[long]]::new()
-        foreach($target in $r.targets){
-            Assert-GameplayCombatKeys $target @('actor_token','damage_mc','damage_fraction')
-            # Minecraft serializes damage as a float and its fraction as a double.
-            if(!(Test-GameplayCombatToken $target.actor_token) -or !$seen.Add([long]$target.actor_token) -or
-               !(Test-GameplayCombatNumber $target.damage_mc) -or $target.damage_mc -le 0 -or $target.damage_mc -gt 1000 -or
-               !(Test-GameplayCombatNumber $target.damage_fraction) -or $target.damage_fraction -le 0 -or $target.damage_fraction -gt 50 -or
-               [Math]::Abs($target.damage_mc/20-$target.damage_fraction) -gt 1e-7*$target.damage_fraction){throw 'Invalid Piercing target damage.'}
-        }
-    }
-    return $v
+    [MineCome.Probes.GameplayProjectileFields]::Read($json,$Identity,$Now)
 }
 # PowerShell binds nested JSON fields and numeric call sites on first use.
 # Do this once on the gameplay worker before acquiring any native session.
@@ -215,7 +146,7 @@ function ConvertTo-GameplayVolleyCommand($State,[string]$Text,[long]$Now){
     try{
         if($doc.RootElement.GetArrayLength() -notin 2,3){throw 'Invalid projectile volley size.'}
         foreach($part in $doc.RootElement.EnumerateArray()){
-            $v=ConvertFrom-GameplayProjectileRequest ($part.GetRawText()) $State.Identity $Now
+            $v=[MineCome.Probes.GameplayProjectileFields]::ReadMember($part,$State.Identity,$Now)
             $r=$v.request
             if($v.seq -ne $seq+$packets.Count -or $v.utc_ms -lt $State.LastUtcMs -or $Now-$v.utc_ms -gt 500 -or
                ($packets.Count -and $v.utc_ms -ne $packets[0].utc_ms) -or !$seen.Add($r.projectile) -or
@@ -250,7 +181,9 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
     # Unlike an unchanged file, every mapped generation must be one fresh
     # command. Reject a duplicated envelope even if the bytes are identical.
     if($State.Exchange -and $v.seq -ne $State.LastSequence+1){throw 'Mapped projectile envelope sequence differs.'}
-    $canonical=$v|ConvertTo-Json -Depth 8 -Compress
+    # Mapped messages must advance exactly once and cannot replay. The file
+    # path alone needs a canonical form for repeat checks across rewrites.
+    $canonical=if($State.Exchange){''}else{$v|ConvertTo-Json -Depth 8 -Compress}
     if($v.seq -lt $State.LastSequence -or $v.utc_ms -lt $State.LastUtcMs -or ($v.seq -eq $State.LastSequence -and !$canonical.Equals($State.LastCanonical))){throw 'Projectile request changed or regressed.'}
     if($v.seq -eq $State.LastSequence){return ''}
     if($State.Pending -or $v.seq -ne $State.LastSequence+1){throw 'Projectile request advanced before acknowledgement or skipped a sequence.'}
@@ -313,7 +246,9 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
     $State.LastPacket=New-GameplayCombatPacket $text $v
     $run=$State.Identity.Run
     if($r.operation -ceq 'trace'){
-        $values=@($v.seq,$r.segment,$r.from.x,$r.from.y,$r.from.z,$r.to.x,$r.to.y,$r.to.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
+        $arguments=[string]::Format([Globalization.CultureInfo]::InvariantCulture,
+            '{0},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R}',[long]$r.segment,
+            [double]$r.from.x,[double]$r.from.y,[double]$r.from.z,[double]$r.to.x,[double]$r.to.y,[double]$r.to.z)
         $suffix=if($traceProfile){",'$traceProfile'"}else{''}
         if($r.PSObject.Properties['motion']){
             $m=$r.motion
@@ -324,7 +259,7 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
             if(!$r.PSObject.Properties['motion']){$suffix+=',nil,nil,nil'}
             $suffix+=",'$($r.retired -join '')'"
         }
-        return "MineCome.GameplayProjectileTrace('$run',$($values[0]),'$($r.projectile)',$([string]::Join(',',$values[1..7]))$suffix)"
+        return "MineCome.GameplayProjectileTrace('$run',$($v.seq),'$($r.projectile)',$arguments$suffix)"
     }
     if($impactProfile){
         $pairs=foreach($target in $r.targets){
@@ -403,11 +338,12 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Mem
        $Receipt.event -isnot [string] -or $Receipt.projectile -isnot [string] -or
        !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or
        $Receipt.PSObject.Properties['profile'] -or $Receipt.PSObject.Properties['motion']){throw 'Projectile acknowledgement identity differs.'}
-    $receiptCanonical=$Receipt|ConvertTo-Json -Depth 8 -Compress
+    # A volley has one replay identity covering every member, in order.
+    $receiptCanonical=if(!$Member){$Receipt|ConvertTo-Json -Depth 8 -Compress}
     # SaveXML may leave a complete file even on an ambiguous failure.
     # Ignore just the identical last direct reply if its logged copy is
     # drained after the next request. Never consume a new operation here.
-    if($State.LastDirectText -and $State.LastReceiptCanonical.Equals($receiptCanonical)){return}
+    if(!$Member -and $State.LastDirectText -and $State.LastReceiptCanonical.Equals($receiptCanonical)){return}
     if($State.Volley -and !$Member){throw 'Single reply cannot resolve a volley.'}
     if($State.Stopped -and $State.AbandonedRequest){
         $abandoned=$State.AbandonedRequest;$r=$abandoned.request
@@ -545,7 +481,8 @@ function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire
     $receiptCanonical=$wire.Canonical;$published=$wire.Text
     # Keep detached publication snapshots; caller-owned native receipt objects
     # or subsequent replies cannot alter the historical impact/scenery evidence.
-    $accepted=$published|ConvertFrom-Json -Depth 8
+    $keepReply=!$State.Volley -or $pending.seq -eq $State.LastSequence
+    if($keepReply){$State.LastReply=$published|ConvertFrom-Json -Depth 8}
     # Count only the first accepted publication. Immutable request UTC includes
     # queue delay; PendingSince splits host dispatch wait from native/log wait.
     # The worker's poll can straddle publication. Clip only the timing
@@ -561,7 +498,8 @@ function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire
     $recent=$State.Timing.Recent
     if($recent.Count -eq 48){$null=$recent.Dequeue()}
     $recent.Enqueue([ordered]@{Seq=$pending.seq;Projectile=$request.projectile;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total})
-    $State.TemporaryClean=$true;$State.LastReceiptCanonical=$receiptCanonical;$State.LastReply=$accepted;$State.Pending=$null
+    $State.TemporaryClean=$true;$State.Pending=$null
+    if(!$State.Volley){$State.LastReceiptCanonical=$receiptCanonical}
     if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
     if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
     if($trace){

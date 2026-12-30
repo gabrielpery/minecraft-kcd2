@@ -817,6 +817,11 @@ public final class GameplayProjectiles {
             if(volley)volleyMessages++;
             published=first.seq();
             wake.signal();
+            // Leave the slot free for the host's zero-timeout read. An
+            // immediate probe here can race that read, before the console
+            // could have answered. pollUntilCombatUpdate handles both the
+            // reply event and missed notifications on its bounded timeout.
+            return;
         }
         var text=flight.readProjectileReply();
         if(text==null||closed)return;

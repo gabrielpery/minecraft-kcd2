@@ -29,9 +29,11 @@ namespace MineCome.Probes {
         readonly byte[] flightRun, flightBuffer = new byte[MaxReply];
         byte[] lastRequest = Array.Empty<byte>(), lastReply = Array.Empty<byte>();
         int requests, replies, acknowledged;
+        long flightBusy, flightEmpty;
         public string Run { get; }
         public object Counters() => new { received=reads, coalesced=overwritten, published=sent, busy, stale,
-                                          projectile_requests=requests, projectile_replies=replies };
+                                          projectile_requests=requests, projectile_replies=replies,
+                                          projectile_busy=flightBusy, projectile_empty=flightEmpty };
 
         static string Key(string run, bool pose) {
             if (run == null || run.Length != 32 || !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$"))
@@ -128,10 +130,10 @@ namespace MineCome.Probes {
             return sequence == requests ? 0 : size;
         }
         public string ReadProjectile() {
-            if (!Acquire(flightLock, 0)) return null;
+            if (!Acquire(flightLock, 0)) { flightBusy++; return null; }
             try {
                 int size = NextRequestSize();
-                if (size == 0) return null;
+                if (size == 0) { flightEmpty++; return null; }
                 byte[] data = new byte[size];
                 if (flight.ReadArray(FlightHeader, data, 0, size) != size)
                     throw new InvalidDataException("Short projectile request.");
