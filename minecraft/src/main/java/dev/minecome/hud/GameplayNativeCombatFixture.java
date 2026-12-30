@@ -83,8 +83,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private long volleyFired,volleyElapsed;
     private boolean volleyVerified;
     private volatile RocketShot rocketShot;
-    private static final int ROCKET_TARGET=2;
-    private double healthBeforeBurst,healthAfterBurst,rocketMax;
+    private static final int ROCKET_FIXTURE=2;
+    private List<AlignedTarget> rocketPair=List.of();
+    private JsonArray rocketTargets=new JsonArray();
     private JsonObject rocketContact;
     private long burstStarted;
 
@@ -205,10 +206,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             }
             case 37->{
                 if(!removed("projectile",targetToken))return;
-                var target=actor(ROCKET_TARGET);
-                if(target==null||!target.alive()||combat.knownActors().size()!=1)return;
-                healthBeforeBurst=target.health();rocketMax=target.maxHealth();
-                if(healthBeforeBurst<=rocketMax*.35)throw new IllegalStateException("Firework target may not survive");
+                if(!readyBurstTargets(c))return;
                 send(c,"item replace entity @s hotbar.3 with minecraft:crossbow");
                 send(c,"item replace entity @s weapon.offhand with minecraft:firework_rocket[fireworks={flight_duration:1,explosions:[{shape:\"small_ball\",colors:[I;16724016]}]}]");
                 key(c,'4');next(42,now);
@@ -244,30 +242,22 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     throw new IllegalStateException("Native rocket was rejected: "+blast);
                 if(rocketShot==null||blast.get("committed").getAsInt()!=1||blast.get("pending").getAsBoolean()||
                         !mainWeapon(c,s,3)||!images.containsKey("burst"))return;
-                var victim=actor(ROCKET_TARGET);
-                if(victim==null||victim.health()>=healthBeforeBurst)return;
-                if(!victim.alive()||combat.knownActors().size()!=1||s.arrows()!=3||bolts.size()!=1||
-                        missiles.get("rocket_actor_contacts").getAsInt()!=1||missiles.get("impacts").getAsInt()!=1||
-                        blast.get("rocket_bursts").getAsInt()!=1||blast.getAsJsonArray("receipts").size()!=1)
-                    throw new IllegalStateException("Unexpected firework target, number of hits or ammunition");
-                var receipt=blast.getAsJsonArray("receipts").get(0).getAsJsonObject();
-                var damage=receipt.get("damage_mc").getAsDouble();
-                if(!receipt.get("explosion").getAsString().equals(rocketShot.id().toString().replace("-",""))||
-                        !receipt.get("result").getAsString().equals("damaged")||receipt.get("actor_token").getAsInt()!=ROCKET_TARGET||
-                        !(damage>0&&damage<=7)||Math.abs(receipt.get("before").getAsDouble()-healthBeforeBurst)>.01||
-                        Math.abs(receipt.get("after").getAsDouble()-victim.health())>.01||
-                        Math.abs((healthBeforeBurst-victim.health())/rocketMax-damage/20)>.02)
-                    throw new IllegalStateException("Firework damage does not match the live NPC: "+receipt);
+                if(s.arrows()!=3||bolts.size()!=1||missiles.get("rocket_actor_contacts").getAsInt()!=1||
+                        missiles.get("impacts").getAsInt()!=1||blast.get("rocket_bursts").getAsInt()!=1)
+                    throw new IllegalStateException("Unexpected firework contact, number of hits or ammunition");
+                if(!verifyBurstTargets(blast.getAsJsonArray("receipts")))return;
                 rocketContact=missiles.getAsJsonObject("last_reply").deepCopy();
-                healthAfterBurst=victim.health();point("rocket_hit",c,s);
+                if(rocketContact.get("actor_token").getAsInt()!=rocketPair.getFirst().actor().token())
+                    throw new IllegalStateException("Rocket bypassed the front actor");
+                point("rocket_hit",c,s);
                 key(c,'1');next(41,now);
             }
             case 41->{
                 if(!mainWeapon(c,s,1)||s.arrows()!=3||c.player.getInventory().selectedSlot!=0||!delayAfter(s,2))return;
-                removeTarget("rocket",ROCKET_TARGET,22,now);
+                removeTarget("rocket",ROCKET_FIXTURE,22,now);
             }
             case 22->{
-                if(!removed(crossbowCheck?"rocket":"projectile",crossbowCheck?ROCKET_TARGET:targetToken))return;
+                if(!removed(crossbowCheck?"rocket":"projectile",crossbowCheck?ROCKET_FIXTURE:targetToken))return;
                 if(!combat.knownActors().isEmpty()||!delayAfter(s,4))return;
                 if(!tridentCheck&&!crossbowCheck){
                     // The isolated actor is gone. A single attack in clear air
@@ -520,9 +510,53 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         var held=c.player.getMainHandStack();
         if(c.player.getInventory().selectedSlot!=3||!held.isOf(Items.CROSSBOW)||s.damage()!=0||s.arrows()!=3||
                 !s.components().equals(GameplayRangedUse.componentIdentity(held,c.world.getRegistryManager())))return false;
-        var target=aimedActor(c);
-        return target!=null&&target.token()==ROCKET_TARGET&&combat.knownActors().size()==1&&
-                target.maxHealth()==rocketMax&&Math.abs(target.health()-healthBeforeBurst)<.01&&combat.aimedTargetDistance(c,sample.aim())>=0;
+        return readyBurstTargets(c);
+    }
+    private boolean readyBurstTargets(MinecraftClient c){
+        var actors=combat.knownActors();
+        if(actors.size()!=2||actor(ROCKET_FIXTURE)==null||actor(ROCKET_FIXTURE+1)==null)return false;
+        var ray=sample.aim();
+        var hits=alignedTargets(actors,ray.origin(),ray.origin().add(ray.direction().multiply(3.15)),.3f);
+        if(hits.size()!=2||hits.get(1).entry()-hits.get(0).entry()<.5)return false;
+        for(var hit:hits){
+            var a=hit.actor();
+            if(a.health()<=a.maxHealth()*.35)throw new IllegalStateException("Firework target may not survive");
+        }
+        if(rocketPair.isEmpty())rocketPair=hits;
+        for(int i=0;i<hits.size();i++){
+            var a=hits.get(i).actor();var prior=rocketPair.get(i).actor();
+            if(a.token()!=prior.token()||a.health()!=prior.health()||a.maxHealth()!=prior.maxHealth())
+                throw new IllegalStateException("Firework target or health changed before launch");
+        }
+        return true;
+    }
+    private boolean verifyBurstTargets(JsonArray receipts){
+        if(receipts.size()!=2||combat.knownActors().size()!=2)
+            throw new IllegalStateException("Expected one exposed actor behind the direct firework contact: "+receipts);
+        var victims=new JsonArray();
+        for(var hit:rocketPair){
+            var start=hit.actor();var current=actor(start.token());
+            if(current==null||current.health()>=start.health())return false;
+            JsonObject matched=null;
+            for(var row:receipts){
+                var item=row.getAsJsonObject();
+                if(item.get("actor_token").getAsInt()==start.token())matched=item;
+            }
+            if(matched==null||!current.alive()||current.maxHealth()!=start.maxHealth())
+                throw new IllegalStateException("Missing or stale firework target");
+            double damage=matched.get("damage_mc").getAsDouble();
+            if(!matched.get("explosion").getAsString().equals(rocketShot.id().toString().replace("-",""))||
+                    !matched.get("result").getAsString().equals("damaged")||!(damage>0&&damage<=7)||
+                    Math.abs(matched.get("before").getAsDouble()-start.health())>.01||
+                    Math.abs(matched.get("after").getAsDouble()-current.health())>.01||
+                    Math.abs((start.health()-current.health())/start.maxHealth()-damage/20)>.001)
+                throw new IllegalStateException("Firework damage does not match the live NPC: "+matched);
+            var row=new JsonObject();
+            row.addProperty("token",start.token());row.addProperty("entry",hit.entry());
+            row.addProperty("before",start.health());row.addProperty("after",current.health());row.addProperty("maximum",start.maxHealth());
+            victims.add(row);
+        }
+        rocketTargets=victims;return true;
     }
     private void removeTarget(String phase,int token,int following,long now)throws IOException{
         var remove=new JsonObject();remove.addProperty("schema",1);
@@ -912,9 +946,13 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var rocket=new JsonObject();
                 rocket.addProperty("id",shotRocket.id().toString());rocket.addProperty("owner",shotRocket.owner().toString());
                 rocket.addProperty("tick",shotRocket.tick());rocket.addProperty("speed",shotRocket.speed());
-                rocket.addProperty("actor_token",ROCKET_TARGET);rocket.addProperty("max_health",rocketMax);
-                rocket.addProperty("health_before",healthBeforeBurst);
-                rocket.addProperty("health_after",healthAfterBurst);rocket.add("contact",rocketContact);p.add("rocket",rocket);
+                if(!rocketPair.isEmpty()){
+                    var first=rocketPair.getFirst().actor();
+                    rocket.addProperty("actor_token",first.token());rocket.addProperty("max_health",first.maxHealth());
+                    rocket.addProperty("health_before",first.health());
+                    if(!rocketTargets.isEmpty())rocket.add("health_after",rocketTargets.get(0).getAsJsonObject().get("after"));
+                }
+                rocket.add("targets",rocketTargets);rocket.add("contact",rocketContact);p.add("rocket",rocket);
             }
             var projectiles=new JsonArray();
             for(var shot:bolts){

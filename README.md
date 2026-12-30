@@ -189,9 +189,10 @@ state. Opening inventory cancels a partial charge and preserves a loaded crossbo
 one shot. A [Piercing I bolt](docs/PROGRESS.md#piercing-through-two-kcd2-npcs)
 hit two KCD2 NPCs in order and kept flying until it reached scenery.
 [Crossbow rockets](docs/GAMEPLAY_SESSION.md#crossbow-rockets) support
-offhand loading, Multishot, flight and area damage. A [live single-star
-shot](docs/PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc) damaged a
-KCD2 NPC. Rocket Multishot was checked with simulated targets.
+offhand loading, Multishot, flight and area damage. One
+[single-star shot](docs/PROGRESS.md#blast-cover-and-paired-firework-damage)
+damaged two KCD2 NPCs in a line. The farther NPC took less damage.
+Rocket Multishot was checked with simulated targets.
 Tipped and spectral arrows use the collision path, but their special
 effects are not transferred to KCD2 NPCs. In the [two-game check](docs/PROGRESS.md#multishot-and-hand-changes)
 an ordinary bolt damaged a KCD2 NPC. A Quick Charge III crossbow with

@@ -440,7 +440,7 @@ local function scenery_ray(first,second,origin,direction,length,mask)
   elseif type(h)~='table' or not finite(h.dist) or h.dist<0 or h.dist>length+.01 or not vector(h.pos) or not vector(h.normal) or
    math.abs(h.normal.x^2+h.normal.y^2+h.normal.z^2-1)>.05 or
    distance(h.pos,{x=origin.x+direction.x*h.dist,y=origin.y+direction.y*h.dist,z=origin.z+direction.z*h.dist})>.03 then return false
-  elseif not nearest or h.dist<nearest.dist then nearest={dist=h.dist,pos=copy(h.pos),normal=copy(h.normal)}end
+  elseif not nearest or h.dist<nearest.dist then nearest={dist=h.dist,pos=copy(h.pos),normal=copy(h.normal),entity=mask and h.entity}end
  end
  if hits[17]~=nil then return false end
  return true,nearest
@@ -471,14 +471,47 @@ end
 -- Installed Scripts.pak, Cloth.lua:83-84 uses ent_living, ent_rigid and
 -- ent_sleeping_rigid as mask bits. Only subtract a single verified living
 -- bit from ent_all, retaining terrain and every other native obstacle class.
-local function pierce_sweep(p,origin,target,direction,length,prior)
- if not integer(ent_all,1,2147483647) or not integer(ent_living,1,ent_all-1) or math.floor(ent_all/ent_living)%2~=1 then return nil,'scenery_unknown'end
+local function solid_mask()
+ if not integer(ent_all,1,2147483647) or not integer(ent_living,1,ent_all-1) or math.floor(ent_all/ent_living)%2~=1 then return nil end
  local bit=ent_living;while bit%2==0 do bit=bit/2 end
- if bit~=1 then return nil,'scenery_unknown'end
- local mask=ent_all-ent_living
+ if bit==1 then return ent_all-ent_living end
+end
+-- KCD2 1.5.5.0 also reports the same NPC as an independent collider.
+-- Observed in the development build: h.entity resolves to that exact table,
+-- and only the first exclusion reliably skips it. Never discard an entire
+-- physics class. Trace again from just before the hit, excluding only that
+-- verified actor. This still catches a wall directly behind or inside it.
+local function solid_ray(first,second,origin,direction,length,mask)
+ local ok,hit=scenery_ray(first,second,origin,direction,length,mask)
+ if not ok or not hit or not hit.entity then return ok,hit end
+ local seen,offset={},0
+ for i=1,9 do
+  local e=hit.entity
+  if type(e)~='table' or not e.id or e.id==first or seen[e]then break end
+  if e~=player then
+   local a=actor(e)
+   if not a or not a.alive or type(System.GetEntity)~='function'then break end
+   local valid,current=pcall(System.GetEntity,a.id)
+   if not valid or current~=e then break end
+  end
+  seen[e]=true
+  first,second=e.id,first
+  offset=offset+math.max(0,hit.dist-.001)
+  if offset>=length then return false end
+  local start={x=origin.x+direction.x*offset,y=origin.y+direction.y*offset,z=origin.z+direction.z*offset}
+  ok,hit=scenery_ray(first,second,start,direction,length-offset,mask)
+  if not ok or not hit then return ok,hit end
+  if not hit.entity then break end
+ end
+ hit.dist=hit.dist+offset
+ return true,hit
+end
+local function pierce_sweep(p,origin,target,direction,length,prior)
+ local mask=solid_mask()
+ if not mask then return nil,'scenery_unknown'end
  local contacts=projectile_contacts(origin,target,direction,length,prior)
  if not contacts then return nil,'actors_unknown'end
- local ok,scenery=scenery_ray(p.player_id,nil,origin,direction,length,mask)
+ local ok,scenery=solid_ray(p.player_id,nil,origin,direction,length,mask)
  if not ok then return nil,'scenery_unknown'end
  return contacts,scenery
 end
@@ -786,6 +819,9 @@ local function float32(v)
  return math.ldexp(n,e-24)
 end
 local function blast_exposure(p,a,center)
+ -- Vanilla Explosion.getExposure traces collidable blocks. Another victim
+ -- cannot shield this one. With no verified living bit, keep all geometry.
+ local mask=solid_mask() or ent_all
  local width,height=float32(a.width),float32(a.height)
  local dx,dy=1/(2*width+1),1/(2*height+1);local offset=(1-math.floor(1/dx)*dx)/2
  local samples={};local x=0
@@ -796,7 +832,7 @@ local function blast_exposure(p,a,center)
   local length=distance(point,center);local visible=true
   if length>.000001 then
    local direction={x=(center.x-point.x)/length,y=(center.y-point.y)/length,z=(center.z-point.z)/length}
-   local ok,hit=scenery_ray(a.id,p.player_id,point,direction,length);if not ok then return nil,'scenery_unknown'end
+   local ok,hit=solid_ray(a.id,p.player_id,point,direction,length,mask);if not ok then return nil,'scenery_unknown'end
    visible=not hit or hit.dist>=length-.001
   end
   samples[#samples+1]=visible and '1' or '0';z=z+dx
@@ -820,13 +856,16 @@ end
 -- FireworkRocketEntity.txt:524-658 explode. Sight runs from the detonation
 -- to feet and half height. Distance to feet determines the damage ceiling.
 local function rocket_exposure(p,a,center)
+ -- FireworkRocketEntity.explode also tests block cover, even for a victim
+ -- directly behind the body struck by the rocket. Recompute on commit too.
+ local mask=solid_mask() or ent_all
  local samples={}
  for i=0,1 do
   local point={x=a.x,y=a.y,z=a.z+i*.5*float32(a.height)}
   local length=distance(center,point);local visible=true
   if length>.000001 then
    local direction={x=(point.x-center.x)/length,y=(point.y-center.y)/length,z=(point.z-center.z)/length}
-   local ok,hit=scenery_ray(a.id,p.player_id,center,direction,length);if not ok then return nil,'scenery_unknown'end
+   local ok,hit=solid_ray(a.id,p.player_id,center,direction,length,mask);if not ok then return nil,'scenery_unknown'end
    visible=not hit or hit.dist>=length-.001
   end
   samples[i+1]=visible and '1' or '0'

@@ -218,8 +218,10 @@ editor. Press Escape to save your text.
 [Piercing I](PROGRESS.md#piercing-through-two-kcd2-npcs) passed against
 two KCD2 NPCs in one flight segment. The same bolt landed on scenery.
 The [crowded targets](GAMEPLAY_SESSION.md#crowded-targets) check used
-Minecraft with simulated native contacts. The [single-star firework](PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc)
-passed in both games. Multiple firework targets still need a live check.
+Minecraft with simulated native contacts. A [single-star firework](PROGRESS.md#blast-cover-and-paired-firework-damage)
+now reaches two live NPCs lined up behind one another. Include
+`-CrossbowCheck` in any regression around blast exposure. Keep the
+independent collision class enabled. Only verified actors may be skipped.
 
 [Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
 

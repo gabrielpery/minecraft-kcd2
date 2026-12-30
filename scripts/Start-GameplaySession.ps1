@@ -185,9 +185,10 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
  $target=if($RiptideCheck){
   'local len=math.sqrt(d.x*d.x+d.y*d.y);if len<0.99 then return end;local x=p.x+3*d.x/len;local y=p.y+3*d.y/len'
  }else{'local x=h.x+d.x*1.5;local y=h.y+d.y*1.5'}
- $begin=if($PiercingCheck){
-  # Both bodies should intersect the first 3.15 m flight segment. Use the
-  # same natural view and ground as the single-target fixture.
+ $pair=$PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
+ $begin=if($pair){
+  # Use the same line for a Piercing hit and for checking the exposure
+  # of a second actor standing behind the firework's direct target.
   "MineCome.GameplayCombatFixturePairBegin('$FixtureId',120000,h.x+d.x*1.28,h.y+d.y*1.28,p.z,h.x+d.x*2.44,h.y+d.y*2.44,p.z)"
  }else{"MineCome.GameplayCombatFixtureBegin('$FixtureId',120000,x,y,p.z)"}
  Invoke-MineComeProbeConsole $context ("#local p=player:GetWorldPos();local h=player.actor:GetHeadPos();local d=player.actor:GetHeadDir();$target;local ok,why=$begin;System.LogAlways('[MineComeCombatFixtureCall] $FixtureId '..tostring(ok)..' '..tostring(why))")
@@ -195,7 +196,7 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
  do{
   Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $FixtureId')")
   $fixtureReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $fixtureOffset) 'MineComeCombatFixture' $FixtureId)
-  $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true -and (!$PiercingCheck -or $_.target_count -eq 2)}).Count -eq 1
+  $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true -and (!$pair -or $_.target_count -eq 2)}).Count -eq 1
   if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
  }while([DateTime]::UtcNow -lt $fixtureUntil)
  if(-not $fixtureSpawned){throw 'The isolated combat target was not confirmed.'}
@@ -203,11 +204,12 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
 function Stop-GameplayPassiveTarget([string]$FixtureId){
  $removeOffset=(Get-Item -LiteralPath $context.GameLog).Length
  Invoke-MineComeProbeConsole $context "#MineCome.GameplayCombatFixtureEnd('$FixtureId')"|Out-Null
+ $pair=$PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
  $removeDeadline=[DateTime]::UtcNow.AddSeconds(3)
  do{
   Invoke-MineComeProbeConsole $context "#System.LogAlways('[MineComeProjectileFixtureRemove] $FixtureId')"|Out-Null
   $removedReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $removeOffset) 'MineComeCombatFixture' $FixtureId)
-  $removed=@($removedReceipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -eq $true -and $_.path_restored -eq $true -and $_.active -eq $false -and (!$PiercingCheck -or $_.target_count -eq 2)}).Count -gt 0
+  $removed=@($removedReceipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -eq $true -and $_.path_restored -eq $true -and $_.active -eq $false -and (!$pair -or $_.target_count -eq 2)}).Count -gt 0
   if(-not $removed){Start-Sleep -Milliseconds 50}
  }while(-not $removed -and [DateTime]::UtcNow -lt $removeDeadline)
  if(-not $removed){throw "Owned NPC removal was not confirmed for $FixtureId."}

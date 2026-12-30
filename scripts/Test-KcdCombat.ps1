@@ -142,12 +142,12 @@ function Assert-NativeTridentProof($Session,$Verification,$Native,[string]$Fixtu
  }
 }
 
-function Test-GameplayPassiveReceipts($Receipts){
+function Test-GameplayPassiveReceipts($Receipts,[bool]$Pair){
  $begun=@($Receipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true})
  $ended=@($Receipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and
          $_.removed -eq $true -and $_.active -eq $false -and $_.path_restored -eq $true})
  return $begun.Count -eq 1 -and $ended.Count -gt 0 -and
-    (!$PiercingCheck -or ($begun[0].target_count -eq 2 -and $ended[0].target_count -eq 2))
+    (!$Pair -or ($begun[0].target_count -eq 2 -and $ended[0].target_count -eq 2))
 }
 
 function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$SavedDirectory){
@@ -166,7 +166,7 @@ function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$Sa
     $Verification.rocket_fixture_run -cnotmatch '\A[0-9a-f]{32}\z' -or $Verification.rocket_fixture_run -ceq $Verification.combat_fixture_run){
     throw 'The rocket and arrow require separate, confirmed NPC lifecycles.'
  }
- if($f.target_token -ne 1 -or $shot.actor_token -ne 2 -or $p.rockets -ne 1 -or $p.rocket_actor_contacts -ne 1 -or $p.rocket_scenery_contacts -or
+ if($f.target_token -ne 1 -or $shot.actor_token -notin 2,3 -or $p.rockets -ne 1 -or $p.rocket_actor_contacts -ne 1 -or $p.rocket_scenery_contacts -or
     $p.rocket_local_contacts -or $p.parked_rockets -or $p.impacts -ne 1 -or $HostCombat.Projectiles.Actors -ne 2 -or
     $shot.contact.projectile -cne $id -or $shot.contact.actor_token -ne $shot.actor_token -or
     $shot.contact.operation -cne 'trace' -or $shot.contact.result -cne 'actor' -or
@@ -174,10 +174,10 @@ function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$Sa
     throw 'Expected a firework contact between the original arrow and the scenery shot, without direct impact damage.'
  }
  if(!$b.enabled -or !$b.cleanup_complete -or $b.rejected -or $b.pending -or $b.rocket_bursts -ne 1 -or $b.local_rocket_bursts -or
-    $b.prepared -ne 1 -or $b.committed -ne 1 -or $b.empty_completed -or $b.receipts.Count -ne 1 -or $b.explosions.Count -ne 1 -or
-    $b.explosions[0].explosion -cne $id -or $b.explosions[0].targets -ne 1 -or !$b.explosions[0].committed -or
+    $b.prepared -ne 1 -or $b.committed -ne 1 -or $b.empty_completed -or $b.receipts.Count -ne 2 -or $b.explosions.Count -ne 1 -or
+    $b.explosions[0].explosion -cne $id -or $b.explosions[0].targets -ne 2 -or !$b.explosions[0].committed -or
     !$hostBlast.CleanupComplete -or $hostBlast.Requests -ne 2 -or $hostBlast.Prepared -ne 1 -or $hostBlast.Commits -ne 1 -or
-    $hostBlast.Damaged -ne 1 -or $hostBlast.Rejected -or $hostBlast.Pending -or $hostBlast.Abandoned -or $hostBlast.Completed.Count -ne 1){
+    $hostBlast.Damaged -ne 2 -or $hostBlast.Rejected -or $hostBlast.Pending -or $hostBlast.Abandoned -or $hostBlast.Completed.Count -ne 1){
     throw 'Expected one prepared firework blast and one native commit.'
  }
  $prepare=$hostBlast.LastPrepare;$commit=$hostBlast.Completed[0]
@@ -190,20 +190,39 @@ function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$Sa
         throw 'Firework evidence came from a different shot, owner, terrain or session.'
     }
  }
- if($prepare.seq -ne 1 -or $prepare.reply.result -cne 'prepared' -or $prepare.reply.actors.Count -ne 1 -or
-    $prepare.reply.actors[0].token -ne $shot.actor_token -or $commit.seq -ne 2 -or $commit.reply.result -cne 'applied' -or
-    $commit.reply.outcomes.Count -ne 1){throw 'Expected a single exposed NPC and a matching damage receipt.'}
- $native=$commit.reply.outcomes[0];$mc=$b.receipts[0]
- foreach($number in @($mc.before,$mc.after,$mc.damage_mc,$native.before,$native.after,$shot.health_before,$shot.health_after,$shot.max_health)){
-    if(!(Test-GameplayCombatNumber $number)){throw 'Invalid firework damage value.'}
+ if($prepare.seq -ne 1 -or $prepare.reply.result -cne 'prepared' -or $prepare.reply.actors.Count -ne 2 -or
+    $commit.seq -ne 2 -or $commit.reply.result -cne 'applied' -or $commit.reply.outcomes.Count -ne 2 -or
+    $shot.targets.Count -ne 2 -or ($shot.targets.token|Sort-Object) -join ',' -cne '2,3' -or
+    $shot.actor_token -ne $shot.targets[0].token -or $shot.targets[1].entry-$shot.targets[0].entry -lt .5){
+    throw 'Expected two exposed NPCs in line and one firework hit on the front NPC.'
  }
- if($native.result -cne 'damaged' -or $native.actor_token -ne $shot.actor_token -or $mc.actor_token -ne $shot.actor_token -or
-    $mc.explosion -cne $id -or $mc.prepare_seq -ne 1 -or $mc.result -cne 'damaged' -or $mc.damage_mc -le 0 -or $mc.damage_mc -gt 7 -or
-    $shot.max_health -le 0 -or $native.after -le 0 -or $native.after -ge $native.before -or
-    [Math]::Abs($native.before-$shot.health_before) -gt .01 -or [Math]::Abs($native.after-$shot.health_after) -gt .01 -or
-    [Math]::Abs($native.before-$mc.before) -gt .01 -or [Math]::Abs($native.after-$mc.after) -gt .01 -or
-    [Math]::Abs(($native.before-$native.after)/$shot.max_health-$mc.damage_mc/20) -gt .02){
-    throw 'Native NPC health and the single-star firework damage differ.'
+ $center=$prepare.reply.center
+ $previous=8
+ foreach($row in $shot.targets){
+    $actors=@($prepare.reply.actors|Where-Object token -eq $row.token)
+    $outcomes=@($commit.reply.outcomes|Where-Object actor_token -eq $row.token)
+    $receipts=@($b.receipts|Where-Object actor_token -eq $row.token)
+    if($actors.Count -ne 1 -or $outcomes.Count -ne 1 -or $receipts.Count -ne 1){
+       throw 'Missing or duplicate firework victim.'
+    }
+    $actor=$actors[0];$native=$outcomes[0];$mc=$receipts[0]
+    foreach($number in @($mc.before,$mc.after,$mc.damage_mc,$native.before,$native.after,$row.before,$row.after,$row.maximum)){
+       if(!(Test-GameplayCombatNumber $number)){throw 'Invalid firework damage value.'}
+    }
+    # Vanilla measures from the burst to each actor's feet independently.
+    $dx=$actor.x-$center.x;$dy=$actor.y-$center.y;$dz=$actor.z-$center.z
+    $distance=[Math]::Sqrt($dx*$dx+$dy*$dy+$dz*$dz)
+    $expected=7*[Math]::Sqrt([Math]::Max(0.,1-$distance/5))
+    if($actor.exposure -cnotin '01','10','11' -or $actor.health -ne $row.before -or $actor.max_health -ne $row.maximum -or
+       $native.result -cne 'damaged' -or $mc.explosion -cne $id -or $mc.prepare_seq -ne 1 -or $mc.result -cne 'damaged' -or
+       $mc.damage_mc -le 0 -or $mc.damage_mc -ge $previous -or [Math]::Abs($mc.damage_mc-$expected) -gt .002 -or
+       $row.maximum -le 0 -or $native.after -le 0 -or $native.after -ge $native.before -or
+       [Math]::Abs($native.before-$row.before) -gt .01 -or [Math]::Abs($native.after-$row.after) -gt .01 -or
+       [Math]::Abs($native.before-$mc.before) -gt .01 -or [Math]::Abs($native.after-$mc.after) -gt .01 -or
+       [Math]::Abs(($native.before-$native.after)/$row.maximum-$mc.damage_mc/20) -gt .001){
+       throw 'Native NPC health and single-star distance falloff differ.'
+    }
+    $previous=$mc.damage_mc
  }
  $image=@($f.images|Where-Object stage -ceq 'burst')
  if($image.Count -ne 1 -or $image[0].metadata.firework_particles -lt 8 -or $image[0].world_pixels -lt 1 -or
@@ -246,11 +265,11 @@ try{
    Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $run')")
    $log=Read-MineComeProbeLog $context $probe.Offset
    $receipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $run)
-   $removed=Test-GameplayPassiveReceipts $receipts
+   $removed=Test-GameplayPassiveReceipts $receipts $PiercingCheck
    $rocketReceipts=@()
    if($CrossbowCheck){
     $rocketReceipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $rocketRun)
-    $removed=$removed -and (Test-GameplayPassiveReceipts $rocketReceipts)
+    $removed=$removed -and (Test-GameplayPassiveReceipts $rocketReceipts $true)
    }
    if($removed){break};Start-Sleep -Milliseconds 50
   }while([DateTime]::UtcNow -lt $until)
@@ -422,7 +441,8 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$false;hostile_free_aim_verified=$false;
  crossbow_check=[bool]$CrossbowCheck;projectile_check=[bool]$ProjectileCheck;native_damage_receipt=$(if($ProjectileCheck){$h.Combat.Projectiles.LastImpact.reply}else{$h.Combat.LastHit});projectiles=$h.Combat.Projectiles;vanilla_damage=$f.vanilla_damage;walk_distance=$f.walk_distance;fixture_evidence=$probe.Directory;
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
- rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts[0]});rocket_verified=[bool]$CrossbowCheck;
+ rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts|Where-Object actor_token -eq $f.rocket.actor_token});rocket_verified=[bool]$CrossbowCheck;
+ rocket_targets=$(if($CrossbowCheck){$c.blasts.receipts});
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  piercing_check=[bool]$PiercingCheck;piercing_targets=$(if($PiercingCheck){$f.piercing_targets});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);

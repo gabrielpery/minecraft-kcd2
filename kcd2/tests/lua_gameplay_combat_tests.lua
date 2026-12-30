@@ -601,6 +601,41 @@ do
   trace(2);require_true(receipt('trace','rejected'):match('projectile_finished'),'failed piercing launch rearmed');finish()
  end
  ent_living=2
+ -- The development build also returns independent NPC colliders when
+ -- ent_living has been masked out. Only skip an exact live actor. Preserve
+ -- the absolute endpoint even when a wall sits just behind that body.
+ do
+  local old=Physics.RayWorldIntersection
+  ent_all,ent_living=287,8
+  local front,rear=npc(1,1),npc(2,2);entities={front,rear}
+  local hit,barrier,steps=front,nil,0
+  Physics.RayWorldIntersection=function(o,d,_,mask,first,second,out)
+   steps=steps+1
+   require_true(mask==279 and math.abs(o.y+d.y-3)<1e-6,'recast lost an obstacle class or endpoint')
+   local function report(y,entity)
+    out[1]=wall(y);out[1].dist=y-o.y;out[1].entity=entity;return 1
+   end
+   if steps==1 then return report(.75,hit)end
+   require_true(o.y<.75+(steps-2) and o.y>=.748+(steps-2),'did not overlap the confirmed prefix')
+   if steps==2 then
+    require_true(first==front.id and second==player.id,'wrong independent exclusion')
+    if barrier then return report(.7501,barrier)end
+    return report(1.75,rear)
+   end
+   require_true(steps==3 and first==rear.id and second==front.id,'did not advance to rear actor')
+   return 0
+  end
+  start();sweep(1);check_contacts('clear','1,2');require_true(steps==3,'solid check did not finish');finish()
+  for _,object in ipairs({{id=72},front,npc(1,1)})do
+   steps=0;barrier=object;start();sweep(1)
+   local blocked=check_contacts('scenery','1')
+   require_true(steps==2 and blocked:find('"y":0.7501',1,true),'skipped a wall, repeated body or stale reference')
+   finish()
+  end
+  steps=0;hit=npc(1,1);start();sweep(1);check_contacts('scenery','1')
+  require_true(steps==1,'unverified body was excluded');finish()
+  Physics.RayWorldIntersection=old;ent_all,ent_living=7,2
+ end
  entities={};start();trace(1);require_true(last_mask==ent_all and not projectile_receipt('projectile_trace','clear'):match('contacts'),'ordinary mask or shape changed');finish()
  local first,second,third=npc(4,1),npc(1,2),npc(2,2.8);local dead=npc(3,.8);dead.dead=true
  second.health=500;second.max_health=500;entities={second};start();sample(1)
@@ -823,6 +858,7 @@ do
  end
  local original_ray,original_sphere=Physics.RayWorldIntersection,System.GetEntitiesInSphere
  local examining,cover,count=false,{},0
+ local cover_mask=ent_all
  System.GetEntitiesInSphere=function(center,radius)
   if examining then require_true(radius==5 and center.y==1.6,'rocket sphere radius or centre changed')end
   return entities
@@ -830,7 +866,7 @@ do
  Physics.RayWorldIntersection=function(origin,direction,maximum,mask,skip1,skip2,hits)
   if not examining then return original_ray(origin,direction,maximum,mask,skip1,skip2,hits)end
   count=count+1;local index=count%2==1 and 1 or 2
-  require_true(skip1 and skip1~=player.id and skip2==player.id and mask==ent_all and origin.x==0 and origin.y==1.6 and origin.z==1.45 and
+  require_true(skip1 and skip1~=player.id and skip2==player.id and mask==cover_mask and origin.x==0 and origin.y==1.6 and origin.z==1.45 and
    math.abs(direction.z-(index-1)*.9)<.000001,'invalid rocket LOS sample, origin or exclusions')
   if on_ray then on_ray()end
   local bits=cover[skip1] or '11'
@@ -846,6 +882,10 @@ do
  end
  local one,two,hidden,outside=victim(1,3.75),victim(2,1.8),victim(3,1),victim(4,5.001)
  two.health=500;two.max_health=500
+ -- Exact mask observed in the development world. Both targets are on
+ -- the same line. Living bodies must not block either exposure test.
+ local all_before=ent_all
+ ent_all,ent_living,cover_mask=287,8,279
  begin_rocket({outside,hidden,two,one,two},{[1]='01',[2]='10',[3]='00'})
  prime();local prepared=rocket_receipt('prepare','prepared')
  require_true(count==6 and prepared:find('"exposure":"01"',1,true) and prepared:find('"exposure":"10"',1,true) and
@@ -857,6 +897,38 @@ do
  require_true(one.health==72.5 and math.abs(two.health-279.999995)<.000001 and hidden.health==100 and outside.health==100 and count==10 and damage_calls==before+2,'rocket falloff, cover recheck or native normalization wrong')
  require_true(detonate(2,packed) and logs[#logs]==applied and not detonate(2,packed,4) and count==10,'rocket replay altered stars or exposure')
  detonate(3,packed);rocket_receipt('commit','rejected');require_true(damage_calls==before+2,'double rocket damage');finish()
+ -- Reproduce the two collinear actors on a live single-star burst.
+ -- A solid newly introduced behind the first must still block delivery.
+ do
+  local previous=Physics.RayWorldIntersection
+  for _,obstruct in ipairs({false,true})do
+   local front,rear=victim(1,1),victim(2,2)
+   begin_rocket({front,rear})
+   local close=false;local extra=0
+   Physics.RayWorldIntersection=function(o,d,_,mask,first,second,out)
+    require_true(mask==279,'firework ray skipped terrain or independent objects')
+    if first==front.id and second==player.id then return 0 end
+    local actor=first==rear.id
+    if not actor then
+     require_true(first==front.id and second==rear.id,'wrong firework recheck')
+     extra=extra+1;if not close then return 0 end
+    end
+    local length=math.sqrt(d.x*d.x+d.y*d.y+d.z*d.z)
+    out[1]={entity=actor and front or nil,dist=length/2,pos={x=o.x+d.x/2,y=o.y+d.y/2,z=o.z+d.z/2},normal={x=0,y=-1,z=0}}
+    return 1
+   end
+   prime(1,1.6,1);rocket_receipt('prepare','prepared',1);close=obstruct
+   detonate(2,'1:0.25;2:0.2',1);rocket_receipt('commit','applied',1)
+   require_true(extra==4 and front.health==75 and rear.health==(obstruct and 100 or 80),'firework cover or commit recheck failed')
+   finish();Physics.RayWorldIntersection=previous
+  end
+ end
+ ent_all,ent_living,cover_mask=all_before,nil,all_before
+ -- A malformed living bit must never punch holes in ordinary cover.
+ for _,bit in ipairs({3,8,0})do
+  ent_living=bit;begin_rocket({hidden},{[3]='00'});prime();rocket_receipt('prepare','empty');finish()
+ end
+ ent_living=nil
  begin_rocket({hidden},{[3]='00'});prime();rocket_receipt('prepare','empty');require_true(count==2,'fully covered rocket victim not checked');finish()
  begin_rocket({hidden},{[3]='invalid'});prime();rocket_receipt('prepare','rejected');prime(2);rocket_receipt('prepare','rejected');finish()
  -- A terminal actor hit remains eligible at its true contact, without ever
@@ -931,8 +1003,9 @@ do
 end
 local saved_ray=Physics.RayWorldIntersection;local rays,wall=0,'clear'
 local blast_points={}
+local blast_mask=ent_all
 Physics.RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
- rays=rays+1;require_true(skip1 and skip1~=player.id and skip2==player.id and mask==ent_all,'blast ray excluded wrong actor')
+ rays=rays+1;require_true(skip1 and skip1~=player.id and skip2==player.id and mask==blast_mask,'blast ray excluded wrong actor')
  blast_points[#blast_points+1]={x=origin.x,y=origin.y,z=origin.z}
  if on_ray then on_ray()end
  if wall=='invalid'then return 16 end
@@ -960,6 +1033,9 @@ do
 end
 
 view_get=MineCome.GameplayMovementCombatView;MineCome.GameplayMovementCombatView=function()error('remote TNT used current melee eye')end
+-- Only solid world geometry, never the front victim, occludes the rear
+-- victim. Missing mask information retains all obstacle classes.
+ent_living,blast_mask=2,5
 a=npc(1,102);local other=npc(2,104);other.max_health=500;other.health=500;local control=npc(3,111);entities={a,other,control};start();before=damage_calls
 require_true(prepare(),'remote blast prepare failed');local line=blast_receipt('blast_prepare','prepared')
 require_true(#line:match('"exposure":"([01]+)"')==45 and not line:match('"token":3'),'pinned45sample lattice or8m radius differs')
@@ -970,6 +1046,7 @@ require_true(commit(2,'1:0.25;2:0.1'),'multi-target commit failed');blast_receip
 require_true(a.health==75 and other.health==450 and control.health==100 and damage_calls==before+2,'blast attribution/radius/maxHP normalization failed')
 require_true(commit(2,'1:0.25;2:0.1') and damage_calls==before+2,'duplicate blast damaged twice')
 require_true(not commit(2,'1:0.5;2:0.1'),'changed duplicate commit admitted');commit(3);require_true(blast_receipt('blast_commit','rejected'):match('stale_explosion'),'committed UUID reused');finish()
+ent_living,blast_mask=nil,ent_all
 do
  local function quick(seq,id)return MineCome.GameplayBlastPrepare(run,seq or 1,id or explosion,owner,0,100,.5,4,1)end
  entities={npc(2,111)};start();before=damage_calls

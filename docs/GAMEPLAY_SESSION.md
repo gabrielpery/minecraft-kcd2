@@ -3604,14 +3604,18 @@ across respawn. It cannot award a native hit to your new life.
 
 `Test-GameplayCrossbowRockets.ps1` covers a loaded shot, a wall, an
 occluded target, a plain rocket, duration III and Survival Multishot.
-It runs Minecraft with a simulated host. The [connected firework check](PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc)
-loads a single rocket with one star from the offhand. It verifies the
-bolt and the blast against separate KCD2 actors, compares their health
-changes, and checks that firing the rocket causes three points of wear
-without consuming an arrow. Cover rays put the target first in KCD2’s
-exclusions so its own body does not hide it. Damage falls off according
-to the distance at detonation. The actor must still match the sampled
-body, be in range and pass the cover check at delivery.
+It runs Minecraft with a simulated host. The [connected check](PROGRESS.md#blast-cover-and-paired-firework-damage)
+fires a bolt at one KCD2 actor, then loads a single-star rocket from
+the offhand. The rocket hits the front of a fresh pair, damages both
+actors according to distance, consumes no arrows and costs three points
+of durability. Both actors must still be in range and exposed when the
+damage is delivered.
+
+A standing NPC no longer shields another NPC from the burst. KCD2 can
+report two different colliders for one character. After checking the
+character's identity, the bridge tests the rest of the line for real
+obstacles, starting just before that collision. This also applies to
+Piercing and TNT. Unknown obstacles and stale identities block the ray.
 
 #### Crowded targets
 

@@ -1,5 +1,39 @@
 # MineCome progress — 2026-12-30
 
+## Blast cover and paired firework damage
+
+One KCD2 character could shield another from crossbow rockets. Two
+runs reproduced this. Even with `ent_living` removed, the front NPC
+blocked both samples for the rear one. The same rays with neither
+actor present were clear. A live mask comparison identified the same
+NPC's independent collider. Removing that entire class would also hide
+unrelated objects. The bridge rechecks from 1 mm before the hit with
+the verified body as first exclusion. Repeated bodies, invalid handles,
+unknown objects and exhausted attempts remain opaque. This also protects
+the clear portion of a Piercing sweep and TNT visibility samples.
+
+The new `-CrossbowCheck` passed with real Minecraft and KCD2. One
+single-star firework made one contact. It dealt 5.484 and 4.870
+Minecraft damage, changing KCD2 health from 100 to 72.58 and 75.65.
+Both results matched their independent distance calculations. The
+rest of the session covered a separate arrow victim, offhand shooting,
+potion use, three Multishot landings, inventory, walking and normal
+shutdown. The fifth Multishot segment waited an extra tick. All shots
+landed. Replay rejected 11 altered firework records.
+
+Lua coverage includes secondary colliders, an intervening solid wall,
+cover changing before damage, replacement entities, malformed masks
+and repeated hits. The host passed 118 blast checks. Inputs were
+scripted. The wall regression used simulated geometry.
+
+The connected TNT check primed two charges, chained the second and
+recorded two explosions, no active fuses and no frozen entities on
+shutdown. The nearby NPC went from 100 to 0 health. The other NPC
+stayed at 100, at least 10.63 m from either blast. Both fixtures
+restored the paths and removed all test actors.
+
+Local evidence in `runtime/evidence/paired-projectiles-20261230-1315/BLASTS.md`.
+
 ## Piercing through two KCD2 NPCs
 
 `Test-KcdCombat.ps1 -BundleDirectory $bundle -PiercingCheck` passed in
