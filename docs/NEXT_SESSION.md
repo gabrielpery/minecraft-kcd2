@@ -18,11 +18,12 @@ Ordinary Play uses the shared projectile channel. Compare
 `Combat.Projectiles.Timing.Recent` in `host-movement.json` with
 `combat.projectiles.recent_traces` in `gameplay-session.json`. Sort by
 sequence and distinguish the first tick at launch from in-flight delays.
-The single-arrow check recorded one launch wait. In the [Multishot
-check](PROGRESS.md#multishot-and-hand-changes), three arrows each waited
-one tick at launch and none paused in flight. Check grouped message
-counts separately from individual traces. Never extrapolate through an
-unconfirmed segment or retry an impact.
+The [latest combined check](PROGRESS.md#multishot-timing-during-the-combined-combat-run)
+recorded three launch waits and zero later waits across 47 Multishot
+traces. An earlier comparison missed seven in-flight polls. Compare
+individual traces with grouped message counts and check
+`ViewTiming.SplitVolleyRequests` for URL splits. Never extrapolate
+through an unconfirmed segment or retry an impact.
 
 [Offhand archery](PROGRESS.md#offhand-archery) passed with bows and
 crossbows. The two-game checks use the same F action as Play before

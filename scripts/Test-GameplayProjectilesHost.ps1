@@ -501,7 +501,7 @@ function Test-MappedProjectileCommands{
 try{
  Test-MappedProjectileCommands
  $entryFiles=@([IO.Directory]::GetFileSystemEntries($dir))
- $preflight=@(Initialize-GameplayProjectileCodec)
+ $preflight=@(Initialize-GameplayProjectileCodec;Initialize-GameplayProjectileCodec -IncludeVolley)
  Require ($preflight.Count -eq 0 -and @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq $entryFiles.Count) 'Projectile codec setup produced a command or wrote a file.'
  Write-Request;$parsed=Read-GameplayProjectileRequest $file $id $now;Require ($parsed.request.projectile -ceq $request.projectile) 'Projectile identity changed.'
  foreach($field in @('schema','target_pid','seq','utc_ms')){$original=$document[$field];$document[$field]=[string]$original;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$document[$field]=$original}

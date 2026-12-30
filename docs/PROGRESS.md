@@ -1,5 +1,44 @@
 # MineCome progress — 2026-12-30
 
+## Multishot timing during the combined combat run
+
+Only the shared-memory worker waits to gather Multishot arrows. Complete
+groups, combat work, queue barriers and cancellation wake it immediately.
+Vanilla spawns shafts separately. One launch took 1.24 ms to offer all
+three, so the launch budget is 4 ms from the first offer. Subsequent
+partial groups retain the 0.75 ms budget. The server never waits on the
+worker. Each ray must still clear the native and Minecraft collision checks.
+
+The host prepares the grouped codec at startup. The direct channel uses
+the existing compact Lua rejection handler for a single volley. With a
+combat sample, pose and view due, the encoded test request took 1,730
+bytes in one GET. Its former handler needed two GETs. Compound commands
+and log fallback retain their original handlers. The fixture still requires
+one frame showing all three moving arrows and encodes it after the last hit.
+
+**Compiled and isolated.** The Java checks passed, including 1,070 combat
+checks. The host passed 472 movement and 412 projectile checks with
+simulated transport. Neither run used live input.
+
+**Two games.** Each row used three arrows and 47 individual trace replies
+after the NPC, firework, scenery and potion checks. Wait counts sum the
+missed Minecraft ticks across the three shafts. Times are in milliseconds.
+
+| Change | Mean queue | Mean reply | Longest reply | Launch waits | Later waits | Shot to last contact |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous grouped run | 1.47 | 37.42 | 63.01 | 3 | 3 | 1,053 |
+| Wake on completion | 2.05 | 36.66 | 99.03 | 4 | 3 | 1,059 |
+| Longer launch budget and compact guard | 1.93 | 41.33 | 73.88 | 6 | 7 | 1,146 |
+| Prepared codec and deferred test images | 0.42 | 30.11 | 38.23 | 3 | 0 | 1,009 |
+
+In run `451285460f914de8874dde8899ceaa01`, the 44 in-flight segments
+were ready on the first poll. The host sent 65 operations in 37 messages
+with no volley split at the URL limit. The arrow took the first NPC from
+100 to 45 health and the star rocket took the second to 72.68. Inventory,
+walking, target removal and saving passed. Each row measures a single run.
+The last comparison changed two things together. It does not isolate the
+cost of each change or guarantee a fixed response time.
+
 ## Crossbow fireworks against a KCD2 NPC
 
 The Survival check fired an ordinary arrow at one KCD2 test actor, then

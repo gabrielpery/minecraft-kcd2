@@ -493,7 +493,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
-        $viewTiming.UnpairedProjectileRequests=0L
+        $viewTiming.UnpairedProjectileRequests=0L;$viewTiming.SplitVolleyRequests=0L
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $viewTiming.JoinedAfterReply=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
@@ -671,6 +671,7 @@ function Get-GameplayMovementWorker {
                     }
                 }
                 $wire.RequestCount++
+                if($requests.Count -gt 1 -and $request.Command.Contains('MineCome.GameplayProjectileVolley(')){$viewTiming.SplitVolleyRequests++}
                 $wire.MaxRequestPathLength=[Math]::Max($wire.MaxRequestPathLength,$request.PathAndQuery.Length)
                 if($stage -ne 'stopping'){$wire.LastDispatch=[pscustomobject]@{UtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();EncodedPathLength=$request.PathAndQuery.Length;Command=$request.Command}}
                 # Timestamp this new sample at its actual dispatch boundary, not
@@ -759,13 +760,14 @@ function Get-GameplayMovementWorker {
                     }else{
                         $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
                     }
-                }elseif($directCombat -and !$ViewCall -and $stage -ceq 'running' -and
+                }elseif($directCombat -and $stage -ceq 'running' -and
+                        (!$ViewCall -or !$request.Command.Contains($ViewCall)) -and
                         !$CombatState.Projectiles.LogReplies -and
                         ($request.Command.Contains('MineCome.GameplayProjectileTrace(') -or
                          $request.Command.Contains('MineCome.GameplayProjectileVolley(') -or
                          $request.Command.Contains('MineCome.GameplayProjectileImpact('))){
-                    # A collision request can land between camera samples. Reuse
-                    # the same single-flight connection with automatic reconnect
+                    # A collision request can land between camera samples or
+                    # in a slice before the view. Reuse the connection with retries
                     # disabled. Never apply camera timeout recovery to these calls.
                     $viewTiming.UnpairedProjectileRequests++
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
@@ -896,10 +898,11 @@ function Get-GameplayMovementWorker {
             return $result.ToArray()
         }
         function RejectWrapper([string]$Call){
-            # Only single movement calls on the confirmed Play module. This
-            # keeps pose, sample and other due work inside one 2000-byte URL.
+            # One generated call with the same (ok, why) result. A due combat
+            # sample, volley, pose and view can then share the 2000-byte URL.
+            # Compound commands and legacy sessions retain the inline guard.
             if($viewTiming.DirectReplies -and !$viewTiming.LogReplies -and
-               $Call -cmatch '^MineCome\.GameplayMovement(?:Pose|Sample)\([^;]*\)$'){
+               $Call -cmatch '\AMineCome\.Gameplay(?:Movement(?:Pose|Sample)|ProjectileVolley)\([^;()\r\n]*\)\z'){
                 return "MineCome.GameplayMovementCheck('$run',$Call)"
             }
             "local ok,why=$Call;if ok==false then if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end;System.LogAlways('[MineComeGameplayMovement] {`"schema`":1,`"run`":`"$run`",`"event`":`"rejected`",`"result`":`"'..why..'`"}') end"
@@ -1003,7 +1006,7 @@ function Get-GameplayMovementWorker {
         try{
             if($CombatState){
                 $codecAt=$stopwatch.Elapsed.TotalMilliseconds
-                Initialize-GameplayProjectileCodec
+                Initialize-GameplayProjectileCodec -IncludeVolley:([bool]$CombatState.Projectiles.Exchange)
                 $viewTiming.ProjectileSetupMs=$stopwatch.Elapsed.TotalMilliseconds-$codecAt
             }
             $log=[IO.FileStream]::new($Context.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete),1,[IO.FileOptions]::None)

@@ -101,6 +101,19 @@ final class GameplayProjectileDispatch {
         return !stopped&&!combatPending&&sending.isEmpty()&&!waiting.isEmpty()&&
                 waiting.size()<MAX_VOLLEY&&volleySize()==waiting.size();
     }
+    // Only the shared-memory I/O thread may wait. Start the budget at
+    // the first offer, so scheduling delays consume it too. Arriving
+    // siblings and barriers wake us via offer(). Never restart the clock.
+    synchronized void awaitVolley(long launchNanos,long flightNanos)throws InterruptedException{
+        if(!formingVolley())return;
+        var head=waiting.getFirst();
+        long deadline=head.offered+(head.request.segment()==1?launchNanos:flightNanos);
+        do{
+            long left=deadline-System.nanoTime();
+            if(left<=0)return;
+            wait(left/1_000_000L,(int)(left%1_000_000L));
+        }while(waiting.peekFirst()==head&&formingVolley());
+    }
     /** Only issued requests consume a sequence. Stops, removal and respawn
      * can cancel an unsent trace without creating a gap for the host. */
     synchronized Request next(long utc,long nano){
@@ -239,13 +252,16 @@ final class GameplayProjectileDispatch {
         return false;
     }
     synchronized void retire(String id){
-        if(open.remove(id))retired.add(id);
+        if(open.remove(id)){
+            retired.add(id);
+            if(!waiting.isEmpty())notifyAll();
+        }
     }
     synchronized void removed(String id){
         var slot=slots.get(id);
         // A vanilla hit often discards the arrow before impact confirmation.
         if(slot!=null&&slot.request.operation().equals("impact"))return;
-        if(slot!=null){slots.remove(id);waiting.remove(slot);}
+        if(slot!=null){slots.remove(id);if(waiting.remove(slot))notifyAll();}
         finishActor(id);retire(id);
     }
     synchronized void reset(boolean stopped){

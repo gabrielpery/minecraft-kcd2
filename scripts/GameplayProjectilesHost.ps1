@@ -88,7 +88,7 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
 # PowerShell binds nested JSON fields and numeric call sites on first use.
 # Do this once on the gameplay worker before acquiring any native session.
 # Use a private identity, no file paths, no grants and no console dispatch.
-function Initialize-GameplayProjectileCodec {
+function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     $id=[pscustomobject]@{Run='a'*32;WorldId='11111111-1111-4111-8111-111111111111';Pid=1;Start='1';PatchRun='b'*32;PatchHash='c'*64}
     $request=@{operation='trace';projectile='d'*32;segment=1;from=@{x=0.;y=0.;z=1.5};to=@{x=0.;y=3.;z=1.5};actor_token=0;damage_mc=0.;damage_fraction=0.}
     $json=@{schema=1;kind='minecome_gameplay_projectiles_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=1000;request=$request}|ConvertTo-Json -Depth 4 -Compress
@@ -109,6 +109,30 @@ function Initialize-GameplayProjectileCodec {
     $null=ConvertTo-GameplayProjectileCommand $codec $json 1000
     $wire=ConvertTo-GameplayProjectilePublication $codec $receipt 1020
     if(!$wire.Grantable -or $codec.TraceGrants.Count -or $codec.HostFile -or $codec.SnapshotFile){throw 'Projectile codec preflight failed.'}
+    if(!$IncludeVolley){return}
+    # Prepare the batch decoder and atomic reply before any arrow is in
+    # flight. This isolated sink has no mapping, console or file handles.
+    $group=New-GameplayProjectileCodecState $id
+    $group.Exchange=[pscustomobject]@{Payload=$null}
+    $group.Exchange|Add-Member -MemberType ScriptMethod -Name PublishProjectile -Value {
+        param([long]$number,[string]$body)
+        if($number -ne 1 -or $this.Payload){throw 'Duplicate volley preflight publication.'}
+        $this.Payload=$body
+    }
+    $packets=foreach($i in 1..3){
+        $member=$json|ConvertFrom-Json
+        $member.seq=$i;$member.request.projectile=([string]$i)*32
+        $member
+    }
+    $replies=foreach($packet in $packets){
+        $ray=$straight.Clone();$ray.seq=$packet.seq;$ray.projectile=$packet.request.projectile
+        $ray
+    }
+    $null=ConvertTo-GameplayVolleyCommand $group (ConvertTo-Json -InputObject $packets -Depth 5 -Compress) 1000
+    $envelope=@{schema=1;run=$id.Run;event='projectile_volley';seq=1;replies=$replies}|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+    Accept-GameplayProjectileReceipt $group $envelope 1020
+    if($group.Pending -or $group.Volley -or $group.TraceGrants.Count -or $group.Traces -ne 3 -or
+        @(ConvertFrom-Json -InputObject $group.Exchange.Payload).Count -ne 3){throw 'Volley codec preflight failed.'}
 }
 function New-GameplayProjectilesState($Identity,[string]$Directory){
     $state=New-GameplayProjectileCodecState $Identity

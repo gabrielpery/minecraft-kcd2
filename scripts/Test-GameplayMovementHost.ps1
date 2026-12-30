@@ -1129,6 +1129,21 @@ $script:fixtureGateStarted=0L;$script:fixtureGateFinished=0L
 function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMilliseconds,[scriptblock]$AfterDispatch,$GameplayConnection=$null){
     $body=[Uri]::UnescapeDataString($PathAndQuery.Substring($PathAndQuery.IndexOf('command=')+8))
     if($WorldBlocks){$Shared['FixtureCommands'].Enqueue($body)}
+    # Exercise the worker's actual guards after the last direct or fallback
+    # frame, out of the timed camera path. Do not issue these test calls.
+    if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_fallback') -and $body.Contains('GameplayMovementEnd(')){
+        $rows=foreach($id in '1','2','3'){
+            "{'$($id*32)',6,123.81444018764438,2054.173477812398,58.31800241348713,125.53944777916487,2056.561230076138,58.00570106519426}"
+        }
+        $call="MineCome.GameplayProjectileVolley('$run',34,$($rows -join ','))"
+        $bundle=@(
+            (RejectWrapper "MineCome.GameplayCombatSample('$run',73)")
+            (RejectWrapper $call)
+            (RejectWrapper "MineCome.GameplayMovementPose('$run',172,8407.371,120.178703308,2040.65148752,56.293415188,0,1,nil,nil,nil,nil,nil,1.62,false)")
+            (RejectWrapper "MineCome.GameplayMovementSample('$run',391,true)")
+        )
+        $Shared['VolleyGuards']=[pscustomobject]@{Calls=$bundle;Original=$call;Compound=(RejectWrapper "$call;$call")}
+    }
     if($WorldBlocks -and $Context.ReadyStride -and $Shared.ContainsKey('ReadyPose') -and
        $body.Contains("GameplayMovementPose('$($Identity.Run)',$script:strideSequence,")){
         $Shared['StrideCommand']=$body
@@ -1774,6 +1789,21 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }elseif($case.Fault -in @('direct','direct_fallback')){
             Require (!$s.Failure -and $s.ViewCount -ge 3 -and @($commands|Where-Object {$_ -match 'GameplayMovementViewChannel'}).Count -eq 1) "Direct camera channel failed: $($s.Failure)"
             Require ($shared.ContainsKey('FixtureStaged')) 'Camera staging did not run during HTTP.'
+            $guarded=$shared['VolleyGuards'];$parts=$guarded.Calls
+            Require ($guarded.Compound.StartsWith('local ok,why=') -and $parts[0].StartsWith('local ok,why=')) 'Compound or unrelated command used the compact guard.'
+            if($case.Fault -eq 'direct'){
+                Require ($parts[1] -ceq "MineCome.GameplayMovementCheck('$($identity.Run)',$($guarded.Original))") 'Volley lost the session rejection handler.'
+                $packed=@(ConvertTo-GameplayMovementRequests $identity.Run $parts)
+                Require ($packed.Count -eq 1 -and $packed[0].PathAndQuery.Length -le 2000) 'Direct volley added a second round trip.'
+                $old=$parts.Clone()
+                $old[1]=$parts[0].Replace("MineCome.GameplayCombatSample('$($identity.Run)',73)",$guarded.Original)
+                Require (@(ConvertTo-GameplayMovementRequests $identity.Run $old).Count -eq 2) 'Test volley did not cross the original request limit.'
+                Write-Output ("HOST_VOLLEY encoded_bytes="+$packed[0].PathAndQuery.Length+" requests=1 old_requests=2")
+                $passed+=4
+            }else{
+                Require ($parts[1].StartsWith('local ok,why=') -and $parts[1].Contains($guarded.Original)) 'Log fallback changed the volley guard.'
+                $passed+=2
+            }
             if($case.Fault -eq 'direct'){
                 Require ($shared.ContainsKey('FixtureTimerSample') -and $s.ViewTiming.DirectReplies -ge 5 -and
                     @($s.ViewTiming.Samples | Where-Object {$_.Sequence -eq 4 -and $_.Published -and $_.AimPublished}).Count -eq 1) 'Delayed timer reply was lost or duplicated.'

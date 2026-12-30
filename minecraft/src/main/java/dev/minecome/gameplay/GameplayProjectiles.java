@@ -748,10 +748,11 @@ public final class GameplayProjectiles {
     }
     public boolean retains(int token){return dispatch.retains(token);}
     void wakeCombat(){dispatch.wakeCombat();}
-    private void mappedStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException{
-        // Only this I/O worker waits. Allow siblings created in the same
-        // server tick to join, without waiting on ordinary shots or impacts.
-        if(dispatch.formingVolley())java.util.concurrent.locks.LockSupport.parkNanos(750_000L);
+    private void mappedStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException,InterruptedException{
+        // Vanilla creates and spawns each sibling separately. Their first
+        // offers can span over 1 ms. Wake immediately on a complete volley
+        // and allow extra time only while gathering a Multishot launch.
+        dispatch.awaitVolley(4_000_000L,750_000L);
         if(closed)return;
         var requests=dispatch.nextFlight(System.currentTimeMillis(),System.nanoTime());
         if(requests.isEmpty())return;
@@ -783,7 +784,7 @@ public final class GameplayProjectiles {
             dispatch.deliver(first,reply,System.currentTimeMillis());
         }
     }
-    void filesStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException{
+    void filesStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException,InterruptedException{
         if(!enabled||closed)return;
         if(flight!=null){
             if(!memoryBridge)memoryBridge=true;

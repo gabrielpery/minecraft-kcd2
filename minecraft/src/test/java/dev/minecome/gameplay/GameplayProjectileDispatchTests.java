@@ -74,6 +74,56 @@ final class GameplayProjectileDispatchTests {
     private static List<Reply> clears(List<Request> batch){
         return batch.stream().map(q->receipt(q,"clear",0,q.to())).toList();
     }
+    private static void wakeVolley(java.util.function.Consumer<GameplayProjectileDispatch> signal,String why){
+        var d=new GameplayProjectileDispatch();
+        d.offerVolley(trace(A),System.nanoTime());
+        var ready=new java.util.concurrent.CountDownLatch(1);
+        var task=new java.util.concurrent.FutureTask<Void>(()->{
+            synchronized(d){
+                ready.countDown();
+                // Long budget in this test so a missed notification cannot
+                // pass merely because a normal scheduling delay elapsed.
+                d.awaitVolley(10_000_000_000L,0);
+            }
+            return null;
+        });
+        var worker=Thread.ofPlatform().daemon().name("volley-wake-test").start(task);
+        try{
+            check(ready.await(2,java.util.concurrent.TimeUnit.SECONDS),"Dispatch worker did not start");
+            // Cannot acquire d until the worker enters wait and drops its lock.
+            synchronized(d){
+                check(!task.isDone()&&d.formingVolley(),"Incomplete volley did not wait");
+                signal.accept(d);
+            }
+            task.get(2,java.util.concurrent.TimeUnit.SECONDS);
+            check(!d.formingVolley(),why);
+        }catch(Exception failure){throw new AssertionError(why,failure);}
+        finally{worker.interrupt();}
+    }
+    private static void volleyWakes(){
+        wakeVolley(d->{d.offerVolley(trace(B),System.nanoTime());d.offerVolley(trace(C),System.nanoTime());},"Full volley");
+        wakeVolley(d->d.offer(trace(B),System.nanoTime()),"Single shot behind the group");
+        wakeVolley(GameplayProjectileDispatch::wakeCombat,"Combat wake");
+        wakeVolley(d->d.removed(A),"Removed projectile");
+        wakeVolley(d->d.reset(false),"Respawn");
+        wakeVolley(d->d.reset(true),"Shutdown");
+        // No new timer after a late wake. Give the wrong segment a long
+        // budget so using the launch deadline for flight is detectable.
+        for(int segment=1;segment<=2;segment++){
+            var d=new GameplayProjectileDispatch();
+            d.offerVolley(new Request(0,0,"trace",A,segment,ORIGIN,END,0,0),System.nanoTime()-5_000_000L);
+            boolean launch=segment==1;
+            var task=new java.util.concurrent.FutureTask<Void>(()->{
+                d.awaitVolley(launch?4_000_000L:10_000_000_000L,launch?10_000_000_000L:750_000L);
+                return null;
+            });
+            var worker=Thread.ofPlatform().daemon().name("volley-deadline-test").start(task);
+            try{task.get(2,java.util.concurrent.TimeUnit.SECONDS);}
+            catch(Exception failure){throw new AssertionError("Wrong volley deadline",failure);}
+            finally{worker.interrupt();}
+            check(d.nextFlight(100,System.nanoTime()).size()==1,"A partial group must still issue");
+        }
+    }
     private static void volleyTiming(){
         var clock=new java.util.concurrent.atomic.AtomicLong();
         var d=new GameplayProjectileDispatch(clock::get);
@@ -208,7 +258,7 @@ final class GameplayProjectileDispatchTests {
         checks=0;
         verifyWake();
         traceTiming();
-        volleyTiming();volleyBarriers();volleyContacts();volleyLifetime();
+        volleyWakes();volleyTiming();volleyBarriers();volleyContacts();volleyLifetime();
         var d=new GameplayProjectileDispatch();
         try{
             d.wakeCombat();d.wakeCombat();

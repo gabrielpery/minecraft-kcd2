@@ -63,7 +63,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private int targetToken;private double beforeHealth,afterHealth,maximum,actualDamage,walkDistance,inventoryNativeHorizontalDrift;private Vec3d inventoryStart,inventoryEyeStart,walkStart,eyeStart;
     private boolean nativeHitVerified,durabilityVerified,inventoryVerified,walkVerified,renderVerified;private JsonObject initialCombat;
     private boolean airSwingStarted,airSwingAnimated,drawAttackSuppressed;
-    private HudReadback.Completed tridentFallback;
+    private HudReadback.Completed tridentFallback,volleyFrame;
     private boolean tridentOutside;
     private boolean offhandDrinkUsing,offhandDrinkVerified;
     private boolean offhandShotVerified;
@@ -383,6 +383,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(volley.stream().map(Bolt::tick).distinct().count()!=1||volley.stream().filter(Bolt::collectible).count()!=1||
                         proof.get("peak_active").getAsInt()<3||!s.offhand().equals("minecraft:glass_bottle"))
                     throw new IllegalStateException("Wrong volley ownership, flight or retained offhand");
+                // Encode the unpooled image only after timing the last hit.
+                if(volleyFrame!=null){queueImage("volley",volleyFrame);volleyFrame=null;}
                 if(!images.containsKey("volley"))return;
                 volleyVerified=true;point("multishot_landed",c,s);openInventory(c,now);
             }
@@ -613,7 +615,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             // A Loyalty trident has already left the world by the time its
             // return is verified. Capture its flight, then match the UUID.
             case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified)?"scenery":null;
-            case 34->bolts.size()==5?"volley":null;
+            case 34->bolts.size()==5&&volleyFrame==null&&volleyElapsed==0?"volley":null;
             case 40->rocketShot==null?null:"burst";
             case 3->ticks>=10?"inventory":null;
             case 5,6->moving&&!images.containsKey("walking")?"walking":walkVerified&&compositionWindowEndUtc>0?"after":null;
@@ -646,7 +648,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     if(shot.id().equals(id)&&pos.squaredDistanceTo(shot.origin())>=16)drawn.add(id);
                 }
             }
-            if(drawn.size()!=3)return;
+            if(drawn.size()!=3||volleyFrame!=null)return;
+            volleyFrame=frame;
+            return;
         }
         if(name.equals("scenery")){
             if(meta.get("projectile_render_count").getAsInt()<1)return;
