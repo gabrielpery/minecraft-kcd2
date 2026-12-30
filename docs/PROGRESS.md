@@ -49,15 +49,23 @@ KCD2 now paces repeated or combined steps using only confirmed positions.
 The optional frame sampler reads the player and camera directly on the
 game thread. In separate connected runs on the same downhill route,
 stalled camera frames fell from five of 161 to zero of 195. On a route
-25 degrees south of east the count fell from 16 of 198 to
-two of 202, with a longest pause of 9.7 ms. Terrain, packet timing and
-the game frame rate still affect individual runs.
+25 degrees south of east, the count fell from 16 of 198 to two of 202.
+On the opposite diagonal a packet flagged the player as falling without
+changing the feet. Finishing the in-progress stride over that transition
+reduced four stalled frames out of 190 to zero out of 192.
 
-On the route 25 degrees north of east, a packet flagged the player as
-falling without changing their feet. Letting the in-progress stride
-finish over that transition reduced four stalled frames out of 190
-(longest 32.6 ms) to zero out of 192 in the follow-up run. Horizontal
-speed still varied on uneven ground. None of these checks predicted
+Two final passes over the southern slope had zero of 202 and one of
+199 stalled frames. The 9.4 ms pause occurred during a 118 ms gap
+between native updates. Interpolation ends within 100 ms and the player
+stops at the last accepted position. Speed can vary on uneven ground.
+
+**Starting from rest.** Each pass also had 48 scripted movement starts.
+The first had a median of 93.9 ms from the input edge to the camera
+return. Native sampling intervals were about 36 ms during the first
+30 starts. The cause of this slow interval is unconfirmed. In the
+repeat with KCD2 in front throughout, Minecraft started moving at a
+median of 5.5 ms. The camera returned at 30.0 ms median and 39.7 ms
+at the 95th percentile. These timings end before display presentation.
 movement past an accepted point.
 
 **Build and offline tests.** JDK 24 and Gradle offline passed 3,628
