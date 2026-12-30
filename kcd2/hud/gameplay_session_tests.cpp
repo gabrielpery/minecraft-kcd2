@@ -5,6 +5,7 @@
 #include "gameplay_keyboard_policy.hpp"
 #include "movement_forwarding.hpp"
 #include "selective_forwarding.hpp"
+#include "selective_capture_policy.hpp"
 #include "gameplay_world_buttons.hpp"
 #include <cstring>
 #include <iostream>
@@ -192,6 +193,66 @@ void input_tests(){
     check(world_mouse.update(true,false,0,0,false,0,false)==mouse::Mode::full,"inventory exit first neutral frame");
     check(world_mouse.update(true,false,0,0,false,0,false)==mouse::Mode::buttons,"inventory exit restores native mouse after neutral");
 }
+void stalled_frame_tests(){
+    namespace m=minecome::selective;
+    namespace k=minecome::gameplay_keyboard;
+    constexpr std::uint64_t token=123,window=7,now=1110,prior=1000;
+    constexpr unsigned both=1024u|2048u;
+    m::Policy mouse;
+    mouse.add(1,true);mouse.format(1,16,true);mouse.cooperative(1,window);
+    k::Policy keyboard;
+    m::ForwardingLease lease;
+    auto result=mouse.request(window,token,100,m::Mode::buttons,prior,true);
+    const auto start=mouse.snapshot(window,prior,true);
+    check(lease.accept(result,start,m::Mode::buttons,token,prior)==m::ForwardingLease::Step::ready&&
+        keyboard.request(window,token,100,k::Mode::full,prior,true),"acquired before stall");
+    const auto expired=mouse.snapshot(window,now,true);
+    auto allow=[&](const m::Snapshot &s){return ui::expired_controls(both,lease,m::Result::ok,s,token,prior,now);};
+    check(!keyboard.query(window,token,now,true)&&keyboard.query(window,0,now,true)&&
+        !lease.observe(m::Result::ok,expired,token,now)&&allow(expired),"both expired while devices remain available");
+    check(!allow(start)&&!(expired.flags&m::active)&&!keyboard.blocks('W',now,true),"expired controls never suppress or renew");
+    for(unsigned bit=1;bit<=2048;bit<<=1)
+        check(!ui::expired_controls(both^bit,lease,m::Result::ok,expired,token,prior,now),"only simultaneous expiry without other faults");
+    for(auto at:{prior-1,prior+99,prior+ui::fresh_ms+1})
+        check(!ui::expired_controls(both,lease,m::Result::ok,expired,token,prior,at),"no early, stale or reversed-time pause");
+    check(!ui::expired_controls(both,lease,m::Result::busy,expired,token,prior,now),"busy is not proof of expiry");
+    for(int c=0;c<9;c++){
+        auto bad=expired;
+        switch(c){
+        case 0:++bad.token;break;
+        case 1:--bad.generation;break;
+        case 2:++bad.generation;break;
+        case 3:bad.reason=static_cast<unsigned>(m::Reason::device_removed);break;
+        case 4:bad.reason=static_cast<unsigned>(m::Reason::foreground);break;
+        case 5:bad.flags|=m::active;break;
+        case 6:bad.mode=m::Mode::full;break;
+        case 7:bad.lease_remaining_ms=1;break;
+        case 8:bad.eligible_devices=0;break;
+        }
+        check(!allow(bad),"bad expiry observation");
+    }
+    auto drain=mouse.begin(1,now,true);
+    mouse.finish(drain,true,true,false,true);
+    check(allow(mouse.snapshot(window,now,true)),"drain can finish before the frame arrives");
+    lease.released();
+    check(!allow(expired),"timeout cannot pause a second time");
+    ui::GameplayFocus focus;
+    check(focus.interrupt(),"start pause");
+    auto pause=focus.plan(true,3);
+    check(pause.action==ui::GameplayFocus::Action::pause,"no replay of held controls");
+    focus.committed(pause,4);
+    check(focus.plan(true,3).action==ui::GameplayFocus::Action::beat&&!focus.request_resume(focus.snapshot()),"wait for pause ack");
+    focus.plan(true,4);
+    result=mouse.request(window,token,100,m::Mode::buttons,now+20,true);
+    const auto resumed=mouse.snapshot(window,now+20,true);
+    check(resumed.generation>expired.generation&&
+        lease.accept(result,resumed,m::Mode::buttons,token,now+20)==m::ForwardingLease::Step::ready&&
+        keyboard.request(window,token,100,k::Mode::full,now+20,true)&&focus.request_resume(focus.snapshot()),"new handoff");
+    const auto resume=focus.plan(true,4);
+    check(resume.action==ui::GameplayFocus::Action::resume,"resume after reacquisition");
+    focus.committed(resume,5);
+    check(focus.plan(true,5).action==ui::GameplayFocus::Action::forward&&focus.resume_sequence()==5,"continuous input cursor");
+}
 void world_button_tests(){
     ui::GameplayWorldButtons buttons;
     check(buttons.update(true,1,1000).count==0&&!buttons.active(),"held entry cannot attack");
@@ -251,4 +312,4 @@ void keyboard_mask_tests(){
     check(gk::ui_scan(1)&&gk::ui_scan(2)&&gk::ui_scan(10)&&gk::ui_scan(0x12)&&!gk::ui_scan(0x11),"DirectInput scan mask matches UI keys only");
 }
 }
-int main(){try{stream_tests();gameplay_focus_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{stream_tests();gameplay_focus_tests();stalled_frame_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

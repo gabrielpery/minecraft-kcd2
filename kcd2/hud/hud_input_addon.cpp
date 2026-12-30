@@ -1392,6 +1392,22 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     bool eligible=failures==0;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    // A foreground frame hitch can expire both 100 ms device leases even
+    // while Minecraft and the GPU are current. Discard the entire input
+    // generation, including tap edges. The usual acknowledged pause and
+    // neutral handoff below must finish before any new key is forwarded.
+    if(!recovering&&owner==runtime&&peer->state==1&&state.keyboard.consumed()&&
+       state.mouse_leased&&state.gameplay_keyboard_leased&&failures&&!f8&&
+       !runtime->is_key_released(VK_F8)&&
+       ui::expired_controls(failures,state.selective_lease,mouse_query,mouse_status,
+           reinterpret_cast<std::uintptr_t>(runtime),service->last_input_render.load(std::memory_order_acquire),st::steady_ms())&&
+       service->input_request.load(std::memory_order_acquire)==1&&
+       gameplay_keyboard_api->query(reinterpret_cast<std::uintptr_t>(state.window),0)){
+        if(service->focus.interrupt()&&service->work_ready.value)SetEvent(service->work_ready.value);
+        mouse_receipt("input_lease_expired",mouse_query,mouse_status);
+        detach_controls(runtime,state);
+        return;
+    }
     // Reacquire from a fresh screen and released controls, including text
     // keys and Alt/Tab. Never infer a tap from the foreground transition.
     const bool recovery_held=recovering&&std::any_of(chat_keys.begin(),chat_keys.end(),[](auto down){return down!=0;});

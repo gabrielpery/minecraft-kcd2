@@ -65,6 +65,12 @@ release the controls briefly. Sound returns with input. Wait for the view
 to resume before pressing a key again. Time can still pass in both
 games while you are away. A closed game or disconnected bridge still stops play.
 
+If both input devices time out during a brief frame stall, release the
+controls and wait for the view to resume. MineCome drops old inputs,
+waits for Minecraft to acknowledge the pause and checks both devices
+again. The 100 ms capture limit still applies. A lost connection,
+changed device or invalid window can end the session.
+
 The launcher uses the combined Combat/Explore profile. A first visit needs
 a ground sample from the loaded native world. On later visits, Play can start
 loading the hidden Minecraft client while a newly launched KCD2 finishes
@@ -3510,11 +3516,18 @@ slide along the edge. If a second boost would exceed the camera speed
 limit, MineCome cancels that cast. A spin can also hit a KCD2 NPC. An actual body
 collision, clear path and recent matching positions in both games are
 required. Minecraft determines the damage and charges one more point
-of durability on contact. The NPC path has passed simulated host tests.
+of durability on contact. A live Survival check hit a KCD2 NPC once,
+followed the lunge and rebound, then verified inventory and walking.
 
 Run `./scripts/Test-GameplayRiptide.ps1` to check real Survival launches
 in a separate Minecraft world with synthetic terrain and no native NPCs.
 Add `-Contact` for one simulated actor and the real vanilla damage path.
+For a fresh development world, run
+`./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -RiptideCheck`.
+Face level and leave input alone. It loads a new disposable Minecraft
+world, sets rain in that world, charges Riptide III and measures a
+single impact against a temporary passive NPC three metres ahead.
+It checks the landing and control recovery, then removes the target.
 
 #### Offhand flight boosts
 

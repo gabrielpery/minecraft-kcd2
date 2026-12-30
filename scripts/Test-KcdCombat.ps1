@@ -1,10 +1,11 @@
 # A real NPC, vanilla melee or projectile impacts, and normal save/cleanup. No physical-input claim.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
- [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$FileBridge)
+ [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($RiptideCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck)){throw 'Riptide is a contact attack. Run it separately from projectile checks.'}
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
 if($TridentCheck -or $CrossbowCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
@@ -13,7 +14,7 @@ if($TridentCheck -or $CrossbowCheck){$ProjectileCheck=$true}
 if($TridentCheck -or $CrossbowCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
 }
-if($TridentCheck){
+if($TridentCheck -or $RiptideCheck){
  if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
@@ -157,14 +158,14 @@ $run=[guid]::NewGuid().ToString('N')
 $rocketRun=if($CrossbowCheck){[guid]::NewGuid().ToString('N')}else{''}
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $context.ProjectRoot ('runtime/gameplay/combat-native-'+$run)}
 if(-not $GroundPatchFile){
- $capture=@(& (Join-Path $PSScriptRoot 'Test-KcdGroundProbe.ps1') -Patch -WideWalking | Where-Object {$_ -isnot [string] -and $_.PSObject.Properties['GroundPatchFile']})
+ $capture=@(& (Join-Path $PSScriptRoot 'Test-KcdGroundProbe.ps1') -Patch -WideWalking -Explore:$RiptideCheck | Where-Object {$_ -isnot [string] -and $_.PSObject.Properties['GroundPatchFile']})
  if($capture.Count -ne 1){throw 'Native combat requires one actual terrain capture.'};$GroundPatchFile=$capture[0].GroundPatchFile
 }
 $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $context.ProjectRoot 'kcd2/gameplay/combat_fixture.lua') 'GameplayCombatFixtureBegin'
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -211,7 +212,27 @@ if(-not $ProjectileCheck -and ($h.Combat.Damaged -ne 1 -or $h.Combat.Rejected -n
 if($f.kind -cne 'minecome_native_combat_fixture_v1' -or $f.result -cne 'passed' -or $f.failure -or -not $f.actual_minecraft -or $f.synthetic_host -or $f.physical_native_keys_verified -or $f.position_writes_used -or $f.camera_writes_used -or $f.direct_health_inventory_entity_writes){throw 'Native combat fixture scope/identity differs.'}
 foreach($flag in @('native_health_damage_verified','durability_verified','inventory_suppression_verified','native_walking_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Native combat capability missing: $flag"}}
 if($f.inventory_native_eye_horizontal_limit -ne .08 -or $f.inventory_native_eye_horizontal_drift -lt 0 -or $f.inventory_native_eye_horizontal_drift -gt .08){throw 'Native inventory camera suppression was not verified.'}
-if(-not $ProjectileCheck -and ($c.outgoing_hits -ne 1 -or $c.hit_ack -ne 1 -or $c.incoming_hurts -ne 0 -or $c.pending -or -not $c.cleanup_complete -or $c.server_applied_damage -ne 7 -or $h.Combat.LastHit.before -ne $f.native_health_before -or [Math]::Abs($h.Combat.LastHit.after-$f.native_health_after) -gt .01)){throw 'Native and vanilla damage evidence disagree.'}
+$expectedDamage=if($RiptideCheck){8}else{7}
+if(-not $ProjectileCheck -and ($c.outgoing_hits -ne 1 -or $c.hit_ack -ne 1 -or $c.incoming_hurts -ne 0 -or $c.pending -or -not $c.cleanup_complete -or $c.server_applied_damage -ne $expectedDamage -or $h.Combat.LastHit.before -ne $f.native_health_before -or [Math]::Abs($h.Combat.LastHit.after-$f.native_health_after) -gt .01)){throw 'Native and vanilla damage evidence disagree.'}
+if($RiptideCheck){
+ $motion=$f.spin;$use=$s.blocks.ranged_use;$contact=$c.last_spin
+ if($v.run -cne $s.run -or $v.combat_fixture_run -cne $run -or !$v.riptide_check -or !$f.riptide_check -or
+    !$s.new_world -or $s.standalone -or !$f.scripted_guest_input -or $f.velocity_writes_used -or
+    $f.world_id -cne $s.world_id -or $f.target_token -ne 1 -or $f.ranged_weapon -cne 'trident' -or
+    $f.projectile_check -or $f.crossbow_check -or $f.trident_check -or $f.vanilla_damage -ne $expectedDamage){
+  throw 'The Riptide acceptance world, weapon or target identity differs.'
+ }
+ if($c.attacks_dispatched -or $c.riptide_attempts -ne 1 -or $c.riptide_hits -ne 1 -or $c.projectiles.tridents -or
+    $c.rejected -or $c.server_rejected -or $h.Combat.Hits -ne 1 -or $h.Combat.HitAck -ne 1 -or
+    !$contact.active -or !$contact.contact -or !$contact.enabled -or !$contact.weapon -or !$contact.damage_type -or
+    $use.riptide_releases -ne 1 -or $use.trident_releases -or $use.active -or $use.held -or $use.riptide_cancelled -or
+    !$motion.wet_both -or $motion.charge_ticks -lt 10 -or $motion.server_wear -ne 2 -or
+    $s.movement.server_riptide_ticks -lt 1 -or $motion.max_body_travel -lt 2.5 -or $motion.max_camera_travel -lt 1 -or
+    $motion.camera_error -gt .25 -or ($f.points.stage -join '|') -cne 'before|charging|hit|inventory|after' -or
+    ($f.points.held_damage -join '|') -cne '0|0|2|2|2'){
+  throw 'Riptide requires a wet spin, exactly one body contact, trident wear, native damage and stable camera follow.'
+ }
+}
 foreach($capture in $f.images){if((Get-FileHash -LiteralPath (Join-Path $saved $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256 -or $capture.metadata.world_id -cne $s.world_id -or -not $capture.metadata.PSObject.Properties['world_camera']){throw 'Native combat image identity differs.'}}
 if($ProjectileCheck){
  $p=$c.projectiles;$native=$h.Combat.Projectiles;$impact=$native.LastImpact.reply
@@ -307,7 +328,7 @@ if($ProjectileCheck){
   throw 'Scenery attachment changed before shutdown.'
  }
 }
-$expectedCaptures=if($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
+$expectedCaptures=if($RiptideCheck){'before|charging|hit|inventory|walking|after'}elseif($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
 $windowStart=[long]$f.native_composition_window_started_utc_ms;$windowEnd=[long]$f.native_composition_window_completed_utc_ms
 if($windowStart -le 0 -or $windowEnd-$windowStart -lt 11000 -or $windowEnd-$windowStart -gt 14000){throw 'Native post-walk composition observation window differs.'}
@@ -339,6 +360,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts[0]});rocket_verified=[bool]$CrossbowCheck;
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
+ riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;
  native_post_walk_composited_frames=$compositedDelta;native_post_walk_reprojected_frames=$reprojectedDelta;native_post_walk_counter_samples=$window;
  inventory_native_eye_horizontal_drift=$f.inventory_native_eye_horizontal_drift}|

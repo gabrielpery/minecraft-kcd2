@@ -1,5 +1,37 @@
 # MineCome progress — 2026-12-30
 
+## Riptide and input recovery
+
+A live Riptide III attack exposed a cause of disappearing HUDs. KCD2
+registered the hit and a frame stall expired both 100 ms input leases.
+The world was still in front, with fresh Minecraft frames and input
+acknowledgments. The old build shut down before receiving the damage
+receipt. The eligibility mask was 3072 and the mouse reported reason 11.
+
+Play can now recover that specific timeout. The add-on releases both
+devices, discards pending input and sends the same ordered pause used
+for Alt+Tab. Minecraft must acknowledge it. The window, runtime,
+device token, generation, clock, HUD and peer must match. Fresh leases
+and released controls are required before input resumes. The input and
+transport time limits are unchanged.
+
+**Verified in both games.** The scripted
+[Riptide check](GAMEPLAY_SESSION.md#riptide) hit one temporary passive
+KCD2 NPC. Minecraft dealt 8 damage, spent two durability and spawned
+zero trident projectiles. KCD2 health fell from 100 to 60 once.
+The player moved 3.00 m on contact and rebounded. The camera travelled
+2.08 m at peak. Settled horizontal displacement differed by 6.2 mm.
+The inventory held position and a later step covered 0.64 m.
+
+A separate, brief frame cap during that run reproduced both expired
+leases. The cap returned to its original value. One acknowledged pause
+and one resume followed. Native composition and reprojection advanced
+by 512 frames in the measured window. The save finished, the NPC was
+removed and the test world closed. No physical controls were used.
+The native suite passed 27 tests. The five-version install, rollback
+and both Play preflights passed. Local report and run identities are
+in `runtime/evidence/riptide-connected-20261230-1249/RESULTS.md`.
+
 ## Reopening Play without restarting KCD2
 
 After the terminal offers a faster restart, keep KCD2 open and run the

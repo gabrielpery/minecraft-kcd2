@@ -2,16 +2,37 @@
 #pragma once
 #include "input_contract.hpp"
 #include "input_diagnostics.hpp"
+#include "selective_forwarding.hpp"
 
 namespace minecome::hud::input {
 // A missing/foreign window, runtime replacement or expired transport is
-// terminal. Only loss of visibility on the same owned HWND is recoverable.
+// terminal. Only absence from the same owned HWND is a background pause.
 inline bool background_window(const WindowSnapshot &w) noexcept {
     constexpr auto identity=static_cast<unsigned>(WindowCheck::runtime_handle)
         |static_cast<unsigned>(WindowCheck::valid_handle)|static_cast<unsigned>(WindowCheck::owned_process);
     constexpr auto background=static_cast<unsigned>(WindowCheck::not_minimized)
         |static_cast<unsigned>(WindowCheck::visible)|static_cast<unsigned>(WindowCheck::foreground);
     return (w.checked&identity)==identity&&(w.failed&identity)==0&&(w.failed&background)!=0;
+}
+
+// An expired device lease has already stopped suppressing input. Never renew
+// it, or infer that a missing device means a slow frame. The pinned adapter
+// (selective_capture_adapter.hpp:163-174, selective_capture_policy.hpp:31-32,
+// 62-69) retains the old token and advances exactly one generation on expiry.
+// The keyboard's expired token is cleared by gameplay_keyboard_policy.hpp:11.
+// Both failures must be isolated from window, transport and composition faults.
+inline bool expired_controls(std::uint32_t failures,const selective::ForwardingLease &lease,
+        selective::Result query,const selective::Snapshot &s,std::uint64_t token,
+        std::uint64_t last_render,std::uint64_t now) noexcept {
+    constexpr auto devices=1024u|2048u;
+    return failures==devices&&query==selective::Result::ok&&lease.owned()&&!lease.pending()&&
+        token&&s.token==token&&s.generation&&s.generation==lease.generation()+1&&
+        s.reason==static_cast<unsigned>(selective::Reason::lease_expired)&&
+        (s.flags==selective::draining||s.flags==selective::eligible)&&
+        s.mode==selective::Mode::none&&!s.lease_remaining_ms&&
+        s.device_count&&s.device_count==s.eligible_devices&&
+        last_render&&now>=last_render&&now-last_render>=selective::max_lease_ms&&
+        now-last_render<=fresh_ms&&now>=lease.deadline();
 }
 
 // ReShade 6.8.0, source/input.cpp is_key_down / is_key_released and

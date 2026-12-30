@@ -18,15 +18,18 @@ if (project.hasProperty('minecomeGameplayTridentFixture')) {
         throw new GradleException('The trident fixture requires standalone combat with bow and projectile fixtures only.')
     }
 }
-if (project.hasProperty('minecomeGameplayTridentCheck')) {
+if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('minecomeGameplayRiptideCheck')) {
+    boolean spin = project.hasProperty('minecomeGameplayRiptideCheck')
     if (!project.hasProperty('minecomeGameplay') || !project.hasProperty('minecomeGameplayCombat') ||
-            !project.hasProperty('minecomeGameplayCombatCheck') || !project.hasProperty('minecomeGameplayProjectileCheck') ||
+            !project.hasProperty('minecomeGameplayCombatCheck') || project.hasProperty('minecomeGameplayProjectileCheck') == spin ||
+            (spin && (project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayExplore') ||
+                !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
             project.hasProperty('minecomeGameplayStandalone') || project.hasProperty('minecomeGameplayFixture') ||
             project.hasProperty('minecomeGameplayTridentFixture') || project.hasProperty('minecomeGameplayBowFixture') ||
             project.hasProperty('minecomeGameplayProjectileFixture') || project.hasProperty('minecomeGameplayCrossbowFixture') ||
             project.hasProperty('minecomeGameplayCrossbowCheck') || project.hasProperty('minecomeGameplayIncomingCombatCheck') ||
             project.hasProperty('minecomePlayLaunch') || project.hasProperty('minecomeGameplayScriptedWorld')) {
-        throw new GradleException('The native trident check requires a dedicated connected projectile combat check.')
+        throw new GradleException('The native trident check requires a dedicated connected combat check. Use Explore for Riptide and projectiles for Loyalty.')
     }
 }
 loom {
@@ -75,6 +78,8 @@ loom {
                     vmArgs '-Dminecome.gameplayTridentFixture=true'
                 if (project.hasProperty('minecomeGameplayTridentCheck'))
                     vmArgs '-Dminecome.gameplayTridentCheck=true'
+                if (project.hasProperty('minecomeGameplayRiptideCheck'))
+                    vmArgs '-Dminecome.gameplayRiptideCheck=true'
                 if (project.hasProperty('minecomeGameplayCrossbowCheck'))
                     vmArgs '-Dminecome.gameplayCrossbowCheck=true'
                 if (project.hasProperty('minecomeGameplayCombatCheck'))

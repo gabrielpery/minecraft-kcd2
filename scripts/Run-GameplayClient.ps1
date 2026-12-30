@@ -9,11 +9,16 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
- [switch]$TridentCheck,[switch]$NativeTridentCheck,[switch]$Survival,
+ [switch]$TridentCheck,[switch]$NativeTridentCheck,[switch]$NativeRiptideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-hover','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','chain','chain-stack','chain-reopen','ore','mining','powered-tnt','creeper','sand','sand-reopen','cane','cane-reopen','cooling','heat','travel','travel-reopen','portable','portable-reopen','observer','observer-reopen','pearl','pearl-reopen','throwing','supplies','supplies-reopen','supplies-return','supplies-survey','trail','trail-reopen','trail-graze','bank','bank-reopen','encounters','encounters-reopen','campfire','campfire-reopen','signal-fire','meadow','meadow-reopen','curing','curing-reopen','trading','trading-reopen','rocket-life','boat','boat-reopen','chain-life','display','display-reopen','hitch','hitch-reopen','scute','scute-reopen','wolf','wolf-reopen','pasture','pasture-reopen','horse','horse-reopen','air-wall','ride-edge','ride-edge-reopen','ride','ride-reopen','cart','cart-reopen','rail','rail-reopen','wall','wall-reopen','pick','riptide','riptide-hit','scenery','rocket','volley','volley-reopen','piercing','waypoint','waypoint-reopen','sign-blast','sign','sign-reopen','range','target','scaffold','scaffold-reopen','fishing','powder','powder-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','mobs-skeleton','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-offhand','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
  [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$OffhandRanged,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck)
 $ErrorActionPreference='Stop'
+if($NativeRiptideCheck -and (!$Connected -or !$CombatCheck -or !$Combat -or !$Explore -or !$WorldBlocks -or
+   $PlayLaunch -or $ScriptedWorld -or $FixturePhase -or $NativeTridentCheck -or $TridentCheck -or
+   $CrossbowCheck -or $ProjectileCheck -or $BowCheck)){
+ throw 'NativeRiptideCheck requires the connected Explore combat check without Play, standalone or projectile fixtures.'
+}
 if($NativeTridentCheck){
  if(!$Connected -or !$CombatCheck -or !$Combat -or $PlayLaunch -or $ScriptedWorld -or $FixturePhase -or $TridentCheck -or $CrossbowCheck -or $BowCheck){
   throw 'NativeTridentCheck requires the connected CombatCheck without Play, standalone fixtures or crossbows.'
@@ -137,6 +142,7 @@ if($OffhandRanged){
 if($CrossbowCheck){$arguments+=if($Connected){'-PminecomeGameplayCrossbowCheck'}else{'-PminecomeGameplayCrossbowFixture'}}
 if($TridentCheck){$arguments+='-PminecomeGameplayTridentFixture'}
 if($NativeTridentCheck){$arguments+='-PminecomeGameplayTridentCheck'}
+if($NativeRiptideCheck){$arguments+='-PminecomeGameplayRiptideCheck'}
 if($ProjectileCheck){if($Connected){if(-not $CombatCheck){throw 'Connected ProjectileCheck requires CombatCheck.'};$arguments+='-PminecomeGameplayProjectileCheck'}else{if(-not $BowCheck){throw 'Standalone ProjectileCheck requires BowCheck.'};$arguments+='-PminecomeGameplayProjectileFixture'}}
 if($CombatCheck){if(-not $Connected -or -not $Combat -or $FixturePhase -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck -or $RespawnCheck){throw 'Native combat check requires connected Combat without another fixture.'};$arguments+='-PminecomeGameplayCombatCheck'}
 if($RespawnCheck){if(-not $Connected -or -not $WorldBlocks -or $FixturePhase -or $ThirdPersonWalkingCheck -or $DropsCheck -or $CraftingCheck -or $FurnaceCheck){throw "Native respawn check requires connected WorldBlocks without another fixture."};$arguments+="-PminecomeGameplayRespawnCheck"}
@@ -196,7 +202,7 @@ try{
  . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
  . (Join-Path $PSScriptRoot 'GameplayClientLaunch.ps1')
  $instance=Resolve-MineComeGameplayPath $InstanceDirectory
- if($NativeTridentCheck -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $instance -InRuntime))){
+ if(($NativeTridentCheck -or $NativeRiptideCheck) -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $instance -InRuntime))){
     throw 'Native trident checks require an unused runtime instance.'
  }
  if(!$instance.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
@@ -222,7 +228,8 @@ try{
     throw 'Resolved Survival startup differs from the requested session.'
  }
  if(($plan.vm -ccontains '-Dminecome.gameplayTridentFixture=true') -ne [bool]$TridentCheck -or
-    ($plan.vm -ccontains '-Dminecome.gameplayTridentCheck=true') -ne [bool]$NativeTridentCheck){
+    ($plan.vm -ccontains '-Dminecome.gameplayTridentCheck=true') -ne [bool]$NativeTridentCheck -or
+    ($plan.vm -ccontains '-Dminecome.gameplayRiptideCheck=true') -ne [bool]$NativeRiptideCheck){
     throw 'Resolved trident fixture differs from the requested session.'
  }
  $null=[IO.Directory]::CreateDirectory($instance)

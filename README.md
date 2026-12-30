@@ -49,6 +49,7 @@ KCD2's crosshair, health and stamina bars, weapon and consumable icons hide
 during play and return afterward. **F1** toggles Minecraft's HUD and hand.
 You can switch to another window with **Alt+Tab**. When you return, release
 the keys and mouse buttons briefly so MineCome can resume input.
+After a brief frame stall, release the controls the same way if input pauses.
 See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
 for setup, automatic loading and how to resume your world.
 
@@ -157,7 +158,8 @@ for at least half a second and release. Collect it where it lands or use
 Loyalty to bring it back. A live KCD2 check verified NPC damage, scenery
 contact and both Loyalty returns, including a throw beyond the sampled ground.
 [Riptide](docs/GAMEPLAY_SESSION.md#riptide) launches you along your aim
-while wet. Its camera still needs a live check.
+while wet. A spin can hit a KCD2 character on contact. The live test
+verified the camera followed the lunge and the rebound.
 
 **Bows and crossbows work in either hand.** Select one and press F to
 move it to your offhand. Keep the main hand empty or switch to a sword.

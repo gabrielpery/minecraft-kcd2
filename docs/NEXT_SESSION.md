@@ -3,9 +3,16 @@
 ## Play and current test results
 
 Open Steam and run `Play-MineCome.cmd`. The installed development bundle
-is `runtime/hud-play-restart-20261230b`. No reinstall is needed on this PC.
+is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
+
+[Riptide and input recovery](PROGRESS.md#riptide-and-input-recovery)
+passed against a live KCD2 NPC. A deliberate hitch after the walk
+expired both input leases. One pause and resume followed, then a clean
+save. Check `runtime/evidence/riptide-connected-20261230-1249/RESULTS.md`.
+The new chat add-on upgrades the pre-stall profile. Preserve the previous
+bundle and the inherited backups.
 
 [Fast restart](PROGRESS.md#reopening-play-without-restarting-kcd2)
 passed two sets of three Survival launches in the KCD2 development window.
@@ -14,7 +21,7 @@ Every session still starts a fresh hidden Minecraft client. If a save or
 release check fails, keep the evidence and use a fresh KCD2 process.
 The last set saved on one short F8 tap after respawn, with inventory open
 and after walking. Check `runtime/evidence/play-restart-20261230-1203/RESULTS.md`
-for the exact records. The upgrade follows the pre-relaunch profile.
+for the exact records.
 
 [Survival recovery](PROGRESS.md#survival-recovery-across-restarts)
 passed in three launches of Minecraft and three connected stages.
@@ -182,7 +189,7 @@ Use `/minecome mark home`, `/minecome track home` and
 and a launch to the coverage edge in standalone Minecraft. The Windows
 bridge and Lua accepted the full recording with simulated engine calls.
 [Spin contact](PROGRESS.md#riptide-contact) passed with a simulated
-actor. The live camera and actual KCD2 NPC damage still need verification.
+actor and a live KCD2 NPC. Use `Test-KcdCombat.ps1 -RiptideCheck` with the installed bundle.
 
 [TNT selection and cleanup](GAMEPLAY_SESSION.md#tnt-selection-and-cleanup)
 passed on sloping ground in standalone Minecraft. Run

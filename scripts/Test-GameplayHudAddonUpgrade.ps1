@@ -229,6 +229,35 @@ try{
     $fourth=Get-Content -LiteralPath $fourthReceipt -Raw|ConvertFrom-Json
     Require ($fourth.backup_directory -ceq $initial.backup_directory -and $fourth.addon_previous_receipt_sha256 -ceq $recoveryDigest -and
         [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'relaunch') 'Four-hop install lost its predecessor or baseline.'
+    # Keep the complete backup chain intact when adding stall recovery.
+    $stallHash=Digest (Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-stall.json')
+    Require ($stallHash -ceq '2f06194f3109eb4eba62f330d5b1024c07bd01b9e4f3307b72c5ae7fd20b55a8') 'Unexpected production pre-stall pin.'
+    $frozenStall=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-stall.json'
+    [IO.File]::Copy($config,$frozenStall)
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($stallHash,(Digest $frozenStall)))
+    $relaunchBundle=$to;$relaunchDigest=Digest $fourthReceipt
+    $to=Join-Path $fixture 'runtime/hud-stall';MakeBundle $to $fixtureProfile 'stall'
+    $fifthHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$relaunchBundle;BundleDirectory=$to}
+    $fifthReceipt=Join-Path $to 'installed.json'
+    & $installer @fifthHop -PreflightOnly|Out-Null
+    Require (!(Test-Path $fifthReceipt) -and (Digest $fourthReceipt) -ceq $relaunchDigest) 'Stall preflight modified history.'
+    foreach($file in $oldReceipt,$recoveryReceipt,$frozenStall,(Join-Path $fourth.evidence "backup/$addon")){
+        $original=[IO.File]::ReadAllText($file);PutFile $file ($original+' ')
+        $why=if($file -in $oldReceipt,$recoveryReceipt){'Inherited chat upgrade receipt'}elseif($file -ceq $frozenStall){'pre-stall'}else{'owned gameplay file differs'}
+        Refuse {& $installer @fifthHop -PreflightOnly} $why
+        PutFile $file $original
+    }
+    $fixtureCollision='stall';Refuse {& $installer @fifthHop} 'verified backups retained';$fixtureCollision=$false
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'relaunch' -and [IO.File]::ReadAllText($fifthReceipt) -ceq 'unowned') 'Stall rollback failed.'
+    [IO.File]::Delete($fifthReceipt)
+    & $installer @fifthHop|Out-Null
+    $fifth=Get-Content -LiteralPath $fifthReceipt -Raw|ConvertFrom-Json
+    Require ($fifth.backup_directory -ceq $initial.backup_directory -and $fifth.addon_previous_receipt_sha256 -ceq $relaunchDigest -and
+        [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'stall') 'Five-hop install lost its predecessor or baseline.'
+    & $installer @fifthHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'relaunch' -and (Digest $fourthReceipt) -ceq $relaunchDigest) 'Relaunch rollback failed.'
+    [IO.File]::Copy($frozenStall,$config,$true)
+    $to=$relaunchBundle
     & $installer @fourthHop -Restore|Out-Null
     Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'recovered' -and (Digest $recoveryReceipt) -ceq $recoveryDigest) 'Recovery rollback failed.'
     [IO.File]::Copy($frozenRelaunch,$config,$true)
@@ -257,7 +286,7 @@ try{
     foreach($pin in $fixtureProfile.files){
         Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
     }
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}
