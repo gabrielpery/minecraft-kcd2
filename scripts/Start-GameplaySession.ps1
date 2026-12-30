@@ -3,6 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,[switch]$FileBridge,
+ [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [switch]$TridentCheck,[switch]$Survival,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0)
@@ -92,6 +93,7 @@ if($PlayLaunch){
  . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
  $playDeadline=Get-MineComePlayDeadline $PlayLaunch $context ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
+if($PrepareDuringLoad -and !$playDeadline){throw 'Early build preparation requires a returning Play session with a live world deadline.'}
 if($ResumeBackupDirectory -and !$ResumeScriptedFrom){throw 'A backup requires its source evidence.'}
 if($ScriptedWorld){
  $scriptedCount=[int][bool]$ElytraCheck+[int][bool]$TntCheck+[int]($TravelMetres -gt 0)+[int][bool]$ResumeScriptedFrom+[int][bool]$CourtyardCheck
@@ -142,6 +144,8 @@ $renderLog=Join-Path $installation.ToolsBin 'ReShade.log'
 # ReShade may still be replacing the previous log during parallel load.
 # No run-specific receipt is possible before the arm is published.
 $logOffset=$null
+$playLogStart=$null
+if($PlayLaunch){try{$playLogStart=(Get-Item -LiteralPath $context.GameLog -ErrorAction Stop).Length}catch{}}
 $helper=$null;$armText=$null;$armWritten=$false;$passed=$false;$failure=$null;$smokeStop=$false
 $hostFollower=$null;$hostProof=$null;$patch=$null;$exchange=$null
 $incomingFixtureProbe=$null;$incomingFixtureStarted=$false;$incomingFixtureRemoved=$false
@@ -202,6 +206,7 @@ try{
   $self=Get-Process -Id $PID
   try{$owner="$PID-$($self.StartTime.ToUniversalTime().ToFileTimeUtc())"}finally{$self.Dispose()}
   $arguments+=@('-PlayLaunch',$owner)
+  if($PrepareDuringLoad){$arguments+=@('-WaitPlayWorldUntil',[string]$playDeadline)}
  }
  if($Movement){$arguments+=@('-Movement','-GroundPatchFile',$patch.Path)}
  if($Blocks){$arguments+='-Blocks'}
@@ -245,7 +250,8 @@ try{
    if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $playDeadline){throw 'KCD2 did not finish loading. Minecraft will close without opening the save.'}
    if(Test-MineComePlayWorldOnce $context){break}
    if([DateTime]::UtcNow -ge $nextNotice){
-    if([IO.File]::Exists((Join-Path $directory 'play-resources.ready'))){Write-Host 'Minecraft is waiting for the KCD2 player.'}
+    if($PrepareDuringLoad){Write-Host 'Preparing Minecraft. Waiting for KCD2 to finish loading.'}
+    elseif([IO.File]::Exists((Join-Path $directory 'play-resources.ready'))){Write-Host 'Minecraft is waiting for the KCD2 player.'}
     else{Write-Host 'KCD2 and Minecraft are still loading.'}
     $nextNotice=[DateTime]::UtcNow.AddSeconds(15)
    }
@@ -259,14 +265,30 @@ try{
   Assert-MineComeProbeContext $context
   Assert-MineComeGameplayNoArms $installation.ToolsBin
   if($playDeadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $playDeadline){throw 'KCD2 player readiness arrived too late.'}
+  if($PrepareDuringLoad -and $RequireMemoryHeadroom -and !(Test-MineComePlayHeadroom (Get-MineComePlayMemory $true) $true)){
+   throw 'Unattended launch needs 3 GiB available RAM and 6 GiB commit headroom before Minecraft starts.'
+  }
   Publish-MineComePlayWorld $directory $run $owner $context.GamePid $targetStart
-  if($playDeadline){Write-Host 'KCD2 is ready. Opening your Minecraft world.'}
+  if($PrepareDuringLoad){Write-Host 'KCD2 is ready. Minecraft is loading in the background. Keep both windows open.'}
+  elseif($playDeadline){Write-Host 'KCD2 is ready. Opening your Minecraft world.'}
  }
  $deadline=[DateTime]::UtcNow.AddSeconds(120);$ready=$null
  $readyPath=Join-Path $directory 'capture/stream-ready.json'
+ $guestStart=[Environment]::TickCount64;$pollGame=$guestStart;$nextNotice=$guestStart+7000L
  do{
   if((Test-Path -LiteralPath $readyPath) -and (Test-Path -LiteralPath (Join-Path $directory 'gameplay-ready.json'))){$ready=Get-Content -LiteralPath $readyPath -Raw|ConvertFrom-Json;break}
   if($helper.HasExited){throw (Get-GameplayClientError $directory $run 'Gameplay client exited before readiness.')}
+  if($PlayLaunch -and [Environment]::TickCount64 -ge $pollGame){
+   if(Test-MineComePlayProcessGone $context.GamePid ([long]$targetStart)){
+    throw 'KCD2 closed before the Minecraft HUD was ready. Keep KCD2 and this terminal open until MineCome is ready.'
+   }
+   $pollGame=[Environment]::TickCount64+400L
+   if($pollGame -ge $nextNotice){
+    $seconds=[int](([Environment]::TickCount64-$guestStart)/1000)
+    Write-Host ("{0} ({1}s) Keep KCD2 and this terminal open." -f (Get-MineComePlayLoadingMessage $directory),$seconds)
+    $nextNotice=$pollGame+7000L
+   }
+  }
   Start-Sleep -Milliseconds 50
  }while([DateTime]::UtcNow -lt $deadline)
  if(-not $ready -or $ready.schema -ne 3 -or $ready.session_kind -cne 'gameplay' -or $ready.run -cne $run -or
@@ -275,7 +297,11 @@ try{
  if($ready.frame_format -ne $(if($WorldBlocks){2}else{1}) -or $ready.mapping_bytes -ne (256+1920*1080*12)){throw 'Gameplay frame layout differs.'}
  $producer=Get-Process -Id $ready.producer_pid
  try{if($producer.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -cne $ready.producer_start_filetime -or $producer.Path -ine (Join-Path $JavaHome 'bin/java.exe')){throw 'Gameplay producer identity changed.'}}finally{$producer.Dispose()}
+ if($PlayLaunch -and (Test-MineComePlayProcessGone $context.GamePid ([long]$targetStart))){
+  throw 'KCD2 closed just before HUD attachment. Keep both windows open while Minecraft loads.'
+ }
  Assert-MineComeProbeContext $context
+ if($PlayLaunch){Write-Host 'Minecraft is loaded. Connecting the HUD and controls to KCD2.'}
  if($Movement){
   $guest=Read-MineComeGameplayJson (Join-Path $directory 'gameplay-ready.json')
   if($TntCombatCheck){
@@ -565,7 +591,21 @@ try{
  }
  if($SmokeSeconds -gt 0 -and (-not $smokeStop -or $session.active_ms -lt $SmokeSeconds*1000)){throw 'Gameplay smoke ended before the requested sustained duration.'}
  $passed=$true
-}catch{$failure=$_.Exception.Message;throw}
+}catch{
+ $failure=$_.Exception.Message
+ if($PlayLaunch -and !$hostFollower -and $_.Exception.GetBaseException() -is [ComponentModel.Win32Exception]){
+  $ended=$false
+  try{$ended=Test-MineComePlayProcessGone $context.GamePid ([long]$targetStart)}catch{}
+  if(!$ended -and $null -ne $playLogStart){
+   try{$ended=Test-MineComePlayWindowClosed (Read-MineComeProbeLog $context $playLogStart)}catch{}
+  }
+  if($ended){
+   $failure="KCD2 closed before the HUD could attach. Keep both windows open during startup. Windows reported $failure"
+   throw $failure
+  }
+ }
+ throw
+}
 finally{
  # The first error brought down the session. Preserve it even when shutdown
  # also lacks an acknowledgement from a dependent subsystem.

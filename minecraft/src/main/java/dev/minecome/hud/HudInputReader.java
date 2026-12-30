@@ -35,6 +35,7 @@ public final class HudInputReader implements AutoCloseable {
         if(orientation!=null&&!inputReadyOpened)java.util.concurrent.locks.LockSupport.unpark(worker);
     }
     private final boolean movement,gameplay,blocks,chat;
+    private final Runnable wakeWalk;
     public HudInputReader(HudInputProtocol.Identity identity){this(identity,false);}
     public HudInputReader(HudInputProtocol.Identity identity,boolean movement){this(identity,movement,false);}
     public HudInputReader(HudInputProtocol.Identity identity,boolean movement,boolean gameplay){
@@ -44,6 +45,10 @@ public final class HudInputReader implements AutoCloseable {
         this(identity,movement,gameplay,blocks,false);
     }
     public HudInputReader(HudInputProtocol.Identity identity,boolean movement,boolean gameplay,boolean blocks,boolean chat){
+        this(identity,movement,gameplay,blocks,chat,null);
+    }
+    HudInputReader(HudInputProtocol.Identity identity,boolean movement,boolean gameplay,boolean blocks,boolean chat,Runnable wakeWalk){
+        this.wakeWalk=wakeWalk;
         if(chat&&(!movement||!gameplay||!blocks))throw new IllegalArgumentException("Chat requires gameplay block controls");
         this.identity=identity;this.movement=movement;this.gameplay=gameplay;this.blocks=blocks;this.chat=chat;
     }
@@ -150,6 +155,7 @@ public final class HudInputReader implements AutoCloseable {
                 if(firstConnectedUtcMs==0)firstConnectedUtcMs=now;
                 if(state==2){reason.compareAndSet(null,"host_closed");break;}
                 for(var event:snapshot.events())if(!queue.offer(event))throw new IllegalStateException("Input client mailbox overflow");
+                if(wakeWalk!=null&&!snapshot.events().isEmpty()&&pendingWalkUtc()!=0)wakeWalk.run();
                 lastFetched=snapshot.lastSequence();
                 var ack=acknowledgement.get();
                 if(ack!=null){

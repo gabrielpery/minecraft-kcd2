@@ -15,27 +15,49 @@ public final class GameplayMovementTests {
     private static void invalid(Action a,String why)throws Exception{try{a.run();throw new AssertionError(why);}catch(IllegalArgumentException expected){checks++;}}
     private interface Action{void run()throws Exception;}
     private static void firstStepClock(){
+        int[] posts={0};
+        var wake=new GameplayStepClock.FrameWake(()->posts[0]++);
+        wake.run();
+        check(!wake.claim()&&posts[0]==0,"no event outside a wait");
+        wake.begin();wake.run();wake.run();
+        check(posts[0]==1&&wake.claim()&&!wake.claim(),"only once per wait");
+        wake.run();wake.end();
+        check(posts[0]==1&&!wake.claim(),"claim disarms the rest of this wait");
+        wake.begin();wake.run();wake.end();wake.run();
+        check(posts[0]==2&&!wake.claim(),"shutdown cancels outstanding hint");
+        wake.begin();check(!wake.claim(),"previous hint can't wake new wait");
+        wake.run();check(wake.claim()&&posts[0]==3,"later wait can still wake");
         var pace=new GameplayStepClock();
         check(pace.frameLimit(60,0)==60,"no walking edge");
         pace.walking(0);
-        check(pace.frameLimit(60,0)==120&&pace.frameLimit(60,63_999_999L)==120,"bounded start frames");
+        check(pace.frameLimit(60,0)==240&&pace.frameLimit(60,4_166_667L)==240,"one split input interval");
+        check(pace.frameLimit(60,7_999_999L)==120&&pace.frameLimit(60,63_999_999L)==120,"bounded start frames");
         check(pace.frameLimit(90,63_999_999L)==90&&pace.frameLimit(0,63_999_999L)==0,"respect other limits");
         pace.walking(63_999_999L);
-        check(pace.frameLimit(60,64_000_000L)==60&&pace.quickFrames()==2,"repeat cannot renew");
+        check(pace.frameLimit(60,64_000_000L)==60&&pace.quickFrames()==4,"repeat cannot renew");
         pace.walking(299_999_999L);
         check(pace.frameLimit(60,299_999_999L)==60,"no extra pacing in cooldown");
         pace.walking(300_000_000L);
-        check(pace.frameLimit(60,300_000_000L)==120,"later press eligible");
+        check(pace.frameLimit(60,300_000_000L)==240,"later press eligible");
+        check(pace.frameLimit(60,308_333_334L)==120,"late frame never requests 240");
         pace.cancelFrames();
         check(pace.frameLimit(60,301_000_000L)==60,"suspension cancels pacing");
         pace.walking(600_000_000L);
         check(pace.frameLimit(60,599_999_999L)==60,"negative elapsed fails closed");
+        pace.walking(900_000_000L);
+        for(int i=0;i<8;i++)check(pace.frameLimit(60,900_000_000L+i*6_000_000L)>60,"frame in burst");
+        check(pace.frameLimit(60,948_000_000L)==60,"no extra burst frame");
+        var full=new GameplayStepClock();
+        check(full.adjust(0,.375f,.1f,true)==1&&full.totalLeadMs()==31.25,"maximum 5/8 tick");
+        for(int i=0;i<20;i++)check(full.adjust(0,.75f,.25f,true)==.71875,"bounded repayment");
+        check(!full.paying()&&full.advances()==1,"paid back before pacing cooldown");
         var clock=new GameplayStepClock();
-        check(clock.adjust(0,.49f,.3f,true)==.49f&&!clock.paying(),"no early half-tick");
+        float below=Math.nextDown(.375f);
+        check(clock.adjust(0,below,.3f,true)==below&&!clock.paying(),"do not advance before 3/8 tick");
         check(clock.adjust(1,.8f,.3f,true)==1+(double).8f&&!clock.paying(),"never add a second tick");
         check(clock.adjust(0,.75f,.2f,false)==.75&&!clock.paying(),"no request");
         check(clock.adjust(0,.75f,0,true)==.75&&!clock.paying(),"paused");
-        check(clock.adjust(0,.5f,.25f,true)==1&&clock.advances()==1&&clock.paying(),"grant at most 25 ms");
+        check(clock.adjust(0,.5f,.25f,true)==1&&clock.advances()==1&&clock.paying(),"half tick still advances once");
         check(clock.adjust(0,0,0,true)==0&&clock.paying(),"pause preserves clock lead");
         for(int i=0;i<16;i++){
             check(clock.adjust(0,.75f,.25f,true)==.71875,"repay even while held");
@@ -57,7 +79,7 @@ public final class GameplayMovementTests {
                 check(adjusted>=0&&adjusted<count+2,"no fabricated burst or negative frame");
                 int tick=(int)adjusted;delivered+=tick;partial=(float)(adjusted-tick);
                 double current=delivered+(double)partial;
-                check(current>=old-.001&&current>=elapsed-.001&&current<=elapsed+.501,"monotonic bounded phase");
+                check(current>=old-.001&&current>=elapsed-.001&&current<=elapsed+.626,"monotonic bounded phase");
                 if(!run.paying())check(Math.abs(current-elapsed)<.001,"client fully returns to original timeline");
             }
             check(!run.paying()&&Math.abs(delivered+partial-elapsed)<.001,"no extra time after a quiet period");

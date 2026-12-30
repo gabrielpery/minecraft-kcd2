@@ -20,7 +20,8 @@ final class GameplayPreload {
     private final long ownerStart,targetStart;
     private final byte[] expected;
     private final long started=System.nanoTime();
-    private long lastCheck;
+    private static final long CHECK_INTERVAL=500_000_000L;
+    private long lastCheck=started-CHECK_INTERVAL;
     private boolean waiting;
 
     GameplayPreload(Path parent,String owner,String run,int targetPid,long targetStart){
@@ -35,14 +36,28 @@ final class GameplayPreload {
         expected=("MineComePlay1 "+run+" "+owner+" "+targetPid+"-"+targetStart).getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static void requireAlive(int pid,long start) throws IOException {
+    static final class Closed extends IOException {
+        Closed(String process){super(process+" closed during Minecraft startup");}
+    }
+    private static void requireAlive(String label,int pid,long start) throws IOException {
         var api=Kernel32.INSTANCE;
         var process=api.OpenProcess(WinNT.PROCESS_QUERY_LIMITED_INFORMATION|WinNT.SYNCHRONIZE,false,pid);
-        if(process==null)throw new IOException("Play preload process unavailable");
+        if(process==null){
+            int error=api.GetLastError();
+            if(error==WinError.ERROR_INVALID_PARAMETER)throw new Closed(label);
+            throw new IOException(label+" identity unavailable, Windows error "+error);
+        }
         try{
-            if(HudInputReader.creation(api,process)!=start||api.WaitForSingleObject(process,0)!=WinError.WAIT_TIMEOUT)
-                throw new IOException("Play preload process changed or exited");
+            int state=api.WaitForSingleObject(process,0);
+            if(state==0||HudInputReader.creation(api,process)!=start)throw new Closed(label);
+            if(state!=WinError.WAIT_TIMEOUT)throw new IOException(label+" lifetime check failed");
         }finally{api.CloseHandle(process);}
+    }
+    void checkOwners(long now,boolean force) throws IOException {
+        if(!force&&now-lastCheck<CHECK_INTERVAL)return;
+        requireAlive("Play launcher",ownerPid,ownerStart);
+        requireAlive("KCD2",targetPid,targetStart);
+        lastCheck=now;
     }
 
     boolean ready(boolean hidden,long now) throws IOException {
@@ -50,11 +65,7 @@ final class GameplayPreload {
         if(now-started>=250_000_000_000L)throw new IOException("KCD2 world did not finish loading");
         Path signal=parent.resolve("play-world.ready");
         boolean available=Files.exists(signal,LinkOption.NOFOLLOW_LINKS);
-        if(!waiting||available||now-lastCheck>=500_000_000L){
-            requireAlive(ownerPid,ownerStart);
-            requireAlive(targetPid,targetStart);
-            lastCheck=now;
-        }
+        checkOwners(now,!waiting||available);
         if(!waiting){
             Files.write(parent.resolve("play-resources.ready"),expected,StandardOpenOption.CREATE_NEW);
             waiting=true;

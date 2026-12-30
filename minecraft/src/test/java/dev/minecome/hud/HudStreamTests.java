@@ -108,7 +108,9 @@ public final class HudStreamTests {
     private static void cameraFeedback(int pid,long start)throws Exception {
         // Both ends use the verified fixture process, with a real v6 mapping.
         var id=new HudInputProtocol.Identity(UUID.randomUUID().toString().replace("-",""),pid,start,pid,start,System.currentTimeMillis()+30_000);
-        var reader=new HudInputReader(id,true,true,true,true);
+        var posts=new java.util.concurrent.atomic.AtomicInteger();
+        var wake=new dev.minecome.terrain.GameplayStepClock.FrameWake(posts::incrementAndGet);
+        var reader=new HudInputReader(id,true,true,true,true,wake);
         var api=Kernel32.INSTANCE;
         var map=api.CreateFileMapping(WinBase.INVALID_HANDLE_VALUE,null,WinNT.PAGE_READWRITE,0,HudInputProtocol.MAPPING_BYTES,id.mapping());
         check(map!=null&&api.GetLastError()!=WinError.ERROR_ALREADY_EXISTS,"new camera test mapping");
@@ -121,6 +123,7 @@ public final class HudStreamTests {
             b.put(id.run().getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(pid).putInt(pid).putLong(start).putLong(start).putLong(id.expires());
             b.putLong(88,System.currentTimeMillis());
             view.write(0,b.array(),0,128);
+            wake.begin();
             reader.start();
             waitFor(reader::connected,"v6 input worker connected");
             check(reader.orientation()==null,"no prearm orientation");
@@ -145,9 +148,13 @@ public final class HudStreamTests {
             }
             // Keep the same reader and mapping. Fill the ring, commit a
             // second batch across the wrap, then change only the view.
+            check(posts.get()==0&&!wake.claim(),"camera-only input must not shorten a render wait");
+            wake.end();
             long delivered=0;
             var records=ByteBuffer.allocate(HudInputProtocol.MAPPING_BYTES-256).order(ByteOrder.LITTLE_ENDIAN);
             for(int added:new int[]{64,6,0}){
+                int priorPosts=posts.get();
+                wake.begin();
                 long stamp=System.currentTimeMillis();
                 long end=delivered+added;
                 for(long seq=delivered+1;seq<=end;seq++){
@@ -161,6 +168,11 @@ public final class HudStreamTests {
                     view.write(0,b.array(),0,128);
                     view.write(256,records.array(),0,records.capacity());
                 }finally{api.ReleaseMutex(mutex);}
+                if(added!=0){
+                    waitFor(()->posts.get()>priorPosts,"walking input wakes the waiting frame");
+                    check(wake.claim()&&!wake.claim()&&reader.pendingWalkUtc()==stamp,
+                            "wake leaves the first key and its timestamp in the queue");
+                }
                 var events=new java.util.ArrayList<HudInputProtocol.Event>();
                 waitFor(()->{
                     HudInputProtocol.Event event;
@@ -184,6 +196,8 @@ public final class HudStreamTests {
                     finally{api.ReleaseMutex(mutex);}
                 },"all fields in the reused ACK buffer were updated");
                 check(!reader.hasEvents(),"camera refresh cannot replay consumed W");
+                check(posts.get()==priorPosts+(added==0?0:1),"one wake per new movement batch, none for a repeated camera");
+                wake.end();
             }
             reader.acknowledge(new HudInputReader.Acknowledgement(70,System.currentTimeMillis(),2,0,1));
             reader.close();

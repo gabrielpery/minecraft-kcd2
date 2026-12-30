@@ -41,5 +41,8 @@ public abstract class HudClientTimingMixin {
         return dev.minecome.hud.GameplaySession.walkFrameLimit((MinecraftClient)(Object)this,limit);
     }
     @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V")) private void minecome$limitStart(CallbackInfo ci){HudStreamLab.timingStage("fps_limit");}
-    @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V",shift=At.Shift.AFTER)) private void minecome$limitEnd(CallbackInfo ci){HudStreamLab.timingStage("post_limit");}
+    @Inject(method="render(Z)V",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderSystem;limitDisplayFPS(I)V",shift=At.Shift.AFTER)) private void minecome$limitEnd(CallbackInfo ci){
+        dev.minecome.hud.GameplaySession.endWalkWait();
+        HudStreamLab.timingStage("post_limit");
+    }
 }

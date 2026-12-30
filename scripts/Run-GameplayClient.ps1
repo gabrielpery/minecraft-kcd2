@@ -4,6 +4,7 @@
 param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][string]$InstanceDirectory,
  [Parameter(Mandatory)][string]$Run,[Parameter(Mandatory)][int]$TargetPid,
  [ValidatePattern('^[1-9][0-9]{0,9}-[1-9][0-9]{0,18}$')][string]$PlayLaunch,
+ [long]$WaitPlayWorldUntil=0,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
@@ -53,6 +54,10 @@ if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
 if($MemoryBridge){
  if(!$Connected -or !$WorldBlocks -or $FixturePhase){throw 'The memory bridge requires a connected world.'}
  $arguments+='-PminecomeGameplayExchange'
+}
+if($WaitPlayWorldUntil -and (!$Connected -or !$PlayLaunch -or $WaitPlayWorldUntil -lt 0 -or
+   $WaitPlayWorldUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+240000L)){
+ throw 'Invalid Play preparation deadline.'
 }
 if($PlayLaunch){
     $testPreload=!$Connected -and $FixturePhase -in 'create','resume'
@@ -201,6 +206,10 @@ try{
  $launch.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
  foreach($v in @($plan.vm)+@($plan.main)+@($plan.args)){$launch.ArgumentList.Add($v)}
  Write-Output "GAMEPLAY_CLIENT_PREPARED elapsed_ms=$($timer.ElapsedMilliseconds)"
+ if($PlayLaunch -and $Connected){
+    . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+    Wait-MineComePlayClientRelease $EvidenceDirectory $Run $PlayLaunch $TargetPid $TargetStart $WaitPlayWorldUntil
+ }
  $process=[Diagnostics.Process]::Start($launch)
  try{
     # Drain both pipes concurrently without routing each Java log line

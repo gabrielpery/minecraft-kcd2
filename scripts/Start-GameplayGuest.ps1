@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$InstanceDirectory,
  [ValidateSet('furnace','blast_furnace','smoker')][string]$FurnaceKind='furnace',
- [ValidateSet('release','cancel')][string]$PreloadProbe,
+ [ValidateSet('release','cancel','disconnect')][string]$PreloadProbe,
  [string]$EvidenceDirectory,[string]$ReceiverPath,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-hover','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','chain','chain-stack','chain-reopen','ore','mining','powered-tnt','creeper','sand','sand-reopen','cane','cane-reopen','cooling','heat','travel','travel-reopen','portable','portable-reopen','observer','observer-reopen','pearl','pearl-reopen','throwing','target','range','supplies','supplies-reopen','supplies-return','supplies-survey','trail','trail-reopen','trail-graze','bank','bank-reopen','encounters','encounters-reopen','campfire','campfire-reopen','signal-fire','meadow','meadow-reopen','curing','curing-reopen','trading','trading-reopen','rocket-life','boat','boat-reopen','chain-life','display','display-reopen','hitch','hitch-reopen','scute','scute-reopen','wolf','wolf-reopen','pasture','pasture-reopen','horse','horse-reopen','air-wall','ride-edge','ride-edge-reopen','ride','ride-reopen','cart','cart-reopen','rail','rail-reopen','wall','wall-reopen','pick','riptide','riptide-hit','scenery','rocket','volley','volley-reopen','piercing','waypoint','waypoint-reopen','sign-blast','sign','sign-reopen','scaffold','scaffold-reopen','fishing','powder','powder-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','mobs-skeleton','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-offhand','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
  [switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$GroundPatchFile,[switch]$CapacityFrames,[switch]$PreflightOnly,
  [switch]$TridentCheck)
@@ -40,6 +40,7 @@ $InstanceDirectory=[IO.Path]::GetFullPath($InstanceDirectory)
 if(-not $InstanceDirectory.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Gameplay instance must stay inside the project.'}
 if($PreloadProbe){
  . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
+ if($PreloadProbe -ceq 'disconnect' -and $FixturePhase -cne 'resume'){throw 'Owner-loss checks require a disposable saved world.'}
  $InstanceDirectory=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
  if($FixturePhase -cnotin 'create','resume' -or $Movement -or
    !$InstanceDirectory.StartsWith((Join-Path $root 'runtime/evidence/gameplay-persistence-'),[StringComparison]::OrdinalIgnoreCase)){
@@ -61,6 +62,7 @@ try{$targetStart=$self.StartTime.ToUniversalTime().ToFileTimeUtc().ToString()}fi
 $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+86400000L
 $powerShell=Get-MineComePowerShell7
 $helper=$null;$receiver=$null;$ready=$null;$passed=$false;$failure=$null
+$probeOwner=$null;$ownerEnd=$null
 function Start-GameplayChild([string]$File,[string[]]$Arguments,[string]$Name){
  $quoted=@($Arguments|ForEach-Object {ConvertTo-MineComeWindowsArgument $_})
  return Start-Process -FilePath $File -ArgumentList ([string]::Join(' ',$quoted)) -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $EvidenceDirectory "$Name.log") -RedirectStandardError (Join-Path $EvidenceDirectory "$Name-errors.log")
@@ -77,7 +79,19 @@ try{
  if($Flight){$childArgs+='-Flight'}
  if($Hands){$childArgs+='-Hands'};if($WorldBlocks){$childArgs+='-WorldBlocks'};if($Combat){$childArgs+='-Combat'};if($BowCheck){$childArgs+='-BowCheck'};if($ProjectileCheck){$childArgs+='-ProjectileCheck'};if($CrossbowCheck){$childArgs+='-CrossbowCheck'}
  if($TridentCheck){$childArgs+='-TridentCheck'}
- if($PreloadProbe){$owner="$PID-$targetStart";$childArgs+=@('-PlayLaunch',$owner)}
+ if($PreloadProbe){
+  $owner="$PID-$targetStart"
+  if($PreloadProbe -ceq 'disconnect'){
+   # A separate, cooperative launcher lifetime. The target and this test
+   # stay up so an ordinary target shutdown cannot conceal a stale guest.
+   $eventName="Local\MineComeOwnerTest_$run"
+   $ownerEnd=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$eventName)
+   $wait="if(![Threading.EventWaitHandle]::OpenExisting('$eventName').WaitOne(150000)){exit 2}"
+   $probeOwner=Start-GameplayChild $powerShell @('-NoProfile','-NonInteractive','-Command',$wait) 'owner'
+   $owner="$($probeOwner.Id)-$($probeOwner.StartTime.ToUniversalTime().ToFileTimeUtc())"
+  }
+  $childArgs+=@('-PlayLaunch',$owner)
+ }
  $helper=Start-GameplayChild $powerShell $childArgs 'client'
  $deadline=[DateTime]::UtcNow.AddSeconds(120)
  $readyPath=Join-Path $EvidenceDirectory 'capture/stream-ready.json'
@@ -89,7 +103,7 @@ try{
   }
   Start-Sleep -Milliseconds 900
   if($helper.HasExited -or [IO.File]::Exists($readyPath) -or [IO.File]::Exists((Join-Path $EvidenceDirectory 'gameplay-ready.json')) -or
-     [IO.File]::ReadAllText($notice) -cne "MineComePlay1 $run $owner $owner"){
+     [IO.File]::ReadAllText($notice) -cne "MineComePlay1 $run $owner $PID-$targetStart"){
    throw 'Guest failed to wait with the correct owner and no publication.'
   }
   if($PreloadProbe -ceq 'cancel'){
@@ -104,6 +118,25 @@ try{
    return
   }
   Publish-MineComePlayWorld $EvidenceDirectory $run $owner $PID $targetStart
+  if($probeOwner){
+   $log=Join-Path $EvidenceDirectory 'client.log'
+   while(!(Select-String -LiteralPath $log -SimpleMatch 'Starting integrated minecraft server version' -Quiet)){
+    if($helper.HasExited -or $probeOwner.HasExited -or [DateTime]::UtcNow -ge $deadline){throw 'Save did not open under the temporary launcher.'}
+    Start-Sleep -Milliseconds 50
+   }
+   [void]$ownerEnd.Set()
+   if(!$probeOwner.WaitForExit(5000) -or $probeOwner.ExitCode -ne 0 -or
+      !$helper.WaitForExit(30000) -or $helper.ExitCode -ne 0){throw 'Launcher loss left the hidden client running or caused an abnormal exit.'}
+   $session=Read-MineComeGameplayJson (Join-Path $EvidenceDirectory 'gameplay-session.json')
+   if($session.run -cne $run -or $session.stop_reason -cne 'play_cancelled' -or $session.failure -or !$session.normal_shutdown_requested -or
+      !$session.started_hidden -or $session.input_connected -or [IO.File]::Exists($readyPath) -or
+      !(Select-String -LiteralPath $log -SimpleMatch 'All dimensions are saved' -Quiet)){
+    throw 'Lost launcher did not stop after saving or the unpublished guest handed off input.'
+   }
+   $passed=$true
+   Write-Output 'GAMEPLAY_PRELOAD_DISCONNECT_PASS normal_save=true no_input=true'
+   return
+  }
  }
  do{
   if(Test-Path -LiteralPath $readyPath){$ready=Get-Content -LiteralPath $readyPath -Raw|ConvertFrom-Json;break}
@@ -167,6 +200,11 @@ try{
  $passed=$true
 }catch{$failure=$_.Exception.Message;throw}
 finally{
+ if($ownerEnd){
+  [void]$ownerEnd.Set()
+  if($probeOwner){[void]$probeOwner.WaitForExit(5000);$probeOwner.Dispose()}
+  $ownerEnd.Dispose()
+ }
  if($null -ne $witness){
   $witness.Lock.Dispose()
   $witness.Reader.Dispose()

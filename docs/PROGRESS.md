@@ -1,4 +1,56 @@
-# MineCome progress — 2026-12-29
+# MineCome progress — 2026-12-30
+
+## Recovering Play startup and tracing slow steps
+
+### Startup and automatic recovery
+
+In the first December 29 evening run the Play terminal ended while the
+hidden client was loading. In the next run KCD2 logged a normal window
+close about one second before Minecraft was ready. Neither reached the
+HUD handoff. Windows denied the final process check during shutdown.
+
+Play now reports progress while the guest loads. When restarting, it can
+wait up to 35 seconds for a previous Play guest whose exact launcher
+process has exited. It never kills a client. On a returning launch with
+room for the offline build but insufficient headroom for full parallel
+startup, Play can prepare the client early. Opening the save still requires
+the launcher, the KCD2 process and the fresh player release to agree.
+The guest checks both process identities through the first input handoff.
+
+The four-launch `Test-GameplayPersistence.ps1 -PreloadCheck` passed with
+real Minecraft. Cancellation before release preserved all 20 saved files.
+Closing the temporary launcher during world load saved all dimensions,
+released the lock and allowed the next launch to verify the saved Survival
+state and inventory. An interrupted build-only check started no guest.
+
+### Movement and the earlier 224 ms step
+
+The hidden 60 FPS client can now interrupt an in-progress frame wait on a
+fresh movement key. The wake carries no input. The render thread checks
+the queued edge, screen, player and session before changing its deadline.
+The first two waits can run at 240 Hz during the first 8.33 ms. The same
+eight-frame, 64 ms limit and 300 ms cooldown apply. A stationary start
+can advance one client tick up to 31.25 ms, repaid from subsequent frames.
+The integrated server stays at 20 ticks per second.
+
+Two 48-start `Test-GameplayMovement.ps1 -MeasureStarts` runs each reached
+actual server movement in 1 ms median, 13 ms p95 and 15 ms maximum.
+With the same short frame pacing but no wake, that test took 7 ms median.
+These timings include independently scheduled guest input. They exclude
+keyboard hardware, KCD2 and monitor presentation.
+
+Replaying the December 29 long circuit isolates the 224.286 ms return
+to its fourth start. The server observed motion after 17 ms. The bridge
+validated it 37 ms later and spent 14 ms preparing the batch. Another
+54 ms elapsed before the request that returned a changed view. Minecraft
+received that view 100.234 ms later and used it after 2.052 ms. The next
+two starts also waited 36–37 ms for validation. The old rolling log lost
+the individual camera requests, so it cannot establish the underlying
+stall or attribute 100 ms to HTTP alone. The current host keeps two
+prior views and up to six following views for each of the first 64 starts.
+The timestamps include pose polling, camera dispatch, HTTP completion,
+receipt parsing and publication. The corresponding pose and view sequences
+distinguish a slow reply from waiting for a later camera update.
 
 ## Play startup, walking response and TNT cleanup
 

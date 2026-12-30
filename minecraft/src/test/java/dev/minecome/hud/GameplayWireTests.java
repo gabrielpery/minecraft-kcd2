@@ -32,6 +32,10 @@ public final class GameplayWireTests {
             for(var wrong:new GameplayPreload[]{new GameplayPreload(dir,owner,run,process,start+1),
                     new GameplayPreload(dir,process+"-"+(start+1),run,process,start)}){
                 try{wrong.ready(true,System.nanoTime());check(false);}catch(java.io.IOException expected){check(!java.nio.file.Files.exists(notice));}
+                // After release there is no new signal to check. A reused PID
+                // is still a closed owner, just as it is before opening a save.
+                try{wrong.checkOwners(System.nanoTime(),false);check(false);}
+                catch(GameplayPreload.Closed lost){check(lost.getMessage().contains("closed"));}
             }
             var gate=new GameplayPreload(dir,owner,run,process,start);
             try{gate.ready(false,System.nanoTime());check(false);}catch(java.io.IOException expected){check(!java.nio.file.Files.exists(notice));}
@@ -44,6 +48,9 @@ public final class GameplayWireTests {
             }
             java.nio.file.Files.writeString(signal,exact);
             check(gate.ready(true,System.nanoTime()));
+            // After release only lifetime applies. The 250s loading deadline
+            // must not close a healthy pair of processes during attach.
+            gate.checkOwners(System.nanoTime()+251_000_000_000L,false);
             try{gate.ready(true,System.nanoTime()+251_000_000_000L);check(false);}catch(java.io.IOException expected){check(expected.getMessage().contains("loading"));}
         }finally{
             java.nio.file.Files.deleteIfExists(signal);

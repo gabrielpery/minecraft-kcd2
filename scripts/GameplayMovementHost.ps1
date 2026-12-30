@@ -67,12 +67,58 @@ namespace MineCome.Probes {
         // Bound cross-clock diagnostics to the first minute of a 48-start
         // test. Only UTC timestamps and the scheduling decision are kept.
         readonly System.Collections.Generic.List<object> starts=new(64);
+        // The general camera ring wraps during long walks. Preserve the
+        // prior two and next six dispatches around each of the first 64
+        // starts, so a long HTTP exchange can be distinguished from a
+        // late native timer, a managed pause or a delayed publication.
+        // The ring contains only scalars. No receipt or payload survives.
+        readonly struct Frame {
+            public long seq { get; }
+            public long request { get; }
+            public long response { get; }
+            public long parsed { get; }
+            public long ack { get; }
+            public long published { get; }
+            public double gc_total_ms { get; }
+            public long? pose { get; }
+            public double? engine_ms { get; }
+            public double? camera_x { get; }
+            public double? camera_y { get; }
+            static double? Numeric(object field) =>
+                field is double d && double.IsFinite(d) ? d : field is long i ? i : null;
+            public Frame(long n, long q, long r, long p, long a, long v, object reply) {
+                seq=n; request=q; response=r; parsed=p; ack=a; published=v;
+                gc_total_ms=System.GC.GetTotalPauseDuration().TotalMilliseconds;
+                pose=null; engine_ms=null; camera_x=null; camera_y=null;
+                if (reply is System.Collections.IDictionary row) {
+                    if (row["pose_seq"] is long id) pose=id;
+                    engine_ms=1000*Numeric(row["sampled_engine_seconds"]);
+                    if (row["camera"] is System.Collections.IDictionary camera) {
+                        camera_x=Numeric(camera["x"]); camera_y=Numeric(camera["y"]);
+                    }
+                }
+            }
+        }
+        readonly System.Collections.Generic.List<Frame> frames=new(64*8);
+        Frame earlier,latest;
+        int remaining;
+        void Keep(Frame f) {
+            if(f.seq>0 && frames.Count<64*8 && (frames.Count==0 || f.seq>frames[^1].seq)) frames.Add(f);
+        }
+        public void Observe(long seq,long request,long response,long parsed,long ack,long aim,long view,object receipt) {
+            Add(request,response,aim,view);
+            if(starts.Count>=64 && remaining==0)return;
+            earlier=latest;
+            latest=new Frame(seq,request,response,parsed,ack,view,receipt);
+            if(remaining>0){Keep(latest);remaining--;}
+        }
         long stillSince;
         double lastX, lastY;
         bool havePosition;
         // Timestamp real server observations, not duplicate polling passes.
         // Keep these separate from the time spent in KCD and camera readback.
-        public void AddPose(long captured,long read,long batch,double x,double y,bool paired=false) {
+        public void AddPose(long captured,long read,long batch,double x,double y,bool paired=false,
+                           long seq=0,long poll=0,long view=0) {
             validated.Add(read-captured);
             prepared.Add(batch-captured);
             // The two KCD horizontal axes. Label just the first displacement
@@ -81,7 +127,10 @@ namespace MineCome.Probes {
             if (havePosition && dx*dx+dy*dy>0.000025) {
                 if (stillSince!=0 && captured-stillSince>=100) {
                     starting.Add(batch-captured);
-                    if (starts.Count<64) starts.Add(new {captured,read,batch,paired});
+                    if (starts.Count<64) {
+                        starts.Add(new {captured,poll,read,batch,paired,seq,view=paired?view:0});
+                        Keep(earlier);Keep(latest);remaining=6;
+                    }
                 }
                 stillSince=0;
             } else if (stillSince==0) stillSince=captured;
@@ -90,7 +139,8 @@ namespace MineCome.Probes {
         }
         public object Pose() => new {
             capture_to_validated_ms=validated.Result(), capture_to_batch_ms=prepared.Result(),
-            first_step_to_batch_ms=starting.Result(), first_steps=starts.ToArray()
+            first_step_to_batch_ms=starting.Result(), first_steps=starts.ToArray(),
+            start_views=frames.ToArray()
         };
         public object Run() => all.Result();
         public object Walk(long start, long end) {
@@ -916,7 +966,10 @@ function Get-GameplayMovementWorker {
             $viewTiming.Count++;$viewTiming.MaxDispatchMs=[Math]::Max($viewTiming.MaxDispatchMs,$accepted.DispatchMs)
             $viewTiming.MaxAckAgeMs=[Math]::Max($viewTiming.MaxAckAgeMs,$ackUtc-$accepted.RequestedUtcMs)
             $viewTiming.MaxPublicationMs=[Math]::Max($viewTiming.MaxPublicationMs,$publishedUtc-$ackUtc)
-            if($cameraTiming){$cameraTiming.Add($accepted.RequestedUtcMs,$accepted.ViewHttpCompletedUtcMs,$aimPublicationUtc,$viewPublicationUtc)}
+            if($cameraTiming){
+                $cameraTiming.Observe($accepted.Sequence,$accepted.RequestedUtcMs,$accepted.ViewHttpCompletedUtcMs,
+                    $accepted.Timing.ViewReceiptParsedUtcMs,$ackUtc,$aimPublicationUtc,$viewPublicationUtc,$r)
+            }
             if($viewTiming.Samples.Count -ge 64){$null=$viewTiming.Samples.Dequeue()}
             $timing=$accepted.Timing
             $viewTiming.Samples.Enqueue([pscustomobject]@{Sequence=$accepted.Sequence;LoopStartedUtcMs=$accepted.LoopStartedUtcMs;RequestedUtcMs=$accepted.RequestedUtcMs;DispatchMs=$accepted.DispatchMs;ViewHttpCompletedUtcMs=$accepted.ViewHttpCompletedUtcMs;ViewHttpElapsedMs=$accepted.ViewHttpElapsedMs;
@@ -973,6 +1026,7 @@ function Get-GameplayMovementWorker {
                     if($Token.IsCancellationRequested){break}
                     if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 }
+                $posePollUtc=$utc
                 $pose=Read-GameplayMovementPose $PoseFile $Identity $Bounds $sequence $source $utc $WorldBlocks $Flight $lastValidated $Exchange
                 # On first use, pose validation can span a whole client tick.
                 # Compare subsequent files with the clock at their own read,
@@ -1112,7 +1166,8 @@ function Get-GameplayMovementWorker {
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){
-                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y,$startView)}
+                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y,
+                        $startView,$pose.seq,$posePollUtc,$viewSequence)}
                     Send $parts.ToArray() $viewCall
                     if($wire.DispatchCancelled){break}
                     if($pose){

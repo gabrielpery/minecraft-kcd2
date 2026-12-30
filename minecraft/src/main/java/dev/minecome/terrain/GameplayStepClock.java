@@ -2,44 +2,73 @@ package dev.minecome.terrain;
 
 /**
  * Change only the phase of the local client's ordinary 20 Hz tick.
- * One start from rest can take the imminent tick up to 25 ms early.
- * Give the entire lead back over at most four ticks of running time.
+ * One start from rest can take the imminent tick up to 31.25 ms early.
+ * Give the entire lead back over at most five ticks of running time.
  * The sum of ticks plus the fractional remainder, less this lead, is
  * invariant. No second advance while repaying and no catch-up burst.
  */
 public final class GameplayStepClock {
-    // The hidden client normally draws every 16.7 ms. Shorten just the
-    // first input and readback waits. One edge gets at most 64 ms of
-    // faster pacing per 300 ms, even on repeated or opposing taps.
-    private static final long WINDOW=64_000_000L, COOLDOWN=300_000_000L;
+    // Do not spend the first 8 ms of a fresh press waiting for one
+    // hidden frame. Split just that interval in two, then go back to
+    // 120 Hz for readback. Cap each burst at the old eight frames.
+    public static final float START_FRACTION=.375f;
+    private static final long INITIAL=8_333_334L, WINDOW=64_000_000L, COOLDOWN=300_000_000L;
+    /** A single wake hint for a wait that is already in progress. The
+     * producer only rings the bell. The render thread rechecks the input.
+     * Disarming synchronizes with a concurrent post before GLFW teardown. */
+    public static final class FrameWake implements Runnable {
+        private final Runnable post;
+        private boolean waiting;
+        private volatile boolean hinted;
+        public FrameWake(Runnable post){this.post=post;}
+        public synchronized void begin(){hinted=false;waiting=true;}
+        public synchronized void end(){waiting=false;hinted=false;}
+        @Override public synchronized void run(){
+            if(!waiting||hinted)return;
+            hinted=true;
+            post.run();
+        }
+        public boolean claim(){
+            if(!hinted)return false;
+            synchronized(this){
+                if(!hinted)return false;
+                waiting=hinted=false;
+                return true;
+            }
+        }
+    }
     private long edge,quickFrames;
+    private int frames;
     private boolean seen,pending;
     void walking(long now){
         if(seen&&now-edge<COOLDOWN)return;
         edge=now;
+        frames=0;
         pending=seen=true;
     }
     void cancelFrames(){pending=false;}
     int frameLimit(int limit,long now){
         if(!pending||limit!=60)return limit;
         long elapsed=now-edge;
-        if(elapsed<0||elapsed>=WINDOW){
+        if(elapsed<0||elapsed>=WINDOW||frames>=8){
             pending=false;
             return limit;
         }
         quickFrames++;
-        return 120;
+        frames++;
+        return elapsed<INITIAL&&frames<=2?240:120;
     }
     long quickFrames(){return quickFrames;}
 
     private float debt;
     private long advances;
-    private double totalLead;
+    private double totalLead,maxLead;
     public long advances(){return advances;}
     public double totalLeadMs(){return totalLead*50;}
+    public double maxLeadMs(){return maxLead*50;}
     public boolean paying(){return debt>0;}
     public boolean eligible(int ticks,float fraction,float frame){
-        return debt==0&&ticks==0&&fraction>=.5f&&fraction<1&&frame>0&&frame<1;
+        return debt==0&&ticks==0&&fraction>=START_FRACTION&&fraction<1&&frame>0&&frame<1;
     }
 
     /** Return the total tick budget, including the renderer's partial tick. */
@@ -55,6 +84,7 @@ public final class GameplayStepClock {
         if(start&&eligible(ticks,fraction,frame)){
             debt=1-fraction;
             advances++;totalLead+=debt;
+            maxLead=Math.max(maxLead,debt);
             return 1;
         }
         return budget;

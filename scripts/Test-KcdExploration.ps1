@@ -353,10 +353,30 @@ if($extended){
             if($match.Count -ne 1){continue}
             $p=$match[0]
             [pscustomobject]@{server=$p.captured-$row.press_utc_ms;host=$p.batch-$p.captured;
-                next_camera=$row.sample_request_utc_ms-$p.batch;paired=$p.paired;sample_age=$row.sample_age_ms}
+                next_camera=$row.sample_request_utc_ms-$p.batch;paired=$p.paired;sample_age=$row.sample_age_ms;
+                step=$p;edge=$row}
         })
         $count=$joined.Count
         if($count){
+            # Keep the slowest complete pulse together. Whole-run maxima
+            # often come from unrelated frames. Wall-clock joins below
+            # are diagnostics only, never a deadline or a pass criterion.
+            $slow=$joined|Sort-Object {$_.edge.camera_return_us} -Descending|Select-Object -First 1
+            $pulse=$slow.edge;$step=$slow.step;$query=$pulse.sample_request_utc_ms
+            $afterRequest=$pulse.aim_received_us/1000.0-($query-$pulse.press_utc_ms)
+            Write-Output ("KCD_SLOW_START edge=$($pulse.press_utc_ms) total_ms=$($pulse.camera_return_us/1000.0) "+
+                "server_ms=$($slow.server) read_ms=$($step.read-$step.captured) batch_ms=$($step.batch-$step.read) "+
+                "to_returned_request_ms=$($slow.next_camera) to_guest_ms=$afterRequest frame_ms=$($pulse.aim_wait_for_frame_us/1000.0)")
+            $poseTiming=$hostState.ViewTiming.Pose
+            if($poseTiming.PSObject.Properties['start_views'] -and $step.PSObject.Properties['seq']){
+                $views=@($poseTiming.start_views|Where-Object {$_.request -eq $query})
+                if($views.Count -eq 1){
+                    $sample=$views[0]
+                    Write-Output ("KCD_SLOW_VIEW pose=$($step.seq) paired_view=$($step.view) returned_view=$($sample.seq) "+
+                        "returned_pose=$($sample.pose) poll_ms=$($step.poll-$step.captured) validation_ms=$($step.read-$step.poll) "+
+                        "http_ms=$($sample.response-$query) parsed_ms=$($sample.parsed-$query) published_ms=$($sample.published-$query)")
+                }
+            }
             $markers=foreach($name in 'paired_start_writes','paired_start_views','solo_start_writes'){
                 if($hostState.Terminal.PSObject.Properties[$name]){$hostState.Terminal.$name}else{'n/a'}
             }

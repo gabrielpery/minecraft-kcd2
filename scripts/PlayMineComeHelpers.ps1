@@ -2,6 +2,26 @@
 # Launcher plan selection is read-only. Only Play moves a verified expired arm.
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'PlayMineComeArmRecovery.ps1')
+# A PID alone cannot identify either side after the console closes.
+function Test-MineComePlayProcessGone([int]$ProcessId,[long]$Started){
+ try{$p=[Diagnostics.Process]::GetProcessById($ProcessId)}
+ catch [ArgumentException]{return $true}
+ try{
+  if($p.HasExited){return $true}
+  return $p.StartTime.ToUniversalTime().ToFileTimeUtc() -ne $Started
+ }catch [InvalidOperationException]{return $true}
+ finally{$p.Dispose()}
+}
+function Test-MineComePlayReleasing([string]$CommandLine){
+ # Only wait on a Play guest that lost its launcher. Other clients
+ # keep their normal conflict handling, including live checks.
+ if($CommandLine -cnotmatch '(?:^|[\s"])-Dminecome\.gameplay=true(?:[\s"]|$)' -or
+    $CommandLine -cmatch '(?:^|[\s"])-Dminecome\.gameplay(?:Fixture=|(?:Standalone|ScriptedWorld|[A-Za-z]+Check)=true)'){return $false}
+ $ids=[regex]::Matches($CommandLine,'(?:^|[\s"])-Dminecome\.playLaunch=([1-9][0-9]{0,9})-([1-9][0-9]{0,18})(?=[\s"]|$)')
+ if($ids.Count -ne 1){return $false}
+ try{return Test-MineComePlayProcessGone ([int]$ids[0].Groups[1].Value) ([long]$ids[0].Groups[2].Value)}
+ catch{return $false}
+}
 # The caller has already matched this checkout's running Fabric clients.
 # Diagnose the conflict without printing arguments or operating the guest.
 function Get-MineComePlayClientConflict([string[]]$CommandLines){
@@ -16,7 +36,7 @@ function Get-MineComePlayClientConflict([string[]]$CommandLines){
  if($line -cmatch '(?:^|[\s"])-Dminecome\.gameplayStandalone=true(?:[\s"]|$)'){
   return 'The standalone MineCome client is open. Save and close its Minecraft window before starting Play.'
  }
- return 'A MineCome Minecraft session is already running. Return to KCD2 and use F8 to save and stop it first.'
+ return 'A Minecraft session is already running. Leave its Play terminal open while it loads. Use F8 in KCD2 only after the Minecraft HUD appears.'
 }
 # Observed local pressure levels, not requirements. A tools load can use
 # about 11 GiB of commit before starting the guest. Never gate Play on
@@ -56,6 +76,13 @@ function Test-MineComePlayPreload($Before,$Current){
  return [bool]($Before -and $Current -and $Before.ram_free_mib -ge 14336 -and $Before.commit_free_mib -ge 21504 -and
   $Current.ram_free_mib -ge 7168 -and $Current.commit_free_mib -ge 11264)
 }
+# With room for offline preparation but not parallel games, run the
+# same Gradle task during the level load. Java still waits for the
+# world signal and the second memory check. Never cache a launch plan.
+function Test-MineComePlayPreparation($Before,$Current){
+ return [bool]((Test-MineComePlayHeadroom $Before $false) -and $Current -and
+  $Current.ram_free_mib -ge 7168 -and $Current.commit_free_mib -ge 11264)
+}
 function Get-MineComePlayDeadline([string]$Launch,$Context,[long]$NowMs){
  if($Launch -cnotmatch '^([1-9][0-9]{0,9})-([1-9][0-9]{0,18})-(0|[1-9][0-9]{12})$' -or
     $Matches[1] -cne [string]$Context.GamePid -or $Matches[2] -cne $Context.GameStartedUtc.ToFileTimeUtc().ToString()){
@@ -74,6 +101,46 @@ function Publish-MineComePlayWorld([string]$Directory,[string]$Run,[string]$Owne
  $file=[IO.FileStream]::new($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
  [IO.File]::Move($tmp,(Join-Path $dir 'play-world.ready'),$false)
+}
+function Wait-MineComePlayClientRelease {
+ param([string]$Directory,[string]$Run,[string]$Owner,[int]$TargetPid,[string]$TargetStart,[long]$DeadlineMs)
+ if($Owner -cnotmatch '^([1-9][0-9]{0,9})-([1-9][0-9]{0,18})$'){throw 'Invalid Play launcher identity.'}
+ $ownerId=[int]$Matches[1];$ownerTime=[long]$Matches[2]
+ $signal=Join-Path $Directory 'play-world.ready'
+ $stop=Join-Path $Directory 'session.stop'
+ $expected="MineComePlay1 $Run $Owner $TargetPid-$TargetStart"
+ while($true){
+  if([IO.File]::Exists($stop) -or (Test-MineComePlayProcessGone $ownerId $ownerTime)){
+   throw 'The Play terminal closed or stopped during setup. Minecraft was not started.'
+  }
+  if(Test-MineComePlayProcessGone $TargetPid ([long]$TargetStart)){throw 'KCD2 closed during setup. Minecraft was not started.'}
+  if(!$DeadlineMs){return}
+  if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $DeadlineMs){throw 'KCD2 did not finish loading before the Play deadline.'}
+  if([IO.File]::Exists($signal)){
+   $item=Get-Item -LiteralPath $signal -Force
+   if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne $expected.Length -or
+      [IO.File]::ReadAllText($signal) -cne $expected){throw 'Play release belongs to another session.'}
+   return
+  }
+  Start-Sleep -Milliseconds 100
+ }
+}
+# Diagnostic only. A tools window can begin closing while its PID is
+# still visible and Windows has already stopped allowing identity queries.
+# The caller supplies only bytes appended during this specific startup.
+function Test-MineComePlayWindowClosed([string]$FreshLog){
+ return $FreshLog -cmatch '(?m)^CSystem::Quit invoked from thread [0-9]+ \(main is [0-9]+\), reason: WM_CLOSE, exit code: 0\r?$'
+}
+function Get-MineComePlayLoadingMessage([string]$Directory){
+ if([IO.File]::Exists((Join-Path $Directory 'play-resources.ready'))){return 'Minecraft is opening the world.'}
+ $log=Join-Path $Directory 'client.log'
+ if([IO.File]::Exists($log)){
+  # A status hint only. Automatic activation still requires both native
+  # and guest input receipts for this run.
+  $line=Select-String -LiteralPath $log -SimpleMatch 'GAMEPLAY_CLIENT_PREPARED elapsed_ms=' -Quiet -ErrorAction SilentlyContinue
+  if($line){return 'Minecraft is loading resources in the background.'}
+ }
+ return 'Preparing the Minecraft client.'
 }
 # In the supported tools build the player exists well before the load
 # screen releases the HUD. In a fresh +map log, PrepareNewGame and even

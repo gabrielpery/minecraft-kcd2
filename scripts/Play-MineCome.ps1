@@ -34,8 +34,23 @@ $plan=Get-MineComePlayPlan $BundleDirectory $InstanceDirectory $Level
 $gameRoot=Split-Path -Parent (Split-Path -Parent $plan.ToolsBin)
 if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome-diagnostics.pak'))){throw 'The MineCome diagnostics package is missing from the official tools installation.'}
 function Assert-PlayNoClient {
- $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
- if($clients.Count){throw (Get-MineComePlayClientConflict -CommandLines $clients.CommandLine)}
+ $until=[Environment]::TickCount64+35000L;$waiting=$null
+ while($true){
+  $clients=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Where-Object {$_.CommandLine -match 'net\.fabricmc\.devlaunchinjector\.Main' -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+  if(!$clients.Count){return}
+  if(!$PreflightOnly -and $clients.Count -eq 1 -and (Test-MineComePlayReleasing $clients[0].CommandLine)){
+   if(!$waiting){
+    $waiting=$clients[0].ProcessId
+    Write-Host 'The previous Play terminal closed. Waiting for Minecraft to finish shutting down automatically.'
+   }
+   if($waiting -ne $clients[0].ProcessId -or [Environment]::TickCount64 -ge $until){
+    throw 'The previous Minecraft process has not finished closing. Its save and process were left alone.'
+   }
+   Start-Sleep -Milliseconds 450
+   continue
+  }
+  throw (Get-MineComePlayClientConflict -CommandLines $clients.CommandLine)
+ }
 }
 function Get-PlayGame {
  $games=@(Get-Process KingdomCome -ErrorAction SilentlyContinue | Where-Object {
@@ -95,10 +110,10 @@ if(-not $plan.Installed){
 }
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $plan.Bundle -RequireUnarmed -Chat
 $restartChecked=$false
-if($interactive){Write-Host 'MineCome starts automatically. Leave this terminal open. No start key is needed.'}
+if($interactive){Write-Host 'Keep this terminal and KCD2 open until you finish playing. MineCome starts automatically. No start key is needed.'}
 while($true){
  $game=Get-PlayGame
- $considerPreload=$false;$preloadUntil=0L
+ $considerPreload=$false;$preloadUntil=0L;$prepareOnly=$false
  if(-not $game){
   Wait-MineComeToolsSteam
   # Steam may have opened another game or another client while we waited.
@@ -161,8 +176,10 @@ while($true){
   }
   if($considerPreload){
    $considerPreload=$false
-   if((Test-MineComePlayPreload $beforeGame (Get-MineComePlayMemory $true)) -and
-      [DateTime]::UtcNow.AddSeconds(10) -lt $deadline){
+   $currentMemory=Get-MineComePlayMemory $true
+   $preload=Test-MineComePlayPreload $beforeGame $currentMemory
+   $prepareOnly=!$preload -and (Test-MineComePlayPreparation $beforeGame $currentMemory)
+   if(($preload -or $prepareOnly) -and [DateTime]::UtcNow.AddSeconds(10) -lt $deadline){
     $preloadUntil=([DateTimeOffset]$deadline).ToUnixTimeMilliseconds()
     $ready=$true;break
    }
@@ -183,14 +200,15 @@ if($RequireMemoryHeadroom){
 }elseif(!$memory -or !$memory.low){Write-MineComePlayMemoryWarning (Get-MineComePlayMemory $true)}
 $playLaunch=''
 if($interactive){$playLaunch="$expectedPid-$($expectedStart.ToFileTimeUtc())-$preloadUntil"}
-if($preloadUntil){Write-Host 'Loading Minecraft alongside KCD2. Your save will open once the KCD2 player is ready.'}
-else{Write-Host 'World ready. Loading Minecraft in the background.'}
+if($preloadUntil -and $prepareOnly){Write-Host 'Preparing Minecraft during the KCD2 load. The client will start when the world is ready.'}
+elseif($preloadUntil){Write-Host 'Loading Minecraft alongside KCD2. Your save will open once the KCD2 player is ready.'}
+else{Write-Host 'KCD2 is ready. Minecraft can take another 30-60 seconds to load in the background.'}
 if($interactive){
  Write-Host 'Keep KCD2 in front, close menus and release the controls. Wait for MineCome ready.'
  Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place | middle-click pick block'
  Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
  Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
- Write-Host 'F8 saves and stops MineCome.'
+ Write-Host 'F8 saves and stops an active session. Leave it alone during startup.'
 }else{
  Write-Host 'Keep KCD2 in front for this timed diagnostic.'
 }
@@ -199,14 +217,14 @@ if(-not(Test-Path -LiteralPath $worldIdentityPath)){
  Write-MineComeGameplayJson $worldIdentityPath ([ordered]@{schema=1;kind='minecome_play_world_v1';level=$Level})
 }
 $savedDirectory=$null
-& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -Scenery:$scenery -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -FileBridge:$FileBridge -Survival:$Survival | ForEach-Object {
+& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -Scenery:$scenery -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -PrepareDuringLoad:($prepareOnly -and $preloadUntil) -RequireMemoryHeadroom:$RequireMemoryHeadroom -FileBridge:$FileBridge -Survival:$Survival | ForEach-Object {
  if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$savedDirectory=Resolve-MineComeGameplayPath $Matches[1] -InRuntime}
  Write-Output $_
 }
 if(-not $savedDirectory){throw 'The session ended without a confirmed save receipt. Its existing evidence and world were preserved.'}
 $verification=Read-MineComeGameplayJson (Join-Path $savedDirectory 'verification.json')
 $playReceipt=[ordered]@{schema=1;kind='minecome_play_saved_v1';run=$verification.run;target_pid=$context.GamePid;target_start_filetime=$context.GameStartedUtc.ToFileTimeUtc().ToString();instance=$InstanceDirectory;level=$Level;bundle=$plan.Bundle}
-if($interactive){$playReceipt['activation']=if($preloadUntil){'parallel'}else{'sequential'}}
+if($interactive){$playReceipt['activation']=if($preloadUntil -and !$prepareOnly){'parallel'}else{'sequential'}}
 if(-not(Test-MineComePlaySavedProcess $verification ([pscustomobject]$playReceipt) $context $verification.run $InstanceDirectory)){throw 'The completed session save identity did not match this launcher.'}
 Write-MineComeGameplayJson (Join-Path $savedDirectory 'play-launch.json') $playReceipt
 if($Survival){Write-Host 'MineCome saved and stopped. Run Play-Survival.cmd again with the same options to reopen this world.'}

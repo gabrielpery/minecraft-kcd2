@@ -61,11 +61,21 @@ try{
       $movement.source_pauses -ne 0){throw 'Timing requires steady ground and fresh motion.'}
    $advances=$movement.client_early_ticks
    $lead=$movement.client_total_advance_ms
-   if($advances -lt 0 -or $advances -gt 48 -or $lead -lt 0 -or $lead -gt 25*$advances -or
+   $peak=$movement.client_max_advance_ms
+   if($advances -lt 0 -or $advances -gt 48 -or $peak -lt 0 -or $peak -gt 31.25 -or
+      $lead -lt $peak -or $lead -gt $peak*$advances -or
       $movement.client_advance_pending -or $movement.server_grounded_starts -ne 48){
     throw 'An early tick exceeded its allowance, remained outstanding, or failed to reach the server.'
    }
-   Write-Output "GUEST_STEP_CLOCK advanced=$advances total_ms=$lead repaid=True"
+   # Use the actual hidden-window limiter in this probe. It must not
+   # remain in a burst beyond eight frames per fresh movement edge.
+   $frames=$movement.client_start_frames
+   $wakes=$session.shorter_start_waits
+   if($frames -lt 0 -or $frames -gt 8*48 -or $wakes -lt 0 -or $wakes -gt 48 -or $wakes -gt $frames -or
+      ($session.owned_window_hidden -and (!$frames -or !$wakes))){
+    throw "Missing or unbounded hidden start pacing: $frames frames, $wakes shorter waits."
+   }
+   Write-Output "GUEST_STEP_CLOCK advanced=$advances total_ms=$lead max_ms=$peak repaid=True start_frames=$frames wakes=$wakes"
    $timings=[ordered]@{queue=$movement.capture_to_dispatch;tick_wait=$movement.dispatch_to_direction_tick;
        direction=$movement.capture_to_direction_tick;client=$fixture.edge_to_client_motion;server=$movement.capture_to_server_start}
    foreach($entry in $timings.GetEnumerator()){

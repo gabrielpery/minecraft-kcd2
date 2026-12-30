@@ -266,6 +266,25 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         $timingPose.capture_to_batch_ms.count -eq 5 -and $timingPose.capture_to_batch_ms.p50 -eq 4 -and
         $timingPose.first_step_to_batch_ms.count -eq 1 -and $timingPose.first_step_to_batch_ms.max -eq 9) 'Pose timing counted repeated movement, a duplicate or clock skew incorrectly.'
     $passed++
+    $trace=[MineCome.Probes.GameplayCameraTiming]::new()
+    $reply=@{pose_seq=1L;sampled_engine_seconds=.125;camera=@{x=12.25;y=7L}}
+    for($i=1;$i -le 3;$i++){$trace.Observe($i,20*$i,20*$i+3,20*$i+2,20*$i+4,20*$i+4,20*$i+5,$reply)}
+    $trace.AddPose(5,7,9,5,2)
+    $trace.AddPose(130,132,134,5,2.11,$true,13,131,4)
+    $trace.Observe(4,135,210,225,230,232,232,$reply)
+    $reply.camera.x=-9.0
+    for($i=5;$i -le 5000;$i++){$trace.Observe($i,200+$i*20,204+$i*20,203+$i*20,205+$i*20,206+$i*20,206+$i*20,$null)}
+    $window=$trace.Pose().start_views
+    Require ($window.Count -eq 8 -and $window[0].seq -eq 2 -and $window[-1].seq -eq 9) 'Slow start was evicted by later camera samples.'
+    Require ($window[2].request -eq 135 -and $window[2].response -eq 210 -and $window[2].parsed -eq 225 -and
+        $window[2].ack -eq 230 -and $window[2].published -eq 232 -and $window[2].camera_x -eq 12.25 -and
+        $window[2].engine_ms -eq 125 -and $window[2].pose -eq 1 -and $window[2].gc_total_ms -ge 0 -and
+        $null -eq $window[3].engine_ms) 'First step timing replaced, misordered or retained a live reference.'
+    $proof=$trace.Pose()|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+    Require ($proof.first_steps[0].poll -eq 131 -and $proof.first_steps[0].seq -eq 13 -and
+        $proof.first_steps[0].view -eq $proof.start_views[2].seq) 'Cannot link a delayed read to its exact camera request.'
+    Require ($proof.start_views[2].response -eq 210 -and $trace.Run().request_to_view_ms.count -eq 5000) 'Timing capture altered normal statistics or failed to serialize.'
+    $passed+=4
     if($IsWindows){
         $signalRun=[guid]::NewGuid().ToString('N')
         $cts=[Threading.CancellationTokenSource]::new()

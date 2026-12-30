@@ -3,6 +3,11 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
 function Require([bool]$Result,[string]$Message){if(-not $Result){throw $Message}}
+$closed='CSystem::Quit invoked from thread 23 (main is 23), reason: WM_CLOSE, exit code: 0'
+Require (Test-MineComePlayWindowClosed ("loading`r`n"+$closed+"`r`n")) 'Closing KCD2 during the handoff lost its diagnostic.'
+foreach($line in @('',"test $closed",$closed.Replace('WM_CLOSE','other'),$closed.Replace('code: 0','code: 1'))){
+ Require (!(Test-MineComePlayWindowClosed $line)) 'Unrelated log output masked a startup failure.'
+}
 $client='java.exe "-Dminecome.gameplay=true" -Dminecome.gameplayHiddenStart=true'
 $standalone="$client -Dminecome.gameplayStandalone=true"
 Require ($null -eq (Get-MineComePlayClientConflict -CommandLines @())) 'No client reported a conflict.'
@@ -22,6 +27,16 @@ foreach($other in @('java.exe','java.exe -Dminecome.gameplay=trueish', 'java.exe
 }
 Require ((Get-MineComePlayClientConflict @($standalone,$client)) -match 'Another MineCome session') 'Multiple clients prompted for input.'
 Require ((Get-MineComePlayClientConflict "$client -Dminecome.gameplayStandalone=trueish -Dminecome.gameplayScriptedWorld=false") -match 'F8') 'A partial or disabled flag changed the instructions.'
+$thisStart=(Get-Process -Id $PID).StartTime.ToUniversalTime().ToFileTimeUtc()
+$alive="$PID-$thisStart"
+$reused="$PID-$($thisStart-1)"
+Require (!(Test-MineComePlayReleasing "$client -Dminecome.playLaunch=$alive")) 'Live owner was treated as a closing launcher.'
+Require (Test-MineComePlayReleasing "$client `"-Dminecome.playLaunch=$reused`"") 'Reused PID left a false live conflict.'
+Require (Test-MineComePlayReleasing "$client -Dminecome.playLaunch=2147483647-123") 'Exited owner left a false active session.'
+foreach($line in @("$client -Dminecome.playLaunch=$($reused)x","$client -Dminecome.playLaunch=$reused -Dminecome.playLaunch=$alive",
+ "$client -Dminecome.playLaunch=9999999999-1","$standalone -Dminecome.playLaunch=$reused","$client -Dminecome.gameplayTntCheck=true -Dminecome.playLaunch=$reused")){
+ Require (!(Test-MineComePlayReleasing $line)) 'Malformed or non-Play client triggered a launch wait.'
+}
 foreach($budget in @(@{game=$false;ram=12288;commit=21504},@{game=$true;ram=3072;commit=6144})){
  $reading=@{ram_free_mib=$budget.ram;commit_free_mib=$budget.commit}
  Require (Test-MineComePlayHeadroom $reading $budget.game) 'Unattended budget refused its boundary.'
@@ -54,6 +69,48 @@ foreach($key in @('ram_free_mib','commit_free_mib')){
   Require (!(Test-MineComePlayPreload $before $after)) "Low $key admitted parallel load."
   $reading[$key]++
  }
+}
+$room=@{ram_free_mib=12288;commit_free_mib=21504}
+Require ((Test-MineComePlayPreparation $room $after) -and !(Test-MineComePlayPreload $room $after)) 'The build-only window started both games.'
+Require (!(Test-MineComePlayPreparation $null $after)) 'Unknown memory admitted concurrent preparation.'
+Require (!(Test-MineComePlayPreparation $room $null)) 'Missing live memory admitted preparation.'
+foreach($key in @('ram_free_mib','commit_free_mib')){
+ foreach($reading in @($room,$after)){
+  $reading[$key]--
+  Require (!(Test-MineComePlayPreparation $room $after)) 'Insufficient memory admitted offline preparation.'
+  $reading[$key]++
+ }
+}
+$dir=[IO.Directory]::CreateTempSubdirectory('minecome-play-check-').FullName
+try{
+ $signal=Join-Path $dir 'play-world.ready';$stop=Join-Path $dir 'session.stop'
+ $deadline=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
+ $value="MineComePlay1 $run $alive $alive"
+ Require ((Get-MineComePlayLoadingMessage $dir) -match 'Preparing') 'First loading stage missing.'
+ [IO.File]::WriteAllText((Join-Path $dir 'client.log'),'GAMEPLAY_CLIENT_PREPARED elapsed_ms=8900')
+ Require ((Get-MineComePlayLoadingMessage $dir) -match 'resources') 'Java loading stage missing.'
+ [IO.File]::WriteAllText((Join-Path $dir 'play-resources.ready'),$value)
+ Require ((Get-MineComePlayLoadingMessage $dir) -match 'opening') 'World loading stage missing.'
+ Wait-MineComePlayClientRelease $dir $run $alive $PID $thisStart 0
+ [IO.File]::WriteAllText($signal,$value)
+ Wait-MineComePlayClientRelease $dir $run $alive $PID $thisStart $deadline
+ foreach($case in @('target','launcher','wrong','timeout','stop')){
+  $end=$deadline;$time=$thisStart;$owner=$alive
+  [IO.File]::WriteAllText($signal,$value)
+  switch($case){
+   'target' {$time--}
+   'launcher' {$owner=$reused}
+   'wrong' {[IO.File]::WriteAllText($signal,$value.Replace($run,('b'*32)))}
+   'timeout' {$end=1L}
+   'stop' {[IO.File]::WriteAllText($stop,'launcher cleanup')}
+  }
+  $refused=$false
+  try{Wait-MineComePlayClientRelease $dir $run $owner $PID $time $end}catch{$refused=$true}
+  Require $refused "Play release accepted $case."
+ }
+}finally{
+ foreach($file in @('play-world.ready','client.log','play-resources.ready','session.stop')){[IO.File]::Delete((Join-Path $dir $file))}
+ [IO.Directory]::Delete($dir,$false)
 }
 $armed='[MineComeHudInput] {"schema":1,"event":"input_armed","run":"'+$run+'","host_state":1,"guest_state":1}'+"`n"
 Require ((Get-MineComePlayActivation $armed $run) -ceq 'active') 'Correct active session missed.'

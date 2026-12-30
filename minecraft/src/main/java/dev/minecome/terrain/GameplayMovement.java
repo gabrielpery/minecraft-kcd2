@@ -999,6 +999,7 @@ public final class GameplayMovement {
         j.addProperty("client_start_frames",stepClock.quickFrames());
         j.addProperty("client_early_ticks",stepClock.advances());
         j.addProperty("client_total_advance_ms",stepClock.totalLeadMs());
+        j.addProperty("client_max_advance_ms",stepClock.maxLeadMs());
         j.addProperty("client_advance_pending",stepClock.paying());
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);

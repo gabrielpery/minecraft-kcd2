@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import dev.minecome.terrain.GameplayMovement;
+import dev.minecome.terrain.GameplayStepClock;
 import dev.minecome.terrain.GameplayMovementKeys;
 import dev.minecome.terrain.GameplayInputTiming;
 import com.sun.jna.platform.win32.Kernel32;
@@ -376,13 +377,42 @@ public final class GameplaySession {
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
         return elapsed>=750_000_000L?"Focus KCD2 and release keys and mouse buttons":null;
     }
+    // Only the GLFW event queue crosses threads. All input and game state
+    // stays on the render thread. https://www.glfw.org/docs/3.4/group__window.html
+    private final GameplayStepClock.FrameWake walkWake=new GameplayStepClock.FrameWake(GLFW::glfwPostEmptyEvent);
+    private long shorterWaits;
+    private boolean canPaceWalk(MinecraftClient client){
+        return targetFps==GameplayCaptureCadence.RENDER_FPS&&(!standalone||fixtureMode.equals("walking-starts"))&&
+                worldBlocksMode&&movement!=null&&windowHideVerified&&owns(client)&&
+                client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();
+    }
     /** Never change GameOptions, the server clock or a visible window. */
     public static int walkFrameLimit(MinecraftClient client,int limit){
         var s=active;
-        if(limit!=GameplayCaptureCadence.RENDER_FPS||s==null||s.targetFps!=limit||s.standalone||
-                !s.worldBlocksMode||s.movement==null||!s.windowHideVerified||!s.owns(client)||
-                client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return limit;
-        return s.movement.walkFrameLimit(client,limit,s.queuedWalk(client));
+        if(limit!=GameplayCaptureCadence.RENDER_FPS||s==null||!s.canPaceWalk(client))return limit;
+        // Arm before looking for the edge so a concurrent press can't
+        // fall between the last queue check and the first GLFW wait.
+        if(s.input!=null||s.movementFixture!=null)s.walkWake.begin();
+        int next=s.movement.walkFrameLimit(client,limit,s.queuedWalk(client));
+        if(next!=limit)s.walkWake.end();
+        return next;
+    }
+    public static double walkDeadline(double deadline){
+        var s=active;
+        if(s==null||!s.walkWake.claim())return deadline;
+        var client=MinecraftClient.getInstance();
+        if(!s.canPaceWalk(client))return deadline;
+        long edge=s.queuedWalk(client);
+        if(edge==0)return deadline;
+        int base=GameplayCaptureCadence.RENDER_FPS;
+        int next=s.movement.walkFrameLimit(client,base,edge);
+        if(next<=base)return deadline;
+        s.shorterWaits++;
+        return deadline-(1.0/base-1.0/next);
+    }
+    public static void endWalkWait(){
+        var s=active;
+        if(s!=null)s.walkWake.end();
     }
 
     /** The render clock can see a queued press before START_CLIENT_TICK.
@@ -390,7 +420,7 @@ public final class GameplaySession {
     public static double tickBudget(MinecraftClient client,int ticks,float fraction,float frame){
         var s=active;
         if(s==null||!s.worldBlocksMode||s.movement==null||!s.owns(client))return -1;
-        long queued=ticks==0&&fraction>=.5f?s.queuedWalk(client):0;
+        long queued=ticks==0&&fraction>=GameplayStepClock.START_FRACTION?s.queuedWalk(client):0;
         return s.movement.tickBudget(client,ticks,fraction,frame,queued);
     }
 
@@ -614,7 +644,13 @@ public final class GameplaySession {
     private void tick(MinecraftClient client){
         try{
             if(stopping){finishStop(client);return;}
-            if(Files.exists(stopFile)){requestStop(client,"stop_requested",null);return;}
+            // A save that has begun opening must reach the ordinary server
+            // disconnect path. Check both owners again before publishing a
+            // single frame, then until the native input handoff succeeds.
+            if(preload==null||!opening||ready){
+                if(Files.exists(stopFile)){requestStop(client,"stop_requested",null);return;}
+                if(preload!=null)preload.checkOwners(System.nanoTime(),false);
+            }
             if(System.currentTimeMillis()>=identity.expiresUtcMs()){requestStop(client,"session_expired",null);return;}
             if(!opening){
                 if(!client.isFinishedLoading()||client.getOverlay()!=null)return;
@@ -627,7 +663,6 @@ public final class GameplaySession {
                     // KCD2's startup wait must not consume the independent
                     // Minecraft world-open budget.
                     worldLoadStarted=System.nanoTime();
-                    preload=null;
                 }
                 opening=true;configure(client);
                 Path saves=client.getLevelStorage().getSavesDirectory().toAbsolutePath();
@@ -757,7 +792,7 @@ public final class GameplaySession {
                             fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"hands_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                         });
                     }
-                    if(fixtureMode.startsWith("walking"))movementFixture=new GameplayMovementFixture(fixtureMode,movement,save,wire,directory.getParent(),proof->{
+                    if(fixtureMode.startsWith("walking"))movementFixture=new GameplayMovementFixture(fixtureMode,movement,save,wire,directory.getParent(),walkWake,proof->{
                         fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"movement_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                     });
                 }
@@ -775,6 +810,10 @@ public final class GameplaySession {
                 if(!standalone)ui=new HudVanillaUiAdapter(client,true,chatMode);
                 if(!standalone||GameplayWindowStartup.startedHidden())hideOwnedWindow(client);
                 ready=true;readyAt=System.nanoTime();
+                if(preload!=null){
+                    if(Files.exists(stopFile)){requestStop(client,"stop_requested",null);return;}
+                    preload.checkOwners(System.nanoTime(),true);
+                }
                 if(!fixtureMode.isEmpty()&&!fixtureMode.equals("combat")&&!fixtureMode.equals("combat-shield")&&!fixtureMode.startsWith("respawn")&&!fixtureMode.startsWith("tnt")&&!fixtureMode.startsWith("furnace")&&!fixtureMode.startsWith("brewing")&&!fixtureMode.startsWith("chest")&&!fixtureMode.startsWith("hopper")&&!fixtureMode.startsWith("garden")&&!GameplayScenarioFixture.supports(fixtureMode)&&!fixtureMode.equals("comparator")&&!fixtureMode.equals("comparator-resume")&&!fixtureMode.equals("piston")&&!fixtureMode.equals("piston-resume")&&!fixtureMode.equals("irrigation")&&!fixtureMode.equals("irrigation-open")&&!fixtureMode.startsWith("water-")&&!fixtureMode.startsWith("waterlog-")&&!fixtureMode.startsWith("tools-")&&!fixtureMode.startsWith("mobs")&&!fixtureMode.startsWith("storage")&&!fixtureMode.startsWith("enchanting")&&!fixtureMode.startsWith("anvil")&&!fixtureMode.equals("stonecutting")&&!fixtureMode.startsWith("grindstone")&&!fixtureMode.startsWith("smithing")&&!fixtureMode.startsWith("crafting")&&!fixtureMode.startsWith("drops")&&!fixtureMode.startsWith("food")&&!fixtureMode.startsWith("walking")&&!fixtureMode.startsWith("blocks")&&!fixtureMode.startsWith("terrain")&&!fixtureMode.startsWith("chat")&&!fixtureMode.startsWith("flight")&&!fixtureMode.startsWith("elytra")&&!fixtureMode.equals("hands")&&!fixtureMode.startsWith("world-blocks")&&!fixtureMode.startsWith("shapes")&&!fixtureMode.equals("depth")&&!fixtureMode.startsWith("connected")&&!fixtureMode.startsWith("redstone")&&!(fixtureMode.equals("shape-walking")||fixtureMode.equals("shape-walking-ladder")||fixtureMode.equals("shape-walking-plates"))&&!fixtureMode.equals("player"))fixture=new GameplayPersistenceFixture(fixtureMode,save,directory.getParent(),proof->{
                     fixtureResult=proof.deepCopy();boolean passed=proof.has("result")&&proof.get("result").getAsString().equals("passed");
                     requestStop(MinecraftClient.getInstance(),"fixture_complete",passed?null:proof.toString());
@@ -869,6 +908,9 @@ public final class GameplaySession {
             if(blocks!=null&&!stopping)blocks.tick(client,blockAuthorityFresh());
             if(movementFixture!=null&&!stopping)movementFixture.tick(client);
             if(fixture!=null&&output.isReady()&&output.publishedFrames()>0&&!stopping)fixture.tick(client);
+        }catch(GameplayPreload.Closed closed){
+            LOG.info("MINECOME_STARTUP_CANCELLED run={} reason={}",identity.run(),closed.getMessage());
+            requestStop(client,"play_cancelled",null);
         }catch(Exception e){requestStop(client,"failure",e.toString());}
     }
 
@@ -961,7 +1003,7 @@ public final class GameplaySession {
             return;
         }
         if(input==null&&output.publishedFrames()>0){
-            input=new HudInputReader(new HudInputProtocol.Identity(identity.run(),output.producerPid(),output.producerStart(),identity.targetPid(),identity.targetStart(),identity.expiresUtcMs()),movementMode,true,blocksMode,chatMode);
+            input=new HudInputReader(new HudInputProtocol.Identity(identity.run(),output.producerPid(),output.producerStart(),identity.targetPid(),identity.targetStart(),identity.expiresUtcMs()),movementMode,true,blocksMode,chatMode,walkWake);
             input.start();
         }
         if(input==null||stopForClosedInput(client))return;
@@ -974,6 +1016,7 @@ public final class GameplaySession {
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
             if(now-output.lastPublishedAt()>250_000_000L)throw new IllegalStateException("Gameplay HUD publication stale");
             if(!inputArmedSeen){
+                preload=null;
                 inputArmedSeen=true;controlsAt=now;
                 if(startupHint)LOG.info("MINECOME_CONTROLS_ACTIVE run={}",identity.run());
             }
@@ -1572,6 +1615,7 @@ public final class GameplaySession {
             e.addProperty("startup_focus_gains",GameplayWindowStartup.focusGains());
             e.addProperty("focused_before_hide",clientFocusedBeforeHide);
             e.addProperty("owned_window_hidden",windowHideVerified);e.addProperty("focus_loss_callbacks_after_hide",focusLossCallbacksAfterHide);
+            e.addProperty("shorter_start_waits",shorterWaits);
             e.addProperty("desktop_swaps_skipped",desktopSwapsSkipped);
             if(windowCleanup!=null)e.add("window_cleanup",windowCleanup.deepCopy());
         }
@@ -1601,6 +1645,7 @@ public final class GameplaySession {
     private void requestStop(MinecraftClient client,String reason,String problem){
         if(stopping)return;stopReason=reason;failure=problem;
         audio.suspend(client);
+        walkWake.end();
         if(nativeWalkingFixture!=null)nativeWalkingFixture.close();
         if(incomingCombatFixture!=null)incomingCombatFixture.close();
         // End the host pose lease before draining asynchronous collision/input

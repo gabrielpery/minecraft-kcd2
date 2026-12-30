@@ -20,6 +20,7 @@ public final class GameplayMovementFixture {
     private final HudInputProtocol.Identity identity;
     private final Path directory,witness;
     private final Consumer<JsonObject> completed;
+    private final Runnable wakeWalk;
     private final JsonObject expected;
     private final AtomicReference<String> workerFailure=new AtomicReference<>();
     private final AtomicReference<JsonObject> pendingResult=new AtomicReference<>(),pendingWitness=new AtomicReference<>();
@@ -66,6 +67,7 @@ public final class GameplayMovementFixture {
                 if(!due.compareAndSet(null,new Edge((i&1)==0?'W':'S',System.nanoTime(),System.currentTimeMillis()))){
                     workerFailure.compareAndSet(null,"Missed movement start");return;
                 }
+                wakeWalk.run();
             }
         },"MineComeGuestStarts");
         timer.setDaemon(true);timer.start();
@@ -100,7 +102,8 @@ public final class GameplayMovementFixture {
     }
 
     public GameplayMovementFixture(String mode,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,
-                                   Path evidenceDirectory,Consumer<JsonObject> completed)throws IOException {
+                                   Path evidenceDirectory,Runnable wakeWalk,Consumer<JsonObject> completed)throws IOException {
+        this.wakeWalk=wakeWalk;
         if(!Set.of("walking","walking-resume","walking-starts").contains(mode)||!Boolean.getBoolean("minecome.gameplayStandalone"))
             throw new IllegalArgumentException("Explicit standalone walking fixture required");
         this.mode=mode;this.movement=movement;this.save=save;this.identity=identity;this.completed=completed;

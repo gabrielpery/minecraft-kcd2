@@ -1,4 +1,4 @@
-# Resume checkpoint — 29 December 2026
+# Resume checkpoint — 30 December 2026
 
 ## Play and current test results
 
@@ -14,7 +14,13 @@ passed in the development game. Play now waits for a post-load pose
 before taking over the HUD. The failed launch saved normally after the
 HUD lease ended. Look at the primary failure before any cleanup errors.
 
-Across 192 scripted starts, input to the returned camera sample took
+The [startup recovery and movement checks](PROGRESS.md#recovering-play-startup-and-tracing-slow-steps)
+cover an interrupted launcher both before and after Minecraft opens a
+save. Leave the terminal open while the world loads. F8 stops an active
+session. An independently timed Minecraft-only test reached server motion
+in 1 ms median and 13 ms p95 across two runs.
+
+Across the previous 192 scripted starts, input to the returned camera sample took
 40.2 ms median and 60.4 ms p95. The initial long run included a 224 ms
 outlier. Two repeats peaked below 69 ms. These times omit keyboard
 hardware and display. The short pacing change is automatic.
@@ -52,9 +58,6 @@ passed the standalone Survival save, reload and item recovery tests.
 
 [Wolves and armadillos](PROGRESS.md#wolves-and-armadillos) passed the
 standalone Survival walks, crafting, travel, defence and reload checks.
-The latest standalone 48-start movement run after the shared host signal
-measured 10 ms median and 26 ms p95 to the server. The two-game timing below includes
-the trip back from KCD2.
 
 [Combat reply timing](PROGRESS.md#combat-checks-in-the-development-world)
 passed in both games. The bow sent 12 direct replies with four trace

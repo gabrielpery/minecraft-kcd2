@@ -21,10 +21,11 @@ See [what works today](#what-works-today) and the [full product target](docs/PRO
 
 **Double-click [`Play-MineCome.cmd`](Play-MineCome.cmd) to play** on the configured
 development machine. Have Steam open and signed in. Leave the launcher
-terminal open. Keep KCD2 in front with menus
-closed and release the keys and mouse buttons. Minecraft loads in the background
-and the bridge starts automatically. Start playing when **MineCome ready**
-appears above the hotbar. **F8 saves and stops the session.** Wait for the
+terminal and KCD2 open. The KCD2 world can appear 30–60 seconds before
+the Minecraft hotbar. The terminal shows which part is still loading.
+Keep KCD2 in front with menus closed and release all controls.
+Play starts automatically when **MineCome ready** appears above the
+hotbar. **F8 saves and stops an active session.** Wait for the
 terminal to confirm the save before closing KCD2. Use the same launcher to resume.
 
 Use [**Play-Survival.cmd**](Play-Survival.cmd) for a [separate Survival save](docs/GAMEPLAY_SESSION.md#survival-start)

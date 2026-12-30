@@ -13,6 +13,14 @@ public abstract class HudOffscreenPresentationMixin {
     private static void minecome$ownedOffscreenSwap(long window){
         if(!HudStreamLab.skipDesktopSwap(window)&&!dev.minecome.hud.GameplaySession.skipDesktopSwap(window))GLFW.glfwSwapBuffers(window);
     }
+    // Yarn 1.21.1+build.3 RenderSystem.limitDisplayFPS, javap 0..36:
+    // local 1 is lastDrawTime + 1/fps. Its first load at 13 is the
+    // comparison after each wake. Only the first verified walk edge
+    // may shorten this deadline. Vanilla still records the real time.
+    @ModifyVariable(method="limitDisplayFPS(I)V",at=@At(value="LOAD",ordinal=0),index=1,remap=false,require=1,allow=1)
+    private static double minecome$walkDeadline(double deadline){
+        return dev.minecome.hud.GameplaySession.walkDeadline(deadline);
+    }
     // Inspected 1.21.1 RenderSystem.limitDisplayFPS(I)V bytecode 0..36.
     // The call at 22 is inside the vanilla absolute-deadline loop. Returning
     // early still lets vanilla re-read glfwGetTime and wait out the remainder.

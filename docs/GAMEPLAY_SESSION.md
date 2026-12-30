@@ -62,10 +62,19 @@ The launcher uses the combined Combat/Explore profile. A first visit needs
 a ground sample from the loaded native world. On later visits, Play can start
 loading the hidden Minecraft client while a newly launched KCD2 finishes
 loading. This needs a saved terrain binding, the matching tools process and
-enough free memory. If any memory reading is low or unavailable, Play loads
-the games in sequence. The guest checks that the launcher and KCD2 processes
-are still alive and waits for a matching world-ready signal before opening
-the Minecraft save. An interrupted preload can end without opening the save.
+enough free memory. Play can also prepare the offline build while KCD2
+loads and wait to start Java until the player is ready. With less memory
+or missing readings, both stages wait. The launcher and KCD2 process IDs
+and start times must match before Minecraft can open the save.
+
+**If the world loads without a hotbar**, keep KCD2 and the terminal
+open. In a sequential launch the hidden client can take another 30–60
+seconds. The terminal reports build, resource, world and HUD progress.
+No key is needed. If you accidentally close the terminal while starting,
+run the launcher once more. It can wait up to 35 seconds for its previous
+hidden client to close. A live session in another terminal stays intact.
+When Play loses its launcher during startup, Minecraft cancels before
+opening the save or finishes loading and saves normally before exiting.
 
 If the hotbar appears but the ready message hasn't appeared, release any
 held controls, including F8. The terminal can report a missing foreground

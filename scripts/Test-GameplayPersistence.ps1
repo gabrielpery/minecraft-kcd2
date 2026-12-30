@@ -1,4 +1,5 @@
-# Two actual Minecraft launches into the same isolated persistent world.
+# Create and verify a persistent world. -PreloadCheck also exercises
+# cancellation both before and after the integrated server opens its save.
 [CmdletBinding()]
 param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$PreloadCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
@@ -33,6 +34,10 @@ try{
       $exit -cnotcontains 'GAMEPLAY_PRELOAD_CANCEL_PASS no_world=true no_input=true'){throw 'Cancelled preload did not preserve the isolated save.'}
     $unchanged=$before.Count
     Write-Host "GAMEPLAY_PRELOAD_CANCEL_PASS saved_files_unchanged=$unchanged"
+    $lost=$args.Clone();$lost.EvidenceDirectory=Join-Path $directory 'disconnect'
+    $lostExit=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @lost -PreloadProbe disconnect)
+    if($lostExit -cnotcontains 'GAMEPLAY_PRELOAD_DISCONNECT_PASS normal_save=true no_input=true'){throw 'Lost owner was not handled.'}
+    Write-Host 'GAMEPLAY_PRELOAD_DISCONNECT_PASS normal_save=true no_input=true'
    }
    $args.PreloadProbe='release'
   }
