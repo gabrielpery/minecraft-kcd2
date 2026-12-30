@@ -3478,6 +3478,12 @@ its wear and Loyalty. After an ordinary hit the trident can fall onto captured
 ground for pickup. With Loyalty the returning weapon passes through walls and
 can enter your inventory normally. Melee attacks still use left-click.
 
+Press **F** with a trident selected to put it in the offhand. Keep the
+main hand empty or select a sword, mace, tool or ordinary non-food item.
+A usable block or compatible tool action still takes priority. Loyalty
+returns the weapon to a free inventory slot. Select it and press F
+again to move it back to your offhand.
+
 A save during flight keeps the projectile. The next session checks the pending
 segment again. KCD2 may reject it if the throw is already far from the player
 or points away from the current view. If a trace is rejected or flight expires,
@@ -3487,8 +3493,10 @@ uses real Minecraft and simulated host contacts. With a fresh development world 
 `./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -TridentCheck`
 for the connected check. It creates a disposable save and one test NPC.
 It verifies both Loyalty returns, wear, damage and scenery contact.
-In the development game, the second throw had 57 outbound and 85 returning
-render samples beyond the walking area. The captured trident had 228 pixels
+The first throw hits the test NPC. After an F swap the second throw
+uses the offhand while an iron sword stays selected. The live check
+recorded 57 outbound and 101 returning samples beyond the walking area.
+The captured trident had 207 pixels
 with valid depth outside the sampled area. Both throws returned to the same
 slot with one additional point of wear each.
 
@@ -3503,7 +3511,7 @@ levels above IV, mixed ammunition and oversized loads before firing.
 
 #### Riptide
 
-In Play or Survival, hold a trident with Riptide I, II or III in your main
+In Play or Survival, hold a trident with Riptide I, II or III in either
 hand. Stand in player-placed water, aim, hold right-click for at least
 half a second and release. Aim a little upward for distance. Minecraft
 keeps the trident in hand and spends one durability on a Survival launch.
@@ -3521,7 +3529,8 @@ followed the lunge and rebound, then verified inventory and walking.
 
 Run `./scripts/Test-GameplayRiptide.ps1` to check real Survival launches
 in a separate Minecraft world with synthetic terrain and no native NPCs.
-Add `-Contact` for one simulated actor and the real vanilla damage path.
+Add `-Contact` for an F swap, offhand spin, passive sword check and one
+simulated actor on the vanilla damage path.
 For a fresh development world, run
 `./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -RiptideCheck`.
 Face level and leave input alone. It loads a new disposable Minecraft

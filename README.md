@@ -153,6 +153,11 @@ Right-click to [throw a snowball, egg, splash potion or XP bottle](docs/GAMEPLAY
 Minecraft handles healing, hatching and XP pickup. These throws can stop
 at a KCD2 character without dealing weapon damage.
 
+**Tridents work in either hand.** Press F with a trident selected to
+move it to your offhand, then select a sword or leave the main hand empty.
+A [Loyalty return](docs/PROGRESS.md#offhand-tridents) uses a free
+inventory slot. Select the returned trident and press F to swap again.
+
 To throw a [trident](docs/PROGRESS.md#thrown-tridents), hold right-click
 for at least half a second and release. Collect it where it lands or use
 Loyalty to bring it back. A live KCD2 check verified NPC damage, scenery

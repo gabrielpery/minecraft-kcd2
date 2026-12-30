@@ -38,7 +38,7 @@ import java.util.function.Consumer;
 public final class GameplayNativeCombatFixture implements AutoCloseable {
     private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components,SpinState spin){}
     private record SpinState(boolean wet,boolean grounded,boolean spinning,int level,int count){}
-    private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures){}
+    private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures,boolean swordIntact){}
     private record Throw(UUID id,UUID owner,double speed,boolean critical,JsonElement identity){}
     private record Bolt(UUID id,int tick,Vec3d origin,Vec3d velocity,boolean collectible){}
     private record RocketShot(UUID id,UUID owner,int tick,double speed){}
@@ -106,6 +106,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     tridentCheck?"[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]":""));
             if(riptideCheck)send(c,"weather rain 60");
             if(projectileCheck&&!tridentCheck)send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");
+            if(tridentCheck)send(c,"item replace entity @s hotbar.1 with minecraft:iron_sword");
             key(c,'1');next(1,now);return;
         }
         owner(c);if(!armed)throw new IllegalStateException("Native combat input authority lost");
@@ -264,7 +265,10 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                         throw new IllegalStateException("Missing air attack: "+blocks.evidence(c).get("last_result"));
                     next(27,now);return;
                 }
-                if(tridentCheck){bowPress(c);next(23,now);}
+                if(tridentCheck){
+                    if(!holdingTrident(c,s,1)||!readyToSwap(c))return;
+                    GameplaySession.itemAction(c,'F');next(52,now);
+                }
                 else swapForScenery(c,s,now);
             }
             case 27->{
@@ -277,8 +281,15 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     throw new IllegalStateException("Miss animation or bow state differs");
                 swapForScenery(c,s,now);
             }
+            case 52->{
+                if(!s.held().equals("minecraft:air")||!s.offhand().equals("minecraft:trident")||
+                        !c.player.getMainHandStack().isEmpty()||!c.player.getOffHandStack().isOf(Items.TRIDENT))return;
+                key(c,'2');next(35,now);
+            }
             case 35->{
-                if(!offhandWeapon(c,s,1)||s.using()||s.arrows()!=3||!delayAfter(s,3)||!readyToSwap(c))return;
+                if(s.using()||!readyToSwap(c))return;
+                if(tridentCheck?!loyaltyBesideSword(c,s,false):!offhandWeapon(c,s,1)||s.arrows()!=3)return;
+                if(!delayAfter(s,3))return;
                 GameplaySession.worldButton(c,event(7,1));
                 if(!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND)
                     throw new IllegalStateException("Offhand draw failed after F: "+blocks.evidence(c).get("ranged_use"));
@@ -286,12 +297,10 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             }
             case 23->{
                 if(!s.using()||s.useTicks()<(tridentCheck?12:crossbowCheck?25:3))return;
-                if(tridentCheck)blocks.event(c,event(8,1));
-                else{
-                    if(!s.usingOffhand()||!offhandWeapon(c,s,1)||!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND)
-                        throw new IllegalStateException("Scenery shot lost its offhand owner during draw");
-                    GameplaySession.worldButton(c,event(8,1));
-                }
+                if(!s.usingOffhand()||!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND||
+                        (tridentCheck?!loyaltyBesideSword(c,s,false):!offhandWeapon(c,s,1)))
+                    throw new IllegalStateException("Scenery shot lost its offhand owner during draw");
+                GameplaySession.worldButton(c,event(8,1));
                 next(crossbowCheck?26:24,now);
             }
             case 26->{
@@ -304,6 +313,10 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             case 24->{
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
                 if(proof.get("scenery_hits").getAsLong()!=1||proof.get("pending").getAsBoolean())return;
+                if(tridentCheck&&!offhandShotVerified){
+                    if(!loyaltyBesideSword(c,s,true))return;
+                    offhandShotVerified=true;key(c,'1');return;
+                }
                 if(tridentCheck?!returned(c,s,proof,2):!offhandWeapon(c,s,2)||s.offCharged()||s.arrows()!=2)return;
                 if(proof.get("impacts").getAsLong()!=1)throw new IllegalStateException("Scenery shot changed native NPC damage");
                 returnVerified=tridentCheck;
@@ -578,7 +591,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         });
     }
     private Stock stock(ServerPlayerEntity p){
-        var inv=p.getInventory();var held=p.getMainHandStack();int count=inv.count(Items.TRIDENT);
+        var inv=p.getInventory();int count=inv.count(Items.TRIDENT);
+        var held=p.getOffHandStack().isOf(Items.TRIDENT)?p.getOffHandStack():inv.getStack(0);
         boolean inWorld=false;
         for(var t:throwsSeen){
             var live=p.getServerWorld().getEntity(t.id());
@@ -588,7 +602,26 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             inWorld=true;
         }
         if(inWorld)departures=throwsSeen.size();
-        return new Stock(count,inv.selectedSlot,loyalty(held),GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),inWorld,departures);
+        return new Stock(count,inv.selectedSlot,loyalty(held),GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()),inWorld,departures,
+                ItemStack.areEqual(inv.getStack(1),Items.IRON_SWORD.getDefaultStack()));
+    }
+    // Yarn 1.21.1+build.3 TridentEntity.tryPickup (0..34) and
+    // PlayerInventory.insertStack (108..130) put the damaged weapon in
+    // the first empty slot. Do not move it back to the offhand in code.
+    private boolean loyaltyBesideSword(MinecraftClient c,State s,boolean returned){
+        var inv=c.player.getInventory();var stock=s.stock();
+        int wear=returned?2:1;
+        if(stock.slot()!=1||inv.selectedSlot!=1||!stock.swordIntact()||
+                !ItemStack.areEqual(c.player.getMainHandStack(),Items.IRON_SWORD.getDefaultStack())||
+                !s.held().equals("minecraft:iron_sword")||!s.mode().equals("survival")||
+                stock.count()!=1||inv.count(Items.TRIDENT)!=1||stock.inWorld()||stock.departures()!=wear||
+                throwsSeen.size()!=wear||stock.loyalty()!=3||!stock.identity().equals(throwsSeen.get(wear-1).identity()))return false;
+        if(returned){
+            if(s.using()||c.player.isUsingItem()||!s.offhand().equals("minecraft:air")||!c.player.getOffHandStack().isEmpty())return false;
+        }else if(!s.offhand().equals("minecraft:trident")||s.offDamage()!=wear||!inv.getStack(0).isEmpty())return false;
+        var stack=returned?inv.getStack(0):c.player.getOffHandStack();
+        return stack.isOf(Items.TRIDENT)&&stack.getDamage()==wear&&
+                stock.identity().equals(GameplayRangedUse.componentIdentity(stack,c.world.getRegistryManager()));
     }
     private boolean holdingTrident(MinecraftClient c,State s,int wear){
         var stock=s.stock();var held=c.player.getMainHandStack();
@@ -596,7 +629,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 s.player().equals(playerId)&&s.held().equals("minecraft:trident")&&held.isOf(Items.TRIDENT)&&
                 s.arrows()==0&&stock.slot()==0&&c.player.getInventory().selectedSlot==0&&
                 stock.count()==1&&c.player.getInventory().count(Items.TRIDENT)==1&&!stock.inWorld()&&
-                stock.loyalty()==3&&loyalty(held)==3&&s.damage()==wear&&held.getDamage()==wear&&
+                stock.swordIntact()&&stock.loyalty()==3&&loyalty(held)==3&&s.damage()==wear&&held.getDamage()==wear&&
                 throwsSeen.size()==wear&&stock.departures()==wear&&
                 (wear==0||stock.identity().equals(throwsSeen.get(wear-1).identity()))&&
                 stock.identity().equals(GameplayRangedUse.componentIdentity(held,c.world.getRegistryManager()));
@@ -802,6 +835,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         }
         if(tridentCheck){
             p.addProperty("player_id",String.valueOf(playerId));p.addProperty("trident_return_verified",returnVerified);
+            p.addProperty("loyalty_inventory_return_beside_sword",offhandShotVerified);
             p.addProperty("trident_outside_surface_pixels",tridentOutside);
             var records=new JsonArray();
             for(var shot:throwsSeen){

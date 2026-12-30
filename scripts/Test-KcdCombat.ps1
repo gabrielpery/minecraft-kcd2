@@ -31,15 +31,20 @@ function Assert-NativeTridentProof($Session,$Verification,$Native,[string]$Fixtu
  foreach($flag in 'combat_check','projectile_check','projectile_fixture_removed','trident_check'){
     if($Verification.$flag -isnot [bool] -or !$Verification.$flag){throw "Missing native session acknowledgement for $flag."}
  }
- foreach($flag in 'trident_check','trident_return_verified'){
+ foreach($flag in 'trident_check','trident_return_verified','offhand_shot_verified','loyalty_inventory_return_beside_sword'){
     if($f.$flag -isnot [bool] -or !$f.$flag){throw "Missing trident proof for $flag."}
  }
- if($f.commands.Count -ne 2 -or $f.commands[0] -cne 'gamemode survival' -or
-    $f.commands[1] -cne 'item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{"minecraft:loyalty":3}}]'){
-    throw 'Expected only Survival and one Loyalty III trident.'
+ if($f.commands.Count -ne 3 -or $f.commands[0] -cne 'gamemode survival' -or
+    $f.commands[1] -cne 'item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{"minecraft:loyalty":3}}]' -or
+    $f.commands[2] -cne 'item replace entity @s hotbar.1 with minecraft:iron_sword'){
+    throw 'Expected only Survival, one Loyalty III trident and one passive iron sword.'
  }
  foreach($field in 'starts','vanilla_releases','trident_releases'){
     if(!(Test-GameplayCombatInteger $use.$field 2 2)){throw "Unexpected trident controller count for $field."}
+ }
+ if($Session.item_keys.swap_requests -ne 1 -or $Session.item_keys.blocked -or
+    $use.offhand_starts -ne 1 -or $use.offhand_fires -or $use.riptide_releases){
+    throw 'Expected a main-hand throw followed by one F swap and an offhand throw.'
  }
  if($use.active -or $use.held -or $use.cancel_pending -or $use.projectiles_created_directly -or $use.synthetic_use_key -or
     $use.cancellations -or $use.rejected -or $use.unsupported -or $use.crossbow_fires -or

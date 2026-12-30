@@ -4,6 +4,8 @@ import dev.minecome.gameplay.GameplayProjectiles;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.Hand;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.Vec3d;
 
@@ -17,13 +19,15 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
             "item replace entity @s hotbar.1 with minecraft:water_bucket",
             "item replace entity @s hotbar.2 with minecraft:water_bucket");
     record Body(Vec3d position,int slot,boolean grounded,boolean wet,boolean using,int useTicks,
-                boolean spinning,int tridents,int wear,int full,int empty,boolean survival){
+                boolean spinning,int tridents,int wear,int full,int empty,boolean survival,boolean offhand,boolean usingOffhand,boolean swordIntact){
         static Body read(PlayerEntity p,boolean survival){
-            var inv=p.getInventory();var weapon=inv.getStack(0);
+            var inv=p.getInventory();boolean offhand=p.getOffHandStack().isOf(Items.TRIDENT);
+            var weapon=offhand?p.getOffHandStack():inv.getStack(0);
             return new Body(p.getPos(),inv.selectedSlot,p.isOnGround(),p.isTouchingWater(),p.isUsingItem(),
                     p.getItemUseTime(),p.isUsingRiptide(),inv.count(Items.TRIDENT),
                     weapon.isOf(Items.TRIDENT)?weapon.getDamage():-1,inv.count(Items.WATER_BUCKET),
-                    inv.count(Items.BUCKET),survival);
+                    inv.count(Items.BUCKET),survival,offhand,p.isUsingItem()&&p.getActiveHand()==Hand.OFF_HAND,
+                    inv.selectedSlot==3&&ItemStack.areEqual(p.getMainHandStack(),Items.IRON_SWORD.getDefaultStack()));
         }
     }
     private final GameplayThrowPeer peer;
@@ -70,6 +74,9 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
         switch(stage){
             case "start" -> {
                 if(issued<COMMANDS.size()){command(c,COMMANDS.get(issued++));return;}
+                if(contact!=null&&issued==COMMANDS.size()){
+                    command(c,"item replace entity @s hotbar.3 with minecraft:iron_sword");issued++;return;
+                }
                 if(!s.survival()||s.wear()!=0||local.wear()!=0||s.full()!=2||!GameplayProjectiles.readyForDraw(c))return;
                 if(s.wet()||local.wet())throw new IllegalStateException("Expected a dry start");
                 next("dry");
@@ -104,11 +111,22 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
             case "rest" -> {
                 if(s.using()||local.using()||elapsed()<4)return;
                 if(s.wear()!=0||s.spinning()||!s.wet())throw new IllegalStateException("Short use launched or consumed durability");
+                if(contact!=null){
+                    if(!blocks.itemKeyReady(c))return;
+                    GameplaySession.itemAction(c,'F');next("swap");return;
+                }
+                down(c);next("charge");
+            }
+            case "swap" -> {
+                if(!s.offhand()||!local.offhand()||!select(c,s,3)||!s.swordIntact()||!local.swordIntact()||elapsed()<5)return;
+                if(s.wear()!=0||local.wear()!=0||!s.wet()||!local.wet())throw new IllegalStateException("Riptide swap changed wear or wetness");
                 down(c);next("charge");
             }
             case "charge" -> {
                 if(!s.using()||s.useTicks()<13)return;
                 if(!s.wet()||!local.wet())throw new IllegalStateException("Left water before release");
+                if(contact!=null&&(!s.usingOffhand()||!local.usingOffhand()||!s.swordIntact()||!local.swordIntact()))
+                    throw new IllegalStateException("Riptide charge must use the offhand beside the original sword");
                 start=at;highest=farthest=0;spinSeen=clientSpin=false;
                 up(c);next("fly");
             }
@@ -124,6 +142,9 @@ final class GameplayRiptideFixture extends GameplayScenarioFixture<GameplayRipti
                 checks.addProperty(key+"_rise",highest);checks.addProperty(key+"_distance",farthest);
                 checks.addProperty(key+"_damage",s.wear());checks.addProperty(key+"_land_z",at.z);
                 if(contact!=null){
+                    if(!s.offhand()||!local.offhand()||!s.swordIntact()||!local.swordIntact())
+                        throw new IllegalStateException("Riptide contact changed the passive sword or trident hand");
+                    checks.addProperty("offhand_contact",true);checks.addProperty("sword_intact",true);
                     if(contact.hit()==null||farthest<3)throw new IllegalStateException("Expected a real Riptide hit at distance "+farthest);
                     checks.add("contact",contact.hit().deepCopy());checks.addProperty("tiles",tiles.acknowledged());
                     pass(c);return;

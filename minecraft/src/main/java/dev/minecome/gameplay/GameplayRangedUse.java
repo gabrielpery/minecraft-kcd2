@@ -131,7 +131,7 @@ public final class GameplayRangedUse {
                 // Quick Charge, Multishot, durability and the charged component.
                 boolean crossbow=selected.isOf(Items.CROSSBOW);
                 boolean spin=riptideLevel(selected)>0;
-                if(spin&&!safeSpinRelease()){
+                if(spin&&!safeSpinRelease(client)){
                     suspend(client);unsafeReleases++;result="riptide_cancelled";return true;
                 }
                 interaction.stopUsingItem(player);releases++;held=false;active=false;
@@ -352,7 +352,7 @@ public final class GameplayRangedUse {
     // Tool use on compatible blocks is routed earlier by GameplayBlocks.
     static boolean offhandCandidate(PlayerEntity p){
         var off=p.getOffHandStack();
-        if(!off.isOf(Items.BOW)&&!off.isOf(Items.CROSSBOW))return false;
+        if(!ranged(off))return false;
         var main=p.getMainHandStack();
         if(main.isEmpty())return true;
         if(main.contains(DataComponentTypes.FOOD))return false;
@@ -369,11 +369,14 @@ public final class GameplayRangedUse {
     /** Yarn 1.21.1+build.3 TridentItem.onStoppedUsing (30..404) checks
      * ten ticks and wetness, applies durability, adds the spin velocity, and
      * lifts grounded players. Do not simulate any of those actions here. */
-    private boolean safeSpinRelease(){
+    private boolean safeSpinRelease(MinecraftClient client){
         var weapons=observed;
-        var snapshot=weapons.slot(weapons.selected());
-        if(snapshot==null||snapshot.player()!=drawOwner.player()||snapshot.slot()!=slot||!snapshot.wet()||
-                !snapshot.identity().equals(drawOwner.identity())||!player.isTouchingWaterOrRain()||
+        // TridentItem.onStoppedUsing (Yarn 1.21.1+build.3, 98..104 and 371)
+        // damages the active hand and starts the spin with that same stack.
+        // An offhand release also needs the server's current passive stack.
+        var snapshot=weapons.get(drawOwner.hand(),weapons.selected());
+        if(snapshot==null||snapshot.hand()!=drawOwner.hand()||snapshot.player()!=drawOwner.player()||snapshot.slot()!=slot||!snapshot.wet()||
+                !snapshot.identity().equals(drawOwner.identity())||!matches(client,snapshot)||!player.isTouchingWaterOrRain()||
                 !GameplayGlideSafety.canUseRiptide(player))return false;
         long age=System.nanoTime()-snapshot.at();
         float strength=EnchantmentHelper.getTridentSpinAttackStrength(selected,player);

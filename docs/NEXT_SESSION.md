@@ -70,6 +70,12 @@ individual traces with grouped message counts and check
 `ViewTiming.SplitVolleyRequests` for URL splits. Never extrapolate
 through an unconfirmed segment or retry an impact.
 
+[Offhand tridents](PROGRESS.md#offhand-tridents) passed an offhand
+Riptide contact in a Minecraft pool and a connected Loyalty throw
+past the sampled ground. The trident landed back in the free slot
+beside the selected sword. Test with `Test-GameplayRiptide.ps1 -Contact`
+and `Test-KcdCombat.ps1 -BundleDirectory $bundle -TridentCheck`.
+
 [Offhand archery](PROGRESS.md#offhand-archery) passed with bows and
 crossbows. The two-game checks use the same F action as Play before
 and after the scenery shot. The crossbow check then drinks an offhand

@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-30
 
+## Offhand tridents
+
+Press F with a trident selected. An empty main hand or a passive weapon
+leaves right-click available for the trident. A wet [Riptide](GAMEPLAY_SESSION.md#riptide)
+spin rechecks the active hand, server wetness, held stack and selected
+slot at release. Minecraft still owns the charge, damage, flight and
+inventory insertion. See Yarn 1.21.1+build.3 `TridentItem.onStoppedUsing`
+98–104 and 371, `PlayerEntity.getWeaponStack` 0–18 and
+`PlayerInventory.insertStack` 108–130.
+
+**Verified in both games.** A main-hand Loyalty III throw hit one KCD2
+NPC for 8 damage. An F swap moved the returned weapon to the offhand.
+With an iron sword selected, the next throw hit KCD2 scenery beyond the
+sampled area. The same damaged item returned to the first free hotbar slot.
+The sword was unchanged. Each throw spent one point of wear. The KCD2
+check passed inventory suppression, walking, save and NPC removal.
+
+**Verified in Minecraft.** A wet offhand spin in player-placed water
+struck a simulated target for 8 damage, cost two durability and left the
+iron sword intact. The main-hand test still crossed 26.57 m and stopped
+at the mapped terrain edge on the second cast. The connected NPC spin
+in the previous check used the main hand. Evidence is in
+`runtime/evidence/tridents-offhand-20261230-1308/RESULTS.md`.
+
 ## Riptide and input recovery
 
 A live Riptide III attack exposed a cause of disappearing HUDs. KCD2

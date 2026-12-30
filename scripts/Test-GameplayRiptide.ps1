@@ -27,6 +27,7 @@ $commands=@('/gamemode survival','/weather clear',
  '/item replace entity @s hotbar.0 with minecraft:trident[minecraft:enchantments={levels:{"minecraft:riptide":3}}]',
  '/item replace entity @s hotbar.1 with minecraft:water_bucket',
  '/item replace entity @s hotbar.2 with minecraft:water_bucket')
+if($Contact){$commands+='/item replace entity @s hotbar.3 with minecraft:iron_sword'}
 $phase=if($Contact){'riptide-hit'}else{'riptide'}
 $stages=if($Contact){'pool'}else{'pool','edge'}
 Invoke-MineComeGameplayScenario -Phase $phase -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands `
@@ -38,10 +39,12 @@ Invoke-MineComeGameplayScenario -Phase $phase -JavaHome $JavaHome -ReceiverPath 
     Assert-RiptidePacket $Session $hit $Folder
     if($combat.riptide_attempts -ne 1 -or $combat.riptide_hits -ne 1 -or $combat.hit_ack -ne 1 -or
        $combat.attacks_dispatched -ne 0 -or $combat.outgoing_hits -ne 1 -or $combat.projectiles.tridents -or
-       $combat.server_applied_damage -le 0 -or $combat.server_applied_damage -ne $hit.damage_mc -or
+       $combat.server_applied_damage -ne 8 -or $combat.server_applied_damage -ne $hit.damage_mc -or
        $hit.damage_fraction -ne $hit.damage_mc/20 -or $hit.weapon -cne 'minecraft:trident' -or
        $hit.token -ne 72 -or $hit.seq -ne 1 -or !$hit.riptide -or $u.riptide_releases -ne 2 -or
        $u.riptide_dry -ne 1 -or $u.trident_releases -or $u.active -or $u.held -or
+       !$Checks.offhand_contact -or !$Checks.sword_intact -or $u.offhand_starts -ne 1 -or $u.offhand_fires -or
+       $Session.item_keys.swap_requests -ne 1 -or $Session.item_keys.blocked -or
        $m.server_riptide_ticks -lt 1 -or $Checks.boost_damage -ne 2 -or $Checks.tiles -ne 4){
        throw 'Riptide contact, damage, weapon or acknowledgment differs.'
     }
