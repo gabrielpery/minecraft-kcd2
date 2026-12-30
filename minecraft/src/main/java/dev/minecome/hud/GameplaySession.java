@@ -156,6 +156,7 @@ public final class GameplaySession {
     private final boolean nativeElytraCheck=Boolean.getBoolean("minecome.gameplayElytraCheck");
     private final int chainSize=Integer.parseInt(System.getProperty("minecome.gameplayTntChainSize","0"));
     private final boolean nativeTradingCheck=Boolean.getBoolean("minecome.gameplayTradingCheck");
+    private final boolean nativeRideCheck=Boolean.getBoolean("minecome.gameplayRideCheck");
     private final boolean nativeStorageCheck=Boolean.getBoolean("minecome.gameplayStorageCheck");
     private final boolean nativeEnchantingCheck=Boolean.getBoolean("minecome.gameplayEnchantingCheck");
     private final boolean nativeAnvilCheck=Boolean.getBoolean("minecome.gameplayAnvilCheck");
@@ -217,12 +218,14 @@ public final class GameplaySession {
                 !combatMode||scriptedWorld||courtyard||!Boolean.getBoolean("minecome.gameplayExplore")||
                 !System.getProperty("minecome.playLaunch","").isEmpty()))
             throw new IllegalArgumentException("TNT chain requires an isolated live Explore check");
-        if(nativeTradingCheck&&(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
+        if(nativeRideCheck&&(nativeTradingCheck||!flightMode||!chatMode||!handsMode||travelMetres!=0||reopen))
+            throw new IllegalArgumentException("Ride requires an isolated live Explore session with flight controls");
+        if((nativeTradingCheck||nativeRideCheck)&&(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
                 !fixtureMode.isEmpty()||scriptedWorld||combatMode||courtyard||nativeWalkingCheck||nativeElytraCheck||
                 nativeDropsCheck||nativeCraftingCheck||nativeFurnaceCheck||nativeStorageCheck||nativeEnchantingCheck||
                 nativeAnvilCheck||nativeGrindstoneCheck||nativeSmithingCheck||nativeRespawnCheck||nativeCombatCheck||
                 nativeTntCheck||nativeTntCombatCheck||incomingCombatCheck||!System.getProperty("minecome.playLaunch","").isEmpty()))
-            throw new IllegalArgumentException("Trading requires its own disposable connected world");
+            throw new IllegalArgumentException("Trading and riding each require their own disposable connected world");
         if(scriptedWorld){
             int checks=(nativeElytraCheck?1:0)+(nativeTntCheck?1:0)+(travelMetres>0?1:0)+(reopen?1:0)+(courtyard?1:0);
             if(standalone||!worldBlocksMode||!Boolean.getBoolean("minecome.gameplayExplore")||
@@ -748,6 +751,8 @@ public final class GameplaySession {
                     throw new IOException("Wrong TNT chain instance");
                 if(nativeTradingCheck&&!saves.normalize().equals(root.resolve("runtime/gameplay/trading-"+identity.run()+"/saves")))
                     throw new IOException("Wrong trading instance");
+                if(nativeRideCheck&&!saves.normalize().equals(root.resolve("runtime/gameplay/ride-"+identity.run()+"/saves")))
+                    throw new IOException("Wrong ride instance");
                 if(savedTrip!=null)savedTrip.checkDestination(saves);
                 save=GameplayWorld.prepare(saves,root);
                 if(movementMode){
@@ -787,9 +792,9 @@ public final class GameplaySession {
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"garden_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });
-                        if(chainSize!=0||nativeTradingCheck||GameplayScenarioFixture.supports(fixtureMode))
+                        if(chainSize!=0||nativeTradingCheck||nativeRideCheck||GameplayScenarioFixture.supports(fixtureMode))
                             scenarioFixture=GameplayScenarioFixture.create(chainSize>10?"chain-stack-native":chainSize==10?
-                                    "chain-native":nativeTradingCheck?"trading-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
+                                    "chain-native":nativeTradingCheck?"trading-native":nativeRideCheck?"ride-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{
                                 fixtureResult=proof.deepCopy();
                                 requestStop(MinecraftClient.getInstance(),"scenario_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());
                             });

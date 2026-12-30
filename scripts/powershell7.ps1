@@ -64,7 +64,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'ExtendedWalking','ExtensionWalking','FacingSeed','FileBridge','Flight','FurnaceCheck','GameplaySounds','Graze',
         'GrindstoneCheck','SmithingCheck','Hands','HideNativeVitals','IncludeJump','IncomingCombatCheck','ShieldGuard','KeepTestWorld',
         'LateCutoff','LaunchTestWorld','Lights','LocalOnly','Materials','Oak','OpenSpread','Plates','Slope','Waterlogged','Windows','MeasureStarts','NativeControls','CommandTravel','MemoryBridge','Movement','MuteMinecraft','Persistence',
-        'PhysicalController','PiercingCheck','Pillars','PreflightOnly','PreloadCheck','PrepareDuringLoad','ProjectileCheck','Repeaters','RequireMemoryHeadroom','Respawn','RespawnCheck','RiptideCheck',
+        'PhysicalController','PiercingCheck','Pillars','PreflightOnly','PreloadCheck','PrepareDuringLoad','ProjectileCheck','Repeaters','RequireMemoryHeadroom','Respawn','RespawnCheck','RideCheck','RiptideCheck',
         'ScriptedWorld','Skeleton','StorageCheck','Survival','ThirdPersonWalkingCheck','TntCheck','TntCombatCheck','TradingCheck','TridentCheck','WideWalking',
         'WithoutMods','WorldBlocks'
     )
@@ -73,7 +73,7 @@ function Get-MineComePowerShell7Arguments([string]$ScriptPath,[Collections.IDict
         'EvidenceDirectory','ExpectedGamePid','ExtensionFile','FirstEvidenceDirectory','FixturePhase','FurnaceKind','GameRoot',
         'GroundCorridorFile','GroundExtensionFile','GroundPatchFile','IncomingWeapon','InitialTerrainRadius',
         'InstanceDirectory','JavaHome','Level','Metres','MinecraftFps','PlayLaunch','PreloadProbe','ReceiverPath','ResumeBackupDirectory',
-        'ResumeScriptedFrom','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
+        'ResumeScriptedFrom','RocketFixtureRun','RouteDegrees','SecondEvidenceDirectory','SmokeSeconds','SourceEvidenceDirectory',
         'SourceInstance','SurveyPatch','TntChainSize','TraceDirectory','TravelMetres','VerifyEvidenceDirectory','YawDegrees'
     )
     foreach($name in @($valueNames)+@($switchNames)){

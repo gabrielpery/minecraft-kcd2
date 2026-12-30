@@ -5,7 +5,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,[switch]$FileBridge,
  [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
- [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$Survival,
+ [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$RideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
  [string]$RocketFixtureRun)
@@ -65,6 +65,11 @@ if($CrossbowCheck){
  }
 }elseif($RocketFixtureRun){throw 'A firework target requires the connected crossbow check.'}
 if($Combat){$WorldBlocks=$true};if($WorldBlocks){$Hands=$true};if($Hands){$Flight=$true};if($Flight){$Chat=$true}
+if($RideCheck -and (!$WorldBlocks -or !$Explore -or $PlayLaunch -or $InstanceDirectory -or $GroundPatchFile -or
+   $SmokeSeconds -or $ScriptedWorld -or $Combat -or $Survival -or $ResumeScriptedFrom -or $ResumeBackupDirectory -or $TravelMetres -or $PrepareDuringLoad -or
+   ($PSBoundParameters.Keys | Where-Object {$_ -like '*Check' -and $_ -ne 'RideCheck' -and $PSBoundParameters[$_]}))){
+ throw 'RideCheck requires its own connected Explore and WorldBlocks run with a new automatic world.'
+}
 if($TradingCheck -and (!$WorldBlocks -or !$Explore -or $PlayLaunch -or $InstanceDirectory -or $GroundPatchFile -or
    $SmokeSeconds -or $ScriptedWorld -or $Combat -or $Survival -or
    ($PSBoundParameters.Keys | Where-Object {$_ -like '*Check' -and $_ -ne 'TradingCheck' -and $PSBoundParameters[$_]}))){
@@ -143,6 +148,10 @@ if($ScriptedWorld){
 }elseif($TravelMetres -or $ResumeScriptedFrom){throw 'Scripted test parameters require ScriptedWorld.'}
 elseif(!$playDeadline -or $PreflightOnly){Assert-GameplayHudSessionUnused $context $installation.ToolsBin @playReuse}
 $run=[guid]::NewGuid().ToString('N')
+if($RideCheck){
+ $InstanceDirectory=Resolve-MineComeGameplayPath (Join-Path $root ('runtime/gameplay/ride-'+$run)) -InRuntime
+ if(Test-Path -LiteralPath $InstanceDirectory){throw 'The isolated minecart world already exists.'}
+}
 if($TradingCheck){
  $InstanceDirectory=Resolve-MineComeGameplayPath (Join-Path $root ('runtime/gameplay/trading-'+$run)) -InRuntime
  if(Test-Path -LiteralPath $InstanceDirectory){throw 'The isolated trading world already exists.'}
@@ -309,6 +318,7 @@ try{
  if($TntCombatCheck){$arguments+='-TntCombatCheck'}
  if($FurnaceCheck){$arguments+=@('-FurnaceCheck','-FurnaceKind',$FurnaceKind)}
  if($TradingCheck){$arguments+='-TradingCheck'}
+ if($RideCheck){$arguments+='-RideCheck'}
  if($StorageCheck){$arguments+='-StorageCheck'}
  if($EnchantingCheck){$arguments+='-EnchantingCheck'}
  if($AnvilCheck){$arguments+='-AnvilCheck'}
@@ -452,6 +462,7 @@ try{
  if($FurnaceCheck){Write-Output 'AUTOMATED_FURNACE_CHECK: keep KCD2 focused; actual guest UI clicks load fuel/input, smelt and collect output, then save. Physical input is not claimed.'}
  if($ElytraCheck){Write-Output 'AUTOMATED_ELYTRA_CHECK: actual guest glide and inventory hold; no physical input is claimed.'}
  if($TradingCheck){Write-Output 'AUTOMATED_TRADING_CHECK A Survival trade will use the vanilla offer and output buttons. Leave KCD2 in front.'}
+ if($RideCheck){Write-Output 'AUTOMATED_RIDE_CHECK A Survival minecart ride will run automatically. Leave KCD2 in front with controls released.'}
  if($StorageCheck){Write-Output 'AUTOMATED_STORAGE_CHECK: keep KCD2 focused; actual guest UI clicks store and retrieve barrel contents, then save. Physical input is not claimed.'}
  if($EnchantingCheck){Write-Output 'AUTOMATED_ENCHANTING_CHECK: scripted Minecraft clicks place the table, load lapis and a tool, select an offer and save. Keep KCD2 focused.'}
  if($SmithingCheck){Write-Output 'AUTOMATED_SMITHING_CHECK Scripted Minecraft clicks upgrade armour and apply a trim. Keep KCD2 focused.'}
@@ -577,6 +588,14 @@ try{
      $session.fixture.run -cne $run -or $session.fixture.flight_excursion_m -lt $TravelMetres)){throw 'Exploration check incomplete.'}
  }elseif(-not $session.input_connected -or -not $session.input_armed_seen){throw 'Gameplay native input proof failed.'}
  if($Movement -and (-not $session.movement.ready -or $session.movement.failure -or -not $session.movement.cleanup_complete)){throw 'Gameplay movement/save/cleanup proof failed.'}
+ if($RideCheck){
+  $f=$session.fixture
+  if(!$session.new_world -or $session.standalone -or $session.stop_reason -cne 'scenario_fixture_complete' -or
+     $f.kind -cne 'minecome_gameplay_scenario_v1' -or $f.mode -cne 'ride-native' -or $f.result -cne 'passed' -or $f.failure -or
+     $f.world_id -cne $session.world_id -or !$f.scripted_guest_input -or $f.standalone_scripted -or $f.submitted_commands[0] -cne '/gamemode survival'){
+   throw 'Connected minecart check did not complete in its fresh Survival world.'
+  }
+ }
  if($Blocks -and (-not $session.blocks.ready -or $session.blocks.failure -or -not $session.blocks.cleanup_complete)){throw 'Gameplay block ledger/save proof failed.'}
  if($Combat -and (-not $session.combat.cleanup_complete -or $session.combat.pending -or ($session.combat.PSObject.Properties['failure'] -and $session.combat.failure))){throw 'Gameplay combat cleanup/acknowledgment proof incomplete.'}
  if($Combat -and ($session.combat.projectiles.memory_bridge -isnot [bool] -or $session.combat.projectiles.memory_bridge -ne [bool]$exchange)){
@@ -765,6 +784,7 @@ finally{
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;riptide_check=[bool]$RiptideCheck;
   piercing_check=[bool]$PiercingCheck;
+  ride_check=[bool]$RideCheck;
   rocket_fixture_run=$RocketFixtureRun;rocket_fixture_started=$rocketFixtureStarted;rocket_fixture_removed=$rocketFixtureRemoved;
   hide_native_crosshair=[bool]$HideNativeVitals;
   memory_bridge=[bool]$exchange;scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;trading_check=[bool]$TradingCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;smithing_check=[bool]$SmithingCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;offhand_elytra=[bool]$OffhandElytra;land_after_boost=[bool]$LandAfterBoost;tnt_check=[bool]$TntCheck;tnt_chain_size=$TntChainSize;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;recovery_stage=$RecoveryStage;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|

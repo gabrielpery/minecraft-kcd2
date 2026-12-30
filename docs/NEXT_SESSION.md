@@ -7,6 +7,11 @@ is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Connected minecart travel](PROGRESS.md#riding-a-minecart-in-kcd2)
+passed. The two-game test checks boarding, a 3.01 m powered ride,
+dismount, camera and resumed walking. See
+`runtime/evidence/ride-connected-20261230-1407/RESULTS.md`.
+
 [Arrows of Harming](PROGRESS.md#arrows-of-harming) passed a live
 partial bow draw and a Piercing I shot through two native targets.
 The recorded runs are in `runtime/evidence/harming-20261230-1353/RESULTS.md`.

@@ -1003,6 +1003,15 @@ Run `scripts/Test-GameplayCart.ps1` for cargo and
 `scripts/Test-GameplayRide.ps1` for a powered journey and reload.
 Both use their own disposable worlds.
 
+The [live ride check](PROGRESS.md#riding-a-minecart-in-kcd2) uses
+`scripts/Test-KcdRide.ps1 -BundleDirectory $bundle -ExpectedGamePid $gamePid`
+with the default north-facing Trosecko test start. It creates its own
+world, enters Survival through chat and checks movement against actual
+KCD2 camera samples. The cart starts half a metre south of the player's
+origin. The measured seated displacement excludes the move to board it.
+Inputs and aim are scripted. To verify saved results without starting
+either game, use `-VerifyEvidenceDirectory $folder` on the same script.
+
 ### Target blocks
 
 Build a shooting range by placing a redstone lamp above a target block.

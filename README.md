@@ -300,8 +300,9 @@ limits still apply.
 Lay [rails](docs/GAMEPLAY_SESSION.md#rails) on captured terrain or
 Minecraft supports. Use a [minecart](docs/GAMEPLAY_SESSION.md#minecarts)
 to ride the track or a chest or hopper cart to carry supplies. Use
-right-click to board and Shift to leave. The standalone game has passed
-the ride and cargo checks. The KCD2 camera still needs a live check.
+right-click to board and Shift to leave. A [live Survival ride](docs/PROGRESS.md#riding-a-minecart-in-kcd2)
+confirmed the KCD2 camera followed the cart and the first step after dismount.
+Cargo and reopening a save after stopping aboard passed in standalone Minecraft.
 
 Place a [sign](docs/GAMEPLAY_SESSION.md#signs) to label a trail or
 chest room. Type your text, press Enter for a new line and Escape to

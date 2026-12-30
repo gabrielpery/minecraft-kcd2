@@ -17,6 +17,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayScreenComposition.ps1')
+. (Join-Path $PSScriptRoot 'GameplayConnectedScenario.ps1')
 if($PSCmdlet.ParameterSetName -ceq 'Live'){
  . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
  $probe=Get-MineComeProbeContext
@@ -47,7 +48,6 @@ if($PSCmdlet.ParameterSetName -ceq 'Live'){
 $s=Read-MineComeGameplayJson (Join-Path $saved 'gameplay-session.json')
 $v=Read-MineComeGameplayJson (Join-Path $saved 'verification.json')
 $m=Read-MineComeGameplayJson (Join-Path $saved 'host-movement.json')
-$t=$m.Terminal
 $f=$s.fixture
 $c=$f.checks
 if($c.PSObject.Properties['native_controls'] -and $c.native_controls -isnot [bool]){throw 'Invalid trading input mode.'}
@@ -61,36 +61,7 @@ if($nativeMode){
     $s.input_events_applied -lt 3 -or $c.native_offer -notin 0,1 -or !$c.native_exit -or
     $f.images[2].metadata.screen_kind -cne 'MerchantScreen'){throw 'Host offer selection or E was not confirmed.'}
 }
-if($v.kind -cne 'minecome_gameplay_kcd_session_v1' -or !$v.trading_check -or $v.scripted_world -or
-   !$v.hide_native_vitals -or !$v.explore_profile -or !$v.world_blocks_profile -or $v.run -cne $s.run -or
-   $t.run -cne $s.run -or $v.result -cne 'passed' -or !$v.normal_client_exit -or
-   $s.failure -or $s.standalone -or $s.producer_failure -or !$s.producer_finished -or !$s.normal_shutdown_requested -or
-   $s.stop_reason -cne 'scenario_fixture_complete' -or !$s.controls_released -or !$s.input_connected -or
-   !$s.input_armed_seen -or !$s.input_cleanup_complete -or !$s.movement.cleanup_complete -or !$s.blocks.cleanup_complete -or
-   $m.Failure -or !$m.ResourcesClosed -or $t.result -cne 'explicit_stop' -or !$t.timers_cancelled -or
-   ($t.camera_override_changed -and !$t.camera_restored) -or $t.body_hidden -or !$t.body_restore_dispatched -or
-   $m.ViewCount -lt 5 -or $t.applied_seq -le 0){
- throw 'Trading camera, session identity or cleanup differs.'
-}
-if($m.Hud.Begin.run -cne $s.run -or $m.Hud.Terminal.run -cne $s.run -or !$m.Hud.Terminal.restored -or
-   !$m.Hud.Terminal.timers_cancelled){throw 'Native HUD lease or restoration differs.'}
-$ownedClips=@('Stats','QAMWeapon','QAMFood')
-if($native.PSObject.Properties['hide_native_crosshair'] -and $native.hide_native_crosshair){$ownedClips+='Cursor'}
-foreach($clip in $ownedClips){
- $before=@($m.Hud.Begin.clips | Where-Object clip -CEQ $clip)
- $after=@($m.Hud.Terminal.clips | Where-Object clip -CEQ $clip)
- if($before.Count -ne 1 -or $after.Count -ne 1 -or !$before[0].hidden -or $before[0].current_visible -or
-    !$after[0].restored -or $after[0].current_visible -ne $before[0].original_visible){
-  throw "Native HUD visibility differs for $clip."
- }
-}
-if(!$s.new_world -or $f.failure -or $f.kind -cne 'minecome_gameplay_scenario_v1' -or $f.mode -cne 'trading-native' -or
-   $f.result -cne 'passed' -or $f.world_id -cne $s.world_id -or !$f.actual_minecraft -or $f.standalone_scripted -or
-   !$f.scripted_guest_input -or $f.fixture_camera_writes_used -or $f.direct_command_api_used -or
-   $f.position_writes_used -or $f.direct_world_inventory_entity_writes -or $f.fixture_entities_spawned -ne 0 -or
-   $f.submitted_commands[0] -cne '/gamemode survival' -or ($f.images.stage -join ',') -cne $expected){
- throw 'Expected a fresh connected Survival stall with unmodified merchant data.'
-}
+Assert-MineComeConnectedScenario $s $v $m trading $expected
 foreach($image in $f.images){
  $stage=$image.stage
  $meta=$image.metadata

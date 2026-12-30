@@ -1,5 +1,28 @@
 # MineCome progress — 2026-12-30
 
+## Riding a minecart in KCD2
+
+A fresh two-game Survival check laid six blocks, including two powered
+rails, placed a single cart, boarded, drove 3.01 m north, dismounted
+with Shift and walked 0.857 m back. The KCD2 camera's horizontal travel
+matched the server within 0.31 mm for the ride and 2.82 mm for the walk.
+The comparison measures displacement after settling. It excludes latency.
+The server reported 76 mounted ticks. The world layer submitted the cart
+in 358 frames. Native counters recorded 482 compositions and reprojections.
+The HUD, camera and controls were released and the world saved on foot.
+
+The first verifier expected a number for the perspective name and included
+the boarding offset in the ride. The corrected script checks FIRST_PERSON
+and accounts for the move from the origin to the starting rail. It accepted
+the original run and rejected 34 altered copies. The normal and edge
+standalone rides also passed, including stopping aboard and opening the
+save again. Physical keys, longer rides, slopes and every camera angle
+remain unverified. See `runtime/evidence/ride-connected-20261230-1407/RESULTS.md`.
+
+The ride and trading checks share HUD restoration checks. Two older
+trade captures passed. A PowerShell 5 launch now also forwards a crossbow
+rocket's fixture ID to PowerShell 7.
+
 ## Arrows of Harming
 
 A bow or crossbow can fire Harming I and II arrows at KCD2 NPCs.

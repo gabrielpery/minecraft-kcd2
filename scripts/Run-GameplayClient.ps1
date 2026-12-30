@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory,[Parameter(Mandatory)][st
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[switch]$MemoryBridge,
  [switch]$ScriptedWorld,[switch]$SavedTripCheck,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [Parameter(Mandatory)][string]$TargetStart,[Parameter(Mandatory)][long]$Expires,[switch]$RawLayers,
- [switch]$TridentCheck,[switch]$NativeTridentCheck,[switch]$NativeRiptideCheck,[switch]$NativePiercingCheck,[switch]$Survival,
+ [switch]$TridentCheck,[switch]$NativeTridentCheck,[switch]$NativeRiptideCheck,[switch]$NativePiercingCheck,[switch]$RideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [Parameter(Mandatory)][string]$JavaHome,[ValidateSet('','create','resume','walking','walking-resume','walking-starts','blocks','blocks-resume','blocks-survival','food','food-resume','food-drinks','food-drinks-resume','drops','drops-resume','drops-keys','crafting','crafting-resume','tnt','tnt-hover','tnt-resume','furnace','furnace-resume','brewing','brewing-resume','chest','chest-resume','hopper-build','hopper-reopen','garden-plant','garden-harvest','swimming','orchard','orchard-oak','orchard-reopen','orchard-oak-reopen','glazing','bed','bed-reopen','bed-life','lava','lava-reopen','generator','chain','chain-stack','chain-reopen','ore','mining','powered-tnt','creeper','sand','sand-reopen','cane','cane-reopen','cooling','heat','travel','travel-reopen','portable','portable-reopen','observer','observer-reopen','pearl','pearl-reopen','throwing','supplies','supplies-reopen','supplies-return','supplies-survey','trail','trail-reopen','trail-graze','bank','bank-reopen','encounters','encounters-reopen','campfire','campfire-reopen','signal-fire','meadow','meadow-reopen','curing','curing-reopen','trading','trading-reopen','rocket-life','boat','boat-reopen','chain-life','display','display-reopen','hitch','hitch-reopen','scute','scute-reopen','wolf','wolf-reopen','pasture','pasture-reopen','horse','horse-reopen','air-wall','ride-edge','ride-edge-reopen','ride','ride-reopen','cart','cart-reopen','rail','rail-reopen','wall','wall-reopen','pick','riptide','riptide-hit','scenery','rocket','volley','volley-reopen','piercing','waypoint','waypoint-reopen','sign-blast','sign','sign-reopen','range','target','scaffold','scaffold-reopen','fishing','powder','powder-reopen','comparator','comparator-resume','piston','piston-resume','irrigation','irrigation-open','water-fill','water-resume','waterlog-fill','waterlog-resume','tools-use','tools-resume','mobs','mobs-resume','mobs-pursuit','mobs-raid','mobs-skeleton','storage','storage-resume','enchanting','enchanting-resume','anvil','anvil-resume','anvil-fall','anvil-edges','anvil-wear','anvil-overflow','grindstone','grindstone-resume','grindstone-mounts','stonecutting','smithing','smithing-resume','respawn','respawn-resume','combat','combat-shield','terrain','terrain-resume','chat','chat-resume','flight','flight-resume','flight-fall','flight-fall-resume','elytra','elytra-offhand','elytra-save','elytra-resume','hands','world-blocks','world-blocks-resume','world-blocks-full','world-blocks-full-resume','shapes','shapes-resume','shapes-materials','shapes-materials-resume','shapes-lights','shapes-lights-resume','shapes-windows','shapes-windows-resume','depth','connected','connected-resume','redstone','redstone-resume','redstone-gates','redstone-gates-resume','redstone-access','redstone-access-resume','redstone-doors','redstone-doors-resume','shape-walking','shape-walking-ladder','shape-walking-plates','player')][string]$FixturePhase='',
  [switch]$Connected,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$BowCheck,[switch]$OffhandRanged,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck)
@@ -41,6 +41,18 @@ if($IncomingCombatCheck){$Combat=$true}
 if($Combat -or $FixturePhase -in 'combat','combat-shield'){$Combat=$true;$WorldBlocks=$true};if($WorldBlocks){$Hands=$true};if($Hands){$Flight=$true};if($Flight){$Chat=$true}
 if($Explore -or $Chat){$Blocks=$true};if($Blocks){$Movement=$true}
 $root=Split-Path -Parent $PSScriptRoot
+if($RideCheck){
+ # The scenario enters Survival through chat. Never provision a supplies world.
+ if(!$Connected -or !$WorldBlocks -or !$Explore -or $ScriptedWorld -or $Survival -or $PlayLaunch -or $Combat -or $FixturePhase -or
+    $TravelMetres -or $RecoveryStage -or $TntChainSize -or $IncomingWeapon -cne 'unarmed' -or
+    ($PSBoundParameters.Keys | Where-Object {$_ -like '*Check' -and $_ -ne 'RideCheck' -and $PSBoundParameters[$_]}) -or
+    $Run -cnotmatch '\A[0-9a-f]{32}\z'){throw 'RideCheck requires a separate connected Explore and WorldBlocks run.'}
+ . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+ $copy=Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime
+ if($copy -ine (Join-Path $root ('runtime/gameplay/ride-'+$Run)) -or (Test-Path -LiteralPath $copy)){
+    throw 'Connected minecart checks require a fresh disposable world bound to this run.'
+ }
+}
 if($RecoveryStage){
  . (Join-Path $PSScriptRoot 'GameplayRecoveryEvidence.ps1')
  $InstanceDirectory=Resolve-MineComeRecoveryInstance $InstanceDirectory
@@ -65,6 +77,7 @@ $arguments=@('-p',(Join-Path $root 'minecraft'),'--offline','--no-daemon','prepa
  "-PminecomeHudStreamTargetStart=$TargetStart","-PminecomeHudStreamExpiresUtcMs=$Expires")
 if(-not $Connected){$arguments+='-PminecomeGameplayStandalone'}
 if($survivalStart){$arguments+='-PminecomeGameplaySurvival'}
+if($RideCheck){$arguments+='-PminecomeGameplayRideCheck'}
 # Interactive standalone launches need the Minecraft window. Scripted fixtures
 # and attached guests have their own stop channel and don't need desktop focus.
 if($Connected -or $FixturePhase){$arguments+='-PminecomeGameplayHiddenStart'}
@@ -234,6 +247,13 @@ try{
  $plan=ConvertFrom-MineComeClientPlan $payload $root $instance $Run (Join-Path $EvidenceDirectory 'capture') $TargetPid $TargetStart $Expires -StandaloneFixture $isolatedPhase
  if(($plan.vm -ccontains '-Dminecome.gameplaySurvival=true') -ne $survivalStart){
     throw 'Resolved Survival startup differs from the requested session.'
+ }
+ if(($plan.vm -ccontains '-Dminecome.gameplayRideCheck=true') -ne [bool]$RideCheck){
+    throw 'Resolved minecart check differs from the requested session.'
+ }
+ # Preparation can take time. Recheck the path before Java opens any save.
+ if($RideCheck -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath (Join-Path $instance 'saves') -InRuntime))){
+    throw 'The minecart instance acquired a saves directory during preparation.'
  }
  if(($plan.vm -ccontains '-Dminecome.gameplayTridentFixture=true') -ne [bool]$TridentCheck -or
     ($plan.vm -ccontains '-Dminecome.gameplayTridentCheck=true') -ne [bool]$NativeTridentCheck -or

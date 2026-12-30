@@ -117,6 +117,8 @@ loom {
                     vmArgs '-Dminecome.gameplayLandAfterBoost=true'
                 if (project.hasProperty('minecomeGameplayTradingCheck'))
                     vmArgs '-Dminecome.gameplayTradingCheck=true'
+                if (project.hasProperty('minecomeGameplayRideCheck'))
+                    vmArgs '-Dminecome.gameplayRideCheck=true'
                 if (project.hasProperty('minecomeGameplayStorageCheck'))
                     vmArgs '-Dminecome.gameplayStorageCheck=true'
                 if (project.hasProperty('minecomeGameplayEnchantingCheck'))

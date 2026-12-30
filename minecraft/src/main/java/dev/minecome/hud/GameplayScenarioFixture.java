@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 
 /**
  * Disposable Play checks. Observations cross threads as immutable values.
- * Only the explicit trading and TNT checks can run against the connected host.
+ * Only the explicit trading, ride and TNT checks can run against the connected host.
  * The view writer supplies camera leases only to standalone fixtures.
  */
 abstract class GameplayScenarioFixture<S> implements AutoCloseable {
@@ -41,6 +41,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         boolean connected=connectedMode(mode);
         int chainSize=Integer.getInteger("minecome.gameplayTntChainSize",0);
         boolean enabled=mode.equals("trading-native")?Boolean.getBoolean("minecome.gameplayTradingCheck"):
+                mode.equals("ride-native")?Boolean.getBoolean("minecome.gameplayRideCheck"):
                 Boolean.getBoolean("minecome.gameplayTntCheck")&&
                 (mode.equals("chain-native")?chainSize==10:chainSize==20||chainSize==30);
         if(!Boolean.getBoolean("minecome.gameplayWorldBlocks")||
@@ -81,7 +82,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
             case "horse","horse-reopen" -> new GameplayHorseFixture(setup);
             case "air-wall" -> new GameplayAirWallFixture(setup);
             case "ride-edge","ride-edge-reopen" -> new GameplayRideFixture(setup);
-            case "ride","ride-reopen" -> new GameplayRideFixture(setup);
+            case "ride","ride-reopen","ride-native" -> new GameplayRideFixture(setup);
             case "cart","cart-reopen" -> new GameplayCartFixture(setup);
             case "rail","rail-reopen" -> new GameplayRailFixture(setup);
             case "wall","wall-reopen" -> new GameplayWallFixture(setup);
@@ -152,7 +153,7 @@ abstract class GameplayScenarioFixture<S> implements AutoCloseable {
         connected=connectedMode(setup.mode());
     }
     private static boolean connectedMode(String mode){
-        return mode.equals("trading-native")||mode.equals("chain-native")||mode.equals("chain-stack-native");
+        return mode.equals("ride-native")||mode.equals("trading-native")||mode.equals("chain-native")||mode.equals("chain-stack-native");
     }
     /** Integrated server thread only. */
     abstract S read(ServerPlayerEntity p);
