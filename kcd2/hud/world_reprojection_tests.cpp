@@ -113,6 +113,9 @@ struct effect {
  void defaults(){
   rotation(false);compact=false;row_mode=0;panels(0);
   b("McWarpSurround",false);
+  // The optional historical hardware comparison takes an older shader.
+  const auto &vars=backend->module().uniforms;
+  if(std::any_of(vars.begin(),vars.end(),[](const auto &u){return u.name=="McWarpDepthOffset";}))f("McWarpDepthOffset",{0,0});
   b("McHudActive",true);b("McHudLayers",true);b("McWorldWarpReady",true);b("McHostDepthReady",true);b("McHostDepthAvailable",true);b("McHudCursorVisible",false);
   f("McHudRect",{0,0,1,1});f("McGuestProjection",{.05f,512});f("McWarpSourceOrigin",{0,0,0});f("McWarpSourceForward",{0,1,0});f("McWarpSourceUp",{0,0,1});f("McWarpSourceTanHalf",{tanx,1});
   f("McWarpTargetOrigin",{0,0,0});f("McWarpTargetRight",{1,0,0});f("McWarpTargetForward",{0,1,0});f("McWarpTargetUp",{0,0,1});
@@ -156,6 +159,17 @@ void cpu_guards(){
  using namespace minecome::host_depth;sample s{};s.position={0,0,0,1};s.right={1,0,0,0};s.front={0,-1,0,0};s.up={0,0,1,0};s.far_metres=100;s.captured_unix_ms=1000;s.ratio={100.f/99.9f,-.1f/99.9f,0,0};
  s.projection={1.f/(1280.f/720),0,.002f,0,0,1,-.003f,0,0,0,100.f/99.9f,-10.f/99.9f,0,0,1,0};expected_view v{1280,720,{0,0,0},{0,1,0},{0,0,1},float(std::acos(-1.)/2),1000};
  auto t=minecome::world_reprojection::make(s,v,1280,720,1000,1100);check(t.has_value(),"actual transform helper accepts canonical row-major lens");check(std::abs(t->clip[0][2]-.002f)<1e-6&&std::abs(t->clip[1][2]+.003f)<1e-6,"actual jitter rows retained");
+ {
+  auto pair=s;pair.viewport={0,0,1280,720,0,1};pair.resolved_centre=std::array<float,2>{.001f,-.002f};
+  auto corrected=minecome::world_reprojection::make(pair,v,1280,720,1000,1100);
+  check(corrected&&corrected->paired_lens&&corrected->clip[0][2]==.001f&&corrected->clip[1][2]==-.002f&&
+        std::abs(corrected->depth_uv[0]-.0005f)<1e-7f&&std::abs(corrected->depth_uv[1]-.0005f)<1e-7f,
+        "separate raster rays retain asymmetric off-axis display lens and signed depth UV");
+  pair.resolved_centre=std::array<float,2>{0,0};
+  auto fallback=minecome::world_reprojection::make(pair,v,1280,720,1000,1100);
+  check(fallback&&!fallback->paired_lens&&fallback->clip==t->clip&&fallback->depth_uv==t->depth_uv,
+        "unconfirmed multi-texel lens change never substitutes a different projection");
+ }
  check(t->rotation_only,"stationary camera bypasses both geometry passes");
  auto step=s;step.position[0]=.001f;
  auto moved=minecome::world_reprojection::make(step,v,1280,720,1000,1100);
@@ -884,26 +898,80 @@ void replay_courtyard(effect &e,const std::filesystem::path &file,const minecome
   if(capacity)check(s.recent_sharp>.97&&s.recent_aligned>.85,"recent turning view holds sharp checker edges");
  }
 }
+std::vector<std::uint32_t> read_world_layers(effect &e,const std::filesystem::path &file){
+    const auto length=e.atlas.size()*sizeof(std::uint32_t);
+    check(std::filesystem::is_regular_file(file)&&std::filesystem::file_size(file)==length,"three exact world planes");
+    std::vector<std::uint8_t> raw(length);
+    std::ifstream input(file,std::ios::binary);
+    check(bool(input.read(reinterpret_cast<char*>(raw.data()),length)),"complete world capture");
+    minecome::hud::stream::depth_check depth{};
+    check(minecome::hud::stream::decode_bottom_up(raw,
+        std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(e.atlas.data()),length),depth)&&
+        depth!=minecome::hud::stream::depth_check::invalid,"valid world depth");
+    std::fill_n(e.atlas.begin(),e.width*e.height,0u);
+    return e.atlas;
+}
+
+// Move the *raster* lens through sub-pixel samples on the real 1707x960
+// render grid. Independently check the position of the resolved arrow and
+// the depth lookup, with both view paths. No extra Minecraft frames.
+void resting_arrow(effect &e,const std::filesystem::path &file,float fov){
+    using namespace minecome::host_depth;
+    check(std::isfinite(fov)&&fov>.05f&&fov<3.f,"bounded arrow field of view");
+    e.clear();
+    read_world_layers(e,file);
+    const float ty=std::tan(fov*.5f),tx=ty*e.width/e.height;
+    const auto w=e.output_width,h=e.output_height;
+    expected_view v{w,h,{0,0,0},{0,1,0},{0,0,1},fov,1000};
+    sample s{};
+    s.position={0,0,0,1};s.right={1,0,0,0};s.front={0,-1,0,0};s.up={0,0,1,0};
+    s.far_metres=100;s.captured_unix_ms=1000;s.ratio={100.f/99.9f,-.1f/99.9f,0,0};
+    s.viewport={0,0,1707,960,0,1};
+    s.projection={1/tx,0,0,0,0,1/ty,0,0,0,0,-100.f/99.9f,-10.f/99.9f,0,0,-1,0};
+    e.f("McWarpSourceTanHalf",{tx,ty});
+    const auto draw=[&](bool resolve){
+        s.resolved_centre.reset();
+        if(resolve)s.resolved_centre=std::array<float,2>{0,0};
+        const auto t=minecome::world_reprojection::make(s,v,1280,720,1000,1100);
+        check(t&&t->paired_lens==resolve,"paired or baseline reprojection admitted as requested");
+        e.rotation(t->rotation_only);
+        if(!t->rotation_only)e.compact_pass();
+        e.set("McWarpTargetOrigin",t->target_position.data(),12);
+        e.set("McWarpClipX",t->clip[0].data(),16);e.set("McWarpClipY",t->clip[1].data(),16);
+        e.set("McWarpDepthOffset",t->depth_uv.data(),8);
+        return e.render();
+    };
+    for(bool translate:{false,true}){
+        s.position[0]=translate?.018f:0.f;
+        s.projection[2]=s.projection[6]=0;
+        const auto base=draw(true);
+        const auto visible=base.size()-count(base,background);
+        check(visible>80&&visible<25000,"a single nonempty nearby arrow");
+        std::size_t old_max=0,now_max=0;
+        for(const float dx:{-.46f,.46f})for(const float dy:{-.48f,.48f}){
+            s.projection[2]=-2*dx/s.viewport.width;
+            s.projection[6]=2*dy/s.viewport.height;
+            const auto changed=[&](const std::vector<pixel> &out){
+                std::size_t n=0;
+                for(std::size_t i=0;i<out.size();++i)if(!same(base[i],out[i]))++n;
+                return n;
+            };
+            old_max=std::max(old_max,changed(draw(false)));
+            now_max=std::max(now_max,changed(draw(true)));
+        }
+        check(old_max>0 && !now_max,"reproduce raster shake and suppress it in all resolved frames");
+        std::cout<<"REST_ARROW_PASS translated="<<translate<<" visible="<<visible<<" raster_changed_max="
+                 <<old_max<<" resolved_changed_max="<<now_max<<" width="<<w<<" height="<<h<<"\n";
+    }
+}
+
 // Reproject the same real Minecraft scene twice. The only world change is a
 // stale or live crosshair. The HUD plane is omitted to isolate the wireframe.
 void replay_outline(effect &e,const std::filesystem::path &stale,const std::filesystem::path &hover,float fov){
     using namespace minecome::host_depth;
     check(std::isfinite(fov)&&fov>.05f&&fov<3.f,"bounded guest field of view");
     const auto n=e.width*e.height;
-    const auto read=[&](const std::filesystem::path &file){
-        const auto length=e.atlas.size()*sizeof(std::uint32_t);
-        check(std::filesystem::is_regular_file(file)&&std::filesystem::file_size(file)==length,"three exact outline planes");
-        std::vector<std::uint8_t> raw(length);
-        std::ifstream input(file,std::ios::binary);
-        check(bool(input.read(reinterpret_cast<char*>(raw.data()),length)),"complete outline capture");
-        minecome::hud::stream::depth_check depth{};
-        check(minecome::hud::stream::decode_bottom_up(raw,
-            std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(e.atlas.data()),length),depth)&&
-            depth!=minecome::hud::stream::depth_check::invalid,"valid world depth");
-        std::fill_n(e.atlas.begin(),n,0u);
-        return e.atlas;
-    };
-    const auto off=read(stale),on=read(hover);
+    const auto off=read_world_layers(e,stale),on=read_world_layers(e,hover);
     const float ty=std::tan(fov*.5f),tx=ty*e.width/e.height;
     const auto metres=[](std::uint32_t bits){
         float d;std::memcpy(&d,&bits,sizeof(d));
@@ -991,7 +1059,19 @@ void gpu_cases(effect &e){
  e.defaults();
  e.f("McWarpTargetOrigin",{shift,0,0});const auto translated=e.render();check(count(translated,red)==16&&std::abs(centroid(translated,w,red)-(baseline-2))<.1f,"translation shifts real source depth by two pixels");hud(translated,w);check(same(translated[19*w+35],background),"disocclusion leaves former source location empty");
  e.defaults();const float angle=10.f*float(std::acos(-1.))/180;e.f("McWarpTargetForward",{std::sin(angle),std::cos(angle),0});e.f("McWarpTargetRight",{std::cos(angle),-std::sin(angle),0});const auto rotated=e.render();const float delta=baseline-centroid(rotated,w,red);check(delta>2&&delta<4.5f,"rotation changes reconstructed world position in the correct direction");hud(rotated,w);
- e.defaults();e.f("McWarpClipX",{1/e.tanx,0,2.f/w,0});const auto jitter=e.render();check(std::abs(centroid(jitter,w,red)-baseline-1)<.1f,"native projection jitter shifts world one pixel");hud(jitter,w);
+ e.defaults();e.f("McWarpClipX",{1/e.tanx,0,2.f/w,0});const auto jitter=e.render();check(std::abs(centroid(jitter,w,red)-baseline-1)<.1f,"unpaired raster lens preserves a real off-axis shift");hud(jitter,w);
+ // A one-pixel foreground blocker in the raster view must hit the
+ // corresponding resolved ray. Use both signs and both geometry paths.
+ for(bool rotation:{false,true})for(int dx:{-1,1})for(int dy:{-1,1}){
+  e.clear();e.rotation(rotation);e.patch(30,16,5,5,4,red8);
+  e.f("McWarpDepthOffset",{float(dx)/w,float(dy)/e.height});
+  e.host_depth[(18+dy)*w+(32+dx)]=100.f/99.9f-.1f/99.9f*100/2;
+  const auto pixels=e.render();
+  check(count(pixels,red)==24&&same(pixels[18*w+32],background)&&same(pixels[(18+dy)*w+32+dx],red),
+        "raster occlusion follows the signed depth offset while colour stays fixed");
+  hud(pixels,w);
+ }
+ e.clear();e.patch(32,18,4,4,10,red8);
  e.defaults();const float raw5=100.f/99.9f+(-.1f/99.9f)*100/5;std::fill(e.host_depth.begin(),e.host_depth.end(),raw5);auto occluded=e.render();check(count(occluded,red)==0,"current native foreground depth occludes reprojected geometry");hud(occluded,w);
  e.clear();e.patch(26,18,2,4,10,red8);e.patch(28,18,2,4,5,blue8);e.f("McWarpTargetOrigin",{shift,0,0});auto overlap=e.render();check(count(overlap,red)==0&&count(overlap,blue)==8,"reciprocal MAX resolves nearer overlapping surface");const auto reverse=e.render(true);check(overlap.size()==reverse.size()&&std::equal(overlap.begin(),overlap.end(),reverse.begin(),[](pixel a,pixel b){return same(a,b);}),"overlap resolution is independent of source draw order");hud(overlap,w);
  e.clear();e.patch(32,18,2,4,5,red8);e.patch(34,18,2,4,10,blue8);e.f("McWarpTargetOrigin",{shift,0,0});auto discontinuity=e.render();check(count(discontinuity,red)==8&&count(discontinuity,blue)==8,"separate depth surfaces retain independent pixel quads");for(unsigned y=18;y<22;++y)for(unsigned x=30;x<32;++x)check(same(discontinuity[y*w+x],background),"depth discontinuity has no connecting triangles or hole fill");hud(discontinuity,w);
@@ -1181,6 +1261,12 @@ int wmain(int argc,wchar_t **argv){try{
   check(std::filesystem::is_regular_file(fx)&&std::filesystem::file_size(fx)<1024*1024,"bounded actual shader source");
   effect e(fx,1280,720,true,D3D_DRIVER_TYPE_WARP,false,2);
   replay_outline(e,argv[3],argv[4],std::stof(argv[5]));return 0;
+ }
+ if(argc==5&&std::wstring_view(argv[2])==L"--resting-arrow"){
+  const auto fx=std::filesystem::absolute(argv[1]);
+  check(std::filesystem::is_regular_file(fx)&&std::filesystem::file_size(fx)<1024*1024,"bounded arrow shader source");
+  effect e(fx,1280,720,true,D3D_DRIVER_TYPE_WARP,false,2);
+  resting_arrow(e,argv[3],std::stof(argv[4]));return 0;
  }
  if(argc==5&&std::wstring(argv[2])==L"--hardware-compare"){
   hardware_compare(std::filesystem::absolute(argv[1]),std::filesystem::absolute(argv[3]),argv[4]);return 0;

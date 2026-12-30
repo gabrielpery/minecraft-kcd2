@@ -48,7 +48,9 @@ public final class GameplayProjectiles {
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
-    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,boolean nativePath,long missedAt,List<GameplayProjectileInterpolation.Sample> confirmed){}
+    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,boolean nativePath,long missedAt,List<GameplayProjectileInterpolation.Sample> confirmed){
+        boolean settled(){return ground&&shake==0&&!removed&&!finished&&!released;}
+    }
     private record Visual(ProjectileEntity arrow,GameplayProjectileInterpolation playback){}
     public record RenderPosition(Vec3d position,boolean visible,boolean intermediate,boolean nativePath,boolean landing){}
     private final GameplayCombat combat;private final HudInputProtocol.Identity identity;private final String worldId,saveName;private volatile GroundSurface surface;
@@ -76,6 +78,7 @@ public final class GameplayProjectiles {
     private volatile long spawnRequests,firstTickReady,spawnHeadstartNs;
     private volatile long launchWaitTicks,peakEmbedded,releasedArrows,outsideTerrainArrowSamples,landingSamples;
     private volatile long followingWaitTicks,waitPlaybackSamples;
+    private volatile long settledRotationCorrections;
     private volatile long outsideTerrainTridentSamples,outsideTerrainLoyaltySamples;
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
@@ -272,6 +275,23 @@ public final class GameplayProjectiles {
             if(position.landing())s.landingSamples++;
         }
     }
+    /** Keep the precise integrated-server orientation through packet arrivals
+     * between client ticks. Vanilla still handles position, tracking, shake,
+     * airborne updates, Loyalty and every projectile outside this mirror. */
+    public static void afterTrackedUpdate(PersistentProjectileEntity arrow){
+        var s=active;
+        if(s==null||!s.enabled||s.closed||!s.ready||!arrow.getWorld().isClient||arrow.getWorld()!=s.clientWorld)return;
+        var c=MinecraftClient.getInstance();
+        if(!c.isOnThread()||c.world!=s.clientWorld||c.player==null||c.player!=s.clientPlayer||c.getServer()!=s.server||
+                arrow.getOwner()!=c.player||arrow.isRemoved()||arrow.isNoClip()||c.world.getEntityById(arrow.getId())!=arrow)return;
+        var pose=s.poses.get(arrow.getUuid());
+        if(pose==null||!pose.settled()||arrow.shake!=0)return;
+        if(arrow.getYaw()!=pose.yaw()||arrow.getPitch()!=pose.pitch())s.settledRotationCorrections++;
+        arrow.setYaw(pose.yaw());
+        arrow.setPitch(pose.pitch());
+        arrow.prevYaw=pose.yaw();
+        arrow.prevPitch=pose.pitch();
+    }
     public static boolean beforeTick(ProjectileEntity arrow,boolean inGround){
         var s=active;if(s==null||!s.enabled)return false;
         try{
@@ -319,7 +339,16 @@ public final class GameplayProjectiles {
         // The integrated server is authoritative while a native segment is in flight.
         // Rendering interpolates these actual server positions; client prediction
         // cannot move an arrow through a wall while waiting for the native result.
-        arrow.lastRenderX=arrow.getX();arrow.lastRenderY=arrow.getY();arrow.lastRenderZ=arrow.getZ();arrow.prevYaw=arrow.getYaw();arrow.prevPitch=arrow.getPitch();
+        arrow.lastRenderX=arrow.getX();arrow.lastRenderY=arrow.getY();arrow.lastRenderZ=arrow.getZ();
+        // Yarn 1.21.1 EntityTrackerEntry.tick 412..438, 723..763 also
+        // sends quantized rotations for stationary arrows. The client's
+        // PersistentProjectileEntity.updateTrackedPositionAndAngles sets
+        // that rotation directly. Interpolating from it to the exact mirror
+        // makes ProjectileEntityRenderer (12..47) repeatedly twitch for
+        // one tick. Once embedded and done shaking, the two ends agree.
+        boolean settled=pose.settled();
+        arrow.prevYaw=settled?pose.yaw():arrow.getYaw();
+        arrow.prevPitch=settled?pose.pitch():arrow.getPitch();
         arrow.setPosition(pose.position());arrow.setVelocity(pose.velocity());arrow.setYaw(pose.yaw());arrow.setPitch(pose.pitch());if(arrow instanceof PersistentProjectileEntity p)p.shake=pose.shake();
         if(pose.removed())arrow.discard();mirroredTicks++;return true;
     }
@@ -925,6 +954,7 @@ public final class GameplayProjectiles {
         j.addProperty("followup_wait_ticks",followingWaitTicks);
         j.addProperty("rendered_wait_samples",waitPlaybackSamples);
         j.addProperty("released_arrows",releasedArrows);
+        j.addProperty("settled_rotation_corrections",settledRotationCorrections);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);
         j.addProperty("piercing_completed_moves",piercingMoves);j.addProperty("piercing_wakeups",piercingWakeups);

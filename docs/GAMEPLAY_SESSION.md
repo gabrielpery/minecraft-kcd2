@@ -1577,8 +1577,17 @@ block bounds within its half. It tests block and terrain bounds against the
 five planes of that tile. Objects crossing a plane stay eligible, including
 tall models, blocks on tile seams and terrain near the eye.
 
+KCD2 marks the display and depth rays separately. The Play add-on
+reflects both `CV_ProjMatr` and `CV_ProjMatrUnjittered` from the same
+camera buffer. It accepts the pair when the other fourteen entries match
+and the sampling shift is within one native render texel on each axis.
+The late colour overlay uses the display lens. The terrain depth lookup
+applies the corresponding signed UV offset, including the inverted screen Y.
+Missing or mismatched pairs retain the original raster lens. This preserves
+off-centre cameras and requires no adjustment to either game's anti-aliasing.
+
 The shader reconstructs each pixel using its lens and actual depth.
-At a shared eye (within 0.25 mm), it traces the current jittered screen ray
+At a shared eye (within 0.25 mm), it traces the display screen ray
 back into the atlas and uses point sampling without drawing any geometry.
 For larger translations the worker bounds occupied pixels in each of two
 row ranges. Empty world images draw only the HUD. If the two rectangles fit
@@ -1590,7 +1599,7 @@ blending. Red keeps the original reciprocal depth for occlusion. Green
 retains its upper 27 bits and stores the panel and even/odd source column
 and row in the other five. For depths in one bin (under four parts per
 million apart), the higher tag wins the colour tie. The final overlay
-projects the visible point into that panel with the current camera jitter,
+projects the visible point into that panel using the display lens,
 finds the nearest matching texel centre and reads it without filtering.
 This replaces redrawing all the geometry for colour. The target takes
 the same space as the old R32F and RGBA8 pair.
@@ -1607,7 +1616,7 @@ reconstructed texture byte for byte with the complete image.
 
 Before scheduling geometry for a translated camera, KCD2 can discard the
 secondary row range if every adaptive panel lies entirely outside the
-target view. The check uses the current jittered clip planes and the full
+target view. The check uses the display clip planes and the full
 rectangle of every panel, from the guest near plane to infinity. It runs
 on each presentation and never changes the stored bounds. A turn can use
 the same resident pixels immediately. `offscreen_strips` counts omitted
@@ -3862,5 +3871,24 @@ The projectile variant fires at the temporary native NPC, verifies native health
 against actual vanilla arrow damage, removes that exact NPC, then fires a short
 shot into native scenery. It requires actual arrow colour/depth pixels, inventory
 suppression, later walking, continuing native composition and normal cleanup.
+After the normal seven shake ticks and at least ten ticks since contact,
+`-ProjectileCheck` monitors the isolated nearby arrow for another 2.3 seconds.
+It compares the model angles between readbacks, stationary world coordinates
+and the shaft's centroid relative to its projected pivot. The optional GPU replay
+holds the last Minecraft colour and depth planes fixed at 2560×1440, changes
+the subpixel offset and compares both projection paths in the compiled effect.
+Use PowerShell 7 from the project root after building the native tests.
+
+```powershell
+$record = Get-Content (Join-Path $evidence 'gameplay-session.json') -Raw | ConvertFrom-Json -Depth 80
+$shot = $record.fixture.images | Where-Object stage -CEQ 'scenery'
+$planes = Join-Path $evidence 'native-combat-scenery-layers.bin'
+if ((Get-FileHash $planes).Hash.ToLowerInvariant() -cne $shot.layers_sha256) { throw 'Different replay' }
+& './build/native/Release/minecome_world_reprojection_tests.exe' './kcd2/hud/shaders/MineComeWorldHud.fx' --resting-arrow $planes $shot.metadata.world_camera.vertical_fov
+```
+
+The binary belongs only in the local evidence directory. This comparison
+isolates projection sampling. Camera motion, grass cover and the initial
+shaft wobble can legitimately change the picture.
 Aim slightly downward before running it so the spawned NPC is targeted through
 its torso rather than at the edge of its head.

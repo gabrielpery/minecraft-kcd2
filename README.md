@@ -186,6 +186,10 @@ and into scenery. A [Piercing hit](docs/PROGRESS.md#arrow-motion-after-a-hit)
 now keeps the part of the flight that crossed the target. The
 [direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
 has been tested with the bow and crossbow against KCD2 NPCs and scenery.
+[Embedded arrows](docs/PROGRESS.md#resting-arrows) keep their exact
+angle after Minecraft's normal impact wobble. The world overlay uses
+KCD2's stable display projection so temporal anti-aliasing doesn't
+shift the arrow against the ground.
 Slow collision replies can still pause flight. Left-clicking clear air
 swings the main hand once.
 

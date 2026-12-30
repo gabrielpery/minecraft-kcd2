@@ -3,9 +3,15 @@
 ## Play and current test results
 
 Open Steam and run `Play-MineCome.cmd`. The installed development bundle
-is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
+is `runtime/hud-display-lens-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
+
+[Resting arrows](PROGRESS.md#resting-arrows) passed in both games. The
+new compositor needs the matching shader. Keep the pre-lens bundle and
+rollback chain intact. Run `Test-KcdCombat.ps1 -ProjectileCheck` only in
+a fresh disposable session for this regression. The saved colour and
+depth planes also support the offline `--resting-arrow` shader replay.
 
 [Fire Aspect and Flame](PROGRESS.md#fire-aspect-and-flame-against-kcd2-npcs)
 passed with a Fire Aspect II two-actor sweep and a Flame I bow. Fire
@@ -45,7 +51,7 @@ still hold launch. See `runtime/evidence/arrow-motion-20261230-1344/RESULTS.md`.
 passed against a live KCD2 NPC. A deliberate hitch after the walk
 expired both input leases. One pause and resume followed, then a clean
 save. Check `runtime/evidence/riptide-connected-20261230-1249/RESULTS.md`.
-The new chat add-on upgrades the pre-stall profile. Preserve the previous
+The display-lens upgrade replaces the add-on and matching shader. Preserve the previous
 bundle and the inherited backups.
 
 [Fast restart](PROGRESS.md#reopening-play-without-restarting-kcd2)

@@ -1420,6 +1420,7 @@ public final class GameplaySession {
         s.renderedDroppedItems=result.droppedItems();s.renderedDropDetails=result.droppedItemDetails();
         s.renderedTnt=result.tnt();s.renderedTntDetails=result.tntDetails();
         s.renderedProjectiles=result.projectiles();s.renderedProjectileDetails=result.projectileDetails();
+        if(s.nativeCombatFixture!=null)s.nativeCombatFixture.observeArrow(MinecraftClient.getInstance(),frame.view(),s.renderedProjectileDetails,tickDelta);
         s.renderedMiningStage=result.miningStage();
         if(s.renderedMiningStage>=0)s.miningFrames++;
         s.renderedWorldBlocks=result.blocks();s.renderedEnchantingBooks=result.enchantingBooks();
@@ -1619,7 +1620,13 @@ public final class GameplaySession {
         if(playerFixture!=null){var stage=playerFixture.captureStage();if(stage!=null){meta.addProperty("player_fixture_stage",stage);meta.add("player_fixture_motion",playerFixture.captureState());}}
         if(nativeWalkingFixture!=null){var stage=nativeWalkingFixture.captureStage();if(stage!=null){meta.addProperty("native_walking_stage",stage);meta.add("native_walking_motion",nativeWalkingFixture.captureState(client));}}
         if(combatFixture!=null){var stage=combatFixture.captureStage();if(stage!=null)meta.addProperty("combat_fixture_stage",stage);}
-        if(nativeCombatFixture!=null){var stage=nativeCombatFixture.captureStage();if(stage!=null)meta.addProperty("native_combat_stage",stage);}
+        if(nativeCombatFixture!=null){
+            var stage=nativeCombatFixture.captureStage();
+            if(stage!=null){
+                meta.addProperty("native_combat_stage",stage);
+                if(stage.equals("scenery"))nativeCombatFixture.attachArrow(meta);
+            }
+        }
         if(nativeElytraCheck&&elytraFixture!=null&&handFrameRendered)elytraFixture.markRocketFrame(client,meta);
         if(nativeElytraCheck&&elytraFixture!=null&&playerFrameRendered)elytraFixture.markGlider(client,meta);
         if(incomingCombatFixture!=null){var stage=incomingCombatFixture.captureStage();if(stage!=null)meta.addProperty("incoming_combat_stage",stage);}

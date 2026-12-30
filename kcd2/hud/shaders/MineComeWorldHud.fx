@@ -53,7 +53,9 @@ uniform float3 McWarpTargetOrigin = 0;
 uniform float3 McWarpTargetRight = float3(1,0,0);
 uniform float3 McWarpTargetForward = float3(0,1,0);
 uniform float3 McWarpTargetUp = float3(0,0,1);
-// Canonical rows act on (right,up,positive-forward,1), including native jitter.
+// The late colour pass uses the resolved display lens. Depth is still
+// in the raster lens, at the same view ray plus this per-frame UV offset.
+uniform float2 McWarpDepthOffset = float2(0,0);
 uniform float4 McWarpClipX = float4(1,0,0,0);
 uniform float4 McWarpClipY = float4(0,1,0,0);
 uniform float4 McWarpClipZ = float4(0,0,1,0);
@@ -222,7 +224,7 @@ bool McHudArrow(float2 p) {
     return head || stem;
 }
 // With a shared eye, each output ray has exactly one source texel.
-// Invert the current jittered projection directly, avoiding both geometry
+// Invert the resolved display projection directly, avoiding both geometry
 // passes and all intermediate targets. Translation retains the quad path.
 float4 McRotation(float2 uv, out float metres) {
     metres=0;
@@ -337,7 +339,7 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
             else world=McTranslated(uv,guestMetres);
         }
         if (world.a > 0) {
-            float raw = tex2D(McHostDepthSampler,uv).r;
+            float raw = tex2D(McHostDepthSampler,uv+McWarpDepthOffset).r;
             // KCD2 tools LinearizeDepthPS, including its separate nearest-camera
             // projection. Coefficients come from reflected CBPerViewGlobal:b6.
             float sky = McHostProjection.w > 0.5 ? 0.0 : 1.0;

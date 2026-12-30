@@ -113,12 +113,13 @@ struct expected_view {
 };
 
 enum class field : std::size_t {
-    ratio, nearest, clips, position, right, front, up, screen, hpos, projection, count
+    ratio, nearest, clips, position, right, front, up, screen, hpos, projection, unjittered, count
 };
 struct reflected_layout {
     std::uint32_t size{};
     std::uint32_t register_index{}, register_space{};
     bool projection_row_major{true};
+    bool has_unjittered{}, unjittered_row_major{};
     std::array<std::uint32_t, static_cast<std::size_t>(field::count)> offsets{};
     bool operator==(const reflected_layout &) const = default;
 };
@@ -126,6 +127,9 @@ struct sample {
     vec4 ratio{}, nearest{}, clips{}, position{}, right{}, front{}, up{}, screen{}, hpos{};
     std::array<float, 16> projection{};
     bool projection_row_major{true};
+    // XY lens centre in the same convention as projection_element(0/1,2).
+    // Missing on shaders with only the raster lens. Never assume a centred camera.
+    std::optional<std::array<float,2>> resolved_centre;
     api::viewport viewport{};
     api::resource source_depth{};
     api::device *device{};
@@ -148,6 +152,8 @@ inline bool same_native_view(const sample &a,const sample &b) {
     const vec4 *bv[]={&b.ratio,&b.nearest,&b.clips,&b.right,&b.front,&b.up,&b.screen,&b.hpos};
     for(unsigned v=0;v<std::size(av);++v)for(unsigned i=0;i<4;++i)if(!equal((*av[v])[i],(*bv[v])[i]))return false;
     for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)if(!equal(a.projection_element(r,c),b.projection_element(r,c)))return false;
+    if(a.resolved_centre.has_value()!=b.resolved_centre.has_value())return false;
+    if(a.resolved_centre)for(unsigned i=0;i<2;++i)if(!equal((*a.resolved_centre)[i],(*b.resolved_centre)[i]))return false;
     return equal(a.viewport.x,b.viewport.x)&&equal(a.viewport.y,b.viewport.y)&&
         equal(a.viewport.width,b.viewport.width)&&equal(a.viewport.height,b.viewport.height)&&
         equal(a.viewport.min_depth,b.viewport.min_depth)&&equal(a.viewport.max_depth,b.viewport.max_depth);
@@ -276,8 +282,9 @@ inline std::optional<reflected_layout> reflect_layout(Reflection *reflection,
     constexpr const char *names[] = {
         "CV_ProjRatio", "CV_ProjRatioNearestScaled", "CV_NearFarClipDist",
         "CV_WorldViewPosition", "CV_CameraRightVector", "CV_CameraFrontVector",
-        "CV_CameraUpVector", "CV_ScreenSize", "CV_HPosScale", "CV_ProjMatr"
+        "CV_CameraUpVector", "CV_ScreenSize", "CV_HPosScale", "CV_ProjMatr", "CV_ProjMatrUnjittered"
     };
+    static_assert(std::size(names)==static_cast<std::size_t>(field::count));
     reflected_layout result{};
     result.size = description.Size;
     result.register_index=register_index;
@@ -286,9 +293,13 @@ inline std::optional<reflected_layout> reflect_layout(Reflection *reflection,
         auto *variable = buffer->GetVariableByName(names[i]);
         VariableDesc vd{};
         TypeDesc td{};
-        if (!variable || FAILED(variable->GetDesc(&vd)) || !variable->GetType() ||
-            FAILED(variable->GetType()->GetDesc(&td))) return {};
-        const bool matrix = i == static_cast<std::size_t>(field::projection);
+        const bool unjittered=i==static_cast<std::size_t>(field::unjittered);
+        if(!variable || FAILED(variable->GetDesc(&vd))){
+            if(unjittered)continue;
+            return {};
+        }
+        if(!variable->GetType() || FAILED(variable->GetType()->GetDesc(&td)))return {};
+        const bool matrix = unjittered || i == static_cast<std::size_t>(field::projection);
         const std::uint32_t bytes = matrix ? 64u : 16u;
         if (td.Type != D3D_SVT_FLOAT || td.Elements != 0 || td.Columns != 4 ||
             td.Rows != (matrix ? 4u : 1u) || vd.Size != bytes ||
@@ -296,7 +307,10 @@ inline std::optional<reflected_layout> reflect_layout(Reflection *reflection,
                     : td.Class != D3D_SVC_VECTOR) ||
             vd.StartOffset > result.size || bytes > result.size - vd.StartOffset) return {};
         result.offsets[i] = vd.StartOffset;
-        if(matrix)result.projection_row_major=td.Class==D3D_SVC_MATRIX_ROWS;
+        if(unjittered){
+            result.has_unjittered=true;
+            result.unjittered_row_major=td.Class==D3D_SVC_MATRIX_ROWS;
+        } else if(matrix)result.projection_row_major=td.Class==D3D_SVC_MATRIX_ROWS;
     }
     return result;
 }
@@ -341,6 +355,25 @@ inline bool parse(const reflected_layout &layout, const void *bytes, std::size_t
     std::memcpy(out.projection.data(), static_cast<const char *>(bytes) + offset, 64);
     out.projection_row_major=layout.projection_row_major;
     for (const float value : out.projection) if (!std::isfinite(value)) return false;
+    out.resolved_centre.reset();
+    // KCD2Mod Engine/Shaders.pak, PostAA.cfx:1199-1200 compares these
+    // two *named* matrices. Only use the second one if the other 14
+    // coefficients agree, so a changed lens can never be called jitter.
+    if(layout.has_unjittered){
+        const auto base=layout.offsets[static_cast<std::size_t>(field::unjittered)];
+        if(base>layout.size || 64>layout.size-base)return false;
+        std::array<float,16> lens;
+        std::memcpy(lens.data(),static_cast<const char *>(bytes)+base,64);
+        std::array<float,2> centre{};
+        bool matches=true;
+        for(unsigned row=0;row<4;++row)for(unsigned col=0;col<4;++col){
+            const float value=lens[layout.unjittered_row_major?4*row+col:4*col+row];
+            if(!std::isfinite(value))return false;
+            if(row<2 && col==2)centre[row]=value;
+            else if(std::abs(value-out.projection_element(row,col))>1e-6f)matches=false;
+        }
+        if(matches)out.resolved_centre=centre;
+    }
     return true;
 }
 

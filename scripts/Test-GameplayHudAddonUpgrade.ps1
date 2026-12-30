@@ -8,6 +8,7 @@ $installer=Join-Path $fixture 'scripts/Install-GameplayHud.ps1'
 $config=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5.json'
 $frozen=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-pick.json'
 $addon='minecome-hud/addons/MineComeHudCompositor.addon64'
+$shader='minecome-hud/shaders/MineComeHud.fx'
 $options=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$from;BundleDirectory=$to}
 function PutFile($path,[string]$content){
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -23,7 +24,7 @@ function Refuse([scriptblock]$action,$reason){
 function MakeRecords($folder,$profile,$version){
     foreach($pin in $profile.files){
         $path=Join-Path $folder $pin.path
-        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}else{$pin.path}
+        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}elseif($version -ceq "lens" -and $pin.path -ceq $shader){"paired-lens"}else{$pin.path}
         PutFile $path $content
         $pin.bytes=$content.Length;$pin.sha256=Digest $path
     }
@@ -254,6 +255,43 @@ try{
     $fifth=Get-Content -LiteralPath $fifthReceipt -Raw|ConvertFrom-Json
     Require ($fifth.backup_directory -ceq $initial.backup_directory -and $fifth.addon_previous_receipt_sha256 -ceq $relaunchDigest -and
         [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'stall') 'Five-hop install lost its predecessor or baseline.'
+    # The projection update has to swap the renderer and matching effect.
+    $lensHash=Digest (Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-lens.json')
+    Require ($lensHash -ceq '1953eb199543c90ed190e648ad76e1375ed6e17538069e85857e596bf75d642d') 'Unexpected production pre-lens pin.'
+    $frozenLens=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-lens.json'
+    [IO.File]::Copy($config,$frozenLens)
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($lensHash,(Digest $frozenLens)))
+    $stallBundle=$to;$stallDigest=Digest $fifthReceipt
+    $to=Join-Path $fixture 'runtime/hud-lens';MakeBundle $to $fixtureProfile 'lens'
+    $sixthHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$stallBundle;BundleDirectory=$to}
+    $sixthReceipt=Join-Path $to 'installed.json'
+    $installedShader=Join-Path $fixtureBin $shader
+    Require ([IO.File]::GetLastWriteTimeUtc($installedShader) -eq $stamps[$installedShader]) 'Prior upgrades replaced an unchanged effect.'
+    [void]$stamps.Remove($installedShader)
+    & $installer @sixthHop -PreflightOnly|Out-Null
+    foreach($file in $installedShader,(Join-Path $to $shader),(Join-Path $stallBundle $shader)){
+        $original=[IO.File]::ReadAllText($file);PutFile $file ($original+' ')
+        Refuse {& $installer @sixthHop -PreflightOnly} 'owned gameplay file differs'
+        PutFile $file $original
+    }
+    $fixtureCollision='lens';Refuse {& $installer @sixthHop} 'verified backups retained';$fixtureCollision=$false
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'stall' -and
+        [IO.File]::ReadAllText($installedShader) -ceq $shader -and [IO.File]::ReadAllText($sixthReceipt) -ceq 'unowned') 'Partial renderer upgrade survived rollback.'
+    [IO.File]::Delete($sixthReceipt)
+    & $installer @sixthHop|Out-Null
+    $sixth=Get-Content -LiteralPath $sixthReceipt -Raw|ConvertFrom-Json
+    Require ($sixth.backup_directory -ceq $initial.backup_directory -and $sixth.addon_previous_receipt_sha256 -ceq $stallDigest -and
+        [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'lens' -and
+        [IO.File]::ReadAllText($installedShader) -ceq 'paired-lens') 'Renderer pair or inherited baseline differs.'
+    $oldShader=Join-Path $sixth.evidence "backup/$shader"
+    PutFile $oldShader 'broken'
+    Refuse {& $installer @sixthHop -Restore -PreflightOnly} 'owned gameplay file differs'
+    PutFile $oldShader $shader
+    & $installer @sixthHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'stall' -and
+        [IO.File]::ReadAllText($installedShader) -ceq $shader -and (Digest $fifthReceipt) -ceq $stallDigest) 'Renderer pair rollback failed.'
+    [IO.File]::Copy($frozenLens,$config,$true)
+    $to=$stallBundle
     & $installer @fifthHop -Restore|Out-Null
     Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'relaunch' -and (Digest $fourthReceipt) -ceq $relaunchDigest) 'Relaunch rollback failed.'
     [IO.File]::Copy($frozenStall,$config,$true)
@@ -286,7 +324,7 @@ try{
     foreach($pin in $fixtureProfile.files){
         Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
     }
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall,pre-lens shader_changed=true inherited_backup=true companions_unchanged=4 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}

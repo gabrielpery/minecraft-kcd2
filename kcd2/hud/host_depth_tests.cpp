@@ -552,6 +552,7 @@ float4 main(float4 position:SV_Position):SV_Target {
         check(layout.has_value(),"b6 layout reflects");
         check(layout->register_index==6 && layout->register_space==0,"legacy register and space reflected");
         check(layout->projection_row_major,"row-major matrix reflection retained");
+        check(!layout->has_unjittered,"legacy shader without a resolved lens still reflects");
         check(layout->offsets[static_cast<std::size_t>(field::screen)]==48,"synthetic offset retained");
         check(!reflect(source.data(),source.size()),"non-bytecode rejected");
 
@@ -610,6 +611,42 @@ float4 main(float4 position:SV_Position):SV_Target {
             check(row.projection_element(0,2)==.002f&&column.projection_element(0,2)==.002f&&column.projection_element(2,0)==0,
                 "projection accessor canonicalizes asymmetric jitter without changing raw bytes");
             check(same_native_view(row,column),"canonical projection compares equal across matrix packing");
+        }
+        {
+            auto paired=source;
+            paired.insert(paired.find(" row_major")," column_major float4x4 CV_ProjMatrUnjittered;\n");
+            paired.insert(paired.find("padding[0]"),"CV_ProjMatrUnjittered[0]+");
+            code=nullptr;errors=nullptr;
+            const auto ok=D3DCompile(paired.data(),paired.size(),nullptr,nullptr,nullptr,"main","ps_5_0",0,0,&code,&errors);
+            if(errors)errors->Release();
+            check(SUCCEEDED(ok)&&code,"separate raster / display lenses compile");
+            const auto pair=reflect(code->GetBufferPointer(),code->GetBufferSize());code->Release();
+            check(pair && pair->has_unjittered && !pair->unjittered_row_major && pair->projection_row_major,
+                "both lens offsets and independent storage conventions reflected");
+            auto raw=bytes;
+            std::fill(raw.begin(),raw.end(),std::byte{});
+            for(auto index=0u;index<static_cast<unsigned>(field::projection);++index)
+                std::memcpy(raw.data()+pair->offsets[index],bytes.data()+layout->offsets[index],16);
+            std::memcpy(raw.data()+pair->offsets[static_cast<unsigned>(field::projection)],projection.data(),64);
+            std::array<float,16> display{};
+            for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)display[4*c+r]=projection[r*4+c];
+            display[8]=.0015f;display[9]=-.0027f;
+            const auto read=[&](sample &dst){
+                std::memcpy(raw.data()+pair->offsets[static_cast<unsigned>(field::unjittered)],display.data(),64);
+                return parse(*pair,raw.data(),pair->size,dst);
+            };
+            sample paired_view{};
+            check(read(paired_view)&&paired_view.resolved_centre&&(*paired_view.resolved_centre)[0]==display[8]&&
+                (*paired_view.resolved_centre)[1]==display[9],"resolved off-axis centre decoded separately");
+            auto different=paired_view;
+            display[8]=0;
+            check(read(different)&&!same_native_view(different,paired_view),"conflicting display centres cannot share a depth proof");
+            display[0]*=2;
+            check(read(different)&&!different.resolved_centre,"unrelated lens never supplies a correction");
+            display[8]=std::numeric_limits<float>::quiet_NaN();
+            check(!read(different),"nonfinite resolved matrix rejected");
+            check(parse(*layout,bytes.data(),layout->size,paired_view)&&!paired_view.resolved_centre,
+                "next view with no display matrix clears the last centre");
         }
         wrong=s;wrong.position[0]+=2;
         check(validate_native(wrong,1920,1080,2000),"current native view need not match old guest position");

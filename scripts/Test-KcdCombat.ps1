@@ -17,6 +17,7 @@ if($PiercingCheck -and ($TridentCheck -or $RiptideCheck -or $CrossbowCheck)){thr
 if($RiptideCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck)){throw 'Riptide is a contact attack. Run it separately from projectile checks.'}
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
 if($TridentCheck -or $CrossbowCheck -or $PiercingCheck){$ProjectileCheck=$true}
+$restCheck=$ProjectileCheck -and !$CrossbowCheck -and !$TridentCheck -and !$PiercingCheck -and !$FlameCheck
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
@@ -31,6 +32,39 @@ if($TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck -or $Flame
  }
 }
 
+function Assert-NativeArrowRest($Fixture,$Capture,[string]$SavedDirectory){
+ $frames=@($Fixture.arrow_rest)
+ $shot=$Capture.metadata.projectiles[0]
+ if($frames.Count -lt 16 -or $frames.Count -gt 128 -or $frames[-1].utc_ms-$frames[0].utc_ms -lt 2300 -or
+    $frames[-1].utc_ms -ne $Capture.metadata.captured_utc_ms -or $frames[-1].frame -ne $Capture.metadata.rest_draw.frame -or
+    $frames[-1].pixels -ne $Capture.world_depth_pixels){
+  throw 'Insufficient matched close-range arrow frames after the normal impact shake.'
+ }
+ $last=[long]$Fixture.settled_utc_ms
+ $number=0
+ foreach($row in $frames){
+  foreach($field in 'frame','utc_ms','x','y','z','yaw','pitch','pixels','dx','dy','distance','shake','max_angle_delta'){
+   if($row.$field -isnot [ValueType] -or $row.$field -is [bool] -or ![double]::IsFinite([double]$row.$field)){throw "Invalid resting shaft measurement $field."}
+  }
+  if($row.id -cne $shot.id -or $row.shake -ne 0 -or $row.utc_ms -le $last -or $row.frame -le $number -or
+     $row.distance -lt 1 -or $row.distance -gt 8 -or $row.pixels -lt 20 -or
+     $row.max_angle_delta -lt 0 -or $row.max_angle_delta -gt 1e-4 -or
+     [Math]::Abs($row.x-$shot.x) -gt 1e-7 -or [Math]::Abs($row.y-$shot.y) -gt 1e-7 -or [Math]::Abs($row.z-$shot.z) -gt 1e-7 -or
+     [Math]::Abs($row.yaw-$frames[0].yaw) -gt 1e-4 -or [Math]::Abs($row.pitch-$frames[0].pitch) -gt 1e-4){
+   throw 'Resting arrow changed identity, pose, visibility or timing.'
+  }
+  $last=$row.utc_ms;$number=$row.frame
+ }
+ foreach($axis in 'dx','dy'){
+  $range=$frames|Measure-Object -Property $axis -Minimum -Maximum
+  if($range.Maximum-$range.Minimum -gt 1.5){throw 'Resting arrow shifted relative to the submitted camera.'}
+ }
+ $raw=Join-Path $SavedDirectory 'native-combat-scenery-layers.bin'
+ if($Capture.layers_file -cne 'native-combat-scenery-layers.bin' -or (Get-Item -LiteralPath $raw).Length -ne 11059200 -or
+   (Get-FileHash -LiteralPath $raw).Hash.ToLowerInvariant() -cne $Capture.layers_sha256){
+  throw 'Resting arrow replay planes differ from the verified capture.'
+ }
+}
 function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[bool]$Bow,[string]$SavedDirectory){
  $f=$Session.fixture;$c=$Session.combat;$guest=$c.burns;$observed=$f.burn
  $ticks=if($Bow){4}else{7};$level=if($Bow){1}else{2};$total=if($Bow){4}else{14}
@@ -404,7 +438,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -FlameCheck:$FlameCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -HideNativeVitals:$restCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -FlameCheck:$FlameCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -546,6 +580,7 @@ elseif($ProjectileCheck){
   $sceneCapture.metadata.player_pixels -or $sceneCapture.metadata.rendered_world_blocks -ne 0 -or $sceneCapture.metadata.dropped_item_render_count -ne 0){throw 'Native scenery frame must isolate the contacted projectile.'}
  if($sceneCapture.world_file -cne 'native-combat-scenery-world.png' -or $sceneCapture.world_pixels -lt 1 -or $sceneCapture.world_depth_pixels -lt 1 -or $sceneCapture.metadata.projectile_render_count -lt 1 -or
   (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery projectile capture/depth proof differs.'}
+ if($restCheck){Assert-NativeArrowRest $f $sceneCapture $saved}
  if($CrossbowCheck){
   Assert-NativeRocketProof $s $v $h.Combat $saved
   if($p.memory_bridge -and ($p.mapped_volleys -lt 1 -or $p.mapped_volleys -ne $native.Volleys -or
@@ -600,6 +635,9 @@ $depth=@(foreach($line in [IO.File]::ReadLines((Join-Path $saved 'native-hud.log
   if($record.PSObject.Properties['event'] -and $record.event -ceq 'host_depth' -and $record.run -ceq $s.run){
    $time=[TimeSpan]::ParseExact($clock,'hh\:mm\:ss\:fff',[Globalization.CultureInfo]::InvariantCulture)
    $utc=@(foreach($day in @(-1,0,1)){[DateTimeOffset]::new($anchor.Date.AddDays($day).Add($time),$anchor.Offset).ToUnixTimeMilliseconds()})|Sort-Object {[Math]::Abs($_-$windowStart)}|Select-Object -First 1
+   if($restCheck -and ($record.paired_lens_frames -ne $record.reprojected -or $record.jitter_corrected_frames -gt $record.paired_lens_frames)){
+    throw 'Live arrow composition did not match the display lens to the depth view.'
+   }
    [pscustomobject]@{utc_ms=[long]$utc;composited=[long]$record.composited;reprojected=[long]$record.reprojected}
   }
  }
@@ -622,6 +660,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;
+ resting_arrow_frames=$(if($restCheck){$f.arrow_rest[-1].frame}else{$null});resting_arrow_samples=$(if($restCheck){@($f.arrow_rest).Count}else{$null});
  native_post_walk_composited_frames=$compositedDelta;native_post_walk_reprojected_frames=$reprojectedDelta;native_post_walk_counter_samples=$window;
  inventory_native_eye_horizontal_drift=$f.inventory_native_eye_horizontal_drift}|
  ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $saved 'native-combat-verification.json') -Encoding utf8NoBOM

@@ -94,6 +94,13 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private long lastLandingProbe,settledUtc;
     private int impactTick=-1,landingTicks;
     private int landingFrames,visibleLandings;
+    private final GameplayArrowRest rest=projectileCheck&&!tridentCheck&&!crossbowCheck&&!flameCheck?
+            new GameplayArrowRest():null;
+    void observeArrow(MinecraftClient client,GameplayWorldRenderer.View view,
+                      List<GameplayProjectileRenderer.Projectile> shots,float delta){
+        if(rest!=null&&stage==24&&settledUtc>0)rest.draw(client,view,shots.size()==1?shots.getFirst():null,delta);
+    }
+    void attachArrow(JsonObject meta){if(rest!=null&&stage==24&&settledUtc>0)rest.attach(meta);}
     private boolean offhandDrinkUsing,offhandDrinkVerified;
     private boolean offhandShotVerified;
     private final List<Bolt> bolts=new CopyOnWriteArrayList<>();
@@ -1002,7 +1009,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             // A Loyalty trident has already left the world by the time its
             // return is verified. Capture its flight, then match the UUID.
             case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified&&
-                    (lastLandingProbe==0||System.nanoTime()-lastLandingProbe>=60_000_000L))?"scenery":null;
+                    (lastLandingProbe==0||System.nanoTime()-lastLandingProbe>=(rest!=null&&settledUtc>0?22_000_000L:60_000_000L)))?"scenery":null;
             case 34->bolts.size()==5&&volleyFrame==null&&volleyElapsed==0?"volley":null;
             case 40->rocketShot==null?null:"burst";
             case 3->ticks>=10?"inventory":null;
@@ -1080,6 +1087,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         // PersistentProjectileEntity.onBlockHit sets seven vanilla shake
         // ticks. Only keep a visible, settled frame after those ticks.
         if(settledUtc==0||stamp<=settledUtc)return false;
+        if(rest!=null&&!rest.sample(meta,frame,item,stamp))return false;
         if(!visible&&stamp-settledUtc>550)
             failure.compareAndSet(null,"Settled arrow has no world colour/depth ("+visibleLandings+"/"+landingFrames+" visible)");
         return visible;
@@ -1115,6 +1123,12 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         byte[] layers=frame.layersBottomUp();HudLayerPixels.require(layers,frame.width(),frame.height());int plane=HudPixels.byteSize(frame.width(),frame.height());long pixels=0;for(int i=3;i<plane;i+=4)if((layers[i]&255)>8)pixels++;if(pixels<1000)throw new IllegalStateException("Native combat HUD pixels missing");
         byte[] png=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,0,plane),frame.width(),frame.height()),frame.width(),frame.height());String file="native-combat-"+f.stage()+".png";Files.write(directory.resolve(file),png,StandardOpenOption.CREATE_NEW);
         var p=new JsonObject();p.addProperty("stage",f.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",meta);        if(f.stage().equals("fire")||f.stage().equals("scenery")||f.stage().equals("volley")||f.stage().equals("burst")){long worldPixels=0,depthPixels=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){worldPixels++;float depth=raw.getFloat(plane*2+i);if(Float.isFinite(depth)&&depth>0&&depth<1)depthPixels++;}if(worldPixels<1||depthPixels<1)throw new IllegalStateException("Native combat world pixels/depth missing for "+f.stage());byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),frame.width(),frame.height()),frame.width(),frame.height());String worldFile="native-combat-"+f.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_depth_pixels",depthPixels);}
+        if(rest!=null&&f.stage().equals("scenery")){
+            String rawFile="native-combat-scenery-layers.bin";
+            Files.write(directory.resolve(rawFile),layers,StandardOpenOption.CREATE_NEW);
+            p.addProperty("layers_file",rawFile);
+            p.addProperty("layers_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(layers)));
+        }
         images.put(f.stage(),p);
     }}catch(Exception e){if(!closed)failure.compareAndSet(null,e.toString());}}
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
@@ -1123,6 +1137,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("player_id",String.valueOf(playerId));
         p.addProperty("landing_frames",landingFrames);p.addProperty("visible_landings",visibleLandings);
         p.addProperty("landing_ticks",landingTicks);p.addProperty("settled_utc_ms",settledUtc);
+        if(rest!=null)p.add("arrow_rest",rest.evidence());
         p.addProperty("trident_check",tridentCheck);
         p.addProperty("riptide_check",riptideCheck);if(riptideCheck)p.add("spin",spin.deepCopy());
         p.addProperty("sweep_check",sweepMode);if(sweepCheck)p.add("sweep_targets",sweepTargets.deepCopy());

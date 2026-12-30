@@ -27,6 +27,13 @@ public abstract class GroundProjectileCollisionMixin {
             actor.duringArrow(arrow,()->original.call(hit));
         else original.call(hit);
     }
+    // Yarn 1.21.1+build.3, PersistentProjectileEntity bytecode 0..16 in
+    // flight-reply-20261230-1540: setPosition followed by setRotation.
+    // A packet can run after clientTick and before the next render.
+    @Inject(method="updateTrackedPositionAndAngles(DDDFFI)V",at=@At("RETURN"))
+    private void minecome$keepSettledRotation(CallbackInfo callback){
+        GameplayProjectiles.afterTrackedUpdate((PersistentProjectileEntity)(Object)this);
+    }
     @Inject(method="tick",at=@At("HEAD"),cancellable=true)
     private void minecome$awaitNativeSegment(CallbackInfo callback){if(GameplayProjectiles.beforeTick((PersistentProjectileEntity)(Object)this,inGround))callback.cancel();}
     @Inject(method="tick",at=@At("RETURN"))

@@ -1,5 +1,45 @@
 # MineCome progress — 2026-12-30
 
+## Resting arrows
+
+Two effects moved an embedded shaft after its normal seven shake ticks.
+KCD2's 1707×960 scene used projection samples that spanned 1.36 horizontal
+and 1.33 vertical display pixels at 2560×1440. Reapplying that shift to
+Minecraft after temporal resolve made the shaft jump against the ground.
+The compositor now reads `CV_ProjMatrUnjittered` as well as `CV_ProjMatr`
+from the same reflected camera buffer. The former positions colour. Their
+signed difference offsets the depth lookup. Both translated and shared-eye
+paths retain sharp point sampling, true camera movement and off-axis lenses.
+
+A separate recurring change of 0.79° survived this fix. The mapped 1.21.1
+`EntityTrackerEntry.tick` rounds rotation at 412–438 and sends both angles
+even for arrows at 723–763. `PersistentProjectileEntity.updateTrackedPositionAndAngles`
+sets rotation at byte 13. Correcting the previous angle on the client tick
+alone still allowed a 0.50° jump between ticks. A return injection now
+restores both ends of the angle interpolation for a settled local shot.
+The integrated server owns the pose. This leaves launch, active shake,
+falling, pickup and return behavior with the existing paths.
+
+The connected Survival bow check passed at 3.89 m. Seventeen incoming
+rotations were corrected. All 140 measured draws held exactly the same
+angles. All 36 colour/depth samples over 2.342 seconds had visible pixels,
+unchanged world coordinates and less than 0.20 source pixels of relative
+centroid variation per axis. KCD2 matched the display lens on 1,922/1,922
+reprojected frames. The native NPC hit, offhand scenery shot, inventory,
+later walking and shutdown passed. The shaft and Minecraft HUD were
+visible in the host window with native vitals and reticle hidden.
+
+The [compiled effect replay](GAMEPLAY_SESSION.md) held the actual guest
+image and depth fixed across four sampling offsets. Before correction,
+548 pixels changed with a shared eye and 539 after translation. Both
+counts fell to zero. A separate 2.88 m capture changed 831 and 761 pixels
+before correction and zero after. Grass, camera sway and moving geometry
+can still change visible coverage in play.
+
+The renderer pair upgrades together with verified backups and rollback.
+The new bundle uses the existing proxy and settings. Local evidence is in
+`runtime/evidence/flight-reply-20261230-1540/RESULTS.md`.
+
 ## Fire Aspect and Flame against KCD2 NPCs
 
 The sword and bow bridges now carry confirmed ignitions. Fire Aspect I

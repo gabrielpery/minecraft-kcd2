@@ -120,6 +120,20 @@ std::atomic<std::uint64_t> depth_offscreen_strip{0};
 // Five-second evidence must describe completed frames, not an atomic counter
 // read midway through one frame's considered/outcome/readiness updates.
 std::mutex depth_counters_mutex;
+struct LensCoverage {
+    std::uint64_t matched{}, shifted{};
+    std::array<float,2> low{},high{};
+    void observe(const minecome::world_reprojection::transform &warp,std::uint32_t width,std::uint32_t height){
+        if(!warp.paired_lens)return;
+        const std::array<float,2> delta{warp.depth_uv[0]*width,warp.depth_uv[1]*height};
+        for(unsigned i=0;i<2;++i){
+            low[i]=matched?std::min(low[i],delta[i]):delta[i];
+            high[i]=matched?std::max(high[i],delta[i]):delta[i];
+        }
+        ++matched;
+        if(delta[0]!=0 || delta[1]!=0)++shifted;
+    }
+} lens_coverage; // protected by depth_counters_mutex
 struct WarpRejection {
     depth::sample native;
     depth::expected_view guest;
@@ -130,7 +144,7 @@ std::optional<WarpRejection> first_warp_rejection;
 bool warp_rejection_reported=false;
 constexpr const char *warp_uniform_names[]={"McWarpSourceOrigin","McWarpSourceForward","McWarpSourceUp","McWarpSourceTanHalf",
     "McWarpTargetOrigin","McWarpTargetRight","McWarpTargetForward","McWarpTargetUp","McWarpClipX","McWarpClipY","McWarpClipZ","McWarpClipW","McWarpSurround",
-    "McWarpRotation","McPanelFaces","McPanel0","McPanel1","McPanel2","McPanel3","McPanel4","McWarpTop","McWarpBottom"};
+    "McWarpRotation","McPanelFaces","McPanel0","McPanel1","McPanel2","McPanel3","McPanel4","McWarpTop","McWarpBottom","McWarpDepthOffset"};
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY
 constexpr std::uint32_t stream_schema = 3;
@@ -916,6 +930,9 @@ struct Service {
                         << ",\"half_row_frames\":" << depth_half_rows.load() << ",\"wide_row_frames\":" << depth_wide_rows.load()
                         << ",\"offscreen_strips\":" << depth_offscreen_strip.load()
                         << ",\"full_height_frames\":" << depth_full_height.load()
+                        << ",\"paired_lens_frames\":" << lens_coverage.matched << ",\"jitter_corrected_frames\":" << lens_coverage.shifted
+                        << ",\"raster_offset_px_min\":[" << lens_coverage.low[0] << ',' << lens_coverage.low[1] << ']'
+                        << ",\"raster_offset_px_max\":[" << lens_coverage.high[0] << ',' << lens_coverage.high[1] << ']'
                         << ",\"presentation_seals\":" << depth_stats.presentation_seals << ",\"presentation_accepted\":" << depth_stats.presentation_accepted
                         << ",\"presentation_identity\":" << depth_stats.presentation_identity << ",\"presentation_missing\":" << depth_stats.presentation_missing
                         << ",\"presentation_ambiguous\":" << depth_stats.presentation_ambiguous << ",\"presentation_unknown\":" << depth_stats.presentation_unknown
@@ -2314,6 +2331,8 @@ void update_layers(api::effect_runtime *runtime, RuntimeState &state) {
         runtime->set_uniform_value_float(state.warp_uniforms[3],warp->source_tan_half.data(),2);
         set3(4,warp->target_position);set3(5,warp->target_right);set3(6,warp->target_forward);set3(7,warp->target_up);
         for(unsigned i=0;i<4;++i)runtime->set_uniform_value_float(state.warp_uniforms[8+i],warp->clip[i].data(),4);
+        runtime->set_uniform_value_float(state.warp_uniforms[22],warp->depth_uv.data(),2);
+        lens_coverage.observe(*warp,state.target_width,state.target_height);
         runtime->set_uniform_value_bool(state.warp_uniforms[12],h.surround);
         runtime->set_uniform_value_bool(state.warp_uniforms[13],warp->rotation_only);
         runtime->set_uniform_value_int(state.warp_uniforms[14],static_cast<int>(h.panels));
@@ -2409,6 +2428,7 @@ bool prepare_repeat_generation(const st::Header &header) {
         depth_sample_age=0;depth_camera_age=0;depth_position=0;depth_basis=0;depth_projection=0;depth_other=0;
         depth_reprojected=0;depth_warp_rejected=0;depth_strict_fallback=0;
         depth_surround=0;depth_reverse=0;depth_rotation=0;depth_adaptive=0;depth_full_height=0;
+        lens_coverage={};
         depth_compact=0;depth_empty=0;depth_half_rows=0;depth_wide_rows=0;depth_offscreen_strip=0;
         first_warp_rejection.reset();warp_rejection_reported=false;
     }

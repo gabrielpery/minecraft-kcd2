@@ -12,6 +12,10 @@ struct transform {
     depth::vec3 source_position{}, source_forward{}, source_up{};
     depth::vec3 target_position{}, target_right{}, target_forward{}, target_up{};
     std::array<float,2> source_tan_half{};
+    // Signed normalized-texture offset from a resolved colour ray to
+    // the same ray in the pre-resolve depth buffer.
+    std::array<float,2> depth_uv{};
+    bool paired_lens=false;
     bool rotation_only=false;
 };
 
@@ -123,6 +127,26 @@ inline std::optional<transform> make(const depth::sample &s,const depth::expecte
        std::abs(p[0][2])>.02f || std::abs(p[1][2])>.02f)return {};
     const float z_sign=p[3][2]<0?-1.f:1.f;
     for(unsigned row=0;row<4;++row){result.clip[row]=p[row];result.clip[row][2]*=z_sign;}
+    // KCD renders depth with per-frame projection jitter, then resolves
+    // scene colour before the add-on draws. Keep any *real* off-axis centre.
+    if(s.resolved_centre && s.viewport.width>0 && s.viewport.height>0){
+        std::array<float,2> uv{};
+        bool valid=true;
+        for(unsigned i=0;i<2;++i){
+            const float centre=(*s.resolved_centre)[i]*z_sign;
+            const float size=i==0?s.viewport.width:s.viewport.height;
+            uv[i]=(result.clip[i][2]-centre)*(i==0?.5f:-.5f)/result.clip[3][2];
+            // A mismatch larger than one native render texel is not
+            // sub-pixel sampling. Keep the original paired projection.
+            if(!std::isfinite(centre) || std::abs(centre)>.02f ||
+               !std::isfinite(size) || std::abs(uv[i])*size>1.001f)valid=false;
+        }
+        if(valid){
+            result.paired_lens=true;
+            result.depth_uv=uv;
+            for(unsigned i=0;i<2;++i)result.clip[i][2]=(*s.resolved_centre)[i]*z_sign;
+        }
+    }
     if(!std::isfinite(s.far_metres) || s.far_metres<=1)return {};
     for(const float d:std::array<float,3>{1.f,10.f,s.far_metres*.5f}){
         const float actual=(result.clip[2][2]*d+result.clip[2][3])/(result.clip[3][2]*d+result.clip[3][3]);
