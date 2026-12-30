@@ -215,11 +215,11 @@ and verify a real wall before claiming live collision.
 [Wooden signs](GAMEPLAY_SESSION.md#signs) use the regular Minecraft
 editor. Press Escape to save your text.
 
-[Piercing I–IV](GAMEPLAY_SESSION.md#piercing) and
-[crowded targets](GAMEPLAY_SESSION.md#crowded-targets) passed in
+[Piercing I](PROGRESS.md#piercing-through-two-kcd2-npcs) passed against
+two KCD2 NPCs in one flight segment. The same bolt landed on scenery.
+The [crowded targets](GAMEPLAY_SESSION.md#crowded-targets) check used
 Minecraft with simulated native contacts. The [single-star firework](PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc)
-passed in both games. Multiple firework targets and Piercing still need
-live checks.
+passed in both games. Multiple firework targets still need a live check.
 
 [Scaffolding](GAMEPLAY_SESSION.md#scaffolding) supports climbing and side platforms.
 

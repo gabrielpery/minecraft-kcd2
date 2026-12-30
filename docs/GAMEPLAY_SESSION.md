@@ -3636,8 +3636,12 @@ can be struck once per arrow. The native side rechecks the same actor,
 position and clear line of sight before applying each hit.
 
 `Test-GameplayPiercing.ps1` checks three actual shots, including a two-tick
-flight and a working target block shielding a simulated NPC. The KCD2
-living-body mask and effects on several live NPCs still need a paired test.
+flight and a working target block shielding a simulated NPC. The
+[connected check](PROGRESS.md#piercing-through-two-kcd2-npcs) uses
+`Test-KcdCombat.ps1 -BundleDirectory $bundle -PiercingCheck`. One real
+Survival arrow struck two KCD2 NPCs on the same tick before hitting
+scenery on a later tick. It used one arrow and one durability point.
+Levels II–IV still need live coverage.
 
 #### Crossbow checks
 

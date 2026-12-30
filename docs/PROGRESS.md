@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-30
 
+## Piercing through two KCD2 NPCs
+
+`Test-KcdCombat.ps1 -BundleDirectory $bundle -PiercingCheck` passed in
+both games. The first setup stopped before firing when the downhill
+target fell below the eye ray. The check now uses the server's actual
+bolt origin, velocity and Minecraft's 0.3f projectile margin to predict
+the order independently. Gameplay hitboxes are unchanged.
+
+A single collectible Piercing I bolt entered at 0.68 and 1.85 m.
+The two damage rolls of 7 and 9 changed native health from 100 to 65
+and 100 to 55. One pair of outcomes came back for the first segment.
+The same arrow then struck scenery on segment 14. One launch tick
+waited for native confirmation, with zero later waits. The check
+verified one round, one wear point, both removals, inventory suppression,
+a 0.64 m walk, 536 further compositions and reprojections, and normal
+save and exit. Offline replay rejected 12 altered receipts.
+
+The pair shares a timer and path callback. Each removal verifies its
+own entity, name and soul. Lua regressions cover partial creation,
+replacement, expiry and deferred removal. Inputs were scripted. The
+live shot did not cover higher enchantment levels.
+
+Local proof in `runtime/evidence/gameplay-kcd-20261230-132555-5902b8f14a664242a9ae58c512fae2f6/native-combat-verification.json`.
+
 ## Offhand tridents
 
 Press F with a trident selected. An empty main hand or a passive weapon

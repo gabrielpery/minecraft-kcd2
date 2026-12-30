@@ -182,4 +182,71 @@ before=profiles;before_weapons=weapons
 check(MineCome.GameplayCombatFixtureBegin(run,1000,0,2,0),'passive regression after hostile mode')
 check(last_params.SharedSoulGuid=='88bee0ec-f164-4282-ae1e-6576a76b9bac' and last_params.PercepDestinationrObjectAI==false and last_params.PerceptibleObjectAI==false and profiles==before and weapons==before_weapons,'hostile configuration leaked to passive mode')
 check(MineCome.GameplayCombatFixtureEnd(run),'final passive cleanup failed')
-print('PASS owned native NPC passive/unarmed/sword/bow/crossbow fixtures: official presets, isolated ranged holder/template, missing APIs, uncertain spawn, independent NPC/holder replacement cleanup, expiry and deferred removal (simulated engine)')
+check(not logs[#logs]:match('target_count'),'pair metadata leaked into a single fixture')
+
+-- A pair has a single lifetime and independent native IDs, deliberately in
+-- reverse order. Return a table for one and a native handle for the other.
+local first_name='MineComeCombat_'..run..'_fixture';local second_name=first_name..'_2'
+local pair_failure
+XGenAIModule.SpawnEntity=function(params)
+ spawns=spawns+1
+ local first=params.Name==first_name
+ check((first or params.Name==second_name) and not names[params.Name],'wrong or occupied pair name')
+ check(params.ClassName=='NPC' and params.SharedSoulGuid=='88bee0ec-f164-4282-ae1e-6576a76b9bac' and params.PercepDestinationrObjectAI==false and params.PerceptibleObjectAI==false,'pair not passive')
+ check(params.Pos.x==0 and params.Pos.y==(first and 2 or 4) and params.Pos.z==0,'wrong pair placement')
+ if not first and pair_failure=='missing'then return nil end
+ local e={id=first and 8 or 3,name=params.Name,class='NPC',soul={},actor={},GetName=function(self)return self.name end}
+ entities[e.id]=e;names[e.name]=e
+ if not first and pair_failure=='throw'then error('second native return failed')end
+ return first and e or e.id
+end
+local pair=MineCome.GameplayCombatFixturePairBegin
+local function start_pair()return pair(run,1000,0,2,0,0,4,0)end
+local function poll()
+ local tick=timers[1];timers[1]=nil;check(tick,'missing cleanup timer');MineCome_CombatFixtureCleanupTick(tick)
+end
+local function pair_receipt(event,result)
+ local s=logs[#logs]
+ return s:find('[MineComeCombatFixture]',1,true) and s:find('"run":"'..run..'"',1,true) and s:find('"mode":"passive"',1,true) and s:find('"event":"'..event..'","result":"'..result..'"',1,true) and s:find('"target_count":2,',1,true)
+end
+before=spawns
+check(not pair(run,1000,0,2,0,0,6,0) and not pair(run,1000,0,6,0,0,2,0),'unsafe pair distance accepted')
+check(not pair(run,1000,0,2,0,0,2,0) and not pair(run,1000,0,2,0,0,4,nil),'coincident or missing target accepted')
+names[second_name]={};check(not start_pair(),'occupied second name accepted');names[second_name]=nil
+check(spawns==before and next(timers)==nil,'invalid pair mutated game state')
+log_count=#logs;check(start_pair(),'pair start failed')
+check(#logs==log_count+1 and pair_receipt('begin','spawned') and logs[#logs]:match('"active":true'),'missing or duplicate pair begin')
+check(not start_pair() and not MineCome.GameplayCombatFixtureBegin(run,1000,0,2,0) and not MineCome.GameplayCombatFixtureEnd(string.rep('b',32)),'pair lost exclusivity')
+check(PathfindDebugUtils.FindDataTable(8).Pos.y==2 and PathfindDebugUtils.FindDataTable(3).Pos.y==4 and PathfindDebugUtils.FindDataTable(55).Pos.y==88,'wrong path owner')
+defer_remove=true;before=calls
+check(MineCome.GameplayCombatFixtureEnd(run) and MineCome.GameplayCombatFixtureEnd(run) and calls==before+2,'deferred pair removal repeated or skipped')
+entities[8]=nil;names[first_name]=nil;poll()
+check(#logs==log_count+1 and not start_pair() and PathfindDebugUtils.FindDataTable(3).Pos.y==4,'pair finalized after only one deletion')
+entities[3]=nil;names[second_name]=nil;poll()
+check(#logs==log_count+2 and pair_receipt('terminal','explicit_stop') and logs[#logs]:match('"active":false,"removed":true,"path_restored":true'),'pair cleanup receipt incomplete')
+check(next(timers)==nil and PathfindDebugUtils.FindDataTable==original_find and calls==before+2,'pair timer/path leaked or removal repeated')
+defer_remove=false
+for _,failure in ipairs({'missing','throw'})do
+ pair_failure=failure;before=calls;log_count=#logs
+ check(not start_pair() and calls==before+(failure=='missing' and 1 or 2),'partial spawn cleanup failed')
+ check(#logs==log_count+1 and pair_receipt('terminal','spawn_unconfirmed') and next(entities)==nil and next(names)==nil and next(timers)==nil,'partial pair leaked or reported success')
+end
+pair_failure=nil
+for _,id in ipairs({8,3})do
+ check(start_pair(),'replacement pair failed');before=calls
+ local foreign={id=id,name=entities[id].name,class='NPC',soul={},actor={}}
+ entities[id]=foreign;names[foreign.name]=foreign
+ check(PathfindDebugUtils.FindDataTable(id).Pos.y==88,'replacement actor path hijacked')
+ check(not MineCome.GameplayCombatFixtureEnd(run) and calls==before+1 and entities[id]==foreign and entities[id==8 and 3 or 8]==nil,'foreign actor removed or peer leaked')
+ check(pair_receipt('terminal','cleanup_unconfirmed') and logs[#logs]:match('"removed":false,"path_restored":true'),'pair replacement concealed')
+ entities[id]=nil;names[foreign.name]=nil
+end
+check(start_pair(),'pair expiry setup failed')
+data=timers[1];timers[1]=nil;MineCome_CombatFixtureExpire(data)
+check(pair_receipt('terminal','expired') and next(entities)==nil and next(names)==nil and PathfindDebugUtils.FindDataTable==original_find,'pair expiry leaked')
+defer_remove=true;check(start_pair(),'pair timeout setup failed');before=calls
+check(MineCome.GameplayCombatFixtureEnd(run),'pair timeout stop failed')
+for i=1,40 do poll()end
+check(calls==before+2 and next(timers)==nil and pair_receipt('terminal','cleanup_unconfirmed') and logs[#logs]:match('"removed":false,"path_restored":true'),'pair cleanup timeout hidden or unbounded')
+entities={};names={};check(MineCome.GameplayCombatFixtureEnd(run) and calls==before+2,'late pair disappearance unconfirmed')
+print('PASS owned native NPC passive/pair/unarmed/sword/bow/crossbow fixtures: official presets, isolated ranged holder/template, missing APIs, uncertain spawn, independent replacement cleanup, expiry and deferred removal (simulated engine)')

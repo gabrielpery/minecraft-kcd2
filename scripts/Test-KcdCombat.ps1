@@ -1,23 +1,79 @@
 # A real NPC, vanilla melee or projectile impacts, and normal save/cleanup. No physical-input claim.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
- [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$FileBridge)
+ [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($PiercingCheck -and ($TridentCheck -or $RiptideCheck -or $CrossbowCheck)){throw 'Run the Piercing check separately with two native targets.'}
 if($RiptideCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck)){throw 'Riptide is a contact attack. Run it separately from projectile checks.'}
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
-if($TridentCheck -or $CrossbowCheck){$ProjectileCheck=$true}
+if($TridentCheck -or $CrossbowCheck -or $PiercingCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
 if($TridentCheck -or $CrossbowCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
 }
-if($TridentCheck -or $RiptideCheck){
+if($TridentCheck -or $RiptideCheck -or $PiercingCheck){
  if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+  if($PiercingCheck){throw 'Native Piercing requires a new disposable instance in runtime.'}
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
+}
+
+function Assert-NativePiercingProof($Session,$Verification,$HostCombat,[string]$FixtureRun){
+ $f=$Session.fixture;$c=$Session.combat;$p=$c.projectiles;$native=$HostCombat.Projectiles
+ if($Verification.run -cne $Session.run -or $Verification.combat_fixture_run -cne $FixtureRun -or
+    !$Verification.piercing_check -or !$Verification.combat_check -or !$Verification.projectile_check -or
+    !$Verification.projectile_fixture_removed -or $f.world_id -cne $Session.world_id -or
+    !$Session.new_world -or $Session.standalone -or !$Session.input_connected -or !$f.scripted_guest_input -or
+    $f.velocity_writes_used -or !$f.piercing_check -or !$f.projectile_check -or $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow'){
+    throw 'Piercing proof does not belong to this isolated session.'
+ }
+ if(($f.commands -join '|') -cne 'gamemode survival|item replace entity @s hotbar.0 with minecraft:crossbow[minecraft:enchantments={levels:{"minecraft:piercing":1}}]|item replace entity @s hotbar.1 with minecraft:arrow 4' -or
+    ($f.points.stage -join '|') -cne 'before|crossbow_loaded|hit|inventory|after' -or
+    !$f.crossbow_load_without_shot_verified -or !$f.crossbow_second_click_fire_verified -or !$f.draw_attack_suppressed -or
+    !$f.native_projectile_scenery_verified -or $c.attacks_dispatched -or $c.outgoing_hits -or $c.incoming_hurts){
+    throw 'Missing an isolated Survival draw, load, release or landing.'
+ }
+ for($i=0;$i -lt $f.points.Count;$i++){
+    $point=$f.points[$i]
+    if($point.weapon_hand -cne 'MAIN_HAND' -or $point.arrows -ne (4-[int]($i -gt 0)) -or
+       $point.held_damage -ne [int]($i -ge 2) -or $point.charged -ne ($i -eq 1)){
+       throw "Piercing ammo, load or wear changed at $($point.stage)."
+    }
+ }
+ if($f.crossbow_bolts.Count -ne 1 -or $f.crossbow_bolts[0].pierce_level -ne 1 -or !$f.crossbow_bolts[0].collectible -or
+    $p.crossbow_arrows -ne 1 -or $p.bow_arrows -ne 0 -or $p.piercing_arrows -ne 1 -or $p.piercing_hits -ne 2 -or
+    $p.piercing_batches -ne 1 -or $p.piercing_continued -ne 1 -or $p.actor_hits -ne 2 -or $p.impacts -ne 2 -or
+    $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or !$p.cleanup_complete -or
+    $native.Impacts -ne 1 -or $native.Actors -ne 2 -or $native.Damaged -ne 2 -or $native.Scenery -ne 1 -or
+    $native.Rejected -ne 0 -or $native.Abandoned -ne 0 -or $native.Pending -or !$native.CleanupComplete){
+    throw 'Expected exactly two native hits and a scenery landing from one collectible bolt.'
+ }
+ $id=([guid]$f.crossbow_bolts[0].id).ToString('N')
+ $impact=$native.LastImpact.reply;$land=$native.LastScenery.reply;$rows=$f.piercing_targets
+ if($impact.projectile -cne $id -or $land.projectile -cne $id -or $p.last_impact.projectile -cne $id -or
+    $p.last_scenery.projectile -cne $id -or $native.LastImpact.seq -ne $p.last_impact.seq -or
+    $native.LastScenery.seq -ne $p.last_scenery.seq -or $impact.segment -ne 1 -or $land.segment -le $impact.segment -or
+    $impact.result -cne 'applied' -or $land.result -cne 'scenery' -or $impact.outcomes.Count -ne 2 -or
+    $rows.Count -ne 2 -or $rows[0].entry -le 0 -or $rows[1].entry-$rows[0].entry -lt .5 -or
+    ($rows.token|Sort-Object) -join ',' -cne '1,2' -or $f.target_token -ne $rows[0].token){
+    throw 'Two ordered targets, one flight identity and later scenery were not confirmed.'
+ }
+ $total=0.;$normalized=0.
+ for($i=0;$i -lt 2;$i++){
+    $out=$impact.outcomes[$i];$row=$rows[$i]
+    if($out.actor_token -ne $row.token -or $out.result -cne 'damaged' -or $out.reason -or
+       $out.before -ne $row.before -or [Math]::Abs($out.after-$row.after) -gt .01 -or
+       $out.after -le 0 -or $out.after -ge $out.before -or $row.maximum -lt $row.before){
+       throw 'Native Piercing damage differs from the corresponding live actor snapshot.'
+    }
+    $total+=$out.before-$out.after;$normalized+=20*($out.before-$out.after)/$row.maximum
+ }
+ if([Math]::Abs($normalized-$p.damage) -gt .05 -or [Math]::Abs($p.damage-$f.vanilla_damage) -gt .001 -or
+    [Math]::Abs($total-$p.native_damage) -gt .01){throw 'Piercing damage differs across games.'}
 }
 
 function Assert-NativeTridentProof($Session,$Verification,$Native,[string]$FixtureRun){
@@ -90,7 +146,8 @@ function Test-GameplayPassiveReceipts($Receipts){
  $begun=@($Receipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true})
  $ended=@($Receipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and
          $_.removed -eq $true -and $_.active -eq $false -and $_.path_restored -eq $true})
- return $begun.Count -eq 1 -and $ended.Count -gt 0
+ return $begun.Count -eq 1 -and $ended.Count -gt 0 -and
+    (!$PiercingCheck -or ($begun[0].target_count -eq 2 -and $ended[0].target_count -eq 2))
 }
 
 function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$SavedDirectory){
@@ -170,7 +227,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -255,6 +312,9 @@ if($ProjectileCheck){
      $lastShot.request.projectile -cne $lastReply.reply.projectile -or $lastShot.request.segment -ne $lastReply.reply.segment -or
      $lastShot.request.operation -cne $lastReply.reply.operation){throw 'Final projectile request and receipt differ.'}
  }
+}
+if($PiercingCheck){Assert-NativePiercingProof $s $v $h.Combat $run}
+elseif($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
   $p.crossbow_arrows -ne 5 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
  if($CrossbowCheck -and (-not $f.offhand_drink_verified -or $s.blocks.food_use.offhand_starts -ne 1 -or
@@ -333,7 +393,7 @@ if($ProjectileCheck){
   throw 'Scenery attachment changed before shutdown.'
  }
 }
-$expectedCaptures=if($RiptideCheck){'before|charging|hit|inventory|walking|after'}elseif($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
+$expectedCaptures=if($PiercingCheck){'before|loaded|hit|inventory|walking|after'}elseif($RiptideCheck){'before|charging|hit|inventory|walking|after'}elseif($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
 $windowStart=[long]$f.native_composition_window_started_utc_ms;$windowEnd=[long]$f.native_composition_window_completed_utc_ms
 if($windowStart -le 0 -or $windowEnd-$windowStart -lt 11000 -or $windowEnd-$windowStart -gt 14000){throw 'Native post-walk composition observation window differs.'}
@@ -364,6 +424,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
  rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts[0]});rocket_verified=[bool]$CrossbowCheck;
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
+ piercing_check=[bool]$PiercingCheck;piercing_targets=$(if($PiercingCheck){$f.piercing_targets});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;

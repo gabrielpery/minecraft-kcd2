@@ -5,7 +5,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,[switch]$FileBridge,
  [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
- [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$Survival,
+ [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
  [string]$RocketFixtureRun)
@@ -38,20 +38,24 @@ if($RecoveryStage){
  . (Join-Path $PSScriptRoot 'GameplayRecoveryEvidence.ps1')
  $InstanceDirectory=Resolve-MineComeRecoveryInstance $InstanceDirectory
 }
+if($PiercingCheck -and ($TridentCheck -or $RiptideCheck -or $CrossbowCheck)){
+ throw 'Piercing uses a separate pair of passive targets.'
+}
 if($RiptideCheck){
  if($ProjectileCheck -or $TridentCheck){throw 'Riptide cannot share a projectile fixture.'}
  $InitialTerrainRadius=1
 }
 if($InitialTerrainRadius -eq 1){$Explore=$true}
-if($TridentCheck -or $RiptideCheck){
+if($TridentCheck -or $RiptideCheck -or $PiercingCheck){
  if(!$CombatCheck -or $CrossbowCheck -or $PlayLaunch -or $ScriptedWorld -or $CombatFixtureRun -cnotmatch '\A[0-9a-f]{32}\z'){
-  throw 'Use Test-KcdCombat.ps1 with -TridentCheck or -RiptideCheck for its own disposable combat fixture.'
+  throw 'Use Test-KcdCombat.ps1 with -TridentCheck, -RiptideCheck or -PiercingCheck for its own disposable combat fixture.'
  }
  if(!$InstanceDirectory -or (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+  if($PiercingCheck){throw 'Native Piercing requires a new disposable instance in runtime.'}
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
 }
-if($CrossbowCheck -or $TridentCheck){$ProjectileCheck=$true}
+if($CrossbowCheck -or $TridentCheck -or $PiercingCheck){$ProjectileCheck=$true}
 if($ProjectileCheck -and -not $CombatCheck){throw 'ProjectileCheck requires the owned CombatCheck.'}
 if($CombatCheck -or $TntCombatCheck -or $IncomingCombatCheck){if($CombatFixtureRun -cnotmatch '\A[0-9a-f]{32}\z'){throw 'Use the Test-Kcd combat wrapper to own the isolated NPC lifecycle.'};$Combat=$true}
 elseif($CombatFixtureRun){throw 'CombatFixtureRun requires the owned automated combat or TNT combat check.'}
@@ -181,12 +185,17 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
  $target=if($RiptideCheck){
   'local len=math.sqrt(d.x*d.x+d.y*d.y);if len<0.99 then return end;local x=p.x+3*d.x/len;local y=p.y+3*d.y/len'
  }else{'local x=h.x+d.x*1.5;local y=h.y+d.y*1.5'}
- Invoke-MineComeProbeConsole $context ("#local p=player:GetWorldPos();local h=player.actor:GetHeadPos();local d=player.actor:GetHeadDir();$target;local ok,why=MineCome.GameplayCombatFixtureBegin('$FixtureId',120000,x,y,p.z);System.LogAlways('[MineComeCombatFixtureCall] $FixtureId '..tostring(ok)..' '..tostring(why))")
+ $begin=if($PiercingCheck){
+  # Both bodies should intersect the first 3.15 m flight segment. Use the
+  # same natural view and ground as the single-target fixture.
+  "MineCome.GameplayCombatFixturePairBegin('$FixtureId',120000,h.x+d.x*1.28,h.y+d.y*1.28,p.z,h.x+d.x*2.44,h.y+d.y*2.44,p.z)"
+ }else{"MineCome.GameplayCombatFixtureBegin('$FixtureId',120000,x,y,p.z)"}
+ Invoke-MineComeProbeConsole $context ("#local p=player:GetWorldPos();local h=player.actor:GetHeadPos();local d=player.actor:GetHeadDir();$target;local ok,why=$begin;System.LogAlways('[MineComeCombatFixtureCall] $FixtureId '..tostring(ok)..' '..tostring(why))")
  $fixtureUntil=[DateTime]::UtcNow.AddSeconds(2);$fixtureSpawned=$false
  do{
   Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $FixtureId')")
   $fixtureReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $fixtureOffset) 'MineComeCombatFixture' $FixtureId)
-  $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true}).Count -eq 1
+  $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true -and (!$PiercingCheck -or $_.target_count -eq 2)}).Count -eq 1
   if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
  }while([DateTime]::UtcNow -lt $fixtureUntil)
  if(-not $fixtureSpawned){throw 'The isolated combat target was not confirmed.'}
@@ -198,7 +207,7 @@ function Stop-GameplayPassiveTarget([string]$FixtureId){
  do{
   Invoke-MineComeProbeConsole $context "#System.LogAlways('[MineComeProjectileFixtureRemove] $FixtureId')"|Out-Null
   $removedReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $removeOffset) 'MineComeCombatFixture' $FixtureId)
-  $removed=@($removedReceipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -eq $true -and $_.path_restored -eq $true -and $_.active -eq $false}).Count -gt 0
+  $removed=@($removedReceipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -eq $true -and $_.path_restored -eq $true -and $_.active -eq $false -and (!$PiercingCheck -or $_.target_count -eq 2)}).Count -gt 0
   if(-not $removed){Start-Sleep -Milliseconds 50}
  }while(-not $removed -and [DateTime]::UtcNow -lt $removeDeadline)
  if(-not $removed){throw "Owned NPC removal was not confirmed for $FixtureId."}
@@ -288,6 +297,7 @@ try{
  if($CombatCheck){$arguments+='-CombatCheck'};if($ProjectileCheck){$arguments+='-ProjectileCheck'};if($CrossbowCheck){$arguments+='-CrossbowCheck'}
  if($TridentCheck){$arguments+='-NativeTridentCheck'}
  if($RiptideCheck){$arguments+='-NativeRiptideCheck'}
+ if($PiercingCheck){$arguments+='-NativePiercingCheck'}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
  if($ShieldGuard){$arguments+='-ShieldGuard'}
  if($RespawnCheck){$arguments+='-RespawnCheck'}
@@ -431,6 +441,7 @@ try{
  if($ScriptedWorld){Write-Output 'SCRIPTED_WORLD testing through the game APIs with desktop capture disabled.'}
  elseif($RiptideCheck){Write-Output 'AUTOMATED_RIPTIDE_CHECK scripted wet trident spin at a native NPC, followed by inventory and walking checks.'}
  elseif($TridentCheck){Write-Output 'AUTOMATED_TRIDENT_CHECK scripted Loyalty throws at a native NPC and scenery, followed by inventory and walking checks.'}
+ elseif($PiercingCheck){Write-Output 'AUTOMATED_PIERCING_CHECK one Survival bolt through two native NPCs, followed by inventory and walking checks.'}
  elseif($ProjectileCheck){Write-Output 'AUTOMATED_PROJECTILE_CHECK: actual vanilla bow/crossbow arrows against native NPCs and scenery; no physical input or reciprocal native damage claim.'}
  elseif($CombatCheck){Write-Output 'AUTOMATED_COMBAT_CHECK: production native NPC snapshots and vanilla primary melee; no physical input or reciprocal native damage claim.'}
  if($RecoveryStage){Write-Output "AUTOMATED_RECOVERY_CHECK $RecoveryStage, keep KCD2 focused. Gameplay input is scripted."}
@@ -751,6 +762,7 @@ finally{
  [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;cleanup_failure=$cleanupFailure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;riptide_check=[bool]$RiptideCheck;
+  piercing_check=[bool]$PiercingCheck;
   rocket_fixture_run=$RocketFixtureRun;rocket_fixture_started=$rocketFixtureStarted;rocket_fixture_removed=$rocketFixtureRemoved;
   hide_native_crosshair=[bool]$HideNativeVitals;
   memory_bridge=[bool]$exchange;scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;trading_check=[bool]$TradingCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;smithing_check=[bool]$SmithingCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;offhand_elytra=[bool]$OffhandElytra;land_after_boost=[bool]$LandAfterBoost;tnt_check=[bool]$TntCheck;tnt_chain_size=$TntChainSize;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;recovery_stage=$RecoveryStage;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|

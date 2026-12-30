@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Optional isolated test actor. Exact official Scripts/Debug/PathfindDebugUtils
+-- Optional isolated test actors. Exact official Scripts/Debug/PathfindDebugUtils
 -- 30-58 supplies the NPC shared soul and XGenAIModule.SpawnEntity schema.
 -- Hostile opt-in: CombatDebug.lua:539-544/987 (combatEnemy_3), 222-302
 -- (novice profile), 675/1088 (unarmed preset). Its npc_basic brain and hostile
@@ -13,7 +13,7 @@
 -- Official shapes: AI/closedCastle/switch_closedCastle.xml, autotest/scheduler.xml:175
 -- and test/test_of_everything/test_shooting.xml. EntityCommon.lua:689-705 supplies
 -- System.SpawnEntity's lowercase properties schema; XGen SpawnEntity ignores it.
--- Owns only the unique newly-created actor, never existing NPCs/player state.
+-- Owns only uniquely named newly-created actors, never existing NPCs/player state.
 MineCome=MineCome or {}
 MineCome._gameplay_combat_fixture=MineCome._gameplay_combat_fixture or {}
 local state=MineCome._gameplay_combat_fixture
@@ -30,7 +30,7 @@ local function finite(v)return type(v)=='number' and v==v and v>-math.huge and v
 local function vector(v)return type(v)=='table' and finite(v.x) and finite(v.y) and finite(v.z)end
 local function distance(a,b)return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)end
 local function emit(p,event,result)
- local equipment=''
+ local equipment=p.second and ',"target_count":2' or ''
  if p.configuration then
   equipment=',"weapon_preset":"'..p.configuration.preset..'"'
   if p.configuration.weapon then equipment=equipment..',"weapon_item":"'..p.configuration.weapon..'","weapon_count":'..tostring(p.weapon_count or 0) end
@@ -51,10 +51,10 @@ local function native_gone(p)
  return (not p.entity or System.GetEntity(p.id)==nil) and System.GetEntityByName(p.name)==nil and not p.spawn_unknown
 end
 local function pending_owned_removal(p)
- return (p.remove_requested and owned(p)) or (p.host_remove_requested and host_owned(p))
+ return (p.remove_requested and owned(p)) or (p.second and p.second.remove_requested and owned(p.second)) or (p.host_remove_requested and host_owned(p))
 end
 local function gone(p)
- return native_gone(p) and host_gone(p)
+ return native_gone(p) and (not p.second or native_gone(p.second)) and host_gone(p)
 end
 local function finish(p,removed)
  p.removed=removed;p.stopped=true;p.stopping=false
@@ -95,30 +95,54 @@ local function stop(p,reason)
  -- Losing one resource must not prevent cleanup of the independently owned
  -- other resource. A foreign replacement is preserved and keeps removed=false.
  if owned(p)then p.remove_requested=true;pcall(System.RemoveEntity,p.id)end
+ if p.second and owned(p.second)then p.second.remove_requested=true;pcall(System.RemoveEntity,p.second.id)end
  if host_owned(p)then p.host_remove_requested=true;pcall(System.RemoveEntity,p.host_id)end
  return cleanup_poll(p)
 end
 function MineCome_CombatFixtureExpire(data)
  local p=type(data)=='table' and data.owner;if p and state.active==p and p.timer_data==data then p.timer=nil;stop(p,'expired')end
 end
-function MineCome.GameplayCombatFixtureBegin(run,duration_ms,x,y,z,mode)
+local function spawn_actor(p,configuration)
+ local params={ClassName='NPC',Name=p.name,Properties={},Pos=p.position,Rot=p.rotation}
+ if not configuration then
+  params.SharedSoulGuid='88bee0ec-f164-4282-ae1e-6576a76b9bac';params.PercepDestinationrObjectAI=false;params.PerceptibleObjectAI=false
+ else
+  params.SharedSoulGuid=configuration.ammo and ranged_soul or 'd2a3c045-2d43-491c-80a4-96137fcb99de'
+  -- Official CombatDebug faces new enemies toward the player (1004-1007).
+  params.Rot={x=0,y=0,z=p.rotation.z+math.pi}
+ end
+ local spawned,result=pcall(XGenAIModule.SpawnEntity,params)
+ local entity=spawned and type(result)=='table' and result or nil
+ if spawned and (type(result)=='userdata' or (finite(result) and result>0 and result==math.floor(result)))then entity=System.GetEntity(result)end
+ local named=System.GetEntityByName(p.name)
+ -- SpawnEntity may create the actor and then fail/return an unexpected shape.
+ -- Claim only a newly-created, exact-name NPC whose ID lookup agrees, so it can
+ -- be cleaned up; do not report success for an unverified native return value.
+ if type(named)=='table' and named.id~=nil and named~=player and named.class=='NPC' and type(named.actor)=='table' and type(named.soul)=='table' and type(named.GetName)=='function' and named:GetName()==p.name and System.GetEntity(named.id)==named then
+  p.entity=named;p.id=named.id;p.soul=named.soul
+ end
+ p.spawn_unknown=named~=nil and p.entity==nil
+ return spawned and p.entity and entity==p.entity
+end
+local function begin(run,duration_ms,position,mode,second)
  if mode==nil then mode='passive'end
  local configuration=configurations[mode]
  if mode~='passive' and not configuration then return false,'invalid_fixture_mode'end
- if type(run)~='string' or #run~=32 or not run:match('^[0-9a-f]+$') or not finite(duration_ms) or duration_ms~=math.floor(duration_ms) or duration_ms<1000 or duration_ms>120000 or not vector({x=x,y=y,z=z}) then return false,'invalid_fixture'end
+ if type(run)~='string' or #run~=32 or not run:match('^[0-9a-f]+$') or not finite(duration_ms) or duration_ms~=math.floor(duration_ms) or duration_ms<1000 or duration_ms>120000 or not vector(position) or (second and (not vector(second) or distance(position,second)==0)) then return false,'invalid_fixture'end
  if state.active then return false,'fixture_owned'end
  if not player or type(player.GetWorldPos)~='function' or type(player.GetAngles)~='function' or not XGenAIModule or type(XGenAIModule.SpawnEntity)~='function' or not System or type(System.GetEntity)~='function' or type(System.GetEntityByName)~='function' or type(System.RemoveEntity)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' then return false,'fixture_api_missing'end
  if mode=='passive' and (type(PathfindDebugUtils)~='table' or type(PathfindDebugUtils.FindDataTable)~='function' or type(PathfindDebugUtils.GetNPCSpeed)~='function') then return false,'fixture_path_api_missing'end
  if configuration and (type(CombatDebug)~='table' or type(CombatDebug.SetSkillProfile)~='function')then return false,'fixture_combat_api_missing'end
  if configuration and configuration.ammo and type(System.SpawnEntity)~='function'then return false,'fixture_host_api_missing'end
- local position={x=x,y=y,z=z};local feet=player:GetWorldPos()
- if not vector(feet) or distance(position,feet)>(configuration and configuration.max_distance or 5) then return false,'fixture_too_far'end
+ local feet=player:GetWorldPos()
+ if not vector(feet) or distance(position,feet)>(configuration and configuration.max_distance or 5) or (second and distance(second,feet)>5) then return false,'fixture_too_far'end
  if configuration and configuration.min_distance and distance(position,feet)<configuration.min_distance then return false,'fixture_too_close'end
  local rotation=player:GetAngles();if not vector(rotation)then return false,'fixture_rotation_invalid'end
  local p={run=run,mode=mode,configuration=configuration,name='MineComeCombat_'..run..'_fixture',position=position,rotation=rotation}
+ if second then p.second={name=p.name..'_2',position=second,rotation=rotation}end
  if mode=='passive' then p.path_table=PathfindDebugUtils;p.path_original=PathfindDebugUtils.FindDataTable
  else p.combat_table=CombatDebug;p.set_profile=CombatDebug.SetSkillProfile end
- if System.GetEntityByName(p.name)then return false,'fixture_name_occupied'end
+ if System.GetEntityByName(p.name) or (p.second and System.GetEntityByName(p.second.name))then return false,'fixture_name_occupied'end
  state.active=p;local data={owner=p};local ok,timer=pcall(Script.SetTimerForFunction,duration_ms,'MineCome_CombatFixtureExpire',data,true)
  if not ok or timer==nil or timer==false then state.active=nil;return false,'fixture_timer_missing'end;p.timer=timer;p.timer_data=data
  if configuration and configuration.ammo then
@@ -135,29 +159,13 @@ function MineCome.GameplayCombatFixtureBegin(run,duration_ms,x,y,z,mode)
   end
   p.host_template=ranged_host_template
  end
- local params={ClassName='NPC',Name=p.name,Properties={},Pos=position,Rot=rotation}
- if mode=='passive' then
-  params.SharedSoulGuid='88bee0ec-f164-4282-ae1e-6576a76b9bac';params.PercepDestinationrObjectAI=false;params.PerceptibleObjectAI=false
- else
-  params.SharedSoulGuid=configuration.ammo and ranged_soul or 'd2a3c045-2d43-491c-80a4-96137fcb99de'
-  -- Official CombatDebug faces new enemies toward the player (1004-1007).
-  params.Rot={x=0,y=0,z=rotation.z+math.pi}
+ if not spawn_actor(p,configuration)then stop(p,'spawn_unconfirmed');return false,'spawn_unconfirmed'end
+ -- A pair shares the session timer and path callback, never its actor identity.
+ -- Recheck the second name after the native call, then verify both together.
+ if p.second and (System.GetEntityByName(p.second.name) or not spawn_actor(p.second) or p.id==p.second.id or not owned(p) or not owned(p.second))then
+  stop(p,'spawn_unconfirmed');return false,'spawn_unconfirmed'
  end
- local spawned,result=pcall(XGenAIModule.SpawnEntity,params)
- local entity=spawned and type(result)=='table' and result or nil
- if spawned and (type(result)=='userdata' or (finite(result) and result>0 and result==math.floor(result)))then entity=System.GetEntity(result)end
- local named=System.GetEntityByName(p.name)
- -- SpawnEntity may create the actor and then fail/return an unexpected shape.
- -- Claim only a newly-created, exact-name NPC whose ID lookup agrees, so it can
- -- be cleaned up; do not report success for an unverified native return value.
- if type(named)=='table' and named.id~=nil and named~=player and named.class=='NPC' and type(named.actor)=='table' and type(named.soul)=='table' and type(named.GetName)=='function' and named:GetName()==p.name and System.GetEntity(named.id)==named then
-  p.entity=named;p.id=named.id;p.soul=named.soul
- end
- if not spawned or not p.entity or entity~=p.entity then
-  p.spawn_unknown=named~=nil and p.entity==nil;stop(p,'spawn_unconfirmed');return false,'spawn_unconfirmed'
- end
- p.entity=entity;p.id=entity.id;p.soul=entity.soul
- if type(p.soul)~='table' or type(entity.actor)~='table' then stop(p,'actor_unavailable');return false,'actor_unavailable'end
+ local entity=p.entity
  if configuration then
   if not owned(p) or CombatDebug~=p.combat_table or p.combat_table.SetSkillProfile~=p.set_profile or type(p.soul.SetStatLevelDebug)~='function' or type(p.soul.SetSkillLevelDebug)~='function' or type(entity.actor.EquipWeaponPreset)~='function' then
    stop(p,'fixture_combat_api_missing');return false,'fixture_combat_api_missing'
@@ -214,11 +222,21 @@ function MineCome.GameplayCombatFixtureBegin(run,duration_ms,x,y,z,mode)
  -- destination after3s. Pin only our fixture's destination to its own spawn;
  -- other test actors retain their original behavior and global Data untouched.
  p.path_wrapper=function(entity_id)
-  if entity_id==p.id and owned(p)then return{Pos={x=p.position.x,y=p.position.y,z=p.position.z},Rot={x=p.rotation.x,y=p.rotation.y,z=p.rotation.z}}end
+  local target=p.second and entity_id==p.second.id and p.second or p
+  if entity_id==target.id and owned(target)then
+   local pos,rot=target.position,target.rotation
+   return{Pos={x=pos.x,y=pos.y,z=pos.z},Rot={x=rot.x,y=rot.y,z=rot.z}}
+  end
   return p.path_original(entity_id)
  end
  p.path_table.FindDataTable=p.path_wrapper;p.path_restored=false
  emit(p,'begin','spawned');return true
+end
+function MineCome.GameplayCombatFixtureBegin(run,duration_ms,x,y,z,mode)
+ return begin(run,duration_ms,{x=x,y=y,z=z},mode)
+end
+function MineCome.GameplayCombatFixturePairBegin(run,duration_ms,x1,y1,z1,x2,y2,z2)
+ return begin(run,duration_ms,{x=x1,y=y1,z=z1},'passive',{x=x2,y=y2,z=z2})
 end
 function MineCome.GameplayCombatFixtureEnd(run)
  local p=state.active

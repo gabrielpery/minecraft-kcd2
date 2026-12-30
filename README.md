@@ -186,7 +186,8 @@ Hold right-click to charge, release to load, then right-click again to fire.
 Minecraft owns Quick Charge, Multishot, ammunition, durability and the loaded
 state. Opening inventory cancels a partial charge and preserves a loaded crossbow.
 [Piercing I–IV](docs/GAMEPLAY_SESSION.md#piercing) can hit several targets in
-one shot. This was tested with real Minecraft arrows and simulated NPCs.
+one shot. A [Piercing I bolt](docs/PROGRESS.md#piercing-through-two-kcd2-npcs)
+hit two KCD2 NPCs in order and kept flying until it reached scenery.
 [Crossbow rockets](docs/GAMEPLAY_SESSION.md#crossbow-rockets) support
 offhand loading, Multishot, flight and area damage. A [live single-star
 shot](docs/PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc) damaged a

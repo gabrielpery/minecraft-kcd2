@@ -18,10 +18,13 @@ if (project.hasProperty('minecomeGameplayTridentFixture')) {
         throw new GradleException('The trident fixture requires standalone combat with bow and projectile fixtures only.')
     }
 }
-if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('minecomeGameplayRiptideCheck')) {
+if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('minecomeGameplayRiptideCheck') ||
+        project.hasProperty('minecomeGameplayPiercingCheck')) {
     boolean spin = project.hasProperty('minecomeGameplayRiptideCheck')
+    boolean piercing = project.hasProperty('minecomeGameplayPiercingCheck')
     if (!project.hasProperty('minecomeGameplay') || !project.hasProperty('minecomeGameplayCombat') ||
             !project.hasProperty('minecomeGameplayCombatCheck') || project.hasProperty('minecomeGameplayProjectileCheck') == spin ||
+            (piercing && (spin || project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
             (spin && (project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayExplore') ||
                 !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
             project.hasProperty('minecomeGameplayStandalone') || project.hasProperty('minecomeGameplayFixture') ||
@@ -29,7 +32,7 @@ if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('
             project.hasProperty('minecomeGameplayProjectileFixture') || project.hasProperty('minecomeGameplayCrossbowFixture') ||
             project.hasProperty('minecomeGameplayCrossbowCheck') || project.hasProperty('minecomeGameplayIncomingCombatCheck') ||
             project.hasProperty('minecomePlayLaunch') || project.hasProperty('minecomeGameplayScriptedWorld')) {
-        throw new GradleException('The native trident check requires a dedicated connected combat check. Use Explore for Riptide and projectiles for Loyalty.')
+        throw new GradleException('Use separate connected combat checks. Riptide requires Explore. Loyalty and Piercing require projectiles.')
     }
 }
 loom {
@@ -80,6 +83,8 @@ loom {
                     vmArgs '-Dminecome.gameplayTridentCheck=true'
                 if (project.hasProperty('minecomeGameplayRiptideCheck'))
                     vmArgs '-Dminecome.gameplayRiptideCheck=true'
+                if (project.hasProperty('minecomeGameplayPiercingCheck'))
+                    vmArgs '-Dminecome.gameplayPiercingCheck=true'
                 if (project.hasProperty('minecomeGameplayCrossbowCheck'))
                     vmArgs '-Dminecome.gameplayCrossbowCheck=true'
                 if (project.hasProperty('minecomeGameplayCombatCheck'))
