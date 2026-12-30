@@ -39,6 +39,8 @@ public final class GameplayCommandTravel {
                 query.then(literal(kind).executes(ctx->survey(ctx.getSource(),kind)));
             dispatcher.register(literal("minecome")
                 .then(query)
+                .then(literal("death").executes(ctx->death(ctx.getSource(),false))
+                    .then(literal("track").executes(ctx->death(ctx.getSource(),true))))
                 .then(literal("mark").then(argument("name",StringArgumentType.word()).executes(ctx->
                     waypoint(ctx.getSource(),WaypointAction.MARK,StringArgumentType.getString(ctx,"name")))))
                 .then(literal("marks").executes(ctx->waypoint(ctx.getSource(),WaypointAction.LIST,null)))
@@ -128,6 +130,41 @@ public final class GameplayCommandTravel {
         String answer=owner.survey(player,kind);
         source.sendFeedback(()->Text.literal(answer),false);
         return 1;
+    }
+    private static int death(ServerCommandSource source,boolean track)throws CommandSyntaxException{
+        var player=source.getPlayerOrThrow();var owner=GameplaySession.commandMovement();
+        if(owner==null||!owner.ready()||source.getWorld()!=player.getServerWorld())
+            throw GameplayWaypoints.error("Wait for the captured Overworld.");
+        owner.commandBlocks(player);
+        var last=lastDeath(player);
+        String description=describeDeath(player,last);
+        if(track&&last.isPresent()&&last.get().dimension().equals(player.getServerWorld().getRegistryKey().getValue().toString())){
+            owner.selectWaypoint(player,last.get().guide());
+            description+="\nTracking. Use /minecome untrack to stop.";
+        }
+        String answer=description;
+        source.sendFeedback(()->Text.literal(answer),false);
+        return 1;
+    }
+    /** Yarn 1.21.1+build.3 ServerPlayerEntity.onDeath records the feet block
+     * (331..347) and copyFrom retains it (355..359). PlayerEntity persists
+     * LastDeathLocation. Use that save data without maintaining a second log. */
+    private static java.util.Optional<GameplayDeathDirections> lastDeath(ServerPlayerEntity player){
+        return player.getLastDeathPos().map(death->{
+            var pos=death.pos();
+            return new GameplayDeathDirections(death.dimension().getValue().toString(),pos.getX(),pos.getY(),pos.getZ());
+        });
+    }
+    private static String describeDeath(ServerPlayerEntity player,java.util.Optional<GameplayDeathDirections> last){
+        return GameplayDeathDirections.describe(last,player.getServerWorld().getRegistryKey().getValue().toString(),
+                player.getX(),player.getY(),player.getZ());
+    }
+    static void suggestRecovery(ServerPlayerEntity player){
+        if(player.getServerWorld().getGameRules().getBoolean(net.minecraft.world.GameRules.KEEP_INVENTORY))return;
+        var last=lastDeath(player);
+        if(last.isPresent()&&last.get().dimension().equals(player.getServerWorld().getRegistryKey().getValue().toString()))
+            // Keep the full command together, even after a vertical offset.
+            player.sendMessage(Text.literal(describeDeath(player,last)+"\nUse /minecome death track for directions."),false);
     }
     private static String coordinates(Vec3d pos){
         return String.format(Locale.ROOT,"%.3f %.5f %.3f",pos.x,pos.y,pos.z);

@@ -6,10 +6,10 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.Vec3d;
 
 /** Fallback for a missing or unset checkpoint. Never changes an explicit spawn. */
-final class GameplayRespawnSite {
+public final class GameplayRespawnSite {
     private GameplayRespawnSite(){}
 
-    static Vec3d atOrigin(ServerPlayerEntity player,GroundSurface surface){
+    public static Vec3d atOrigin(ServerPlayerEntity player,GroundSurface surface){
         var origin=clearGround(player,surface,0,0);
         if(origin!=null)return origin;
         // The origin is a corner shared by four blocks. Try their centres

@@ -20,7 +20,7 @@ final class HudVanillaUiAdapter {
     private final Set<Integer> keys=new HashSet<>(),editKeys=new HashSet<>();
     private Screen ownedText;
     private final HudAnvilInput anvilName=new HudAnvilInput();
-    private boolean closedInventory;
+    private boolean closedPointerScreen;
     private final RideInventoryRequest rideRequest=new RideInventoryRequest();
     private final GameplayHotbarScroll hotbar=new GameplayHotbarScroll();
     JsonObject hotbarDiagnostics(){return hotbar.evidence();}
@@ -40,6 +40,10 @@ final class HudVanillaUiAdapter {
         // The real mouse-up may arrive after its Respawn mouse-down replaced the
         // player. Carry only canceled release edges, never a held input action.
         for(int button=0;button<2;button++)if(pointer.awaitingRelease(button))next.pointer.press(button);
+        // The new player may have no screen by the time queued events from
+        // the old DeathScreen arrive. Treat them as a closed UI, even when
+        // the loading screen opened and closed in a single tick.
+        next.closedPointerScreen=true;
         next.pointer.releaseScreen();pointer.clear();keys.clear();editKeys.clear();ownedText=null;return next;
     }
     static boolean inventory(Screen screen){return screen instanceof InventoryScreen || screen instanceof CreativeInventoryScreen || screen instanceof HorseScreen || screen instanceof MerchantScreen || screen instanceof CraftingScreen ||
@@ -48,7 +52,7 @@ final class HudVanillaUiAdapter {
                 (container.getScreenHandler().getRows()==3||container.getScreenHandler().getRows()==6);}
     static boolean chat(Screen screen){return screen instanceof ChatScreen;}
     static boolean textEntry(Screen screen){return chat(screen)||screen instanceof SignEditScreen;}
-    static boolean death(Screen screen){return screen instanceof DeathScreen;}
+    static boolean death(Screen screen){return screen instanceof DeathScreen||screen instanceof GameplaySession.DeathPrompt;}
     static boolean transition(Screen screen){return screen instanceof DownloadingTerrainScreen;}
     private static boolean pointerScreen(Screen screen){return inventory(screen)||death(screen);}
     static int screenKind(Screen screen){return screen==null?0:textEntry(screen)?2:pointerScreen(screen)||transition(screen)?1:-1;}
@@ -166,9 +170,9 @@ final class HudVanillaUiAdapter {
         }
         if(!mouseAllowed)throw new IllegalStateException("Live mouse forwarding is disabled");
         if(screen==ownedText && ownedText!=null)return;
-        if(screen==null&&closedInventory){
-            // A server-closed handler (e.g. an anvil breaking on use) may
-            // have one last batch in flight before the native ACK changes.
+        if(screen==null&&closedPointerScreen){
+            // A server-closed menu or a respawn can leave a final batch
+            // in flight before the native ACK changes.
             // Do not route those UI events to a world action or a new screen.
             if(event.kind()==4){pointer.press(event.code());pointer.releaseScreen();}
             return;
@@ -208,14 +212,14 @@ final class HudVanillaUiAdapter {
             var vehicle=client.player.getVehicle();
             if((vehicle instanceof HorseEntity mount&&menu.slots.get(1).inventory!=mount.getInventory())||
                     rideRequest.opened(vehicle)){
-                closeInventory(horse);closedInventory=true;current=client.currentScreen;
+                closeInventory(horse);closedPointerScreen=true;current=client.currentScreen;
             }
         }else if(current instanceof GenericContainerScreen container&&rideRequest.boatPending()){
             var h=container.getScreenHandler();
             if(h!=client.player.currentScreenHandler||h.syncId<=0||h.getRows()!=3||h.getInventory().size()!=27||h.slots.size()!=63)
                 throw new IllegalStateException("Boat screen handler ownership changed");
             if(rideRequest.opened(client.player.getVehicle())){
-                closeInventory(container);closedInventory=true;current=client.currentScreen;
+                closeInventory(container);closedPointerScreen=true;current=client.currentScreen;
             }
         }else if(current!=null||!client.player.hasVehicle())rideRequest.clear();
         // MerchantScreenHandler.<init> 26..208: two inputs, the trade
@@ -308,8 +312,8 @@ final class HudVanillaUiAdapter {
             ownedText=editor;
         }
         anvilName.synchronize(current);
-        if(current!=null)closedInventory=false;
-        else if(pointerScreen!=null&&inventory(pointerScreen))closedInventory=true;
+        if(current!=null)closedPointerScreen=transition(current);
+        else if(pointerScreen!=null)closedPointerScreen=true;
         if(commandsAllowed&&current!=null&&!pointerScreen(current)&&!transition(current)&&current!=ownedText)throw new IllegalStateException("Unowned screen during gameplay chat");
         if(current==pointerScreen)return;
         releasePointerScreen();pointerKnown=false;
@@ -350,11 +354,11 @@ final class HudVanillaUiAdapter {
     // closing the GUI, returning crafting inputs through the real server.
     // Yarn 1.21.1+build.3 runtime/evidence/crafting-source-20261108/HandledScreen.txt:2044-2058
     // and runtime/evidence/latency-20261229/ClientPlayerEntity.txt:672-685.
-    private void closeInventory(Screen screen){releasePointerScreen();pointerKnown=false;screen.close();}
+    private void closeInventory(Screen screen){releasePointerScreen();pointerKnown=false;screen.close();closedPointerScreen=true;}
     private void releaseTextKeys(){if(ownedText!=null)for(int key:editKeys)ownedText.keyReleased(key,0,0);editKeys.clear();}
     void releaseAndClose(MinecraftClient client){
         rideRequest.clear();
-        if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server){pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedInventory=false;return;}
+        if(!client.isOnThread() || client.world!=world || client.player!=player || client.getServer()!=server){pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedPointerScreen=false;return;}
         Screen screen=client.currentScreen;
         try{
             releasePointerScreen();
@@ -364,7 +368,7 @@ final class HudVanillaUiAdapter {
                 screen.close();
             }
             else if(screen!=null&&screen==ownedText)screen.close();
-        }finally{pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedInventory=false;}
+        }finally{pointer.clear();pointerScreen=null;pointerKnown=false;keys.clear();editKeys.clear();ownedText=null;anvilName.clear();closedPointerScreen=false;}
     }
     private double logicalX(Screen screen){return Math.min(screen.width-0.001,x*screen.width);}
     private double logicalY(Screen screen){return Math.min(screen.height-0.001,y*screen.height);}

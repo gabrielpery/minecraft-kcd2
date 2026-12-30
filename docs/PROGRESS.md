@@ -1,5 +1,54 @@
 # MineCome progress — 2026-12-30
 
+## Survival recovery across restarts
+
+Use `/minecome death` for the last death block or `/minecome death track`
+for a temporary heading and distance. The reminder appears once after a
+same-world respawn with inventory loss enabled. The guide clears on a
+later death, restart or `/minecome untrack`. The original Minecraft
+location remains available. Items keep their normal scatter and lifetime.
+
+A saved death now takes precedence over an older living checkpoint.
+Play can activate on a confirmed pointer screen with full mouse capture.
+It holds movement and world clicks until both views return to the world.
+The adapter cancels pointer events left in flight across replacement.
+The combat controller receives each durable terrain update alongside
+the block controller, including multiple updates between client ticks.
+
+- **Built and offline tested.** Java, the native gameplay HUD and the
+  Lua movement checks passed. The upgrade verifies each earlier chat
+  bundle before replacing the add-on. The restore chain and both Play
+  preflights passed.
+- **Minecraft alone.** `gameplay-recovery-20261230-115736-d78ef2422336431d990e6c6dc77d6612`
+  passed through three launches. Both choices on Minecraft's delayed
+  confirmation were exercised. Title Screen saves and stops the bridge.
+  Respawn keeps the original player replacement. The check holds
+  the button through replacement, then sends a late move, wheel event
+  and release. It verifies one consumed release, no held buttons
+  and no change of slot.
+- **Connected.** `gameplay-recovery-20261230-112446-7df62a40a5604159aaa5cb9f823c677c`
+  passed in three separate KCD2 development processes. The second
+  session reopened dead and followed the guide to the three diamonds.
+  The last reload preserved the crafting table, pickup count, inventory
+  and death block, with zero loose copies. KCD2 reported 482 composed
+  frames in that check. A shorter first attempt had ended between the
+  renderer's periodic reports. The connected check now waits through
+  at least one report after activation. Play has no extra wait.
+- **Window input.** In the KCD2 window, automated mouse clicks selected
+  Title Screen, waited for the buttons to enable and selected Respawn.
+  The hearts, hotbar and hand returned. A W tap registered, all nine
+  events were acknowledged, and no block was placed or broken.
+  Run `gameplay-kcd-20261230-115038-6aa2c9aac5ea45ccb0b6f516f128b332`
+  used a copy of the dead save without a Minecraft fixture.
+  A separate confirmation of Title Screen saved the dead player and
+  ended the bridge. An earlier test confirmed only six of seven events.
+  The exit path now allows up to 250 ms for the release. All seven
+  events including the final button release were acknowledged in
+  `gameplay-kcd-20261230-120117-280c571a889349e88ef078b2300292b4`.
+
+[Recovery checks and limits](RESPAWN_PLAN.md) describe the scripted input,
+the separate development worlds and the saved evidence.
+
 ## Incoming hit timing
 
 The host prepares the event reader before control reaches the player.

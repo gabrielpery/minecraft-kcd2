@@ -3,6 +3,7 @@ package dev.minecome.terrain;
 import com.google.gson.JsonObject;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.gameplay.GameplayBlocks;
+import dev.minecome.gameplay.GameplayCombat;
 import dev.minecome.gameplay.GameplayPassengerLanding;
 import dev.minecome.gameplay.GameplayLanding;
 import net.minecraft.entity.vehicle.MinecartEntity;
@@ -48,6 +49,7 @@ public final class GameplayMovement {
     private volatile MinecraftServer server;private volatile Object serverWorld,serverPlayer;
     private Object clientWorld,clientPlayer;private volatile UUID playerId;
     private volatile boolean closing,ready;private boolean clientInstalled,clientReleased,teleportRequested,authority,controlsOwned;
+    private volatile boolean joinedDead,retainedDeathPosition;
     private long setupAt,stableAt,sequence,events,heldTicks,boundaryPauses;private double clientWalk,serverWalk;
     private long boundaryFiltered,boundaryResumes,terrainHeldTicks;
     private boolean frontierBlocked;
@@ -100,10 +102,11 @@ public final class GameplayMovement {
     private volatile long lifecycleEpoch,serverRespawns,clientRespawns;
     private final AtomicLong deathAcknowledged=new AtomicLong(),respawnAcknowledged=new AtomicLong();
     private GameplayBlocks blocks;
+    private GameplayCombat combat;
     private JsonObject finalGlideSafety;
     private ClientPlayerEntity joiningPlayer;
     private boolean aerialResume(){
-        return flight&&resume!=null&&(resume.gliding()||resume.flying()||resume.falling());
+        return !joinedDead&&flight&&resume!=null&&(resume.gliding()||resume.flying()||resume.falling());
     }
     /** The server has matched the vanilla teleport ID before this callback. */
     public void confirmedTeleport(ServerPlayerEntity player){
@@ -134,7 +137,11 @@ public final class GameplayMovement {
             joiningPlayer=client.player;
         }catch(RuntimeException e){failure.compareAndSet(null,"Gameplay join: "+e);}
     }
-    public void blockController(GameplayBlocks controller){if(clientWorld!=null||serverInstalled.get())throw new IllegalStateException("Block controller must precede world load");blocks=controller;}
+    public void controllers(GameplayBlocks blocks,GameplayCombat combat){
+        if(clientWorld!=null||serverInstalled.get()||this.blocks!=null||blocks==null)
+            throw new IllegalStateException("Install gameplay controllers once before world load");
+        this.blocks=blocks;this.combat=combat;
+    }
     public GameplayMovement(Path root,GameplayWorld save,Path groundFile,boolean fixture,HudInputProtocol.Identity identity,Path evidenceDirectory)throws IOException{
         String profile=System.getProperty("minecome.gameplayFixture","");
         acceptedSteps=!fixture||(worldBlocks&&(profile.startsWith("walking")||profile.equals("shape-walking")));
@@ -245,7 +252,7 @@ public final class GameplayMovement {
         suspend(client);if(flight)GameplayGlideSafety.clear(oldPlayer);clientPlayer=client.player;if(flight)GameplayGlideSafety.install(client.player,committedSurface);clientRespawns=serverRespawns;paused="respawn_pending";
     }
     private void check(){if(views.failure()!=null)failure.compareAndSet(null,views.failure());if(files.failure()!=null)failure.compareAndSet(null,files.failure());if(growth!=null&&growth.failure()!=null)failure.compareAndSet(null,growth.failure());if(failure.get()!=null)throw new IllegalStateException(failure.get());}
-    private GameplayBlocks commandBlocks(ServerPlayerEntity player)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
+    GameplayBlocks commandBlocks(ServerPlayerEntity player)throws com.mojang.brigadier.exceptions.CommandSyntaxException{
         if(server==null||!server.isOnThread()||serverPlayer!=player||player.getWorld()!=serverWorld||
                 !player.isAlive()||blocks==null||!blocks.ready()||travel!=null||deathAnchor!=null||respawnStep!=null)
             throw new com.mojang.brigadier.exceptions.SimpleCommandExceptionType(
@@ -545,6 +552,24 @@ public final class GameplayMovement {
             teleportRequested=true;server.execute(()->{
                 try{
                     if(closing)return;var p=server.getPlayerManager().getPlayer(playerId);requireServer(server,p);
+                    // A clean stop on DeathScreen intentionally writes no walking
+                    // checkpoint. PlayerManager has already loaded the dead player
+                    // from vanilla NBT. An older living (even airborne) checkpoint
+                    // must not relocate it or require its former abilities.
+                    if(!p.isAlive()&&!save.newlyCreated()){
+                        double x=p.getX(),y=p.getY(),z=p.getZ();
+                        double floor=surface.containsFeet(x,z,.31)?surface.groundForFeet(x,z,.3):Double.NaN;
+                        if(Double.isFinite(floor)&&y>=floor-.2&&y<=GameplayBoundary.ceiling(surface)&&
+                                p.getServerWorld().isSpaceEmpty(p,p.getBoundingBox())){
+                            retainedDeathPosition=true;
+                        }else{
+                            // Outside the captured area or buried by a block. Only
+                            // the frozen camera needs a safe origin until Respawn.
+                            var site=dev.minecome.hud.GameplayRespawnSite.atOrigin(p,surface);
+                            p.teleport(p.getServerWorld(),site.x,site.y,site.z,p.getYaw(),0);
+                        }
+                        joinedDead=true;teleported.set(true);return;
+                    }
                     if(resume!=null&&resume.gliding()&&(!p.isFallFlying()||p.getAbilities().flying||p.hasVehicle()))throw new IllegalStateException("Gliding checkpoint differs from saved vanilla Elytra state");
                     if(resume!=null&&resume.flying()&&!creativeFlight(p))throw new IllegalStateException("Aerial checkpoint differs from saved vanilla Creative flight abilities");
                     if(resume!=null&&resume.falling()&&(p.getAbilities().flying||p.isFallFlying()||p.hasVehicle()))throw new IllegalStateException("Falling checkpoint differs from saved vanilla abilities");
@@ -564,7 +589,7 @@ public final class GameplayMovement {
             });return;
         }
         var o=fresh(readObservation());var current=motion(client.player);
-        if(joiningPlayer!=null){
+        if(joiningPlayer!=null&&!joinedDead){
             // A server dispatch can precede the client's position packet by
             // multiple ticks. Holds also cover a fall before the first landing.
             if(!aerialConfirmed||o==null||distance(current,o.motion())>=.01||
@@ -577,7 +602,7 @@ public final class GameplayMovement {
             if(!waterResume){GameplayGlideSafety.finishJoining(joiningPlayer);joiningPlayer=null;}
         }
         if(!ready){
-            boolean aerial=resume!=null&&(resume.flying()||resume.gliding());
+            boolean aerial=!joinedDead&&resume!=null&&(resume.flying()||resume.gliding());
             // A restored attached rocket may update velocity while the exact
             // client travel hold keeps position stable. Glide readiness is the
             // acknowledged pose/position, not Creative's zero-inertia condition.
@@ -691,11 +716,16 @@ public final class GameplayMovement {
                 var previous=lastAlive;
                 if(previous==null){if(ready||!serverSurface.containsFeet(m.x(),m.z(),.31))throw new IllegalStateException("Death has no owned pose");previous=o;}
                 if(++lifecycleEpoch>10_000_000)throw new IllegalStateException("Respawn epoch exhausted");deathAnchor=previous;
+                waypointGuide.removed(GameplayDeathDirections.LABEL);
             }
             var transition=respawnStep;
             if(transition!=null){
                 if(!o.alive()||System.nanoTime()-transition.at()>10_000_000_000L)throw new IllegalStateException("Respawn acknowledgment deadline");
-                if(respawnAcknowledged.get()==transition.epoch()&&clientRespawns==serverRespawns){respawnStep=null;deathAnchor=null;lastAlive=o;}
+                if(respawnAcknowledged.get()==transition.epoch()&&clientRespawns==serverRespawns){
+                    respawnStep=null;deathAnchor=null;lastAlive=o;
+                    // Suggest a route only once the replacement owns both views.
+                    if(worldBlocks)GameplayCommandTravel.suggestRecovery(p);
+                }
             }
             if(o.alive()&&deathAnchor==null&&respawnStep==null&&travel==null)lastAlive=o;
             if(resumeFallRestored&&!resumeFallLanded){
@@ -768,7 +798,12 @@ public final class GameplayMovement {
         var airborne=lastAirbornePose;
         lastAirbornePose=null;
         if(flight){
-            j.addProperty("gliding",camera.gliding());j.addProperty("eyeHeight",camera.eyeHeight());
+            // A reopened death has no live pose to freeze. The dying model's
+            // eyes are below the host's accepted range. Use the normal first
+            // person camera only for this frozen pose, without flight flags.
+            boolean deadJoin=dead!=null&&camera==dead&&!camera.alive();
+            j.addProperty("gliding",!deadJoin&&camera.gliding());
+            j.addProperty("eyeHeight",deadJoin?1.62f:camera.eyeHeight());
             // Grant a descending-only vertical envelope for ordinary gravity.
             // Leave every other packet, including death/respawn, unchanged.
             if(dead==null&&transition==null&&trip==null&&worldBlocks){
@@ -895,7 +930,10 @@ public final class GameplayMovement {
         if(admissionSubmitted&&growth.persistedGeneration()==admission.next().generation()){
             // Publish newly buildable cells only when both owners and the
             // save agree. Held use, mining and combat keep working elsewhere.
+            // Render callbacks can finish multiple handoffs between ticks.
+            // Publish each durable successor exactly once to both consumers.
             if(blocks!=null)blocks.terrain(surface);
+            if(combat!=null)combat.terrain(surface);
             boundary=new GameplayBoundary(surface,flight);if(flight)GameplayGlideSafety.updateSurface(client.player,surface);
             committedSurface=surface;
             handoffTiming.elapsed(admissionAt,now);
@@ -1026,7 +1064,8 @@ public final class GameplayMovement {
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_movement_v1");j.addProperty("run",identity.run());j.addProperty("world_id",save.id().toString());
         if(growth!=null)growth.scenery.evidence(j);
         j.addProperty("aerial_join_confirmed",aerialConfirmed);
-        j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",resume!=null&&teleported.get());
+        j.addProperty("patch_run",surface.run());j.addProperty("patch_sha256",surface.sha256());j.addProperty("fixture",fixture);j.addProperty("ready",ready);j.addProperty("first_attachment",resume==null);j.addProperty("resume_position_restored",!joinedDead&&resume!=null&&teleported.get());
+        j.addProperty("joined_dead",joinedDead);j.addProperty("retained_death_position",retainedDeathPosition);
         j.add("capture_to_dispatch",dispatchTiming.json());j.add("dispatch_to_direction_tick",sampleTiming.json());
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);

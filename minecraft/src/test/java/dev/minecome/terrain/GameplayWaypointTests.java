@@ -4,6 +4,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /** Storage is readable through normal Minecraft commands. Even malformed or
@@ -17,8 +18,31 @@ final class GameplayWaypointTests {
         try{action.run();throw new AssertionError(why);}
         catch(CommandSyntaxException expected){count++;}
     }
+    private static void deathDirections(){
+        String world="minecraft:overworld";
+        var spot=Optional.of(new GameplayDeathDirections(world,-3,-1,-4));
+        check(GameplayDeathDirections.describe(Optional.empty(),world,0,0,0).equals("No death recorded."),"No invented death");
+        check(GameplayDeathDirections.describe(spot,"minecraft:the_nether",-2.5,-1,-3.5)
+                .equals("Last death at -3 -1 -4 in minecraft:overworld."),"No cross-dimension directions");
+        check(GameplayDeathDirections.describe(spot,world,-2.01,-.1,-3.99)
+                .equals("Last death at -3 -1 -4. You are here."),"Negative feet floor to the saved block");
+        check(GameplayDeathDirections.describe(spot,world,-2.5,2,-3.5).endsWith(". 3 m down."),"Directly below");
+        check(GameplayDeathDirections.describe(spot,world,-2.5,-5,-3.5).endsWith(". 4 m up."),"Directly above");
+        check(GameplayDeathDirections.describe(spot,world,-5.5,-1,-3.5).endsWith(". 3.0 m east."),"East is positive X");
+        check(GameplayDeathDirections.describe(spot,world,-2.5,-1,.5).endsWith(". 4.0 m north."),"North is negative Z");
+        check(GameplayDeathDirections.describe(spot,world,.5,1,.5).endsWith(". 5.0 m northwest, 2 m down."),
+                "Horizontal distance to block centre and height difference");
+        var target=spot.orElseThrow().guide();
+        check(target.pos().equals(new Vec3d(-2.5,-1,-3.5)),"Aim for the centre of the saved block, at feet height");
+        var guide=new GameplayWaypointGuide();guide.select(target);
+        guide.removed("death");
+        check(guide.text(new Vec3d(-7.5,-1,-3.5),-90).equals("Last death   5 m E   Ahead"),"Saved name cannot clear temporary guide");
+        guide.removed(GameplayDeathDirections.LABEL);
+        check(!guide.active(),"A new death retires the old route");
+    }
     static int run()throws Exception{
         count=0;
+        deathDirections();
         var world=UUID.randomUUID();var player=UUID.randomUUID();
         var origin=new Vec3d(0,64,0);var east=new Vec3d(20,64,0);
         var book=GameplayWaypoints.decode(new NbtCompound(),world,player);

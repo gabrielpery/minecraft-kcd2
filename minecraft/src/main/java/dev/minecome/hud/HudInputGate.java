@@ -32,4 +32,8 @@ public final class HudInputGate {
     public long sequence(){return sequence;}
     public int heldKeyCount(){return keys.size()+editKeys.size();}
     public int heldButtonCount(){return buttons.size()+worldButtons.size();}
+    boolean waitingForConfirmRelease(long pressedAtNanos,long nowNanos){
+        long elapsed=nowNanos-pressedAtNanos;
+        return buttons.contains(0)&&elapsed>=0&&elapsed<250_000_000L;
+    }
 }

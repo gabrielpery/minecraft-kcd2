@@ -41,11 +41,18 @@ function Assert-ChatStaged($staged){
         if($staged.$flag -isnot [bool] -or $staged.$flag){throw 'Expected an unarmed, staged chat bundle.'}
     }
 }
-function Read-ChatPredecessor([string]$Folder,[switch]$BaseOnly){
+# Each frozen version could have been installed directly or upgraded only
+# from a version supported by its installer. No repeated or newer pin.
+$chatParents=@{
+    'pre-pick'=@()
+    'pre-focus'=@('pre-pick')
+    'pre-recovery'=@('pre-focus','pre-pick')
+}
+function Read-ChatPredecessor([string]$Folder,[string]$ChildPin){
     $path=Resolve-MineComeGameplayPath $Folder -InRuntime
     $pin=Get-MineComeChatPredecessor (Read-MineComeGameplayJson (Join-Path $path 'bundle.json')).profile_sha256
-    if($BaseOnly -and $pin -cne 'pre-pick'){throw 'Only pre-pick can supply the inherited chat backup.'}
-    $selector=@{PrePick=($pin -ceq 'pre-pick');PreFocus=($pin -ceq 'pre-focus')}
+    if($ChildPin -and $pin -cnotin $chatParents[$ChildPin]){throw "Only $($chatParents[$ChildPin] -join ' or ') can supply the inherited chat backup."}
+    $selector=@{PrePick=($pin -ceq 'pre-pick');PreFocus=($pin -ceq 'pre-focus');PreRecovery=($pin -ceq 'pre-recovery')}
     $frozen=Read-MineComeGameplayJson (Get-MineComeGameplayProfilePath -Chat @selector)
     $staged=Assert-MineComeGameplayBundle $path $frozen @selector
     Assert-ChatStaged $staged
@@ -64,11 +71,13 @@ function Read-ChatPredecessor([string]$Folder,[switch]$BaseOnly){
     Assert-ChatInstallEvidence $record $path
     $hasParent=$null -ne $record.PSObject.Properties['addon_previous_bundle']
     if($hasParent -ne ($null -ne $record.PSObject.Properties['addon_previous_receipt_sha256']) -or
-       ($hasParent -and $pin -cne 'pre-focus')){throw 'Invalid chat upgrade ancestry.'}
-    return [pscustomobject]@{Path=$path;Profile=$frozen;Record=$record;Hash=$hash;HasParent=$hasParent}
+       ($hasParent -and (!$chatParents[$pin].Count -or $record.addon_previous_bundle -isnot [string] -or
+        !$record.addon_previous_bundle -or $record.addon_previous_receipt_sha256 -isnot [string] -or
+        $record.addon_previous_receipt_sha256 -cnotmatch '^[0-9a-f]{64}$'))){throw 'Invalid chat upgrade ancestry.'}
+    return [pscustomobject]@{Path=$path;Pin=$pin;Profile=$frozen;Record=$record;Hash=$hash;HasParent=$hasParent}
 }
 if($UpgradeAddon){
-    # Both directions use the exact explicit predecessor. A pick upgrade
+    # Both directions use the exact explicit predecessor. Each upgrade
     # kept its one-file undo copy locally and inherited the six-file backup.
     Assert-ChatStaged $manifest
     Assert-MineComeGameplayNoArms $bundle
@@ -76,19 +85,20 @@ if($UpgradeAddon){
     $priorBundle=$origin.Path;$prior=$origin.Profile;$priorReceipt=$origin.Record;$priorReceiptHash=$origin.Hash
     $chain=@($origin)
     $baseline=Resolve-MineComeGameplayPath $priorReceipt.backup_directory -InRuntime
-    $baseReceipt=$priorReceipt
-    if($origin.HasParent){
-        $ancestor=Read-ChatPredecessor $priorReceipt.addon_previous_bundle -BaseOnly
-        if($ancestor.Path -ine $priorReceipt.addon_previous_bundle -or
-           $ancestor.Hash -cne $priorReceipt.addon_previous_receipt_sha256 -or
+    $child=$origin
+    while($child.HasParent){
+        if($chain.Count -ge $chatParents.Count){throw 'Invalid chat upgrade ancestry.'}
+        $ancestor=Read-ChatPredecessor $child.Record.addon_previous_bundle -ChildPin $child.Pin
+        if($ancestor.Path -ine $child.Record.addon_previous_bundle -or
+           $ancestor.Hash -cne $child.Record.addon_previous_receipt_sha256 -or
            $ancestor.Record.backup_directory -ine $baseline -or
-           $ancestor.Record.evidence -ieq $priorReceipt.evidence){throw 'Inherited chat upgrade receipt differs.'}
+           $chain.Record.evidence -icontains $ancestor.Record.evidence){throw 'Inherited chat upgrade receipt differs.'}
         $ancestorAddon=@($ancestor.Profile.files|Where-Object{$_.path -ceq $addonPath})[0]
-        Assert-MineComeGameplayFile (Join-Path $priorReceipt.evidence "backup/$addonPath") $ancestorAddon
+        Assert-MineComeGameplayFile (Join-Path $child.Record.evidence "backup/$addonPath") $ancestorAddon
         $chain+=$ancestor
-        $baseReceipt=$ancestor.Record
+        $child=$ancestor
     }
-    if($baseline -ine (Join-Path $baseReceipt.evidence 'backup')){throw 'Unexpected baseline backup directory.'}
+    if($baseline -ine (Join-Path $child.Record.evidence 'backup')){throw 'Unexpected baseline backup directory.'}
     foreach($r in $old.files){Assert-MineComeGameplayFile (Join-Path $baseline $r.path) $r}
     if($Restore){
         $receipt=Read-MineComeGameplayInstallationReceipt $bundle $profile $manifest $bin

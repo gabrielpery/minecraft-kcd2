@@ -20,8 +20,19 @@ public:
         last_=now;
         return now-since_>=200;
     }
+    // An existing Survival save can publish DeathScreen before the first
+    // world frame. Admit only a matching pointer UI under full capture.
+    // Never prime the movement or world-click gates from these samples.
+    bool pointer_ready(bool captured,std::uint32_t ack,std::uint32_t uploaded,
+                       bool held,unsigned buttons,int wheel) noexcept {
+        const bool neutral=captured&&ack==1&&uploaded==1&&!held&&!buttons&&!wheel;
+        const bool settled=neutral&&pointer_neutral_;
+        pointer_neutral_=neutral;
+        return settled;
+    }
 private:
     std::uint64_t generation_=0,since_=0,last_=0;
+    bool pointer_neutral_=false;
 };
 // Until the first arm request, neither forwarder has sent a down edge.
 // Observe actual neutral frames under the same confirmed buttons lease the

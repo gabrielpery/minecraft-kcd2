@@ -18,6 +18,9 @@ import dev.minecome.terrain.GameplayInputTiming;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinBase;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.DeathScreen;
+import net.minecraft.text.Text;
+import it.unimi.dsi.fastutil.booleans.BooleanConsumer;
 import net.minecraft.client.gl.Framebuffer;
 import net.minecraft.client.option.GraphicsMode;
 import org.lwjgl.glfw.GLFW;
@@ -119,6 +122,8 @@ public final class GameplaySession {
     private final boolean incomingCombatCheck=Boolean.getBoolean("minecome.gameplayIncomingCombatCheck");
     private final boolean nativeCombatCheck=Boolean.getBoolean("minecome.gameplayCombatCheck");
     private GameplayRespawn respawn;
+    private boolean deathExitConfirmed,deathExitReleased;
+    private long deathExitAt;
     private GameplayRespawnFixture respawnFixture;
     private final boolean nativeRespawnCheck=Boolean.getBoolean("minecome.gameplayRespawnCheck");
     private GameplayTntFixture tntFixture;
@@ -487,6 +492,33 @@ public final class GameplaySession {
         return true;
     }
     private boolean owns(MinecraftClient client){return ready&&!stopping&&client.world==world&&client.player==player&&client.getServer()==server&&client.isIntegratedServerRunning();}
+    // Screen.shouldPause returns true, while DeathScreen.shouldPause returns
+    // false. Keep the integrated server publishing the frozen death pose
+    // during vanilla's confirmation delay (Yarn 1.21.1+build.3 Screen,
+    // DeathScreen and DeathScreen.TitleScreenConfirmScreen).
+    static final class DeathPrompt extends DeathScreen.TitleScreenConfirmScreen {
+        DeathPrompt(BooleanConsumer choice,Text title,Text message,Text yes,Text no){
+            super(choice,title,message,yes,no);
+        }
+        @Override public boolean shouldPause(){return false;}
+    }
+    public static DeathScreen.TitleScreenConfirmScreen deathPrompt(DeathScreen parent,BooleanConsumer original,
+            Text title,Text message,Text yes,Text no){
+        var s=active;
+        if(s==null||!s.worldBlocksMode||s.respawn==null)return null;
+        var client=MinecraftClient.getInstance();
+        if(!client.isOnThread()||!s.owns(client)||client.currentScreen!=parent||client.player.isAlive())return null;
+        var dead=client.player;
+        return new DeathPrompt(exit->{
+            if(s!=active||!s.owns(client)||client.player!=dead||dead.isAlive()||
+                    !(client.currentScreen instanceof DeathPrompt)||s.deathExitConfirmed)return;
+            if(exit){s.deathExitAt=System.nanoTime();s.deathExitConfirmed=true;}
+            else original.accept(false);
+        },title,message,yes,no);
+    }
+    static boolean confirmedDeathExit(){
+        var s=active;return s!=null&&s.deathExitConfirmed;
+    }
     public static boolean preserveBlockBreaking(){var s=active;var client=MinecraftClient.getInstance();return s!=null&&s.blocks!=null&&s.owns(client)&&s.blocks.needsVanillaBreakPreserved(client);}
     public static boolean doorFloor(net.minecraft.block.BlockState state,net.minecraft.world.WorldView world,net.minecraft.util.math.BlockPos pos){
         var s=active;var blocks=s==null?null:s.blocks;
@@ -721,13 +753,13 @@ public final class GameplaySession {
                     if(savedTrip!=null)savedTrip.checkWorld(save,movement);
                     if(blocksMode){
                         blocks=new GameplayBlocks(root,save,movement.surface(),wire,directory.getParent(),worldBlocksMode);
-                        movement.blockController(blocks);
                         if(combatMode)combat=new GameplayCombat(wire,save,movement.surface(),directory.getParent(),standalone,standalone&&(fixtureMode.equals("chain")||fixtureMode.equals("chain-stack")||fixtureMode.equals("chain-life")));
+                        movement.controllers(blocks,combat);
                         respawn=new GameplayRespawn(movement,blocks,combat,save,wire,directory.getParent());
                         if(fixtureMode.equals("combat")||fixtureMode.equals("combat-shield"))combatFixture=new GameplayCombatFixture(fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(nativeCombatCheck)nativeCombatFixture=new GameplayNativeCombatFixture(combat,blocks,movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(incomingCombatCheck)incomingCombatFixture=new GameplayIncomingCombatFixture(combat,blocks,movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"incoming_combat_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
-                        if(nativeRespawnCheck||fixtureMode.startsWith("respawn"))respawnFixture=new GameplayRespawnFixture(nativeRespawnCheck?"respawn-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"respawn_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
+                        if(nativeRespawnCheck||fixtureMode.startsWith("respawn"))respawnFixture=new GameplayRespawnFixture(nativeRespawnCheck?"respawn-native":fixtureMode,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),deathExitConfirmed?"death_menu_exit":"respawn_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(!standalone)aimReader=new GameplayAimReader(directory.getParent(),wire,movement.surface(),save.id().toString(),worldBlocksMode,walkReadback::arrived);
                         if(nativeWalkingCheck)nativeWalkingFixture=new GameplayNativeWalkingFixture(movement,save,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"native_walking_check_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
                         if(chainSize==0&&(nativeTntCheck||fixtureMode.startsWith("tnt")))tntFixture=new GameplayTntFixture(nativeTntCombatCheck?"tnt-combat-native":nativeTntCheck?"tnt-native":fixtureMode,combat,blocks,movement,save,wire,directory.getParent(),proof->{fixtureResult=proof.deepCopy();requestStop(MinecraftClient.getInstance(),"tnt_fixture_complete",proof.get("result").getAsString().equals("passed")?null:proof.toString());});
@@ -960,7 +992,6 @@ public final class GameplaySession {
 
     private void updateCombat(MinecraftClient client){
         if(combat==null||stopping)return;
-        combat.terrain(movement.surface());
         var sample=nativeView.current();
         var ray=combatFixture!=null&&standalone?combatFixture.renderAim():sample==null?null:sample.aim();
         var block=ray==null?null:blocks.hoveredBlock(client,ray);
@@ -1088,7 +1119,14 @@ public final class GameplaySession {
                     }
                     continue;
                 }
-                if(respawn!=null&&respawn.waiting()){
+                if(deathExitConfirmed){
+                    // The button fires on mouse-down. Acknowledge its matching
+                    // release, without routing more clicks, movement or text.
+                    if(event.kind()==5&&event.code()==0){
+                        ui.apply(client,event);
+                        deathExitReleased=true;
+                    }
+                }else if(respawn!=null&&respawn.waiting()){
                     // The old player's releases still retire physical keys.
                     // Respawn must not carry a held direction into a new life.
                     if(event.kind()==2&&movement!=null&&GameplayMovementKeys.movement(event.code()))
@@ -1121,8 +1159,15 @@ public final class GameplaySession {
                 }
                 inputTiming.add(event.capturedUtcMs(),System.currentTimeMillis());
                 inputEvents++;
+                if(deathExitReleased)break;
             }
         }else audio.suspend(client);
+        // The regular end-of-tick pass also checks this with an empty queue.
+        // A held button, focus loss or a missing release must not block saving.
+        if(deathExitConfirmed&&!gate.waitingForConfirmRelease(deathExitAt,System.nanoTime())){
+            requestStop(client,"death_menu_exit",null);
+            return;
+        }
         input.acknowledge(new HudInputReader.Acknowledgement(gate.sequence(),System.currentTimeMillis(),1,
                 ui.inputMode(client.currentScreen),client.player.getInventory().selectedSlot));
     }
@@ -1647,6 +1692,8 @@ public final class GameplaySession {
         e.add("capture_to_client_dispatch",inputTiming.json());
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
+        e.addProperty("death_exit_confirmed",deathExitConfirmed);
+        if(deathExitConfirmed&&!standalone)e.addProperty("death_exit_release_seen",deathExitReleased);
         e.addProperty("focus_pauses",focusPauses);e.addProperty("focus_resumes",focusResumes);
         e.addProperty("focus_suspended",gate.suspended());
         e.addProperty("hud_toggles",hudToggles);e.addProperty("hud_hidden_frames",hiddenHudFrames);

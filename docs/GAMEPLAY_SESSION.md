@@ -734,6 +734,8 @@ Names ignore case. A duplicate name leaves the original position intact.
 | `/minecome mark home` | Save your position as `home`. |
 | `/minecome marks` | List the names in this save. |
 | `/minecome track home` | Show distance and direction while you travel. |
+| `/minecome death` | Show the block where you last died, with distance and direction. |
+| `/minecome death track` | Guide you back to that block without spending a saved waypoint. |
 | `/minecome untrack` | Hide the guide. The saved location remains. |
 | `/minecome visit home` | Teleport to the saved position if allowed. |
 | `/minecome unmark home` | Delete this name and stop tracking it. |
@@ -3117,6 +3119,26 @@ dimension stops the transfer.
 Dropped inventory remains vanilla. Collision stays installed until the integrated
 server finishes saving, so items left in captured terrain retain their positions
 across a normal shutdown. Uncaptured terrain still cannot support items.
+Click **Respawn** when you are ready. MineCome waits for the server and
+KCD2 to agree on the new player position before it returns control.
+
+To leave while dead, press **F8**, or click **Title Screen** and confirm
+after Minecraft's brief delay. Both save and stop the bridge. KCD2 stays
+open. If you choose **Respawn** on the confirmation screen instead,
+Minecraft brings you back into the same world. To resume after stopping,
+close the development game and run the same launcher again. The saved
+death screen accepts the mouse once you release all keys and buttons.
+
+To find your way back, use **`/minecome death track`**. The temporary
+guide shows distance, compass heading and how far to turn. Use
+`/minecome untrack` to hide it. Another death or restart clears this guide.
+The location stays in your Minecraft save, so you can start tracking again.
+Use `/minecome death` for a one-time reading, including the block coordinates.
+
+The coordinates refer to your last death in Minecraft. Items can scatter,
+be destroyed or despawn. The guide neither moves you nor changes how long
+the drops last. With `keepInventory` enabled you can still use the command,
+and the automatic reminder stays off.
 
 To request a larger starting capture in an ordinary session, append
 `-InitialTerrainRadius 1` to `Start-GameplaySession.ps1 -WorldBlocks`. It enables
@@ -3124,20 +3146,20 @@ Explore, samples eight neighboring tiles and retains each only after verified
 admission. The resulting area is 24m square when all tiles succeed. Steep or
 otherwise refused tiles stay unavailable; normal exploration limits still apply.
 
-Automatic checks, without manual key sequences:
+The following scripts use disposable saves. The first runs three Minecraft
+launches. The second checks immediate respawn followed by a reload. The last
+requires a loaded KCD2 development world and an installed WorldBlocks bundle.
 
 ```powershell
+& './scripts/Test-GameplayRecovery.ps1'
 & './scripts/Test-GameplayRespawn.ps1'
-# Connected counterpart: installed WorldBlocks bundle and already loaded KCD2 world
 & './scripts/Test-KcdRespawn.ps1' -BundleDirectory $bundle -InstanceDirectory $newTestInstance
 ```
 
-The standalone check passed death, drops, actual button input, paired replacement,
-walking, construction and two-launch persistence. The connected check additionally
-passed native relocation and compositor progress through the death screen, with
-all nine terrain tiles captured and acknowledged. These use scripted guest
-inputs; they do not claim new physical mouse acceptance. Full design/evidence and
-unsupported cases are in [respawn integration](RESPAWN_PLAN.md).
+The [recovery test instructions](RESPAWN_PLAN.md#automated-verification)
+also cover running all three stages with KCD2. That check follows the
+same dropped stack across restart, checks the pickup statistic and
+verifies the inventory after saving again.
 
 The sustained gameplay HUD accepts one session per KCD2 process. Restart KCD2
 normally before another session; the launcher now detects an already consumed

@@ -2128,11 +2128,21 @@ test('an aborted, failed or inexact arrival cannot emit an applied receipt',func
   eq(f:activeTimers(),0);eq(lifecycle_count(f),1)
  end
 end)
-test('distant command arrival tolerates only a brief previous head with the correct native camera',function()
+local function check_distant_head(phase,reopened)
  for _,fault in ipairs({'none','expired','unrelated','camera'})do
-  local f=travel_fixture();eq(life_pose(2,100,1.1,'depart',1),true);f:fire('tick',.11)
+  local f,seq,from
+  if reopened then
+   -- Loading a dead save moves the feet once before the Respawn click.
+   f=perspective_fixture();eq(f:beginPerspective(true),true);seq,from=1,-5
+  else
+   f=travel_fixture();seq,from=2,1.1
+  end
+  eq(life_pose(seq,100,from,phase=='respawn' and 'dead' or 'depart',1),true);f:fire('tick',.11)
+  eq(lifecycle_count(f),1);eq(f.writes,1);eq(f.position.x,from)
+  f:fire('tick',.01);eq(MineCome._gameplay_movement.active.resume_head,nil)
   local head=player.actor.GetHeadPos;local old=head();player.actor.GetHeadPos=function()return copy(old)end
-  eq(life_pose(3,200,8,'arrive',1,1.1),true);f:fire('tick',.01)
+  eq(life_pose(seq+1,200,8,phase,1,from),true);f:fire('tick',.01)
+  eq(lifecycle_count(f),2);eq(f.position.x,8)
   if fault=='unrelated' then old.y=old.y+1
   elseif fault=='camera' then System.GetViewCameraPos=function()return copy(old)end end
   f:fire('tick',fault=='expired' and .26 or .01)
@@ -2140,7 +2150,14 @@ test('distant command arrival tolerates only a brief previous head with the corr
    eq(MineCome.GameplayMovementCombatView(A).origin.x,8);player.actor.GetHeadPos=head;f:fire('tick',.01)
    eq(MineCome._gameplay_movement.active.resume_head,nil);f:finishPerspective()
   else f:lastReason(fault=='camera' and 'camera_unavailable' or 'head_camera_unavailable')end
-  eq(f:activeTimers(),0)
+  eq(f:activeTimers(),0);eq(f.writes,2);eq(f.camera_writes,0)
  end
+end
+test('distant command arrival tolerates only a brief previous head with the correct native camera',function()
+ check_distant_head('arrive',false)
+end)
+test('distant respawn uses the same bounded head check after a fresh death or reopening dead',function()
+ check_distant_head('respawn',false)
+ check_distant_head('respawn',true)
 end)
 print('PASS '..passed..' gameplay movement tests (simulated bindings)')

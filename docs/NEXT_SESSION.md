@@ -3,9 +3,19 @@
 ## Play and current test results
 
 Open Steam and run `Play-MineCome.cmd`. The installed development bundle
-is `runtime/hud-play-focus-20261230b`. No reinstall is needed on this PC.
+is `runtime/hud-play-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
+
+[Survival recovery](PROGRESS.md#survival-recovery-across-restarts)
+passed in three launches of Minecraft and three connected stages.
+`/minecome death track` points to the latest death block. The player
+walked back, picked up the three diamonds and kept them on reload.
+The KCD2 window accepted the confirmation menu and returned to walking.
+For a future regression, use one disposable recovery directory across
+all three stages. Verify remote blocks on the client after respawn.
+The loaded terrain can grow during a return walk, so compare each new
+tile with KCD2 and retain the previous terrain digest.
 
 [Focus, sound and projectile checks](PROGRESS.md#play-focus-sound-and-projectile-motion)
 passed in the development game. Switch back to KCD2 and release all keys

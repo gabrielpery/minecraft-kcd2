@@ -108,8 +108,8 @@ local function normal(s,p)
 end
 -- A distant saved position can move the native feet and first-person camera
 -- one callback before GetHeadPos follows (run 8f93688573494cf1bcd02fea3f8afc2d).
--- Bridge that old readback only after a verified first write or command
--- arrival. Use System's actual view and retire on convergence.
+-- Bridge that old readback only after a verified first write, command
+-- arrival or respawn. Use System's actual view and retire on convergence.
 local function settle_resume_head(s,p)
  local r=p and p.resume_head
  if not r then return end
@@ -1144,7 +1144,7 @@ function MineCome_GameplayMovementTick(data)
    local observed=write_feet(p,target)
    if not observed then return finish(p,'position_write_failed') end
    if p.allow_perspective and not p.camera_owned and p.requested_mode==0 and not posed_eye(p) then
-    if p.latest.first and (p.writes==0 or (p.lifecycle and p.lifecycle.phase=='arrive' and not p.lifecycle.acked and not p.resume_head))
+    if p.latest.first and (p.writes==0 or (p.lifecycle and relocation_origin[p.lifecycle.phase] and not p.lifecycle.acked and not p.resume_head))
        and distance(s.head_position,observed.position)>3 then
      p.resume_head={at=t,before=copy(s.head_position),offset=plus(s.camera,scale(s.position,-1))}
     elseif p.flight and p.segment.descend and observed.position.z<s.position.z then

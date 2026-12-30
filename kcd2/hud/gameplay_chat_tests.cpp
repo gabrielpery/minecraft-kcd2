@@ -332,6 +332,25 @@ void automatic_start(){
         check(!movement.update(true,1).down&&!world.update(true,1,1020).count,"holds are not repeated");
         check(movement.update(false,1).up==1&&world.update(false,1,1030).count==1,"ownership loss drains both");
     }
+    // A saved death screen must be clickable before the first world frame.
+    // Every mismatched or unobserved interval restarts neutral settling.
+    {
+        ui::GameplayStartup startup;
+        ui::MovementGate motion{127u,true};ui::GameplayWorldButtons clicks{ui::Profile::gameplay_chat};
+        auto pointer=[&](bool captured=true,unsigned ack=1,unsigned pixels=1,bool key=false,unsigned buttons=0,int wheel=0){
+            check(!ui::prime_gameplay_controls(motion,clicks,false,key,buttons,1000),"UI cannot pre-arm world controls");
+            return startup.pointer_ready(captured,ack,pixels,key,buttons,wheel);
+        };
+        check(!pointer()&&!pointer(false)&&!pointer(),"pending capture requires resettling");
+        check(!pointer(true,1,0)&&!pointer()&&!pointer(true,0,1)&&!pointer(),"stale UI or world pixels reset startup");
+        check(!pointer(true,2,1)&&!pointer()&&!pointer(true,0,0)&&!pointer(),"neither chat nor world can arm pointer");
+        check(!pointer(true,1,1,true)&&!pointer()&&!pointer(true,1,1,false,1)&&!pointer(),"held key or click blocks startup");
+        check(!pointer(true,1,1,false,0,-1)&&!pointer()&&pointer(),"wheel must settle before UI admission");
+        check(!motion.armed()&&!clicks.active(),"pointer admission leaves both world gates disarmed");
+        check(!motion.update(true,1).down&&!clicks.update(true,1,1001).count,"held click and step cannot leak from death UI");
+        check(!ui::prime_gameplay_controls(motion,clicks,true,0,0,1002)&&
+               ui::prime_gameplay_controls(motion,clicks,true,0,0,1003),"fresh world requires separate neutral samples");
+    }
     s::ModeGate mode;
     ui::MovementGate movement{127u,true};ui::GameplayWorldButtons world{ui::Profile::gameplay_chat};
     for(unsigned i=0;i<5;++i){

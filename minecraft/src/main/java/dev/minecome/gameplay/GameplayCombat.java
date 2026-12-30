@@ -378,6 +378,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     public boolean cleanupComplete(){return closing&&serverClosed&&workerClosed;}
     public JsonObject evidence(MinecraftClient c){
         var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("riptide_attempts",spinAttempts);j.addProperty("riptide_hits",spinHits);if(lastSpin!=null)j.add("last_spin",lastSpin);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
+        if(surface instanceof GameplayTerrain coverage)j.addProperty("terrain_generation",coverage.generation());
         j.add("projectiles",projectiles.evidence());
         j.add("blasts",blasts.evidence());
         j.addProperty("host_wake_signals",workerSignals);

@@ -350,10 +350,13 @@ public final class HudInputTests {
         rejects(() -> gate.apply(key(3, 2, 0x31), NOW), "unmatched key up");
         gate.apply(event(3, NOW, 4, 0, 0.25f, 0.75f, 0), NOW);
         check(gate.heldButtonCount() == 1, "mouse button owned");
+        check(gate.waitingForConfirmRelease(0,0)&&gate.waitingForConfirmRelease(0,249_999_999L),"wait for delayed confirmation release");
+        check(!gate.waitingForConfirmRelease(0,250_000_000L)&&!gate.waitingForConfirmRelease(2,1),"bounded save on held button");
         rejects(() -> gate.apply(event(4, NOW, 4, 0, 0.25f, 0.75f, 0), NOW), "duplicate button down");
         rejects(() -> gate.apply(event(4, NOW, 5, 1, 0.25f, 0.75f, 0), NOW), "unmatched other button up");
         gate.apply(event(4, NOW, 5, 0, 0.25f, 0.75f, 0), NOW);
         check(gate.heldButtonCount() == 0 && gate.sequence() == 4, "matched mouse release");
+        check(!gate.waitingForConfirmRelease(0,1),"finish immediately after confirmation release");
         gate.apply(event(5, NOW, 3, 0, 0.5f, 0.5f, 0), NOW);
         gate.apply(event(6, NOW, 6, 0, 0.5f, 0.5f, -1), NOW);
         check(gate.sequence() == 6 && gate.heldKeyCount() == 0 && gate.heldButtonCount() == 0,
@@ -431,10 +434,12 @@ public final class HudInputTests {
         rejects(()->gate.apply(event(1,NOW-251,focus,0,0,0,0),NOW),"stale focus");
         gate.apply(key(1,1,'W'),NOW);
         gate.apply(key(2,7,1),NOW);
+        check(!gate.waitingForConfirmRelease(0,1),"world buttons never defer menu exit");
         gate.apply(key(3,4,0),NOW);
         gate.apply(key(4,10,8),NOW);
         gate.apply(key(5,focus,0),NOW);
         check(gate.suspended()&&gate.sequence()==5&&gate.heldKeyCount()==0&&gate.heldButtonCount()==0,"loss clears all key families");
+        check(!gate.waitingForConfirmRelease(0,1),"focus loss ends release wait");
         rejects(()->gate.apply(key(6,1,'W'),NOW),"background key");
         rejects(()->gate.apply(key(6,9,'X'),NOW),"background text");
         rejects(()->gate.apply(key(6,7,1),NOW),"background shot");

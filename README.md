@@ -37,6 +37,8 @@ generator. New Survival worlds also have [mineral outcrops](docs/GAMEPLAY_SESSIO
 Use `/minecome survey` to locate ore. Explore diagonally to find
 [sand and gravel](docs/GAMEPLAY_SESSION.md#sand-and-gravel-deposits).
 Use `/minecome survey gravel` to point to a loaded gravel block.
+After respawning, use [`/minecome death track`](docs/GAMEPLAY_SESSION.md#death-and-respawn)
+to follow the HUD guide back to your last death. Drops can scatter or disappear.
 Ordinary Play starts new worlds in Creative. To change mode
 within either save, use `/gamemode survival` or `/gamemode creative`.
 
@@ -423,13 +425,13 @@ Automated save/reload and connected KCD2 checks passed storage, retrieval and
 contents drops; the existing furnace regression also passes.
 See [storage controls and automation](docs/GAMEPLAY_SESSION.md#storage-barrels).
 
-Minecraft death and the real Respawn button now have an explicit player/host
-handoff. Automated Minecraft checks pass death drops, safe captured respawn,
-continued walking, retained construction, and save/reopen with the same dropped
-item entity. Terrain collision now stays active through the final world save.
-A connected KCD2 check also passes the death screen, acknowledged relocation and
-walking afterward, with native composition and scripted guest button input.
-See [death and respawn](docs/GAMEPLAY_SESSION.md#death-and-respawn) for scope and checks.
+You can stop on Minecraft's death screen and reopen the same save later.
+Click **Respawn** when you're ready, then use `/minecome death track` for
+directions. The guide points to where you died. It can't recover destroyed
+or expired drops. The [connected recovery check](docs/PROGRESS.md#survival-recovery-across-restarts)
+verified the same dropped stack before and after restarting, walking back,
+picking it up and reopening the world with no duplicates.
+See [death and respawn](docs/GAMEPLAY_SESSION.md#death-and-respawn) for controls and limits.
 
 ## Player, camera and HUD
 

@@ -1558,16 +1558,24 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         if(service->input_request.load(std::memory_order_acquire)!=0)return;
         // Nothing has been forwarded yet. A missed observation still has to
         // drain, but cannot generate a synthetic movement, release or click.
-        bool ready=step==ui::KeyboardGate::Step::active&&!state.transition&&
-            peer->ack.screen==0&&state.uploaded_screen==0&&state.gameplay_keyboard_leased&&
-            state.selective_lease.allows(mouse::Mode::buttons);
-        if(state.observation_recovery.pending()){
-            std::uint32_t x=0,y=0;std::int16_t wheel=0;
+        bool captured=step==ui::KeyboardGate::Step::active&&!state.transition&&state.gameplay_keyboard_leased;
+        std::int16_t wheel=0;
+        if(state.observation_recovery.pending()||peer->ack.screen==1){
+            std::uint32_t x=0,y=0;
             runtime->get_mouse_cursor_position(&x,&y,&wheel);
-            state.observation_recovery.update(gate_controls,mouse_buttons,wheel);
-            ready=false;
         }
-        if(ui::prime_gameplay_controls(state.movement,state.world_buttons,ready,gate_controls,mouse_buttons,utc)){
+        if(state.observation_recovery.pending()){
+            state.observation_recovery.update(gate_controls,mouse_buttons,wheel);
+            captured=false;
+        }
+        const bool pointer=state.startup.pointer_ready(
+            captured&&sample.complete&&state.selective_lease.allows(mouse::Mode::full),
+            peer->ack.screen,state.uploaded_screen,
+            gate_controls||(peer->ack.screen==1&&std::any_of(chat_keys.begin(),chat_keys.end(),[](auto key){return key!=0;})),
+            mouse_buttons,wheel);
+        const bool world=captured&&peer->ack.screen==0&&state.uploaded_screen==0&&
+            state.selective_lease.allows(mouse::Mode::buttons);
+        if(ui::prime_gameplay_controls(state.movement,state.world_buttons,world,gate_controls,mouse_buttons,utc)||pointer){
             unsigned request=0;
             service->input_request.compare_exchange_strong(request,1,std::memory_order_acq_rel);
         }
