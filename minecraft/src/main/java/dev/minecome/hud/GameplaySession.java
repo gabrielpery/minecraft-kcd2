@@ -973,6 +973,7 @@ public final class GameplaySession {
         // Recycle only when publication has exclusive ownership of the raw readback.
         if(combatFixture!=null)captureObservers.add(combatFixture::captured);
         if(nativeCombatFixture!=null)captureObservers.add(nativeCombatFixture::captured);
+        if(nativeElytraCheck&&elytraFixture!=null&&elytraFixture.sampleRocket())captureObservers.add(elytraFixture::captured);
         if(incomingCombatFixture!=null)captureObservers.add(incomingCombatFixture::captured);
         if(respawnFixture!=null)captureObservers.add(respawnFixture::captured);
         if(tntFixture!=null)captureObservers.add(tntFixture::captured);
@@ -1544,6 +1545,7 @@ public final class GameplaySession {
         if(nativeWalkingFixture!=null){var stage=nativeWalkingFixture.captureStage();if(stage!=null){meta.addProperty("native_walking_stage",stage);meta.add("native_walking_motion",nativeWalkingFixture.captureState(client));}}
         if(combatFixture!=null){var stage=combatFixture.captureStage();if(stage!=null)meta.addProperty("combat_fixture_stage",stage);}
         if(nativeCombatFixture!=null){var stage=nativeCombatFixture.captureStage();if(stage!=null)meta.addProperty("native_combat_stage",stage);}
+        if(nativeElytraCheck&&elytraFixture!=null&&handFrameRendered)elytraFixture.markRocketFrame(client,meta);
         if(incomingCombatFixture!=null){var stage=incomingCombatFixture.captureStage();if(stage!=null)meta.addProperty("incoming_combat_stage",stage);}
         if(respawnFixture!=null){var stage=respawnFixture.captureStage();if(stage!=null)meta.addProperty("respawn_fixture_stage",stage);}
         if(tntFixture!=null){var stage=tntFixture.captureStage();if(stage!=null)meta.addProperty("tnt_fixture_stage",stage);}

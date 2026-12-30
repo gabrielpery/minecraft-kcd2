@@ -1,5 +1,30 @@
 # MineCome progress — 2026-12-30
 
+## Offhand flight with sound
+
+The development KCD2 session and Minecraft ran together with an iron
+sword in the main hand and three fireworks in the other. After a glide
+and inventory hold, the test supplied a use press, a duplicate down
+event and release. The server counted one use. Two rockets remained.
+The player travelled 32.74 m horizontally through the boost.
+
+The active renderer recorded 14 hand passes during the swing. Red
+pixels on the rocket side of the 1280×720 first-person HUD moved
+371 px and returned to their starting position. KCD2 advanced both
+composition and reprojection by 1,136 frames over the glide window.
+The camera matched the 0.4 m eye and restored on shutdown. This
+measures the HUD readback and renderer progress separately.
+
+Minecraft submitted one Elytra loop and one firework launch. Windows
+recorded 810 nonzero peaks across 1,492 samples of that Java process.
+Music and record submissions stayed at zero. The test rejected
+modified evidence for a static hand, wrong hand, no return, duplicate
+launch, disabled effects and two rockets consumed.
+
+The live check uses `Test-KcdElytra.ps1 -OffhandElytra`, scripted guest
+actions and a disposable world. The run ID is
+`d4812109f9b0408aa4c72f3f98c77f2f`.
+
 ## Multishot and hand changes
 
 ### Three simultaneous arrows against KCD2 scenery

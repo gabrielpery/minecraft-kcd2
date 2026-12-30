@@ -24,6 +24,7 @@ public final class GameplayAudio {
     private final boolean enabled;
     private final long[] submissions=new long[SoundCategory.values().length];
     private boolean armed,inventory;
+    private long elytraLoops,fireworkLaunches;
     private boolean listenerSilent;
     private long focusMutes,focusRestores;
     private ClientPlayerEntity player;
@@ -50,7 +51,11 @@ public final class GameplayAudio {
     public static void submitted(SoundInstance sound){
         if(!MANAGED)return;
         var audio=GameplaySession.audio();
-        if(audio!=null&&audio.armed)audio.submissions[sound.getCategory().ordinal()]++;
+        if(audio==null||!audio.armed)return;
+        audio.submissions[sound.getCategory().ordinal()]++;
+        // Count the real mixer submissions, including any duplicate launches.
+        if(SoundEvents.ITEM_ELYTRA_FLYING.getId().equals(sound.getId()))audio.elytraLoops++;
+        if(SoundEvents.ENTITY_FIREWORK_ROCKET_LAUNCH.getId().equals(sound.getId()))audio.fireworkLaunches++;
     }
 
     // Entity.move (677-725) advances this counter at 0.6 times horizontal
@@ -145,6 +150,8 @@ public final class GameplayAudio {
         result.addProperty("terrain_step_requests",terrainSteps);
         result.addProperty("inventory_cue_requests",inventoryCues);
         result.addProperty("effects_requested",requested);
+        result.addProperty("elytra_loops_submitted",elytraLoops);
+        result.addProperty("firework_launches_submitted",fireworkLaunches);
         var counts=new JsonObject();
         for(var category:SoundCategory.values())counts.addProperty(category.getName(),submissions[category.ordinal()]);
         result.add("sources_submitted",counts);

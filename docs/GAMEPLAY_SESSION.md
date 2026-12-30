@@ -2171,8 +2171,21 @@ $guest = Join-Path $PWD ('runtime/gameplay/flight-check-' + [guid]::NewGuid().To
 & ./scripts/Test-KcdElytra.ps1 -ScriptedWorld -BundleDirectory $bundle -InstanceDirectory $guest
 ```
 
-See [Play verification](PROGRESS.md#play-controls-terrain-and-redstone)
-for the measured distance and limits.
+For [the offhand check with the native HUD and sound](PROGRESS.md#offhand-flight-with-sound),
+start a fresh KCD2 development process. Keep it in the foreground with
+the camera level and controls released. This check enables gameplay
+effects and follows an offhand rocket next to a main-hand sword. It uses
+the regular first-person renderer and measures the rocket's position
+in the HUD readback before, during and after the boost.
+
+```powershell
+$guest = Join-Path $PWD ('runtime/gameplay/rocket-check-' + [guid]::NewGuid().ToString('N'))
+& ./scripts/Test-KcdElytra.ps1 -OffhandElytra -BundleDirectory $bundle -InstanceDirectory $guest
+```
+
+Omitting both switches keeps the unboosted HUD comparison. Use
+`-VerifyEvidenceDirectory` on a previously saved evidence folder to
+check a receipt without starting either game.
 
 ## Automatic sustained movement check
 
@@ -3445,6 +3458,8 @@ the projectile, acceleration, durability and Survival inventory changes.
 `scripts/Test-GameplayElytra.ps1 -Offhand` checks a Survival glide with
 an iron sword, a repeated press, an inventory pause, a natural landing and
 a grounded click. The regular check still exercises the main hand.
+The [two-game check](#elytra-flight) covers the boost, sound, native
+camera and saved glide with a main-hand sword.
 
 ## Crossbow rockets
 

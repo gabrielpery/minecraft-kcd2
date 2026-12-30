@@ -260,11 +260,12 @@ test profile retains its 18 m ceiling. Some KCD2 objects still lack collision.
 
 [Elytra flight](docs/GAMEPLAY_SESSION.md#elytra-flight) now uses vanilla glide,
 mouse steering and right-click rocket boosting in the same Play profile.
-Accepted boosts swing the hand that used the rocket. The offhand check runs
-in Minecraft. The coupled KCD2 check verified gliding, the lowered camera,
-a main-hand boost, inventory hold and resume, continued HUD rendering and
-a saved glide. Terrain and height limits still apply. Rocket-assisted landings
-and third-person glide visuals still need KCD2 checks.
+Accepted boosts swing the hand that used the rocket. Two-game tests covered
+both hands. In the [offhand check](docs/PROGRESS.md#offhand-flight-with-sound),
+the rocket visibly moved in Minecraft's HUD layer and returned to rest.
+KCD2 followed the lowered camera and continued drawing the HUD. The check
+also verified the flight and launch sounds. Terrain and height limits still
+apply. Rocket-assisted landings and third-person gliding still need KCD2 checks.
 
 ## Building and survival
 

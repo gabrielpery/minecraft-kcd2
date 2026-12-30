@@ -148,8 +148,10 @@ passed on sloping ground in standalone Minecraft. Run
 `Test-KcdTnt.ps1 -ScriptedWorld` on a fresh instance and a level KCD2
 view to check the connected camera without desktop input.
 
-[Offhand rocket boosts](GAMEPLAY_SESSION.md#offhand-flight-boosts) passed
-in standalone Survival with a main-hand sword, including landing.
+[Offhand rocket boosts](PROGRESS.md#offhand-flight-with-sound) passed in
+both games. `Test-KcdElytra.ps1 -OffhandElytra` measures visible swing
+motion, audio, consumption and the KCD2 camera. Standalone Survival also
+covered landing.
 
 [Nearby static scenery](GAMEPLAY_SESSION.md#nearby-static-scenery) is on
 in interactive Play. Both Minecraft owners passed the synthetic wall test.
@@ -455,12 +457,10 @@ Java/script changes without reinstall. Tests used separate owned worlds; the
 user's Play save was untouched. Native per-process session guard still requires
 normal restart between connected checks; do not bypass it.
 
-Next: extend the same automated native Elytra check to a controlled rocket boost,
-landing and third-person Steve image, then move to the next missing gameplay
-system. Avoid another manual countdown cycle. Full native walls/roofs/branches
-collision, unrestricted flight range and offhand Elytra boosts are
-not established. Long-flight feel/third-person appearance remain separate from the
-passed coupled first-person glide evidence. Preserve the completed barrel and
+Updated 30 December. Main-hand and offhand rocket boosts passed. A
+rocket-assisted landing and a third-person glide remain separate checks.
+Full native walls, roofs and branch collision and unrestricted flight
+remain unverified. Preserve the completed barrel and
 crossbow milestones below.
 
 ## Prior checkpoint: persistent storage barrels verified

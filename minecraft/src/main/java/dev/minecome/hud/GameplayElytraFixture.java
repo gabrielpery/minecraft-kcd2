@@ -30,6 +30,7 @@ public final class GameplayElytraFixture {
     private int rocketSwingFrames;
     private float rocketSwingProgress;
     private boolean offhandIssued;
+    private final JsonArray rocketPixels=new JsonArray();
     private final long created=System.nanoTime();
     private final JsonObject expected;
     private final Path witness;
@@ -67,7 +68,8 @@ public final class GameplayElytraFixture {
     public GameplayElytraFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,HudInputProtocol.Identity identity,
                                  Path directory,Consumer<JsonObject> completed)throws IOException {
         nativeMode=mode.equals("elytra-native");
-        rocketHand=mode.equals("elytra-offhand")?Hand.OFF_HAND:Hand.MAIN_HAND;
+        boolean offhand=mode.equals("elytra-offhand")||nativeMode&&Boolean.getBoolean("minecome.gameplayOffhandElytra");
+        rocketHand=offhand?Hand.OFF_HAND:Hand.MAIN_HAND;
         if(!Set.of("elytra","elytra-offhand","elytra-save","elytra-resume","elytra-native").contains(mode)||(nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayElytraCheck"):!Boolean.getBoolean("minecome.gameplayStandalone"))
                 ||!Boolean.getBoolean("minecome.gameplayFlight")||!Boolean.getBoolean("minecome.gameplayChat"))
             throw new IllegalArgumentException("Explicit standalone Elytra/flight/chat fixture required");
@@ -121,6 +123,8 @@ public final class GameplayElytraFixture {
             if(c.player.isFallFlying()&&s.gliding())glideTicks++;
             if(s.health()<=0)throw new IllegalStateException("Elytra fixture player died");
             maxAltitude=Math.max(maxAltitude,s.position().y-groundY);stageTicks++;
+            if(offhandIssued&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
+                throw new IllegalStateException("Offhand boost changed the main hand");
             if(nativeMode)runNative(c,s,now);else if(expected==null)run(c,s,now);else resume(c,s,now);
         }catch(Exception e){complete(c,false,e.toString());}
     }
@@ -150,25 +154,72 @@ public final class GameplayElytraFixture {
             rocketSwingProgress=Math.max(rocketSwingProgress,progress);
         }
     }
+    boolean sampleRocket(){return nativeMode&&rocketHand==Hand.OFF_HAND;}
+
+    // Sample the existing HUD readback only in the isolated offhand test.
+    // A hand pass alone does not establish that the visible item actually moved.
+    void markRocketFrame(MinecraftClient c,JsonObject meta){
+        if(!sampleRocket()||finished||closing||c.currentScreen!=null||c.player==null||c.player!=player||
+                !c.player.isFallFlying()||!c.player.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET))return;
+        boolean swing=stage==9&&c.player.handSwinging&&c.player.preferredHand==rocketHand
+                &&c.player.handSwingProgress>0&&c.player.handSwingProgress<1;
+        String phase=swing?"swing":stage==8&&stageTicks>=4?"before":stage==9&&stageTicks>=15?"after":null;
+        if(phase==null||rocketPixels.size()>=90)return;
+        meta.addProperty("rocket_phase",phase);
+        meta.addProperty("rocket_progress",swing?c.player.handSwingProgress:0);
+        meta.addProperty("rocket_left",c.player.getMainArm()==net.minecraft.util.Arm.RIGHT);
+    }
+    void captured(HudReadback.Completed frame){
+        if(closing||finished||rocketPixels.size()>=90)return;
+        var meta=frame.description().readOnly();
+        if(!meta.has("rocket_phase"))return;
+        int w=frame.width(),h=frame.height();
+        var layers=frame.layersBottomUp();
+        HudLayerPixels.require(layers,w,h);
+        // The isolated world has an iron sword on the other side and no
+        // effects. Exclude the centre reticle, hotbar, hearts and chat.
+        boolean left=meta.get("rocket_left").getAsBoolean();
+        int start=left?0:w*52/100,end=left?w*48/100:w;
+        long sx=0,sy=0,count=0;
+        for(int y=h/5;y<h*4/5;y++){
+            for(int x=start,i=(y*w+x)*4;x<end;x++,i+=4){
+                int r=layers[i]&255;
+                if((layers[i+3]&255)<128||r<45||r*2<(layers[i+1]&255)*3||r*2<(layers[i+2]&255)*3)continue;
+                count++;sx+=x;sy+=h-1-y;
+            }
+        }
+        var p=new JsonObject();
+        p.addProperty("frame",frame.id());p.add("phase",meta.get("rocket_phase"));p.add("progress",meta.get("rocket_progress"));
+        p.addProperty("red_pixels",count);p.addProperty("left",left);p.addProperty("width",w);p.addProperty("height",h);
+        if(count>0){p.addProperty("x",(double)sx/count);p.addProperty("y",(double)sy/count);}
+        rocketPixels.add(p);
+    }
+
+    private void equipHands(MinecraftClient c,long now){
+        command(c,rocketHand==Hand.OFF_HAND?"item replace entity @s weapon.mainhand with minecraft:iron_sword":
+                "item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
+    }
+    private boolean readyForTakeoff(MinecraftClient c,State s){
+        if(rocketHand==Hand.OFF_HAND&&!offhandIssued){
+            stageTicks=0;
+            if(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD))return false;
+            command(c,"item replace entity @s weapon.offhand with minecraft:firework_rocket 3");
+            offhandIssued=true;return false;
+        }
+        var stack=c.player.getStackInHand(rocketHand);
+        if(s.rockets()!=3||!stack.isOf(Items.FIREWORK_ROCKET)||stack.getCount()!=3){stageTicks=0;return false;}
+        return true;
+    }
     private void run(MinecraftClient c,State s,long now){
-        if(offhandIssued&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
-            throw new IllegalStateException("Offhand boost changed the main hand");
         switch(stage){
         case 0 -> {command(c,"item replace entity @s armor.chest with minecraft:elytra");next(now);}
         case 1 -> {
             if(s.at()<=stageAt||!s.elytra()||!c.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA)||!s.grounded())return;
             if(!"creative".equals(s.mode()))throw new IllegalStateException("Fixture did not begin in Creative");point("equipped",s);
-            command(c,rocketHand==Hand.OFF_HAND?"item replace entity @s weapon.mainhand with minecraft:iron_sword":
-                    "item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
+            equipHands(c,now);
         }
         case 2 -> {
-            if(rocketHand==Hand.OFF_HAND&&!offhandIssued){
-                stageTicks=0;
-                if(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD))return;
-                command(c,"item replace entity @s weapon.offhand with minecraft:firework_rocket 3");
-                offhandIssued=true;return;
-            }
-            if(s.rockets()!=3||!c.player.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)||c.player.getStackInHand(rocketHand).getCount()!=3){stageTicks=0;return;}
+            if(!readyForTakeoff(c,s))return;
             keys(c,stageTicks<=2||stageTicks>=5&&stageTicks<=6?new int[]{0x20}:new int[0]);
             if(stageTicks>=10&&s.flying()&&c.player.getAbilities().flying){takeoffVerified=true;next(now);}
         }
@@ -281,10 +332,10 @@ public final class GameplayElytraFixture {
             if(Math.abs(s.eyeHeight()-1.62)>.001)return;
             if(nativeStandingTick<0){point("native_standing",s);nativeStandingTick=s.tick();}
             if(s.tick()-nativeStandingTick<10)return;
-            point("native_equipped",s);command(c,"item replace entity @s weapon.mainhand with minecraft:firework_rocket 3");next(now);
+            point("native_equipped",s);equipHands(c,now);
         }
         case 2 -> {
-            if(s.rockets()!=3||!c.player.getMainHandStack().isOf(Items.FIREWORK_ROCKET)||c.player.getMainHandStack().getCount()!=3){stageTicks=0;return;}
+            if(!readyForTakeoff(c,s))return;
             keys(c,stageTicks<=2||stageTicks>=5&&stageTicks<=6?new int[]{0x20}:new int[0]);
             if(stageTicks>=10&&s.flying()&&c.player.getAbilities().flying){takeoffVerified=true;next(now);}
         }
@@ -335,11 +386,10 @@ public final class GameplayElytraFixture {
             if(stageTicks>=10){
                 if(s.position().distanceTo(baseline)<.08)throw new IllegalStateException("Native glide did not resume after inventory");
                 resumedVerified=true;point("native_resumed",s);
-                if(Boolean.getBoolean("minecome.gameplayScriptedWorld")){
-                    if(s.rockets()!=3||!c.player.getMainHandStack().isOf(Items.FIREWORK_ROCKET))
+                if(Boolean.getBoolean("minecome.gameplayScriptedWorld")||offhandIssued){
+                    if(s.rockets()!=3||!c.player.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET))
                         throw new IllegalStateException("Native glide rocket stack changed before use");
-                    // A real right click and the original item/stat trackers.
-                    // Keep the native mouse-controlled comparison unboosted.
+                    // The default comparison remains an unboosted glide.
                     baseline=s.position();nativeBoostTick=s.tick();
                     rocketBaseline=s.rockets();rocketUseBaseline=s.rocketUses();
                     boost(c);next(now);
@@ -349,7 +399,7 @@ public final class GameplayElytraFixture {
         case 9 -> {
             requireGlide(c,s);
             if(!rocketVerified&&s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1
-                    &&c.player.getMainHandStack().getCount()==s.rockets()
+                    &&c.player.getStackInHand(rocketHand).getCount()==s.rockets()
                     &&c.player.getVelocity().horizontalLength()>.7&&horizontal(baseline,s.position())>2){
                 rocketVerified=true;point("rocket_boost",s);
             }
@@ -435,6 +485,7 @@ public final class GameplayElytraFixture {
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_elytra_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);
         j.addProperty("rocket_swing_hand",rocketHand.name());j.addProperty("rocket_swing_frames",rocketSwingFrames);
         j.addProperty("rocket_swing_progress",rocketSwingProgress);
+        if(sampleRocket())j.add("rocket_pixels",rocketPixels.deepCopy());
         j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",!nativeMode);j.addProperty("live_kcd_connected",nativeMode);j.addProperty("native_camera_preserved",nativeMode);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("ability_writes_used",false);j.addProperty("position_writes_used",false);j.addProperty("glide_flag_writes_used",false);
         j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("stage_ticks",stageTicks);j.addProperty("text_events",textEvents);j.addProperty("glide_ticks",glideTicks);j.addProperty("inventory_ticks",inventoryTicks);j.addProperty("scripted_view_writes",viewWrites);j.addProperty("native_elytra_started_utc_ms",nativeStartedUtc);j.addProperty("native_elytra_completed_utc_ms",nativeCompletedUtc);j.addProperty("max_altitude",maxAltitude);
         j.addProperty("creative_takeoff_verified",takeoffVerified);j.addProperty("glide_verified",glideVerified);j.addProperty("steering_verified",steeringVerified);j.addProperty("glide_pose_verified",poseVerified);j.addProperty("inventory_hold_verified",inventoryVerified);j.addProperty("glide_resumed_verified",resumedVerified);j.addProperty("landing_verified",landingVerified);j.addProperty("walking_after_landing_verified",walkingVerified);j.addProperty("missing_elytra_rejected",noEquipmentVerified);j.addProperty("rocket_boost_verified",rocketVerified);j.addProperty("ground_rocket_rejected",groundRocketRejected);j.addProperty("gliding_save_verified",glidingSaveVerified);j.addProperty("resume_verified",resumeVerified);j.add("blocks",blocks.evidence(c));

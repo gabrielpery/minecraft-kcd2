@@ -2,14 +2,14 @@
 [CmdletBinding(DefaultParameterSetName='Live')]
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
- [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[string]$JavaHome='C:/Program Files/Java/jdk-24')
+ [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[Parameter(ParameterSetName='Live')][switch]$OffhandElytra,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native Elytra check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -OffhandElytra:$OffhandElytra -GameplaySounds:$OffhandElytra -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -60,17 +60,16 @@ if($view.run -cne $s.run -or $view.event -cne 'view' -or $view.result -cne 'samp
  [Math]::Abs($view.camera.z-$view.eye.z) -gt .03 -or [Math]::Abs($view.camera.x-$view.eye.x) -gt .03 -or [Math]::Abs($view.camera.y-$view.eye.y) -gt .03){throw 'Native readback did not acknowledge the Minecraft glide eye.'}
 $start=[long]$f.native_elytra_started_utc_ms;$end=[long]$f.native_elytra_completed_utc_ms
 if($start -le 0 -or $end-$start -lt 11000 -or $end-$start -gt 120000){throw 'Native Elytra dwell is missing or outside its bounded duration.'}
-if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
- if(!$s.scripted_world -or !$s.new_world -or $s.input_connected -or $s.input_armed_seen -or
-    $s.input_events_applied -ne 0 -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
-     throw 'Expected a new scripted world without native input.'
- }
- if($ScriptedWorld -or $f.rocket_boost_verified){
+$isOffhand=$native.PSObject.Properties['offhand_elytra'] -and $native.offhand_elytra
+if(!$VerifyEvidenceDirectory -and $isOffhand -ne [bool]$OffhandElytra){throw 'Unexpected rocket hand selection.'}
+if($ScriptedWorld -or $isOffhand -or $f.rocket_boost_verified){
+    $expectedHand=if($isOffhand){'OFF_HAND'}else{'MAIN_HAND'}
     $use=$s.blocks.rocket_use
-    if(!$VerifyEvidenceDirectory -or $f.PSObject.Properties['rocket_swing_frames']){
-       if(!$s.hands_enabled -or $f.rocket_swing_hand -cne 'MAIN_HAND' -or $f.rocket_swing_frames -lt 1 -or
-          $f.rocket_swing_frames -gt $s.hand_render_passes -or $f.rocket_swing_progress -le 0 -or $f.rocket_swing_progress -ge 1){
-           throw 'Live Elytra boost did not animate the held rocket in a first-person hand pass.'
+    if(!$VerifyEvidenceDirectory -or $isOffhand -or $f.PSObject.Properties['rocket_swing_frames']){
+       if(!$s.hands_enabled -or $f.rocket_swing_hand -cne $expectedHand -or $f.rocket_swing_frames -lt 1 -or
+          $f.rocket_swing_frames -gt $s.hand_render_passes -or $f.rocket_swing_progress -le 0 -or $f.rocket_swing_progress -ge 1 -or
+          $use.offhand_uses -ne [int]$isOffhand){
+           throw 'Live Elytra boost did not animate the held rocket in the correct first-person hand pass.'
        }
     }
     $before=$f.points.native_resumed
@@ -80,6 +79,40 @@ if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
        $use.attempts -ne 1 -or $use.accepted -ne 1 -or $use.rejected -or $use.direct_velocity_or_stack_writes -or !$use.controls_released -or
        $before.rockets -ne 3 -or $after.rockets -ne 2 -or $after.rocket_uses -ne ($before.rocket_uses+1) -or
        $use.server_count -ne 2 -or $use.server_uses -ne $after.rocket_uses -or $travel -lt 9){throw 'Native Elytra boost lacks vanilla use, consumption or travel.'}
+}
+$shift=0
+if($isOffhand){
+ if($s.scripted_world -or !$s.new_world -or !$s.input_armed_seen -or
+    '/item replace entity @s weapon.mainhand with minecraft:iron_sword' -cnotin @($f.submitted_commands) -or
+    '/item replace entity @s weapon.offhand with minecraft:firework_rocket 3' -cnotin @($f.submitted_commands)){
+    throw 'Expected a new composited flight with a sword in the main hand and three offhand rockets.'
+ }
+ $audio=$s.audio
+ if(!$audio.effects_enabled -or $audio.elytra_loops_submitted -lt 1 -or $audio.firework_launches_submitted -ne 1 -or
+    $audio.sources_submitted.music -or $audio.sources_submitted.record -or $audio.listener_silent){
+    throw 'Expected vanilla glide audio and one firework launch on the active effects channel.'
+ }
+ $visible=@($f.rocket_pixels|Where-Object red_pixels -ge 32)
+ $rest=@($visible|Where-Object phase -ceq 'before'|Select-Object -Last 1)
+ $swing=@($visible|Where-Object {$_.phase -ceq 'swing' -and $_.progress -gt 0 -and $_.progress -lt 1})
+ $return=@($visible|Where-Object phase -ceq 'after'|Select-Object -Last 1)
+ if(!$rest.Count -or !$swing.Count -or !$return.Count){throw 'Missing visible offhand rocket samples before, during or after the swing.'}
+ $a=$rest[0];$z=$return[0]
+ foreach($mid in $swing){
+    if($a.frame -ge $mid.frame -or $mid.frame -ge $z.frame -or $mid.left -ne $a.left -or $z.left -ne $a.left -or
+       $a.width -ne $mid.width -or $a.width -ne $z.width -or $a.height -ne $mid.height -or $a.height -ne $z.height){
+       throw 'Inconsistent rocket readback order or geometry.'
+    }
+    $out=[math]::Sqrt([math]::Pow($mid.x-$a.x,2)+[math]::Pow($mid.y-$a.y,2))
+    $back=[math]::Sqrt([math]::Pow($mid.x-$z.x,2)+[math]::Pow($mid.y-$z.y,2))
+    $shift=[math]::Max([double]$shift,[math]::Min($out,$back))
+ }
+ if($shift -lt .02*$a.height){throw 'Offhand rocket stayed still in the gameplay HUD layer.'}
+}
+if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
+ if(!$s.scripted_world -or !$s.new_world -or $s.input_connected -or $s.input_armed_seen -or
+    $s.input_events_applied -ne 0 -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
+     throw 'Expected a new scripted world without native input.'
  }
  Write-Output "KCD_ELYTRA_SCRIPTED_PASS evidence=$saved input=false composition_unverified=true boost=$($f.rocket_boost_verified)"
  return
@@ -111,8 +144,9 @@ if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did
  fixture_camera_writes_used=$false;ability_writes_used=$false;position_writes_used=$false;glide_flag_writes_used=$false;
  native_glide_eye_height=($view.eye.z-$view.player.z);minecraft_glide_ticks=$f.glide_ticks;minecraft_glide_displacement=$displacement;
  inventory_hold_verified=$true;glide_resumed_verified=$true;gliding_checkpoint_saved=$true;steve_pose_visually_verified=$false;
+ offhand_elytra=[bool]$isOffhand;rocket_motion_pixels=[math]::Round($shift,1);rocket_boost_verified=[bool]$f.rocket_boost_verified;
  native_composited_during_elytra=$composited;native_reprojected_during_elytra=$reprojected;native_depth_samples=$depthSamples;
  native_log_sha256=(Get-FileHash -LiteralPath $nativeLog).Hash.ToLowerInvariant();normal_client_exit=$native.normal_client_exit;
  camera_restored=$hostProof.Terminal.camera_restored;body_restored=$hostProof.Terminal.body_restore_dispatched}|
  ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $saved 'native-elytra-verification.json') -Encoding utf8NoBOM
-Write-Output "NATIVE_ELYTRA_PASS evidence=$saved"
+Write-Output "NATIVE_ELYTRA_PASS evidence=$saved offhand=$isOffhand rocket_motion_pixels=$([math]::Round($shift,1))"
