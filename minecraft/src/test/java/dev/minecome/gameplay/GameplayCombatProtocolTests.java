@@ -119,13 +119,40 @@ public final class GameplayCombatProtocolTests {
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW+51);reject(altered,"Future native damage source rejected");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW-5000);check(parse(altered.toString()).hurts().getFirst().sourceUtc()==NOW-5000,"Parser retains pending source time; only first admission checks expiry");
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
-        projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
+        swordSweeps();projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayProjectileDispatchTests.run();
         checks+=new GameplayPiercingTests(ID,WORLD,SURFACE).run();
         checks+=GameplayBlastTests.run();
         checks+=GameplayIncomingDamageTests.run();
         System.out.println("GameplayCombatProtocolTests: "+checks+" checks passed; no games");
+    }
+    private static void swordSweeps(){
+        var actors=new ArrayList<GameplayCombatProtocol.Actor>();
+        for(int token=1;token<=17;token++)
+            actors.add(new GameplayCombatProtocol.Actor(token,120,2047,56,.6f,1.8f,token==2?0:100,100,token!=2));
+        var sample=new GameplayCombatProtocol.Snapshot(1,NOW,List.copyOf(actors),List.of(),0,false);
+        var sweep=new GameplaySweep(sample,1);
+        java.util.function.Supplier<GameplaySweep.Result> forbidden=()->{throw new AssertionError("Unexpected secondary damage call");};
+        for(int token:new int[]{1,2,18,0,-1,GameplayCombatProtocol.MAX_ACTOR_TOKEN+1})
+            check(!sweep.secondary(token,NOW,a->true,forbidden),"No primary, dead, absent or invalid token may receive a sweep");
+        check(!sweep.secondary(3,NOW+501,a->true,forbidden),"Expired primary sample cannot authorize a secondary hit");
+        check(!sweep.secondary(3,NOW,a->false,forbidden),"Obstructed or out-of-range bystander never enters vanilla damage");
+        check(!sweep.secondary(4,NOW,a->true,()->new GameplaySweep.Result(false,5)),"Rejected vanilla damage is not a grant");
+        check(!sweep.secondary(4,NOW,a->true,forbidden),"Rejected secondary cannot be retried in the same attack");
+        int next=5;
+        for(float delta:new float[]{0,-1,Float.NaN,Float.POSITIVE_INFINITY,1001})
+            sweep.secondary(next++,NOW,a->true,()->new GameplaySweep.Result(true,delta));
+        check(sweep.hits().isEmpty(),"Only finite, positive, bounded applied deltas reach the host");
+        check(sweep.secondary(10,NOW,a->a.token()==10,()->new GameplaySweep.Result(true,.75f)),"Partial damage survives hurt cooldown");
+        check(!sweep.secondary(10,NOW,a->true,forbidden),"Repeated bystander never takes a second hit");
+        var first=sweep.hits();
+        for(int token=11;token<=16;token++)check(sweep.secondary(token,NOW,a->true,()->new GameplaySweep.Result(true,1)),"Eligible sweep hit");
+        check(!sweep.secondary(17,NOW,a->true,forbidden)&&sweep.hits().size()==7,"Seven secondary actors maximum before applying any excess damage");
+        check(first.size()==1&&first.getFirst().damage()==.75f,"Earlier publication is independent of new observations");
+        var row=GameplaySweep.json(first).get(0).getAsJsonObject();
+        check(row.size()==3&&row.get("token").getAsInt()==10&&row.get("damage_mc").getAsFloat()==.75f&&
+                row.get("damage_fraction").getAsDouble()==.75/20,"Wire damage is the actual bystander delta divided by 20");
     }
     private static void guestHeartbeat()throws Exception{
         Path dir=Files.createTempDirectory("minecome-combat-idle-"),temp=dir.resolve("combat.json.tmp"),file=dir.resolve("combat.json");

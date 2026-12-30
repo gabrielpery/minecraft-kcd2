@@ -1,10 +1,14 @@
 # A real NPC, vanilla melee or projectile impacts, and normal save/cleanup. No physical-input claim.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
- [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$FileBridge)
+ [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,
+ [ValidateSet('','plain','edge',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($SweepCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck)){
+ throw 'Run the sword sweep separately from the other weapons.'
+}
 if($PiercingCheck -and ($TridentCheck -or $RiptideCheck -or $CrossbowCheck)){throw 'Run the Piercing check separately with two native targets.'}
 if($RiptideCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck)){throw 'Riptide is a contact attack. Run it separately from projectile checks.'}
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
@@ -12,13 +16,68 @@ if($TridentCheck -or $CrossbowCheck -or $PiercingCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
-if($TridentCheck -or $CrossbowCheck){
+if($TridentCheck -or $CrossbowCheck -or $SweepCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
 }
-if($TridentCheck -or $RiptideCheck -or $PiercingCheck){
+if($TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){
  if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+  if($SweepCheck){throw 'Native sword sweeps require a new disposable instance in runtime.'}
   if($PiercingCheck){throw 'Native Piercing requires a new disposable instance in runtime.'}
   throw 'Native trident checks require a new disposable instance in runtime.'
+ }
+}
+
+function Assert-NativeSweepProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[string]$Mode){
+ $f=$Session.fixture;$c=$Session.combat;$hit=$HostCombat.LastHit
+ if($Mode -cnotin 'plain','edge' -or $Verification.sweep_check -cne $Mode -or $f.sweep_check -cne $Mode -or
+    $Verification.run -cne $Session.run -or $HostCombat.Run -cne $Session.run -or $hit.run -cne $Session.run -or
+    $Verification.combat_fixture_run -cne $FixtureRun -or $f.world_id -cne $Session.world_id -or
+    !$Verification.combat_check -or $Verification.projectile_check -or $f.projectile_check -or
+    !$Session.new_world -or $Session.standalone -or !$Session.input_connected -or !$f.scripted_guest_input -or $f.velocity_writes_used){
+    throw 'Sword sweep belongs to a different session or weapon.'
+ }
+ $edge=$Mode -ceq 'edge'
+ $item='minecraft:diamond_sword'
+ $level=if($edge){3}else{0}
+ $amount=if($edge){6.25}else{1}
+ if($edge){$item+='[minecraft:enchantments={levels:{"minecraft:sweeping_edge":3}}]'}
+ if(($f.commands -join '|') -cne "gamemode survival|item replace entity @s hotbar.0 with $item" -or
+    ($f.points.stage -join '|') -cne 'before|hit|inventory|after' -or !$f.points[0].ready){
+    throw 'Sword check needs one fully cooled Survival attack and the original inventory.'
+ }
+ $prior=-1
+ foreach($point in $f.points){
+    if($point.server_tick -le $prior -or $point.mode -cne 'survival' -or $point.held -cne 'minecraft:diamond_sword' -or
+       $point.weapon_hand -cne 'MAIN_HAND' -or $point.sweeping_edge -ne $level -or $point.held_damage -ne [int]($prior -ge 0)){
+        throw "Sword, single wear or server order changed at $($point.stage)."
+    }
+    $prior=$point.server_tick
+ }
+ if($c.attacks_dispatched -ne 1 -or $c.outgoing_hits -ne 1 -or $c.hit_ack -ne 1 -or $c.server_rejected -or $c.rejected -or
+    $c.server_applied_damage -ne 7 -or $c.sweep_attacks -ne 1 -or $c.sweep_hits -ne 1 -or $c.sweep_damage -ne $amount -or
+    $c.last_sweep -isnot [array] -or $c.last_sweep.Count -ne 1 -or $HostCombat.Hits -ne 1 -or $HostCombat.Damaged -ne 1 -or
+    $HostCombat.SweepHitCount -ne 1 -or $HostCombat.SweepDamageCount -ne 1 -or $HostCombat.SweepRejectedCount -or
+    $hit.seq -ne 1 -or $hit.hit_ack -ne 1 -or $hit.result -cne 'damaged' -or $hit.sweep -isnot [array] -or $hit.sweep.Count -ne 1){
+    throw 'Expected exactly one native primary and one secondary hit in one attack.'
+ }
+ $rows=$f.sweep_targets
+ if($rows -isnot [array] -or $rows.Count -ne 2 -or !$rows[0].primary -or $rows[1].primary -or
+    $rows[0].token -ne $f.target_token -or $rows[0].token -notin 1,2 -or $rows[1].token -ne 3-$rows[0].token -or
+    $rows[1].token -ne $hit.sweep[0].token -or $rows[1].token -ne $c.last_sweep[0].token -or
+    !(Test-GameplayCombatNumber $rows[1].range) -or $rows[1].range -le 0 -or $rows[1].range -ge 3 -or
+    $hit.sweep[0].result -cne 'damaged' -or $c.last_sweep[0].damage_mc -ne $amount -or $c.last_sweep[0].damage_fraction -ne $amount/20){
+    throw 'Adjacent target, reach or enchantment scaling differs.'
+ }
+ for($i=0;$i -lt 2;$i++){
+    $row=$rows[$i];$receipt=if($i){$hit.sweep[0]}else{$hit}
+    $damage=if($i){$amount}else{7}
+    foreach($value in $row.before,$row.after,$row.max,$receipt.before,$receipt.after){
+        if(!(Test-GameplayCombatNumber $value) -or $value -le 0 -or $value -gt $row.max){throw 'Invalid sword health.'}
+    }
+    if($row.damage_mc -ne $damage -or [Math]::Abs($receipt.before-$row.before) -gt .01 -or
+       [Math]::Abs($receipt.after-$row.after) -gt .01 -or [Math]::Abs(($row.before-$row.after)/$row.max-$damage/20) -gt .001){
+        throw 'Native health and measured Minecraft sword damage differ.'
+    }
  }
 }
 
@@ -249,7 +308,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -268,7 +327,7 @@ try{
    Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $run')")
    $log=Read-MineComeProbeLog $context $probe.Offset
    $receipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $run)
-   $removed=Test-GameplayPassiveReceipts $receipts $PiercingCheck
+   $removed=Test-GameplayPassiveReceipts $receipts ($PiercingCheck -or [bool]$SweepCheck)
    $rocketReceipts=@()
    if($CrossbowCheck){
     $rocketReceipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $rocketRun)
@@ -335,6 +394,7 @@ if($ProjectileCheck){
      $lastShot.request.operation -cne $lastReply.reply.operation){throw 'Final projectile request and receipt differ.'}
  }
 }
+if($SweepCheck){Assert-NativeSweepProof $s $v $h.Combat $run $SweepCheck}
 if($PiercingCheck){Assert-NativePiercingProof $s $v $h.Combat $run}
 elseif($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
@@ -459,6 +519,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  rocket_targets=$(if($CrossbowCheck){$c.blasts.receipts});
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  piercing_check=[bool]$PiercingCheck;piercing_targets=$(if($PiercingCheck){$f.piercing_targets});
+ sweep_check=$SweepCheck;sweep_targets=$(if($SweepCheck){$f.sweep_targets});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;

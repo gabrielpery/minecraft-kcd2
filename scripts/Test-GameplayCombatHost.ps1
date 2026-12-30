@@ -9,6 +9,135 @@ function Refuses([scriptblock]$action){$bad=$false;try{& $action|Out-Null}catch{
 $hit=[ordered]@{seq=1;token=1;damage_mc=2.;damage_fraction=.1;weapon='minecraft:iron_sword';source_seq=1;origin=@{x=0.;y=0.;z=1.6};target=@{x=0.;y=1.7;z=1.6}}
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;hurt_ack=0;hit=$hit}
 function Write-Snapshot($v){[IO.File]::WriteAllText($file,($v|ConvertTo-Json -Depth 8 -Compress))}
+function Test-SwordSweep{
+ $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
+ $h=$packet.hit
+ $feet=[pscustomobject]@{x=.125;y=-.25;z=-.0625}
+ $one=[pscustomobject]@{token=2;damage_mc=2.5;damage_fraction=.125}
+ $h|Add-Member -NotePropertyName sweep_feet -NotePropertyValue $feet
+ Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ $h|Add-Member -NotePropertyName sweep -NotePropertyValue @($one)
+ foreach($material in 'wooden','stone','iron','golden','diamond','netherite'){
+    $h.weapon="minecraft:$($material)_sword";Write-Snapshot $packet
+    Require ((Read-GameplayCombatSnapshot $file $id $now).hit.sweep.Count -eq 1) 'Valid sword sweep rejected.'
+ }
+ foreach($bad in 'minecraft:iron_axe','minecraft:trident','custom:iron_sword','minecraft:Iron_sword',"minecraft:iron_sword$([char]10)","minecraft:iron_$([char]0)sword"){
+    $h.weapon=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $h.weapon='minecraft:iron_sword'
+ $h|Add-Member -NotePropertyName riptide -NotePropertyValue $true
+ foreach($weapon in 'minecraft:trident','minecraft:iron_sword'){
+    $h.weapon=$weapon;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $h.PSObject.Properties.Remove('riptide')
+ $raw=$packet|ConvertTo-Json -Depth 8 -Compress
+ foreach($bad in @($raw.Replace('"sweep":','"Sweep":'),$raw.Replace('"sweep":','"swe\u0065p":[],"sweep":'),
+     $raw.Replace('"token":2','"token":2,"token":2'),$raw.Replace('"x":0.125','"x":1e999'))){
+    Require (!$bad.Equals($raw)) 'Sweep substitution failed.'
+    Refuses {ConvertFrom-GameplayCombatSnapshot $bad $id $now}
+ }
+ $h.PSObject.Properties.Remove('sweep_feet');Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ $h|Add-Member -NotePropertyName sweep_feet -NotePropertyValue $feet
+ foreach($bad in @($null,@{x=0;y=0},@{x=0;y=0;z=0;q=0},@{x='0';y=0;z=0},@{x=0;y=$false;z=0},
+        @{x=.25;y=.25;z=0},@{x=0;y=0;z=1.901},@{x=0;y=0;z=-1.001},@{x=0;y=0;z=10000000})){
+    $h.sweep_feet=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $h.sweep_feet=$feet
+ $targets=@($one)+@(foreach($token in 3,4,5,6,7,10000000){[pscustomobject]@{token=$token;damage_mc=1000.;damage_fraction=50.}})
+ foreach($bad in @($null,$one,@(),@($one,$one),($targets+@([pscustomobject]@{token=8;damage_mc=1.;damage_fraction=.05})),
+       @(@{token=2;damage_fraction=.125}),@(@{token=2;damage_mc=2.5;damage_fraction=.125;extra=1}))){
+    $h.sweep=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ }
+ $h.sweep=@($one)
+ foreach($key in 'token','damage_mc','damage_fraction'){
+    $saved=$one.$key
+    foreach($bad in $null,$true,0,-1,1,2.125,10000001,[string]$saved){
+        $one.$key=$bad;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+    }
+    $one.$key=$saved
+ }
+ $h.sweep=$targets;Write-Snapshot $packet
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ $s.BeginSent=$true;$s.Begin=[pscustomobject]@{result='ready'};$s.LastSendUtcMs=$now;$s.SampleTimes[1L]=$now
+ $expected="MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,0,1.6,0,1.7,1.6,nil,0.125,-0.25,-0.0625,'2:0.125;3:50;4:50;5:50;6:50;7:50;10000000:50')"
+ $culture=[Globalization.CultureInfo]::CurrentCulture
+ try{
+    [Globalization.CultureInfo]::CurrentCulture=[Globalization.CultureInfo]::GetCultureInfo('de-DE')
+    Require ((Get-GameplayCombatCommands $s $now).Equals($expected)) 'Sweep command changed order, decimal format or optional arguments.'
+ }finally{[Globalization.CultureInfo]::CurrentCulture=$culture}
+ Require ((Get-GameplayCombatCommands $s ($now+1)) -ceq '') 'Pending sweep replayed.'
+ $one.token=8;Write-Snapshot $packet;Refuses {Get-GameplayCombatCommands $s ($now+2)}
+ $packet.seq=2;Write-Snapshot $packet;Refuses {Read-GameplayCombatGuest $s ($now+3)}
+ Require ($s.GuestSequence -eq 1 -and $s.PendingHit.sweep[0].token -eq 2 -and $s.PendingSinceUtcMs -eq $now) 'Changed sweep replaced pending state.'
+ $one.token=2;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+4)) -ceq '') 'New guest snapshot retried a pending sweep.'
+ $rows=@(foreach($target in $targets){[pscustomobject]@{token=$target.token;result='occluded';before=$null;after=$null}})
+ $rows[0].result='damaged';$rows[0].before=20.;$rows[0].after=15.
+ $rows[1].result='no_damage';$rows[1].before=20.;$rows[1].after=20.
+ $rows[2].result='damage_unconfirmed';$rows[2].before=20.
+ $rows[3].result='target_changed';$rows[4].result='stale_target';$rows[5].result='view_changed'
+ $receipt=[pscustomobject]@{schema=1;run=$id.Run;event='hit';result='damaged';active=$true;seq=1;hit_ack=1;before=100.;after=90.;
+     timers_cancelled=$false;lock_policy_active=$true;lock_policy_restored=$false;locked_before=$null;locked_after=$false;sweep=$rows}
+ $missing=$receipt.PSObject.Copy();$missing.PSObject.Properties.Remove('sweep')
+ Refuses {Accept-GameplayCombatReceipt $s $missing ($now+5)}
+ foreach($bad in @($null,@(),$rows[0],$rows[0..5],$rows[6..0],($rows+@($rows[0])))){
+    $copy=$receipt.PSObject.Copy();$copy.sweep=$bad;Refuses {Accept-GameplayCombatReceipt $s $copy ($now+5)}
+ }
+ foreach($bad in @(@{seq='1'},@{hit_ack=$true},@{active='true'},@{after=100.},@{extra=1},@{result='no_damage';after=100.},
+                   @{result='damage_unconfirmed'},@{result='stale_target';before=$null;after=$null})){
+    $copy=$receipt.PSObject.Copy();$copy|Add-Member -NotePropertyMembers $bad -Force
+    Refuses {Accept-GameplayCombatReceipt $s $copy ($now+5)}
+ }
+ foreach($bad in @(@{token=2},@{token='10000000'},@{result='wrong'},@{result='occluded' + [char]0},@{result='damaged'},
+                   @{before=0},@{after=0},@{extra=0},@{result='damage_unconfirmed';before='20'},@{result='damage_unconfirmed';after=1000001})){
+    $copy=$rows[-1].PSObject.Copy();$copy|Add-Member -NotePropertyMembers $bad -Force
+    $receipt.sweep=$rows[0..5]+@($copy);Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+6)}
+ }
+ $receipt.sweep=$rows
+ $rows[1].after=19.;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+6)};$rows[1].after=20.
+ $rows[0].after=20.;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+6)};$rows[0].after=15.
+ foreach($outcome in 'out_of_reach','occlusion_unknown'){
+    $rows[-1].result=$outcome;Assert-GameplayMeleeReceipt $s $receipt
+ }
+ $rows[-1].result='occluded'
+ Require (!$s.HitAck -and $s.PendingHit -and !$s.SweepHitCount -and !$s.HitCount -and !$s.LastHit -and
+     (Get-GameplayCombatCommands $s ($now+7)) -ceq '') 'Partial or ambiguous sweep acknowledged or retried.'
+ Accept-GameplayCombatReceipt $s $receipt ($now+8)
+ Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+9)}
+ $rows[0].after=0.
+ $summary=Get-GameplayCombatHostState $s
+ Require ($summary.Hits -eq 1 -and $summary.Damaged -eq 1 -and !$summary.Rejected -and $summary.HitAck -eq 1 -and
+     $summary.SweepHitCount -eq 7 -and $summary.SweepDamageCount -eq 1 -and $summary.SweepRejectedCount -eq 5 -and
+     $summary.LastHit.sweep[0].after -eq 15. -and !$s.PendingHit -and (Get-GameplayCombatCommands $s ($now+10)) -ceq '') 'Sweep evidence or counters differ.'
+ # A primary with no damage never carries a secondary outcome. Unrequested
+ # rows must likewise fail on a plain hit, even if their health is plausible.
+ $packet.seq=3;$h.seq=2;$h.sweep=@($one);Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+11)).EndsWith("'2:0.125')")) 'Single bystander lost.'
+ $missing.seq=2;$missing.hit_ack=2;$missing.result='no_damage';$missing.after=100.
+ Accept-GameplayCombatReceipt $s $missing ($now+12)
+ $packet.seq=4;$h.seq=3;$h.PSObject.Properties.Remove('sweep');$h.PSObject.Properties.Remove('sweep_feet');Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+13)) -like '*CombatHit*') 'Plain hit after sweep missing.'
+ $receipt.seq=3;$receipt.hit_ack=3;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+14)}
+ $missing.seq=3;$missing.hit_ack=3;$missing.result='damage_unconfirmed';$missing.after=$null
+ Accept-GameplayCombatReceipt $s $missing ($now+15)
+ Require ($s.HitCount -eq 3 -and $s.RejectedCount -eq 1 -and $s.SweepHitCount -eq 7 -and
+     (Get-GameplayCombatCommands $s ($now+16)) -ceq '') 'Unconfirmed damage retried or changed secondary counters.'
+ $packet.seq=5;$h.seq=4;Write-Snapshot $packet
+ $null=Get-GameplayCombatCommands $s ($now+17)
+ $missing.seq=4;$missing.hit_ack=4;$missing.result='no_damage';$missing.after=100.005
+ Accept-GameplayCombatReceipt $s $missing ($now+18)
+ Require ($s.HitAck -eq 4 -and $s.DamageCount -eq 1 -and $s.RejectedCount -eq 1) 'Ordinary no-damage sampling tolerance changed.'
+ $packet.seq=6;$h.seq=5;$h|Add-Member -NotePropertyName sweep_feet -NotePropertyValue $feet
+ $h|Add-Member -NotePropertyName sweep -NotePropertyValue @($one);Write-Snapshot $packet
+ $null=Get-GameplayCombatCommands $s ($now+19)
+ $receipt.seq=5;$receipt.hit_ack=5;$receipt.sweep=@([pscustomobject]@{token=2;result='damage_unconfirmed';before=$null;after=$null})
+ Accept-GameplayCombatReceipt $s $receipt ($now+20)
+ Require ($s.LastHit.sweep -is [Array] -and $s.LastHit.sweep.Count -eq 1 -and $s.SweepHitCount -eq 8 -and
+     $s.SweepRejectedCount -eq 6 -and $s.DamageCount -eq 2 -and (Get-GameplayCombatCommands $s ($now+21)) -ceq '') 'Ambiguous single target repeated or lost.'
+ $packet.seq=7;$h.seq=6;$packet.utc_ms=$now+301;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*CombatHit*' -and $s.HitAck -eq 6 -and
+     $s.LastHit.result -ceq 'stale_source' -and $s.SweepHitCount -eq 8) 'Stale sweep created a secondary hit.'
+}
 function Test-RiptideContact{
  $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
  $spin=$packet.hit;$spin.weapon='minecraft:trident';$spin|Add-Member -NotePropertyName riptide -NotePropertyValue $true
@@ -50,6 +179,7 @@ function Test-RiptideContact{
  Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*Hit*' -and $s.LastHit.result -ceq 'stale_source') 'Stale Riptide source applied damage.'
 }
 try{
+ Test-SwordSweep
  Test-RiptideContact
  Assert-GameplayCombatKeys ([pscustomobject]@{b=1;a=2}) @('a','b')
  foreach($fields in @(@{a=1},@{a=1;b=2;c=3},@{A=1;b=2},@{'a,b'=1})){
@@ -267,7 +397,7 @@ try{
  Require ($history.Count -le 130 -and !$history[2] -and $history[321] -and $history[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Incoming history grew unbounded, dropped a current attacker or lost its GUID.'
  $route.Incoming.Identity=[pscustomobject]@{seq=321;actors=@([pscustomobject]@{token=321;name='Impostor';first_seen_ms=$clock})}
  Refuses {Bind-GameplayIncomingActors $route ([pscustomobject]@{seq=321})}
- 'PASS combat host strict identity, numeric bounds, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
+ 'PASS combat host strict identity, numeric bounds, ordered sword sweeps, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-combat-*'){throw 'Unexpected test cleanup directory.'}

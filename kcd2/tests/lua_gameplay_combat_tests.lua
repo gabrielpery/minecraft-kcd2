@@ -145,6 +145,145 @@ do
  end
  MineCome.GameplayMovementTakeRiptide=nil;MineCome.GameplayMovementCombatView=saved_view
 end
+-- One crosshair strike, with separately checked off-axis sword sweep targets.
+do
+ local primary,side,other
+ local function setup()
+  primary=npc(1,2);side=npc(2,2);side.pos.x=.9;other=npc(3,2.4);other.pos.x=-.9
+  entities={primary,side,other};before=damage_calls;start()
+ end
+ local function strike(seq,packed,x,y,z,amount)
+  return MineCome.GameplayCombatHit(run,seq,1,1,amount or .1,0,0,1.6,0,1.7,1.6,nil,x or 0,y or 0,z or 0,packed)
+ end
+ local function row(id,result,from,to)
+  return '{"token":'..id..',"result":"'..result..'","before":'..(from or 'null')..',"after":'..(to or 'null')..'}'
+ end
+ local function check_rows(expected,context)
+  local s=logs[#logs]
+  require_true(s:find('"event":"hit","result":"damaged"',1,true) and s:find(',"sweep":['..expected..']}',1,true),'wrong sweep receipt for '..(context or expected)..': '..s)
+  require_true(#s<4000,'sweep receipt too large')
+ end
+ setup();side.max_health=200;sample(1)
+ local packed='3:2e-1;2:0.125'
+ require_true(strike(1,packed),'sweep rejected')
+ check_rows(row(3,'damaged',100,80)..','..row(2,'damaged',100,75))
+ require_true(primary.health==90 and other.health==80 and side.health==75 and damage_calls==before+3,'sweep normalization or ordering')
+ local receipt=logs[#logs]
+ require_true(strike(1,packed) and logs[#logs]==receipt and damage_calls==before+3,'sweep replay changed outcome');finish()
+ setup()
+ for id=4,8 do local e=npc(id,2.4);e.pos.x=.1*id;entities[id]=e end
+ sample(1);local expected={}
+ for id=8,2,-1 do expected[#expected+1]=row(id,'damaged',100,0)end
+ require_true(strike(1,'8:50;7:50;6:50;5:50;4:50;3:50;2:50',0,0,0,50),'full lethal sweep rejected')
+ check_rows(table.concat(expected,','));require_true(damage_calls==before+8,'lethal sweep count differs');finish()
+ -- Invalid tails fail the entire attack. A replay cannot turn a rejected
+ -- prefix into an ordinary primary strike or acquire a spin grant.
+ setup();sample(1);local seq=0
+ for _,bad in ipairs({'','1:0.2','0:0.2','2:0','2:-1','2:51','2:1e999','2:nan','2:0.1;;3:0.1','2:0.1;','2:1;2:1',
+                      '2:1;4:1','2:1;01:1','2:1;3:1junk','2:1;3:1;4:1;5:1;6:1;7:1;8:1;9:1',string.rep('2',513),false})do
+  seq=seq+1;ok,why=strike(seq,bad);require_true(ok and why=='invalid_hit','invalid sweep admitted: '..tostring(bad))
+  hit(seq);require_true(not logs[#logs]:find('"sweep"') and damage_calls==before,'bad sweep promoted on replay')
+ end
+ for _,coords in ipairs({{.3,.3,0},{0,0,-1.01},{0,0,1.91},{0/0,0,0}})do
+  seq=seq+1;ok,why=strike(seq,'2:.1',coords[1],coords[2],coords[3]);require_true(ok and why=='invalid_hit','invalid sweep feet')
+ end
+ local function malformed(spin,...)
+  seq=seq+1;ok,why=MineCome.GameplayCombatHit(run,seq,1,1,.1,0,0,1.6,0,1.7,1.6,spin,...)
+  require_true(ok and why=='invalid_hit' and damage_calls==before,'bad sweep arity or spin admitted')
+ end
+ malformed(true,0,0,0,'2:.1');malformed(nil,0,0,0);malformed(nil,0,0,0,'2:.1',nil);finish()
+ for _,fault in ipairs({'blocked','replaced','no_damage','unknown','false'})do
+  setup();sample(1)
+  if fault=='blocked'then ray_hits={{dist=1,pos={x=0,y=1,z=1.6}}}
+  elseif fault=='replaced'then on_ray=function()entities[1]=npc(1,2)end
+  else
+   function primary.soul:DealDamage()
+    damage_calls=damage_calls+1
+    if fault~='no_damage'then primary.health=90;if fault=='false'then return false end;error('unknown outcome')end
+   end
+  end
+  require_true(strike(1,packed) and not logs[#logs]:find('"sweep"') and side.health==100 and other.health==100,'unconfirmed primary swept: '..fault)
+  ray_hits={};on_ray=nil;finish()
+ end
+ -- Secondary geometry is a strict overlap with the expanded square proxy,
+ -- and a strict distance from feet, both at sampling and again at impact.
+ for _,fault in ipairs({'source','current','horizontal','vertical','feet','changed_feet','stale','dead','replaced','primary_changed','moved','player','lock','occluded','unknown','after_ray','age','view'})do
+  setup();entities={primary,side};local expected='out_of_reach'
+  if fault=='source'then side.pos.x=1.9
+  elseif fault=='stale'then side.dead=true
+  elseif fault=='vertical'then side.pos.x=.5;function side:GetWorldBBox()return{x=.2,y=1.7,z=2.05},{x=.8,y=2.3,z=3.85}end end
+  sample(1)
+  if fault=='source'then side.pos.x=.9
+  elseif fault=='current'then side.pos.x=1.9
+  elseif fault=='horizontal'then side.pos.x=1.6
+  elseif fault=='feet'then side.pos.x=0;side.pos.y=3
+  elseif fault=='changed_feet'then player.pos.y=-.2;side.pos.x=0;side.pos.y=2.85
+  elseif fault=='stale'then side.dead=false;expected='stale_target'
+  elseif fault=='dead'then side.dead=true;expected='target_changed'
+  elseif fault=='view'then player.pos.x=.36;expected='view_changed'
+  elseif fault~='vertical'then
+   local results={player='view_changed',lock='view_changed',occluded='occluded',unknown='occlusion_unknown',age='stale_target',after_ray='view_changed'}
+   expected=results[fault] or 'target_changed'
+   on_ray=function()
+    if last_ray.x<=0 then return end
+    if fault=='replaced'then entities[2]=npc(2,2)
+    elseif fault=='primary_changed'then entities[1]=npc(1,2)
+    elseif fault=='moved'then side.pos.x=1.1
+    elseif fault=='player'then player.this.id='different-player'
+    elseif fault=='lock'then cvars[lock_names[1]]=4
+    elseif fault=='age'then clock=clock+.301
+    elseif fault=='after_ray'then player.pos.x=.36
+    elseif fault=='occluded'then ray_hits={{dist=math.sqrt(.9^2+2^2+.7^2)/2,pos={x=.45,y=1,z=1.25},normal={x=0,y=1,z=0}}}
+    elseif fault=='unknown'then ray_hits={{dist=1,pos={x=1,y=0,z=0}}}end
+   end
+  end
+  require_true(strike(1,'2:.1'),'sweep failed: '..fault)
+  check_rows(row(2,expected),fault);require_true(damage_calls==before+1 and primary.health==90 and side.health==100,'rejected bystander damaged: '..fault)
+  on_ray=nil;ray_hits={};player.this.id=saved_wuid;player.pos.x=0;player.pos.y=0;cvars[lock_names[1]]=0;finish()
+ end
+ -- The sample and current midpoint may differ. Only the new ray is blocked.
+ setup();sample(1);side.pos.x=1.1
+ local rays=0
+ on_ray=function()
+  rays=rays+1;ray_hits={}
+  if last_ray.x>1 then ray_hits={{dist=math.sqrt(1.1^2+2^2+.7^2)/2,pos={x=.55,y=1,z=1.25},normal={x=0,y=1,z=0}}}end
+ end
+ strike(1,'2:.1;3:.25');check_rows(row(2,'occluded')..','..row(3,'damaged',100,75))
+ require_true(rays==4 and damage_calls==before+2,'missing sweep midpoint or blocked sibling');on_ray=nil;ray_hits={};finish()
+ -- A body in the second exclusion slot can block a ray aimed at its
+ -- own centre. Keep that actor first and keep testing walls inside it.
+ local native_ray=Physics.RayWorldIntersection
+ ent_living=2
+ for _,wall in ipairs({false,true})do
+  setup();sample(1)
+  local checked=0
+  Physics.RayWorldIntersection=function(o,d,n,mask,first,second,out)
+   if d.x==0 then return native_ray(o,d,n,mask,first,second,out)end
+   require_true(first==side.id and second==player.id and mask==5,'missed native sweep exclusions')
+   checked=checked+1
+   if not wall then return 0 end
+   out[1]={dist=math.sqrt(.9^2+2^2+.7^2)*.99,pos={x=.891,y=1.98,z=.907},normal={x=1,y=0,z=0}}
+   return 1
+  end
+  strike(1,'2:.1');check_rows(wall and row(2,'occluded') or row(2,'damaged',100,90))
+  require_true(checked==1 and side.health==(wall and 100 or 90),'sweep missed self mask or wall')
+  finish()
+ end
+ Physics.RayWorldIntersection=native_ray;ent_living=nil
+ setup();sample(1)
+ function side.soul:DealDamage()damage_calls=damage_calls+1;side.health=80;error('uncertain side damage')end
+ function other.soul:DealDamage()damage_calls=damage_calls+1 end
+ strike(1,'2:.2;3:.1');check_rows(row(2,'damage_unconfirmed',100,80)..','..row(3,'no_damage',100,100))
+ receipt=logs[#logs];hit(1);require_true(damage_calls==before+3 and logs[#logs]==receipt,'partial sweep retried');finish()
+ setup();sample(1)
+ function side.soul:DealDamage()damage_calls=damage_calls+1;side.health=-1;entities[3]=npc(3,2.4)end
+ strike(1,'2:.1;3:.1');check_rows(row(2,'damage_unconfirmed',100)..','..row(3,'target_changed'))
+ require_true(damage_calls==before+2 and entities[3].health==100 and other.health==100,'setter retargeted a replacement');finish()
+ setup();sample(1)
+ function primary.soul:DealDamage()damage_calls=damage_calls+1;primary.health=1000001 end
+ ok,why=strike(1,'2:.1')
+ require_true(ok and why=='damage_unconfirmed' and logs[#logs]:match('"after":null') and not logs[#logs]:find('"sweep"') and damage_calls==before+1,'invalid primary readback promoted');finish()
+end
 -- Maximum actor snapshots fit the engine's4095-byte log ceiling.
 entities={};for i=1,8 do entities[i]=npc(i,2+i*.1)end;start();sample(1);require_true(#logs[#logs]<4000,'native log truncation risk');finish()
 -- Baselines and all three APIs are required before any write or timer.
@@ -1149,4 +1288,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, weapon, Multishot, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, sword sweeps, weapon, Multishot, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')

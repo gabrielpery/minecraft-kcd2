@@ -1,5 +1,29 @@
 # MineCome progress — 2026-12-30
 
+## Sword sweeps against KCD2 NPCs
+
+A vanilla sword swing aimed at a KCD2 actor now carries up to seven
+additional damage measurements in the same request. The two calls in
+the mapped 1.21.1 `PlayerEntity.attack` at offsets 458 and 803 share
+one attack context. Minecraft owns cooldown, Sweeping Edge, armour,
+hit immunity and wear. Minecraft collision and KCD2 scenery can block a
+secondary. KCD2 rechecks each actor independently before changing health.
+
+The Java build, PowerShell host checks and native tests passed. The
+first connected check saw the second actor as cover. Using the same
+actor-first scenery check as explosions fixed it. A simulated wall in
+the final 1% of that ray still prevented damage. The Lua tests include
+seven secondaries, lethal hits, identity changes and uncertain readback.
+
+Two fresh KCD2 Tools sessions with real Survival saves passed. Both
+started with two 100 HP actors. The plain diamond sword left 65 and 95,
+and Sweeping Edge III left 65 and 68.75. Each cost one durability point,
+kept inventory movement suppressed, resumed walking, saved and removed
+the pair. The verifier accepted both originals and rejected 23 altered variants of each.
+The tests used scripted guest controls. Seven simultaneous secondary
+hits and physical mouse input were outside the connected checks.
+See `runtime/evidence/sword-sweep-20261230-1444/RESULTS.md` locally.
+
 ## Drawing arrows through a late reply
 
 When a server tick actually waits for a follow-up arrow check or a

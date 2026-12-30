@@ -49,6 +49,23 @@ public final class GameplayWorldTests {
     public static void main(String[] args)throws Exception{
         shutdownQueue();
         var profile=new java.util.Properties();profile.setProperty("minecome.gameplay","true");
+        var sword=new java.util.Properties();
+        for(String key:java.util.List.of("gameplay","gameplayCombat","gameplayCombatCheck","gameplayWorldBlocks"))
+            sword.setProperty("minecome."+key,"true");
+        for(String mode:java.util.List.of("plain","edge")){
+            sword.setProperty("minecome.gameplaySweepCheck",mode);
+            GameplayMode.requireExclusive(sword);
+            for(String key:java.util.List.of("gameplayStandalone","gameplayFixture","playLaunch","gameplayScriptedWorld",
+                    "gameplayProjectileCheck","gameplayRiptideCheck","gameplayIncomingCombatCheck")){
+                sword.setProperty("minecome."+key,"true");
+                reject(()->GameplayMode.requireExclusive(sword),"Mixed sword check with "+key);
+                sword.remove("minecome."+key);
+            }
+        }
+        sword.setProperty("minecome.gameplaySweepCheck","custom");
+        reject(()->GameplayMode.requireExclusive(sword),"Unknown sweep profile");
+        sword.setProperty("minecome.gameplaySweepCheck","edge");sword.remove("minecome.gameplayCombatCheck");
+        reject(()->GameplayMode.requireExclusive(sword),"Sweep check must own its native targets");
         check(!GameplayMode.bowFixtureEnabled(profile),"Ordinary gameplay cannot draw experimental bows");GameplayMode.requireExclusive(profile);
         profile.setProperty("minecome.gameplayBowFixture","true");reject(()->GameplayMode.requireExclusive(profile),"Bow gate requires standalone combat fixture");
         profile.setProperty("minecome.gameplayStandalone","true");profile.setProperty("minecome.gameplayCombat","true");profile.setProperty("minecome.gameplayWorldBlocks","true");profile.setProperty("minecome.gameplayFixture","combat");

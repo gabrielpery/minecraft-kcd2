@@ -138,13 +138,17 @@ local function actor(e)
  return {entity=e,id=e.id,soul=e.soul,soul_id=soul_id,raw=raw,lo=copy(lo),hi=copy(hi),x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2,z=lo.z,width=width,height=height,health=hp,max_health=maximum,alive=not dead and hp>0}
 end
 local function same(a,b)return a and b and a.entity==b.entity and a.id==b.id and a.soul==b.soul and a.soul_id==b.soul_id and a.raw==b.raw end
+local function matching_box(old,current,margin)
+ margin=margin or .03
+ return same(old,current) and distance(old.lo,current.lo)<=margin and distance(old.hi,current.hi)<=margin
+end
 -- A captured Lua object may remain readable after the engine replaces it.
 -- Delayed impacts must resolve the original handle to that same generation.
-local function current_actor(old)
+local function current_actor(old,allow_dead)
  if not old or type(System.GetEntity)~='function'then return nil end
  local ok,entity=pcall(System.GetEntity,old.id)
  if not ok or entity~=old.entity then return nil end
- local current=actor(entity);return same(old,current) and current.alive and current or nil
+ local current=actor(entity);return same(old,current) and (current.alive or allow_dead) and current or nil
 end
 -- Only sweep at capacity. Keep all actionable contacts, including up to
 -- six on a Piercing IV flight and any grant currently being assembled.
@@ -263,11 +267,80 @@ local function hit_obstruction(p,current,origin,target,direction,length)
  end
  if hits[17]~=nil then return 'occlusion_unknown'end
 end
-function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction,ox,oy,oz,tx,ty,tz,riptide)
+-- The guest supplies vanilla's ordered damage deltas, not a second set of
+-- aim points. Validate the whole list before spending the primary strike.
+local function sweep_targets(sample,primary,origin,fx,fy,fz,packed)
+ local feet={x=fx,y=fy,z=fz}
+ if not vector(feet) or (fx-origin.x)^2+(fy-origin.y)^2>.35^2 or origin.z-fz<-.30 or origin.z-fz>2.60 or
+    type(packed)~='string' or #packed==0 or #packed>512 then return nil end
+ local seen={[primary]=true};local targets={feet=feet}
+ for pair in (packed..';'):gmatch('(.-);')do
+  local id,fraction=pair:match('^([1-9]%d*):([%d%.eE%+%-]+)$');id,fraction=tonumber(id),tonumber(fraction)
+  if #targets>=7 or not integer(id,1,MAX_ACTOR_TOKEN) or seen[id] or not sample.actors[id] or
+     not finite(fraction) or fraction<=0 or fraction>50 then return nil end
+  seen[id]=true;targets[#targets+1]={actor=sample.actors[id],fraction=fraction}
+ end
+ return targets
+end
+local function sweep_view(p,origin,feet)
+ local ok,view=pcall(MineCome.GameplayMovementCombatView,p.run)
+ local pos=read(p.player,'GetWorldPos')
+ if ok and type(view)=='table' and view.entity==p.player and view.id==p.player_id and vector(view.origin) and
+    distance(origin,view.origin)<=.35 and vector(pos) and distance(feet,pos)<=.35 then return copy(view.origin),copy(pos)end
+end
+local function sweep_reach(primary,a,feet)
+ -- Intersect square Minecraft proxy boxes, with native Z up. Merely
+ -- touching the expanded box or reaching exactly three metres is a miss.
+ local span=(primary.width+a.width)/2+1
+ return math.abs(primary.x-a.x)<span and math.abs(primary.y-a.y)<span and
+        primary.hi.z+.25>a.lo.z and primary.lo.z-.25<a.hi.z and distance(feet,a)<3
+end
+local sweep_sight -- shares the precise native cover query below
+local function melee_damage(p,a,fraction)
+ -- Official hostageSituation scripts attribute DealDamage to player.this.id
+ -- (WUID). player.id is only the entity handle used by ray/view APIs.
+ local before=a.health
+ local applied,value=pcall(a.soul.DealDamage,a.soul,0,math.min(before,fraction*a.max_health),p.player_wuid,false)
+ local after=read(a.soul,'GetState','health')
+ if not finite(after) or after<0 or after>1000000 then after=nil end
+ if not applied or value==false or not after or after>before then return 'damage_unconfirmed',before,after end
+ -- A delta lost at the wire precision cannot prove a decrease to the host.
+ return number(after)~=number(before) and 'damaged' or 'no_damage',before,after
+end
+local function sweep_hit(p,t,sample,primary,origin,targets,row)
+ local old=row.actor
+ if not old.alive then return 'stale_target'end
+ local eye,feet=sweep_view(p,origin,targets.feet)
+ if not targets.started or not eye then return 'view_changed'end
+ -- A lethal primary still supplies the centre of the sweep. A different
+ -- actor at that handle cannot serve as the centre, even after a kill.
+ local center=current_actor(primary,true);local current=current_actor(old)
+ if not center or not current or not same(p.actors[primary.token],center) or not same(p.actors[old.token],current)then return 'target_changed'end
+ if not sweep_reach(primary,old,targets.feet) or not sweep_reach(center,current,targets.feet) or
+    not sweep_reach(center,current,feet)then return 'out_of_reach'end
+ local obstruction=sweep_sight(p,origin,old)
+ if not obstruction and (distance(eye,origin)>0 or distance(old,current)>0 or old.height~=current.height)then
+  obstruction=sweep_sight(p,eye,current)
+ end
+ if obstruction then return obstruction end
+ -- Every earlier hit reaction and each ray can change the scene. Rebind
+ -- both handles and the owned player/lock directly before this one setter.
+ local last_eye,last_feet=sweep_view(p,origin,targets.feet)
+ if not last_eye or distance(eye,last_eye)>.03 then return 'view_changed'end
+ local anchor=current_actor(primary,true);local again=current_actor(old)
+ if not matching_box(center,anchor) or not matching_box(current,again) or not same(p.actors[primary.token],anchor) or
+    not same(p.actors[old.token],again)then return 'target_changed'end
+ if not sweep_reach(anchor,again,targets.feet) or not sweep_reach(anchor,again,last_feet)then return 'out_of_reach'end
+ local ended=valid(p)
+ if not ended or state.active~=p or p.stopped then return 'view_changed'end
+ if ended-t>.1 or ended-sample.time>FRESH or p.samples[targets.source_seq]~=sample then return 'stale_target'end
+ return melee_damage(p,again,row.fraction)
+end
+function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction,ox,oy,oz,tx,ty,tz,riptide,...)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return false,why end
  if not integer(sequence,1,10000000)then return false,'invalid_sequence'end
- if sequence==p.hit_ack and p.last_hit then emit(p,'hit',p.last_hit.result,p.last_hit.extra);return true end
+ if sequence==p.hit_ack and p.last_hit and p.last_hit.seq==sequence then emit(p,'hit',p.last_hit.result,p.last_hit.extra);return true end
  if sequence<=p.hit_ack then return false,'replayed_sequence'end
  -- Consume even rejected requests before invoking an engine setter. A timeout
  -- or exception never permits the same attack to be applied a second time.
@@ -276,6 +349,12 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  if riptide~=nil and riptide~=true or not integer(actor_token,1,MAX_ACTOR_TOKEN) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
  local sample=p.samples[source_seq];local old=sample and sample.actors[actor_token]
  if not sample or t-sample.time>FRESH or not old or not old.alive then return reject(p,sequence,'stale_target')end
+ local sweep
+ if select('#',...)~=0 then
+  if not riptide and select('#',...)==4 then sweep=sweep_targets(sample,actor_token,origin,...)end
+  if not sweep then return reject(p,sequence,'invalid_hit')end
+  sweep.source_seq=source_seq
+ end
  local list=nearby(p);local current
  for _,a in ipairs(list or {})do if same(old,a)then current=a;break end end
  if not current or not same(p.actors[actor_token],current) or not current.alive then return reject(p,sequence,'target_changed')end
@@ -311,18 +390,31 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  else again=actor(current.entity)end
  local ended=clock()
  if not ended or ended<t or ended-t>.1 or ended-sample.time>FRESH or not same(current,again) or not again.alive or player~=p.player or player.id~=p.player_id or wuid(player)~=p.player_wuid then return reject(p,sequence,'target_changed')end
- local before=again.health;local damage=math.min(before,fraction*again.max_health)
  -- Observe the real native lock state; the owned player-only CVar policy above
  -- does not establish hostile free-camera behavior by itself.
  local locked_before=read(p.player.player,'IsLockedToOpponent',again.id)
- -- Official hostageSituation scripts attribute DealDamage to player.this.id
- -- (WUID). player.id is only the entity handle used by ray/view APIs above.
- local applied=pcall(again.soul.DealDamage,again.soul,0,damage,p.player_wuid,false)
- local after=read(again.soul,'GetState','health')
+ if sweep then
+  sweep.started=sweep_view(p,origin,sweep.feet)~=nil
+  local fresh=current_actor(current)
+  if not matching_box(current,fresh) or not same(p.actors[actor_token],fresh)then return reject(p,sequence,'target_changed')end
+  local checked=valid(p)
+  if not checked or state.active~=p or p.stopped then return reject(p,sequence,'view_changed')end
+  if checked-t>.1 or checked-sample.time>FRESH or p.samples[source_seq]~=sample then return reject(p,sequence,'stale_target')end
+  again=fresh
+ end
+ local result,before,after=melee_damage(p,again,fraction)
  local locked_after=read(p.player.player,'IsLockedToOpponent',again.id)
- if not applied or not finite(after) or after<0 or after>before+.01 then return reject(p,sequence,'damage_unconfirmed',before,after)end
- local result=after<before and 'damaged' or 'no_damage'
- p.last_hit={seq=sequence,result=result,extra=',"seq":'..sequence..',"before":'..number(before)..',"after":'..number(after)..',"locked_before":'..boolean(locked_before)..',"locked_after":'..boolean(locked_after)}
+ if result=='damage_unconfirmed'then return reject(p,sequence,result,before,after)end
+ local extra=',"seq":'..sequence..',"before":'..number(before)..',"after":'..number(after)..',"locked_before":'..boolean(locked_before)..',"locked_after":'..boolean(locked_after)
+ if sweep and result=='damaged'then
+  local rows={}
+  for i,row in ipairs(sweep)do
+   local outcome,hp,left=sweep_hit(p,t,sample,old,origin,sweep,row)
+   rows[i]='{"token":'..row.actor.token..',"result":"'..outcome..'","before":'..number(hp)..',"after":'..number(left)..'}'
+  end
+  extra=extra..',"sweep":['..table.concat(rows,',')..']'
+ end
+ p.last_hit={seq=sequence,result=result,extra=extra}
  emit(p,'hit',result,p.last_hit.extra);return true
 end
 -- Only launch uses the shooter's eye. Weapons may subsequently report a
@@ -506,6 +598,18 @@ local function solid_ray(first,second,origin,direction,length,mask)
  hit.dist=hit.dist+offset
  return true,hit
 end
+-- Like an explosion, a sword arc can catch more than one living actor.
+-- Only solid scenery shields the secondary actor. Put that actor first so
+-- the ray to its centre does not hit its own independent body in KCD2.
+sweep_sight=function(p,eye,a)
+ local middle={x=a.x,y=a.y,z=a.z+a.height/2}
+ local length=distance(eye,middle)
+ if length<=.000001 then return nil end
+ local direction={x=(middle.x-eye.x)/length,y=(middle.y-eye.y)/length,z=(middle.z-eye.z)/length}
+ local ok,hit=solid_ray(a.id,p.player_id,eye,direction,length,solid_mask() or ent_all)
+ if not ok then return 'occlusion_unknown'end
+ if hit and hit.dist<length-.001 then return 'occluded'end
+end
 local function pierce_sweep(p,origin,target,direction,length,prior)
  local mask=solid_mask()
  if not mask then return nil,'scenery_unknown'end
@@ -514,10 +618,6 @@ local function pierce_sweep(p,origin,target,direction,length,prior)
  local ok,scenery=solid_ray(p.player_id,nil,origin,direction,length,mask)
  if not ok then return nil,'scenery_unknown'end
  return contacts,scenery
-end
-local function matching_box(old,current,margin)
- margin=margin or .03
- return same(old,current) and distance(old.lo,current.lo)<=margin and distance(old.hi,current.hi)<=margin
 end
 local function pierce_trace(p,request,t,trajectory,origin,target,direction,length,level)
  local contacts,scenery=pierce_sweep(p,origin,target,direction,length,trajectory.hit)

@@ -5,7 +5,8 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,[switch]$GameplaySounds,[string]$PlayLaunch,[switch]$FileBridge,
  [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
- [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,[switch]$RideCheck,[switch]$Survival,
+ [switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,
+ [ValidateSet('','plain','edge',IgnoreCase=$false)][string]$SweepCheck='',[switch]$RideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
  [string]$RocketFixtureRun)
@@ -38,6 +39,9 @@ if($RecoveryStage){
  . (Join-Path $PSScriptRoot 'GameplayRecoveryEvidence.ps1')
  $InstanceDirectory=Resolve-MineComeRecoveryInstance $InstanceDirectory
 }
+if($SweepCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck)){
+ throw 'Run the sword sweep separately from the other weapons.'
+}
 if($PiercingCheck -and ($TridentCheck -or $RiptideCheck -or $CrossbowCheck)){
  throw 'Piercing uses a separate pair of passive targets.'
 }
@@ -46,11 +50,12 @@ if($RiptideCheck){
  $InitialTerrainRadius=1
 }
 if($InitialTerrainRadius -eq 1){$Explore=$true}
-if($TridentCheck -or $RiptideCheck -or $PiercingCheck){
+if($TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){
  if(!$CombatCheck -or $CrossbowCheck -or $PlayLaunch -or $ScriptedWorld -or $CombatFixtureRun -cnotmatch '\A[0-9a-f]{32}\z'){
-  throw 'Use Test-KcdCombat.ps1 with -TridentCheck, -RiptideCheck or -PiercingCheck for its own disposable combat fixture.'
+  throw 'Use Test-KcdCombat.ps1 to own each disposable weapon check.'
  }
  if(!$InstanceDirectory -or (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
+  if($SweepCheck){throw 'Native sword sweeps require a new disposable instance in runtime.'}
   if($PiercingCheck){throw 'Native Piercing requires a new disposable instance in runtime.'}
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
@@ -194,8 +199,11 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
  $target=if($RiptideCheck){
   'local len=math.sqrt(d.x*d.x+d.y*d.y);if len<0.99 then return end;local x=p.x+3*d.x/len;local y=p.y+3*d.y/len'
  }else{'local x=h.x+d.x*1.5;local y=h.y+d.y*1.5'}
- $pair=$PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
- $begin=if($pair){
+ $pair=$SweepCheck -or $PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
+ $begin=if($SweepCheck){
+  # Adjacent to the first actor, clear of the crosshair and within sword reach.
+  "MineCome.GameplayCombatFixturePairBegin('$FixtureId',120000,x,y,p.z,x+d.y*1.12,y-d.x*1.12,p.z)"
+ }elseif($pair){
   # Use the same line for a Piercing hit and for checking the exposure
   # of a second actor standing behind the firework's direct target.
   "MineCome.GameplayCombatFixturePairBegin('$FixtureId',120000,h.x+d.x*1.28,h.y+d.y*1.28,p.z,h.x+d.x*2.44,h.y+d.y*2.44,p.z)"
@@ -213,7 +221,7 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
 function Stop-GameplayPassiveTarget([string]$FixtureId){
  $removeOffset=(Get-Item -LiteralPath $context.GameLog).Length
  Invoke-MineComeProbeConsole $context "#MineCome.GameplayCombatFixtureEnd('$FixtureId')"|Out-Null
- $pair=$PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
+ $pair=$SweepCheck -or $PiercingCheck -or ($CrossbowCheck -and $FixtureId -ceq $RocketFixtureRun)
  $removeDeadline=[DateTime]::UtcNow.AddSeconds(3)
  do{
   Invoke-MineComeProbeConsole $context "#System.LogAlways('[MineComeProjectileFixtureRemove] $FixtureId')"|Out-Null
@@ -309,6 +317,7 @@ try{
  if($TridentCheck){$arguments+='-NativeTridentCheck'}
  if($RiptideCheck){$arguments+='-NativeRiptideCheck'}
  if($PiercingCheck){$arguments+='-NativePiercingCheck'}
+ if($SweepCheck){$arguments+=@('-NativeSweepCheck',$SweepCheck)}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
  if($ShieldGuard){$arguments+='-ShieldGuard'}
  if($RespawnCheck){$arguments+='-RespawnCheck'}
@@ -454,6 +463,7 @@ try{
  elseif($RiptideCheck){Write-Output 'AUTOMATED_RIPTIDE_CHECK scripted wet trident spin at a native NPC, followed by inventory and walking checks.'}
  elseif($TridentCheck){Write-Output 'AUTOMATED_TRIDENT_CHECK scripted Loyalty throws at a native NPC and scenery, followed by inventory and walking checks.'}
  elseif($PiercingCheck){Write-Output 'AUTOMATED_PIERCING_CHECK one Survival bolt through two native NPCs, followed by inventory and walking checks.'}
+ elseif($SweepCheck){Write-Output "AUTOMATED_SWEEP_CHECK $SweepCheck Survival sword against two side-by-side NPCs, then inventory and walking."}
  elseif($ProjectileCheck){Write-Output 'AUTOMATED_PROJECTILE_CHECK: actual vanilla bow/crossbow arrows against native NPCs and scenery; no physical input or reciprocal native damage claim.'}
  elseif($CombatCheck){Write-Output 'AUTOMATED_COMBAT_CHECK: production native NPC snapshots and vanilla primary melee; no physical input or reciprocal native damage claim.'}
  if($RecoveryStage){Write-Output "AUTOMATED_RECOVERY_CHECK $RecoveryStage, keep KCD2 focused. Gameplay input is scripted."}
@@ -784,6 +794,7 @@ finally{
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;riptide_check=[bool]$RiptideCheck;
   piercing_check=[bool]$PiercingCheck;
+  sweep_check=$SweepCheck;
   ride_check=[bool]$RideCheck;
   rocket_fixture_run=$RocketFixtureRun;rocket_fixture_started=$rocketFixtureStarted;rocket_fixture_removed=$rocketFixtureRemoved;
   hide_native_crosshair=[bool]$HideNativeVitals;

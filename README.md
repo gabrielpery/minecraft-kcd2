@@ -92,6 +92,10 @@ KCD2 FPS and increased the age of the camera view in our
 Play includes the experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
 Aim at a KCD2 NPC and left-click to attack. Minecraft calculates weapon
 damage, cooldown and durability. KCD2 controls the NPC's movement and AI.
+A fully charged [sword sweep](docs/GAMEPLAY_SESSION.md#sword-sweeps)
+can also hit nearby KCD2 NPCs, including bystanders. Stand still on
+the ground while the sword recharges. Sweeping Edge increases damage
+to the additional targets.
 An automated two-game check passes a sword hit, inventory suppression, subsequent
 walking, continued HUD composition and cleanup. Standalone Minecraft checks also
 cover weapons, armor, cooldowns and block occlusion. A separate native hostile
@@ -104,7 +108,7 @@ on stop; see [incoming combat design and limits](docs/research/INCOMING-COMBAT.m
 Automatic bow and crossbow checks passed real native projectile hits through
 Minecraft's arrow damage source, continued HUD rendering and full cleanup. The earlier
 unarmed check verified two real hits and inventory damage. These checks require no
-manual attack sequence. Secondary combat effects remain unfinished.
+manual attack sequence. Native knockback and some enchantment effects remain unfinished.
 
 Use `/minecome encounters on` in a Survival-start world to enable
 [hostile mobs at night](docs/GAMEPLAY_SESSION.md#night-encounters).

@@ -36,8 +36,9 @@ import java.util.function.Consumer;
  * Its external native helper owns the isolated test targets and removes them afterward.
  */
 public final class GameplayNativeCombatFixture implements AutoCloseable {
-    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components,SpinState spin){}
+    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components,SpinState spin,SwordState sword){}
     private record SpinState(boolean wet,boolean grounded,boolean spinning,int level,int count){}
+    private record SwordState(int level,boolean ready){}
     private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures,boolean swordIntact){}
     private record Throw(UUID id,UUID owner,double speed,boolean critical,JsonElement identity){}
     private record Bolt(UUID id,int tick,Vec3d origin,Vec3d velocity,boolean collectible,int pierceLevel){}
@@ -46,6 +47,11 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private final boolean projectileCheck=Boolean.getBoolean("minecome.gameplayProjectileCheck");
     private final boolean crossbowCheck=Boolean.getBoolean("minecome.gameplayCrossbowCheck");
     private final boolean piercingCheck=Boolean.getBoolean("minecome.gameplayPiercingCheck");
+    private final String sweepMode=System.getProperty("minecome.gameplaySweepCheck","");
+    private final boolean sweepCheck=!sweepMode.isEmpty();
+    private List<GameplayCombatProtocol.Actor> sweepPair=List.of();
+    private double sweepDistance;
+    private JsonArray sweepTargets=new JsonArray();
     private final boolean usesCrossbow=crossbowCheck||piercingCheck;
     private List<AlignedTarget> piercingPair=List.of();
     private JsonArray piercingTargets=new JsonArray();
@@ -115,7 +121,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             if(!armed||!movement.ready()||!blocks.ready()||!combat.ready()||nativeSample==null||!nativeSample.fresh()||nativeSample.schema()!=3||nativeSample.perspective()!=0)return;
             sample=nativeSample;begin(c);send(c,"gamemode survival");
             send(c,"item replace entity @s hotbar.0 with minecraft:"+weapon+
-                    (riptideCheck?"[minecraft:enchantments={levels:{\"minecraft:riptide\":3}}]":
+                    (sweepMode.equals("edge")?"[minecraft:enchantments={levels:{\"minecraft:sweeping_edge\":3}}]":
+                    riptideCheck?"[minecraft:enchantments={levels:{\"minecraft:riptide\":3}}]":
                     piercingCheck?"[minecraft:enchantments={levels:{\"minecraft:piercing\":1}}]":
                     tridentCheck?"[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]":""));
             if(riptideCheck)send(c,"weather rain 60");
@@ -139,6 +146,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(!piercingCheck&&combat.aimedTargetDistance(c,sample.aim())<0)return;
                 if(piercingCheck){
                     if(s.arrows()!=4||!mainWeapon(c,s,0)||!alignPair(c))return;
+                }else if(sweepCheck){
+                    if(!prepareSweep(c,s))return;
                 }else{
                     var actors=combat.knownActors();if(actors.size()!=1||actors.get(0).token()!=1)throw new IllegalStateException("Native combat fixture target is not isolated token1");
                     var target=aimedActor(c);if(target==null)return;targetToken=target.token();beforeHealth=target.health();maximum=target.maxHealth();
@@ -158,6 +167,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(proof.get("outgoing_hits").getAsLong()!=1||proof.get("hit_ack").getAsLong()!=1||proof.get("pending").getAsBoolean()||s.damage()!=1)return;
                 var target=actor(targetToken);if(target==null||target.health()>=beforeHealth)return;afterHealth=target.health();actualDamage=proof.get("server_applied_damage").getAsDouble();
                 if(Math.abs(actualDamage-7)>.01||Math.abs((beforeHealth-afterHealth)/maximum-actualDamage/20)>.02)throw new IllegalStateException("Native NPC health differs from vanilla sword damage: before="+beforeHealth+", after="+afterHealth+", max="+maximum+", MC="+actualDamage);
+                if(sweepCheck&&!verifySweep(proof))return;
                 nativeHitVerified=durabilityVerified=true;if(!images.containsKey("hit"))return;point("hit",c,s);inventoryStart=c.player.getPos();inventoryEyeStart=sample.aim().origin();key(c,'E');next(3,now);
             }
             case 3->{
@@ -464,6 +474,54 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             default->throw new IllegalStateException("Unknown native combat stage");
         }
     }catch(Exception e){finish(c,false,e.toString());}}
+    private static int swordLevel(ItemStack stack){
+        if(!stack.isOf(Items.DIAMOND_SWORD))return -1;
+        var enchants=stack.getEnchantments().getEnchantmentEntries();
+        if(enchants.isEmpty())return 0;
+        if(enchants.size()==1)for(var entry:enchants)
+            if(entry.getKey().matchesKey(Enchantments.SWEEPING_EDGE))return entry.getIntValue();
+        return -1;
+    }
+    private boolean prepareSweep(MinecraftClient c,State s){
+        int level=sweepMode.equals("edge")?3:0;
+        if(s.sword().level()!=level||swordLevel(c.player.getMainHandStack())!=level||
+                !s.sword().ready()||!c.player.isOnGround()||s.position().distanceTo(c.player.getPos())>.05)return false;
+        var target=aimedActor(c);
+        if(target==null||combat.knownActors().size()!=2||actor(1)==null||actor(2)==null)return false;
+        var other=actor(3-target.token());
+        if(other==null||!other.alive())return false;
+        var spot=GameplayCombatProtocol.toMinecraft(new GameplayCombatProtocol.Point(other.x(),other.y(),other.z()),movement.surface());
+        double range=s.position().distanceTo(new Vec3d(spot.x(),spot.y(),spot.z()));
+        if(range>=3||target.health()<=target.maxHealth()*.35||other.health()<=other.maxHealth()*.3125)
+            throw new IllegalStateException("Sword targets outside range or unsafe to hit");
+        targetToken=target.token();beforeHealth=target.health();maximum=target.maxHealth();
+        sweepPair=List.of(target,other);sweepDistance=range;
+        return true;
+    }
+    private boolean verifySweep(JsonObject proof){
+        var hits=proof.getAsJsonArray("last_sweep");
+        double expected=sweepMode.equals("edge")?6.25:1;
+        if(proof.get("sweep_attacks").getAsInt()!=1||proof.get("sweep_hits").getAsInt()!=1||
+                Math.abs(proof.get("sweep_damage").getAsDouble()-expected)>.001||
+                hits.size()!=1||hits.get(0).getAsJsonObject().get("token").getAsInt()!=sweepPair.get(1).token())
+            throw new IllegalStateException("Vanilla did not sweep the adjacent target: "+hits);
+        var rows=new JsonArray();
+        for(var before:sweepPair){
+            var current=actor(before.token());
+            if(current==null||current.health()>=before.health())return false;
+            boolean primary=before.token()==targetToken;
+            double damage=primary?actualDamage:expected;
+            if(!current.alive()||current.maxHealth()!=before.maxHealth()||
+                    Math.abs((before.health()-current.health())/current.maxHealth()-damage/20)>.001)
+                throw new IllegalStateException("KCD2 sword damage disagrees with server on token "+before.token());
+            var row=new JsonObject();row.addProperty("token",before.token());row.addProperty("primary",primary);
+            row.addProperty("before",before.health());row.addProperty("after",current.health());
+            row.addProperty("max",before.maxHealth());row.addProperty("damage_mc",damage);
+            if(!primary)row.addProperty("range",sweepDistance);
+            rows.add(row);
+        }
+        sweepTargets=rows;return true;
+    }
     private static int riptide(ItemStack stack){
         if(stack.isOf(Items.TRIDENT))for(var e:stack.getEnchantments().getEnchantmentEntries())
             if(e.getKey().matchesKey(Enchantments.RIPTIDE))return e.getIntValue();
@@ -812,7 +870,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 usesCrossbow?held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size():0,
                 crossbowCheck&&held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,
                 crossbowCheck?GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()):null,
-                riptideCheck?new SpinState(p.isTouchingWaterOrRain(),p.isOnGround(),p.isUsingRiptide(),riptide(held),p.getInventory().count(Items.TRIDENT)):null));
+                riptideCheck?new SpinState(p.isTouchingWaterOrRain(),p.isOnGround(),p.isUsingRiptide(),riptide(held),p.getInventory().count(Items.TRIDENT)):null,
+                sweepCheck?new SwordState(swordLevel(held),p.isOnGround()&&!p.isSprinting()&&p.getAttackCooldownProgress(.5f)>=1):null));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),kind,code,0,0,0);}
     private void openInventory(MinecraftClient c,long now){
@@ -853,6 +912,13 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         boolean off=!tridentCheck&&(label.equals("crossbow_scenery_loaded")||label.equals("scenery"));
         p.addProperty("weapon_hand",off?"OFF_HAND":"MAIN_HAND");
         p.addProperty("held_damage",off?s.offDamage():s.damage());p.addProperty("arrows",s.arrows());p.addProperty("charged",off?s.offCharged():s.charged());
+        if(sweepCheck){
+            if(s.sword().level()!=(sweepMode.equals("edge")?3:0)||swordLevel(c.player.getMainHandStack())!=s.sword().level()||
+                    s.damage()!=(label.equals("before")?0:1)||!s.mode().equals("survival"))
+                throw new IllegalStateException("Sword or durability changed at "+label);
+            p.addProperty("mode",s.mode());p.addProperty("held",s.held());
+            p.addProperty("sweeping_edge",s.sword().level());p.addProperty("ready",s.sword().ready());
+        }
         if(tridentCheck){
             int wear=switch(label){case "before"->0;case "hit"->1;default->2;};
             if(!holdingTrident(c,s,wear))throw new IllegalStateException("Trident stock changed at "+label);
@@ -987,6 +1053,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("landing_ticks",landingTicks);p.addProperty("settled_utc_ms",settledUtc);
         p.addProperty("trident_check",tridentCheck);
         p.addProperty("riptide_check",riptideCheck);if(riptideCheck)p.add("spin",spin.deepCopy());
+        p.addProperty("sweep_check",sweepMode);if(sweepCheck)p.add("sweep_targets",sweepTargets.deepCopy());
         p.addProperty("air_swing_verified",airSwingStarted&&airSwingAnimated);
         p.addProperty("draw_attack_suppressed",drawAttackSuppressed);
         p.addProperty("offhand_drink_verified",offhandDrinkVerified);
@@ -1029,7 +1096,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             }
             p.add("trident_throws",records);
         }
-        p.addProperty("projectile_check",projectileCheck);p.addProperty("crossbow_check",crossbowCheck);p.addProperty("ranged_weapon",projectileCheck||riptideCheck?weapon:"bow");p.addProperty("crossbow_load_without_shot_verified",crossbowLoadVerified);p.addProperty("crossbow_second_click_fire_verified",crossbowSecondClickVerified);p.addProperty("native_projectile_scenery_verified",sceneryVerified);if(sceneryProof!=null)p.add("scenery_proof",sceneryProof);p.addProperty("native_health_damage_verified",nativeHitVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("native_walking_verified",walkVerified);p.addProperty("render_pixels_verified",renderVerified);p.addProperty("target_token",targetToken);p.addProperty("native_health_before",beforeHealth);p.addProperty("native_health_after",afterHealth);p.addProperty("native_max_health",maximum);p.addProperty("vanilla_damage",actualDamage);p.addProperty("walk_distance",walkDistance);p.addProperty("elapsed_ms",began==0?0:(System.nanoTime()-began)/1_000_000);p.addProperty("stage",stage);p.add("points",points.deepCopy());if(initialCombat!=null)p.add("initial_combat",initialCombat);p.add("combat",combat.evidence(c));
+        p.addProperty("projectile_check",projectileCheck);p.addProperty("crossbow_check",crossbowCheck);p.addProperty("ranged_weapon",projectileCheck||riptideCheck?weapon:"");p.addProperty("crossbow_load_without_shot_verified",crossbowLoadVerified);p.addProperty("crossbow_second_click_fire_verified",crossbowSecondClickVerified);p.addProperty("native_projectile_scenery_verified",sceneryVerified);if(sceneryProof!=null)p.add("scenery_proof",sceneryProof);p.addProperty("native_health_damage_verified",nativeHitVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("native_walking_verified",walkVerified);p.addProperty("render_pixels_verified",renderVerified);p.addProperty("target_token",targetToken);p.addProperty("native_health_before",beforeHealth);p.addProperty("native_health_after",afterHealth);p.addProperty("native_max_health",maximum);p.addProperty("vanilla_damage",actualDamage);p.addProperty("walk_distance",walkDistance);p.addProperty("elapsed_ms",began==0?0:(System.nanoTime()-began)/1_000_000);p.addProperty("stage",stage);p.add("points",points.deepCopy());if(initialCombat!=null)p.add("initial_combat",initialCombat);p.add("combat",combat.evidence(c));
         p.addProperty("inventory_native_eye_horizontal_drift",inventoryNativeHorizontalDrift);p.addProperty("inventory_native_eye_horizontal_limit",.08);p.addProperty("native_composition_window_started_utc_ms",compositionWindowStartUtc);p.addProperty("native_composition_window_completed_utc_ms",compositionWindowEndUtc);
         var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);var captures=new JsonArray();for(var name:CAPTURES)if(images.containsKey(name))captures.add(images.get(name).deepCopy());p.add("images",captures);
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-native-combat-fixture.json"),p.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);}catch(Exception e){p.addProperty("result","failed");p.addProperty("failure",e.toString());}completed.accept(p);

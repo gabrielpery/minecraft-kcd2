@@ -3438,12 +3438,31 @@ controls. Ordinary Play needs no extra switch.
 
 `-Combat` adds the experimental NPC adapter to WorldBlocks. Aim and left-click
 an NPC to send an actual Minecraft primary melee attack. Minecraft calculates
-weapon damage, attack cooldown, critical damage and durability; the bridge maps
+weapon damage, attack cooldown, critical damage and durability. The bridge maps
 the resulting damage fraction onto the native NPC's maximum health. Native
 NPCs keep their identity, movement and AI. Block mining keeps its existing path
 when the crosshair does not select an NPC. Inventory and chat suppress attacks.
 Left-clicks while using an item, including eating or drawing a bow, cannot
 turn into melee attacks.
+
+### Sword sweeps
+
+Stand on the ground, stop sprinting and let the sword recharge before
+left-clicking a KCD2 NPC. A vanilla sword sweep can catch other KCD2
+actors close to that target, including bystanders. Minecraft decides
+whether you swept and calculates each hit, including Sweeping Edge.
+The whole swing uses one attack and one durability charge.
+
+The bridge considers up to eight native actors including the target.
+Each additional actor must be within three blocks of your feet and
+overlap the target's expanded hitbox. Minecraft blocks and KCD2 scenery
+can shield that actor. KCD2 rechecks position, sight and identity before
+applying damage. A missed secondary hit leaves the primary hit intact.
+
+Run `./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -SweepCheck plain`
+with a fresh Tools world. Choose `-SweepCheck edge` for Sweeping Edge III.
+Each check uses two temporary actors in Survival and checks their health,
+sword wear, inventory, walking and cleanup.
 
 The outgoing bridge covers melee, bows, crossbow arrows, thrown tridents and the TNT path above. Incoming native
 unarmed, sword, bow and crossbow attacks now reduce real Minecraft health; unarmed hits are also
@@ -3453,8 +3472,8 @@ to Minecraft's 20-health scale and invokes vanilla damage. Minecraft applies
 armor, hurt cooldowns, Creative immunity and its own knockback. Native health is
 temporarily maintained as a proxy, with its original health and owned protection
 restored on stop. Use `-Combat -Explore` for room to move under knockback.
-Outgoing sweep/knockback and secondary enchantment effects remain unfinished. Native incoming damage still includes
-native armor before Minecraft armor; this is an initial balance, not exact
+Outgoing knockback and persistent effects such as Fire Aspect remain unfinished. Native incoming damage still includes
+native armor before Minecraft armor. These values may differ from
 vanilla weapon parity. See [incoming source and limits](research/INCOMING-COMBAT.md).
 The automated sword check now also verifies owned injury protection, preventing
 new native bleeding from continuing after Minecraft stops. Minecraft's projectile

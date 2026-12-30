@@ -19,6 +19,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import net.minecraft.server.network.ServerPlayerEntity;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** Ephemeral, invisible actor target. Native code owns its position/lifetime;
  * the actual 1.21.1 LivingEntity damage pipeline owns cooldowns and modifiers.
@@ -37,6 +38,29 @@ public final class GameplayActorEntity extends LivingEntity {
             .dimensions(.6f,1.8f).disableSaving().disableSummon().maxTrackingRange(10).trackingTickInterval(1).build("minecome:host_actor");
     private static boolean registered;
     private DamageSink sink;
+    private static final class SwordDamage {
+        final DamageSource source;
+        final float amount;
+        boolean entered;
+        float applied;
+        SwordDamage(DamageSource source,float amount){this.source=source;this.amount=amount;}
+    }
+    private SwordDamage sword;
+    public GameplayCombat.SwordAttack swordAttack(ServerPlayerEntity player,DamageSource source){
+        return sink instanceof GameplayCombat combat?combat.swordAttack(this,player,source):null;
+    }
+    /** Scope the measurement to precisely one pre-authorized vanilla damage
+     * call. Let LivingEntity.damage apply its normal hurt cooldown first. */
+    GameplaySweep.Result measureSword(GameplayCombat owner,DamageSource source,float amount,BooleanSupplier vanilla){
+        if(sink!=owner||sword!=null||spinSource!=null||harming!=null||!Float.isFinite(amount)||amount<=0||amount>1000)
+            return GameplaySweep.Result.MISSED;
+        var sample=new SwordDamage(source,amount);
+        sword=sample;
+        try{
+            boolean accepted=vanilla.getAsBoolean();
+            return sample.entered?new GameplaySweep.Result(accepted,sample.applied):GameplaySweep.Result.MISSED;
+        }finally{sword=null;}
+    }
     private GameplayHarming harming;
     GameplayHarming harming(){return harming;}
     public void duringArrow(ArrowEntity arrow,Runnable vanilla){
@@ -86,7 +110,13 @@ public final class GameplayActorEntity extends LivingEntity {
     @Override public void onTrackedDataSet(TrackedData<?> field){super.onTrackedDataSet(field);if(field.equals(WIDTH)||field.equals(HEIGHT))calculateDimensions();}
     @Override protected EntityDimensions getBaseDimensions(EntityPose pose){return EntityDimensions.changing(dataTracker.get(WIDTH),dataTracker.get(HEIGHT));}
     @Override public boolean damage(DamageSource source,float amount){
-        if(getWorld().isClient||sink==null)return false;
+        var server=getServer();
+        if(server==null||!server.isOnThread()||getWorld().isClient||sink==null)return false;
+        if(sword!=null){
+            if(sword.entered||sword.source!=source||sword.amount!=amount)return false;
+            sword.entered=true;
+            return super.damage(source,amount);
+        }
         if(harming!=null){
             if(!Float.isFinite(amount)||amount<=0||amount>1000)return false;
             if(harming.updating())return harming.authorizeMagic(source)&&super.damage(source,amount);
@@ -103,7 +133,9 @@ public final class GameplayActorEntity extends LivingEntity {
         // the outer vanilla damage() checks death. Host death owns removal.
         float before=getHealth();super.applyDamage(source,amount);float applied=before-getHealth();setHealth(before);
         if(applied>0&&sink!=null){
-            if(harming!=null)harming.record(source,applied);
+            if(sword!=null){
+                if(sword.entered&&sword.source==source&&sword.applied==0)sword.applied=applied;
+            }else if(harming!=null)harming.record(source,applied);
             else sink.applied(this,source,applied);
         }
     }

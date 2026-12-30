@@ -7,6 +7,12 @@ is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Sword sweeps](PROGRESS.md#sword-sweeps-against-kcd2-npcs) passed
+with a plain diamond sword and with Sweeping Edge III in two fresh
+connected worlds. The ray to each secondary must exclude the actor
+first. The other exclusion slot can still hit its body. Local details
+are in `runtime/evidence/sword-sweep-20261230-1444/RESULTS.md`.
+
 [Projectile timing](PROGRESS.md#projectile-handoff-and-landing-pixels)
 and [late replies](PROGRESS.md#drawing-arrows-through-a-late-reply)
 passed the connected crossbow and Piercing scenarios. The latest

@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.BooleanSupplier;
 
 /** Real vanilla primary melee and reciprocal native melee damage. The host
  * snapshot creates unsaved invisible LivingEntity targets, never copied NPC AI.
@@ -35,9 +36,10 @@ import java.util.concurrent.atomic.*;
  */
 public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private record Plan(long id,int token,int entityId,GameplayBlocks.Aim aim,int slot,String weapon,long at){}
-    private record Selection(GameplayActorEntity entity,Vec3d point,double distance,long sourceSeq){}
-    private record Accepted(long planId,int token,long sourceSeq,Vec3d point){}
-    private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target,boolean riptide){}
+    private record Selection(GameplayActorEntity entity,Vec3d point,double distance,GameplayCombatProtocol.Snapshot sample){}
+    private record Accepted(long planId,int token,GameplayCombatProtocol.Snapshot sample,Vec3d point){}
+    private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target,boolean riptide,
+                       Vec3d sweepFeet,List<GameplaySweep.Delta> sweep){}
     private record SpinContact(int token,long sourceSeq,Vec3d from,Vec3d to){}
     private record Rejection(String reason,long planId,int token,long utc,long planAgeMs,long aimAgeMs,long hostAgeMs,long hostSequence,int proxies,Vec3d rayOrigin,Vec3d rayDirection,double obstruction,Box targetBox,boolean intersects){}
     private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag,int blockedTenths,Impact impact,long admittedNanos,long releasedNanos){}
@@ -62,6 +64,9 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private volatile boolean deferSpin;
     private volatile long spinAttempts,spinHits;
     private volatile JsonObject lastSpin;
+    private volatile long sweepAttacks,sweepHits;
+    private volatile double sweepDamage;
+    private volatile List<GameplaySweep.Delta> lastSweep=List.of();
     private volatile GameplayCombatProtocol.Snapshot snapshot;
     private volatile MinecraftServer server;private volatile UUID playerId;private Object clientWorld,clientPlayer;private volatile ServerPlayerEntity serverPlayer;
     private volatile boolean closing,workerClosed,serverClosed,ready,enabled;private boolean leftConsumed;private GameplayBlocks.Aim aim;private double blockingDistance=-1;
@@ -136,7 +141,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             // Third-person camera must see the actual contact point as well.
             var sight=world.raycast(new RaycastContext(ray.cameraOrigin(),hit.get(),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,player));
             if(sight.getType()==HitResult.Type.BLOCK&&sight.getPos().distanceTo(hit.get())>.05)continue;
-            if(best==null||distance<best.distance())best=new Selection(entity,hit.get(),distance,s.seq());
+            if(best==null||distance<best.distance())best=new Selection(entity,hit.get(),distance,s);
         }
         // Give a nearer real mob the same priority as an opaque block.
         // Recheck on both the client and the integrated server so a late
@@ -277,13 +282,85 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         contact=new SpinContact(target.token(),state.seq(),nativePoint(from),nativePoint(end));
         return true;
     }
+    private static final Set<String> VANILLA_SWORDS=Set.of("minecraft:wooden_sword","minecraft:stone_sword",
+            "minecraft:iron_sword","minecraft:golden_sword","minecraft:diamond_sword","minecraft:netherite_sword");
+    SwordAttack swordAttack(GameplayActorEntity primary,ServerPlayerEntity player,DamageSource source){
+        if(server==null||!server.isOnThread()||player!=serverPlayer||primary.spinContact(player)||
+                !VANILLA_SWORDS.contains(Registries.ITEM.getId(player.getMainHandStack().getItem()).toString()))return null;
+        return new SwordAttack(primary,player,source);
+    }
+    /** One PlayerEntity.attack invocation, held in its own mixin local. A
+     * projectile, Riptide contact or recursive attack cannot join its sweep. */
+    public final class SwordAttack {
+        private final GameplayActorEntity primary;
+        private final ServerPlayerEntity player;
+        private final DamageSource source;
+        private final Plan plan=intent.get();
+        private Accepted selected;
+        private GameplaySweep sweep;
+        private Vec3d feet;
+        private float applied;
+        private boolean finished,measuring;
+        private SwordAttack(GameplayActorEntity primary,ServerPlayerEntity player,DamageSource source){
+            this.primary=primary;this.player=player;this.source=source;
+        }
+        public boolean primary(float amount,BooleanSupplier vanilla){
+            if(!server.isOnThread()||finished||selected!=null||plan==null||plan!=intent.get()||plan.id()==admitted||
+                    plan.id()==handled||plan.token()!=primary.token()||source.getSource()!=player||source.getAttacker()!=player||
+                    !source.isOf(DamageTypes.PLAYER_ATTACK)||player.isUsingRiptide()||player.isUsingItem())return false;
+            if(!admitMelee(primary,source,plan)){completeMelee(plan,false);return false;}
+            selected=accepted;accepted=null;
+            feet=player.getPos();
+            var result=primary.measureSword(GameplayCombat.this,source,amount,vanilla);
+            if(result.damaged()){
+                applied=result.applied();
+                sweep=new GameplaySweep(selected.sample(),primary.token());
+            }else{
+                finished=true;
+                completeMelee(plan,result.accepted());
+            }
+            return result.accepted();
+        }
+        public boolean secondary(GameplayActorEntity other,DamageSource actual,float amount,BooleanSupplier vanilla){
+            if(!server.isOnThread()||finished||measuring||sweep==null||actual!=source||plan!=intent.get()||
+                    plan.id()!=admitted||plan.id()!=dispatched||plan.id()==handled||outgoing.get()!=null||closing||failure.get()!=null||
+                    player!=serverPlayer||!player.isAlive()||player.isUsingRiptide()||player.isUsingItem()||!sameStack(player,plan)||
+                    player.getWorld()!=server.getOverworld()||player.getPos().squaredDistanceTo(feet)>1e-8||
+                    primary!=proxies.get(plan.token())||!primary.isAlive()||other==primary||other!=proxies.get(other.token())||
+                    !other.isAlive()||other.isSpectator()||other.getWorld()!=player.getWorld()||player.isTeammate(other)||
+                    !primary.getBoundingBox().expand(1,.25,1).intersects(other.getBoundingBox())||player.squaredDistanceTo(other)>=9)return false;
+            measuring=true;
+            try{
+                return sweep.secondary(other.token(),System.currentTimeMillis(),actor->{
+                    if(position(actor).squaredDistanceTo(other.getPos())>.09)return false;
+                    var sight=player.getWorld().raycast(new RaycastContext(player.getEyePos(),other.getBoundingBox().getCenter(),
+                            RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,player));
+                    return sight.getType()==HitResult.Type.MISS;
+                },()->other.measureSword(GameplayCombat.this,source,amount,vanilla));
+            }finally{measuring=false;}
+        }
+        public void finish(){
+            if(!server.isOnThread()||finished||sweep==null||measuring)return;
+            finished=true;
+            if(closing||failure.get()!=null||intent.get()!=plan||admitted!=plan.id()||dispatched!=plan.id()||
+                    serverPlayer!=player||handled==plan.id())return;
+            // Vanilla may already have broken the sword at this point.
+            var deltas=sweep.hits();
+            publishMelee(plan,selected,primary,applied,deltas.isEmpty()?null:nativePoint(feet),deltas);
+            handled=plan.id();
+        }
+    }
     @Override public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
         accepted=null;contact=null;
         if(target.spinContact(serverPlayer))return spinContact(target,source);
         if(source.getSource() instanceof PersistentProjectileEntity)return projectiles.accepts(target,source,amount);
         if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity)return blasts.accepts(target,source,amount);
-        var p=intent.get();var s=snapshot;
+        return admitMelee(target,source,intent.get());
+    }
+    private boolean admitMelee(GameplayActorEntity target,DamageSource source,Plan p){
+        var s=snapshot;
         if(server==null||!server.isOnThread()||p==null||source.getAttacker()!=serverPlayer||source.getSource()!=serverPlayer||target.token()!=p.token())return false;
+        if(admitted==p.id()||handled==p.id())return false;
         if(closing||failure.get()!=null)return reject("controller_unavailable",p);
         if(serverPlayer==null||!serverPlayer.isAlive()||server.getPlayerManager().getPlayer(playerId)!=serverPlayer||serverPlayer.getWorld()!=server.getOverworld())return reject("player_unavailable",p);
         if(serverPlayer.currentScreenHandler!=serverPlayer.playerScreenHandler)return reject("screen_open",p);
@@ -299,7 +376,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(selected==null)return reject("ray_target_rejected",p);
         if(selected.entity()!=target)return reject("nearest_actor_changed",p);
         admitted=p.id();
-        accepted=new Accepted(p.id(),target.token(),selected.sourceSeq(),selected.point());
+        accepted=new Accepted(p.id(),target.token(),selected.sample(),selected.point());
         return true;
     }
     @Override public void applied(GameplayActorEntity target,DamageSource source,float amount){
@@ -311,21 +388,35 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(spin.token()!=target.token()||target!=proxies.get(spin.token())||outgoing.get()!=null||
                     !Float.isFinite(amount)||amount<=0||amount>1000)throw new IllegalStateException("Riptide damage ownership changed");
             spinHitTick=server.getTicks();deferSpin=true;
-            outgoing.set(new Hit(++hits,spin.sourceSeq(),spin.token(),amount,"minecraft:trident",spin.from(),spin.to(),true));
+            outgoing.set(new Hit(++hits,spin.sourceSeq(),spin.token(),amount,"minecraft:trident",spin.from(),spin.to(),true,null,List.of()));
             serverDamage+=amount;spinHits++;return;
         }
-        var p=intent.get();var selected=accepted;
+        publishMelee(intent.get(),accepted,target,amount,null,List.of());
+    }
+    private void publishMelee(Plan p,Accepted selected,GameplayActorEntity target,float amount,Vec3d feet,List<GameplaySweep.Delta> sweep){
         if(p==null||selected==null||selected.planId()!=p.id()||selected.token()!=target.token()||target!=proxies.get(selected.token())||!Float.isFinite(amount)||amount<=0||amount>1000||outgoing.get()!=null)throw new IllegalStateException("Combat damage publication ownership changed");
         // Forward the exact snapshot/contact accepted by vanilla damage on the
         // server, not the earlier client-click sample. Never retimestamp it.
-        outgoing.set(new Hit(++hits,selected.sourceSeq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false));serverDamage+=amount;wakeFiles();
+        outgoing.set(new Hit(++hits,selected.sample().seq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false,feet,sweep));
+        if(!sweep.isEmpty()){
+            sweepAttacks++;sweepHits+=sweep.size();lastSweep=sweep;
+            for(var hit:sweep)sweepDamage+=hit.damage();
+        }
+        serverDamage+=amount;wakeFiles();
     }
     @Override public void attempted(GameplayActorEntity target,DamageSource source,boolean wasAccepted){
-        accepted=null;contact=null;var p=intent.get();
-        if(p!=null&&target.token()==p.token()&&dispatched==p.id()&&source.getAttacker()==serverPlayer&&source.getSource()==serverPlayer){
-            if(!wasAccepted){var diagnostic=lastRejection;if(diagnostic==null||diagnostic.planId()!=p.id())reject("vanilla_damage_rejected",p);serverRejected++;rejected.incrementAndGet();}
-            handled=p.id();
-        }
+        var p=intent.get();var selected=accepted;
+        accepted=null;contact=null;
+        // The wrapped sword owns its admitted plan until PlayerEntity.attack
+        // returns. A rejected, nested damage callback cannot complete it.
+        if(p==null||admitted==p.id()&&selected==null)return;
+        if(target.token()==p.token()&&source.getAttacker()==serverPlayer&&source.getSource()==serverPlayer)
+            completeMelee(p,wasAccepted);
+    }
+    private void completeMelee(Plan p,boolean wasAccepted){
+        if(intent.get()!=p||dispatched!=p.id()||handled==p.id())return;
+        if(!wasAccepted){var diagnostic=lastRejection;if(diagnostic==null||diagnostic.planId()!=p.id())reject("vanilla_damage_rejected",p);serverRejected++;rejected.incrementAndGet();}
+        handled=p.id();
     }
     private boolean reject(String reason,Plan p){
         long utc=System.currentTimeMillis();var s=snapshot;
@@ -380,6 +471,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("riptide_attempts",spinAttempts);j.addProperty("riptide_hits",spinHits);if(lastSpin!=null)j.add("last_spin",lastSpin);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
         if(surface instanceof GameplayTerrain coverage)j.addProperty("terrain_generation",coverage.generation());
         j.add("projectiles",projectiles.evidence());
+        j.addProperty("sweep_attacks",sweepAttacks);j.addProperty("sweep_hits",sweepHits);
+        j.addProperty("sweep_damage",sweepDamage);j.add("last_sweep",GameplaySweep.json(lastSweep));
         j.add("blasts",blasts.evidence());
         j.addProperty("host_wake_signals",workerSignals);
         j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0);
@@ -443,7 +536,11 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                     }
                 }
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
-                var h=outgoing.get();if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());if(h.riptide())v.addProperty("riptide",true);v.add("origin",point(h.origin()));v.add("target",point(h.target()));j.add("hit",v);}
+                var h=outgoing.get();if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{
+                    var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());if(h.riptide())v.addProperty("riptide",true);v.add("origin",point(h.origin()));v.add("target",point(h.target()));
+                    if(!h.sweep().isEmpty()){v.add("sweep_feet",point(h.sweepFeet()));v.add("sweep",GameplaySweep.json(h.sweep()));}
+                    j.add("hit",v);
+                }
                 if(publisher.publish(j,System.currentTimeMillis(),System.nanoTime())){
                     long hit=j.get("hit").isJsonNull()?0:h.seq(),ack=j.get("hurt_ack").getAsLong();
                     if(hit>signalledHit||ack>signalledHurt){
