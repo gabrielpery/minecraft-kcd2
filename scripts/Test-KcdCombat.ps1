@@ -10,8 +10,10 @@ if($TridentCheck -or $CrossbowCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
-if($TridentCheck){
+if($TridentCheck -or $CrossbowCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
+}
+if($TridentCheck){
  if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
@@ -78,10 +80,81 @@ function Assert-NativeTridentProof($Session,$Verification,$Native,[string]$Fixtu
  }
 }
 
+function Test-GameplayPassiveReceipts($Receipts){
+ $begun=@($Receipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true})
+ $ended=@($Receipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and
+         $_.removed -eq $true -and $_.active -eq $false -and $_.path_restored -eq $true})
+ return $begun.Count -eq 1 -and $ended.Count -gt 0
+}
+
+function Assert-NativeRocketProof($Session,$Verification,$HostCombat,[string]$SavedDirectory){
+ $f=$Session.fixture;$shot=$f.rocket;$p=$Session.combat.projectiles;$b=$Session.combat.blasts;$hostBlast=$HostCombat.Blasts
+ $id=$shot.id.Replace('-','');$owner=$f.player_id.Replace('-','')
+ $load=@($f.points|Where-Object stage -ceq 'rocket_loaded')
+ $hit=@($f.points|Where-Object stage -ceq 'rocket_hit')
+ if($shot.owner -cne $f.player_id -or $id -cnotmatch '\A[0-9a-f]{32}\z' -or $owner -cnotmatch '\A[0-9a-f]{32}\z' -or
+    !(Test-GameplayCombatNumber $shot.speed) -or $shot.speed -lt 1.45 -or $shot.speed -gt 1.75 -or
+    $load.Count -ne 1 -or $hit.Count -ne 1 -or $load[0].server_tick -gt $shot.tick -or $hit[0].server_tick -lt $shot.tick -or
+    !$load[0].charged -or $load[0].held_damage -ne 0 -or $load[0].arrows -ne 3 -or
+    $hit[0].charged -or $hit[0].held_damage -ne 3 -or $hit[0].arrows -ne 3 -or $Session.blocks.rocket_use.attempts){
+    throw 'Expected one fired crossbow rocket, no arrow spent or boost, and three points of wear.'
+ }
+ if(!$Verification.projectile_fixture_removed -or !$Verification.rocket_fixture_removed -or
+    $Verification.rocket_fixture_run -cnotmatch '\A[0-9a-f]{32}\z' -or $Verification.rocket_fixture_run -ceq $Verification.combat_fixture_run){
+    throw 'The rocket and arrow require separate, confirmed NPC lifecycles.'
+ }
+ if($f.target_token -ne 1 -or $shot.actor_token -ne 2 -or $p.rockets -ne 1 -or $p.rocket_actor_contacts -ne 1 -or $p.rocket_scenery_contacts -or
+    $p.rocket_local_contacts -or $p.parked_rockets -or $p.impacts -ne 1 -or $HostCombat.Projectiles.Actors -ne 2 -or
+    $shot.contact.projectile -cne $id -or $shot.contact.actor_token -ne $shot.actor_token -or
+    $shot.contact.operation -cne 'trace' -or $shot.contact.result -cne 'actor' -or
+    $shot.contact.seq -le $HostCombat.Projectiles.LastImpact.seq -or $shot.contact.seq -ge $HostCombat.Projectiles.LastScenery.seq){
+    throw 'Expected a firework contact between the original arrow and the scenery shot, without direct impact damage.'
+ }
+ if(!$b.enabled -or !$b.cleanup_complete -or $b.rejected -or $b.pending -or $b.rocket_bursts -ne 1 -or $b.local_rocket_bursts -or
+    $b.prepared -ne 1 -or $b.committed -ne 1 -or $b.empty_completed -or $b.receipts.Count -ne 1 -or $b.explosions.Count -ne 1 -or
+    $b.explosions[0].explosion -cne $id -or $b.explosions[0].targets -ne 1 -or !$b.explosions[0].committed -or
+    !$hostBlast.CleanupComplete -or $hostBlast.Requests -ne 2 -or $hostBlast.Prepared -ne 1 -or $hostBlast.Commits -ne 1 -or
+    $hostBlast.Damaged -ne 1 -or $hostBlast.Rejected -or $hostBlast.Pending -or $hostBlast.Abandoned -or $hostBlast.Completed.Count -ne 1){
+    throw 'Expected one prepared firework blast and one native commit.'
+ }
+ $prepare=$hostBlast.LastPrepare;$commit=$hostBlast.Completed[0]
+ foreach($message in @($prepare,$commit)){
+    $reply=$message.reply
+    if($message.run -cne $Session.run -or $message.world_id -cne $Session.world_id -or
+       $message.target_pid -ne $Verification.target_pid -or $message.target_start_filetime -cne $Verification.target_start_filetime -or
+       $message.patch_run -cne $Session.movement.patch_run -or $message.patch_sha256 -cne $Session.movement.patch_sha256 -or
+       $reply.explosion -cne $id -or $reply.owner -cne $owner -or $reply.prepare_seq -ne 1 -or $reply.power -ne 2.5 -or $reply.firework_stars -ne 1){
+        throw 'Firework evidence came from a different shot, owner, terrain or session.'
+    }
+ }
+ if($prepare.seq -ne 1 -or $prepare.reply.result -cne 'prepared' -or $prepare.reply.actors.Count -ne 1 -or
+    $prepare.reply.actors[0].token -ne $shot.actor_token -or $commit.seq -ne 2 -or $commit.reply.result -cne 'applied' -or
+    $commit.reply.outcomes.Count -ne 1){throw 'Expected a single exposed NPC and a matching damage receipt.'}
+ $native=$commit.reply.outcomes[0];$mc=$b.receipts[0]
+ foreach($number in @($mc.before,$mc.after,$mc.damage_mc,$native.before,$native.after,$shot.health_before,$shot.health_after,$shot.max_health)){
+    if(!(Test-GameplayCombatNumber $number)){throw 'Invalid firework damage value.'}
+ }
+ if($native.result -cne 'damaged' -or $native.actor_token -ne $shot.actor_token -or $mc.actor_token -ne $shot.actor_token -or
+    $mc.explosion -cne $id -or $mc.prepare_seq -ne 1 -or $mc.result -cne 'damaged' -or $mc.damage_mc -le 0 -or $mc.damage_mc -gt 7 -or
+    $shot.max_health -le 0 -or $native.after -le 0 -or $native.after -ge $native.before -or
+    [Math]::Abs($native.before-$shot.health_before) -gt .01 -or [Math]::Abs($native.after-$shot.health_after) -gt .01 -or
+    [Math]::Abs($native.before-$mc.before) -gt .01 -or [Math]::Abs($native.after-$mc.after) -gt .01 -or
+    [Math]::Abs(($native.before-$native.after)/$shot.max_health-$mc.damage_mc/20) -gt .02){
+    throw 'Native NPC health and the single-star firework damage differ.'
+ }
+ $image=@($f.images|Where-Object stage -ceq 'burst')
+ if($image.Count -ne 1 -or $image[0].metadata.firework_particles -lt 8 -or $image[0].world_pixels -lt 1 -or
+    $image[0].world_depth_pixels -lt 1 -or $image[0].world_file -cne 'native-combat-burst-world.png' -or
+    (Get-FileHash -LiteralPath (Join-Path $SavedDirectory $image[0].world_file)).Hash.ToLowerInvariant() -cne $image[0].world_sha256){
+    throw 'No matching firework burst in the Minecraft world layer.'
+ }
+}
+
 $context=Get-MineComeProbeContext
 $installation=Get-MineComeGameplayInstallation -BundleDirectory $BundleDirectory -RequireUnarmed -Movement -Blocks -Chat
 Assert-GameplayHudSessionUnused $context $installation.ToolsBin
 $run=[guid]::NewGuid().ToString('N')
+$rocketRun=if($CrossbowCheck){[guid]::NewGuid().ToString('N')}else{''}
 if(-not $InstanceDirectory){$InstanceDirectory=Join-Path $context.ProjectRoot ('runtime/gameplay/combat-native-'+$run)}
 if(-not $GroundPatchFile){
  $capture=@(& (Join-Path $PSScriptRoot 'Test-KcdGroundProbe.ps1') -Patch -WideWalking | Where-Object {$_ -isnot [string] -and $_.PSObject.Properties['GroundPatchFile']})
@@ -91,23 +164,35 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
 }finally{
  if($attempted){
-  Invoke-MineComeProbeConsole $context ("#MineCome.GameplayCombatFixtureEnd('$run')")
+  # A failure of one stop must not skip the other. Insist on a terminal
+  # receipt for each target in this check, even if the guest never saved.
+  $stopErrors=@()
+  foreach($fixtureId in @($rocketRun,$run)){
+   if(!$fixtureId){continue}
+   try{Invoke-MineComeProbeConsole $context ("#MineCome.GameplayCombatFixtureEnd('$fixtureId')") | Out-Null}
+   catch{$stopErrors+=$_.Exception.Message}
+  }
   $until=[DateTime]::UtcNow.AddSeconds(2)
   do{
    Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $run')")
    $log=Read-MineComeProbeLog $context $probe.Offset
    $receipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $run)
-   $removed=@($receipts|Where-Object {$_.event -ceq 'terminal' -and $_.result -ceq 'explicit_stop' -and $_.removed -eq $true -and $_.active -eq $false -and $_.path_restored -eq $true}).Count -gt 0
+   $removed=Test-GameplayPassiveReceipts $receipts
+   $rocketReceipts=@()
+   if($CrossbowCheck){
+    $rocketReceipts=@(Get-MineComeProbeReceipts $log 'MineComeCombatFixture' $rocketRun)
+    $removed=$removed -and (Test-GameplayPassiveReceipts $rocketReceipts)
+   }
    if($removed){break};Start-Sleep -Milliseconds 50
   }while([DateTime]::UtcNow -lt $until)
   [IO.File]::WriteAllText((Join-Path $probe.Directory 'fresh-kcd.log'),$log)
-  [ordered]@{schema=1;run=$run;removed=$removed;source_sha256=$probe.SourceHash;receipts=$receipts}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $probe.Directory 'verification.json') -Encoding utf8NoBOM
+  [ordered]@{schema=1;run=$run;removed=$removed;source_sha256=$probe.SourceHash;receipts=$receipts;rocket_run=$rocketRun;rocket_receipts=$rocketReceipts;stop_errors=$stopErrors}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $probe.Directory 'verification.json') -Encoding utf8NoBOM
  }
 }
 if(-not $removed){throw 'Native combat fixture cleanup was not confirmed.'}
@@ -116,6 +201,9 @@ $s=Get-Content -LiteralPath (Join-Path $saved 'gameplay-session.json') -Raw|Conv
 $h=Get-Content -LiteralPath (Join-Path $saved 'host-movement.json') -Raw|ConvertFrom-Json -Depth 32
 $v=Get-Content -LiteralPath (Join-Path $saved 'verification.json') -Raw|ConvertFrom-Json -Depth 32
 $f=$s.fixture;$c=$s.combat
+if($CrossbowCheck -and ($v.rocket_fixture_run -cne $rocketRun -or $v.combat_fixture_run -cne $run)){
+ throw 'The two independent NPC identities differ from the original request.'
+}
 $ready=Get-Content -LiteralPath (Join-Path $saved 'combat-fixture-ready.json') -Raw | ConvertFrom-Json
 if($ready.schema -ne 1 -or $ready.kind -cne 'minecome_native_combat_fixture_ready_v1' -or $ready.world_id -cne $s.world_id){throw 'Missing armed combat fixture identity.'}
 if($v.result -cne 'passed' -or -not $v.normal_client_exit -or $h.Failure -or -not $h.ResourcesClosed -or -not $h.Combat.CleanupComplete){throw 'Native combat cleanup receipt failed.'}
@@ -183,6 +271,7 @@ if($ProjectileCheck){
  if($sceneCapture.world_file -cne 'native-combat-scenery-world.png' -or $sceneCapture.world_pixels -lt 1 -or $sceneCapture.world_depth_pixels -lt 1 -or $sceneCapture.metadata.projectile_render_count -lt 1 -or
   (Get-FileHash -LiteralPath (Join-Path $saved $sceneCapture.world_file)).Hash.ToLowerInvariant() -cne $sceneCapture.world_sha256){throw 'Native scenery projectile capture/depth proof differs.'}
  if($CrossbowCheck){
+  Assert-NativeRocketProof $s $v $h.Combat $saved
   if($p.memory_bridge -and ($p.mapped_volleys -lt 1 -or $p.mapped_volleys -ne $native.Volleys -or
      $p.mapped_messages -ne $native.Messages -or $native.Messages -ge $native.Requests)){
    throw 'Expected matching grouped Multishot request and reply totals on the shared channel.'
@@ -218,7 +307,7 @@ if($ProjectileCheck){
   throw 'Scenery attachment changed before shutdown.'
  }
 }
-$expectedCaptures=if($CrossbowCheck){'before|hit|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
+$expectedCaptures=if($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
 $windowStart=[long]$f.native_composition_window_started_utc_ms;$windowEnd=[long]$f.native_composition_window_completed_utc_ms
 if($windowStart -le 0 -or $windowEnd-$windowStart -lt 11000 -or $windowEnd-$windowStart -gt 14000){throw 'Native post-walk composition observation window differs.'}
@@ -243,10 +332,11 @@ if($window.Count -lt 2){throw 'Native post-walk composition window lacks two cou
 for($i=1;$i -lt $window.Count;$i++){if($window[$i].utc_ms -le $window[$i-1].utc_ms -or $window[$i].composited -lt $window[$i-1].composited -or $window[$i].reprojected -lt $window[$i-1].reprojected){throw 'Native post-walk composition counters regressed.'}}
 $compositedDelta=$window[-1].composited-$window[0].composited;$reprojectedDelta=$window[-1].reprojected-$window[0].reprojected
 if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition/reprojection stopped before the post-walk observation.'}
-[ordered]@{schema=1;kind='minecome_native_combat_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;fixture_run=$run;fixture_removed=$removed;
+[ordered]@{schema=1;kind='minecome_native_combat_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;fixture_run=$run;fixture_removed=$removed;rocket_fixture_run=$rocketRun;
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$false;hostile_free_aim_verified=$false;
  crossbow_check=[bool]$CrossbowCheck;projectile_check=[bool]$ProjectileCheck;native_damage_receipt=$(if($ProjectileCheck){$h.Combat.Projectiles.LastImpact.reply}else{$h.Combat.LastHit});projectiles=$h.Combat.Projectiles;vanilla_damage=$f.vanilla_damage;walk_distance=$f.walk_distance;fixture_evidence=$probe.Directory;
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
+ rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts[0]});rocket_verified=[bool]$CrossbowCheck;
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;

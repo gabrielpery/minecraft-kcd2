@@ -426,9 +426,13 @@ local function segment_contact(origin,direction,length,a)
  if entry<0 or entry>length then return nil end
  return{x=origin.x+direction.x*entry,y=origin.y+direction.y*entry,z=origin.z+direction.z*entry},entry,normal
 end
-local function projectile_scenery(p,origin,direction,length,skip,mask)
+-- KCD2 1.5.5.0 still returns a target's own body as a hit when the
+-- target is the second exclusion (see the rocket check in PROGRESS.md).
+-- Put the shooter first for flight and the sampled actor first for blast
+-- exposure. Keep both exclusions and test the full scenery mask for cover.
+local function scenery_ray(first,second,origin,direction,length,mask)
  if length<.000001 then return true,nil end
- local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=direction.x*length,y=direction.y*length,z=direction.z*length},16,mask or ent_all,p.player_id,skip,hits)
+ local hits={};local ok,count=pcall(Physics.RayWorldIntersection,copy(origin),{x=direction.x*length,y=direction.y*length,z=direction.z*length},16,mask or ent_all,first,second,hits)
  if not ok or not integer(count,0,15)then return false end
  local nearest
  for i=1,16 do local h=hits[i]
@@ -474,7 +478,7 @@ local function pierce_sweep(p,origin,target,direction,length,prior)
  local mask=ent_all-ent_living
  local contacts=projectile_contacts(origin,target,direction,length,prior)
  if not contacts then return nil,'actors_unknown'end
- local ok,scenery=projectile_scenery(p,origin,direction,length,nil,mask)
+ local ok,scenery=scenery_ray(p.player_id,nil,origin,direction,length,mask)
  if not ok then return nil,'scenery_unknown'end
  return contacts,scenery
 end
@@ -572,7 +576,7 @@ local function projectile_trace(replies,run,sequence,id,segment,ox,oy,oz,tx,ty,t
  local contacts=projectile_contacts(origin,target,direction,length)
  if not contacts then return projectile_reject(p,request,'actors_unknown')end
  local nearest=contacts[1];local a=nearest and nearest.actor
- local scene_ok,scenery=projectile_scenery(p,origin,direction,length,a and a.id or nil)
+ local scene_ok,scenery=scenery_ray(p.player_id,a and a.id or nil,origin,direction,length)
  if not scene_ok then return projectile_reject(p,request,'scenery_unknown')end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
  if ended-t>.1 then return projectile_reject(p,request,'trace_expired')end
@@ -731,7 +735,7 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  if not current or not same(p.actors[actor_token],current)then return projectile_reply(p,request,'rejected','target_changed')end
  local point,length,normal=segment_contact(collision.origin,collision.direction,collision.length,current)
  if not point or distance(point,collision.point)>.15 then return projectile_reply(p,request,'rejected','target_changed')end
- local scene_ok,scenery=projectile_scenery(p,collision.origin,collision.direction,length,current.id)
+ local scene_ok,scenery=scenery_ray(p.player_id,current.id,collision.origin,collision.direction,length)
  if not scene_ok then return projectile_reply(p,request,'rejected','scenery_unknown')end
  if scenery and scenery.dist<length-.001 then return projectile_reply(p,request,'rejected','occluded')end
  local ended,why=valid(p);if not ended then stop(p,why);return false,why end
@@ -792,7 +796,7 @@ local function blast_exposure(p,a,center)
   local length=distance(point,center);local visible=true
   if length>.000001 then
    local direction={x=(center.x-point.x)/length,y=(center.y-point.y)/length,z=(center.z-point.z)/length}
-   local ok,hit=projectile_scenery(p,point,direction,length,a.id);if not ok then return nil,'scenery_unknown'end
+   local ok,hit=scenery_ray(a.id,p.player_id,point,direction,length);if not ok then return nil,'scenery_unknown'end
    visible=not hit or hit.dist>=length-.001
   end
   samples[#samples+1]=visible and '1' or '0';z=z+dx
@@ -822,7 +826,7 @@ local function rocket_exposure(p,a,center)
   local length=distance(center,point);local visible=true
   if length>.000001 then
    local direction={x=(point.x-center.x)/length,y=(point.y-center.y)/length,z=(point.z-center.z)/length}
-   local ok,hit=projectile_scenery(p,center,direction,length,a.id);if not ok then return nil,'scenery_unknown'end
+   local ok,hit=scenery_ray(a.id,p.player_id,center,direction,length);if not ok then return nil,'scenery_unknown'end
    visible=not hit or hit.dist>=length-.001
   end
   samples[i+1]=visible and '1' or '0'
@@ -890,8 +894,12 @@ function MineCome.GameplayBlastPrepare(run,sequence,id,owner,cx,cy,cz,power,fini
  grant.actors=preparing;grant.done=false -- Age starts at the original prepare clock, including ray work.
  return blast_reply(p,request,'prepared','',rows)
 end
-local function rocket_target(grant,old,current,fraction)
- return matching_box(old,current) and old.max_health==current.max_health and rocket_damage_allowed(grant,current,fraction)
+-- FireworkRocketEntity.explode calculates the falloff once at detonation.
+-- The commit checks every submitted fraction against the frozen actor below,
+-- before applying any damage. Do not silently change that limit again if an
+-- animation changes a valid target's feet by millimetres during the round trip.
+local function rocket_target(grant,old,current)
+ return matching_box(old,current) and old.max_health==current.max_health and distance(grant.center,current)<ROCKET_RADIUS
 end
 function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,power,packed,stars)
  local request={sequence,'blast_commit',id,owner,prepare,cx,cy,cz,power,packed,nil,stars}
@@ -920,7 +928,7 @@ function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,pow
   if not current or not same(p.actors[target.token],current)then reason='target_changed'
   elseif not old.exposure:find('1',1,true)then reason='occluded'
   elseif stars then
-   if not rocket_target(grant,old,current,target.fraction)then reason='target_changed'
+   if not rocket_target(grant,old,current)then reason='target_changed'
    else
     local mask,problem=rocket_exposure(p,current,grant.center)
     if not mask then reason=problem elseif mask~=old.exposure then reason='occluded'end
@@ -929,7 +937,7 @@ function MineCome.GameplayBlastCommit(run,sequence,id,owner,prepare,cx,cy,cz,pow
   local ended,why=valid(p);if not ended then stop(p,why);return false,why end
   if ended-grant.time>1 then reason='stale_explosion'end
   local again=current_actor(old)
-  if not reason and (not same(current,again) or stars and not rocket_target(grant,old,again,target.fraction))then reason='target_changed'end
+  if not reason and (not same(current,again) or stars and not rocket_target(grant,old,again))then reason='target_changed'end
   local result,before,after='rejected',nil,nil
   if not reason then
    before=again.health;local damage=math.min(before,target.fraction*old.max_health)

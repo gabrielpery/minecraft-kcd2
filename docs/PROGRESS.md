@@ -1,5 +1,44 @@
 # MineCome progress — 2026-12-30
 
+## Crossbow fireworks against a KCD2 NPC
+
+The Survival check fired an ordinary arrow at one KCD2 test actor, then
+loaded an offhand firework into a second crossbow. The host removed the
+first NPC and confirmed cleanup before introducing the firework target.
+A wounded actor can flee the fixed aim.
+
+| Observation | Result |
+| --- | --- |
+| Ordinary arrow | 100 → 60 health |
+| One star, one blast | 100 → 72.74 health on the second actor |
+| Minecraft blast damage | 5.4522, applied once |
+| Ammunition and wear | One rocket, no extra arrow, three points of wear |
+| Minecraft world layer | 98 firework particles and 79,911 pixels with depth |
+
+The first run found the actor's own body blocking the torso exposure
+ray. In a live 1.5.5.0 comparison, excluding the actor first cleared the
+ray. Removing the actor gave the same result. The ground still blocked
+the feet. Rockets and TNT now exclude the sampled actor first for blast
+rays. Flight still excludes the shooter first. Both keep the full scenery
+mask for ordinary collision.
+
+A second run found a rejected hit after a 65 ms round trip. In the Lua
+test, moving two millimetres changed the damage limit. The new code uses
+the frozen detonation sample to validate falloff, then rechecks actor
+identity, health scale, bounds, radius and exposure before applying damage.
+The tests cover changed cover, movement across the radius, replay and
+inflated damage. A separate two-game TNT check took the near NPC from
+100 to zero. The control remained at 100 beyond 10.68 m. Both checks
+verified owned actor removal and combat cleanup.
+
+* Firework run `6fd7cad7af5d49f783dea718c500dccd`
+* TNT run `db71e754b5a94952aabd687fbe321ab6`
+
+The firework run continued through the offhand scenery shot, a potion,
+Multishot, inventory and walking. A later segment of this volley missed
+a poll across all three arrows. This check used scripted controls and
+read the Minecraft layer before composition.
+
 ## Offhand archery
 
 Bows and crossbows now use either hand in Play. During a draw the client

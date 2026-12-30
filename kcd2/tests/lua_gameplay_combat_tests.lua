@@ -33,7 +33,7 @@ end
 Script={SetTimerForFunction=function(ms,name,data)next_timer=next_timer+1;timers[next_timer]={name=name,data=data};return next_timer end,KillTimer=function(id)timers[id]=nil end}
 Physics={RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
  last_ray=direction;last_origin=origin;last_mask=mask
- require_true(skip1==player.id and skip2~=player.id,'ray excluded wrong entities')
+ require_true(skip1==player.id and skip2~=player.id or skip1 and skip1~=player.id and skip2==player.id,'ray excluded wrong entities')
  if on_ray then on_ray()end
  for i,h in ipairs(ray_hits)do out[i]=h end;return #ray_hits
 end}
@@ -830,10 +830,10 @@ do
  Physics.RayWorldIntersection=function(origin,direction,maximum,mask,skip1,skip2,hits)
   if not examining then return original_ray(origin,direction,maximum,mask,skip1,skip2,hits)end
   count=count+1;local index=count%2==1 and 1 or 2
-  require_true(skip1==player.id and skip2 and mask==ent_all and origin.x==0 and origin.y==1.6 and origin.z==1.45 and
+  require_true(skip1 and skip1~=player.id and skip2==player.id and mask==ent_all and origin.x==0 and origin.y==1.6 and origin.z==1.45 and
    math.abs(direction.z-(index-1)*.9)<.000001,'invalid rocket LOS sample, origin or exclusions')
   if on_ray then on_ray()end
-  local bits=cover[skip2] or '11'
+  local bits=cover[skip1] or '11'
   if bits=='invalid'then return 16 end
   if bits:sub(index,index)=='1'then return 0 end
   local length=math.sqrt(direction.x^2+direction.y^2+direction.z^2)
@@ -864,7 +864,24 @@ do
  examining=false;entities={npc(1,1.2)};start();launch();projectile_receipt('projectile_trace','actor')
  prime(1,.6,1);rocket_receipt('prepare','prepared',1);detonate(2,'1:0.1',1,.6);rocket_receipt('commit','applied',1)
  require_true(entities[1].health==90,'actor-contact rocket lost blast');finish()
- for _,fault in ipairs({'falloff','base','radius','token','stars','center','owner','power','expired','moved','dead','replacement','cover','partial','bad_ray','during_ray','late_ray','setter'})do
+ -- A short pose update between the two messages must not recalculate
+ -- falloff. Minecraft resolved a 5.5 damage blast against the prepared box.
+ one=victim(1,3.75);begin_rocket({one},{[1]='01'});prime();rocket_receipt('prepare','prepared')
+ clock=clock+.065;one.pos.y=one.pos.y+.002
+ detonate(2,'1:0.275');local shifted=rocket_receipt('commit','applied')
+ require_true(one.health==72.5 and damage_calls==before+1 and count==4 and shifted:match('"result":"damaged"'),
+  'two millimetres of animation erased the prepared rocket hit')
+ detonate(2,'1:0.275');require_true(damage_calls==before+1 and logs[#logs]==shifted,'animated NPC hit twice');finish()
+ -- A tiny move inward cannot authorize higher damage than at detonation.
+ one=victim(1,3.75);begin_rocket({one});prime();rocket_receipt('prepare','prepared')
+ one.pos.y=one.pos.y-.002;detonate(2,'1:0.2751');rocket_receipt('commit','rejected')
+ require_true(one.health==100 and damage_calls==before,'movement increased the blast limit');finish()
+ -- Retain the hard five metre radius, even inside the pose tolerance.
+ one=victim(1,4.999);begin_rocket({one});prime();rocket_receipt('prepare','prepared')
+ one.pos.y=one.pos.y+.002;detonate(2,'1:0.001')
+ require_true(rocket_receipt('commit','applied'):match('"reason":"target_changed"') and damage_calls==before,
+  'actor outside the blast radius took damage');finish()
+ for _,fault in ipairs({'falloff','base','radius','token','stars','center','owner','power','expired','moved','max_health','dead','replacement','cover','partial','bad_ray','during_ray','late_ray','setter'})do
   one,two=victim(1,3.75),victim(2,fault=='radius' and 5 or 1.8)
   begin_rocket({one,two});prime();rocket_receipt('prepare','prepared')
   local reason;local targets='1:0.2'
@@ -874,6 +891,7 @@ do
   elseif fault=='token'then targets='1:0.1;3:0.1'
   elseif fault=='expired'then clock=clock+1.001
   elseif fault=='moved'then one.pos.y=one.pos.y+.2;reason='target_changed'
+  elseif fault=='max_health'then one.max_health=101;reason='target_changed'
   elseif fault=='dead'then one.dead=true;reason='target_changed'
   elseif fault=='replacement'then entities[1]=victim(1,3.75);reason='target_changed'
   elseif fault=='cover'then cover[1]='00';reason='occluded'
@@ -914,7 +932,7 @@ end
 local saved_ray=Physics.RayWorldIntersection;local rays,wall=0,'clear'
 local blast_points={}
 Physics.RayWorldIntersection=function(origin,direction,count,mask,skip1,skip2,out)
- rays=rays+1;require_true(skip1==player.id and skip2~=player.id,'blast ray excluded wrong actor')
+ rays=rays+1;require_true(skip1 and skip1~=player.id and skip2==player.id and mask==ent_all,'blast ray excluded wrong actor')
  blast_points[#blast_points+1]={x=origin.x,y=origin.y,z=origin.z}
  if on_ray then on_ray()end
  if wall=='invalid'then return 16 end

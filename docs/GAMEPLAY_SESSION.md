@@ -3504,14 +3504,23 @@ the actor, cover and maximum possible damage again before applying a hit.
 Minecraft handles the fuse, damage, sound and particles. Elytra boosters
 stay on their separate vanilla path.
 
-You can switch to a loaded crossbow and fire immediately. If you die
+You can switch to a loaded crossbow and fire immediately. Selecting
+the same weapon again before Minecraft confirms the shot cannot spend
+its charge twice. If you die
 after a rocket reaches its target, the pending explosion can finish
 across respawn. It cannot award a native hit to your new life.
 `Test-GameplayRocketLife.ps1` checks this with a delayed host reply.
 
 `Test-GameplayCrossbowRockets.ps1` covers a loaded shot, a wall, an
 occluded target, a plain rocket, duration III and Survival Multishot.
-It runs Minecraft with a simulated host. Live KCD2 acceptance is pending.
+It runs Minecraft with a simulated host. The [connected firework check](PROGRESS.md#crossbow-fireworks-against-a-kcd2-npc)
+loads a single rocket with one star from the offhand. It verifies the
+bolt and the blast against separate KCD2 actors, compares their health
+changes, and checks that firing the rocket causes three points of wear
+without consuming an arrow. Cover rays put the target first in KCD2’s
+exclusions so its own body does not hide it. Damage falls off according
+to the distance at detonation. The actor must still match the sampled
+body, be in range and pass the cover check at delivery.
 
 #### Crowded targets
 
@@ -3555,8 +3564,9 @@ The separate Minecraft fixture uses a [13.5 m target](PROGRESS.md#faster-multish
 for the last three arrows so that each flies multiple ticks before impact.
 The current two-game `-CrossbowCheck` also exercises
 [Quick Charge III and Multishot I](PROGRESS.md#multishot-and-hand-changes).
-It fires a main-hand bolt at an NPC, uses the Play swap action and
-fires an offhand bolt at scenery. A second swap returns the weapon to
+It fires a main-hand bolt at an NPC, loads and fires a single-star
+rocket at a second NPC, then uses the Play swap action to fire
+an offhand bolt at scenery. A second swap returns the original weapon to
 the main hand with its ammunition and wear accounted for. The
 three-arrow volley must then land on native scenery.
 It checks each projectile's identity, the rendered volley, ammunition,

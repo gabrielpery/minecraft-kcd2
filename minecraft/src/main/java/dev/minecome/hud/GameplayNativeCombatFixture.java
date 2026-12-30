@@ -10,6 +10,7 @@ import net.minecraft.enchantment.Enchantments;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ChargedProjectilesComponent;
 import net.minecraft.entity.projectile.ArrowEntity;
+import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.TridentEntity;
 import net.minecraft.item.ItemStack;
@@ -35,10 +36,11 @@ import java.util.function.Consumer;
  * Its external native helper owns one isolated test NPC and removes it afterward.
  */
 public final class GameplayNativeCombatFixture implements AutoCloseable {
-    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedArrows,int pullTicks,JsonElement components){}
+    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components){}
     private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures){}
     private record Throw(UUID id,UUID owner,double speed,boolean critical,JsonElement identity){}
     private record Bolt(UUID id,int tick,Vec3d origin,Vec3d velocity,boolean collectible){}
+    private record RocketShot(UUID id,UUID owner,int tick,double speed){}
     private record Frame(String stage,HudReadback.Completed frame){}
     private final boolean projectileCheck=Boolean.getBoolean("minecome.gameplayProjectileCheck");
     private final boolean crossbowCheck=Boolean.getBoolean("minecome.gameplayCrossbowCheck");
@@ -48,7 +50,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private int departures; // integrated server thread only
     private boolean returnVerified;
     private boolean crossbowLoadVerified,crossbowSecondClickVerified;
-    private final List<String> CAPTURES=crossbowCheck?List.of("before","hit","scenery","volley","inventory","walking","after"):
+    private final List<String> CAPTURES=crossbowCheck?List.of("before","hit","burst","scenery","volley","inventory","walking","after"):
         projectileCheck?List.of("before","hit","scenery","inventory","walking","after"):List.of("before","hit","inventory","walking","after");
     private boolean sceneryVerified;private JsonObject sceneryProof;
     private final GameplayCombat combat;private final GameplayBlocks blocks;private final GameplayMovement movement;private final GameplayWorld save;
@@ -68,6 +70,11 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private final List<Bolt> bolts=new CopyOnWriteArrayList<>();
     private long volleyFired,volleyElapsed;
     private boolean volleyVerified;
+    private volatile RocketShot rocketShot;
+    private static final int ROCKET_TARGET=2;
+    private double healthBeforeBurst,healthAfterBurst,rocketMax;
+    private JsonObject rocketContact;
+    private long burstStarted;
 
     public GameplayNativeCombatFixture(GameplayCombat combat,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,Path directory,Consumer<JsonObject> completed)throws IOException{
         if(Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayWorldBlocks")||!Boolean.getBoolean("minecome.gameplayCombat")||!Boolean.getBoolean("minecome.gameplayCombatCheck"))throw new IllegalArgumentException("Explicit connected combat check required");
@@ -155,15 +162,75 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 afterHealth=target.health();actualDamage=proof.get("damage").getAsDouble();
                 if(actualDamage<=0||actualDamage>20||Math.abs((beforeHealth-afterHealth)/maximum-actualDamage/20)>.02)throw new IllegalStateException("Native NPC health differs from vanilla projectile damage");
                 nativeHitVerified=durabilityVerified=true;if(crossbowCheck){if(s.charged())throw new IllegalStateException("Fired crossbow retained charged ammunition");crossbowSecondClickVerified=true;}if(!images.containsKey("hit"))return;point("hit",c,s);
-                var remove=new JsonObject();remove.addProperty("schema",1);remove.addProperty("kind","minecome_native_projectile_fixture_remove_v1");remove.addProperty("world_id",save.id().toString());remove.addProperty("actor_token",targetToken);
-                var requestFile=directory.resolve("projectile-fixture-remove.json");var temporary=directory.resolve("projectile-fixture-remove.json.tmp");
-                Files.writeString(temporary,remove.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
-                Files.move(temporary,requestFile,StandardCopyOption.ATOMIC_MOVE);next(22,now);
+                // An injured NPC can move away. The host acknowledges its
+                // cleanup before creating the next independently owned actor.
+                removeTarget("projectile",targetToken,crossbowCheck?37:22,now);
+            }
+            case 37->{
+                if(!removed("projectile",targetToken))return;
+                var target=actor(ROCKET_TARGET);
+                if(target==null||!target.alive()||combat.knownActors().size()!=1)return;
+                healthBeforeBurst=target.health();rocketMax=target.maxHealth();
+                if(healthBeforeBurst<=rocketMax*.35)throw new IllegalStateException("Firework target may not survive");
+                send(c,"item replace entity @s hotbar.3 with minecraft:crossbow");
+                send(c,"item replace entity @s weapon.offhand with minecraft:firework_rocket[fireworks={flight_duration:1,explosions:[{shape:\"small_ball\",colors:[I;16724016]}]}]");
+                key(c,'4');next(42,now);
+            }
+            case 42->{
+                var ammo=c.player.getOffHandStack();
+                if(!rocketRangeReady(c,s)||!s.offhand().equals("minecraft:firework_rocket")||
+                        ammo.getCount()!=1||GameplayCrossbowRockets.stars(ammo)!=1||
+                        !delayAfter(s,5)||!GameplaySession.freshBlockInput(c,blocks))return;
+                bowPress(c);next(38,now);
+            }
+            case 38->{
+                if(!s.using()||s.useTicks()<25)return;
+                blocks.event(c,event(8,1));next(39,now);
+            }
+            case 39->{
+                if(s.using()||!s.charged()||s.loadedRounds()!=1||!s.offhand().equals("minecraft:air")||
+                        !c.player.getOffHandStack().isEmpty()||!rocketRangeReady(c,s))return;
+                var rounds=c.player.getMainHandStack().getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,
+                        ChargedProjectilesComponent.DEFAULT).getProjectiles();
+                if(rounds.size()!=1||GameplayCrossbowRockets.stars(rounds.getFirst())!=1||rocketShot!=null)
+                    throw new IllegalStateException("Crossbow selected an arrow or fired during rocket loading");
+                if(!GameplaySession.freshBlockInput(c,blocks))return;
+                point("rocket_loaded",c,s);crossbowFire(c);next(40,now);
+            }
+            case 40->{
+                var proof=combat.evidence(c);
+                var blast=proof.getAsJsonObject("blasts");
+                var missiles=proof.getAsJsonObject("projectiles");
+                if(blast.get("empty_completed").getAsInt()!=0)
+                    throw new IllegalStateException("Firework did not reach an exposed actor: "+missiles.get("last_reply"));
+                if(blast.get("rejected").getAsInt()!=0||missiles.get("rejected").getAsInt()!=0)
+                    throw new IllegalStateException("Native rocket was rejected: "+blast);
+                if(rocketShot==null||blast.get("committed").getAsInt()!=1||blast.get("pending").getAsBoolean()||
+                        !mainWeapon(c,s,3)||!images.containsKey("burst"))return;
+                var victim=actor(ROCKET_TARGET);
+                if(victim==null||victim.health()>=healthBeforeBurst)return;
+                if(!victim.alive()||combat.knownActors().size()!=1||s.arrows()!=3||bolts.size()!=1||
+                        missiles.get("rocket_actor_contacts").getAsInt()!=1||missiles.get("impacts").getAsInt()!=1||
+                        blast.get("rocket_bursts").getAsInt()!=1||blast.getAsJsonArray("receipts").size()!=1)
+                    throw new IllegalStateException("Unexpected firework target, number of hits or ammunition");
+                var receipt=blast.getAsJsonArray("receipts").get(0).getAsJsonObject();
+                var damage=receipt.get("damage_mc").getAsDouble();
+                if(!receipt.get("explosion").getAsString().equals(rocketShot.id().toString().replace("-",""))||
+                        !receipt.get("result").getAsString().equals("damaged")||receipt.get("actor_token").getAsInt()!=ROCKET_TARGET||
+                        !(damage>0&&damage<=7)||Math.abs(receipt.get("before").getAsDouble()-healthBeforeBurst)>.01||
+                        Math.abs(receipt.get("after").getAsDouble()-victim.health())>.01||
+                        Math.abs((healthBeforeBurst-victim.health())/rocketMax-damage/20)>.02)
+                    throw new IllegalStateException("Firework damage does not match the live NPC: "+receipt);
+                rocketContact=missiles.getAsJsonObject("last_reply").deepCopy();
+                healthAfterBurst=victim.health();point("rocket_hit",c,s);
+                key(c,'1');next(41,now);
+            }
+            case 41->{
+                if(!mainWeapon(c,s,1)||s.arrows()!=3||c.player.getInventory().selectedSlot!=0||!delayAfter(s,2))return;
+                removeTarget("rocket",ROCKET_TARGET,22,now);
             }
             case 22->{
-                var file=directory.resolve("projectile-fixture-removed.json");if(!Files.exists(file))return;
-                var ack=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-                if(!ack.get("world_id").getAsString().equals(save.id().toString())||!ack.get("removed").getAsBoolean())throw new IllegalStateException("Owned native NPC removal not confirmed");
+                if(!removed(crossbowCheck?"rocket":"projectile",crossbowCheck?ROCKET_TARGET:targetToken))return;
                 if(!combat.knownActors().isEmpty()||!delayAfter(s,4))return;
                 if(!tridentCheck&&!crossbowCheck){
                     // The isolated actor is gone. A single attack in clear air
@@ -298,7 +365,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             }
             case 33->{
                 var held=c.player.getMainHandStack();
-                if(s.using()||!s.charged()||s.loadedArrows()!=3||!CrossbowItem.isCharged(held)||s.arrows()!=1||
+                if(s.using()||!s.charged()||s.loadedRounds()!=3||!CrossbowItem.isCharged(held)||s.arrows()!=1||
                         !s.components().equals(GameplayRangedUse.componentIdentity(held,c.world.getRegistryManager())))return;
                 if(s.damage()!=0||bolts.size()!=2||!combat.knownActors().isEmpty())
                     throw new IllegalStateException("Unexpected shot or actor before Multishot release");
@@ -309,7 +376,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
                 if(proof.get("impacts").getAsInt()!=1||proof.get("rejected").getAsInt()!=0)
                     throw new IllegalStateException("Unexpected contact during Multishot: "+proof.get("last_reply"));
-                if(bolts.size()!=5||s.using()||s.charged()||s.loadedArrows()!=0||s.arrows()!=1||s.damage()!=3||
+                if(bolts.size()!=5||s.using()||s.charged()||s.loadedRounds()!=0||s.arrows()!=1||s.damage()!=3||
                         proof.get("scenery_hits").getAsInt()!=4||proof.get("pending").getAsBoolean())return;
                 if(volleyElapsed==0)volleyElapsed=(System.nanoTime()-volleyFired)/1_000_000L;
                 var volley=bolts.subList(2,5);
@@ -337,6 +404,32 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             default->throw new IllegalStateException("Unknown native combat stage");
         }
     }catch(Exception e){finish(c,false,e.toString());}}
+    private boolean rocketRangeReady(MinecraftClient c,State s){
+        var held=c.player.getMainHandStack();
+        if(c.player.getInventory().selectedSlot!=3||!held.isOf(Items.CROSSBOW)||s.damage()!=0||s.arrows()!=3||
+                !s.components().equals(GameplayRangedUse.componentIdentity(held,c.world.getRegistryManager())))return false;
+        var target=aimedActor(c);
+        return target!=null&&target.token()==ROCKET_TARGET&&combat.knownActors().size()==1&&
+                target.maxHealth()==rocketMax&&Math.abs(target.health()-healthBeforeBurst)<.01&&combat.aimedTargetDistance(c,sample.aim())>=0;
+    }
+    private void removeTarget(String phase,int token,int following,long now)throws IOException{
+        var remove=new JsonObject();remove.addProperty("schema",1);
+        remove.addProperty("kind","minecome_native_"+phase+"_fixture_remove_v1");
+        remove.addProperty("world_id",save.id().toString());remove.addProperty("actor_token",token);
+        var requestFile=directory.resolve(phase+"-fixture-remove.json");
+        var temporary=directory.resolve(phase+"-fixture-remove.json.tmp");
+        Files.writeString(temporary,remove.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
+        Files.move(temporary,requestFile,StandardCopyOption.ATOMIC_MOVE);next(following,now);
+    }
+    private boolean removed(String phase,int token)throws IOException{
+        var file=directory.resolve(phase+"-fixture-removed.json");
+        if(!Files.exists(file))return false;
+        var ack=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        if(ack.get("schema").getAsInt()!=1||!ack.get("world_id").getAsString().equals(save.id().toString())||
+                ack.get("actor_token").getAsInt()!=token||!ack.get("removed").getAsBoolean())
+            throw new IllegalStateException("Owned native NPC removal not confirmed");
+        return true;
+    }
     private void begin(MinecraftClient c)throws IOException{
         if(!c.isOnThread()||c.world==null||c.player==null||c.getServer()==null||!c.isIntegratedServerRunning()||c.currentScreen!=null)throw new IllegalStateException("Owned native combat world required");
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();ui=new HudVanillaUiAdapter(c,true,true);began=stageAt=System.nanoTime();
@@ -355,7 +448,18 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     }
     private void observeBolts(){
         ServerEntityEvents.ENTITY_LOAD.register((entity,w)->{
-            if(closed||finished||w!=server.getOverworld()||!(entity instanceof ArrowEntity arrow)||
+            if(closed||finished||w!=server.getOverworld())return;
+            if(entity instanceof FireworkRocketEntity rocket&&rocket.getOwner()!=null&&playerId.equals(rocket.getOwner().getUuid())){
+                double speed=rocket.getVelocity().length();
+                if(!server.isOnThread()||!GameplayCrossbowRockets.shot(rocket)||GameplayCrossbowRockets.stars(rocket.getStack())!=1||
+                        rocket.getOwner()!=server.getPlayerManager().getPlayer(playerId)||rocketShot!=null||
+                        !Double.isFinite(speed)||speed<1.45||speed>1.75){
+                    failure.compareAndSet(null,"Unexpected crossbow rocket, ammunition or speed");return;
+                }
+                rocketShot=new RocketShot(rocket.getUuid(),rocket.getOwner().getUuid(),server.getTicks(),speed);
+                return;
+            }
+            if(!(entity instanceof ArrowEntity arrow)||
                     arrow.getOwner()==null||!playerId.equals(arrow.getOwner().getUuid()))return;
             double speed=arrow.getVelocity().length();
             if(!server.isOnThread()||arrow.getOwner()!=server.getPlayerManager().getPlayer(playerId)||
@@ -510,6 +614,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             // return is verified. Capture its flight, then match the UUID.
             case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified)?"scenery":null;
             case 34->bolts.size()==5?"volley":null;
+            case 40->rocketShot==null?null:"burst";
             case 3->ticks>=10?"inventory":null;
             case 5,6->moving&&!images.containsKey("walking")?"walking":walkVerified&&compositionWindowEndUtc>0?"after":null;
             default->null;
@@ -521,6 +626,14 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("native_combat_stage"))return;
         String name=meta.get("native_combat_stage").getAsString();
         if(!CAPTURES.contains(name)||queued.contains(name))return;
+        if(name.equals("burst")){
+            if(!meta.has("firework_particles")||meta.get("firework_particles").getAsInt()<8)return;
+            // At this range the initial flash can cover the entire image.
+            // Wait for the sparks to separate before saving a proof frame.
+            long stamp=meta.get("captured_utc_ms").getAsLong();
+            if(burstStarted==0)burstStarted=stamp;
+            if(stamp-burstStarted<260)return;
+        }
         if(name.equals("volley")){
             if(bolts.size()!=5||meta.get("projectiles_truncated").getAsBoolean())return;
             var drawn=new HashSet<UUID>();
@@ -572,7 +685,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(meta.get("frame_format").getAsInt()!=2||!meta.has("world_camera")||meta.get("screen").getAsInt()!=(inventory?1:0))throw new IllegalStateException("Native combat HUD/world capture differs: "+f.stage());
         byte[] layers=frame.layersBottomUp();HudLayerPixels.require(layers,frame.width(),frame.height());int plane=HudPixels.byteSize(frame.width(),frame.height());long pixels=0;for(int i=3;i<plane;i+=4)if((layers[i]&255)>8)pixels++;if(pixels<1000)throw new IllegalStateException("Native combat HUD pixels missing");
         byte[] png=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,0,plane),frame.width(),frame.height()),frame.width(),frame.height());String file="native-combat-"+f.stage()+".png";Files.write(directory.resolve(file),png,StandardOpenOption.CREATE_NEW);
-        var p=new JsonObject();p.addProperty("stage",f.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",meta);        if(f.stage().equals("scenery")||f.stage().equals("volley")){long worldPixels=0,depthPixels=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){worldPixels++;float depth=raw.getFloat(plane*2+i);if(Float.isFinite(depth)&&depth>0&&depth<1)depthPixels++;}if(worldPixels<1||depthPixels<1)throw new IllegalStateException("Native scenery arrow pixels/depth missing");byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),frame.width(),frame.height()),frame.width(),frame.height());String worldFile="native-combat-"+f.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_depth_pixels",depthPixels);}
+        var p=new JsonObject();p.addProperty("stage",f.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",meta);        if(f.stage().equals("scenery")||f.stage().equals("volley")||f.stage().equals("burst")){long worldPixels=0,depthPixels=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){worldPixels++;float depth=raw.getFloat(plane*2+i);if(Float.isFinite(depth)&&depth>0&&depth<1)depthPixels++;}if(worldPixels<1||depthPixels<1)throw new IllegalStateException("Native combat world pixels/depth missing for "+f.stage());byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),frame.width(),frame.height()),frame.width(),frame.height());String worldFile="native-combat-"+f.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_depth_pixels",depthPixels);}
         images.put(f.stage(),p);
     }}catch(Exception e){if(!closed)failure.compareAndSet(null,e.toString());}}
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
@@ -586,6 +699,15 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(crossbowCheck){
             p.addProperty("player_id",String.valueOf(playerId));p.addProperty("multishot_verified",volleyVerified);
             p.addProperty("multishot_ms",volleyElapsed);
+            var shotRocket=rocketShot;
+            if(shotRocket!=null){
+                var rocket=new JsonObject();
+                rocket.addProperty("id",shotRocket.id().toString());rocket.addProperty("owner",shotRocket.owner().toString());
+                rocket.addProperty("tick",shotRocket.tick());rocket.addProperty("speed",shotRocket.speed());
+                rocket.addProperty("actor_token",ROCKET_TARGET);rocket.addProperty("max_health",rocketMax);
+                rocket.addProperty("health_before",healthBeforeBurst);
+                rocket.addProperty("health_after",healthAfterBurst);rocket.add("contact",rocketContact);p.add("rocket",rocket);
+            }
             var projectiles=new JsonArray();
             for(var shot:bolts){
                 var item=new JsonObject();item.addProperty("id",shot.id().toString());item.addProperty("tick",shot.tick());
