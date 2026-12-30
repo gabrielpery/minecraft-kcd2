@@ -97,8 +97,7 @@ final class GameplayMobActions {
         var p=client.player;
         if(hit==null||!canHitch(p)||!client.world.getBlockState(hit.getBlockPos()).isIn(BlockTags.FENCES)||
                 LeadItem.collectLeashablesAround(client.world,hit.getBlockPos(),e->e.getLeashHolder()==p).isEmpty())return false;
-        var result=client.interactionManager.interactBlock(p,Hand.MAIN_HAND,hit);
-        if(result.shouldSwingHand())p.swingHand(Hand.MAIN_HAND);
+        GameplayItemUse.interactBlock(client,Hand.MAIN_HAND,hit);
         interactions++;last="hitch_sent";return true;
     }
 
@@ -200,9 +199,8 @@ final class GameplayMobActions {
         var box=type.getSpawnBox(x,Math.max(floor,dest.getY()),z);
         if(world.isOutOfHeightLimit(dest.up((int)Math.ceil(type.getHeight())-1))||
                 box.intersects(player.getBoundingBox())||!world.isSpaceEmpty(box))return refuse("egg_no_room");
-        var result=client.interactionManager.interactBlock(player,Hand.MAIN_HAND,hit);
+        var result=GameplayItemUse.interactBlock(client,Hand.MAIN_HAND,hit);
         if(!result.isAccepted())return refuse("egg_not_accepted");
-        if(result.shouldSwingHand())player.swingHand(Hand.MAIN_HAND);
         eggs++;last="egg_sent";return true;
     }
     void evidence(JsonObject j){

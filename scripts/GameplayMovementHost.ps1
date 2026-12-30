@@ -493,6 +493,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
+        $viewTiming.UnpairedProjectileRequests=0L
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $viewTiming.JoinedAfterReply=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
@@ -758,6 +759,15 @@ function Get-GameplayMovementWorker {
                     }else{
                         $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
                     }
+                }elseif($directCombat -and !$ViewCall -and $stage -ceq 'running' -and
+                        !$CombatState.Projectiles.LogReplies -and
+                        ($request.Command.Contains('MineCome.GameplayProjectileTrace(') -or
+                         $request.Command.Contains('MineCome.GameplayProjectileImpact('))){
+                    # A collision request can land between camera samples. Reuse
+                    # the same single-flight connection with automatic reconnect
+                    # disabled. Never apply camera timeout recovery to these calls.
+                    $viewTiming.UnpairedProjectileRequests++
+                    $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout -GameplayConnection $cameraConnection
                 }else{
                     $null=Invoke-MineComeToolsRequest -PathAndQuery $request.PathAndQuery -TimeoutMilliseconds $timeout
                 }
@@ -805,9 +815,9 @@ function Get-GameplayMovementWorker {
                             if($r.backend -cne 'ui_movieclip' -or $r.element -cne 'hud' -or $r.instance -ne 0 -or $r.clip -cne 'Stats'){throw 'Native HUD receipt target differs.'}
                             if($r.event -ceq 'begin'){
                                 if($r.active -isnot [bool] -or -not $r.active -or $r.hidden -isnot [bool] -or -not $r.hidden -or $r.current_visible -isnot [bool] -or $r.current_visible -or $r.original_visible -isnot [bool]){throw 'Native stats hiding was not acknowledged.'}
-                                $expectedClips=@('Stats','QAMWeapon','QAMFood')
-                                if(@($r.clips).Count -ne 3){throw 'Native stats/equipment hiding receipt is incomplete.'}
-                                for($i=0;$i -lt 3;$i++){
+                                $expectedClips=@('Stats','QAMWeapon','QAMFood','Cursor')
+                                if(@($r.clips).Count -ne $expectedClips.Count){throw 'Native HUD hiding receipt is incomplete.'}
+                                for($i=0;$i -lt $expectedClips.Count;$i++){
                                     $c=$r.clips[$i]
                                     if($c.clip -cne $expectedClips[$i] -or $c.original_visible -isnot [bool] -or $c.current_visible -isnot [bool] -or $c.current_visible -or $c.hidden -isnot [bool] -or -not $c.hidden){throw 'Native stats/equipment hiding was not acknowledged.'}
                                 }
@@ -990,6 +1000,11 @@ function Get-GameplayMovementWorker {
                 AckUtcMs=$ackUtc;AimPublicationUtcMs=$aimPublicationUtc;AimPublished=($aimPublicationUtc -gt 0);ViewPublicationUtcMs=$viewPublicationUtc;PublicationUtcMs=$publishedUtc;Published=$published})
         }
         try{
+            if($CombatState){
+                $codecAt=$stopwatch.Elapsed.TotalMilliseconds
+                Initialize-GameplayProjectileCodec
+                $viewTiming.ProjectileSetupMs=$stopwatch.Elapsed.TotalMilliseconds-$codecAt
+            }
             $log=[IO.FileStream]::new($Context.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete),1,[IO.FileOptions]::None)
             $remaining=[Math]::Min(86400000,$limit)
             $started=$true
@@ -1032,7 +1047,9 @@ function Get-GameplayMovementWorker {
                 # terrain/combat and waiting for another native pose request.
                 # A partial line never delays the pose pass. The next query
                 # still has to wait for that pass and the normal cadence gate.
-                if($pendingViewRequest){
+                # A trace can arrive between view requests too. Consume its
+                # native receipt before another synchronous console round trip.
+                if($pendingViewRequest -or ($directCombat -and $CombatState.Projectiles.Pending -and !$CombatState.Projectiles.LogReplies)){
                     $receiptFailure=Accept-MovementReceipts @(Receipts)
                     if($receiptFailure){throw $receiptFailure}
                     $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$elapsed=$stopwatch.Elapsed.TotalMilliseconds
@@ -1290,6 +1307,9 @@ function Get-GameplayMovementWorker {
                         # Wake 1 ms early to batch both on the first pass.
                         $idleMs=if($left -le 0){0}else{[math]::Clamp([int][math]::Ceiling($left-1),1,10)}
                     }
+                    if($directCombat -and $CombatState.Projectiles.Pending -and !$CombatState.Projectiles.LogReplies){
+                        $idleMs=[math]::Min(2,$idleMs)
+                    }
                     if($idleMs -gt 0){
                         if($poseSignal -and $stepCadence -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
                         $poseSignal.WaitBetweenViews($Exchange.WalkReady,$idleMs,$stopwatch.Elapsed.TotalMilliseconds-$wire.LastViewAt,$nextInterval)
@@ -1355,8 +1375,8 @@ function Get-GameplayMovementWorker {
                     if(-not $h -or $h.active -isnot [bool] -or $h.active -or $h.restored -isnot [bool] -or -not $h.restored -or $h.original_visible -isnot [bool] -or $h.current_visible -isnot [bool] -or $h.current_visible -ne $h.original_visible -or ($hud.Begin -and $h.original_visible -ne $hud.Begin.original_visible)){$failure='Native stats visibility was not restored.'}
                 }
                 if($hudStarted -and -not $failure){
-                    if(@($h.clips).Count -ne 3){$failure='Native stats/equipment restoration receipt is incomplete.'}
-                    else{for($i=0;$i -lt 3;$i++){
+                    if(!$hud.Begin -or @($h.clips).Count -ne @($hud.Begin.clips).Count){$failure='Native HUD restoration receipt is incomplete.'}
+                    else{for($i=0;$i -lt @($h.clips).Count;$i++){
                         $c=$h.clips[$i];$b=$hud.Begin.clips[$i]
                         if($c.clip -cne $b.clip -or $c.original_visible -isnot [bool] -or $c.current_visible -isnot [bool] -or $c.original_visible -ne $b.original_visible -or $c.current_visible -ne $b.original_visible -or $c.restored -isnot [bool] -or -not $c.restored){$failure='Native stats/equipment visibility was not restored.';break}
                     }}
@@ -1391,6 +1411,10 @@ function Get-GameplayMovementWorker {
             if($Exchange){
                 $viewTiming.Exchange=$Exchange.Counters()
                 try{$Exchange.SaveLast($aimFile,$ViewFile)}catch{if(!$failure){$failure='Camera archive failed: '+$_.Exception.Message}}
+                if($CombatState -and $CombatState.Projectiles.Exchange){
+                    try{$Exchange.SaveProjectiles($CombatState.Projectiles.SnapshotFile,$CombatState.Projectiles.HostFile)}
+                    catch{if(!$failure){$failure='Projectile archive failed: '+$_.Exception.Message}}
+                }
             }
             $stage='stopped';Publish $true
         }
@@ -1429,6 +1453,7 @@ function Start-GameplayMovementHost {
         if($cameraDirectory){$identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $cameraDirectory}
     }
     $combatState=if($Combat){New-GameplayCombatHost -Context $Context -Identity $identity -Directory $evidenceDirectory -ExpiresUtcMs $ExpiresUtcMs}else{$null}
+    if($combatState -and $Exchange){$combatState.Projectiles.Exchange=$Exchange}
     if($combatState){Initialize-MineComeProbeRun $Context $combatState.Probe;Initialize-MineComeProbeRun $Context $combatState.Incoming.Probe}
     if($WorldBlocks){$identity|Add-Member -NotePropertyName CameraOrigin -NotePropertyValue ([pscustomobject]@{x=[double]$Patch.Data.center.x;y=[double]$Patch.Data.center.y;z=[double]$Patch.Data.center.z-64.0})}
     if($WorldBlocks -and $Explore){$identity|Add-Member -NotePropertyName ExploreCamera -NotePropertyValue $true}

@@ -122,11 +122,14 @@ void contract(){
         check(!ui::valid_key('T',old)&&!ui::valid_key(0xbf,old),"old opener allowlists remain frozen");
         check(!ui::valid_key(0x10,old)&&!ui::valid_key(0x11,old),"old flight modifier allowlists remain frozen");
         check(!ui::valid_key(0x74,old),"old profiles cannot switch perspective");
+        check(!ui::valid_key(0x70,old),"older profiles cannot toggle HUD");
         check(!ui::valid_key('F',old)&&!ui::valid_key('Q',old),"old profiles cannot swap or drop");
     }
     check(ui::valid_key('T',profile)&&ui::valid_key(0xbf,profile),"explicit chat openers");
     check(ui::valid_key(0x10,profile)&&ui::valid_key(0x11,profile),"input6 flight modifiers");
     for(auto kind:{ui::Kind::key_down,ui::Kind::key_up})check(ui::valid_event({1000,kind,0x74},1000,profile),"input6 F5 paired edge");
+    for(auto kind:{ui::Kind::key_down,ui::Kind::key_up})check(ui::valid_event({1000,kind,0x70},1000,profile),"F1 paired edge");
+    check(!ui::valid_event({1000,ui::Kind::key_down,0x70},1251,profile),"F1 age limit");
     check(!ui::valid_event({1000,ui::Kind::key_down,0x74},1251,profile),"F5 retains input freshness bound");
     for(auto key:ui::movement_keys)check(ui::valid_key(key,profile),"chat retains physical movement");
     for(auto kind:{ui::Kind::world_button_down,ui::Kind::world_button_up})check(ui::valid_event({1000,kind,1},1000,profile),"chat retains world actions");
@@ -182,6 +185,8 @@ void perspective_controls(){
     check(ui::gameplay_capture_keys[ui::gameplay_ui_key_count-1]==0x74,"F5 is final UI key");
     check(ui::gameplay_capture_keys.size()==ui::gameplay_ui_key_count+ui::flight_movement_keys.size(),"movement partition size");
     check(!ui::chat_opener(0x74)&&ui::world_one_shot(0x74),"F5 pairs its release without entering chat");
+    check(ui::gameplay_capture_keys[ui::gameplay_ui_key_count-2]==0x70&&ui::hud_toggle_key(0x70)&&
+          !ui::perspective_key(0x70)&&ui::world_one_shot(0x70),"F1 is a single world toggle outside movement and perspective");
     check(ui::chat_opener('T')&&ui::chat_opener(0xbf),"only actual openers initiate chat");
     for(unsigned key=0;key<256;++key)check(ui::chat_opener(key)==(key=='T'||key==0xbf),"explicit chat key allowlist");
     for(unsigned format=0;format<4;++format)for(unsigned screen=0;screen<4;++screen)
@@ -217,7 +222,7 @@ void unicode(){
 void released_taps(){
     ui::ReleasedTapGate gate;ui::ChatKeyboard keyboard;ui::ChatKeyState down{},released{};
     check(!gate.update(true,down,released).ui['T'],"first sample only establishes baseline");
-    for(unsigned key:{static_cast<unsigned>('T'),0xbfu,0x74u,0x46u,0x51u,static_cast<unsigned>('2'),static_cast<unsigned>('A'),8u,13u,27u}){
+    for(unsigned key:{static_cast<unsigned>('T'),0xbfu,0x70u,0x74u,0x46u,0x51u,static_cast<unsigned>('2'),static_cast<unsigned>('A'),8u,13u,27u}){
         released={};gate.update(true,down,released);released[key]=1;
         auto taps=gate.update(true,down,released).ui;
         check(taps[key]!=0,"fresh release between up samples recovers one short tap");
@@ -269,13 +274,13 @@ void world_keys(){
     const ui::GameplayKeySample unfocused(source,false,true);
     check(!source.reads&&!unfocused.held&&!unfocused.complete,"background cannot read gameplay keys");
     const ui::GameplayKeySample idle(source,true,false);
-    check(source.reads==62&&!idle.complete,"normal world uses only 31 key pairs");
+    check(source.reads==64&&!idle.complete,"normal world uses only 32 key pairs");
     for(unsigned key=0;key<256;++key)for(unsigned variant=0;variant<2;++variant){
         source={};
         (variant?source.up:source.down)[key]=1;
         const ui::GameplayKeySample world(source,true,false);
         const bool opener=key=='T'||key=='E'||key==0xbf;
-        check(world.complete==opener&&source.reads==(opener?512u:62u),"observe opener on either edge without double sampling");
+        check(world.complete==opener&&source.reads==(opener?512u:64u),"observe opener on either edge without double sampling");
         source.reads=0;
         const ui::GameplayKeySample full(source,true,true);
         check(full.complete&&source.reads==512&&world.held==full.held,"compact and full masks match");

@@ -149,6 +149,7 @@ if($PlayLaunch){try{$playLogStart=(Get-Item -LiteralPath $context.GameLog -Error
 $helper=$null;$armText=$null;$armWritten=$false;$passed=$false;$failure=$null;$smokeStop=$false
 $hostFollower=$null;$hostProof=$null;$patch=$null;$exchange=$null
 $incomingFixtureProbe=$null;$incomingFixtureStarted=$false;$incomingFixtureRemoved=$false
+$combatFixtureStarted=$false
 $projectileFixtureRemoved=$false
 function Stop-IncomingCombatFixture {
  if(-not $incomingFixtureStarted -or $script:incomingFixtureRemoved){return}
@@ -242,6 +243,12 @@ try{
  if($ThirdPersonWalkingCheck){$arguments+='-ThirdPersonWalkingCheck'}
  if($CourtyardCheck){$arguments+='-CourtyardCheck'}
  $quoted=@($arguments|ForEach-Object {ConvertTo-MineComeWindowsArgument $_})
+ $audioCheck=$null
+ $checkMixer=$PlayLaunch -and $GameplaySounds -and $SmokeSeconds -eq 0
+ if($checkMixer){
+  . (Join-Path $PSScriptRoot 'PlayMineComeAudio.ps1')
+  Initialize-MineComePlayAudio
+ }
  $helper=Start-Process -FilePath (Get-MineComePowerShell7) -ArgumentList ([string]::Join(' ',$quoted)) -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'client.log') -RedirectStandardError (Join-Path $directory 'client-errors.log')
  if($playDeadline){
   $nextNotice=[DateTime]::UtcNow.AddSeconds(12)
@@ -297,6 +304,7 @@ try{
  if($ready.frame_format -ne $(if($WorldBlocks){2}else{1}) -or $ready.mapping_bytes -ne (256+1920*1080*12)){throw 'Gameplay frame layout differs.'}
  $producer=Get-Process -Id $ready.producer_pid
  try{if($producer.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -cne $ready.producer_start_filetime -or $producer.Path -ine (Join-Path $JavaHome 'bin/java.exe')){throw 'Gameplay producer identity changed.'}}finally{$producer.Dispose()}
+ if($checkMixer){$audioCheck=Start-MineComePlayAudio $ready.producer_pid $ready.producer_start_filetime $JavaHome}
  if($PlayLaunch -and (Test-MineComePlayProcessGone $context.GamePid ([long]$targetStart))){
   throw 'KCD2 closed just before HUD attachment. Keep both windows open while Minecraft loads.'
  }
@@ -315,20 +323,6 @@ try{
     if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
    }while([DateTime]::UtcNow -lt $fixtureUntil)
    if(-not $fixtureSpawned){throw 'The isolated TNT NPCs were not confirmed; combat was not armed.'}
-  }
-  if($CombatCheck){
-   # The official test NPC's behaviour eventually despawns it. Create it only
-   # after Minecraft has loaded, keeping the real attack inside its lifetime.
-   $fixtureOffset=(Get-Item -LiteralPath $context.GameLog).Length
-   Invoke-MineComeProbeConsole $context ("#local p=player:GetWorldPos();local h=player.actor:GetHeadPos();local d=player.actor:GetHeadDir();local ok,why=MineCome.GameplayCombatFixtureBegin('$CombatFixtureRun',120000,h.x+d.x*1.5,h.y+d.y*1.5,p.z);System.LogAlways('[MineComeCombatFixtureCall] $CombatFixtureRun '..tostring(ok)..' '..tostring(why))")
-   $fixtureUntil=[DateTime]::UtcNow.AddSeconds(2);$fixtureSpawned=$false
-   do{
-    Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $CombatFixtureRun')")
-    $fixtureReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $fixtureOffset) 'MineComeCombatFixture' $CombatFixtureRun)
-    $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned'}).Count -eq 1
-    if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
-   }while([DateTime]::UtcNow -lt $fixtureUntil)
-   if(-not $fixtureSpawned){throw 'The isolated NPC was not confirmed; combat was not armed.'}
   }
   if($ScriptedWorld -and $ResumeScriptedFrom -and $trip.Glide){
    # The test requires a horizontal glide. A previous downward look would
@@ -393,11 +387,31 @@ try{
  $smokeDeadline=[DateTime]::UtcNow.AddSeconds($SmokeSeconds)
  $scriptedDeadline=$smokeDeadline.AddSeconds(200+.15*[math]::Max(0,$TravelMetres-700))
  while(-not $helper.HasExited){
+  if($audioCheck -and $audioCheck.IsCompleted){Show-MineComePlayAudioWarning $audioCheck;$audioCheck=$null}
   if($activation -and [Environment]::TickCount64 -ge $activation.Next){
    Update-MineComePlayActivation $activation
    if($activation.Done){$activation=$null}
   }
   if($ScriptedWorld -and ([DateTime]::UtcNow -gt $scriptedDeadline -or (Test-Path -LiteralPath $arm))){throw 'Scripted world exceeded its duration or encountered an external HUD session.'}
+  # Waiting for the initial foreground lease can outlast the passive NPC.
+  # The live guest requests its target only once it has an armed first-person view.
+  if($CombatCheck -and !$combatFixtureStarted -and (Test-Path -LiteralPath (Join-Path $directory 'combat-fixture-ready.json'))){
+   $readyFixture=Read-MineComeGameplayJson (Join-Path $directory 'combat-fixture-ready.json')
+   Assert-GameplayCombatKeys $readyFixture @('schema','kind','world_id')
+   if($readyFixture.schema -ne 1 -or $readyFixture.kind -cne 'minecome_native_combat_fixture_ready_v1' -or $readyFixture.world_id -cne $guest.world_id){throw 'Combat fixture readiness identity differs.'}
+   $combatFixtureStarted=$true
+   Assert-MineComeProbeContext $context
+   $fixtureOffset=(Get-Item -LiteralPath $context.GameLog).Length
+   Invoke-MineComeProbeConsole $context ("#local p=player:GetWorldPos();local h=player.actor:GetHeadPos();local d=player.actor:GetHeadDir();local ok,why=MineCome.GameplayCombatFixtureBegin('$CombatFixtureRun',120000,h.x+d.x*1.5,h.y+d.y*1.5,p.z);System.LogAlways('[MineComeCombatFixtureCall] $CombatFixtureRun '..tostring(ok)..' '..tostring(why))")
+   $fixtureUntil=[DateTime]::UtcNow.AddSeconds(2);$fixtureSpawned=$false
+   do{
+    Invoke-MineComeProbeConsole $context ("#System.LogAlways('[MineComeCombatFixtureFlush] $CombatFixtureRun')")
+    $fixtureReceipts=@(Get-MineComeProbeReceipts (Read-MineComeProbeLog $context $fixtureOffset) 'MineComeCombatFixture' $CombatFixtureRun)
+    $fixtureSpawned=@($fixtureReceipts|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'spawned' -and $_.mode -ceq 'passive' -and $_.active -eq $true}).Count -eq 1
+    if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
+   }while([DateTime]::UtcNow -lt $fixtureUntil)
+   if(-not $fixtureSpawned){throw 'The isolated combat target was not confirmed.'}
+  }
   if($IncomingCombatCheck -and -not $incomingFixtureStarted -and (Test-Path -LiteralPath (Join-Path $directory 'incoming-fixture-ready.json'))){
    $readyFixture=Read-MineComeGameplayJson (Join-Path $directory 'incoming-fixture-ready.json')
    Assert-GameplayCombatKeys $readyFixture @('schema','kind','world_id')
@@ -493,6 +507,9 @@ try{
  if($Movement -and (-not $session.movement.ready -or $session.movement.failure -or -not $session.movement.cleanup_complete)){throw 'Gameplay movement/save/cleanup proof failed.'}
  if($Blocks -and (-not $session.blocks.ready -or $session.blocks.failure -or -not $session.blocks.cleanup_complete)){throw 'Gameplay block ledger/save proof failed.'}
  if($Combat -and (-not $session.combat.cleanup_complete -or $session.combat.pending -or ($session.combat.PSObject.Properties['failure'] -and $session.combat.failure))){throw 'Gameplay combat cleanup/acknowledgment proof incomplete.'}
+ if($Combat -and ($session.combat.projectiles.memory_bridge -isnot [bool] -or $session.combat.projectiles.memory_bridge -ne [bool]$exchange)){
+  throw 'Projectile bridge does not match the transport selected for this run.'
+ }
  if($TridentCheck){
   $f=$session.fixture
   if(!$projectileFixtureRemoved -or !$session.new_world -or $session.standalone -or
@@ -627,6 +644,16 @@ finally{
    }
    if($Blocks -and -not $WorldBlocks -and (-not $hostProof.Blocks -or -not $hostProof.Blocks.CleanupComplete -or $hostProof.Blocks.Failure)){$passed=$false;$failure='Gameplay native block cleanup proof incomplete.'}
    if($Combat -and (-not $hostProof.Combat -or -not $hostProof.Combat.CleanupComplete -or $hostProof.Combat.Failure)){$passed=$false;$failure='Gameplay native combat cleanup proof incomplete.'}
+   if($passed -and $Combat -and $exchange){
+    $shots=$hostProof.Combat.Projectiles
+    $channel=$hostProof.ViewTiming.Exchange
+    if(!$shots.MemoryBridge -or $channel.projectile_requests -ne $shots.Requests -or
+       $channel.projectile_replies -ne ($shots.Requests-$shots.Abandoned) -or
+       ($channel.projectile_requests -gt 0 -and ![IO.File]::Exists((Join-Path $directory 'projectiles.json'))) -or
+       ($channel.projectile_replies -gt 0 -and ![IO.File]::Exists((Join-Path $directory 'host-projectiles.json')))){
+     $passed=$false;$failure='Gameplay projectile exchange or final archives incomplete.'
+    }
+   }
    if($Explore -and (-not $hostProof.Terrain -or -not $hostProof.Terrain.CleanupComplete -or $hostProof.Terrain.Failure)){$passed=$false;$failure='Gameplay native terrain cleanup proof incomplete.'}
   }catch{$passed=$false;$failure='Gameplay host cleanup: '+$_.Exception.Message}
  }
@@ -647,6 +674,7 @@ finally{
  [ordered]@{schema=1;kind='minecome_gameplay_kcd_session_v1';run=$run;result=$(if($passed){'passed'}else{'failed'});failure=$failure;cleanup_failure=$cleanupFailure;
   target_pid=$context.GamePid;target_start_filetime=$targetStart;instance=$InstanceDirectory;smoke_seconds=$SmokeSeconds;
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;
+  hide_native_crosshair=[bool]$HideNativeVitals;
   memory_bridge=[bool]$exchange;scripted_world=[bool]$ScriptedWorld;courtyard_check=[bool]$CourtyardCheck;saved_trip_check=[bool]$ResumeScriptedFrom;travel_metres=$TravelMetres;minecraft_movement_connected=[bool]($Movement -and $passed);movement_profile=[bool]$Movement;blocks_profile=[bool]$Blocks;explore_profile=[bool]$Explore;chat_profile=[bool]$Chat;flight_profile=[bool]$Flight;hands_profile=[bool]$Hands;world_blocks_profile=[bool]$WorldBlocks;drops_check=[bool]$DropsCheck;crafting_check=[bool]$CraftingCheck;furnace_check=[bool]$FurnaceCheck;storage_check=[bool]$StorageCheck;trading_check=[bool]$TradingCheck;enchanting_check=[bool]$EnchantingCheck;anvil_check=[bool]$AnvilCheck;grindstone_check=[bool]$GrindstoneCheck;smithing_check=[bool]$SmithingCheck;anvil_keyboard_check=[bool]$AnvilKeyboardCheck;elytra_check=[bool]$ElytraCheck;tnt_check=[bool]$TntCheck;tnt_chain_size=$TntChainSize;tnt_combat_check=[bool]$TntCombatCheck;respawn_check=[bool]$RespawnCheck;combat_profile=[bool]$Combat;combat_check=[bool]$CombatCheck;hide_native_vitals=[bool]$HideNativeVitals;host_command_typing_verified=$false;normal_client_exit=($helper -and $helper.HasExited -and $helper.ExitCode -eq 0)}|
   ConvertTo-Json|Set-Content -LiteralPath (Join-Path $directory 'verification.json') -Encoding utf8NoBOM
 }

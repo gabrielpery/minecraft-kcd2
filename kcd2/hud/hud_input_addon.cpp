@@ -44,6 +44,7 @@
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
 #include "gameplay_chat.hpp"
+#include "gameplay_focus.hpp"
 #if !defined(MINECOME_HUD_GAMEPLAY_BLOCKS)
 #error Gameplay chat requires sustained movement and world-button ownership.
 #endif
@@ -335,11 +336,14 @@ namespace rearm = minecome::hud::rearm;
 bool prepare_repeat_generation();
 bool repeat_render_retired();
 #endif
+bool owned_window(HWND window);
 struct Service {
     st::Handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
     std::thread worker;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     HMODULE renderer_module=nullptr,shader_compiler_module=nullptr;
+    ui::GameplayFocus focus;
+    std::atomic<HWND> input_window{nullptr};
     fp::totals frame_totals;
     std::atomic<std::shared_ptr<st::WorkerUpload>> worker_pool;
     std::atomic<std::uint64_t> worker_copies{0};
@@ -704,8 +708,19 @@ struct Service {
 #ifdef MINECOME_HUD_LIVE_MOUSE
                     drain_mouse_receipts(identity.run);
 #endif
-                    const auto now=st::steady_ms();
                     const auto last_render=last_input_render.load(std::memory_order_acquire);
+                    const auto now=st::steady_ms();
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    // Rendering may stop completely when the player minimizes
+                    // the window. This worker observes ownership, never keys.
+                    const auto window=input_window.load(std::memory_order_acquire);
+                    const bool valid=inputs.status().state!=1||owned_window(window);
+                    const bool foreground=valid&&window&&GetForegroundWindow()==window&&
+                        !IsIconic(window)&&IsWindowVisible(window);
+                    const bool render_ok=inputs.status().state!=1||(valid&&focus.render_ok(foreground,now,last_render));
+#else
+                    const bool render_ok=inputs.status().state!=1||(last_render&&now>=last_render&&now-last_render<=ui::fresh_ms);
+#endif
                     if(input_signals.load()->input_force_close.load(std::memory_order_acquire)||input_request.load(std::memory_order_acquire)==2||input_mailbox->overflowed()
 #ifdef MINECOME_HUD_WORLD_CLICKS
                         ||world_clicks->overflowed()
@@ -713,7 +728,7 @@ struct Service {
                         ) {
                         if(input_mailbox->overflowed())record_close(ui::CloseCause::mailbox_overflow);
                         inputs.finish("ownership_closed");
-                    } else if(inputs.status().state==1&&(!last_render||now<last_render||now-last_render>ui::fresh_ms)) {
+                    } else if(!render_ok) {
                         record_close(ui::CloseCause::render_stale);
                         inputs.finish("render_stale");
                     } else {
@@ -732,13 +747,35 @@ struct Service {
                         }
                         if(inputs.status().state==1) {
                             ui::Event event;
-                            while(pending_input.size()<ui::ring_count&&input_mailbox->pop(event))pending_input.push_back(event);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-                            if(streaming) {
-                                if(inputs.publish_armed(pending_input))pending_input.clear();
-                            } else
-#endif
+                            using Action=ui::GameplayFocus::Action;
+                            const auto plan=streaming?focus.plan(foreground,inputs.status().ack.sequence):
+                                ui::GameplayFocus::Plan{focus.snapshot(),Action::forward};
+                            if(plan.action!=Action::forward){
+                                // Uncommitted edges belong to the old window
+                                // lease. A pause marker cancels committed downs.
+                                pending_input.clear();
+                                while(input_mailbox->pop(event)){}
+                                inputs.orientation({});
+                                if(plan.action==Action::beat)inputs.publish_armed({});
+                                else {
+                                    const bool restore=plan.action==Action::resume;
+                                    const ui::Event marker{st::utc_ms(),ui::Kind::focus,restore?1u:0u};
+                                    if(inputs.publish_armed(std::span{&marker,1})){
+                                        focus.committed(plan,inputs.status().sequence);
+                                        input_receipt(restore?"focus_resumed":"focus_suspended",inputs,identity.run);
+                                    }
+                                }
+                            }else{
+                                while(pending_input.size()<ui::ring_count&&input_mailbox->pop(event))pending_input.push_back(event);
+                                if(streaming){
+                                    if(inputs.publish_armed(pending_input))pending_input.clear();
+                                }else if(!pending_input.empty()&&inputs.append(pending_input))pending_input.clear();
+                            }
+#else
+                            while(pending_input.size()<ui::ring_count&&input_mailbox->pop(event))pending_input.push_back(event);
                             if(!pending_input.empty()&&inputs.append(pending_input))pending_input.clear();
+#endif
                         }
                     }
                     // A contended mutex may defer the terminal header. Retry
@@ -1035,6 +1072,8 @@ struct RuntimeState {
     std::uint32_t previous_keys=0;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     ui::GameplayStartup startup;
+    ui::GameplayFocus::Ticket focus_generation=0;
+    bool align_input_sequence=false;
     ui::ChatKeyboard chat_keyboard;
     ui::ReleasedTapGate chat_taps;
     std::uint32_t chat_world_held=0;
@@ -1092,6 +1131,19 @@ bool visible(api::effect_runtime *runtime, const RuntimeState &state,ui::WindowS
     if(observed_foreground)*observed_foreground=foreground;
     return snapshot.record(ui::WindowCheck::foreground,foreground==state.window);
 }
+bool visible_for_frame(api::effect_runtime *runtime,const RuntimeState &state){
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    ui::WindowSnapshot w;
+    if(visible(runtime,state,&w))return true;
+    // Visibility may change again before the input frame destructor.
+    if(ui::background_window(w)&&service->input_owner.load(std::memory_order_acquire)==runtime&&
+        service->input_request.load(std::memory_order_acquire)==1&&service->focus.interrupt()&&service->work_ready.value)
+        SetEvent(service->work_ready.value);
+    return false;
+#else
+    return visible(runtime,state);
+#endif
+}
 #ifdef MINECOME_HUD_LIVE_MOUSE
 void release_mouse(api::effect_runtime *runtime,RuntimeState &state) {
     if(!state.mouse_leased||!mouse_api)return;
@@ -1140,6 +1192,25 @@ void close_keyboard(api::effect_runtime *runtime,ui::CloseCause cause,const ui::
         input_signals.load()->input_force_close.store(true,std::memory_order_release);
     }
 }
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+// Forget the old physical generation without dispatching its key-ups to
+// a different screen. GPU handles and the live stream belong to the session.
+void detach_controls(api::effect_runtime *runtime,RuntimeState &state){
+    if(state.gameplay_keyboard_leased){
+        gameplay_keyboard_api->release(reinterpret_cast<std::uintptr_t>(state.window),reinterpret_cast<std::uintptr_t>(runtime));
+        state.gameplay_keyboard_leased=false;
+    }
+    release_mouse(runtime,state);
+    state.keyboard=ui::KeyboardGate{true};state.startup={};state.previous_keys=0;
+    state.chat_keyboard={};state.chat_taps={};state.chat_world_held=0;
+    state.chat_caps=state.chat_caps_initialized=state.chat_caps_down=false;
+    state.movement=ui::MovementGate{127u,true};state.pointer={};
+    state.world_buttons=ui::GameplayWorldButtons{world_input_profile};
+    state.transition=false;state.transition_sequence=0;state.transition_screen=0;
+    state.selective_lease={};state.selective_mode={};state.observation_recovery={};
+    state.mouse_generation=0;
+}
+#endif
 void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool composed,std::uint32_t composition_stage) {
     if(!service)return;
     const auto peer=service->input_status.load(std::memory_order_acquire);
@@ -1160,6 +1231,50 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     for(std::size_t i=0;i<keys.size();++i)if(runtime->is_key_down(keys[i]))held|=1u<<i;
 #endif
     const auto now=st::steady_ms();
+    ui::WindowSnapshot window;HWND observed_foreground=nullptr;
+    const bool window_eligible=visible(runtime,state,&window,&observed_foreground);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    using Focus=ui::GameplayFocus;
+    const auto owner=service->input_owner.load(std::memory_order_acquire);
+    if(owner&&owner!=runtime)return;
+    const auto drop_background=[&](const ui::WindowSnapshot &sample){
+        if(!ui::background_window(sample))return false;
+        if((peer->state==1||service->input_request.load(std::memory_order_acquire)==1)&&
+            service->focus.interrupt()&&service->work_ready.value)SetEvent(service->work_ready.value);
+        if(state.keyboard.consumed()||state.mouse_leased||state.gameplay_keyboard_leased)detach_controls(runtime,state);
+        else state.startup={};
+        return true;
+    };
+    if(!window_eligible){
+        if(!drop_background(window)){
+            close_keyboard(runtime,ui::CloseCause::eligibility_lost);release_mouse(runtime,state);
+        }
+        return;
+    }
+    // The proxy also validates the HWND. Focus can leave between our
+    // observation and the device call. Confirm the actual loss before
+    // treating a denied renewal as recoverable.
+    const auto lost_during_capture=[&]{
+        ui::WindowSnapshot changed;
+        return !visible(runtime,state,&changed)&&drop_background(changed);
+    };
+    const auto ticket=service->focus.snapshot();
+    const bool recovering=Focus::phase(ticket)!=Focus::active;
+    if(recovering){
+        if(state.focus_generation!=Focus::generation(ticket)){
+            detach_controls(runtime,state);
+            state.focus_generation=Focus::generation(ticket);
+            state.align_input_sequence=true;
+        }
+        if(composed)service->focus.composed(now);
+        if(Focus::phase(ticket)==Focus::lost||peer->state!=1)return;
+    }else if(state.align_input_sequence){
+        // Focus markers advance the same sequence as UI transitions.
+        // Dropped mailbox entries never made it into that sequence.
+        state.forwarded_events=service->focus.resume_sequence();
+        state.align_input_sequence=false;
+    }
+#endif
     const auto utc=st::utc_ms();const bool f8=runtime->is_key_down(VK_F8);
 #ifdef MINECOME_HUD_LIVE_MOUSE
 #ifdef MINECOME_HUD_GAMEPLAY_BLOCKS
@@ -1173,10 +1288,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     const bool mouse_capable=mouse_query==mouse::Result::ok&&(mouse_status.flags&mouse::eligible)!=0;
     if(!state.mouse_capability_reported&&f8){mouse_receipt("mouse_capability",mouse_query,mouse_status);state.mouse_capability_reported=true;}
 #endif
-    ui::WindowSnapshot window;HWND observed_foreground=nullptr;
-    const bool window_eligible=visible(runtime,state,&window,&observed_foreground);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    ui::GameplayKeySample sample(*runtime,window_eligible,state.transition||peer->ack.screen!=0||state.uploaded_screen!=0);
+    ui::GameplayKeySample sample(*runtime,window_eligible,recovering||state.transition||peer->ack.screen!=0||state.uploaded_screen!=0);
     auto &chat_keys=sample.down;
     const auto &chat_released=sample.released;
     held=sample.held;
@@ -1235,12 +1348,21 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     }
     bool eligible=failures==0;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    // Reacquire from a fresh screen and released controls, including text
+    // keys and Alt/Tab. Never infer a tap from the foreground transition.
+    const bool recovery_held=recovering&&std::any_of(chat_keys.begin(),chat_keys.end(),[](auto down){return down!=0;});
+    if(recovering&&(failures||recovery_held||mouse_buttons||f8)){
+        if(Focus::phase(ticket)==Focus::ready)service->focus.interrupt();
+        if(state.keyboard.consumed())detach_controls(runtime,state);
+        else state.startup={};
+        return;
+    }
     if(!state.keyboard.consumed())
         eligible=state.startup.ready(eligible&&!gate_controls&&!f8,mouse_status.generation,now);
 #endif
     const auto step=state.keyboard.update(eligible,f8,gate_controls,now);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    const auto taps=state.chat_taps.update(step==ui::KeyboardGate::Step::active&&peer->state==1&&failures==0&&
+    const auto taps=state.chat_taps.update(!recovering&&step==ui::KeyboardGate::Step::active&&peer->state==1&&failures==0&&
         !state.transition&&!state.observation_recovery.pending()&&!defer_mouse_query&&
         state.selective_lease.owned()&&!state.selective_lease.pending(),chat_keys,chat_released,
         peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons),sample.complete);
@@ -1248,6 +1370,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     for(std::size_t i=0;i<ui_key_count;++i)if(taps.ui[keys[i]])ui_pulses|=1u<<i;
 #endif
     if(step==ui::KeyboardGate::Step::closed) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(state.keyboard.close_reason()==ui::KeyboardGate::Close::ineligible&&lost_during_capture())return;
+#endif
 #ifdef MINECOME_HUD_LIVE_MOUSE
         release_mouse(runtime,state);
 #endif
@@ -1279,7 +1404,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         !service->input_owner.compare_exchange_strong(empty,runtime,std::memory_order_acq_rel))return;
     input_signals.load()->input_has_started.store(true,std::memory_order_release);
     service->last_input_render.store(now,std::memory_order_release);
-#ifndef MINECOME_HUD_GAMEPLAY_CHAT
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(!owner)service->input_window.store(state.window,std::memory_order_release);
+#else
     unsigned request=0;
     service->input_request.compare_exchange_strong(request,1,std::memory_order_acq_rel);
 #endif
@@ -1326,7 +1453,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         // still owns a mouse lease until held buttons drain on screen close.
         state.gameplay_keyboard_leased&&!state.mouse_leased);
 #elif defined(MINECOME_HUD_GAMEPLAY_CHAT)
-        state.selective_lease.allows(mouse::Mode::buttons),peer->state==0&&state.selective_lease.starting_buttons());
+        state.selective_lease.allows(mouse::Mode::buttons),(peer->state==0||recovering)&&state.selective_lease.starting_buttons());
 #else
         state.selective_lease.allows(mouse::Mode::buttons));
 #endif
@@ -1341,6 +1468,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
     if(!gameplay_keyboard_api->request(reinterpret_cast<std::uintptr_t>(state.window),reinterpret_cast<std::uintptr_t>(runtime),100,
         keyboard_mode)){
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(lost_during_capture())return;
+#endif
         close_keyboard(runtime,ui::CloseCause::eligibility_lost);release_mouse(runtime,state);return;
     }
     state.gameplay_keyboard_leased=true;
@@ -1382,6 +1512,9 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     // this bounded session, rather than opening inventory with camera passthrough.
     if(capture_step==mouse::ForwardingLease::Step::failed||(desired==mouse::Mode::full&&requested==mouse::Mode::buttons)){
         if((world_capture.flags&mouse::active)&&world_capture.token==reinterpret_cast<std::uintptr_t>(runtime))state.mouse_leased=true;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(lost_during_capture())return;
+#endif
         mouse_receipt("selective_mouse_request_failed",capture_result,world_capture);
         close_keyboard(runtime,ui::CloseCause::mouse_capture);release_mouse(runtime,state);return;
     }
@@ -1405,6 +1538,22 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     if(!state.mouse_leased){state.mouse_generation=world_capture.generation;state.mouse_leased=true;mouse_receipt("world_mouse_acquired",capture_result,world_capture);}
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(ticket!=service->focus.snapshot())return;
+    if(recovering){
+        if(step!=ui::KeyboardGate::Step::active||!state.gameplay_keyboard_leased||
+            state.uploaded_screen!=ui::chat_render_screen(peer->ack.screen))return;
+        const bool world=peer->ack.screen==0;
+        if(!state.selective_lease.allows(world?mouse::Mode::buttons:mouse::Mode::full))return;
+        std::uint32_t x=0,y=0;std::int16_t wheel=0;
+        runtime->get_mouse_cursor_position(&x,&y,&wheel);
+        if(wheel||gate_controls||mouse_buttons)return;
+        if(world&&!ui::prime_gameplay_controls(state.movement,state.world_buttons,true,0,0,utc))return;
+        if(service->focus.request_resume(ticket)){
+            state.observation_recovery.defer();
+            if(service->work_ready.value)SetEvent(service->work_ready.value);
+        }
+        return;
+    }
     if(peer->state==0){
         if(service->input_request.load(std::memory_order_acquire)!=0)return;
         // Nothing has been forwarded yet. A missed observation still has to
@@ -1576,6 +1725,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         if(chat_owned)continue;
         if(ui::world_one_shot(keys[i])&&(peer->ack.screen!=0||!down))continue;
         if(ui::perspective_key(keys[i])&&!ui::perspective_allowed(state.format,peer->ack.screen))continue;
+        if(ui::hud_toggle_key(keys[i])&&(state.format!=2||!movement_ready||
+            chat_keys[0x12]||chat_keys[0xa4]||chat_keys[0xa5]))continue;
         if(ui::item_key(keys[i])){
             // Do not let a swap/drop chord discard the wrong hand. Require
             // both the composed and acknowledged world after a screen change.
@@ -1614,8 +1765,8 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
             if(event.kind==ui::Kind::key_down)state.chat_world_held|=1u<<i;
             else state.chat_world_held&=~(1u<<i);
         }
-        // Chat openers and F5 are one-shot requests. Pair their releases now;
-        // F5 never enters a screen handoff or leaves a held key in Java.
+        // Pair one-shot releases now so F1/F5 do not leave a held key
+        // or begin a screen transition.
         if((ui::world_one_shot(keys[i])||pulse)&&!queue_input(state,{utc,ui::Kind::key_up,keys[i],0,0,0})){
             close_keyboard(runtime,ui::CloseCause::mailbox_overflow);release_mouse(runtime,state);return;
         }
@@ -2284,7 +2435,7 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         input_frame.composition_stage=2; // Session/publication freshness.
         if (!session || !frame || !session->live(st::utc_ms(),now) || !st::uploaded_fresh(frame->observation,now)) return;
         input_frame.composition_stage=3; // Foreground, command list, effects, SDR.
-        if (!visible(runtime,state) || !commands || rtv == 0 || !handles(runtime,state) ||
+        if (!visible_for_frame(runtime,state) || !commands || rtv == 0 || !handles(runtime,state) ||
             !sdr(runtime->get_device()->get_resource_view_desc(rtv).format)) return;
         input_frame.composition_stage=4;
         const auto target=runtime->get_device()->get_resource_from_view(rtv);
@@ -2327,7 +2478,7 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         // Recheck after ReShade resource/semantic APIs; their implementation can
         // take time. A stream of dropped new frames never refreshes resident age.
         if (service->terminal.load(std::memory_order_acquire) || !session->live(st::utc_ms(),now) ||
-            !st::uploaded_fresh(state.uploaded_observation,now) || !visible(runtime,state)) return;
+            !st::uploaded_fresh(state.uploaded_observation,now) || !visible_for_frame(runtime,state)) return;
         input_frame.composition_stage=10;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         if(state.layers==0 || state.depth_ready==0 || state.depth_projection==0 || state.depth_nearest==0 || state.guest_projection==0 || state.host_depth==0){fail(state,8);return;}

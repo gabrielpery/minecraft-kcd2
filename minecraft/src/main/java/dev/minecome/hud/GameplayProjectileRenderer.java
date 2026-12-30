@@ -19,6 +19,7 @@ import dev.minecome.gameplay.GameplayThrows;
 import net.minecraft.entity.projectile.thrown.ThrownItemEntity;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.TypeFilter;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -65,7 +66,8 @@ public final class GameplayProjectileRenderer {
                         !mob.isRemoved()&&world.getEntityById(mob.getId())==mob)&&
                 finite(projectile.getPos())&&
                 projectile.squaredDistanceTo(origin)<=MAX_DISTANCE*MAX_DISTANCE&&
-                GameplayChunks.loaded(world,projectile.getBlockPos())&&surface.containsFeet(projectile.getX(),projectile.getZ(),0);
+                GameplayChunks.loaded(world,projectile.getBlockPos())&&
+                (surface.containsFeet(projectile.getX(),projectile.getZ(),0)||GameplayProjectiles.nativePath(projectile));
         world.collectEntitiesByType(type,bounds,visible,candidates,MAX_PROJECTILES+1);
         if(candidates.size()>MAX_PROJECTILES){
             // Only a crowded range needs a second bounded pass. Preserve
@@ -108,9 +110,17 @@ public final class GameplayProjectileRenderer {
                 if(projectile.age<2&&(dispatcher.camera==null||dispatcher.camera.getFocusedEntity()==null||
                         dispatcher.camera.getFocusedEntity().squaredDistanceTo(projectile)<12.25))continue;
             }
-            if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)||!surface.containsFeet(x,z,0)||
+            if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(z)||
                     (x-origin.x)*(x-origin.x)+(y-origin.y)*(y-origin.y)+(z-origin.z)*(z-origin.z)>MAX_DISTANCE*MAX_DISTANCE||
                     !Float.isFinite(projectile.prevPitch)||!Float.isFinite(projectile.getPitch()))continue;
+            boolean outsideTerrain=!surface.containsFeet(x,z,0);
+            // The host can check an outbound shot beyond walking coverage.
+            // Loyalty has a separate lifetime after the server begins the
+            // return. Both routes still require a loaded presentation cell.
+            if(outsideTerrain){
+                boolean verified=presentation==null?GameplayProjectiles.confirmedReturn(projectile):presentation.nativePath();
+                if(!verified||!GameplayChunks.loaded(world,BlockPos.ofFloored(x,y,z)))continue;
+            }
             float yaw=MathHelper.lerp(tickDelta,projectile.prevYaw,projectile.getYaw());if(!Float.isFinite(yaw))continue;
             var renderer=dispatcher.getRenderer(projectile);var offset=renderer.getPositionOffset(projectile,tickDelta);
             if(!finite(offset))continue;
@@ -118,7 +128,7 @@ public final class GameplayProjectileRenderer {
             try{
                 matrices.translate(x-origin.x+offset.x,y-origin.y+offset.y,z-origin.z+offset.z);
                 renderer.render(projectile,yaw,tickDelta,matrices,vertices,dispatcher.getLight(projectile,tickDelta));
-                if(owner==player)GameplayProjectiles.rendered(projectile,presentation);
+                if(owner==player)GameplayProjectiles.rendered(projectile,presentation,outsideTerrain);
             }finally{matrices.pop();}
             submitted.add(new Projectile(projectile.getUuid(),Registries.ENTITY_TYPE.getId(projectile.getType()).toString(),
                 owner.getUuid(),x,y,z));

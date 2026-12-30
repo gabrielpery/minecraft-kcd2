@@ -43,9 +43,36 @@ final class GameplayProjectileDispatchTests {
             }finally{api.CloseHandle(event);}
         }
     }
+    private static void traceTiming(){
+        var clock=new java.util.concurrent.atomic.AtomicLong();
+        var queue=new GameplayProjectileDispatch(clock::get);
+        for(int i=1;i<=51;i++){
+            var id=String.format(java.util.Locale.ROOT,"%032x",i);
+            long start=1_000L*i;
+            queue.offer(trace(id),start);
+            clock.set(start+2);
+            var plan=queue.next(200,start+2);
+            if(i==50){
+                clock.set(start+20);
+                check(queue.poll(id,"trace",200)==null,"A pending shot cannot advance");
+                clock.set(start+24);
+                check(queue.poll(id,"trace",200)==null,"Keep the original poll across a second miss");
+            }
+            clock.set(start+27);
+            queue.deliver(plan,receipt(plan,"clear",0,END),201);
+            clock.set(start+40);
+            check(queue.poll(id,"trace",202)!=null,"Deliver a timed trace");
+        }
+        queue.reset(true);
+        var samples=queue.recentTraces();
+        check(samples.size()==48&&samples.getFirst().seq()==4,"Keep only the last 48 verified traces after close");
+        check(samples.get(46).equals(new GameplayProjectileDispatch.TraceTiming(50,1,2,2,20,27,40)),"Preserve earliest poll and wait ticks");
+        check(samples.getLast().equals(new GameplayProjectileDispatch.TraceTiming(51,1,0,2,40,27,40)),"Measure a timely reply against the same offer");
+    }
     static int run(){
         checks=0;
         verifyWake();
+        traceTiming();
         var d=new GameplayProjectileDispatch();
         try{
             d.wakeCombat();d.wakeCombat();
@@ -65,6 +92,7 @@ final class GameplayProjectileDispatchTests {
         var a=d.next(100,1);
         check(a.seq()==1&&a.utc()==100&&a.projectile().equals(A),"First dispatch gets sequence");
         check(a==d.next(105,2),"Busy file retry preserves identity and time");
+        check(d.waitingFor(1)&&!d.waitingFor(0)&&!d.waitingFor(2),"Wait only for the published segment");
         var clear=receipt(a,"clear",0,END);
         reject(()->d.deliver(a,receipt(a,"clear",0,new Point(131,97.5,70)),101));
         reject(()->d.deliver(a,receipt(a,"clear",0,new Point(125,97.7,70)),101));
@@ -72,6 +100,7 @@ final class GameplayProjectileDispatchTests {
         reject(()->d.deliver(a,clear,402));
         check(d.next(110,3)==a,"Malformed reply cannot advance the wire");
         d.deliver(a,clear,102);
+        check(!d.waitingFor(1),"Matched reply retires the event wait");
         var b=d.next(105,4);
         check(b.seq()==2&&b.projectile().equals(B)&&d.has(A),"B starts before Minecraft ticks A");
         reject(()->d.deliver(a,clear,106));

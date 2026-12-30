@@ -67,6 +67,12 @@ if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
  }
  if($ScriptedWorld -or $f.rocket_boost_verified){
     $use=$s.blocks.rocket_use
+    if(!$VerifyEvidenceDirectory -or $f.PSObject.Properties['rocket_swing_frames']){
+       if(!$s.hands_enabled -or $f.rocket_swing_hand -cne 'MAIN_HAND' -or $f.rocket_swing_frames -lt 1 -or
+          $f.rocket_swing_frames -gt $s.hand_render_passes -or $f.rocket_swing_progress -le 0 -or $f.rocket_swing_progress -ge 1){
+           throw 'Live Elytra boost did not animate the held rocket in a first-person hand pass.'
+       }
+    }
     $before=$f.points.native_resumed
     $after=$f.points.native_after_boost
     $travel=[math]::Sqrt([math]::Pow($after.x-$before.x,2)+[math]::Pow($after.z-$before.z,2))

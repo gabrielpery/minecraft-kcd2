@@ -37,16 +37,22 @@ try{
    $movement.patch_run -cne $run -or $movement.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash){throw "Food fixture terrain changed: $phase"}
   if($phase -ceq 'food'){
    if(-not $session.new_world -or $food.preserved_ticks -lt 20 -or $food.starts -lt 5){throw 'Food hold did not exercise vanilla continuation.'}
-   foreach($flag in @('early_release_verified','slot_change_verified','inventory_interrupt_verified','authority_gate_verified','mode_change_verified','hunger_refill_verified','full_hunger_rejected','regeneration_verified')){
+   foreach($flag in @('early_release_verified','slot_change_verified','inventory_interrupt_verified','authority_gate_verified','mode_change_verified','hunger_refill_verified','full_hunger_rejected','regeneration_verified','offhand_focus_cancel_verified','offhand_eating_verified')){
     if($fixture.$flag -ne $true){throw "Missing food capability: $flag"}
    }
    if(@($fixture.meals).Count -lt 2 -or $food.server_consumptions -ne @($fixture.meals).Count -or
     $fixture.final_state.bread_count -ne $fixture.baseline.bread_count-@($fixture.meals).Count -or
     $fixture.final_state.health -le $fixture.baseline.health -or $fixture.final_state.natural_regeneration -or
     $fixture.damage_after_observed_server_ticks -lt 61){throw 'Vanilla server consumption, recovery or setup proof differs.'}
+   if($food.main_hand_only -or $food.offhand_starts -ne 2 -or $food.offhand_interruptions -lt 1 -or
+    $food.offhand_server_consumptions -ne 1 -or $fixture.baseline.main -cne 'bread' -or $fixture.baseline.offhand -cne 'bread' -or
+    $fixture.meals[0].selected -ne 1 -or $fixture.meals[0].main -cne 'wooden_sword' -or $fixture.meals[0].offhand -cne 'empty' -or
+    $fixture.meals[0].bread_count -ne $fixture.baseline.bread_count-1 -or
+    $fixture.final_state.offhand -cne 'empty' -or $fixture.final_state.selected -ne 0){throw 'Offhand bread interruption, consumption or sword preservation differs.'}
   }else{
    if($session.new_world -or -not $fixture.resume_verified -or $session.world_id -cne $proofs[0].session.world_id){throw 'Food resume replaced or failed to restore the saved world.'}
-   foreach($key in @('player_id','mode','health','food','saturation','exhaustion','natural_regeneration','selected','bread_count')){
+   if($food.starts -ne 0 -or $food.server_consumptions -ne 0 -or @($fixture.commands).Count -ne 0){throw 'Food restarted or used setup commands on reload.'}
+   foreach($key in @('player_id','mode','health','food','saturation','exhaustion','natural_regeneration','selected','bread_count','main','offhand')){
     if($fixture.final_state.$key -cne $proofs[0].session.fixture.final_state.$key){throw "Food reload differs for $key"}
    }
   }

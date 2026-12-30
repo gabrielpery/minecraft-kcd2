@@ -1478,6 +1478,105 @@ test('extended pitch keeps yaw, aim, attack and actual camera together across bo
  end
  f:finishPerspective()
 end)
+-- Recorded in 6624da59e3474625a44f619bcb40f8d8 and 7c0e6946bd364ef79ed138a8c6854213.
+-- A fresh Begin can see the low head already, or it may settle there on
+-- release of the steep camera used to place the first circuit lamp.
+local function low_head_fixture(initial)
+ local f=perspective_fixture();f.height=initial or 1.144
+ local function head()return{x=f.position.x-.024,y=f.position.y+.133,z=f.position.z+f.height}end
+ player.actor.GetHeadPos=head
+ System.GetViewCameraPos=function()return f.camera and copy(f.camera.position) or head()end
+ function f:stand(seq)
+  eq(self:pose(seq,(seq-1)*50,self.position.x,self.position.y,self.position.z,0,1,1.62,false),true)
+  self:fire('tick',.05)
+ end
+ return f
+end
+test('a standing player with a persistently low KCD head gets verified eye and aim together',function()
+ local f=low_head_fixture();eq(f:beginPerspective(true),true)
+ for i=1,8 do f:stand(i)end
+ assert(f.camera_writes>0);eq(f.writes,0)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'sampled')
+ eq(f.last_aim.origin.z,4.62);eq(f.last_aim.origin.x,1);eq(f.last_aim.origin.y,2)
+ eq(f.camera.position.z,4.62);eq(MineCome.GameplayMovementCombatView(A).origin.z,4.62)
+ -- A corrected view follows actual feet, including after a glide, even
+ -- when GetHeadPos stops following SetViewCamera.
+ local native_head=player.actor.GetHeadPos;local frozen=native_head()
+ player.actor.GetHeadPos=function()return f.camera and copy(frozen) or native_head()end
+ eq(f:pose(9,400,1.2,2,3,0,1,.4,true),true)
+ f:fire('tick',.1);f:fire('tick',.01)
+ eq(MineCome.GameplayMovementSample(A,2,true),true);eq(f.last_aim.origin.z,3.4)
+ for i=10,12 do f:stand(i)end
+ eq(MineCome.GameplayMovementSample(A,3,true),true);eq(f.last_aim.origin.z,4.62)
+ assert(math.abs(f.last_aim.origin.x-1.2)<.0001)
+ f:finishPerspective();f:lastReason('explicit_stop');eq(f.camera,nil);eq(f.body_visible,true)
+end)
+test('an already steep camera cannot reuse a low Begin offset after standing height arrives',function()
+ local f=low_head_fixture();local pitch=math.rad(-38)
+ f.look={x=0,y=math.cos(pitch),z=math.sin(pitch)}
+ eq(f:beginPerspective(true),true);f:fire('tick',.02);f:fire('tick',.02)
+ assert(f.camera);eq(f.camera.position.z,4.144)
+ eq(f:pose(1,0,1,2,3,0,1,1.62,false),true)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'camera_pending')
+ eq(f.last_aim,nil);eq(MineCome.GameplayMovementCombatView(A),nil)
+ f:fire('tick',.01);eq(f.last_aim,nil)
+ f:fire('tick',.01);eq(f.last_aim.origin.z,4.62);eq(f.camera.position.z,4.62)
+ eq(MineCome.GameplayMovementCombatView(A).origin.z,4.62)
+ f:finishPerspective();eq(f.resets,1);eq(f.body_visible,true)
+end)
+test('releasing steep pitch after a flight preserves alignment with a lower native stance',function()
+ local f=low_head_fixture(1.606);eq(f:beginPerspective(true),true)
+ local function pitch(degrees) local a=math.rad(degrees);f.look={x=0,y=math.cos(a),z=math.sin(a)} end
+ pitch(-38);for i=1,4 do f:stand(i)end
+ assert(f.camera);eq(MineCome.GameplayMovementSample(A,1,true),true);eq(f.last_aim.origin.z,4.606)
+ f.height=1.146;pitch(-26.64)
+ for i=5,13 do f:stand(i)end
+ local ok,why=MineCome.GameplayMovementSample(A,2,true);eq(ok,true);eq(why,'sampled')
+ eq(f.last_aim.origin.z,4.62);eq(System.GetViewCameraPos().z,4.62)
+ assert(math.abs(f.last_aim.direction.z/4.5-f.look.z)<.00001)
+ eq(f.resets,1);f:finishPerspective();eq(f.resets,2);eq(f.body_visible,true)
+end)
+test('a brief dip, absent Minecraft height or an unrelated camera cannot take standing control',function()
+ local f=low_head_fixture(1.6);eq(f:beginPerspective(true),true)
+ for i=1,3 do f:stand(i)end
+ f.height=1.144;f:stand(4);f.height=1.6;f:stand(5);eq(f.camera_writes,0)
+ f.height=1.144
+ for i=6,10 do eq(f:pose(i,(i-1)*50,1,2,3,0),true);f:fire('tick',.05)end
+ eq(f.camera_writes,0)
+ System.GetViewCameraPos=function()return{x=1,y=2,z=4.6}end
+ for i=11,16 do f:stand(i)end
+ eq(f.camera_writes,0);f:finishPerspective()
+end)
+test('a low-head correction with missing camera readback never grants an aim',function()
+ local f=low_head_fixture();eq(f:beginPerspective(true),true);f.drop_camera=true
+ for i=1,6 do f:stand(i)end
+ assert(f.camera_writes>0)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'camera_pending')
+ eq(f.last_aim,nil);eq(MineCome.GameplayMovementCombatView(A),nil)
+ for i=7,14 do
+  if MineCome._gameplay_movement.active.stopping then break end
+  f:stand(i)
+ end
+ assert(MineCome._gameplay_movement.active.stopping);eq(f.last_aim,nil)
+ f:fire('cleanup',.05);f:lastReason('camera_readback_expired');eq(f.body_visible,true)
+end)
+test('a lost standing camera stops cleanly and the next session recalibrates from native head',function()
+ local f=low_head_fixture();eq(f:beginPerspective(true),true)
+ for i=1,7 do f:stand(i)end
+ assert(f.camera);local current=System.GetViewCameraPos
+ System.GetViewCameraPos=function()return nil end
+ eq(MineCome.GameplayMovementCombatView(A),nil)
+ local ok,why=MineCome.GameplayMovementSample(A,1,true)
+ eq(ok,false);eq(why,'camera_unavailable');eq(f.last_aim,nil)
+ System.GetViewCameraPos=current
+ f:fire('cleanup',.05);f:lastReason('camera_unavailable')
+ eq(f.camera,nil);eq(f.body_visible,true);eq(f:activeTimers(),0)
+ local writes=f.camera_writes;f.height=1.6;eq(f:beginPerspective(true),true)
+ for i=1,7 do f:stand(i)end
+ eq(f.camera_writes,writes);eq(MineCome.GameplayMovementSample(A,1,true),true)
+ eq(f.last_aim.origin.z,4.6);eq(f.last_aim.origin.y,2.133)
+ f:finishPerspective();eq(f.resets,1)
+end)
 test('gliding first person owns exact Minecraft eye and waits for camera readback',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0,1,.4,true),true)

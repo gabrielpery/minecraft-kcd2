@@ -119,7 +119,74 @@ try{
     foreach($file in $stamps.Keys){Require ([IO.File]::GetLastWriteTimeUtc($file) -eq $stamps[$file]) "Companion replaced: $file"}
     [IO.File]::Copy($frozen,$config,$true)
     & $installer -Chat -BundleDirectory $from -Restore -PreflightOnly|Out-Null
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
+
+    # Model the actual two-hop installation. The first add-on swap keeps
+    # the complete six-file backup in the older transaction's evidence.
+    $focusSource=Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-focus.json'
+    $focusHash=Digest $focusSource
+    Require ($focusHash -ceq '4c5ca5b3aa845d1014ee10248ba0046f681ad5e2532857d835e591bdb9dfccdd') 'Unexpected production pre-focus pin.'
+    $frozenFocus=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-focus.json'
+    $via=Join-Path $fixture 'runtime/hud-pick'
+    MakeBundle $via $fixtureProfile 'picked'
+    [IO.File]::Copy($config,$frozenFocus)
+    $libraryPath=Join-Path $fixture 'scripts/GameplayHudProfile.ps1'
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($focusHash,(Digest $frozenFocus)))
+    $firstHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$from;BundleDirectory=$via}
+    & $installer @firstHop|Out-Null
+    $middleReceipt=Join-Path $via 'installed.json'
+    $middleHash=Digest $middleReceipt
+    $mid=Get-Content -LiteralPath $middleReceipt -Raw|ConvertFrom-Json
+    Require ($mid.backup_directory -ceq $initial.backup_directory -and $mid.addon_previous_receipt_sha256 -ceq $oldDigest) 'Lost original deployment receipt.'
+    $to=Join-Path $fixture 'runtime/hud-focus'
+    MakeBundle $to $fixtureProfile 'after'
+    $newReceipt=Join-Path $to 'installed.json'
+    $options=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$via;BundleDirectory=$to}
+    & $installer @options -PreflightOnly|Out-Null
+    Require (!(Test-Path $newReceipt) -and [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'picked') 'Two-hop preflight wrote files.'
+    $middleBackup=Join-Path $mid.evidence "backup/$addon"
+    foreach($file in $oldReceipt,$frozenFocus,$middleBackup,(Join-Path $initial.backup_directory 'ReShade.ini')){
+        $original=[IO.File]::ReadAllText($file)
+        PutFile $file ($original+' ')
+        $why=if($file -ceq $oldReceipt){'Inherited chat upgrade receipt'}elseif($file -ceq $frozenFocus){'pre-focus'}else{'owned gameplay file differs'}
+        Refuse {& $installer @options -PreflightOnly} $why
+        PutFile $file $original
+    }
+    $arm=Join-Path $from 'minecome-hud/addons/unknown.ini';PutFile $arm 'armed'
+    Refuse {& $installer @options -PreflightOnly} 'unowned';[IO.File]::Delete($arm)
+    $original=[IO.File]::ReadAllText($middleReceipt)
+    $mid.addon_previous_bundle=$via;PutJson $middleReceipt $mid
+    Refuse {& $installer @options -PreflightOnly} 'Only pre-pick'
+    $mid.PSObject.Properties.Remove('addon_previous_receipt_sha256');PutJson $middleReceipt $mid
+    Refuse {& $installer @options -PreflightOnly} 'Invalid chat upgrade ancestry'
+    PutFile $middleReceipt $original
+    $fixtureCollision=$true;Refuse {& $installer @options} 'verified backups retained';$fixtureCollision=$false
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'picked' -and [IO.File]::ReadAllText($newReceipt) -ceq 'unowned') 'Two-hop automatic rollback failed.'
+    [IO.File]::Delete($newReceipt)
+    & $installer @options|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'after') 'Two-hop upgrade failed.'
+    & $installer -Chat -BundleDirectory $to -Restore -PreflightOnly|Out-Null
+    Refuse {& $installer -Chat -BundleDirectory $to -PreviousBundleDirectory $from -UpgradeAddon -Restore -PreflightOnly} 'rollback chain differs'
+    & $installer @options -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'picked' -and (Digest $middleReceipt) -ceq $middleHash) 'Did not restore immediate predecessor.'
+    [IO.File]::Copy($frozenFocus,$config,$true)
+    & $installer @firstHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'before' -and (Digest $oldReceipt) -ceq $oldDigest) 'Original rollback chain lost.'
+    foreach($file in $stamps.Keys){Require ([IO.File]::GetLastWriteTimeUtc($file) -eq $stamps[$file]) "Companion replaced: $file"}
+
+    # A straight install of the pre-focus profile has no prior add-on link.
+    [IO.File]::Copy($frozen,$config,$true)
+    & $installer -Chat -BundleDirectory $from -Restore|Out-Null
+    $direct=Join-Path $fixture 'runtime/hud-pick-direct'
+    MakeBundle $direct $fixtureProfile 'picked'
+    & $installer -Chat -BundleDirectory $direct|Out-Null
+    $to=Join-Path $fixture 'runtime/hud-focus-direct'
+    MakeBundle $to $fixtureProfile 'after'
+    & $installer -Chat -UpgradeAddon -PreviousBundleDirectory $direct -BundleDirectory $to|Out-Null
+    & $installer -Chat -BundleDirectory $to -Restore|Out-Null
+    foreach($pin in $fixtureProfile.files){
+        Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
+    }
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus inherited_backup=true companions_unchanged=5 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}

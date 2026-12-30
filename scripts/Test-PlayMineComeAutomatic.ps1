@@ -1,7 +1,8 @@
 # Exercise the normal launcher without a countdown, virtual keys or desktop
 # capture. The only writable instance is a disposable automatic-launch check.
 [CmdletBinding()]
-param([switch]$LaunchTestWorld,[string]$FirstEvidenceDirectory,[switch]$KeepTestWorld)
+param([switch]$LaunchTestWorld,[string]$FirstEvidenceDirectory,[switch]$KeepTestWorld,
+ [ValidateRange(0,5)][int]$FocusCycles=0)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -9,6 +10,8 @@ if($PSVersionTable.PSVersion.Major -lt 7){
  return
 }
 $ErrorActionPreference='Stop'; Set-StrictMode -Version Latest
+if($FocusCycles -and $FirstEvidenceDirectory){throw 'Focus checks need a new disposable instance.'}
+$resumedAt=$null
 . (Join-Path $PSScriptRoot 'PlayMineComeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
@@ -94,6 +97,19 @@ try{
     }
     if(!$activeAt -and ($now-$armedAt).TotalSeconds -ge 65){throw 'No guest activation within 65 seconds of native handoff.'}
    }
+   if($activeAt -and $FocusCycles){
+    # No virtual input in the test driver. A real window switch must
+    # produce an ordered suspension and reattachment in the same client.
+    if(($now-$activeAt).TotalSeconds -gt 180){throw 'Did not observe the requested focus cycles within three minutes.'}
+    if(!$resumedAt){
+     $resumes=@(Select-String -LiteralPath $liveLog -SimpleMatch "MINECOME_FOCUS_RESUMED run=$run " -ErrorAction SilentlyContinue)
+     if($resumes.Count -ge $FocusCycles){
+      $resumedAt=$now
+      Write-Output "PLAY_CHECK_FOCUS_RETURNED cycles=$($resumes.Count)"
+     }
+    }
+    if(!$resumedAt -or ($now-$resumedAt).TotalSeconds -lt 12){continue}
+   }
    if($activeAt -and ($now-$activeAt).TotalSeconds -ge 16){
     Request-TestStop $session;$stopRequested=$true
     Write-Output 'PLAY_CHECK_SAVE_REQUESTED'
@@ -103,7 +119,7 @@ try{
  }
  if($launcher.ExitCode -ne 0 -or !$session -or !$stopRequested){throw "Play exited before completing unattended save. See $trial"}
  $verify=Join-Path $PSScriptRoot 'Test-PlayMineCome.ps1'
- & $verify -Automatic -FirstEvidenceDirectory $session
+ & $verify -Automatic -FirstEvidenceDirectory $session -FocusCycles $FocusCycles
  if($FirstEvidenceDirectory){& $verify -Automatic -FirstEvidenceDirectory $first -SecondEvidenceDirectory $session}
 }finally{
  if($session -and !$launcher.HasExited -and !$stopRequested){Request-TestStop $session}

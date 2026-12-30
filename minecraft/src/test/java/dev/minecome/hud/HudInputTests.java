@@ -419,6 +419,33 @@ public final class HudInputTests {
         }
     }
 
+    private static void focus() {
+        var gate=new HudInputGate(true,true,true);
+        int focus=HudInputProtocol.FOCUS;
+        for (var other : new HudInputGate[]{new HudInputGate(), new HudInputGate(true), new HudInputGate(true,true)})
+            rejects(()->other.apply(key(1,focus,0),NOW),"focus edge outside Play");
+        rejects(()->gate.apply(key(1,focus,1),NOW),"resume without a loss");
+        rejects(()->gate.apply(key(1,focus,2),NOW),"unrecognized focus state");
+        rejects(()->gate.apply(event(1,NOW,focus,0,.5f,0,0),NOW),"focus with pointer payload");
+        rejects(()->gate.apply(event(1,NOW,focus,0,0,0,1),NOW),"focus with wheel payload");
+        rejects(()->gate.apply(event(1,NOW-251,focus,0,0,0,0),NOW),"stale focus");
+        gate.apply(key(1,1,'W'),NOW);
+        gate.apply(key(2,7,1),NOW);
+        gate.apply(key(3,4,0),NOW);
+        gate.apply(key(4,10,8),NOW);
+        gate.apply(key(5,focus,0),NOW);
+        check(gate.suspended()&&gate.sequence()==5&&gate.heldKeyCount()==0&&gate.heldButtonCount()==0,"loss clears all key families");
+        rejects(()->gate.apply(key(6,1,'W'),NOW),"background key");
+        rejects(()->gate.apply(key(6,9,'X'),NOW),"background text");
+        rejects(()->gate.apply(key(6,7,1),NOW),"background shot");
+        rejects(()->gate.apply(key(6,focus,0),NOW),"duplicate pause");
+        gate.apply(key(6,focus,1),NOW);
+        rejects(()->gate.apply(key(7,8,1),NOW),"orphaned button after resume");
+        gate.apply(key(7,1,'W'),NOW);gate.apply(key(8,2,'W'),NOW);
+        gate.apply(key(9,focus,0),NOW);gate.apply(key(10,focus,1),NOW);
+        check(!gate.suspended()&&gate.sequence()==10&&gate.heldKeyCount()==0,"repeat without resetting sequence");
+    }
+
     public static void main(String[] args) throws InterruptedException {
         headerAndIdentity();
         acknowledgement();
@@ -427,6 +454,7 @@ public final class HudInputTests {
         waitingRecovery();
         recordValidation();
         clientGate();
+        focus();
         if (System.getProperty("os.name", "").startsWith("Windows")) inputReadyEvent();
         System.out.println("HudInputTests: " + checks + " checks passed; no games launched.");
     }

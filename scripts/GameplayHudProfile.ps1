@@ -41,10 +41,18 @@ function Assert-MineComeGameplayFile([string]$Path,$Record){
     $null=Resolve-MineComeGameplayPath $Path
     if(-not(Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-Item -LiteralPath $Path).Length -ne $Record.bytes -or (Get-MineComeGameplayHash $Path) -cne $Record.sha256){throw "Exact owned gameplay file differs: $Path"}
 }
-function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick){
-    if($PrePick){
-        $path=Join-Path $script:mcGameplayRoot 'config/hud-gameplay-chat-profile-v5-pre-pick.json'
-        if(!$Chat -or (Get-MineComeGameplayHash $path) -cne '54f0f248d9f41d81c68a48f6d93049f66388d397278f50ce8f3dd448c5ab69fa'){throw 'Expected the exact pre-pick chat profile.'}
+function Get-MineComeChatPredecessor([string]$Hash){
+    # Only these exact snapshots can be the source of a chat add-on swap.
+    if($Hash -ceq '54f0f248d9f41d81c68a48f6d93049f66388d397278f50ce8f3dd448c5ab69fa'){return 'pre-pick'}
+    if($Hash -ceq '4c5ca5b3aa845d1014ee10248ba0046f681ad5e2532857d835e591bdb9dfccdd'){return 'pre-focus'}
+    throw 'Expected a frozen pre-pick or pre-focus chat profile hash.'
+}
+function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick,[switch]$PreFocus){
+    if($PrePick -or $PreFocus){
+        if(!$Chat -or $Movement -or $Blocks -or ($PrePick -and $PreFocus)){throw 'Select one frozen chat profile only.'}
+        $version=if($PrePick){'pre-pick'}else{'pre-focus'}
+        $path=Join-Path $script:mcGameplayRoot "config/hud-gameplay-chat-profile-v5-$version.json"
+        if((Get-MineComeChatPredecessor (Get-MineComeGameplayHash $path)) -cne $version){throw "Expected the exact $version chat profile."}
         return $path
     }
     return (Join-Path $script:mcGameplayRoot $(if($Chat){'config/hud-gameplay-chat-profile-v5.json'}elseif($Blocks){'config/hud-gameplay-blocks-profile-v5.json'}elseif($Movement){'config/hud-gameplay-movement-profile-v5.json'}else{'config/hud-gameplay-profile-v5.json'}))
@@ -107,10 +115,10 @@ function Get-MineComeGameplayRevision($Profile){
     }
     return 6
 }
-function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick){
+function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick,[switch]$PreFocus){
     $bundle=Resolve-MineComeGameplayPath $BundleDirectory -InRuntime;$m=Read-MineComeGameplayJson (Join-Path $bundle 'bundle.json')
     $inputProtocol=Get-MineComeGameplayInputProtocol $Profile
-    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick
+    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick -PreFocus:$PreFocus
     if($m.schema -ne 3 -or $m.kind -cne 'minecome_gameplay_hud_bundle_v3' -or $m.stream_protocol -ne 3 -or $m.ui_input_protocol -ne $inputProtocol -or $m.gameplay_keyboard_api -ne 5 -or
        $m.tools_only -ne $true -or $m.arm_config_relative_path -cne $Profile.arm_config_relative_path -or $m.profile_sha256 -cne (Get-MineComeGameplayHash $profilePath)){throw 'Gameplay bundle profile differs.'}
     if($m.selective_revision -ne (Get-MineComeGameplayRevision $Profile) -or $m.mouse_capture_api -ne 2 -or

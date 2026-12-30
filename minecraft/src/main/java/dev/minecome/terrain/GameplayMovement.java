@@ -417,6 +417,7 @@ public final class GameplayMovement {
         }
     }
     public void suspend(MinecraftClient client){authority=false;stepClock.cancelFrames();travelHint.reset();frontierBlocked=false;inputAt=startAt=0;requestedStart.set(null);walkRelay.cancel();keys.suspend();release(client);stopFlightDrift(client);}
+    public void pauseInput(MinecraftClient client){suspend(client);keys.forgetPhysicalState();}
     public void beforeTick(MinecraftClient client,long now){
         walkRelay.cancel();
         if(closing)return;check();if(clientWorld==null)return;requireClient(client);

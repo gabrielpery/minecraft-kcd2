@@ -180,6 +180,8 @@ public final class GameplaySession {
     private Object world,player,server;
     private boolean opening,ready,stopping,writerFinished,shutdownRequested,frameTransparent,sessionReportWritten;
     private long readyAt,stopAt,writerAt,inputEvents;
+    private long focusPauses,focusResumes;
+    private long hudToggles,hiddenHudFrames,restoredHudFrames;
     private final GameplayItemKeys itemKeys=new GameplayItemKeys();
     private final GameplayInputTiming inputTiming=new GameplayInputTiming();
     private long uiWarmupAt; private int uiWarmupFrames; private boolean uiWarmupComplete;
@@ -544,6 +546,12 @@ public final class GameplaySession {
         if(s==null||s.blocks==null)return false;
         return s.blocks.interceptVanillaItemStop(client,s.owns(client)&&s.blockAuthorityFresh());
     }
+    /** Process the current edge under the same live authority as a block.
+     * Later releases in this input packet belong to subsequent edges. */
+    public static boolean freshBlockInput(MinecraftClient client,GameplayBlocks owner){
+        var s=active;
+        return s!=null&&s.blocks==owner&&s.owns(client)&&s.blockAuthorityFresh();
+    }
     /** Called on the client game loop for an integrated-server approval.
      * Let queued releases or UI changes take precedence over early dispatch. */
     public static boolean immediateBlockInput(MinecraftClient client,GameplayBlocks owner){
@@ -554,7 +562,7 @@ public final class GameplaySession {
         if(stopping||movement==null||respawn!=null&&respawn.waiting())return false;
         if(standalone)return true;
         if(scriptedWorld)return scriptReady()&&nativeView.current()!=null&&nativeView.current().fresh();
-        if(input==null||output==null||!input.connected()||input.hostState()!=1)return false;
+        if(gate.suspended()||input==null||output==null||!input.connected()||input.hostState()!=1)return false;
         // These are published by independent workers. Sample each once
         // before taking the clocks so a new heartbeat cannot look future-dated.
         long beat=input.heartbeat(),observed=input.observedAt(),sent=output.lastPublishedAt();
@@ -564,6 +572,16 @@ public final class GameplaySession {
     }
     public static boolean suppressWorld(){var s=active;return s!=null&&(!s.standalone||s.handsMode)&&s.owns(MinecraftClient.getInstance());}
     public static boolean handsEnabled(){var s=active;return s!=null&&s.handsMode&&s.owns(MinecraftClient.getInstance());}
+    // Yarn 1.21.1+build.3 Keyboard.onKey handles F1 by flipping the
+    // Minecraft option. Leave world rendering and the input stream alive.
+    static void toggleHud(MinecraftClient client){
+        var s=active;
+        if(s==null||s.standalone||!s.chatMode||!s.worldBlocksMode||!client.isOnThread()||!s.owns(client)||
+                s.stopping||s.gate.suspended()||client.currentScreen!=null||client.getOverlay()!=null)return;
+        client.options.hudHidden=!client.options.hudHidden;
+        s.hudToggles++;
+        LOG.info("MINECOME_HUD_VISIBILITY run={} hidden={}",s.identity.run(),client.options.hudHidden);
+    }
     /** Request only; actual perspective changes after the matching native camera sample arrives. */
     public static boolean requestPerspective(){
         var s=active;var client=MinecraftClient.getInstance();
@@ -1029,7 +1047,7 @@ public final class GameplaySession {
         if(input.connected())inputConnectedSeen=true;
         ui.synchronizeScreen(client);
         long now=System.nanoTime(),utc=System.currentTimeMillis();
-        if(movement!=null)movement.authority(client,now,input.connected()&&input.hostState()==1);
+        if(movement!=null)movement.authority(client,now,!gate.suspended()&&input.connected()&&input.hostState()==1);
         if(input.connected()&&input.hostState()==1){
             if(!hiddenClientUnfocused(client))throw new IllegalStateException("Gameplay guest window is not hidden and unfocused");
             if(utc-input.heartbeat()>250||now-input.observedAt()>250_000_000L)throw new IllegalStateException("Gameplay host input stale");
@@ -1038,9 +1056,26 @@ public final class GameplaySession {
                 inputArmedSeen=true;controlsAt=now;
                 if(startupHint)LOG.info("MINECOME_CONTROLS_ACTIVE run={}",identity.run());
             }
-            audio.tick(client,movement==null?null:movement.surface());
+            if(!gate.suspended())audio.tick(client,movement==null?null:movement.surface());
             for(int i=0;i<64;i++){
                 var event=input.poll();if(event==null)break;gate.apply(event,System.currentTimeMillis());
+                if(event.kind()==HudInputProtocol.FOCUS){
+                    if(gate.suspended()){
+                        if(combat!=null)combat.suspend(client);
+                        if(blocks!=null)blocks.pauseInput(client);
+                        if(movement!=null)movement.pauseInput(client);
+                        ui.pauseInput(client);
+                        audio.loseFocus(client);focusPauses++;
+                        LOG.info("MINECOME_FOCUS_SUSPENDED run={} sequence={}",identity.run(),gate.sequence());
+                    }else{
+                        if(movement!=null)movement.authority(client,System.nanoTime(),true);
+                        // The first click after resume can be in this same batch.
+                        audio.tick(client,movement==null?null:movement.surface());
+                        focusResumes++;
+                        LOG.info("MINECOME_FOCUS_RESUMED run={} sequence={}",identity.run(),gate.sequence());
+                    }
+                    continue;
+                }
                 if(respawn!=null&&respawn.waiting()){
                     // The old player's releases still retire physical keys.
                     // Respawn must not carry a held direction into a new life.
@@ -1358,7 +1393,13 @@ public final class GameplaySession {
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
     private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedDecorations==0&&renderedMobs==0&&renderedVehicleDetails.isEmpty()&&renderedDroppedItems==0&&renderedTnt==0&&renderedParticles.total()==0&&renderedProjectiles==0&&!playerFrameRendered;}
-    public static void handRenderCompleted(){var s=active;if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){s.handFrameRendered=true;s.handRenderPasses++;}}
+    public static void handRenderCompleted(){
+        var s=active;
+        if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){
+            s.handFrameRendered=true;s.handRenderPasses++;
+            if(s.elytraFixture!=null)s.elytraFixture.handRendered(MinecraftClient.getInstance());
+        }
+    }
     private void beginTransparentFrame(MinecraftClient client){
         RenderSystem.assertOnRenderThread();
         if(frameTransparent){requestStop(client,"render_failure","Nested gameplay HUD frame");return;}
@@ -1435,6 +1476,10 @@ public final class GameplaySession {
         if(output==null||!output.isReady()||client.getOverlay()!=null||!captureCadence.ready(now,cameraUtc))return;
         boolean inventory=HudVanillaUiAdapter.screenKind(client.currentScreen)==1;
         var meta=new JsonObject();meta.addProperty("state",inventory?"inventory":HudVanillaUiAdapter.textEntry(client.currentScreen)?"chat":client.currentScreen==null?"hotbar":"screen");
+        if(hudToggles>0&&client.currentScreen==null){
+            if(client.options.hudHidden&&!handFrameRendered&&outlinedBlock==null)hiddenHudFrames++;
+            if(!client.options.hudHidden&&handFrameRendered)restoredHudFrames++;
+        }
         meta.addProperty("selected_slot",client.player.getInventory().selectedSlot);meta.addProperty("screen",client.currentScreen==null?0:1);
         meta.addProperty("screen_kind",client.currentScreen==null?"none":client.currentScreen.getClass().getSimpleName());
         meta.addProperty("captured_utc_ms",readback.captureUtc());meta.addProperty("world_id",save.id().toString());
@@ -1588,6 +1633,10 @@ public final class GameplaySession {
         e.add("capture_to_client_dispatch",inputTiming.json());
         e.add("audio",audio.evidence(client));
         e.addProperty("input_events_applied",inputEvents);e.addProperty("stop_reason",stopReason);e.addProperty("failure",failure);
+        e.addProperty("focus_pauses",focusPauses);e.addProperty("focus_resumes",focusResumes);
+        e.addProperty("focus_suspended",gate.suspended());
+        e.addProperty("hud_toggles",hudToggles);e.addProperty("hud_hidden_frames",hiddenHudFrames);
+        e.addProperty("hud_restored_hand_frames",restoredHudFrames);
         e.addProperty("memory_bridge",Boolean.getBoolean("minecome.gameplayExchange"));
         e.addProperty("startup_hint_frames",startupHintFrames);
         e.addProperty("startup_ready_frames",startupReadyFrames);

@@ -3,6 +3,7 @@
 [CmdletBinding(DefaultParameterSetName='Timed')]
 param([Parameter(Mandatory,Position=0)][string]$FirstEvidenceDirectory,
  [Parameter(Mandatory,Position=1,ParameterSetName='Timed')][Parameter(Position=1,ParameterSetName='Automatic')][string]$SecondEvidenceDirectory,
+ [Parameter(ParameterSetName='Automatic')][ValidateRange(0,5)][int]$FocusCycles=0,
  [Parameter(Mandatory,ParameterSetName='Automatic')][switch]$Automatic)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Launcher verification failed: $code"};return}
@@ -45,12 +46,14 @@ function Read-PlaySession([string]$Path){
   $hud.Terminal.original_visible -ne $hud.Begin.original_visible -or $hud.Terminal.current_visible -ne $hud.Begin.original_visible){throw 'Native health/stamina HUD did not restore its original visibility.'}
  Assert-PlayTrue $hud.Begin.active 'native HUD suppression active';Assert-PlayTrue $hud.Begin.hidden 'native HUD hidden';Assert-PlayTrue $hud.Terminal.restored 'native HUD restored'
  $equipmentVerified=$false
- # Historical stats-only evidence remains readable. New receipts must prove
- # each equipment clip's independent baseline as well as the aggregate flags.
- if($hud.Begin.PSObject.Properties['clips'] -or $hud.Terminal.PSObject.Properties['clips']){
-  if(@($hud.Begin.clips).Count -ne 3 -or @($hud.Terminal.clips).Count -ne 3){throw 'Native stats/equipment receipt is incomplete.'}
+ $hasCursorLease=$v.PSObject.Properties['hide_native_crosshair'] -and $v.hide_native_crosshair -eq $true
+ # Retain compatibility with recorded stats-only and three-clip sessions.
+ # New Play sessions must return each separate visibility baseline.
+ if($hasCursorLease -or $hud.Begin.PSObject.Properties['clips'] -or $hud.Terminal.PSObject.Properties['clips']){
   $expectedClips=@('Stats','QAMWeapon','QAMFood')
-  for($i=0;$i -lt 3;$i++){
+  if($hasCursorLease){$expectedClips+='Cursor'}
+  if(@($hud.Begin.clips).Count -ne $expectedClips.Count -or @($hud.Terminal.clips).Count -ne $expectedClips.Count){throw 'Native HUD receipt is incomplete.'}
+  for($i=0;$i -lt $expectedClips.Count;$i++){
    $clipBefore=$hud.Begin.clips[$i];$clipAfter=$hud.Terminal.clips[$i]
    if($clipBefore.clip -cne $expectedClips[$i] -or $clipAfter.clip -cne $clipBefore.clip -or $clipBefore.original_visible -isnot [bool] -or $clipBefore.current_visible -isnot [bool] -or $clipBefore.current_visible -or
     $clipAfter.original_visible -isnot [bool] -or $clipAfter.current_visible -isnot [bool] -or $clipAfter.original_visible -ne $clipBefore.original_visible -or $clipAfter.current_visible -ne $clipBefore.original_visible){throw 'Native stats/equipment visibility did not match its baseline.'}
@@ -61,12 +64,22 @@ function Read-PlaySession([string]$Path){
  $started=[long]$s.input.first_connected_utc_ms;$ended=[long]$s.input.closed_ack_written_utc_ms
  if($started -le 0 -or $ended-$started -lt 12000 -or $ended-$started -gt 360000 -or $s.input.closed_ack_failure -cne 'none'){throw 'Native input observation interval differs.'}
  $arms=@()
+ $focusCount=0;$afterResume=0
  $anchor=[DateTimeOffset]::FromUnixTimeMilliseconds($started).ToLocalTime();$depth=[Collections.Generic.List[object]]::new();$ends=@();$closed=@()
  foreach($line in [IO.File]::ReadLines((Join-Path $directory 'native-hud.log'))){
   if($line -notmatch '^(?<clock>[0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{3}) .*\[MineComeHudInput\] (?<json>\{.*\})$'){continue}
   $clock=$Matches.clock;$record=$Matches.json|ConvertFrom-Json
   if(-not $record.PSObject.Properties['run'] -or $record.run -cne $s.run -or -not $record.PSObject.Properties['event']){continue}
   if($record.event -ceq 'input_armed'){$arms+=,$record}
+  if($FocusCycles -and $record.event -cin 'focus_suspended','focus_resumed'){
+   $expected=if($focusCount%2 -eq 0){'focus_suspended'}else{'focus_resumed'}
+   if($record.event -cne $expected -or $record.host_state -ne 1 -or $record.guest_state -ne 1 -or
+      $record.events_sent -ne ($focusCount+1) -or $record.events_acknowledged -ne $focusCount){
+    throw 'Missing or out-of-order pause/return handoff.'
+   }
+   $focusCount++
+   $afterResume=$depth.Count
+  }
   if($record.event -ceq 'session_end'){$ends+=,$record};if($record.event -ceq 'input_closed'){$closed+=,$record}
   if($record.event -cne 'host_depth'){continue}
   $time=[TimeSpan]::ParseExact($clock,'hh\:mm\:ss\:fff',[Globalization.CultureInfo]::InvariantCulture)
@@ -81,12 +94,24 @@ function Read-PlaySession([string]$Path){
  $composited=$depth[-1].composited-$depth[0].composited;$reprojected=$depth[-1].reprojected-$depth[0].reprojected
  if($composited -lt 1 -or $reprojected -lt 1){throw 'Native HUD did not continue compositing/reprojecting.'}
  if($Automatic){
+  if($FocusCycles){
+   if($s.audio.effects_enabled -ne $true -or $s.audio.focus_mutes -ne $FocusCycles -or
+      $s.audio.focus_restores -ne $FocusCycles -or $s.audio.listener_silent -isnot [bool] -or $s.audio.listener_silent){
+    throw 'Minecraft did not silence and restore its effects on each focus change.'
+   }
+   if(!$hasCursorLease -or $focusCount -ne 2*$FocusCycles -or $s.focus_pauses -ne $FocusCycles -or
+      $s.focus_resumes -ne $FocusCycles -or $s.focus_suspended -isnot [bool] -or $s.focus_suspended -or
+      $depth.Count -lt $afterResume+2 -or $depth[-1].composited -le $depth[$afterResume].composited -or
+      $depth[-1].reprojected -le $depth[$afterResume].reprojected){
+    throw 'Focus returns did not restore fresh native frames and the same live input connection.'
+   }
+  }
   if($v.smoke_seconds -ne 0 -or $v.scripted_world -or $v.courtyard_check -or $launch.activation -cnotin 'parallel','sequential' -or
      $s.scripted_world -or $s.input_events_applied -ne 0 -or $s.startup_focus_gains -ne 0 -or !$equipmentVerified -or
      $s.activation_delay_ms -lt 0 -or $s.activation_delay_ms -gt $s.active_ms-12000 -or
      $s.startup_ready_frames -lt 1 -or $s.startup_ready_frames -gt $s.startup_hint_frames -or
      $arms.Count -ne 1 -or $arms[0].schema -ne 1 -or $arms[0].host_state -ne 1 -or $arms[0].guest_state -ne 1 -or
-     $arms[0].events_sent -ne 0 -or $closed[0].events_sent -ne 0){throw 'Unattended activation, ready cue or uninterrupted observation missing.'}
+     $arms[0].events_sent -ne 0 -or $closed[0].events_sent -ne (2*$FocusCycles)){throw 'Unattended activation, ready cue or expected input observation missing.'}
   if($v.memory_bridge -isnot [bool] -or $s.memory_bridge -isnot [bool] -or $v.memory_bridge -ne $s.memory_bridge -or
      ($v.memory_bridge -and ($h.ViewTiming.Exchange.received -lt $h.PoseCount -or $h.ViewTiming.Exchange.published -lt 1))){
    throw 'Host/guest snapshot transport differs.'
@@ -100,7 +125,7 @@ function Read-PlaySession([string]$Path){
   }
  }
  $hashes=[ordered]@{};foreach($name in @('verification.json','gameplay-session.json','host-movement.json','capture/stream-result.json','native-hud.log','play-launch.json')){$hashes[$name]=(Get-FileHash -LiteralPath (Join-Path $directory $name)).Hash.ToLowerInvariant()}
- [pscustomobject]@{Directory=$directory;Session=$s;Verification=$v;Host=$h;Launch=$launch;Ledger=(Get-PlayLedger $b);Proof=[ordered]@{directory=$directory;run=$s.run;world_id=$s.world_id;new_world=$s.new_world;target_pid=$v.target_pid;target_start_filetime=$v.target_start_filetime;active_ms=$s.active_ms;owned_blocks=$b.owned_count;block_revision=$b.revision;native_equipment_hidden_and_restored=$equipmentVerified;native_hud_hidden=$true;native_hud_restored=$true;native_hud_original_visible=$hud.Begin.original_visible;native_composited_delta=$composited;native_reprojected_delta=$reprojected;native_counter_samples=$depth.ToArray();evidence_sha256=$hashes}}
+ [pscustomobject]@{Directory=$directory;Session=$s;Verification=$v;Host=$h;Launch=$launch;Ledger=(Get-PlayLedger $b);Proof=[ordered]@{directory=$directory;run=$s.run;world_id=$s.world_id;new_world=$s.new_world;target_pid=$v.target_pid;target_start_filetime=$v.target_start_filetime;active_ms=$s.active_ms;owned_blocks=$b.owned_count;block_revision=$b.revision;native_equipment_hidden_and_restored=$equipmentVerified;native_crosshair_hidden_and_restored=$hasCursorLease;native_hud_hidden=$true;native_hud_restored=$true;native_hud_original_visible=$hud.Begin.original_visible;native_composited_delta=$composited;native_reprojected_delta=$reprojected;native_counter_samples=$depth.ToArray();evidence_sha256=$hashes}}
 }
 function Add-PlayActivationProof($Entry){
  $s=$Entry.Session
@@ -109,6 +134,8 @@ function Add-PlayActivationProof($Entry){
  $Entry.Proof['activation_delay_ms']=$s.activation_delay_ms
  $Entry.Proof['ready_frames']=$s.startup_ready_frames
  $Entry.Proof['input_events_applied']=$s.input_events_applied
+ $Entry.Proof['focus_cycles_verified']=$FocusCycles
+ if($FocusCycles){$Entry.Proof['focus_audio_restores']=$s.audio.focus_restores}
  foreach($file in 'play-resources.ready','play-world.ready'){
   $Entry.Proof.evidence_sha256[$file]=(Get-FileHash -LiteralPath (Join-Path $Entry.Directory $file)).Hash.ToLowerInvariant()
  }

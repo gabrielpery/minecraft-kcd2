@@ -35,29 +35,31 @@ function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  $done=Join-Path $Directory 'travel-circuit.done'
  $end=[DateTime]::UtcNow.AddSeconds(19)
  $targetIndex=0
- # Repeat trips shift the starting column. The first northerly ray
- # can now hit scenery instead of terrain. Only change the view while
- # that ray is obstructed. Never supply a hit, click or move the player.
+ # A second cube on the near face must not overlap the actual player.
+ # Match GameplayCircuitCheck's ground-distance predicate. Try shallower
+ # views uphill. Only turn the actor, never insert a hit or move its feet.
  $aimPath=Join-Path $Directory 'gameplay-aim.json'
  $chosen=$false
- :surface foreach($yawDegrees in -12,12,0,-23,23,-6,6){
+ :surface foreach($degrees in -32,-26,-37){
+  foreach($yawDegrees in -12,12,0,-23,23){
     Assert-MineComeProbeContext $Probe
     $sent=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    Invoke-MineComeProbeConsole $Probe "#player.actor:PlayerSetViewAngles({x=math.rad(-38),y=0,z=math.rad($yawDegrees)})"|Out-Null
+    Invoke-MineComeProbeConsole $Probe "#player.actor:PlayerSetViewAngles({x=math.rad($degrees),y=0,z=math.rad($yawDegrees)})"|Out-Null
     for($n=0;$n -lt 4;$n++){
         Start-Sleep -Milliseconds 65
         $v=Read-GameplayAimSnapshot $aimPath -LiveRun $Run
         if($v.run -cne $Run -or $v.perspective -ne 0){throw 'Unexpected circuit terrain camera identity.'}
         if($v.utc_ms -le $sent -or !$v.known -or $v.direction.y -lt .65 -or $v.direction.z -gt -.3){continue}
-        if($v.terrain_hit){
-            Write-Output "KCD_CIRCUIT_TERRAIN yaw=$yawDegrees ray=$($v.seq)"
+        if($v.terrain_hit -and $v.distance*$v.direction.y -ge 2.25){
+            Write-Output "KCD_CIRCUIT_TERRAIN pitch=$degrees yaw=$yawDegrees ray=$($v.seq)"
             $chosen=$true
             break surface
         }
     }
-    if(Test-Path -LiteralPath (Join-Path $Directory 'travel-lamp.json')){$chosen=$true;break}
+    if(Test-Path -LiteralPath (Join-Path $Directory 'travel-lamp.json')){$chosen=$true;break surface}
+  }
  }
- if(!$chosen){throw 'No unobstructed terrain in the tested circuit views.'}
+ if(!$chosen){throw 'No clear terrain with room for the second circuit block.'}
  while([DateTime]::UtcNow -lt $end){
     if((Test-Path -LiteralPath $done) -and (Get-Item $done).Length -eq 32){
         if($targetIndex -ne $targets.Count -or [IO.File]::ReadAllText($done) -cne $Run){throw 'Missing circuit view acceptance.'}

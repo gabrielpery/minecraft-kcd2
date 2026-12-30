@@ -85,20 +85,62 @@ function ConvertFrom-GameplayProjectileRequest([string]$json,$Identity,[long]$No
     }
     return $v
 }
+# PowerShell binds nested JSON fields and numeric call sites on first use.
+# Do this once on the gameplay worker before acquiring any native session.
+# Use a private identity, no file paths, no grants and no console dispatch.
+function Initialize-GameplayProjectileCodec {
+    $id=[pscustomobject]@{Run='a'*32;WorldId='11111111-1111-4111-8111-111111111111';Pid=1;Start='1';PatchRun='b'*32;PatchHash='c'*64}
+    $request=@{operation='trace';projectile='d'*32;segment=1;from=@{x=0.;y=0.;z=1.5};to=@{x=0.;y=3.;z=1.5};actor_token=0;damage_mc=0.;damage_fraction=0.}
+    $json=@{schema=1;kind='minecome_gameplay_projectiles_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=1000;request=$request}|ConvertTo-Json -Depth 4 -Compress
+    # First cover the straight flight seen on most ticks. Follow with a
+    # separate terminal hit so the actor-specific checks are also compiled.
+    $straight=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='clear';reason='';actor_token=0;contact=$request.to;normal=@{x=0.;y=0.;z=0.};before=$null;after=$null;actor=$null}
+    $clear=$straight|ConvertTo-Json -Depth 4 -Compress|ConvertFrom-Json
+    $preview=New-GameplayProjectileCodecState $id
+    $null=ConvertTo-GameplayProjectileCommand $preview $json 1000
+    $publication=ConvertTo-GameplayProjectilePublication $preview $clear 1020
+    if(!$publication -or $publication.Grantable){throw 'Invalid clear flight preflight.'}
+    Complete-GameplayProjectilePublication $preview $clear 1020 $publication
+    if($preview.Traces -ne 1 -or $preview.TraceGrants.Count){throw 'Unexpected preflight collision.'}
+    $contact=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='actor';reason='';actor_token=1;contact=@{x=0.;y=2.;z=1.5};normal=@{x=0.;y=-1.;z=0.};before=$null;after=$null
+        actor=@{token=1;x=0.;y=2.;z=0.;width=.6;height=1.8;health=20.;max_health=20.;alive=$true}}
+    $receipt=$contact|ConvertTo-Json -Depth 4 -Compress|ConvertFrom-Json
+    $codec=New-GameplayProjectileCodecState $id
+    $null=ConvertTo-GameplayProjectileCommand $codec $json 1000
+    $wire=ConvertTo-GameplayProjectilePublication $codec $receipt 1020
+    if(!$wire.Grantable -or $codec.TraceGrants.Count -or $codec.HostFile -or $codec.SnapshotFile){throw 'Projectile codec preflight failed.'}
+}
 function New-GameplayProjectilesState($Identity,[string]$Directory){
-    [pscustomobject]@{Identity=$Identity;SnapshotFile=(Join-Path $Directory 'projectiles.json');HostFile=(Join-Path $Directory 'host-projectiles.json');
+    $state=New-GameplayProjectileCodecState $Identity
+    $state.SnapshotFile=Join-Path $Directory 'projectiles.json'
+    $state.HostFile=Join-Path $Directory 'host-projectiles.json'
+    return $state
+}
+function New-GameplayProjectileCodecState($Identity){
+    [pscustomobject]@{Identity=$Identity;SnapshotFile=$null;HostFile=$null;Exchange=$null;
         Trajectories=@{};
         LastSequence=0L;LastUtcMs=0L;LastCanonical='';LastPacket=$null;Pending=$null;PendingSinceUtcMs=0L;LastDirectText='';DirectReplies=0L;LogReplies=0L;LastReceiptCanonical='';LastReply=$null;LastImpact=$null;LastScenery=$null;
-        Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L};
+        Timing=[ordered]@{Count=0L;TotalMs=0L;MaxMs=0L;DispatchWaitTotalMs=0L;DispatchWaitMaxMs=0L;NativeWaitTotalMs=0L;NativeWaitMaxMs=0L;Recent=[Collections.Generic.Queue[object]]::new(48)};
         TraceGrants=@{};Requests=0L;Traces=0L;Impacts=0L;Scenery=0L;Actors=0L;Damaged=0L;Rejected=0L;Abandoned=0L;AbandonedRequest=$null;AbandonedReceipt=$null;AbandonedReceiptCanonical='';TemporaryClean=$true;Stopped=$false}
 }
 function Get-GameplayProjectileCommands($State,[long]$Now){
     if($State.Stopped){return ''}
     foreach($projectile in @($State.TraceGrants.Keys)){if($Now-$State.TraceGrants[$projectile].At -gt 10000){$State.TraceGrants.Remove($projectile)}}
     if($State.Pending -and $Now-$State.PendingSinceUtcMs -gt 1500){throw 'Native projectile acknowledgement missing; operation will not be retried.'}
-    $text=Read-GameplayCombatText $State.SnapshotFile
-    if($null -eq $text -or (Test-GameplayCombatRepeat $State $text $Now)){return ''}
+    if($State.Exchange){
+        $text=$State.Exchange.ReadProjectile()
+        if($null -eq $text){return ''}
+    }else{
+        $text=Read-GameplayCombatText $State.SnapshotFile
+        if($null -eq $text -or (Test-GameplayCombatRepeat $State $text $Now)){return ''}
+    }
+    return ConvertTo-GameplayProjectileCommand $State $text $Now
+}
+function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
     $v=ConvertFrom-GameplayProjectileRequest $text $State.Identity $Now
+    # Unlike an unchanged file, every mapped generation must be one fresh
+    # command. Reject a duplicated envelope even if the bytes are identical.
+    if($State.Exchange -and $v.seq -ne $State.LastSequence+1){throw 'Mapped projectile envelope sequence differs.'}
     $canonical=$v|ConvertTo-Json -Depth 8 -Compress
     if($v.seq -lt $State.LastSequence -or $v.utc_ms -lt $State.LastUtcMs -or ($v.seq -eq $State.LastSequence -and !$canonical.Equals($State.LastCanonical))){throw 'Projectile request changed or regressed.'}
     if($v.seq -eq $State.LastSequence){return ''}
@@ -247,7 +289,7 @@ function Assert-GameplayPiercingOutcomes($Request,$Receipt){
                ($outcome.result -ceq 'no_damage' -and $outcome.after -ne $outcome.before)){throw 'Piercing damage outcome invalid.'}
     }
 }
-function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
+function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now){
     if(!(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
        $Receipt.event -isnot [string] -or $Receipt.projectile -isnot [string] -or
        !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.segment 1 4096) -or
@@ -331,18 +373,41 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
     $reply=[ordered]@{operation=$request.operation;projectile=$request.projectile;segment=$request.segment;result=$Receipt.result;reason=$Receipt.reason;actor_token=$Receipt.actor_token;contact=$Receipt.contact;normal=$Receipt.normal;actor=$Receipt.actor;before=$Receipt.before;after=$Receipt.after}
     if($batch){if($trace){$reply.contacts=$Receipt.contacts}else{$reply.outcomes=$Receipt.outcomes}}
     $id=$State.Identity;$value=[ordered]@{schema=1;kind='minecome_gameplay_projectiles_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=$pending.seq;utc_ms=$Now;request_utc_ms=$pending.utc_ms;reply=$reply}
-    $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
-    $published=$value|ConvertTo-Json -Depth 8 -Compress
-    [IO.File]::WriteAllText($temp,$published,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
+    return [pscustomobject]@{Canonical=$receiptCanonical;Text=($value|ConvertTo-Json -Depth 8 -Compress);Batch=$batch;Grantable=$grantable}
+}
+function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
+    $wire=ConvertTo-GameplayProjectilePublication $State $Receipt $Now
+    if(!$wire){return}
+    if($State.Exchange){
+        $State.Exchange.PublishProjectile([long]$State.Pending.seq,$wire.Text)
+    }else{
+        $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
+        [IO.File]::WriteAllText($temp,$wire.Text,[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
+    }
+    Complete-GameplayProjectilePublication $State $Receipt $Now $wire
+}
+function Complete-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Wire){
+    $pending=$State.Pending;$request=$pending.request;$track=$State.Trajectories[$request.projectile]
+    $trace=$request.operation -ceq 'trace';$batch=$wire.Batch;$grantable=$wire.Grantable
+    $receiptCanonical=$wire.Canonical;$published=$wire.Text
     # Keep detached publication snapshots; caller-owned native receipt objects
     # or subsequent replies cannot alter the historical impact/scenery evidence.
     $accepted=$published|ConvertFrom-Json -Depth 8
     # Count only the first accepted publication. Immutable request UTC includes
     # queue delay; PendingSince splits host dispatch wait from native/log wait.
-    $total=$Now-[long]$pending.utc_ms;$dispatch=$State.PendingSinceUtcMs-[long]$pending.utc_ms;$native=$Now-$State.PendingSinceUtcMs
+    # The worker's poll can straddle publication. Clip only the timing
+    # split to the observed interval. Receipt clocks retain their full UTC.
+    $total=[Math]::Max(0L,$Now-[long]$pending.utc_ms)
+    $dispatch=[Math]::Clamp([long]($State.PendingSinceUtcMs-[long]$pending.utc_ms),0L,$total)
+    $native=$total-$dispatch
     $State.Timing.Count++;$State.Timing.TotalMs+=$total;$State.Timing.MaxMs=[Math]::Max($State.Timing.MaxMs,$total)
     $State.Timing.DispatchWaitTotalMs+=$dispatch;$State.Timing.DispatchWaitMaxMs=[Math]::Max($State.Timing.DispatchWaitMaxMs,$dispatch)
     $State.Timing.NativeWaitTotalMs+=$native;$State.Timing.NativeWaitMaxMs=[Math]::Max($State.Timing.NativeWaitMaxMs,$native)
+    # Bounded history separates a cold launch from stalls in sustained flight.
+    # Keep wire UTC unchanged even when a just-published request crossed this pass.
+    $recent=$State.Timing.Recent
+    if($recent.Count -eq 48){$null=$recent.Dequeue()}
+    $recent.Enqueue([ordered]@{Seq=$pending.seq;Segment=$request.segment;Result=$Receipt.result;DispatchMs=$dispatch;NativeMs=$native;TotalMs=$total})
     $State.TemporaryClean=$true;$State.LastReceiptCanonical=$receiptCanonical;$State.LastReply=$accepted;$State.Pending=$null
     if($request.operation -ceq 'impact'){$State.LastImpact=$published|ConvertFrom-Json -Depth 8}
     if($Receipt.result -ceq 'scenery'){$State.LastScenery=$published|ConvertFrom-Json -Depth 8}
@@ -373,8 +438,14 @@ function Accept-GameplayProjectileReceipt($State,$Receipt,[long]$Now){
 }
 function Stop-GameplayProjectilesHost($State){
     $State.Stopped=$true;if($State.Pending){$State.Abandoned++;$State.AbandonedRequest=$State.Pending;$State.Pending=$null};$State.TraceGrants.Clear();$State.Trajectories.Clear()
+    if($State.Exchange){return}
     try{[IO.File]::Delete($State.HostFile+'.tmp');$State.TemporaryClean=$true}catch{$State.TemporaryClean=$false;throw}
 }
 function Get-GameplayProjectilesHostState($State){
-    [pscustomobject]@{Requests=$State.Requests;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$State.Timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
+    # A published snapshot can be serialized after the combat worker has
+    # moved on. Do not hand a reader a queue that is still being updated.
+    $timing=[ordered]@{}
+    foreach($name in $State.Timing.Keys){$timing[$name]=$State.Timing[$name]}
+    $timing.Recent=$State.Timing.Recent.ToArray()
+    [pscustomobject]@{MemoryBridge=[bool]$State.Exchange;Requests=$State.Requests;DirectReplies=$State.DirectReplies;LogReplies=$State.LogReplies;Traces=$State.Traces;Impacts=$State.Impacts;Scenery=$State.Scenery;Actors=$State.Actors;Damaged=$State.Damaged;Rejected=$State.Rejected;Abandoned=$State.Abandoned;AbandonedReceipt=$State.AbandonedReceipt;Timing=$timing;Pending=($null -ne $State.Pending);LastReply=$State.LastReply;LastImpact=$State.LastImpact;LastScenery=$State.LastScenery;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and ($State.Requests -eq 0 -or $State.Stopped) -and $null -eq $State.Pending)}
 }

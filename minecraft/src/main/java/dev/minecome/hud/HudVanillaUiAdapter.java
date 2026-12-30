@@ -1,6 +1,7 @@
 package dev.minecome.hud;
 
 import com.google.gson.*;
+import dev.minecome.hud.mixin.HudCreativeScreenAccessor;
 import dev.minecome.hud.mixin.HudHandledScreenAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
@@ -137,6 +138,10 @@ final class HudVanillaUiAdapter {
             if(event.kind()==2)keys.remove(event.code());
             if(event.kind()==4){pointer.press(event.code());pointer.releaseScreen();}
             return; // No slot hotkeys or stale clicks during the keyboard handoff.
+        }
+        if(event.kind()<=2&&event.code()==0x70){
+            if(event.kind()==1&&commandsAllowed&&screen==null)GameplaySession.toggleHud(client);
+            return;
         }
         if(event.kind()<=2&&GameplayItemKeys.handles(event.code())){
             if(event.kind()==1&&commandsAllowed&&screen==null)GameplaySession.itemAction(client,event.code());
@@ -310,6 +315,32 @@ final class HudVanillaUiAdapter {
         releasePointerScreen();pointerKnown=false;
         pointerScreen=pointerScreen(current)?current:null;
         if(pointerScreen!=null)screenGeneration++;
+    }
+    /** Focus loss fences the input stream. Preserve the actual menu, cursor
+     * stack, editor and text, but never turn an interrupted press into a click. */
+    void pauseInput(MinecraftClient client){
+        keys.clear();editKeys.clear();pointer.clear();hotbar.reset();
+        if(!anvilName.active())anvilName.clear();
+        Screen screen=pointerScreen;
+        if(screen==null||!client.isOnThread()||client.world!=world||client.player!=player||
+                client.getServer()!=server||client.currentScreen!=screen||!client.isIntegratedServerRunning())return;
+        screen.setDragging(false);
+        if(screen instanceof HandledScreen<?> handled){
+            // Yarn 1.21.1+build.3 HandledScreen.mouseReleased 60..237,587..859
+            // can commit PICKUP_ALL, QUICK_CRAFT or a drop. Abandon only the
+            // local preview. mouseClicked 66..107 starts the next fresh press.
+            handled.endTouchDrag();
+            var gesture=(HudHandledScreenAccessor)handled;
+            gesture.minecome$setCursorDragging(false);
+            gesture.minecome$cursorDragSlots().clear();
+            gesture.minecome$setDoubleClicking(false);
+            gesture.minecome$setLastClickedButton(-1);
+            gesture.minecome$setCancelNextRelease(true);
+            // CreativeInventoryScreen.mouseReleased 23..79 normally stops
+            // scrolling and may also change tabs. Keep the selected tab.
+            if(handled instanceof CreativeInventoryScreen creative)
+                ((HudCreativeScreenAccessor)creative).minecome$setScrolling(false);
+        }
     }
     private void releasePointerScreen(){
         var released=pointer.releaseScreen();Screen screen=pointerScreen;pointerScreen=null;

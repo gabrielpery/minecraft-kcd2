@@ -1,6 +1,7 @@
 package dev.minecome.gameplay;
 
 import com.google.gson.*;
+import dev.minecome.hud.GameplayExchange;
 import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.GroundSurface;
 import dev.minecome.terrain.SurfaceMotion;
@@ -39,13 +40,13 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
-        boolean spent,parkedRocket,burst,offeredOnSpawn;
+        boolean spent,parkedRocket,burst,offeredOnSpawn,nativeAnchor;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
-    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,List<GameplayProjectileInterpolation.Sample> confirmed){}
+    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,boolean nativePath,List<GameplayProjectileInterpolation.Sample> confirmed){}
     private record Visual(ProjectileEntity arrow,GameplayProjectileInterpolation playback){}
-    public record RenderPosition(Vec3d position,boolean visible,boolean intermediate){}
+    public record RenderPosition(Vec3d position,boolean visible,boolean intermediate,boolean nativePath,boolean landing){}
     private final GameplayCombat combat;private final HudInputProtocol.Identity identity;private final String worldId,saveName;private volatile GroundSurface surface;
     private final Path hostFile,guestFile,temporary;private final boolean enabled;
     private final Map<UUID,Track> tracks=new LinkedHashMap<>(); // Server thread only.
@@ -55,16 +56,22 @@ public final class GameplayProjectiles {
     // Publish one immutable pose per shot. A settled wall of arrows
     // should cost no new pose or snapshot copies on subsequent ticks.
     private final Map<UUID,Pose> poses=new java.util.concurrent.ConcurrentHashMap<>();
+    // Server to client, visual permission only. The launcher can reuse a
+    // world, so match the current numeric entity id as well as the UUID.
+    private final Map<UUID,Integer> returningTridents=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<UUID,Visual> visuals=new HashMap<>(); // Client/render thread only; exact entity generation.
     private volatile boolean resetVisuals;
     private final GameplayProjectileDispatch dispatch=new GameplayProjectileDispatch();
     private volatile GameplayProjectileProtocol.Reply lastReply,lastImpact,lastScenery;private volatile boolean closed,workerClosed,serverClosed,ready;
     private Object clientWorld,clientPlayer;private volatile MinecraftServer server;private ServerPlayerEntity player;
+    private volatile boolean memoryBridge;
+    private volatile long replyWakes;
     private long published,readSequence;private String readText;private volatile long traces,clear,scenery,actorHits,impacts,rejected,waitTicks,prequeuedSegments,mirroredTicks,removedOnStop,renderedIntermediateSamples,bowArrows,crossbowArrows,tridents,tridentReturns,tridentDrops,tridentsSaved,tridentLandings,peakActive,pearls,pearlContacts;
     private volatile long snowballs,eggs,splashes,bottles,throwContacts,movingLaunches,invalidLaunches;
     private int embeddedCount;
     private volatile long spawnRequests,firstTickReady,spawnHeadstartNs;
-    private volatile long launchWaitTicks,peakEmbedded,releasedArrows;
+    private volatile long launchWaitTicks,peakEmbedded,releasedArrows,outsideTerrainArrowSamples,landingSamples;
+    private volatile long outsideTerrainTridentSamples,outsideTerrainLoyaltySamples;
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
     private volatile double damage,minecraftDamage;private volatile String failure;
@@ -87,6 +94,11 @@ public final class GameplayProjectiles {
     public void observe(MinecraftServer source,ServerPlayerEntity owner){
         if(!enabled||closed||server==null)return; // Client admission may not have published its owner yet.
         if(!source.isOnThread()||source!=server||owner.getWorld()!=source.getOverworld()||player!=null&&player!=owner)throw new IllegalStateException("Projectile server owner changed");player=owner;
+        if(!returningTridents.isEmpty())returningTridents.entrySet().removeIf(entry->{
+            var live=source.getOverworld().getEntity(entry.getKey());
+            return !(live instanceof TridentEntity t)||t.getId()!=entry.getValue()||!t.isNoClip()||
+                    t.isRemoved()||t.getOwner()!=owner;
+        });
         if(dispatch.expired(System.nanoTime()))fail("Native projectile reply expired; no replay");
         for(var it=confirming.iterator();it.hasNext();){
             var track=it.next();
@@ -132,19 +144,29 @@ public final class GameplayProjectiles {
         if(t.embedded)embeddedCount--;
         poses.remove(t.arrow.getUuid());
     }
-    private void publishPose(Track t){
+    private void publishPose(Track t){publishPose(t,List.of());}
+    private void publishPose(Track t,List<GameplayProjectileInterpolation.Sample> landing){
         var a=t.arrow;var id=a.getUuid();
         int shake=a instanceof PersistentProjectileEntity p?p.shake:0;
         boolean released=t.spent&&!t.embedded;
         if(t.embedded){
             var old=poses.get(id);
-            if(old!=null&&!a.isRemoved()&&!t.finished){
-                if(old.ground()&&old.shake()==shake&&old.position().equals(a.getPos())&&
-                        old.yaw()==a.getYaw()&&old.pitch()==a.getPitch())return;
+            // Shake ticks must neither interrupt nor restart the landing.
+            // Drop its short-lived snapshot even if the pose no longer changes.
+            if(old!=null&&old.ground()&&!a.isRemoved()&&!t.finished&&old.position().equals(a.getPos())&&
+                    (old.confirmed().isEmpty()||GameplayProjectileInterpolation.playingAttachment(old.confirmed(),System.nanoTime()))){
+                if(old.shake()==shake&&old.yaw()==a.getYaw()&&old.pitch()==a.getPitch())return;
+                landing=old.confirmed();
             }
         }
+        // The native ray can travel beyond the ground sampled for walking.
+        // An offered trace alone does not authorize that visual. Use only
+        // completed flight points or an exact, still-embedded scenery hit.
+        boolean nativePath=a instanceof PersistentProjectileEntity&&
+                !released&&!a.isRemoved()&&!t.finished&&!t.struck&&
+                GameplayProjectileInterpolation.checkedBeyondGround(t.confirmed,t.embedded,t.nativeAnchor);
         poses.put(id,new Pose(a.getPos(),a.getVelocity(),a.getYaw(),a.getPitch(),shake,t.embedded,
-                a.isRemoved(),t.finished,t.struck,released,t.embedded||released?List.of():List.copyOf(t.confirmed)));
+                a.isRemoved(),t.finished,t.struck,released,nativePath,t.embedded?landing:released?List.of():List.copyOf(t.confirmed)));
     }
     /** A full wall must not consume every render slot before the next shot. */
     public static boolean inFlight(ProjectileEntity arrow){
@@ -152,6 +174,22 @@ public final class GameplayProjectiles {
         if(s==null||s.closed||arrow.getWorld()!=s.clientWorld)return false;
         var p=s.poses.get(arrow.getUuid());
         return p!=null&&!p.ground()&&!p.released()&&!p.removed()&&!p.finished();
+    }
+    /** Broad phase only. The final draw checks the same immutable pose
+     * that supplied its interpolated position. */
+    public static boolean nativePath(ProjectileEntity arrow){
+        var s=active;
+        if(s==null||s.closed||arrow.getWorld()!=s.clientWorld||arrow.getOwner()!=s.clientPlayer)return false;
+        var p=s.poses.get(arrow.getUuid());
+        return p!=null?p.nativePath():confirmedReturn(arrow);
+    }
+    /** Loyalty moves the real client trident using vanilla interpolation
+     * after the integrated server leaves the outbound sweep scheduler. */
+    public static boolean confirmedReturn(ProjectileEntity arrow){
+        var s=active;
+        return arrow instanceof TridentEntity&&s!=null&&!s.closed&&s.clientPlayer!=null&&
+                arrow.getWorld()==s.clientWorld&&arrow.getOwner()==s.clientPlayer&&!arrow.isRemoved()&&
+                java.util.Objects.equals(s.returningTridents.get(arrow.getUuid()),arrow.getId());
     }
     /** The world renderer uses this translation without changing the client or server entity. */
     public static RenderPosition renderPosition(ProjectileEntity arrow){
@@ -162,21 +200,42 @@ public final class GameplayProjectiles {
         if(pose==null){
             // Loyalty and loaded embedded tridents follow the normal entity
             // renderer after leaving the outbound collision scheduler.
-            if(arrow instanceof ThrownItemEntity||GameplayCrossbowRockets.shot(arrow))return new RenderPosition(arrow.getPos(),false,false);
+            if(arrow instanceof ThrownItemEntity||GameplayCrossbowRockets.shot(arrow))return new RenderPosition(arrow.getPos(),false,false,false,false);
             if(arrow instanceof TridentEntity){if(visual!=null)s.visuals.remove(arrow.getUuid());return null;}
-            return visual==null?null:new RenderPosition(arrow.getPos(),false,false);
+            return visual==null?null:new RenderPosition(arrow.getPos(),false,false,false,false);
         }
-        if(pose.released())return null; // Interpolate the confirmed fall like a returning pickup.
-        if(pose.ground()||pose.removed()||pose.finished()){
+        if(pose.released()){
             if(visual!=null)s.visuals.remove(arrow.getUuid());
-            return new RenderPosition(pose.position(),!pose.removed()&&!pose.finished(),false);
+            return null; // Interpolate the confirmed fall like a returning pickup.
+        }
+        if(pose.removed()||pose.finished()||pose.ground()&&(!pose.nativePath()||pose.confirmed().isEmpty()||
+                !GameplayProjectileInterpolation.playingAttachment(pose.confirmed(),System.nanoTime()))){
+            if(visual!=null)s.visuals.remove(arrow.getUuid());
+            return new RenderPosition(pose.position(),!pose.removed()&&!pose.finished(),false,pose.nativePath(),false);
         }
         if(visual==null||visual.arrow()!=arrow){visual=new Visual(arrow,new GameplayProjectileInterpolation());s.visuals.put(arrow.getUuid(),visual);}
         if(pose.struck())return null; // normal interpolation during the short gravity-driven fall
         var frame=visual.playback().frame(pose.confirmed(),System.nanoTime());
-        var p=frame.point();return new RenderPosition(new Vec3d(p.x(),p.y(),p.z()),true,frame.intermediate());
+        var p=frame.point();
+        return new RenderPosition(new Vec3d(p.x(),p.y(),p.z()),true,frame.intermediate(),pose.nativePath(),
+                pose.ground()&&pose.nativePath()&&frame.newestSegment());
     }
-    public static void rendered(ProjectileEntity arrow,RenderPosition position){var s=active;if(s==null||s.closed||position==null||!position.intermediate())return;var visual=s.visuals.get(arrow.getUuid());if(visual!=null&&visual.arrow()==arrow)s.renderedIntermediateSamples++;}
+    public static void rendered(ProjectileEntity arrow,RenderPosition position,boolean outsideTerrain){
+        var s=active;if(s==null||s.closed)return;
+        if(outsideTerrain){
+            if(position==null&&confirmedReturn(arrow))s.outsideTerrainLoyaltySamples++;
+            else if(position!=null&&position.nativePath()){
+                if(arrow instanceof TridentEntity)s.outsideTerrainTridentSamples++;
+                else s.outsideTerrainArrowSamples++;
+            }
+        }
+        if(position==null||!position.intermediate())return;
+        var visual=s.visuals.get(arrow.getUuid());
+        if(visual!=null&&visual.arrow()==arrow){
+            s.renderedIntermediateSamples++;
+            if(position.landing())s.landingSamples++;
+        }
+    }
     public static boolean beforeTick(ProjectileEntity arrow,boolean inGround){
         var s=active;if(s==null||!s.enabled)return false;
         try{
@@ -296,6 +355,8 @@ public final class GameplayProjectiles {
                 // and must be free to enter its owner's inventory normally.
                 var previous=tracks.get(arrow.getUuid());
                 if(previous!=null&&previous.arrow==arrow){
+                    if(player!=null&&!arrow.isRemoved()&&previous.owner.equals(player.getUuid())&&arrow.getOwner()==player)
+                        returningTridents.put(arrow.getUuid(),arrow.getId());
                     dispatch.removed(previous.id);tracks.remove(arrow.getUuid());forgetPose(previous);tridentReturns++;
                 }
                 return false;
@@ -584,19 +645,37 @@ public final class GameplayProjectiles {
         if(GameplayPiercingFlight.entrySquared(start,end,vanilla)<=start.squaredDistanceTo(contact))return vanilla;
         return new EntityHitResult(t.actor,contact);
     }
-    public static void onBlockHit(PersistentProjectileEntity arrow,BlockHitResult hit){var s=active;if(s==null||s.closed||arrow.getWorld().isClient)return;var t=s.tracks.get(arrow.getUuid());if(t!=null&&t.arrow==arrow&&t.trace!=null&&t.trace.result().equals("scenery")&&s.minecraftPoint(t.trace.contact()).squaredDistanceTo(hit.getPos())<1e-10){s.scenery++;s.lastScenery=t.trace;}}
+    public static void onBlockHit(PersistentProjectileEntity arrow,BlockHitResult hit){
+        var s=active;if(s==null||s.closed||arrow.getWorld().isClient)return;
+        var t=s.tracks.get(arrow.getUuid());
+        if(t!=null&&t.arrow==arrow&&t.trace!=null&&t.trace.result().equals("scenery")&&
+                s.minecraftPoint(t.trace.contact()).squaredDistanceTo(hit.getPos())<1e-10){
+            t.nativeAnchor=true;s.scenery++;s.lastScenery=t.trace;
+        }
+    }
     public static void afterTick(ProjectileEntity arrow,boolean inGround){
         var s=active;if(s==null||s.closed||arrow.getWorld().isClient)return;
         try{
             var t=s.tracks.get(arrow.getUuid());if(t==null||t.arrow!=arrow)return;
+            List<GameplayProjectileInterpolation.Sample> landing=List.of();
             if(inGround&&!t.embedded){
                 if(t.struck)s.tridentLandings++;
                 s.peakEmbedded=Math.max(s.peakEmbedded,++s.embeddedCount);
+                // PersistentProjectileEntity.onBlockHit 20..126 and tick 514..854
+                // determine the final post-impact position. Only preserve a
+                // visual path for a freshly embedded, verified native arrow.
+                if(t.nativeAnchor&&t.trace!=null&&t.trace.result().equals("scenery")&&!t.spent&&!t.finished&&
+                        !arrow.isRemoved()&&arrow instanceof PersistentProjectileEntity){
+                    landing=GameplayProjectileInterpolation.attachment(t.confirmed,presentationPoint(t.from),
+                            presentationPoint(s.minecraftPoint(t.trace.contact())),
+                            new GameplayProjectileInterpolation.Sample(t.segment,System.nanoTime(),presentationPoint(arrow.getPos())));
+                }
                 t.confirmed.clear();
             }else if(!inGround&&t.embedded){
                 s.embeddedCount--;
                 if(t.spent)s.releasedArrows++;
             }
+            if(!inGround)t.nativeAnchor=false;
             t.embedded=inGround;boolean confirmedClear=t.trace!=null&&t.trace.result().equals("clear");
             if(t.trace!=null&&t.trace.result().equals("actor")&&!inGround&&arrow instanceof PersistentProjectileEntity){
                 // TridentEntity.onEntityHit sets dealtDamage even when damage
@@ -639,7 +718,7 @@ public final class GameplayProjectiles {
                     s.dispatch.retire(t.id);s.rejectFlight(t);
                 }else{s.queueTrace(t);s.prequeuedSegments++;}
             }
-            s.publishPose(t);
+            s.publishPose(t,landing);
         }catch(Exception e){s.fail(e.toString());if(s.owned(arrow)&&!(arrow instanceof TridentEntity))arrow.discard();}
     }
     public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
@@ -660,25 +739,42 @@ public final class GameplayProjectiles {
     }
     public boolean retains(int token){return dispatch.retains(token);}
     void wakeCombat(){dispatch.wakeCombat();}
-    void filesStep(dev.minecome.hud.GameplayHostWake wake)throws IOException{
+    void filesStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException{
         if(!enabled||closed)return;
+        memoryBridge=flight!=null;
         var request=dispatch.next(System.currentTimeMillis(),System.nanoTime());
         if(request==null)return;
         if(published!=request.seq()){
-            Files.writeString(temporary,GameplayProjectileProtocol.request(request,identity,worldId,surface).toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
-            try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);published=request.seq();wake.signal();}
-            catch(FileSystemException busy){return;} // Original immutable UTC/deadline remain unchanged.
+            String payload=GameplayProjectileProtocol.request(request,identity,worldId,surface).toString();
+            if(flight!=null){
+                if(!flight.writeProjectile(request.seq(),payload))return; // Brief contention, keep the same dispatch.
+            }else{
+                Files.writeString(temporary,payload,StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);
+                try{Files.move(temporary,guestFile,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+                catch(FileSystemException busy){return;} // Original immutable UTC/deadline remain unchanged.
+            }
+            published=request.seq();
+            wake.signal();
         }
-        var text=GameplayCombatSnapshot.read(hostFile);if(text==null||text.equals(readText))return;
+        String text=flight!=null?flight.readProjectileReply():GameplayCombatSnapshot.read(hostFile);
+        if(text==null||flight==null&&text.equals(readText))return;
         var reply=GameplayProjectileProtocol.parse(text,identity,worldId,surface);
+        if(flight!=null&&reply.seq()!=request.seq())throw new IOException("Mapped projectile receipt sequence differs");
         if(reply.seq()<readSequence||reply.seq()==readSequence&&!text.equals(readText)||reply.seq()>request.seq())throw new IOException("Projectile receipt replay/future");
         readText=text;readSequence=reply.seq();
         if(reply.seq()==request.seq()&&!closed)dispatch.deliver(request,reply,System.currentTimeMillis());
     }
-    void pollUntilCombatUpdate(dev.minecome.hud.GameplayHostWake wake,GameplayBlasts blasts)throws IOException,InterruptedException{
+    void pollUntilCombatUpdate(dev.minecome.hud.GameplayHostWake wake,GameplayBlasts blasts,GameplayExchange flight)throws IOException,InterruptedException{
         long deadline=System.nanoTime()+20_000_000L;
-        while(!closed&&dispatch.awaitPoll(deadline,blasts.waitingForReply())){
-            filesStep(wake);
+        while(!closed){
+            if(flight!=null&&dispatch.waitingFor(published)){
+                long left=deadline-System.nanoTime();
+                if(left<1_000_000L)return;
+                // Notification is a hint only. Always read the current generation
+                // even on a timeout, and keep blast/ACK latency bounded.
+                if(flight.awaitProjectileReply((int)Math.min(4,left/1_000_000L)))replyWakes++;
+            }else if(!dispatch.awaitPoll(deadline,blasts.waitingForReply()))return;
+            filesStep(wake,flight);
             if(blasts.waitingForReply())blasts.filesStep(wake);
         }
     }
@@ -701,11 +797,11 @@ public final class GameplayProjectiles {
             if(t.arrow instanceof TridentEntity){tridentsSaved++;continue;}
             t.arrow.discard();removedOnStop++;
         }
-        confirming.clear();poses.clear();embeddedCount=0;
+        confirming.clear();poses.clear();returningTridents.clear();embeddedCount=0;
     }
     public void close(){closed=true;ready=false;visuals.clear();dispatch.reset(true);if(server==null){serverClosed=true;if(active==this)active=null;}}
     public void respawn(){if(!enabled)return;releaseServer(true);resetVisuals=true;player=null;clientPlayer=null;clientWorld=null;ready=false;dispatch.reset(false);}
-    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("traces",traces);j.addProperty("clear_segments",clear);j.addProperty("scenery_hits",scenery);j.addProperty("actor_hits",actorHits);j.addProperty("impacts",impacts);j.addProperty("damage",minecraftDamage);j.addProperty("native_damage",damage);j.addProperty("rejected",rejected);j.addProperty("wait_ticks",waitTicks);j.addProperty("prequeued_segments",prequeuedSegments);j.addProperty("client_mirror_ticks",mirroredTicks);j.addProperty("pending",dispatch.busy());j.addProperty("peak_queue",dispatch.peak());j.addProperty("pipelined",dispatch.pipelined());j.addProperty("cleanup_complete",!enabled||closed&&workerClosed&&serverClosed);j.addProperty("removed_on_stop",removedOnStop);if(failure!=null)j.addProperty("failure",failure);
+    public JsonObject evidence(){var j=new JsonObject();j.addProperty("enabled",enabled);j.addProperty("memory_bridge",memoryBridge);j.addProperty("reply_wakes",replyWakes);j.addProperty("traces",traces);j.addProperty("clear_segments",clear);j.addProperty("scenery_hits",scenery);j.addProperty("actor_hits",actorHits);j.addProperty("impacts",impacts);j.addProperty("damage",minecraftDamage);j.addProperty("native_damage",damage);j.addProperty("rejected",rejected);j.addProperty("wait_ticks",waitTicks);j.addProperty("prequeued_segments",prequeuedSegments);j.addProperty("client_mirror_ticks",mirroredTicks);j.addProperty("pending",dispatch.busy());j.addProperty("peak_queue",dispatch.peak());j.addProperty("pipelined",dispatch.pipelined());j.addProperty("cleanup_complete",!enabled||closed&&workerClosed&&serverClosed);j.addProperty("removed_on_stop",removedOnStop);if(failure!=null)j.addProperty("failure",failure);
         j.addProperty("rockets",rockets);j.addProperty("rocket_actor_contacts",rocketActorContacts);
         j.addProperty("rocket_scenery_contacts",rocketSceneryContacts);j.addProperty("rocket_local_contacts",rocketLocalContacts);
         j.addProperty("parked_rockets",parkedRockets);
@@ -716,6 +812,21 @@ public final class GameplayProjectiles {
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);
         j.addProperty("rendered_intermediate_samples",renderedIntermediateSamples);
+        j.addProperty("outside_terrain_arrow_samples",outsideTerrainArrowSamples);
+        j.addProperty("outside_terrain_trident_samples",outsideTerrainTridentSamples);
+        j.addProperty("outside_terrain_loyalty_samples",outsideTerrainLoyaltySamples);
+        j.addProperty("rendered_landing_samples",landingSamples);
+        if(closed){
+            var recent=new JsonArray();
+            for(var t:dispatch.recentTraces()){
+                var row=new JsonObject();
+                row.addProperty("seq",t.seq());row.addProperty("segment",t.segment());row.addProperty("wait_ticks",t.waits());
+                row.addProperty("wire_start_ms",t.sent()/1_000_000.);row.addProperty("first_poll_ms",t.firstPoll()/1_000_000.);
+                row.addProperty("received_ms",t.ready()/1_000_000.);row.addProperty("consumed_ms",t.consumed()/1_000_000.);
+                recent.add(row);
+            }
+            j.add("recent_traces",recent);
+        }
         j.addProperty("snowballs",snowballs);j.addProperty("eggs",eggs);j.addProperty("splashes",splashes);
         j.addProperty("experience_bottles",bottles);j.addProperty("throw_native_contacts",throwContacts);
         j.addProperty("moving_launches",movingLaunches);j.addProperty("invalid_launches",invalidLaunches);

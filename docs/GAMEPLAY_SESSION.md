@@ -58,6 +58,13 @@ has finished starting with the game in your library, then launch again.
 3. Play normally. **F8 saves and stops the session.** Wait for the save
    confirmation in the terminal before closing the game.
 
+**Alt+Tab** suspends input without ending the world. MineCome silences guest
+effects and releases movement, mining, item use and mouse buttons. Screens,
+items on the inventory cursor and chat text stay open. Return to KCD2 and
+release the controls briefly. Sound returns with input. Wait for the view
+to resume before pressing a key again. Time can still pass in both
+games while you are away. A closed game or disconnected bridge still stops play.
+
 The launcher uses the combined Combat/Explore profile. A first visit needs
 a ground sample from the loaded native world. On later visits, Play can start
 loading the hidden Minecraft client while a newly launched KCD2 finishes
@@ -92,9 +99,10 @@ the second game. It checks available RAM and remaining commit headroom, which
 includes Windows' paging allowance. The warning is advisory. Play doesn't close
 other applications or change Windows memory settings.
 
-Ordinary Play exchanges the latest confirmed server position and paired
-camera/aim snapshots in run-specific Windows shared memory. If the host
-cannot create the mappings, it selects files before launching Minecraft.
+Ordinary Play exchanges the latest confirmed server position, paired
+camera/aim snapshots and projectile collision messages in run-specific
+Windows shared memory. If the host cannot create the mappings, it selects
+files before launching Minecraft.
 For comparison, run `.\Play-MineCome.cmd -FileBridge` for one session.
 The transport stays fixed until exit. Both paths validate the same run,
 process, terrain, sequence, age and movement limits. Loss of a live mapping
@@ -148,8 +156,9 @@ position. Normal camera checks resume as soon as the head catches up.
 | Q, Ctrl+Q | Drop one item or the entire selected stack into the world. |
 | E | Open or close inventory |
 | T or / | Chat and Minecraft commands |
+| F1 | Hide or show Minecraft's HUD, hand and block outline in the world |
 | F5 | Change perspective |
-| Double Space in Creative | Toggle flight; Space up, Shift down |
+| Double Space in Creative | Toggle flight. Hold Space to rise or Shift to descend. |
 | F8 | Save and stop MineCome |
 
 New saves start in Creative by default. [Survival start](#survival-start) uses a separate world. Both allow commands. Use `/gamemode survival` or
@@ -163,17 +172,21 @@ Inventory opens and closes have quiet cues. Sampled KCD terrain has no
 material identifiers, so its footsteps use Minecraft's gravel sound group.
 Vanilla blocks retain their own sounds. Music and records stay off in the
 guest. `.\Play-MineCome.cmd -MuteMinecraft` silences Minecraft for a single
-launch without changing system volume, KCD2 or saved audio options. Automated
-checks count submissions to the local mixer. Speaker output and subjective
-volume are separate checks.
+launch without changing system volume, KCD2 or saved audio options.
+If Play reports a muted application or zero volume, open **Settings → System →
+Sound → Volume mixer** while playing and check the Java entry for Minecraft.
+Windows can share this setting across programs with the same Java executable.
+The launcher reads the current client's mixer level and never changes it.
+A positive mixer reading cannot verify your speakers or headphones.
 
-Play hides KCD2's **Stats**, **QAMWeapon** and **QAMFood** movie clips during
-the session: native health/stamina, horse/opponent bars and the two equipped
-weapon/consumable squares. The compass, subtitles, dialogue and interaction prompts
-are separate clips and are left alone. Each clip's original visibility is restored when
-the session stops or its movement heartbeat expires. This uses the native UI API,
-not a screen mask. Other diagnostic profiles keep their previous HUD behavior
-unless `-HideNativeVitals` is requested with movement.
+Play hides KCD2's **Stats**, **QAMWeapon**, **QAMFood** and **Cursor** movie
+clips. This removes the native crosshair, health and stamina bars, horse and
+opponent bars, and equipped weapon and consumable icons. Minecraft draws its
+own crosshair. The compass, subtitles, dialogue and separate interaction text
+stay under KCD2's control. The native UI API restores each clip's original
+visibility on stop or movement heartbeat expiry. Other diagnostic profiles
+keep their previous HUD behavior unless you use `-HideNativeVitals` with
+movement.
 
 For a terminal launch (Windows PowerShell 5.1 also works):
 
@@ -1038,6 +1051,10 @@ still accepts only left and right clicks. The old two-button HUD profiles
 keep their original controls.
 
 #### Breaking feedback
+
+Clicking once into clear air swings the main hand and resets attack strength.
+An obstructed or stale view cannot start that swing. Release and click again
+to mine a block after an empty swing.
 
 In Survival, hold the attack button on a normal block model to see
 Minecraft's cracking texture spread as you mine. Letting go early
@@ -2105,11 +2122,12 @@ and checks restored fall distance, natural landing and vanilla login protection.
 
 ## Elytra flight
 
-Normal Play/WorldBlocks includes Elytra; the older HUD-only Flight profile lacks
-the required posed camera and holds gliding instead. Equip it in the chest slot, enter
-Survival, jump from a ledge and press **Space** again while airborne. Mouse look
-steers vanilla flight. Right-click a firework rocket in the main hand to boost;
-Minecraft owns consumption, acceleration, durability, landing and damage.
+Normal Play includes Elytra. The older HUD-only Flight profile holds gliding
+because its camera cannot follow a glide. Equip Elytra in the chest slot,
+enter Survival, jump from a ledge and press **Space** again while airborne.
+Steer with the mouse. Right-click a firework rocket in either usable hand to
+boost. A successful use triggers Minecraft's hand swing and equip animation.
+Minecraft controls consumption, acceleration, durability, landing and damage.
 Rockets with explosion components retain vanilla self-damage. See
 [crossbow rockets](#crossbow-rockets) for using fireworks as ammunition.
 
@@ -2799,12 +2817,11 @@ post-occlusion screenshot visibility.
 
 ## Native health/stamina HUD
 
-The Play launcher enables `-HideNativeVitals`. While MineCome owns the session,
-it hides native `Stats`, `QAMWeapon` and `QAMFood` clips: health/stamina bars and
-the equipped weapon/consumable squares. Compass, subtitles, dialogue and prompts
-remain separate. Each original visibility state is restored on stop or peer loss.
-The automatic Play checks verify hiding, restoration and continued composition;
-see the current evidence in [PROGRESS.md](PROGRESS.md).
+Play uses `-HideNativeVitals` to hide the native `Stats`, `QAMWeapon`, `QAMFood`
+and `Cursor` clips. Minecraft supplies the crosshair. The compass, subtitles,
+dialogue and separate prompts retain their normal KCD2 behavior. Stop or
+heartbeat expiry restores the original visibility of each clip.
+See the [two-game checks](PROGRESS.md#play-focus-sound-and-projectile-motion).
 
 ## Lava and cobblestone
 
@@ -2983,6 +3000,11 @@ health, hunger, saturation and active effects. Survival potions leave a
 glass bottle and milk leaves a bucket. Splash and lingering potions have
 separate projectile mechanics and are outside this drink path.
 
+You can also use **F** to put the food or drink in your offhand. Leave the
+main hand empty or select a sword, tool or mace. A valid use of the tool
+on a block still has priority. The offhand keeps the returned container.
+Switching the selected slot or changing the held weapon cancels the action.
+
 Release right-click or open inventory to cancel. Changing the slot, stack
 components or game mode, or losing control of the session also interrupts use.
 Press again to resume. A replacement container cannot start another action
@@ -2999,6 +3021,9 @@ Each check creates a disposable world, drives the normal controls and
 reopens the save. The drink test verifies an interrupted healing potion,
 replacement with a different potion in the same slot, recovery at full
 hunger, Swiftness, milk clearing the effect and the returned containers.
+Both tests check an interrupted and a completed offhand use beside a sword.
+The connected crossbow test also switches to a sword, drinks from the
+offhand and checks the empty bottle while both games are running.
 Pass `-VerifyEvidenceDirectory` to the drink test to recheck an existing
 run without opening Minecraft.
 
@@ -3320,6 +3345,8 @@ weapon damage, attack cooldown, critical damage and durability; the bridge maps
 the resulting damage fraction onto the native NPC's maximum health. Native
 NPCs keep their identity, movement and AI. Block mining keeps its existing path
 when the crosshair does not select an NPC. Inventory and chat suppress attacks.
+Left-clicks while using an item, including eating or drawing a bow, cannot
+turn into melee attacks.
 
 The outgoing bridge covers melee, bows, crossbow arrows, thrown tridents and the TNT path above. Incoming native
 unarmed, sword, bow and crossbow attacks now reduce real Minecraft health; unarmed hits are also
@@ -3372,7 +3399,10 @@ uses real Minecraft and simulated host contacts. With a fresh development world 
 `./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -TridentCheck`
 for the connected check. It creates a disposable save and one test NPC.
 It verifies both Loyalty returns, wear, damage and scenery contact.
-The connected check still needs a live result.
+In the development game, the second throw had 57 outbound and 85 returning
+render samples beyond the walking area. The captured trident had 228 pixels
+with valid depth outside the sampled area. Both throws returned to the same
+slot with one additional point of wear each.
 
 Crossbows use the same native collision path. Hold right-click to charge,
 release to load, then right-click again to fire. Releasing a charge never fires
@@ -3494,21 +3524,39 @@ that tick can advance immediately. Otherwise the projectile waits at its
 last confirmed point. A loaded arrow in a block stays embedded. It never
 generates a new launch query just because the world reopened.
 
-The guest signals the existing movement worker after it publishes a new
-request. The worker also polls if that signal is unavailable. With the
-direct camera channel, Lua can return a projectile or explosion reply
-using a separate XML file for each stream. A failed write switches that
+In ordinary Play the combat worker uses a separate shared-memory channel
+for arrows and other projectile traces. Only one request can be on the
+wire. A reply has to match that request before the next one can start.
+The worker can wake on a reply or check again after four milliseconds.
+Neither game thread waits on the event. At shutdown the host saves the
+last accepted request in `projectiles.json` and the latest reply, if any,
+in `host-projectiles.json`. The file transport uses the same validation.
+
+The guest signals the movement worker when a request is ready. The worker
+also polls if the signal is unavailable. With the direct camera channel,
+Lua can return a projectile or explosion reply using a separate XML file
+for each stream. A failed write switches that
 stream back to the game log. No action is retried. Incoming NPC damage
 and general combat snapshots still use the log.
 
-The camera worker can dispatch traces during a view update. Minecraft
-interpolates for up to 100 ms between confirmed positions. A contact
-or removal ends playback immediately. Native checks can still slow a
-volley. The new timing path awaits a coupled comparison. Inspect
-`combat.projectiles.spawn_requests`, `first_tick_ready` and
-`spawn_headstart_ms` (total time gained before first ticks) alongside
-`wait_ticks`. Run `scripts/Test-GameplayDirectCombat.ps1` to check the
-reply handling in isolation.
+The camera worker can dispatch traces while waiting for a view update.
+Before it starts following the player, it prepares the collision message
+parsers in memory. The renderer uses the timestamps of confirmed moves to
+smooth the arrow path, including the final segment to a verified scenery
+attachment. A confirmed arrow or trident can fly past the walking area.
+A Loyalty return follows the original vanilla entity while its owner, UUID
+and entity ID still match. Flight remains bounded by loaded chunks and range.
+A removed projectile disappears immediately. Slow replies can delay volleys.
+
+Compare `combat.projectiles.recent_traces` in `gameplay-session.json` with
+`Combat.Projectiles.Timing.Recent` in `host-movement.json` by sequence.
+Guest timings start when a segment enters the queue. `wire_start_ms`
+measures its wait behind earlier shots. `received_ms` includes that wait,
+host dispatch, native collision and delivery back to the guest.
+`wait_ticks` counts ticks that could not advance. The host retains the last
+48 replies with separate dispatch and native acknowledgement times.
+Use `scripts/Test-GameplayExchange.ps1 -ProjectilesOnly` to check the channel
+and `scripts/Test-GameplayDirectCombat.ps1` to exercise the XML replies.
 
 The queue carries 16 flight requests at once. The ordinary flight limits
 are 4 metres per segment, 64 metres of cumulative travel and 10 seconds.

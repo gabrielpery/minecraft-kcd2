@@ -51,7 +51,7 @@ public final class GameplayRocketUse {
         // 15..43 sends the selected hand. FireworkRocketItem.use 1..71
         // checks fallFlying, spawns the attached rocket and decrements
         // the stack outside Creative mode.
-        var action=c.interactionManager.interactItem(c.player,hand);
+        var action=GameplayItemUse.interact(c,hand);
         if(action.isAccepted()){accepted++;if(hand==Hand.OFF_HAND)offhandUses++;result="vanilla_rocket_used";}else{rejected++;result="vanilla_rejected";}
         return true;
     }

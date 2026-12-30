@@ -40,8 +40,11 @@ Use `/minecome survey gravel` to point to a loaded gravel block.
 Ordinary Play starts new worlds in Creative. To change mode
 within either save, use `/gamemode survival` or `/gamemode creative`.
 
-KCD2's health and stamina bars and equipped weapon and consumable icons hide
-while playing and return afterward. See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
+KCD2's crosshair, health and stamina bars, weapon and consumable icons hide
+during play and return afterward. **F1** toggles Minecraft's HUD and hand.
+You can switch to another window with **Alt+Tab**. When you return, release
+the keys and mouse buttons briefly so MineCome can resume input.
+See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
 for setup, automatic loading and how to resume your world.
 
 Play streams terrain as you travel. If movement stalls, a short message above
@@ -51,11 +54,14 @@ the inventory when a screen is open. Middle-click a highlighted block to
 [pick it](docs/GAMEPLAY_SESSION.md#pick-block). You can also place a solid
 cube against a [verified wall surface](docs/GAMEPLAY_SESSION.md#building-against-walls)
 in the experimental building path. Minecraft sound
-effects are enabled in Play. Use `.\Play-MineCome.cmd -MuteMinecraft` to
-silence the guest for one session. The launcher leaves KCD2 audio alone.
+effects are enabled in Play. If they are silent, check **Java** in the Windows
+Volume Mixer while the game is running. Play warns when Windows has muted the
+Minecraft process or set its volume to zero. Use `.\Play-MineCome.cmd -MuteMinecraft`
+to silence the guest for one session. The launcher leaves KCD2 audio alone.
 
-Play uses shared memory for movement and camera updates. To compare with
-the previous file transport, run `.\Play-MineCome.cmd -FileBridge` for
+Play uses shared memory for movement, camera updates and projectile
+collisions. To compare with the file transport, run
+`.\Play-MineCome.cmd -FileBridge` for
 [one session](docs/GAMEPLAY_SESSION.md#check-automatic-play-and-movement-timing).
 
 Play supports [redstone circuits](docs/GAMEPLAY_SESSION.md#redstone-and-supported-surfaces)
@@ -143,22 +149,21 @@ at a KCD2 character without dealing weapon damage.
 
 To throw a [trident](docs/PROGRESS.md#thrown-tridents), hold right-click
 for at least half a second and release. Collect it where it lands or use
-Loyalty to bring it back. [Riptide](docs/GAMEPLAY_SESSION.md#riptide)
-launches you along your aim while wet. Wet launches passed in Minecraft,
-and throws, damage, pickup and a save during flight passed with simulated
-host contacts. The connected Riptide camera still needs a live check.
+Loyalty to bring it back. A live KCD2 check verified NPC damage, scenery
+contact and both Loyalty returns, including a throw beyond the sampled ground.
+[Riptide](docs/GAMEPLAY_SESSION.md#riptide) launches you along your aim
+while wet. Its camera still needs a live check.
 
 To use a bow, hold right-click to draw and
 release to fire. Arrows test their actual flight segments against KCD2 scenery
 and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
 native NPC health. Minecraft retains charge, ammunition, durability, embedded
-arrow pickup and rendering. Inventory or lost authority cancels an unfinished
-draw. Confirmed flight positions now interpolate between frames, and collision
-queries now start at launch. The [direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
-awaits a live timing check. Native collision waits can still slow flight.
-An earlier automated two-game check
-passed interpolated rendering, NPC damage, ground collision, later walking and
-continued HUD rendering.
+arrow pickup and rendering. Opening inventory or losing focus cancels
+an unfinished draw. Arrows now follow confirmed flight segments through
+the last stretch into scenery. The [direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
+has been tested with the bow and crossbow against KCD2 NPCs and scenery.
+Slow collision replies can still pause flight. Left-clicking clear air
+swings the main hand once.
 
 Player-fired crossbow arrows now use the same native NPC/scenery collision path.
 Hold right-click to charge, release to load, then right-click again to fire.
@@ -254,12 +259,12 @@ Play and `-Flight -Explore` allow flight up to Minecraft Y316. The single-patch
 test profile retains its 18 m ceiling. Some KCD2 objects still lack collision.
 
 [Elytra flight](docs/GAMEPLAY_SESSION.md#elytra-flight) now uses vanilla glide,
-mouse steering and right-click rocket boosting in the same Play profile. Automatic
-Minecraft checks cover flight, inventory hold, landing/damage and saved glide
-restoration. A coupled KCD2 check also passes gliding, the lowered camera, inventory
-hold/resume, continued HUD rendering and a saved glide. Captured-terrain and
-height limits still apply. Rocket-assisted landings and third-person glide
-visuals still need KCD2 checks.
+mouse steering and right-click rocket boosting in the same Play profile.
+Accepted boosts swing the hand that used the rocket. The offhand check runs
+in Minecraft. The coupled KCD2 check verified gliding, the lowered camera,
+a main-hand boost, inventory hold and resume, continued HUD rendering and
+a saved glide. Terrain and height limits still apply. Rocket-assisted landings
+and third-person glide visuals still need KCD2 checks.
 
 ## Building and survival
 
@@ -338,11 +343,13 @@ Bone meal speeds growth. To eat a carrot or potato, aim away from the tilled plo
 For paper, plant [sugar cane](docs/GAMEPLAY_SESSION.md#sugar-cane) on
 dirt beside water and harvest the upper two segments.
 
-**Food and drinks** use Minecraft's own item effects. Select food, a
-drinkable potion or a milk bucket and hold right-click. Milk clears effects.
-Survival drinking returns the empty glass bottle or bucket. Releasing early
-or opening the inventory interrupts use. The automated Minecraft checks
-cover eating, drinking and save reloads. The connected KCD2 check is pending.
+**Food and drinks** use Minecraft's own item effects. Hold right-click to
+eat or drink. You can keep a sword, tool or mace selected with food or a drink
+in your offhand. Milk clears effects. Survival drinking returns the empty
+glass bottle or bucket. Releasing early or opening the inventory interrupts
+use. The Minecraft checks cover eating, drinking and save reloads. The
+two-game check verified an offhand potion and the returned bottle after
+switching from a crossbow to a sword.
 See [controls and tests](docs/GAMEPLAY_SESSION.md#survival-food-and-regeneration).
 
 WorldBlocks now renders actual Minecraft dropped-item models, including their

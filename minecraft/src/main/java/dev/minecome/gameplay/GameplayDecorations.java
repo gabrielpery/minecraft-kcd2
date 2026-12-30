@@ -62,9 +62,8 @@ public final class GameplayDecorations {
             var box=EntityType.ARMOR_STAND.getDimensions().getBoxAt(at.getX()+.5,at.getY(),at.getZ()+.5);
             if(!world.isSpaceEmpty(box)||!world.getOtherEntities(null,box).isEmpty())return refuse("occupied");
         }
-        var result=c.interactionManager.interactBlock(p,Hand.MAIN_HAND,hit);
+        var result=GameplayItemUse.interactBlock(c,Hand.MAIN_HAND,hit);
         if(!result.isAccepted())return refuse("placement_declined");
-        if(result.shouldSwingHand())p.swingHand(Hand.MAIN_HAND);
         placements++;last="placement_sent";return true;
     }
 

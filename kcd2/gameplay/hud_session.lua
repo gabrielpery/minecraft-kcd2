@@ -1,15 +1,16 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Selective native stats and equipment visibility, owned by one movement session.
+-- Selective native HUD visibility, owned by one movement session.
 -- Installed KCD2Mod Data/IPL_GameData.pak, Libs/UI/UIElements/HUD.xml:2,693
 -- defines element "hud" and MovieClip "Stats" (bc.mc_StatsContainer.mc_StatsEle).
--- Its sibling clips QAMWeapon and QAMFood are declared on lines 694-695;
--- hide these equipped-weapon/consumable squares independently of Stats.
--- Player/horse/opponent bars are children (735-754); compass, subtitles,
--- dialogue and interaction prompts are separate clips and are never written.
+-- Its sibling clips QAMWeapon and QAMFood are declared on lines 694-695.
+-- HUD.xml:703,725-729 puts the dot, outline and combat cross under
+-- Cursor (cccursor.actioncursor). Hide only this parent to keep its
+-- changing children intact. InfoText, DiceCursor, compass and dialogue
+-- live outside it and remain under the game's control.
 -- Inspected kcd2-mod-docs 9cb0675 CScriptBindUIAction__{IsVisible,SetVisible}
 -- documents UIAction.<method>(elementName, instanceID, mcName[, boolean]).
--- Instance 0 is the normal game HUD; never use -1 (all instances).
--- Live true/false/true and peer-expiry restoration, other clips unchanged:
+-- Instance 0 is the normal game HUD. Never change all instances (-1).
+-- Earlier live restoration and peer-expiry checks are recorded in
 -- hud-selective-validation-20261109-152332-5a41cd11702a48a6875528f7300f3fdf.
 -- Every UI read/write runs on an owned pause-updating engine timer. The
 -- existing movement pose heartbeat renews this lease, not a new host poll.
@@ -27,7 +28,7 @@ else
  assert(type(state)=='table' and state.owner=='minecome_gameplay_hud_v1' and state.callback==MineCome_GameplayHudTimer and exports(state),'HUD state already owned')
 end
 local LEASE=2
-local CLIPS={'Stats','QAMWeapon','QAMFood'}
+local CLIPS={'Stats','QAMWeapon','QAMFood','Cursor'}
 local function finite(v)return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 local function token(v)return type(v)=='string' and #v==32 and v:match('^[0-9a-f]+$')~=nil end
 local function handle(v)return type(v)=='userdata' or finite(v) and v>0 and v==math.floor(v) end

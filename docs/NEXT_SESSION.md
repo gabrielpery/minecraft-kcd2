@@ -2,12 +2,29 @@
 
 ## Play and current test results
 
-The requested scope is testing and fixes only. Wait for a request before
-starting any new gameplay features.
+Open Steam and run `Play-MineCome.cmd`. The installed development bundle
+is `runtime/hud-play-focus-20261230b`. No reinstall is needed on this PC.
+Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
+save out of replay tests. Features and fixes are both in scope again.
 
-Open Steam before running `Play-MineCome.cmd` with the installed `runtime/hud-play-pick-20261229`
-bundle. No reinstall is needed. Leave the Minecraft setting at 60 FPS
-and both distances at 12 chunks. Keep the Play save out of replay tests.
+[Focus, sound and projectile checks](PROGRESS.md#play-focus-sound-and-projectile-motion)
+passed in the development game. Switch back to KCD2 and release all keys
+and buttons to resume. F8 still saves and stops. The Play launcher checks
+the Java session in Windows and warns about mute or zero volume. Only the
+user's explicit Windows mixer adjustment changes that setting. Play hides
+the native crosshair. F1 also hides Minecraft's crosshair, hand and HUD.
+
+Ordinary Play uses the shared projectile channel. Compare
+`Combat.Projectiles.Timing.Recent` in `host-movement.json` with
+`combat.projectiles.recent_traces` in `gameplay-session.json`. Sort by
+sequence and distinguish the first tick at launch from in-flight delays.
+The crossbow check recorded a single launch wait and no in-flight waits.
+Never extrapolate through an unconfirmed segment or retry an impact.
+
+The same check switched to a sword after firing, finished an offhand
+healing potion and kept the bottle. The bow check covered an empty swing
+and input during a draw. The returning trident stayed visible beyond the
+walking area. Combat fixtures use disposable worlds.
 
 [Play startup, movement and TNT](PROGRESS.md#play-startup-walking-response-and-tnt-cleanup)
 passed in the development game. Play now waits for a post-load pose

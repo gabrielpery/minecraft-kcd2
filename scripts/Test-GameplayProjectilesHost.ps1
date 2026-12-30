@@ -399,7 +399,47 @@ function Test-InterleavedTrace{
     Require ((Get-GameplayProjectileCommands $s ($now+10)).Equals("MineCome.GameplayProjectileImpact('$($id.Run)',3,'$weapon',1,1,0.35)")) 'Weapon grant was lost after profiled contact.'
     Stop-GameplayProjectilesHost $s
 }
+function Test-MappedProjectileCommands{
+    $shots=New-GameplayProjectilesState $id $dir
+    $channel=[pscustomobject]@{Next=$null;Sequence=0L;Reply=$null}
+    $channel|Add-Member -MemberType ScriptMethod -Name ReadProjectile -Value {
+        $text=$this.Next;$this.Next=$null;return $text
+    }
+    $channel|Add-Member -MemberType ScriptMethod -Name PublishProjectile -Value {
+        param([long]$seq,[string]$payload)
+        if($this.Reply){throw 'Duplicate publication'}
+        $this.Sequence=$seq;$this.Reply=$payload
+    }
+    $shots.Exchange=$channel
+    $combat=[pscustomobject]@{Failure=$null;Stopping=$false;Begin=$true;ExpiresUtcMs=$now+5000;Projectiles=$shots;
+        Blasts=[pscustomobject]@{LastSequence=0L;SnapshotFile=(Join-Path $dir 'blasts.json')}}
+    Require (!(Get-GameplayCombatUrgentCommands $combat $now -SkipIncoming)) 'Idle mapped channel produced a command.'
+    $channel.Next=$document|ConvertTo-Json -Depth 8 -Compress
+    $first=Get-GameplayCombatUrgentCommands $combat $now -SkipIncoming
+    Require ($first -ceq "MineCome.GameplayProjectileTrace('$($id.Run)',1,'$($request.projectile)',1,120,2040,57.6,120,2043,57.6)") 'First mapped flight missed by the urgent command pass.'
+    Require (!(Get-GameplayCombatUrgentCommands $combat ($now+1) -SkipIncoming)) 'Pending generation replayed.'
+    $accepted=Receipt
+    Accept-GameplayProjectileReceipt $shots $accepted ($now+2)
+    Accept-GameplayProjectileReceipt $shots $accepted ($now+3)
+    $answer=$channel.Reply|ConvertFrom-Json
+    Require ($channel.Sequence -eq 1 -and $answer.seq -eq 1 -and $answer.request_utc_ms -eq $now -and
+        $answer.utc_ms -eq $now+2 -and $answer.reply.projectile -ceq $request.projectile -and $shots.Traces -eq 1) 'Mapped request did not retain the first receipt.'
+    $channel.Next=$document|ConvertTo-Json -Depth 8 -Compress
+    Refuses {Get-GameplayCombatUrgentCommands $combat ($now+4) -SkipIncoming}
+    $skipped=$document|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json
+    $skipped.seq=3
+    $channel.Next=$skipped|ConvertTo-Json -Depth 8 -Compress
+    Refuses {Get-GameplayCombatUrgentCommands $combat ($now+5) -SkipIncoming}
+    Stop-GameplayProjectilesHost $shots
+    $proof=Get-GameplayProjectilesHostState $shots
+    Require ($proof.MemoryBridge -and $proof.CleanupComplete -and $proof.Requests -eq 1 -and
+        @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq 0) 'Mapped transport unexpectedly used a file or failed cleanup.'
+}
 try{
+ Test-MappedProjectileCommands
+ $entryFiles=@([IO.Directory]::GetFileSystemEntries($dir))
+ $preflight=@(Initialize-GameplayProjectileCodec)
+ Require ($preflight.Count -eq 0 -and @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq $entryFiles.Count) 'Projectile codec setup produced a command or wrote a file.'
  Write-Request;$parsed=Read-GameplayProjectileRequest $file $id $now;Require ($parsed.request.projectile -ceq $request.projectile) 'Projectile identity changed.'
  foreach($field in @('schema','target_pid','seq','utc_ms')){$original=$document[$field];$document[$field]=[string]$original;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$document[$field]=$original}
  foreach($field in @('segment','actor_token','damage_mc','damage_fraction')){$original=$request[$field];$request[$field]=[string]$original;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$request[$field]=$original}
@@ -410,7 +450,8 @@ try{
  $request.from.x=[double]::NaN;Write-Request;Refuses {Read-GameplayProjectileRequest $file $id $now};$request.from.x=120.
  $raw=($document|ConvertTo-Json -Depth 8 -Compress).Replace('"segment":1','"segment":1,"segment":2');[IO.File]::WriteAllText($file,$raw);Refuses {Read-GameplayProjectileRequest $file $id $now}
  Write-Request;$state=New-GameplayProjectilesState $id $dir
- Require ((Get-GameplayProjectileCommands $state $now) -ceq "MineCome.GameplayProjectileTrace('$($id.Run)',1,'$($request.projectile)',1,120,2040,57.6,120,2043,57.6)") 'Trace command differs.'
+ # The guest can publish a new request after the host sampled this poll's UTC.
+ Require ((Get-GameplayProjectileCommands $state ($now-3)) -ceq "MineCome.GameplayProjectileTrace('$($id.Run)',1,'$($request.projectile)',1,120,2040,57.6,120,2043,57.6)") 'Trace command differs at the leading edge of a host pass.'
  Require ((Get-GameplayProjectileCommands $state ($now+1)) -ceq '') 'Pending trace replayed.'
  Refuses {Get-GameplayProjectileCommands $state ($now-51)}
  $oldPatch=$id.PatchHash
@@ -427,7 +468,7 @@ try{
      Refuses {Get-GameplayProjectileCommands $state ($now+2)}
  }finally{[IO.File]::WriteAllText($file,$rawRequest)}
  Require ((Get-GameplayProjectileCommands $state ($now+2)) -ceq '' -and $state.Requests -eq 1 -and
-     $state.PendingSinceUtcMs -eq $now) 'Duplicate projectile packet altered dispatch or its deadline.'
+     $state.PendingSinceUtcMs -eq ($now-3)) 'Duplicate projectile packet altered dispatch or its deadline.'
  $document.utc_ms++;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.utc_ms=$now;Write-Request
  $document.seq=2;Write-Request;Refuses {Get-GameplayProjectileCommands $state ($now+2)};$document.seq=1;Write-Request
  $clear=Receipt;Accept-GameplayProjectileReceipt $state $clear ($now+20)
@@ -436,6 +477,9 @@ try{
  $published=Get-Content -LiteralPath $state.HostFile -Raw;Accept-GameplayProjectileReceipt $state $clear ($now+30)
  Require ((Get-Content -LiteralPath $state.HostFile -Raw) -ceq $published) 'Duplicate receipt refreshed response timestamp.'
  Require ($state.Timing.Count -eq 1 -and $state.Timing.TotalMs -eq 20 -and $state.Timing.MaxMs -eq 20 -and $state.Timing.DispatchWaitTotalMs -eq 0 -and $state.Timing.NativeWaitTotalMs -eq 20) 'Receipt timing omitted original UTC or counted a duplicate.'
+ $first=$state.Timing.Recent.Peek()
+ Require ($state.Timing.Recent.Count -eq 1 -and $first.Seq -eq 1 -and $first.Segment -eq 1 -and $first.TotalMs -eq 20 -and $first.DispatchMs -eq 0 -and $first.NativeMs -eq 20) 'Trace history differs or duplicates refreshed it.'
+ $firstReport=Get-GameplayProjectilesHostState $state
  Require ((Get-GameplayProjectileCommands $state ($now+40)) -ceq '') 'Acknowledged request replayed.'
  $document.seq=2;$document.utc_ms=$now+50;$request.operation='impact';$request.actor_token=1;$request.damage_mc=7.;$request.damage_fraction=.35;Write-Request
  Refuses {Get-GameplayProjectileCommands $state ($now+50)}
@@ -448,6 +492,7 @@ try{
  $actor.normal.y=2.;Refuses {Accept-GameplayProjectileReceipt $state $actor ($now+60)};$actor.normal.y=-1.
  $actor.contact.x=121.;Refuses {Accept-GameplayProjectileReceipt $state $actor ($now+60)};$actor.contact.x=120.
  Accept-GameplayProjectileReceipt $state $actor ($now+60);Require ($state.TraceGrants.Count -eq 1 -and $state.Actors -eq 1) 'Native contact grant missing.'
+ Require ($state.Timing.Count -eq 2 -and $firstReport.Timing.Count -eq 1 -and $firstReport.Timing.Recent.Count -eq 1 -and $firstReport.Timing.Recent[0].Seq -eq 1) 'Later actor reply changed previously published timing.'
  $document.seq=3;$document.utc_ms=$now+70;$request.operation='impact';$request.actor_token=1;$request.damage_mc=7.;$request.damage_fraction=.35;Write-Request
  $impact=Get-GameplayProjectileCommands $state ($now+70);Require ($impact -ceq "MineCome.GameplayProjectileImpact('$($id.Run)',3,'$($request.projectile)',2,1,0.35)") 'Impact command differs.'
  Require ((Get-GameplayProjectileCommands $state ($now+71)) -ceq '') 'Pending native damage replayed.'

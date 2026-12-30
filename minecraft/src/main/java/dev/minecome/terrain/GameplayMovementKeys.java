@@ -87,5 +87,8 @@ public final class GameplayMovementKeys {
     public boolean neutral(long now){expire(now);return effective()==0&&!sampledJump;}
     /** Diagnostic only; observing a held edge must not renew or expire its lease. */
     boolean heldInput(){return held!=0||sampledJump||pending!=0||sampled!=0;}
-    public void close(){closed=true;suspend();raw=0;}
+    // Unlike a menu change, a focus boundary consumes the old key-ups
+    // in the host. The next generation starts from fresh physical downs.
+    void forgetPhysicalState(){suspend();raw=0;}
+    public void close(){closed=true;forgetPhysicalState();}
 }

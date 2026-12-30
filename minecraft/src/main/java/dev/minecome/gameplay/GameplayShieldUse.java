@@ -44,7 +44,7 @@ final class GameplayShieldUse {
         var chosen=c.player==null?null:choose(c.player);
         if(chosen==null)return false;
         if(!allowed||c.interactionManager==null||c.player.isUsingItem()||!usable(c)){rejected++;return true;}
-        var result=c.interactionManager.interactItem(c.player,chosen);
+        var result=GameplayItemUse.interact(c,chosen);
         // Yarn 1.21.1+build.3 ShieldItem.use sets the current hand and
         // returns consume. A rejected use never starts our continuation.
         if(!result.isAccepted()||!using(c)||c.player.getActiveHand()!=chosen){rejected++;return true;}

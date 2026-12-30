@@ -1,6 +1,7 @@
 package dev.minecome.hud;
 
 import com.google.gson.JsonObject;
+import dev.minecome.hud.mixin.GameplaySoundManagerAccessor;
 import dev.minecome.terrain.GroundCollision;
 import dev.minecome.terrain.GroundSurface;
 import net.minecraft.client.MinecraftClient;
@@ -23,6 +24,8 @@ public final class GameplayAudio {
     private final boolean enabled;
     private final long[] submissions=new long[SoundCategory.values().length];
     private boolean armed,inventory;
+    private boolean listenerSilent;
+    private long focusMutes,focusRestores;
     private ClientPlayerEntity player;
     private float distance;
     private final Footfall footfall=new Footfall();
@@ -74,6 +77,7 @@ public final class GameplayAudio {
 
     void tick(MinecraftClient client,GroundSurface surface){
         if(!enabled)return;
+        restoreListener(client);
         armed=true;
         var p=client.player;
         boolean open=client.currentScreen instanceof InventoryScreen||client.currentScreen instanceof CreativeInventoryScreen;
@@ -104,15 +108,40 @@ public final class GameplayAudio {
         player=p;distance=p==null?0:p.distanceTraveled;inventory=open;
     }
 
-    void suspend(MinecraftClient client){
+    // Keep the original sound instances advancing. stopAll() loses the
+    // Elytra and minecart loops until the next glide or mount. A listener
+    // gain of zero lets one-shots expire while allow() refuses new effects.
+    void loseFocus(MinecraftClient client){
         if(!armed)return;
         armed=false;player=null;footfall.clear();
-        client.getSoundManager().stopAll();
+        listenerGain(client,0f);
+        listenerSilent=true;focusMutes++;
+    }
+
+    private void restoreListener(MinecraftClient client){
+        if(!listenerSilent)return;
+        listenerGain(client,client.options.getSoundVolume(SoundCategory.MASTER));
+        listenerSilent=false;focusRestores++;
+    }
+
+    private static void listenerGain(MinecraftClient client,float gain){
+        var access=(GameplaySoundManagerAccessor)client.getSoundManager();
+        access.minecome$soundSystem().updateSoundVolume(SoundCategory.MASTER,gain);
+    }
+
+    void suspend(MinecraftClient client){
+        if(!armed&&!listenerSilent)return;
+        armed=false;player=null;footfall.clear();
+        try{client.getSoundManager().stopAll();}
+        finally{restoreListener(client);}
     }
 
     JsonObject evidence(MinecraftClient client){
         var result=new JsonObject();
         result.addProperty("effects_enabled",enabled);
+        result.addProperty("focus_mutes",focusMutes);
+        result.addProperty("focus_restores",focusRestores);
+        result.addProperty("listener_silent",listenerSilent);
         result.addProperty("terrain_step_requests",terrainSteps);
         result.addProperty("inventory_cue_requests",inventoryCues);
         result.addProperty("effects_requested",requested);

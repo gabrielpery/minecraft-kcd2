@@ -30,6 +30,7 @@ function Invoke-MineComeToolsRequest {
         $client = [Net.Http.HttpClient]::new($handler)
         $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
     }
+    if ($GameplayConnection) { $deadline = [Environment]::TickCount64 + $TimeoutMilliseconds }
     $cancellation = [Threading.CancellationTokenSource]::new($TimeoutMilliseconds)
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
     $response = $null
@@ -46,18 +47,26 @@ function Invoke-MineComeToolsRequest {
             $dispatchFailure = $_
             throw
         } finally {
-            $response = $pending.GetAwaiter().GetResult()
+            if ($GameplayConnection -and !$pending.IsCompleted) {
+                $response = $GameplayConnection.AwaitHeaders($pending, $cancellation, $deadline)
+            } else { $response = $pending.GetAwaiter().GetResult() }
         }
         $status = [int]$response.StatusCode
         if ($status -ne 200) { throw "Official tools returned HTTP $status; redirects are disabled" }
         if ($null -ne $response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -gt $MaximumResponseBytes) {
             throw 'Official tools response exceeded the bounded diagnostic size'
         }
-        $stream = $response.Content.ReadAsStreamAsync($cancellation.Token).GetAwaiter().GetResult()
+        $contentStream = $response.Content.ReadAsStreamAsync($cancellation.Token)
+        if ($GameplayConnection -and !$contentStream.IsCompleted) {
+            $stream = $GameplayConnection.AwaitStream($contentStream, $cancellation, $deadline)
+        } else { $stream = $contentStream.GetAwaiter().GetResult() }
         $buffer = [byte[]]::new(8192)
         while ($true) {
             $allowed = [Math]::Min($buffer.Length, $MaximumResponseBytes - [int]$output.Length + 1)
-            $received = $stream.ReadAsync($buffer, 0, $allowed, $cancellation.Token).GetAwaiter().GetResult()
+            $read = $stream.ReadAsync($buffer, 0, $allowed, $cancellation.Token)
+            if ($GameplayConnection -and !$read.IsCompleted) {
+                $received = $GameplayConnection.AwaitRead($read, $cancellation, $deadline)
+            } else { $received = $read.GetAwaiter().GetResult() }
             if ($received -eq 0) { break }
             if ($output.Length + $received -gt $MaximumResponseBytes) { throw 'Official tools response exceeded the bounded diagnostic size' }
             $output.Write($buffer, 0, $received)

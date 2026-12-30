@@ -12,7 +12,7 @@ enum class Profile : std::uint32_t { ui=1, movement=2, gameplay=3, gameplay_move
 constexpr unsigned world_button_count(Profile profile) noexcept {
     return profile==Profile::gameplay_chat?3u:profile==Profile::gameplay_blocks?2u:0u;
 }
-enum class Kind : std::uint32_t { key_down=1,key_up=2,move=3,button_down=4,button_up=5,wheel=6,world_button_down=7,world_button_up=8,text=9,edit_down=10,edit_up=11 };
+enum class Kind : std::uint32_t { key_down=1,key_up=2,move=3,button_down=4,button_up=5,wheel=6,world_button_down=7,world_button_up=8,text=9,edit_down=10,edit_up=11,focus=12 };
 struct Event {
     std::uint64_t captured=0;
     Kind kind=Kind::key_down;

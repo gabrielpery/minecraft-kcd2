@@ -36,25 +36,59 @@ function Assert-ChatInstallEvidence($record,$folder){
         if($record.$flag -isnot [bool] -or $record.$flag){throw 'Expected an unarmed chat installation receipt.'}
     }
 }
-if($UpgradeAddon){
-    # Forward and reverse use the same two pins. The earlier receipt and bundle stay untouched.
-    $priorBundle=Resolve-MineComeGameplayPath $PreviousBundleDirectory -InRuntime
-    $prior=Read-MineComeGameplayJson (Get-MineComeGameplayProfilePath -Chat -PrePick)
-    $priorManifest=Assert-MineComeGameplayBundle $priorBundle $prior -PrePick
-    foreach($property in $prior.PSObject.Properties){
+function Assert-ChatStaged($staged){
+    foreach($flag in 'preview_armed','game_installation_modified','game_launched','live_kcd_compositing_verified'){
+        if($staged.$flag -isnot [bool] -or $staged.$flag){throw 'Expected an unarmed, staged chat bundle.'}
+    }
+}
+function Read-ChatPredecessor([string]$Folder,[switch]$BaseOnly){
+    $path=Resolve-MineComeGameplayPath $Folder -InRuntime
+    $pin=Get-MineComeChatPredecessor (Read-MineComeGameplayJson (Join-Path $path 'bundle.json')).profile_sha256
+    if($BaseOnly -and $pin -cne 'pre-pick'){throw 'Only pre-pick can supply the inherited chat backup.'}
+    $selector=@{PrePick=($pin -ceq 'pre-pick');PreFocus=($pin -ceq 'pre-focus')}
+    $frozen=Read-MineComeGameplayJson (Get-MineComeGameplayProfilePath -Chat @selector)
+    $staged=Assert-MineComeGameplayBundle $path $frozen @selector
+    Assert-ChatStaged $staged
+    Assert-MineComeGameplayNoArms $path
+    if(@($frozen.PSObject.Properties).Count -ne @($profile.PSObject.Properties).Count){throw 'Chat profile fields differ.'}
+    foreach($property in $frozen.PSObject.Properties){
         if($property.Name -cne 'files' -and $property.Value -cne $profile.($property.Name)){throw "Only the chat addon may change: $($property.Name)"}
     }
-    foreach($staged in $priorManifest,$manifest){
-        foreach($flag in 'preview_armed','game_installation_modified','game_launched','live_kcd_compositing_verified'){
-            if($staged.$flag -isnot [bool] -or $staged.$flag){throw 'Expected an unarmed, staged chat bundle.'}
-        }
+    foreach($companion in $frozen.files){
+        if($companion.path -ceq $addonPath){continue}
+        $targetRecord=@($profile.files|Where-Object{$_.path -ceq $companion.path})[0]
+        if($companion.sha256 -cne $targetRecord.sha256 -or $companion.bytes -ne $targetRecord.bytes){throw "Chat companion file changed: $($companion.path)"}
     }
-    foreach($folder in $priorBundle,$bundle){Assert-MineComeGameplayNoArms $folder}
-    $priorReceipt=Read-MineComeGameplayInstallationReceipt $priorBundle $prior $priorManifest $bin
-    Assert-ChatInstallEvidence $priorReceipt $priorBundle
-    $priorReceiptHash=Get-MineComeGameplayHash (Join-Path $priorBundle 'installed.json')
+    $hash=Get-MineComeGameplayHash (Join-Path $path 'installed.json')
+    $record=Read-MineComeGameplayInstallationReceipt $path $frozen $staged $bin
+    Assert-ChatInstallEvidence $record $path
+    $hasParent=$null -ne $record.PSObject.Properties['addon_previous_bundle']
+    if($hasParent -ne ($null -ne $record.PSObject.Properties['addon_previous_receipt_sha256']) -or
+       ($hasParent -and $pin -cne 'pre-focus')){throw 'Invalid chat upgrade ancestry.'}
+    return [pscustomobject]@{Path=$path;Profile=$frozen;Record=$record;Hash=$hash;HasParent=$hasParent}
+}
+if($UpgradeAddon){
+    # Both directions use the exact explicit predecessor. A pick upgrade
+    # kept its one-file undo copy locally and inherited the six-file backup.
+    Assert-ChatStaged $manifest
+    Assert-MineComeGameplayNoArms $bundle
+    $origin=Read-ChatPredecessor $PreviousBundleDirectory
+    $priorBundle=$origin.Path;$prior=$origin.Profile;$priorReceipt=$origin.Record;$priorReceiptHash=$origin.Hash
+    $chain=@($origin)
     $baseline=Resolve-MineComeGameplayPath $priorReceipt.backup_directory -InRuntime
-    if($baseline -ine (Join-Path $priorReceipt.evidence 'backup')){throw 'Unexpected baseline backup directory.'}
+    $baseReceipt=$priorReceipt
+    if($origin.HasParent){
+        $ancestor=Read-ChatPredecessor $priorReceipt.addon_previous_bundle -BaseOnly
+        if($ancestor.Path -ine $priorReceipt.addon_previous_bundle -or
+           $ancestor.Hash -cne $priorReceipt.addon_previous_receipt_sha256 -or
+           $ancestor.Record.backup_directory -ine $baseline -or
+           $ancestor.Record.evidence -ieq $priorReceipt.evidence){throw 'Inherited chat upgrade receipt differs.'}
+        $ancestorAddon=@($ancestor.Profile.files|Where-Object{$_.path -ceq $addonPath})[0]
+        Assert-MineComeGameplayFile (Join-Path $priorReceipt.evidence "backup/$addonPath") $ancestorAddon
+        $chain+=$ancestor
+        $baseReceipt=$ancestor.Record
+    }
+    if($baseline -ine (Join-Path $baseReceipt.evidence 'backup')){throw 'Unexpected baseline backup directory.'}
     foreach($r in $old.files){Assert-MineComeGameplayFile (Join-Path $baseline $r.path) $r}
     if($Restore){
         $receipt=Read-MineComeGameplayInstallationReceipt $bundle $profile $manifest $bin
@@ -75,9 +109,7 @@ foreach($next in $profile.files){
     $target=Resolve-MineComeGameplayPath (Join-Path $bin $next.path)
     if($UpgradeAddon){
         $before=@($prior.files|Where-Object{$_.path -ceq $next.path})[0]
-        if($next.path -ceq $addonPath){
-            if($before.sha256 -ceq $next.sha256){throw 'Chat addon upgrade requires a different addon.'}
-        }elseif($before.sha256 -cne $next.sha256 -or $before.bytes -ne $next.bytes){throw "Chat companion file changed: $($next.path)"}
+        if($next.path -ceq $addonPath -and $before.sha256 -ceq $next.sha256){throw 'Chat addon upgrade requires a different addon.'}
         if($Restore){$source=Join-Path $priorBundle $next.path;$expected=$next;$replacement=$before}
         else{$source=Join-Path $bundle $next.path;$expected=$before;$replacement=$next}
     }
@@ -93,7 +125,12 @@ function Assert-GameplayMutationReady([switch]$Reverting){
     if(@(Get-Process KingdomCome -ErrorAction SilentlyContinue).Count){throw 'Close KCD2 normally before changing renderer files; no process will be stopped.'}
     if((Get-MineComeGameplayHash $exe) -cne $profile.tools_exe_sha256){throw 'Tools executable changed.'}
     if($UpgradeAddon -and !$Reverting){
-        foreach($folder in $priorBundle,$bundle){Assert-MineComeGameplayNoArms $folder}
+        Assert-MineComeGameplayNoArms $bundle
+        foreach($link in $chain){
+            Assert-MineComeGameplayNoArms $link.Path
+            if((Get-MineComeGameplayHash (Join-Path $link.Path 'installed.json')) -cne $link.Hash -or
+               (Test-Path -LiteralPath (Join-Path $link.Path 'restored.json'))){throw 'Chat predecessor changed during upgrade.'}
+        }
         foreach($companion in $entries){if($companion.Relative -cne $addonPath){Assert-MineComeGameplayFile $companion.Target $companion.Old}}
     }
     $addonEntry=@($entries|Where-Object{$_.Relative -ceq $addonPath})[0]

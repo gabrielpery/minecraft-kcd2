@@ -4,9 +4,10 @@ import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.*;
 
-/** Read-only exact Yarn1.21.1 fields/method, inspected in the cached named jar. */
+/** Exact Yarn 1.21.1 creative scrollbar state, inspected in the cached named jar. */
 @Mixin(CreativeInventoryScreen.class)
 public interface HudCreativeScreenAccessor {
     @Accessor("scrollPosition") float minecome$scrollPosition();
+    @Accessor("scrolling") void minecome$setScrolling(boolean scrolling);
     @Invoker("hasScrollbar") boolean minecome$hasScrollbar();
 }

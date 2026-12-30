@@ -27,6 +27,8 @@ public final class GameplayElytraFixture {
     private final String mode;
     private final boolean nativeMode;
     private final Hand rocketHand;
+    private int rocketSwingFrames;
+    private float rocketSwingProgress;
     private boolean offhandIssued;
     private final long created=System.nanoTime();
     private final JsonObject expected;
@@ -128,6 +130,26 @@ public final class GameplayElytraFixture {
         save.verifyOwnership();world=c.world;player=c.player;server=c.getServer();playerId=c.player.getUuid();
         ui=new HudVanillaUiAdapter(c,true,true);begun=stageAt=System.nanoTime();
     }
+    private void boost(MinecraftClient c){
+        if(c.player.handSwinging)throw new IllegalStateException("Previous swing has not finished before boost");
+        blocks.event(c,event(7,1));
+        if(offhandIssued)blocks.event(c,event(7,1)); // duplicate down without release
+        blocks.event(c,event(8,1));
+        if(!c.player.handSwinging||c.player.preferredHand!=rocketHand)
+            throw new IllegalStateException("Vanilla rocket swing missing on "+rocketHand+": "+blocks.evidence(c).get("rocket_use"));
+    }
+    // Called just after the existing HeldItemRenderer.renderItem pass. Read the
+    // real client swing in flight, before the inventory hides the hands.
+    void handRendered(MinecraftClient c){
+        if(stage!=9||finished||closing||c.player==null||c.player!=player||!c.player.isFallFlying()||
+                !c.player.handSwinging||c.player.preferredHand!=rocketHand||
+                !c.player.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET))return;
+        float progress=c.player.handSwingProgress;
+        if(progress>0&&progress<1){
+            rocketSwingFrames++;
+            rocketSwingProgress=Math.max(rocketSwingProgress,progress);
+        }
+    }
     private void run(MinecraftClient c,State s,long now){
         if(offhandIssued&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
             throw new IllegalStateException("Offhand boost changed the main hand");
@@ -186,18 +208,19 @@ public final class GameplayElytraFixture {
             requireGlide(c,s);
             if(stageTicks>=3&&Math.abs(c.player.getPitch()-78)<.1){
                 rocketBaseline=s.rockets();rocketUseBaseline=s.rocketUses();baseline=s.position();
-                blocks.event(c,event(7,1));
-                if(offhandIssued)blocks.event(c,event(7,1)); // duplicate down without release
-                blocks.event(c,event(8,1));next(now);
+                boost(c);next(now);
             }
         }
         case 9 -> {
             requireGlide(c,s);
-            if(s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1&&c.player.getStackInHand(rocketHand).getCount()==s.rockets()
+            if(!rocketVerified&&s.rockets()==rocketBaseline-1&&s.rocketUses()==rocketUseBaseline+1&&c.player.getStackInHand(rocketHand).getCount()==s.rockets()
                     &&c.player.getVelocity().y<-.3&&baseline.y-s.position().y>.1){
-                rocketVerified=true;point("rocket_boost",s);movement.suspend(c);inventory(c);next(now);
+                rocketVerified=true;point("rocket_boost",s);
             }
-            if(stageTicks>8)throw new IllegalStateException("Vanilla rocket use/consumption/boost missing: "+blocks.evidence(c));
+            if(rocketVerified&&(!Boolean.getBoolean("minecome.gameplayHands")||rocketSwingFrames>0)){
+                movement.suspend(c);inventory(c);next(now);
+            }
+            if(stageTicks>8)throw new IllegalStateException("Vanilla rocket boost or rendered swing missing: "+blocks.evidence(c).get("rocket_use"));
         }
         case 10 -> {
             if(!HudVanillaUiAdapter.inventory(c.currentScreen))throw new IllegalStateException("Glide inventory closed unexpectedly");
@@ -319,7 +342,7 @@ public final class GameplayElytraFixture {
                     // Keep the native mouse-controlled comparison unboosted.
                     baseline=s.position();nativeBoostTick=s.tick();
                     rocketBaseline=s.rockets();rocketUseBaseline=s.rocketUses();
-                    blocks.event(c,event(7,1));blocks.event(c,event(8,1));next(now);
+                    boost(c);next(now);
                 }else nativeHold(c,now);
             }
         }
@@ -333,6 +356,7 @@ public final class GameplayElytraFixture {
             int elapsed=s.tick()-nativeBoostTick;
             if(!rocketVerified&&elapsed>13)throw new IllegalStateException("No live glide boost: "+blocks.evidence(c).get("rocket_use"));
             if(rocketVerified&&elapsed>=26&&!movement.terrainTransition()){
+                if(rocketSwingFrames==0)throw new IllegalStateException("Missing animated rocket in the gameplay hand pass");
                 if(horizontal(baseline,s.position())<9)throw new IllegalStateException("Boost did not cross the starting patch");
                 point("native_after_boost",s);nativeHold(c,now);
             }
@@ -409,6 +433,8 @@ public final class GameplayElytraFixture {
         if(result!=null||finished)return;
         try{keys(c);movement.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
         var j=new JsonObject();j.addProperty("schema",1);j.addProperty("kind","minecome_gameplay_elytra_fixture_v1");j.addProperty("mode",mode);j.addProperty("result",passed?"passed":"failed");j.addProperty("failure",error);
+        j.addProperty("rocket_swing_hand",rocketHand.name());j.addProperty("rocket_swing_frames",rocketSwingFrames);
+        j.addProperty("rocket_swing_progress",rocketSwingProgress);
         j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",!nativeMode);j.addProperty("live_kcd_connected",nativeMode);j.addProperty("native_camera_preserved",nativeMode);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("ability_writes_used",false);j.addProperty("position_writes_used",false);j.addProperty("glide_flag_writes_used",false);
         j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("stage_ticks",stageTicks);j.addProperty("text_events",textEvents);j.addProperty("glide_ticks",glideTicks);j.addProperty("inventory_ticks",inventoryTicks);j.addProperty("scripted_view_writes",viewWrites);j.addProperty("native_elytra_started_utc_ms",nativeStartedUtc);j.addProperty("native_elytra_completed_utc_ms",nativeCompletedUtc);j.addProperty("max_altitude",maxAltitude);
         j.addProperty("creative_takeoff_verified",takeoffVerified);j.addProperty("glide_verified",glideVerified);j.addProperty("steering_verified",steeringVerified);j.addProperty("glide_pose_verified",poseVerified);j.addProperty("inventory_hold_verified",inventoryVerified);j.addProperty("glide_resumed_verified",resumedVerified);j.addProperty("landing_verified",landingVerified);j.addProperty("walking_after_landing_verified",walkingVerified);j.addProperty("missing_elytra_rejected",noEquipmentVerified);j.addProperty("rocket_boost_verified",rocketVerified);j.addProperty("ground_rocket_rejected",groundRocketRejected);j.addProperty("gliding_save_verified",glidingSaveVerified);j.addProperty("resume_verified",resumeVerified);j.add("blocks",blocks.evidence(c));

@@ -105,7 +105,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(event.kind()==8){boolean consumed=leftConsumed;leftConsumed=false;return consumed;}
         if(!enabled||!ready()||c.player==null||c.world==null||c.interactionManager==null||c.currentScreen!=null||c.getOverlay()!=null||c.isPaused())return false;
         requireClient(c);
-        if(GameplayShieldUse.using(c)||c.player.isUsingRiptide()){leftConsumed=true;return true;}
+        // Yarn 1.21.1+build.3 MinecraftClient.handleInputEvents 589..682
+        // drains attack edges during use. Consume the matching release as
+        // well, even if the item finished before the mouse came back up.
+        if(c.player.isUsingItem()||c.player.isUsingRiptide()){leftConsumed=true;return true;}
         var selected=select(c.world,c.player,aim,blockingDistance);if(selected==null)return false;
         leftConsumed=true;
         if(intent.get()!=null||outgoing.get()!=null){rejected.incrementAndGet();return true;}
@@ -388,9 +391,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         long lastSeq=0,lastUtc=0;String lastText=null;
         var publisher=new GuestPublisher(temporary,guestFile);
         long signalledHit=0,signalledHurt=0;
-        try(var wake=new dev.minecome.hud.GameplayHostWake(identity.run(),!standalone)){
+        try(var wake=new dev.minecome.hud.GameplayHostWake(identity.run(),!standalone);
+            var flight=standalone?null:dev.minecome.hud.GameplayExchange.connect(identity.run(),dev.minecome.hud.GameplayExchange.Lane.PROJECTILES)){
             while(!closing){
-                projectiles.filesStep(wake);
+                projectiles.filesStep(wake,flight);
                 blasts.filesStep(wake);
                 String text=GameplayCombatSnapshot.read(hostFile);
                 if(text!=null){
@@ -409,7 +413,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                     }
                 }
                 workerSignals=wake.sent();
-                projectiles.pollUntilCombatUpdate(wake,blasts);
+                projectiles.pollUntilCombatUpdate(wake,blasts,flight);
             }
         }catch(Exception e){if(!closing)failure.compareAndSet(null,e.toString());}
         finally{projectiles.filesClosed();blasts.filesClosed();try{Files.deleteIfExists(temporary);}catch(IOException e){failure.compareAndSet(null,e.toString());}workerClosed=true;}

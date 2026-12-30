@@ -290,6 +290,39 @@ namespace MineCome.Probes
             return client;
         }
 
+        // A CancellationTokenSource timer runs on a pool thread. During a
+        // foreground transition its callback can run after the movement
+        // lease. Enforce the same deadline on the owning thread as well.
+        // A result that loses the race is never published or retried.
+        static T AwaitIo<T>(Task<T> operation, CancellationTokenSource cancellation, long expiresAt)
+        {
+            if (!operation.IsCompleted) {
+                long left = expiresAt - Environment.TickCount64;
+                if (left > 0) {
+                    try { operation.Wait((int)Math.Min(left, int.MaxValue)); }
+                    catch (AggregateException) { return operation.GetAwaiter().GetResult(); }
+                }
+                if (!operation.IsCompleted) {
+                    // A late HTTP response still owns its content. Observe
+                    // its fault or close it even if cancellation was delayed.
+                    _ = operation.ContinueWith(late => {
+                        if (late.IsFaulted) { _ = late.Exception; }
+                        else if (late.Status == TaskStatus.RanToCompletion && late.Result is IDisposable result)
+                            result.Dispose();
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    cancellation.Cancel();
+                    throw new OperationCanceledException(cancellation.Token);
+                }
+            }
+            return operation.GetAwaiter().GetResult();
+        }
+        public HttpResponseMessage AwaitHeaders(Task<HttpResponseMessage> operation, CancellationTokenSource cancellation, long expiresAt)
+            => AwaitIo(operation, cancellation, expiresAt);
+        public Stream AwaitStream(Task<Stream> operation, CancellationTokenSource cancellation, long expiresAt)
+            => AwaitIo(operation, cancellation, expiresAt);
+        public int AwaitRead(Task<int> operation, CancellationTokenSource cancellation, long expiresAt)
+            => AwaitIo(operation, cancellation, expiresAt);
+
         public void End(bool reusable)
         {
             if (!reusable) { client?.Dispose(); client = null; }

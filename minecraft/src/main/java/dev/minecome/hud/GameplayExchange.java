@@ -9,7 +9,11 @@ import com.sun.jna.platform.win32.WinError;
 import com.sun.jna.platform.win32.WinNT;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HexFormat;
 
 /**
  * One worker owns each handle. scripts/GameplayExchange.cs owns the named
@@ -18,15 +22,22 @@ import java.nio.charset.StandardCharsets;
  * movement authority. Each reader still validates its own complete payload.
  */
 public final class GameplayExchange implements AutoCloseable {
-    public enum Lane { POSE, AIM, VIEW }
+    public enum Lane { POSE, AIM, VIEW, PROJECTILES }
     private static final int HEADER=16,POSE_BYTES=20480,CAMERA_BYTES=4096;
     private static final int POSE_MAGIC=0x3150434D,CAMERA_MAGIC=0x3143434D;
+    // MCF1: magic, request seq/size, reply seq/size, consumed reply seq,
+    // then the 16 run bytes in hexadecimal display order. Two fixed slots.
+    private static final int FLIGHT_MAGIC=0x3146434D,FLIGHT_HEADER=40,REQUEST_BYTES=8192,REPLY_BYTES=131072;
+    private static final int REPLY_OFFSET=FLIGHT_HEADER+REQUEST_BYTES;
     private static final int MAX_GENERATION=10_000_000;
     private final Kernel32 api;
     private final Lane lane;
     private WinNT.HANDLE mapping,mutex,changed;
     private Pointer view;
     private int generation;
+    private final byte[] flightRun,flightBuffer;
+    private byte[] submitted,received;
+    private int consumed;
 
     public static GameplayExchange connect(String run,Lane lane)throws IOException {
         if(!Boolean.getBoolean("minecome.gameplayExchange"))return null;
@@ -37,9 +48,12 @@ public final class GameplayExchange implements AutoCloseable {
 
     private GameplayExchange(String run,Lane lane)throws IOException {
         this.lane=lane;
-        boolean pose=lane==Lane.POSE;
-        String name=(pose?"Local\\MineComeMotionV1_":"Local\\MineComeCameraV1_")+run;
-        int access=pose?WinNT.FILE_MAP_READ|WinNT.FILE_MAP_WRITE:WinNT.FILE_MAP_READ;
+        boolean pose=lane==Lane.POSE,flight=lane==Lane.PROJECTILES;
+        flightRun=flight?HexFormat.of().parseHex(run):null;
+        flightBuffer=flight?new byte[REPLY_BYTES]:null;
+        if(flight)submitted=received=new byte[0];
+        String name=(flight?"Local\\MineComeFlightV1_":pose?"Local\\MineComeMotionV1_":"Local\\MineComeCameraV1_")+run;
+        int access=pose||flight?WinNT.FILE_MAP_READ|WinNT.FILE_MAP_WRITE:WinNT.FILE_MAP_READ;
         api=Kernel32.INSTANCE;
         boolean opened=false;
         try{
@@ -47,14 +61,17 @@ public final class GameplayExchange implements AutoCloseable {
             if(mapping==null)throw new IOException("Missing gameplay exchange "+lane);
             mutex=api.OpenMutex(WinNT.SYNCHRONIZE|WinNT.MUTEX_MODIFY_STATE,false,name+"_lock");
             if(mutex==null)throw new IOException("Missing gameplay exchange lock");
-            if(pose){
+            if(flight){
+                changed=api.OpenEvent(WinNT.SYNCHRONIZE,false,name+"_reply");
+            }else if(pose){
                 // Optional. An older host still polls the committed mapping.
                 changed=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_walk");
             }else{
                 changed=api.OpenEvent(WinNT.SYNCHRONIZE,false,name+(lane==Lane.AIM?"_aim":"_view"));
                 if(changed==null)throw new IOException("Missing gameplay camera event");
             }
-            view=api.MapViewOfFile(mapping,access,0,0,HEADER+(pose?POSE_BYTES:2*CAMERA_BYTES));
+            int size=flight?REPLY_OFFSET+REPLY_BYTES:HEADER+(pose?POSE_BYTES:2*CAMERA_BYTES);
+            view=api.MapViewOfFile(mapping,access,0,0,size);
             if(view==null)throw new IOException("Cannot map gameplay exchange");
             opened=true;
         }finally{if(!opened)close();}
@@ -92,7 +109,7 @@ public final class GameplayExchange implements AutoCloseable {
         return lane==Lane.POSE&&changed!=null&&generation>0&&api.SetEvent(changed);
     }
     public byte[] readCamera()throws IOException {
-        if(lane==Lane.POSE||view==null)throw new IOException("No gameplay camera reader");
+        if((lane!=Lane.AIM&&lane!=Lane.VIEW)||view==null)throw new IOException("No gameplay camera reader");
         if(!acquire(2))return null;
         try{
             int next=view.getInt(4),aim=view.getInt(8),camera=view.getInt(12);
@@ -108,14 +125,81 @@ public final class GameplayExchange implements AutoCloseable {
 
     /** A missed or coalesced wake must not suppress the periodic read. */
     public boolean awaitCamera(int milliseconds)throws IOException {
-        if(lane==Lane.POSE||changed==null||milliseconds<1||milliseconds>100)throw new IOException("Invalid camera wait");
+        if((lane!=Lane.AIM&&lane!=Lane.VIEW)||changed==null||milliseconds<1||milliseconds>100)throw new IOException("Invalid camera wait");
         int result=api.WaitForSingleObject(changed,milliseconds);
         if(result==WinBase.WAIT_OBJECT_0)return true;
         if(result==WinError.WAIT_TIMEOUT)return false;
         throw new IOException("Gameplay camera notification failed");
     }
 
-    @Override public void close()throws IOException {
+    private boolean unchanged(int offset,byte[] expected){
+        if(expected.length==0)return true;
+        view.read(offset,flightBuffer,0,expected.length);
+        return Arrays.equals(expected,0,expected.length,flightBuffer,0,expected.length);
+    }
+    // The worker, never the render or simulation thread, owns this lane.
+    // Verify both slots while locked, including on a same-sequence retry.
+    private int nextReplySize()throws IOException {
+        int reply=view.getInt(12),size=view.getInt(16);
+        if(view.getInt(0)!=FLIGHT_MAGIC||!unchanged(24,flightRun)||view.getInt(4)!=generation||
+                view.getInt(8)!=submitted.length||!unchanged(FLIGHT_HEADER,submitted)||
+                reply<consumed||reply>generation||view.getInt(20)!=consumed||
+                (reply==0?size!=0:size<1||size>REPLY_BYTES)||
+                (reply==consumed&&(size!=received.length||!unchanged(REPLY_OFFSET,received))))
+            throw new IOException("Invalid or changed projectile exchange");
+        return reply==consumed?0:size;
+    }
+    public synchronized boolean writeProjectile(long sequence,String request)throws IOException {
+        if(lane!=Lane.PROJECTILES||view==null||sequence<1||sequence>MAX_GENERATION||
+                sequence<generation||sequence>generation+1||request==null||request.isEmpty()||
+                request.length()>REQUEST_BYTES)throw new IOException("Invalid projectile request");
+        var encoded=StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(request));
+        if(encoded.remaining()>REQUEST_BYTES)throw new IOException("Projectile request byte limit");
+        byte[] bytes=new byte[encoded.remaining()];encoded.get(bytes);
+        if(sequence==generation?!Arrays.equals(bytes,submitted):generation!=consumed)
+            throw new IOException("Changed or unacknowledged projectile request");
+        if(!acquire(2))return false;
+        try{
+            nextReplySize();
+            if(sequence==generation)return true;
+            view.write(FLIGHT_HEADER,bytes,0,bytes.length);
+            view.setInt(8,bytes.length);
+            view.setInt(4,(int)sequence);
+            submitted=bytes;
+            generation=(int)sequence;
+            return true;
+        }finally{release();}
+    }
+    public synchronized String readProjectileReply()throws IOException {
+        if(lane!=Lane.PROJECTILES||view==null)throw new IOException("No projectile reader");
+        if(!acquire(0))return null;
+        try{
+            int size=nextReplySize();
+            if(size==0)return null;
+            byte[] data=view.getByteArray(REPLY_OFFSET,size);
+            String reply=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
+            view.setInt(20,generation);
+            received=data;
+            consumed=generation;
+            return reply;
+        }finally{release();}
+    }
+    /** The auto-reset event is a hint. A timeout must still lead to a read. */
+    public synchronized boolean awaitProjectileReply(int milliseconds)throws IOException {
+        if(lane!=Lane.PROJECTILES||view==null||milliseconds<1||milliseconds>100)
+            throw new IOException("Invalid projectile wait");
+        if(changed==null){
+            try{Thread.sleep(milliseconds);}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Interrupted projectile wait",e);}
+            return false;
+        }
+        int result=api.WaitForSingleObject(changed,milliseconds);
+        if(result==WinBase.WAIT_OBJECT_0)return true;
+        if(result==WinError.WAIT_TIMEOUT)return false;
+        throw new IOException("Projectile notification failed");
+    }
+
+    @Override public synchronized void close()throws IOException {
         boolean done=true;
         if(view!=null){done=api.UnmapViewOfFile(view);view=null;}
         if(changed!=null){done&=api.CloseHandle(changed);changed=null;}

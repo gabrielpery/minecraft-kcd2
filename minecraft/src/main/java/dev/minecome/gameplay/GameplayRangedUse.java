@@ -163,7 +163,7 @@ public final class GameplayRangedUse {
         world=client.world;server=client.getServer();player=client.player;interaction=client.interactionManager;
         mode=interaction.getCurrentGameMode();slot=player.getInventory().selectedSlot;selected=player.getMainHandStack().copy();drawOwner=owner;
         boolean loaded=selected.isOf(Items.CROSSBOW)&&CrossbowItem.isCharged(selected);
-        held=true;fired=false;var accepted=interaction.interactItem(player,Hand.MAIN_HAND);
+        held=true;fired=false;var accepted=GameplayItemUse.interact(client,Hand.MAIN_HAND);
         if(accepted.isAccepted()&&hotbar.selected()!=slot)quickUses++;
         active=accepted.isAccepted()&&!loaded&&player.isUsingItem()&&player.getActiveHand()==Hand.MAIN_HAND&&ranged(player.getActiveItem());
         if(loaded&&accepted.isAccepted()){

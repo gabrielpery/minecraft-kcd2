@@ -1,5 +1,95 @@
 # MineCome progress — 2026-12-30
 
+## Play focus, sound and projectile motion
+
+### Installed and checked in both games
+
+Play waits for released controls when KCD2 comes back to the foreground.
+An ordinary application switch used to terminate the input session after
+repeated window checks. The new input messages suspend and restore the
+gameplay profile only. They release held actions and silence the Minecraft
+listener while away. The simulation can continue. F8 is still the stop key.
+
+* A normal automatic launch completed two switches to another Windows
+  application and back. The same session recorded two listener mutes,
+  two restores and a clean save after 134.5 seconds. A separate keyboard
+  check kept the Creative tab open across a switch, walked after returning
+  and showed the effect of F1. Both checks used real foreground changes.
+* The KCD2 `Cursor` clip disappeared with the health and equipment UI.
+  Live frames showed the Minecraft crosshair, then no crosshair with F1.
+  Native visibility returned on shutdown.
+* Play warns about a muted or zero-volume Java audio session. The launch
+  check is read-only. In the walking check Java produced 839 nonzero mixer
+  samples out of 3,356. The meter cannot confirm speaker output.
+* A live Elytra boost produced 15 frames of vanilla hand movement. The
+  following walk covered 104.6 m, 17 terrain tiles, three placements and
+  two breaks with sound enabled. Combat, walking and flight fixtures use
+  scripted guest actions on isolated saves.
+
+* An empty left click swings the held bow once. Attacking during a draw
+  leaves the active weapon alone. The connected bow and crossbow checks
+  confirmed NPC damage followed by scenery contact without a melee hit.
+  The crossbow check switched to a sword, used a healing potion in the
+  offhand and kept the glass bottle. Inventory and walking still worked.
+* The renderer follows confirmed positions through impact and keeps
+  tracking owned arrows and Loyalty tridents beyond the sampled ground.
+  Intermediate trident samples increased from 5 to 48 in two runs of the
+  same scenario. The latter included 3 landing samples, 57 outward and
+  85 return samples beyond the walking area. Two throws returned the
+  same trident with two points of wear.
+
+### Arrow timing in development KCD2
+
+The movement worker can send a collision query while waiting for the
+camera. The guest and host exchange each request and acknowledgement
+in a dedicated memory mapping. A reply signal wakes the combat worker.
+Lua still checks every segment, and damage still needs its own receipt.
+No game thread waits for the notification. A late reply can still hold
+a shot at the last confirmed point.
+
+| Crossbow check | Host mean, 16 replies | First reply | Held ticks |
+| --- | ---: | ---: | ---: |
+| Before connection reuse | 33.2 ms | 83 ms | 2 |
+| Reused connection and warmed codec | 26.6 ms | 53 ms | 2 |
+| Offhand check before the shared channel | 26.9 ms | 46 ms | 4 |
+| Same check with the shared channel | 25.0 ms | 46 ms | 1 |
+
+In the last run the guest received all 16 replies. Its one wait was on
+the NPC shot's launch tick. All 13 subsequent segments of the scenery
+shot were ready on time. It hit at about 41 m with 39 intermediate
+samples, including 3 on the last segment. The actor's health went from
+100 to 55. These are individual runs with variable timing and vanilla
+damage rolls. The host times exclude guest queueing and display.
+
+### Compiled and isolated checks
+
+The native HUD build, its four native suites, upgrade checks, Gradle
+checks, movement and HUD input tests passed. Two Windows processes
+verified the projectile mapping, contention, identity and length checks,
+a lost signal, shutdown archives and cleanup. Host tests checked the
+first urgent wake with no file present, matching replies and malformed
+requests. Actual standalone Minecraft runs covered offhand food and
+drinks, interruption and reload, offhand rocket use and a three-arrow
+volley with a simulated peer.
+
+Local evidence in `runtime/evidence/` includes the following run IDs.
+
+| Scenario | Run |
+| --- | --- |
+| Automatic Play with two switches | `879f374e3b6c4ec99c22afadd0cd85a3` |
+| Inventory, F1 and walking | `1aa57169b19f4fed9c0a3f96a6c60fb6` |
+| Elytra | `5cf575447dee493ba7a1b1d20fc1cac0` |
+| Terrain and sound | `39c3b4e80f204cbdb380b62e43b17fab` |
+| Bow | `a3a30ca45e0846b48c821c277a4bf857` |
+| Loyalty trident | `3ab5c55ab85e49dd88316594c83db090` |
+| Crossbow before shared channel | `3e2e5b89cb6b482db87518fa9509594f` |
+| Crossbow on shared channel | `0fdabea56b6747f1b8a6f0dee4cd56bc` |
+| Bow with `-FileBridge` | `34de26bf278743d69cfaf610494774ca` |
+
+The forced file transport also passed against KCD2. The bow changed
+health from 100 to 70, embedded its second arrow, handled an empty swing,
+then passed inventory suppression, walking, save and shutdown checks.
+
 ## Recovering Play startup and tracing slow steps
 
 ### Startup and automatic recovery

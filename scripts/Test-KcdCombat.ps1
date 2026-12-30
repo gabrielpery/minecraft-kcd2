@@ -1,7 +1,7 @@
 # A real NPC, vanilla melee or projectile impacts, and normal save/cleanup. No physical-input claim.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
- [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
+ [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
@@ -91,7 +91,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -CombatFixtureRun $run | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -116,6 +116,8 @@ $s=Get-Content -LiteralPath (Join-Path $saved 'gameplay-session.json') -Raw|Conv
 $h=Get-Content -LiteralPath (Join-Path $saved 'host-movement.json') -Raw|ConvertFrom-Json -Depth 32
 $v=Get-Content -LiteralPath (Join-Path $saved 'verification.json') -Raw|ConvertFrom-Json -Depth 32
 $f=$s.fixture;$c=$s.combat
+$ready=Get-Content -LiteralPath (Join-Path $saved 'combat-fixture-ready.json') -Raw | ConvertFrom-Json
+if($ready.schema -ne 1 -or $ready.kind -cne 'minecome_native_combat_fixture_ready_v1' -or $ready.world_id -cne $s.world_id){throw 'Missing armed combat fixture identity.'}
 if($v.result -cne 'passed' -or -not $v.normal_client_exit -or $h.Failure -or -not $h.ResourcesClosed -or -not $h.Combat.CleanupComplete){throw 'Native combat cleanup receipt failed.'}
 if(-not $ProjectileCheck -and ($h.Combat.Damaged -ne 1 -or $h.Combat.Rejected -ne 0 -or $h.Combat.LastHit.result -cne 'damaged')){throw 'Native melee health receipt failed.'}
 if($f.kind -cne 'minecome_native_combat_fixture_v1' -or $f.result -cne 'passed' -or $f.failure -or -not $f.actual_minecraft -or $f.synthetic_host -or $f.physical_native_keys_verified -or $f.position_writes_used -or $f.camera_writes_used -or $f.direct_health_inventory_entity_writes){throw 'Native combat fixture scope/identity differs.'}
@@ -125,10 +127,30 @@ if(-not $ProjectileCheck -and ($c.outgoing_hits -ne 1 -or $c.hit_ack -ne 1 -or $
 foreach($capture in $f.images){if((Get-FileHash -LiteralPath (Join-Path $saved $capture.file)).Hash.ToLowerInvariant() -cne $capture.sha256 -or $capture.metadata.world_id -cne $s.world_id -or -not $capture.metadata.PSObject.Properties['world_camera']){throw 'Native combat image identity differs.'}}
 if($ProjectileCheck){
  $p=$c.projectiles;$native=$h.Combat.Projectiles;$impact=$native.LastImpact.reply
+ if($p.memory_bridge -ne $native.MemoryBridge -or $p.memory_bridge -ne $s.memory_bridge -or ($FileBridge -and $p.memory_bridge)){
+  throw 'Unexpected combat transport.'
+ }
+ $lastShot=Get-Content -LiteralPath (Join-Path $saved 'projectiles.json') -Raw|ConvertFrom-Json -Depth 16
+ $lastReply=Get-Content -LiteralPath (Join-Path $saved 'host-projectiles.json') -Raw|ConvertFrom-Json -Depth 16
+ if($lastShot.run -cne $s.run -or $lastReply.run -cne $s.run -or $lastShot.world_id -cne $s.world_id -or
+    $lastReply.world_id -cne $s.world_id -or $lastShot.seq -ne $native.Requests -or $lastShot.seq -ne $lastReply.seq -or
+    $lastShot.utc_ms -ne $lastReply.request_utc_ms -or $lastShot.request.projectile -cne $lastReply.reply.projectile -or
+    $lastShot.request.segment -ne $lastReply.reply.segment -or $lastShot.request.operation -cne $lastReply.reply.operation){
+  throw 'Final projectile request and receipt differ.'
+ }
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
   $p.crossbow_arrows -ne 2 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
+ if($CrossbowCheck -and (-not $f.offhand_drink_verified -or $s.blocks.food_use.offhand_starts -ne 1 -or
+        $s.blocks.food_use.offhand_server_consumptions -ne 1 -or $s.blocks.food_use.offhand_interruptions -or
+        -not $s.blocks.food_use.controls_released)){throw 'Missing completed offhand drink after both crossbow shots.'}
 
  if($TridentCheck){Assert-NativeTridentProof $s $v $native $run}
+ if(-not $TridentCheck -and (-not $f.draw_attack_suppressed -or $c.attacks_dispatched -ne 0)){
+  throw 'A targeted primary press during draw must leave the weapon active and must not attack the NPC.'
+ }
+ if(-not $CrossbowCheck -and -not $TridentCheck -and (-not $f.air_swing_verified -or $s.blocks.air_swings -ne 1 -or $c.attacks_dispatched -ne 0)){
+  throw 'Expected one animated empty attack and no melee dispatch after NPC removal.'
+ }
  if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
  if(-not $f.projectile_check -or -not $f.native_projectile_scenery_verified -or $p.impacts -ne 1 -or $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or -not $p.cleanup_complete -or
   $native.Impacts -ne 1 -or $native.Scenery -ne 1 -or $native.Damaged -ne 1 -or $native.Rejected -ne 0 -or $native.Pending -or -not $native.CleanupComplete -or

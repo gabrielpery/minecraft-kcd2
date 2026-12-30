@@ -70,6 +70,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
 import net.minecraft.util.math.*;
@@ -211,7 +212,8 @@ public final class GameplayBlocks {
     private volatile MinecraftServer server;private Object clientWorld,clientPlayer,serverWorld,serverPlayer;
     private volatile UUID playerId;private volatile boolean serverInitialized,closing,serverClosed;private volatile long closeAt;
     private volatile long serverRespawns,clientRespawns;
-    private Aim aim;private Plan pending;private boolean actions,ready,left,right,dispatched,finalStrike;
+    private Aim aim;private Plan pending;private boolean actions,ready,left,right,missedPress,dispatched,finalStrike;
+    private long airSwings;
     private long ids,serverSequence,revision,confirmed,dispatchedAt,lastDispatch,places,breaks,rejections,cancellations,groundPlaces,wallPlaces,survivalBreaks,survivalPreservedTicks,craftingOpens,furnaceOpens,brewingOpens,hopperOpens,dropperOpens,chestOpens,doubleChestOpens,enderChestOpens,shulkerOpens,barrelOpens,enchantingOpens,anvilOpens,grindstoneOpens,stonecutterOpens,smithingOpens,tntIgnitions;
     private String lastResult="starting";
     private long buttonPresses,leverToggles,wireToggles,repeaterAdjustments,comparatorToggles,gateToggles,trapdoorToggles,doorToggles;
@@ -298,7 +300,7 @@ public final class GameplayBlocks {
                 client.player==null||!client.player.isAlive()||client.world!=clientWorld||client.getServer()!=server||!client.isIntegratedServerRunning()||
                 oldPlayer.getWorld()!=clientWorld||client.player.getWorld()!=clientWorld||!oldPlayer.getUuid().equals(playerId)||!client.player.getUuid().equals(playerId)||
                 serverRespawns!=clientRespawns+1)throw new IllegalStateException("Block client respawn ownership changed");
-        suspendItems(client);actions=false;left=false;right=false;aim=null;pending=null;intent.set(null);dispatched=false;finalStrike=false;
+        suspendItems(client);actions=false;left=false;right=false;missedPress=false;aim=null;pending=null;intent.set(null);dispatched=false;finalStrike=false;
         ready=false;clientPlayer=client.player;clientRespawns=serverRespawns;lastResult="respawn_rebound";
     }
     public String encounters(ServerPlayerEntity player,Boolean enabled){
@@ -442,9 +444,9 @@ public final class GameplayBlocks {
                 // A long Survival break can finish after the repeat interval.
                 // Never mine through it in the confirmation tick using the
                 // pre-break ray. A new press still dispatches immediately.
-                if(aim!=null&&aim.observedAtNanos()>endedAttackAt&&
-                        (!worldBlocks||hoveredBlock(client,aim)!=null))queue(client,0);
-            }else if(right)queue(client,1);
+                if(!missedPress&&aim!=null&&aim.observedAtNanos()>endedAttackAt&&
+                        (!worldBlocks||hoveredBlock(client,aim)!=null))queue(client,0,null);
+            }else if(right)queue(client,1,null);
         }
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event){event(client,event,null);}
@@ -455,7 +457,12 @@ public final class GameplayBlocks {
             if(!down)equipmentPress=false;
             return;
         }
-        if(down&&event.code()==0&&GameplayShieldUse.using(client))return;
+        if(down&&event.code()==0){
+            // MinecraftClient.handleInputEvents 589..682 drains attacks during
+            // item use. An air click must not release a bow or interrupt food.
+            if(GameplayShieldUse.using(client)||worldBlocks&&(left||client.player==null||
+                    client.player.isUsingItem()||client.player.isUsingRiptide()))return;
+        }
         if(worldBlocks&&down&&mobPress(client,event.code()==0,combat))return;
         // Vanilla block use precedes item use unless sneaking with a held item.
         // Valid switch and workstation hits take priority even while holding food.
@@ -471,9 +478,11 @@ public final class GameplayBlocks {
             }
         }
         if(blockPress){suspendItems(client);}
+        var press=worldBlocks&&down&&event.code()==0&&!right&&!equipmentPress&&
+                (combat==null||combat.ready())?event:null;
         if(down&&event.code()==0){suspendItems(client);}
-        if(event.code()==0)left=down;else right=down;
-        if(down&&actions&&pending==null)queue(client,event.code());
+        if(event.code()==0){left=down;missedPress=false;}else right=down;
+        if(down&&actions&&pending==null)queue(client,event.code(),press);
         if(!down&&event.code()==0)releaseMining(client);
     }
     private boolean mobPress(MinecraftClient c,boolean attack,GameplayCombat combat){
@@ -555,14 +564,13 @@ public final class GameplayBlocks {
                         c.world.getEntityById(hook.getId())!=hook))){
             rodRefusals++;return true;
         }
-        var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
+        var result=GameplayItemUse.interact(c,Hand.MAIN_HAND);
         if(rod){
             if(!result.isAccepted())rodRefusals++;
             else if(hook==null)rodCasts++;else rodRetrievals++;
         }else if(pearl){if(result.isAccepted())pearlUses++;else pearlRefusals++;}
         else if(throwable){if(result.isAccepted())throwUses++;else throwRefusals++;}
         else if(result.isAccepted())equipmentUses++;else equipmentRefusals++;
-        if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
         return true;
     }
     private void suspendItems(MinecraftClient client){
@@ -574,7 +582,13 @@ public final class GameplayBlocks {
     }
     public boolean hasPendingAction(){return pending!=null;}
     public void suspend(MinecraftClient client){
-        actions=false;left=false;right=false;suspendItems(client);releaseMining(client);
+        actions=false;left=false;right=false;missedPress=false;suspendItems(client);releaseMining(client);
+    }
+    /** Do not dispatch a queued click across a focus change. An already sent
+     * placement or final strike must still reconcile with the server ledger. */
+    public void pauseInput(MinecraftClient client){
+        suspend(client);
+        if(pending!=null&&!dispatched)finish(client,"cancelled_before_dispatch",false);
     }
     /** Recheck ownership before vanilla continues an active item. */
     public void beforeTick(MinecraftClient client,boolean enabled){boolean allowed=enabled&&actions&&pending==null&&freshClientOwner(client);foodUse.tick(client,allowed);rangedUse.tick(client,allowed);shieldUse.tick(client,allowed);}
@@ -636,7 +650,31 @@ public final class GameplayBlocks {
         lastPlacementHintAt=now;lastPlacementHint=message;
         client.player.sendMessage(Text.literal(message),true);
     }
-    private void queue(MinecraftClient client,int action){
+    // Pinned Yarn 1.21.1+build.3 MinecraftClient.doAttack 0..9,46..84,
+    // 216..245. Only a real MISS resets attack strength. Vanilla owns the
+    // cooldown countdown and clearing it on release (handleBlockBreaking 0..13).
+    static int missCooldown(HudInputProtocol.Event press,Aim ray,long utc,long now,int cooldown,boolean limited){
+        if(press==null||press.kind()!=7||press.code()!=0||cooldown>0||ray==null||
+                !ray.fresh(utc,now)||!ray.obstructionKnown()||ray.obstructionDistance()>=0)return -1;
+        try{HudInputProtocol.validateEvent(press,utc,true,true,true);}
+        catch(IllegalArgumentException invalid){return -1;}
+        return limited?10:0;
+    }
+    private boolean swingAtMiss(MinecraftClient client,HudInputProtocol.Event press,Aim ray){
+        if(!freshClientOwner(client)||!dev.minecome.hud.GameplaySession.freshBlockInput(client,this)||
+                client.interactionManager==null||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return false;
+        var player=client.player;
+        if(!player.isAlive()||player.isSpectator()||player.isRiding()||player.isUsingItem()||player.isUsingRiptide()||
+                player.currentScreenHandler!=player.playerScreenHandler||
+                !player.getMainHandStack().isItemEnabled(client.world.getEnabledFeatures()))return false;
+        int cooldown=missCooldown(press,ray,System.currentTimeMillis(),System.nanoTime(),
+                client.attackCooldown,client.interactionManager.hasLimitedAttackSpeed());
+        if(cooldown<0)return false;
+        if(cooldown>0)client.attackCooldown=cooldown;
+        player.resetLastAttackedTicks();
+        player.swingHand(Hand.MAIN_HAND);airSwings++;return true;
+    }
+    private void queue(MinecraftClient client,int action,HudInputProtocol.Event press){
         var current=aim;long now=System.nanoTime();lastDispatch=now;if(current==null||!current.fresh(System.currentTimeMillis(),now)){rejections++;lastResult="aim_stale";return;}
         try{
             if(action==1&&blockUseTarget(client))action=BLOCK_USE;
@@ -644,7 +682,15 @@ public final class GameplayBlocks {
             else if(action==1&&worldBlocks&&bucketAction(client.player)!=0)action=bucketAction(client.player);
             else if(action==1&&worldBlocks&&(farmTool(client.player)||blockTool(client.player)!=null))action=ITEM_USE;
             var snapshot=build.states;
-            var selected=select(client.world,client.player,current,action,snapshot.keySet());
+            var selected=select(client.world,client.player,current,action,snapshot.keySet(),press!=null);
+            if(selected==null){
+                // Consume the whole press before a held repeat can mine a
+                // different target. No block intent, attack packet or damage.
+                missedPress=true;
+                if(swingAtMiss(client,press,current))lastResult="air_swing";
+                else{rejections++;lastResult="no_owned_block_hit";}
+                return;
+            }
             if(action==BLOCK_USE&&!chestLidClear(client.world,selected.target()))
                 throw new IllegalArgumentException("chest_lid_blocked");
             int reserved=gravity==null?0:gravity.visible().size();
@@ -877,14 +923,16 @@ public final class GameplayBlocks {
             }
             // MinecraftClient.doAttack 191..245 and doItemUse 288..300,
             // 386..398. Do not swing for a locally refused interaction.
-            boolean accepted,swing;
+            var stack=client.player.getMainHandStack();
+            int count=stack.getCount();
+            boolean accepted;
+            ActionResult use=null;
             if(p.action()==0){
                 accepted=client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
-                swing=accepted;
             }else{
-                var result=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND):
+                use=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND):
                         client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit());
-                accepted=result.isAccepted();swing=result.shouldSwingHand();
+                accepted=use.isAccepted();
             }
             if(!accepted){finish(client,"vanilla_dispatch_rejected",false);return;}
             dispatchedAt=System.nanoTime();
@@ -892,7 +940,9 @@ public final class GameplayBlocks {
             if(sending==null)intent.set(sent);
             else if(!intent.compareAndSet(sending,sent)){finish(client,sendCancelled,false);return;}
             dispatched=true;
-            if(swing)client.player.swingHand(Hand.MAIN_HAND);
+            if(use==null)client.player.swingHand(Hand.MAIN_HAND); // accepted attack
+            else if(bucket(p.action()))GameplayItemUse.feedback(client,Hand.MAIN_HAND,use);
+            else GameplayItemUse.blockFeedback(client,Hand.MAIN_HAND,use,stack,count);
             if(p.action()==0&&!p.creative())checkFinalStrike(client);
             queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
@@ -941,6 +991,9 @@ public final class GameplayBlocks {
         lastResult=reason;pending=null;intent.set(null);dispatched=false;finalStrike=false;
     }
     private Selection select(World world,PlayerEntity player,Aim ray,int action,Set<GameplayBlocksLedger.Cell> cells){
+        return select(world,player,ray,action,cells,false);
+    }
+    private Selection select(World world,PlayerEntity player,Aim ray,int action,Set<GameplayBlocksLedger.Cell> cells,boolean reportAttackMiss){
         if(action==BLOCK_USE&&(!worldBlocks||!blockUseAllowed(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("block_use_unavailable");
         if(action==TNT_IGNITE&&(!worldBlocks||!tnt.canPrime()||!ignitionItem(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("tnt_ignition_unavailable");
         if(!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime()))throw new IllegalArgumentException("aim_unavailable");
@@ -1000,7 +1053,7 @@ public final class GameplayBlocks {
                 validateTarget(world,player,target,action,cells);
             return new Selection(target.toImmutable(),hit,false);
         }
-        if(action==HOVER)return null;
+        if(action==HOVER||reportAttackMiss&&action==0&&hit.getType()==HitResult.Type.MISS)return null;
         if((action!=1&&action!=POUR)||!ray.terrainHit()||ray.obstructionDistance()<0)throw new IllegalArgumentException("no_owned_block_hit");
         var point=ray.origin().add(ray.direction().multiply(ray.obstructionDistance()));
         requireCameraVisibility(world,player,ray,point,cells);
@@ -1433,9 +1486,12 @@ public final class GameplayBlocks {
     }
     private boolean toolBeforeOffhand(MinecraftClient client){
         if(!worldBlocks||aim==null||client.player==null||client.world==null||
-                !(client.player.getOffHandStack().isOf(Items.SHIELD)||
-                    client.player.isFallFlying()&&client.player.getOffHandStack().isOf(Items.FIREWORK_ROCKET))||
                 !farmTool(client.player)&&blockTool(client.player)==null)return false;
+        // Vanilla tries a compatible main-hand block action before the
+        // offhand item, including a drink or meal held beside a tool.
+        var off=client.player.getOffHandStack();
+        if(!off.isOf(Items.SHIELD)&&!(client.player.isFallFlying()&&off.isOf(Items.FIREWORK_ROCKET))&&
+                !GameplayFoodUse.offhandCandidate(client.player))return false;
         try{select(client.world,client.player,aim,ITEM_USE,build.states.keySet());return true;}
         catch(IllegalArgumentException miss){return false;}
     }
@@ -2353,6 +2409,7 @@ public final class GameplayBlocks {
         j.addProperty("render_chunk_probes",rendered.chunkProbes());
         j.addProperty("render_state_reads",rendered.stateReads());
         j.addProperty("ready",ready);j.addProperty("revision",revision);j.addProperty("owned_count",build.states.size());j.addProperty("block_limit",ledger.capacity);j.add("blocks",GameplayBlocksLedger.blocks(build.states));
+        j.addProperty("air_swings",airSwings);
         j.addProperty("places",places);j.addProperty("breaks",breaks);j.addProperty("ground_places",groundPlaces);j.addProperty("wall_places",wallPlaces);j.addProperty("rejections",rejections);j.addProperty("cancellations",cancellations);j.addProperty("last_result",lastResult);
         j.addProperty("survival_breaks",survivalBreaks);j.addProperty("survival_preserved_ticks",survivalPreservedTicks);
         j.addProperty("sign_uses",signUses);

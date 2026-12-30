@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "input_contract.hpp"
+#include "input_diagnostics.hpp"
+
+namespace minecome::hud::input {
+// A missing/foreign window, runtime replacement or expired transport is
+// terminal. Only loss of visibility on the same owned HWND is recoverable.
+inline bool background_window(const WindowSnapshot &w) noexcept {
+    constexpr auto identity=static_cast<unsigned>(WindowCheck::runtime_handle)
+        |static_cast<unsigned>(WindowCheck::valid_handle)|static_cast<unsigned>(WindowCheck::owned_process);
+    constexpr auto background=static_cast<unsigned>(WindowCheck::not_minimized)
+        |static_cast<unsigned>(WindowCheck::visible)|static_cast<unsigned>(WindowCheck::foreground);
+    return (w.checked&identity)==identity&&(w.failed&identity)==0&&(w.failed&background)!=0;
+}
+
+// Render and transport can both observe a loss. Only the transport thread
+// writes the ring, even when the minimized renderer stops running. Never
+// reset the ring, clock, ACK cursor or session deadline across Alt-Tab.
+class GameplayFocus {
+public:
+    enum Phase : std::uint64_t { active, lost, reacquiring, ready };
+    using Ticket=std::uint64_t;
+    static constexpr Phase phase(Ticket value) noexcept {return static_cast<Phase>(value&3);}
+    static constexpr Ticket generation(Ticket value) noexcept {return value&~Ticket{3};}
+    Ticket snapshot() const noexcept {return state_.load(std::memory_order_acquire);}
+    bool interrupt() noexcept {
+        Ticket old=snapshot();
+        while(phase(old)!=lost)
+            if(state_.compare_exchange_weak(old,generation(old)+4+lost,std::memory_order_acq_rel))return true;
+        return false;
+    }
+    // Render thread only. A late callback cannot reuse a previous generation.
+    bool request_resume(Ticket ticket) noexcept {
+        return phase(ticket)==reacquiring&&state_.compare_exchange_strong(ticket,generation(ticket)+ready,std::memory_order_acq_rel);
+    }
+    void composed(std::uint64_t now) noexcept {composed_.store(now,std::memory_order_release);}
+    std::uint64_t resume_sequence() const noexcept {return resumed_.load(std::memory_order_acquire);}
+
+    // Worker only. Keep the short active lease. A foreground return has
+    // a bounded interval to actually render again. Waiting for neutral
+    // input does not refresh a lease, and a dead renderer cannot resume.
+    bool render_ok(bool foreground,std::uint64_t now,std::uint64_t last) noexcept {
+        if(!foreground){
+            interrupt();foreground_since_=0;return true;
+        }
+        const auto p=phase(snapshot());
+        if(p==active)return last&&now>=last&&now-last<=fresh_ms;
+        // Approval belongs to the 100 ms keyboard and mouse leases that
+        // produced it. A delayed worker must request a fresh handoff.
+        if(p==ready&&(!last||now<last||now-last>100))interrupt();
+        if(!foreground_since_)foreground_since_=now;
+        const auto view=composed_.load(std::memory_order_acquire);
+        const auto observed=view>foreground_since_?view:foreground_since_;
+        return now<observed||now-observed<=3000;
+    }
+    enum class Action { forward,beat,pause,resume };
+    struct Plan { Ticket ticket;Action action; };
+    Plan plan(bool foreground,std::uint64_t acknowledged) noexcept {
+        if(!foreground)interrupt();
+        auto t=snapshot();
+        if(phase(t)==active)return {t,Action::forward};
+        if(!pause_sequence_)return {t,Action::pause};
+        if(foreground&&acknowledged>=pause_sequence_){
+            if(phase(t)==lost){
+                const auto next=generation(t)+reacquiring;
+                state_.compare_exchange_strong(t,next,std::memory_order_acq_rel);
+            }else if(phase(t)==ready)return {t,Action::resume};
+        }
+        return {t,Action::beat};
+    }
+    // A busy writer retains the decision for a retry. If a second loss
+    // raced a committed resume, the next plan emits an ordered new pause.
+    void committed(Plan plan,std::uint64_t sequence) noexcept {
+        if(plan.action==Action::pause)pause_sequence_=sequence;
+        if(plan.action!=Action::resume)return;
+        pause_sequence_=0;foreground_since_=0;
+        resumed_.store(sequence,std::memory_order_release);
+        const auto next=generation(plan.ticket)+active;
+        state_.compare_exchange_strong(plan.ticket,next,std::memory_order_acq_rel);
+    }
+private:
+    std::atomic<Ticket> state_{active};
+    std::atomic<std::uint64_t> composed_{0},resumed_{0};
+    std::uint64_t pause_sequence_=0,foreground_since_=0;
+};
+} // namespace minecome::hud::input

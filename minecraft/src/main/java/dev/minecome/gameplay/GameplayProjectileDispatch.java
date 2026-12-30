@@ -14,10 +14,22 @@ import java.util.Map;
  * All I/O and game callbacks run outside this monitor. */
 final class GameplayProjectileDispatch {
     private static final long TIMEOUT_NS=1_500_000_000L;
+    // Keep the final timings independent of the wire UTC. All intervals
+    // start at offer, including any time queued behind another projectile.
+    record TraceTiming(long seq,int segment,int waits,long sent,long firstPoll,long ready,long consumed){}
+    private final ArrayDeque<TraceTiming> recent=new ArrayDeque<>();
+    private final java.util.function.LongSupplier clock;
+
+    GameplayProjectileDispatch(){this(System::nanoTime);}
+    GameplayProjectileDispatch(java.util.function.LongSupplier clock){this.clock=clock;}
+    synchronized List<TraceTiming> recentTraces(){return List.copyOf(recent);}
+
     private static final class Slot {
         Request request;
         Reply reply;
         final long offered;
+        long sent,firstPoll,ready;
+        int waits;
         boolean advanceOnImpact;
         Slot(Request request,long offered){this.request=request;this.offered=offered;}
     }
@@ -73,6 +85,7 @@ final class GameplayProjectileDispatch {
                 p.from(),p.to(),p.token(),p.damage(),p.profile(),p.motion(),launch?List.copyOf(retired):List.of(),p.targets());
         if(launch)retired.clear();
         open.remove(p.projectile()); // this request consumes the previous grant
+        slot.sent=clock.getAsLong();
         sending=slot;
         return slot.request;
     }
@@ -87,6 +100,7 @@ final class GameplayProjectileDispatch {
         if(reply.result().equals("clear")||reply.result().equals("actor")&&request.profile()==null||contacts||
                 slot.advanceOnImpact&&reply.batch()!=null&&!reply.batch().failed())open.add(id);
         if(slots.get(id)!=slot){retire(id);return;} // drain a retired generation
+        slot.ready=clock.getAsLong();
         slot.reply=reply;
         // Minecraft alone decides whether a nearer block intercepted this
         // actor or damage was accepted. Save the next slot for that decision.
@@ -96,8 +110,19 @@ final class GameplayProjectileDispatch {
 
     synchronized Reply poll(String id,String operation,long utc){
         var slot=slots.get(id);
-        if(slot==null||slot.reply==null||!slot.request.operation().equals(operation))return null;
-        fresh(slot.reply,utc);
+        if(slot==null||!slot.request.operation().equals(operation))return null;
+        if(operation.equals("trace")){
+            long now=clock.getAsLong();
+            if(slot.waits==0)slot.firstPoll=now;
+            if(slot.reply==null){slot.waits++;return null;}
+            fresh(slot.reply,utc);
+            if(recent.size()==48)recent.removeFirst();
+            recent.addLast(new TraceTiming(slot.request.seq(),slot.request.segment(),slot.waits,
+                    slot.sent-slot.offered,slot.firstPoll-slot.offered,slot.ready-slot.offered,now-slot.offered));
+        }else{
+            if(slot.reply==null)return null;
+            fresh(slot.reply,utc);
+        }
         slots.remove(id);
         return slot.reply;
     }
@@ -130,6 +155,11 @@ final class GameplayProjectileDispatch {
     // its confirmed origin, without consuming a wire sequence or a grant.
     synchronized boolean roomForLaunch(){return !stopped&&slots.size()<CAPACITY;}
     synchronized boolean has(String id){return slots.containsKey(id);}
+    // Only the transport thread waits on a native event. Leave the monitor
+    // free for an incoming, blast, or melee wake during that short wait.
+    synchronized boolean waitingFor(long seq){
+        return !stopped&&!combatPending&&sending!=null&&sending.request.seq()==seq;
+    }
     synchronized boolean busy(){return sending!=null||contact!=null||!slots.isEmpty();}
     synchronized int peak(){return peak;}
     synchronized long pipelined(){return pipelined;}

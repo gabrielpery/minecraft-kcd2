@@ -13,6 +13,7 @@ import net.minecraft.item.Items;
 import net.minecraft.potion.Potions;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.util.Hand;
 import net.minecraft.world.GameRules;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +26,8 @@ import java.util.function.Consumer;
 public final class GameplayFoodFixture {
     private static final String WITNESS="minecome-food-fixture.json";
     private record State(UUID player,String mode,float health,int food,float saturation,float exhaustion,
-                         boolean regeneration,boolean hunger,boolean using,int selected,int bread,int tick,long at,Drinks drinks){}
+                         boolean regeneration,boolean hunger,boolean using,boolean usingOffhand,String main,String offhand,
+                         int selected,int bread,int tick,long at,Drinks drinks){}
     private final boolean drinking;
     private final JsonArray drinkChecks=new JsonArray();
     private final String mode;
@@ -51,6 +53,7 @@ public final class GameplayFoodFixture {
     private volatile boolean finished,closing;
     private volatile long viewWrites;
     private boolean earlyRelease,slotChange,inventoryInterrupt,authorityGate,modeChange,refilled,fullRejected,regenerated,resumed;
+    private boolean offhandInterrupted,offhandUsing;
 
     public GameplayFoodFixture(String mode,GameplayBlocks blocks,GameplayMovement movement,GameplayWorld save,
                                HudInputProtocol.Identity identity,Path directory,Consumer<JsonObject> completed)throws IOException {
@@ -93,7 +96,9 @@ public final class GameplayFoodFixture {
             observe();State s=observation.get();if(s==null||now<s.at()||now-s.at()>500_000_000L)return;
             if(!s.player().equals(playerId))throw new IllegalStateException("Observed player changed");
             if(!matches(c,s))return;
-            if(drinking&&(s.using()!=c.player.isUsingItem()||!s.drinks().equals(drinks(c.player))))return;
+            if(s.using()!=c.player.isUsingItem()||s.usingOffhand()!=usingOffhand(c.player)||
+                    !s.main().equals(handItem(c.player,Hand.MAIN_HAND))||!s.offhand().equals(handItem(c.player,Hand.OFF_HAND)))return;
+            if(drinking&&!s.drinks().equals(drinks(c.player)))return;
             if(firstTick==0)firstTick=s.tick();
             if(expected!=null){resume(c,s);return;}
             if(drinking)drink(c,s);else create(c,s);
@@ -104,8 +109,9 @@ public final class GameplayFoodFixture {
             case 0 -> {
                 if(!s.mode().equals("creative")||s.health()!=20||s.food()!=20||s.bread()!=0)throw new IllegalStateException("Unexpected fresh-world state");
                 send(c,"gamerule naturalRegeneration false");send(c,"gamemode survival");
-                send(c,"item replace entity @s hotbar.0 with minecraft:bread 6");
+                send(c,"item replace entity @s hotbar.0 with minecraft:bread 5");
                 send(c,"item replace entity @s hotbar.1 with minecraft:wooden_sword");
+                send(c,"item replace entity @s weapon.offhand with minecraft:bread");
                 send(c,"effect give @s minecraft:hunger 3 199 true");stage=1;
             }
             case 1 -> {
@@ -119,17 +125,29 @@ public final class GameplayFoodFixture {
             }
             case 3 -> interruption(c,s);
             case 4 -> {
-                if(phase==0){holdBaseline=s;press(c);atTick=s.tick();phase=1;return;}
+                boolean offhand=meals.size()==0;
+                if(phase==0){
+                    if(s.selected()!=(offhand?1:0)||s.using())return;
+                    holdBaseline=s;press(c);atTick=s.tick();phase=1;return;
+                }
+                if(s.using()){
+                    if(s.usingOffhand()!=offhand)throw new IllegalStateException("Bread used the wrong hand");
+                    if(offhand)offhandUsing=true;
+                }
                 if(s.bread()==holdBaseline.bread())return;
                 release(c);
+                if(offhand&&(!offhandUsing||!holdBaseline.offhand().equals("bread")||!s.offhand().equals("empty")||
+                        !holdBaseline.main().equals("wooden_sword")||!s.main().equals(holdBaseline.main())))
+                    throw new IllegalStateException("Offhand bread changed the sword or left the wrong stack");
                 if(s.bread()!=holdBaseline.bread()-1||s.food()!=Math.min(20,holdBaseline.food()+5)||
                         Math.abs(s.saturation()-Math.min(s.food(),holdBaseline.saturation()+6))>.001||s.health()!=holdBaseline.health())
                     throw new IllegalStateException("Vanilla bread result differs from nutrition/saturation/count: "+state(s));
                 if(s.tick()-atTick<25)throw new IllegalStateException("Bread completed before vanilla use duration");
                 meals.add(state(s));lastMeal=s;atTick=s.tick();stage=5;
+                if(offhand)key(c,'1');
             }
             case 5 -> {
-                if(s.using()||s.tick()-atTick<6)return;
+                if(s.using()||s.selected()!=0||s.tick()-atTick<6)return;
                 if(s.food()<20){stage=4;phase=0;return;}
                 refilled=true;holdBaseline=s;press(c);atTick=s.tick();stage=6;
             }
@@ -157,11 +175,22 @@ public final class GameplayFoodFixture {
     }
     private record Drinks(String first,String second,String third,int count,boolean speed){}
     private static final List<Drinks> OUTCOMES=List.of(
-        new Drinks("healing","swiftness","milk",3,false),
-        new Drinks("swiftness","swiftness","milk",3,false),
-        new Drinks("bottle","swiftness","milk",3,false),
-        new Drinks("bottle","bottle","milk",3,true),
-        new Drinks("bottle","bottle","bucket",3,false));
+        new Drinks("healing","swiftness","milk",4,false),
+        new Drinks("swiftness","swiftness","milk",4,false),
+        new Drinks("bottle","swiftness","milk",4,false),
+        new Drinks("bottle","bottle","milk",4,true),
+        new Drinks("bottle","bottle","bucket",4,false),
+        new Drinks("bottle","bottle","bucket",5,false),
+        new Drinks("bottle","bottle","bucket",5,false));
+    private static boolean usingOffhand(PlayerEntity p){return p.isUsingItem()&&p.getActiveHand()==Hand.OFF_HAND;}
+    private static String handItem(PlayerEntity p,Hand hand){
+        var stack=p.getStackInHand(hand);
+        if(stack.isEmpty())return "empty";
+        if(hand==Hand.OFF_HAND&&stack.getCount()!=1)return "wrong_count";
+        if(stack.isOf(Items.BREAD))return "bread";
+        if(stack.isOf(Items.WOODEN_SWORD)&&ItemStack.areEqual(stack,Items.WOODEN_SWORD.getDefaultStack()))return "wooden_sword";
+        return drinkItem(stack);
+    }
     private static String drinkItem(ItemStack stack){
         if(stack.isOf(Items.GLASS_BOTTLE))return "bottle";
         if(stack.isOf(Items.MILK_BUCKET))return "milk";
@@ -191,7 +220,8 @@ public final class GameplayFoodFixture {
                 throw new IllegalStateException("Unexpected fresh drink inventory");
             send(c,"gamerule naturalRegeneration false");send(c,"gamemode survival");
             potion(c,0,"healing");potion(c,1,"swiftness");
-            send(c,"item replace entity @s hotbar.2 with minecraft:milk_bucket");stage=1;return;
+            send(c,"item replace entity @s hotbar.2 with minecraft:milk_bucket");
+            send(c,"item replace entity @s weapon.offhand with minecraft:potion[potion_contents={potion:\"minecraft:healing\"}]");stage=1;return;
         }
         if(stage==1){
             if(s.tick()-firstTick<61||!s.mode().equals("survival")||s.regeneration()||!s.drinks().equals(OUTCOMES.get(0)))return;
@@ -203,41 +233,58 @@ public final class GameplayFoodFixture {
         }
         if(s.food()!=20||s.regeneration()||!s.mode().equals("survival"))throw new IllegalStateException("Unexpected drink conditions");
         if(phase==0){
-            if(s.selected()!=Math.max(0,step-2)||s.using()||!s.drinks().equals(OUTCOMES.get(step<3?0:step-1)))return;
+            if(s.selected()!=Math.clamp(step-2,0,3)||s.using()||!s.drinks().equals(OUTCOMES.get(step<3?0:step-1)))return;
+            if(!s.offhand().equals("healing")||step==5&&!s.main().equals("empty")||step==6&&!s.main().equals("wooden_sword"))
+                throw new IllegalStateException("Wrong hand before drink step "+step);
             press(c);atTick=s.tick();phase=1;return;
         }
         if(phase==1){
             if(!s.using()||s.tick()-atTick<5)return;
+            if(s.usingOffhand()!=(step>=5))throw new IllegalStateException("Drink used the wrong hand at "+step);
             if(step==0)release(c);
             if(step==1)potion(c,0,"swiftness");
+            // Keep the same hotbar slot. Changing its contents must still
+            // stop an existing offhand hold without consuming the potion.
+            if(step==5)send(c,"item replace entity @s hotbar.3 with minecraft:wooden_sword");
             phase=2;return;
         }
         // Observe cancellation past an entire subsequent use interval and
         // keep holding completed drinks past their vanilla consumption tick.
         if(s.tick()-atTick<46)return;
-        if(s.using()||!s.drinks().equals(OUTCOMES.get(step))||s.health()!=(step<2?12:16))
+        if(s.using()||!s.drinks().equals(OUTCOMES.get(step))||s.health()!=(step<2?12:step==6?20:16)||
+                !s.offhand().equals(step==6?"bottle":"healing")||step>=5&&!s.main().equals("wooden_sword"))
             throw new IllegalStateException("Drink result differs at "+step+" "+state(s));
         var check=state(s);check.addProperty("ticks",s.tick()-atTick);drinkChecks.add(check);
         if(step!=0)release(c);
         if(step==1)potion(c,0,"healing");
         if(step==2)key(c,'2');
         if(step==3)key(c,'3');
+        if(step==4)key(c,'4');
         phase=0;
         if(++step==OUTCOMES.size())checkpoint(c,s);
     }
     private void interruption(MinecraftClient c,State s){
-        if(phase==0){holdBaseline=s;press(c);phase=1;atTick=s.tick();return;}
-        if(phase==1){if(!s.using())return;atTick=s.tick();phase=2;return;}
+        if(phase==0){
+            if(s.selected()!=(step==5?1:0)||s.using())return;
+            holdBaseline=s;press(c);phase=1;atTick=s.tick();return;
+        }
+        if(phase==1){
+            if(!s.using())return;
+            if(s.usingOffhand()!=(step==5))throw new IllegalStateException("Wrong interrupted hand at "+step);
+            atTick=s.tick();phase=2;return;
+        }
         if(phase==2){
             if(s.tick()-atTick<5)return;
             if(step==0)release(c);
             else if(step==1)key(c,'2');
             else if(step==2)key(c,'E');
             else if(step==3)blocks.beforeTick(c,false);
-            else send(c,"gamemode creative");
+            else if(step==4)send(c,"gamemode creative");
+            else blocks.pauseInput(c);
             atTick=s.tick();phase=3;return;
         }
-        if(s.bread()!=holdBaseline.bread()||s.food()!=holdBaseline.food()||s.saturation()!=holdBaseline.saturation()||s.health()!=holdBaseline.health())
+        if(s.bread()!=holdBaseline.bread()||!s.offhand().equals("bread")||step==5&&!s.main().equals("wooden_sword")||
+                s.food()!=holdBaseline.food()||s.saturation()!=holdBaseline.saturation()||s.health()!=holdBaseline.health())
             throw new IllegalStateException("Interrupted food changed vanilla state: step="+step+" "+state(s));
         if(phase==3){
             if(s.tick()-atTick<40)return;
@@ -250,8 +297,9 @@ public final class GameplayFoodFixture {
         if(step==4&&!s.mode().equals("survival"))return;
         if(s.using()||c.player.isUsingItem())throw new IllegalStateException("Food restarted without a new press after interruption step="+step);
         release(c);
-        if(step==0)earlyRelease=true;else if(step==1)slotChange=true;else if(step==2)inventoryInterrupt=true;else if(step==3)authorityGate=true;else modeChange=true;
-        step++;phase=0;if(step==5)stage=4;
+        if(step==0)earlyRelease=true;else if(step==1)slotChange=true;else if(step==2)inventoryInterrupt=true;else if(step==3)authorityGate=true;
+        else if(step==4){modeChange=true;key(c,'2');}else offhandInterrupted=true;
+        step++;phase=0;if(step==6)stage=4;
     }
     private void resume(MinecraftClient c,State s){
         if(!state(s).equals(expected))throw new IllegalStateException("Reopened food/health/inventory differs from saved witness: "+state(s)+" expected="+expected);
@@ -274,7 +322,8 @@ public final class GameplayFoodFixture {
     }
     private State snapshot(ServerPlayerEntity p){
         var h=p.getHungerManager();return new State(p.getUuid(),p.interactionManager.getGameMode().getName(),p.getHealth(),h.getFoodLevel(),h.getSaturationLevel(),h.getExhaustion(),
-                server.getGameRules().getBoolean(GameRules.NATURAL_REGENERATION),p.hasStatusEffect(StatusEffects.HUNGER),p.isUsingItem(),p.getInventory().selectedSlot,bread(p),server.getTicks(),System.nanoTime(),drinking?drinks(p):null);
+                server.getGameRules().getBoolean(GameRules.NATURAL_REGENERATION),p.hasStatusEffect(StatusEffects.HUNGER),p.isUsingItem(),
+                usingOffhand(p),handItem(p,Hand.MAIN_HAND),handItem(p,Hand.OFF_HAND),p.getInventory().selectedSlot,bread(p),server.getTicks(),System.nanoTime(),drinking?drinks(p):null);
     }
     private static int bread(net.minecraft.entity.player.PlayerEntity p){int count=0;for(int i=0;i<p.getInventory().size();i++){var stack=p.getInventory().getStack(i);if(stack.isOf(Items.BREAD))count+=stack.getCount();}return count;}
     private boolean matches(MinecraftClient c,State s){return c.interactionManager!=null&&c.interactionManager.getCurrentGameMode().getName().equals(s.mode())&&c.player.getHealth()==s.health()&&c.player.getHungerManager().getFoodLevel()==s.food()&&c.player.getInventory().selectedSlot==s.selected()&&bread(c.player)==s.bread();}
@@ -284,6 +333,7 @@ public final class GameplayFoodFixture {
     private void release(MinecraftClient c){blocks.event(c,event(8,1));}
     private void key(MinecraftClient c,int code){ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
     private static JsonObject state(State s){var j=new JsonObject();j.addProperty("player_id",s.player().toString());j.addProperty("mode",s.mode());j.addProperty("health",s.health());j.addProperty("food",s.food());j.addProperty("saturation",s.saturation());j.addProperty("exhaustion",s.exhaustion());j.addProperty("natural_regeneration",s.regeneration());j.addProperty("selected",s.selected());j.addProperty("bread_count",s.bread());
+        j.addProperty("main",s.main());j.addProperty("offhand",s.offhand());
         if(s.drinks()!=null)j.add("drinks",new Gson().toJsonTree(s.drinks()));
         return j;
     }
@@ -295,6 +345,7 @@ public final class GameplayFoodFixture {
         result.addProperty("early_release_verified",earlyRelease);result.addProperty("slot_change_verified",slotChange);result.addProperty("inventory_interrupt_verified",inventoryInterrupt);result.addProperty("authority_gate_verified",authorityGate);result.addProperty("mode_change_verified",modeChange);result.addProperty("hunger_refill_verified",refilled);result.addProperty("full_hunger_rejected",fullRejected);result.addProperty("regeneration_verified",regenerated);result.addProperty("resume_verified",resumed);
         result.addProperty("damage_after_observed_server_ticks",damageAfterTicks);result.addProperty("scripted_view_writes",viewWrites);result.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000L);result.addProperty("last_stage",stage);result.addProperty("last_step",step);result.addProperty("last_phase",phase);
         if(drinking)result.add("drink_checks",drinkChecks.deepCopy());
+        else{result.addProperty("offhand_focus_cancel_verified",offhandInterrupted);result.addProperty("offhand_eating_verified",offhandUsing);}
         var sent=new JsonArray();commands.forEach(sent::add);result.add("commands",sent);result.add("meals",meals.deepCopy());if(baseline!=null)result.add("baseline",state(baseline));State s=observation.get();if(s!=null)result.add("final_state",state(s));result.add("blocks",blocks.evidence(c));
         try{save.verifyOwnership();Files.writeString(directory.resolve("gameplay-food-fixture.json"),result.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);}catch(Exception e){result.addProperty("result","failed");result.addProperty("failure","Food fixture evidence: "+e);}
         completed.accept(result);

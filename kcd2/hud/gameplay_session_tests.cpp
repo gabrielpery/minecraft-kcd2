@@ -1,5 +1,6 @@
 #include "stream_contract.hpp"
 #include "input_contract.hpp"
+#include "gameplay_focus.hpp"
 #include "gameplay_keyboard_policy.hpp"
 #include "movement_forwarding.hpp"
 #include "selective_forwarding.hpp"
@@ -47,6 +48,51 @@ void stream_tests(){
         auto wrong=header(reverse?id:legacy);check(cross.accept(wrong,100000,5000,out)==st::Result::invalid,"stream profiles cannot cross");
     }
     st::Validator expiry;check(expiry.start(id,100000,5000)&&!expiry.live(id.expires_utc_ms,5000+st::gameplay_max_lease_ms),"outer cap exact boundary");
+}
+void gameplay_focus_tests(){
+    using Focus=ui::GameplayFocus;
+    using Action=Focus::Action;
+    using Check=ui::WindowCheck;
+    for(auto failure:{Check::runtime_handle,Check::valid_handle,Check::owned_process,Check::not_minimized,Check::visible,Check::foreground}){
+        ui::WindowSnapshot w;
+        for(auto item:{Check::runtime_handle,Check::valid_handle,Check::owned_process,Check::not_minimized,Check::visible,Check::foreground})
+            if(!w.record(item,item!=failure))break;
+        check(ui::background_window(w)==(static_cast<unsigned>(failure)>=8),"only visibility on an owned window can pause");
+    }
+    check(!ui::background_window({})&&!ui::background_window({32,32}),"no recovery on unknown window identity");
+    for(unsigned state:{0u,1u}){
+        ui::Event e{1000,ui::Kind::focus,state};
+        for(auto profile:{ui::Profile::ui,ui::Profile::movement,ui::Profile::gameplay,ui::Profile::gameplay_movement,ui::Profile::gameplay_blocks})
+            check(!ui::valid_event(e,1000,profile),"other profiles reject focus changes");
+        check(ui::valid_event(e,1250,ui::Profile::gameplay_chat)&&!ui::valid_event(e,1251,ui::Profile::gameplay_chat),"focus records retain normal age limits");
+    }
+    for(auto e:{ui::Event{1000,ui::Kind::focus,2},ui::Event{1000,ui::Kind::focus,0,.25f},
+                ui::Event{1000,ui::Kind::focus,1,0,.2f},ui::Event{1000,ui::Kind::focus,0,0,0,1}})
+        check(!ui::valid_event(e,1000,ui::Profile::gameplay_chat),"malformed focus payload");
+    Focus f;
+    check(f.plan(true,0).action==Action::forward&&f.render_ok(true,1250,1000)&&!f.render_ok(true,1251,1000),"active renderer stays strict");
+    check(f.render_ok(false,1350,1000)&&f.plan(false,2).action==Action::pause,"minimized worker can cancel held controls");
+    auto pending=f.plan(false,2);
+    check(pending.action==Action::pause,"busy pause must be retried");
+    f.committed(pending,3);f.interrupt();
+    check(f.plan(false,3).action==Action::beat&&f.render_ok(false,95000,1000),"no duplicate pause or dependency on a background render callback");
+    check(f.plan(true,2).action==Action::beat&&!f.request_resume(f.snapshot()),"must acknowledge release before recovery");
+    check(f.render_ok(true,96000,1000)&&!f.render_ok(true,99001,1000),"no indefinite grace for a dead foreground renderer");
+    f.composed(99001);
+    check(f.render_ok(true,99031,1000)&&f.plan(true,3).action==Action::beat,"fresh composition on return");
+    const auto stale=f.snapshot();f.interrupt();f.plan(true,3);
+    check(!f.request_resume(stale)&&f.request_resume(f.snapshot()),"old generation cannot reattach");
+    check(f.plan(true,3).action==Action::resume,"ready after neutral acquisition");
+    check(f.render_ok(true,99301,99200)&&f.plan(true,3).action==Action::beat,"expired capture cannot restore control");
+    check(f.request_resume(f.snapshot()),"new neutral capture after expired approval");
+    auto retry=f.plan(true,3);f.interrupt();f.committed(retry,4);
+    const auto loss=f.plan(false,3);
+    check(loss.action==Action::pause,"lost focus during resume commit");
+    f.committed(loss,5);f.plan(true,5);
+    check(f.request_resume(f.snapshot()),"second return");
+    auto resume=f.plan(true,5);f.committed(resume,6);
+    check(f.plan(true,6).action==Action::forward&&f.resume_sequence()==6,"preserve previous cursor and both focus pairs");
+    check(!f.request_resume(f.snapshot())&&!f.render_ok(true,101000,100500),"active session never inherits grace");
 }
 void input_tests(){
     ui::KeyboardGate gate(true);
@@ -171,4 +217,4 @@ void keyboard_mask_tests(){
     check(gk::ui_scan(1)&&gk::ui_scan(2)&&gk::ui_scan(10)&&gk::ui_scan(0x12)&&!gk::ui_scan(0x11),"DirectInput scan mask matches UI keys only");
 }
 }
-int main(){try{stream_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{stream_tests();gameplay_focus_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

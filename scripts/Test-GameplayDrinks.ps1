@@ -25,9 +25,11 @@ $hash=(Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
 $proofs=@()
 function Assert-DrinkState($State,[int]$Step){
  $d=$State.drinks
- $expected=@('healing,swiftness,milk','swiftness,swiftness,milk','bottle,swiftness,milk','bottle,bottle,milk','bottle,bottle,bucket')
- if($State.mode -cne 'survival' -or $State.health -ne @(12,12,16,16,16)[$Step] -or $State.food -ne 20 -or
-    $State.natural_regeneration -or $State.selected -ne @(0,0,0,1,2)[$Step] -or $d.count -ne 3 -or
+ $expected=@('healing,swiftness,milk','swiftness,swiftness,milk','bottle,swiftness,milk','bottle,bottle,milk','bottle,bottle,bucket','bottle,bottle,bucket','bottle,bottle,bucket')
+ if($State.mode -cne 'survival' -or $State.health -ne @(12,12,16,16,16,16,20)[$Step] -or $State.food -ne 20 -or
+    $State.natural_regeneration -or $State.selected -ne @(0,0,0,1,2,3,3)[$Step] -or $d.count -ne @(4,4,4,4,4,5,5)[$Step] -or
+    $State.main -cne @('healing','swiftness','bottle','bottle','bucket','wooden_sword','wooden_sword')[$Step] -or
+    $State.offhand -cne @('healing','healing','healing','healing','healing','healing','bottle')[$Step] -or
     ($d.first,$d.second,$d.third -join ',') -cne $expected[$Step] -or $d.speed -ne ($Step -eq 3)){
   throw "Unexpected health, effect or inventory at drink step $Step."
  }
@@ -56,7 +58,7 @@ foreach($phase in 'food-drinks','food-drinks-resume'){
     $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash){
   throw "Drink fixture cleanup or terrain differs in $phase."
  }
- Assert-DrinkState $f.final_state 4
+ Assert-DrinkState $f.final_state 6
  if($resume){
   if(-not $f.resume_verified -or $f.commands.Count -ne 0 -or $f.drink_checks.Count -ne 0 -or $use.starts -ne 0 -or
      $use.drink_starts -ne 0 -or $use.server_consumptions -ne 0 -or
@@ -68,12 +70,14 @@ foreach($phase in 'food-drinks','food-drinks-resume'){
   $healing='item replace entity @s hotbar.0 with minecraft:potion[potion_contents={potion:"minecraft:healing"}]'
   $speed='item replace entity @s hotbar.1 with minecraft:potion[potion_contents={potion:"minecraft:swiftness"}]'
   $commands=@('gamerule naturalRegeneration false','gamemode survival',$healing,$speed,
-      'item replace entity @s hotbar.2 with minecraft:milk_bucket','damage @s 8 minecraft:generic',$speed.Replace('hotbar.1','hotbar.0'),$healing)
+      'item replace entity @s hotbar.2 with minecraft:milk_bucket',$healing.Replace('hotbar.0','weapon.offhand'),
+      'damage @s 8 minecraft:generic',$speed.Replace('hotbar.1','hotbar.0'),$healing,'item replace entity @s hotbar.3 with minecraft:wooden_sword')
   if(($f.commands -join '|') -cne ($commands -join '|') -or $f.damage_after_observed_server_ticks -lt 61 -or
-     $f.drink_checks.Count -ne 5 -or $use.starts -ne 5 -or $use.drink_starts -ne 5 -or
-     $use.server_consumptions -ne 3 -or $use.interruptions -lt 2 -or $use.preserved_ticks -lt 60){throw 'Drink setup or use count differs.'}
+     $f.drink_checks.Count -ne 7 -or $use.starts -ne 7 -or $use.drink_starts -ne 7 -or $use.main_hand_only -or
+     $use.offhand_starts -ne 2 -or $use.offhand_interruptions -lt 1 -or $use.offhand_server_consumptions -ne 1 -or
+     $use.server_consumptions -ne 4 -or $use.interruptions -lt 3 -or $use.preserved_ticks -lt 60){throw 'Drink setup or use count differs.'}
   Assert-DrinkState $f.baseline 0
-  for($i=0;$i -lt 5;$i++){
+  for($i=0;$i -lt 7;$i++){
    $check=$f.drink_checks[$i];Assert-DrinkState $check $i
    if($check.player_id -cne $f.final_state.player_id -or $check.ticks -lt 46){throw "Missing stable drink observation at step $i."}
   }

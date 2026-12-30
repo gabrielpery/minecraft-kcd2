@@ -74,7 +74,9 @@ if($v.kind -cne 'minecome_gameplay_kcd_session_v1' -or !$v.trading_check -or $v.
 }
 if($m.Hud.Begin.run -cne $s.run -or $m.Hud.Terminal.run -cne $s.run -or !$m.Hud.Terminal.restored -or
    !$m.Hud.Terminal.timers_cancelled){throw 'Native HUD lease or restoration differs.'}
-foreach($clip in 'Stats','QAMWeapon','QAMFood'){
+$ownedClips=@('Stats','QAMWeapon','QAMFood')
+if($native.PSObject.Properties['hide_native_crosshair'] -and $native.hide_native_crosshair){$ownedClips+='Cursor'}
+foreach($clip in $ownedClips){
  $before=@($m.Hud.Begin.clips | Where-Object clip -CEQ $clip)
  $after=@($m.Hud.Terminal.clips | Where-Object clip -CEQ $clip)
  if($before.Count -ne 1 -or $after.Count -ne 1 -or !$before[0].hidden -or $before[0].current_visible -or

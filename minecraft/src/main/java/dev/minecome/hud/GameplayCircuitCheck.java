@@ -84,13 +84,18 @@ final class GameplayCircuitCheck {
         var states=blocks.ownedBlockStates(c);
         var hit=blocks.hoveredBlock(c,aim);
         var hovered=hit==null?null:hit.getBlockPos();
+        // This check will build a second full cube on the near vertical
+        // face. Leave a complete empty cell around the player even when
+        // the terrain rises after a previous trip. Use the real eye ray.
+        boolean room=aim.terrainHit()&&aim.direction().z<=-.65&&aim.direction().y<=-.3&&
+                aim.obstructionDistance()*-aim.direction().z>=2.25;
         switch(stage){
             case 0 -> {
-                if(!aim.terrainHit()||aim.direction().z>-.65||aim.direction().y>-.3)return false;
+                if(!room)return false;
                 if(blocks.ownedCount()!=0)throw new IOException("Circuit requires a fresh world");
                 supply(c,ui,movement,"redstone_lamp");
             }
-            case 1 -> {if(holding(c,Items.REDSTONE_LAMP)&&aim.terrainHit())click(c,blocks,1);}
+            case 1 -> {if(holding(c,Items.REDSTONE_LAMP)&&room)click(c,blocks,1);}
             case 2 -> {
                 if(states.size()!=1)return false;
                 if(lamp==null){

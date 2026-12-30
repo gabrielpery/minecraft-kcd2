@@ -39,6 +39,35 @@ function Send-TestCommand([string]$Name){
     Invoke-MineComeToolsRequest -PathAndQuery "/api/$Name" -Port $port -GameplayConnection $connection -TimeoutMilliseconds 2500
 }
 try{
+    # Model a delayed cancellation timer. The connection owner must not
+    # wait for a scheduler callback or consume a response after expiry.
+    foreach($part in 'Headers','Stream','Read'){
+        $cancel=[Threading.CancellationTokenSource]::new(5000)
+        $time=[Diagnostics.Stopwatch]::StartNew()
+        $pending=switch($part){
+            'Headers' {[Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()}
+            'Stream'  {[Threading.Tasks.TaskCompletionSource[IO.Stream]]::new()}
+            'Read'    {[Threading.Tasks.TaskCompletionSource[int]]::new()}
+        }
+        $method='Await'+$part
+        $expired=$false
+        try{$null=$connection.$method($pending.Task,$cancel,([Environment]::TickCount64+12))}
+        catch [OperationCanceledException]{$expired=$cancel.IsCancellationRequested}
+        finally{$cancel.Dispose()}
+        if(!$expired -or $time.ElapsedMilliseconds -ge 1000){throw "IO deadline relied on delayed cancellation for $part."}
+        if($part -eq 'Headers'){
+            $late=[Net.Http.HttpResponseMessage]::new()
+            $late.Content=[Net.Http.StringContent]::new('late')
+            $pending.SetResult($late)
+            $closed=$false
+            try{$null=$late.Content.ReadAsStringAsync().GetAwaiter().GetResult()}catch [ObjectDisposedException]{$closed=$true}
+            if(!$closed){throw 'Late headers were left readable.'}
+        }elseif($part -eq 'Stream'){
+            $late=[IO.MemoryStream]::new()
+            $pending.SetResult($late)
+            if($late.CanRead){throw 'Late body was left readable.'}
+        }else{$pending.SetResult(2)}
+    }
     if((Send-TestCommand one).Body -cne 'ok' -or (Send-TestCommand two).Body -cne 'ok' -or $connection.Connections -ne 1){throw 'Connection was not reused.'}
     $failed=$false
     try{Send-TestCommand drop}catch{$failed=$true}

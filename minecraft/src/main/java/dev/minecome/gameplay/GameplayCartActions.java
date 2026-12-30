@@ -49,9 +49,8 @@ public final class GameplayCartActions {
                 box.intersects(p.getBoundingBox())||!world.isSpaceEmpty(box)||
                 !world.getEntitiesByClass(AbstractMinecartEntity.class,box,Entity::isAlive).isEmpty())
             return refuse("cart_no_room");
-        var result=c.interactionManager.interactBlock(p,Hand.MAIN_HAND,hit);
+        var result=GameplayItemUse.interactBlock(c,Hand.MAIN_HAND,hit);
         if(!result.isAccepted())return refuse("cart_not_accepted");
-        if(result.shouldSwingHand())p.swingHand(Hand.MAIN_HAND);
         placements++;last="placed";return true;
     }
     boolean interact(MinecraftClient c,Entity cart,boolean attack){

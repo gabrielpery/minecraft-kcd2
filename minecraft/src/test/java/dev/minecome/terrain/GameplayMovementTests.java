@@ -177,6 +177,15 @@ public final class GameplayMovementTests {
             twice.close();
         }
         pairedDirections(now);
+        for(int code:new int[]{'W','A','S','D',0x10,0x11,0x20}){
+            var held=new GameplayMovementKeys(true);held.authority(now,true);
+            check(held.event(1,code,now,true),"start before focus change");
+            held.forgetPhysicalState();held.authority(now+1,true);held.tick(now+1);
+            check(!held.down(code,now+1),"no held input on focus return");
+            check(held.event(1,code,now+2,true),"first fresh press after lost key-up");
+            held.close();held.forgetPhysicalState();held.authority(now+3,true);
+            check(!held.event(1,code,now+3,true),"focus change cannot reopen closed controls");
+        }
         var flyingKeys=new GameplayMovementKeys(true);flyingKeys.authority(now,true);
         flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);flyingKeys.event(1,0x20,now,true);flyingKeys.event(2,0x20,now,true);
         for(boolean expected:new boolean[]{true,false,true,false}){flyingKeys.authority(now,true);flyingKeys.tick(now);check(flyingKeys.down(0x20,now)==expected,"batched double tap reaches four distinct vanilla ticks");now+=50_000_000;}

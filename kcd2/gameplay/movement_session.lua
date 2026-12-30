@@ -55,11 +55,16 @@ end
 -- supplies independent mouse look. Preserve the bounded local eye offset
 -- observed at Begin, rotated by live yaw and translated by actual native feet;
 -- never use a guest-requested position or the overridden camera as the eye.
-local function posed_eye(p)return p and p.eye_height and math.abs(p.eye_height-1.62)>.0001 end
+local function posed_eye(p)return p and p.eye_height and (p.standing_eye or math.abs(p.eye_height-1.62)>.0001) end
 local function same_eye(a,b)return math.abs((a or 1.62)-(b or 1.62))<=.0001 end
 local function camera_eye(s,p)
- if p and p.allow_perspective and posed_eye(p) then return plus(s.position,{x=0,y=0,z=p.eye_height}) end
- if not p or not p.allow_perspective or not (p.camera_owned or p.requested_mode~=0 or p.extended_look) then return copy(s.head_position) end
+ local override=p and (p.camera_owned or p.requested_mode~=0 or p.extended_look)
+ -- A steep pitch can already own the camera before the first guest pose.
+ -- A low calibration only affects that override; it cannot acquire one.
+ if p and p.allow_perspective and (posed_eye(p) or override and p.low_calibration and p.eye_height) then
+  return vector(s.position) and plus(s.position,{x=0,y=0,z=p.eye_height}) or nil
+ end
+ if not override or not p.allow_perspective then return copy(s.head_position) end
  local forward,right=horizontal_basis(s.head_direction);local offset=p.head_offset
  if not forward or not vector(offset) or not vector(s.position) then return nil end
  local eye=plus(s.position,plus(scale(right,offset.x),plus(scale(forward,offset.y),{x=0,y=0,z=offset.z})))
@@ -485,12 +490,38 @@ function MineCome.GameplayCameraGeometry(run,generation,index,total,ox,oy,oz,com
  if index==total then p.camera_geometry=stage;p.camera_geometry_pending=nil end
  return true,index==total and 'committed' or 'staged'
 end
+-- In 6624da59 and 7c0e6946 KCD settled to a 1.14 m eye after flight,
+-- including across a new Begin. Confirm this with the unowned native
+-- camera and head at rest. A bob, stale head, mount or missing guest
+-- height must not trigger a camera takeover. Once confirmed, keep using
+-- the normal posed-camera path until cleanup: GetHeadPos can freeze while
+-- the camera is owned, so it cannot safely tell us when to switch back.
+local function low_native_head(s,p)
+ local h,v=s.head_position,s.position
+ return vector(h) and h.z-v.z>=1 and h.z-v.z<1.27 and (h.x-v.x)^2+(h.y-v.y)^2<=.25^2
+  and math.abs(s.velocity.z)<=.2 and restored(s,p)
+end
+local function check_standing_eye(p,s,t)
+ if p.standing_eye or not p.flight or not p.allow_perspective then return end
+ local a,v=p.latest,s.position
+ if p.camera_owned or p.requested_mode~=0 or not p.eye_height or not same_eye(p.eye_height,1.62)
+    or not a or not a.stationary or a.gliding or a.falling or a.riptide or p.last_mount or p.lifecycle
+    or p.resume_head or p.drop_path or not low_native_head(s,p) or distance(v,a.target)>.01 then
+  p.low_head=nil;return
+ end
+ local witness=p.low_head
+ if not witness or t-witness.at>.2 or distance(v,witness.feet)>.01 then
+  p.low_head={at=t,feet=copy(v)}
+ elseif t-witness.at>=.05 then
+  p.standing_eye=true;p.low_head=nil
+ end
+end
 -- A mode is acknowledged only from System's actual camera readback. The eye
 -- and natural look belong to that exact submitted view, never a later head pose.
-local function admit_view(p,s)
+local function admit_view(p,s,read_only)
  if not p.allow_perspective then return s end
  if not p.camera_owned then
-  if posed_eye(p) then return nil end
+  if posed_eye(p) or p.low_head then return nil end
   s.perspective=0;s.eye=copy(s.camera);s.forward=unit(s.forward);s.aim_direction=copy(s.forward);s.camera_forward=copy(s.forward);s.camera_up=copy(s.up);return s
  end
  if p.camera_releasing then return nil end
@@ -501,12 +532,14 @@ local function admit_view(p,s)
  -- never combine its camera with the newest (different) head/eye/mode.
  local history=p.camera_requests or {}
  for i=#history,1,-1 do local candidate=history[i]
-  if same_eye(candidate.eye_height,p.eye_height) and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=.03 and distance(actual,candidate.direction)<=.01
+  if not (p.low_calibration and p.eye_height and not candidate.eye_height) and same_eye(candidate.eye_height,p.eye_height)
+   and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=.03 and distance(actual,candidate.direction)<=.01
    and (math.abs(actual.z)<.99 or distance(s.up,candidate.up)<=.02) then r=candidate;break end
  end
  if not r then return nil end
  s.camera_forward=unit(s.forward);s.camera_up=copy(s.up);s.eye=copy(r.eye);s.aim_direction=copy(s.camera_forward);s.perspective=r.mode
- s.forward=copy(r.forward);s.up=copy(r.up);p.unacked_since=nil
+ s.forward=copy(r.forward);s.up=copy(r.up)
+ if not read_only then p.unacked_since=nil end
  return s
 end
 local function sample_view(p,s,request)
@@ -596,6 +629,7 @@ function MineCome.GameplayMovementBegin(run,duration_ms,minx,maxx,miny,maxy,minz
   local forward,right=horizontal_basis(s.head_direction);if not forward then return false,'perspective_api_unavailable' end
   local delta={x=s.head_position.x-s.position.x,y=s.head_position.y-s.position.y,z=s.head_position.z-s.position.z}
   p.head_offset={x=dot(delta,right),y=dot(delta,forward),z=delta.z}
+  p.low_calibration=flight==true and low_native_head(s,p)
   p.draw_body,p.slot_valid,p.slot_character,p.is_hidden=field(s.entity,'DrawSlot'),field(s.entity,'IsSlotValid'),field(s.entity,'IsSlotCharacter'),field(s.entity,'IsHidden')
   if type(p.draw_body)~='function' or type(p.slot_valid)~='function' or type(p.slot_character)~='function' or type(p.is_hidden)~='function' or not body_valid(p) then return false,'body_slot_unavailable' end
  end
@@ -1006,6 +1040,13 @@ end
 function MineCome.GameplayMovementCombatView(run)
  local p=state.active;if not token(run) or not p or p.run~=run or p.stopping or not p.allow_perspective then return nil end
  local s=snapshot();if safe(s,p) then return nil end
+ if p.low_head then return nil end
+ if p.standing_eye or p.low_calibration and p.camera_owned and p.eye_height then
+  if not p.eye_height or not p.camera_owned then return nil end
+  local view=admit_view(p,s,true)
+  if not view or view.perspective~=p.requested_mode then return nil end
+  return {origin=copy(view.eye),direction=copy(view.forward),entity=s.entity,id=s.id}
+ end
  local direction=play_direction(p,s.head_direction);if not direction then return nil end
  return {origin=copy(camera_eye(s,p)),direction=copy(direction),entity=s.entity,id=s.id}
 end
@@ -1079,6 +1120,7 @@ function MineCome_GameplayMovementTick(data)
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
+ check_standing_eye(p,s,t)
  -- A separate request can arrive immediately after the first write.
  -- Retain one pre-write observation for this interval only.
  p.step_readback=nil

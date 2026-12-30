@@ -15,6 +15,8 @@ public final class HudInputProtocol {
         public String mutex(){return "Local\\MineComeHudInputLock_"+run;}
         public String inputReadyName(){return "Local\\MineComeHudInputReady_"+run;}
     }
+    /** Play-only lifecycle edges. Zero drops all controls, one permits fresh edges. */
+    public static final int FOCUS=12;
     public record Event(long sequence,long capturedUtcMs,int kind,int code,float x,float y,int value) {}
     /** KCD render basis only. No input sequence, aim, position or gameplay authority. */
     public record Orientation(long capturedUtcMs,double fx,double fy,double fz,double ux,double uy,double uz) {
@@ -53,11 +55,11 @@ public final class HudInputProtocol {
     }
     public static void validateEvent(Event e,long now,boolean fresh,boolean movement,boolean blocks,boolean chat) {
         if(chat&&(!movement||!blocks))throw new IllegalArgumentException("Chat requires gameplay world controls");
-        if(e.sequence()<=0 || e.capturedUtcMs()<=0 || e.kind()<1 || e.kind()>(chat?11:blocks?8:6) || !Float.isFinite(e.x()) || !Float.isFinite(e.y()) || e.x()<0 || e.x()>1 || e.y()<0 || e.y()>1)
+        if(e.sequence()<=0 || e.capturedUtcMs()<=0 || e.kind()<1 || e.kind()>(chat?FOCUS:blocks?8:6) || !Float.isFinite(e.x()) || !Float.isFinite(e.y()) || e.x()<0 || e.x()>1 || e.y()<0 || e.y()>1)
             throw new IllegalArgumentException("Invalid input record");
         if(fresh && (e.capturedUtcMs()<now-250 || e.capturedUtcMs()>now+100))throw new IllegalArgumentException("Stale/future input event");
         if(e.kind()<=2) {
-            if(!((e.code()>=0x31 && e.code()<=0x39) || e.code()==0x45 || e.code()==0x1b || (movement && HudMovementKeys.movement(e.code())) || (chat&&(GameplayChatInput.opens(e.code())||e.code()==0x10||e.code()==0x11||e.code()==0x74||GameplayItemKeys.handles(e.code())))) || e.x()!=0 || e.y()!=0 || e.value()!=0)
+            if(!((e.code()>=0x31 && e.code()<=0x39) || e.code()==0x45 || e.code()==0x1b || (movement && HudMovementKeys.movement(e.code())) || (chat&&(GameplayChatInput.opens(e.code())||e.code()==0x10||e.code()==0x11||e.code()==0x70||e.code()==0x74||GameplayItemKeys.handles(e.code())))) || e.x()!=0 || e.y()!=0 || e.value()!=0)
                 throw new IllegalArgumentException("Invalid input key");
         }else if(e.kind()==3) {
             if(e.code()!=0 || e.value()!=0)throw new IllegalArgumentException("Invalid pointer move");
@@ -65,6 +67,8 @@ public final class HudInputProtocol {
             if(e.code()<0 || e.code()>1 || e.value()!=0)throw new IllegalArgumentException("Invalid pointer button");
         }else if(e.kind()==9){
             if(!chat||!GameplayChatInput.scalar(e.code())||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid chat text scalar");
+        }else if(e.kind()==FOCUS){
+            if(!chat||e.code()<0||e.code()>1||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid focus change");
         }else if(e.kind()>=10){
             if(!chat||!GameplayChatInput.editKey(e.code())||e.x()!=0||e.y()!=0||e.value()!=0)throw new IllegalArgumentException("Invalid chat edit key");
         }else if(e.kind()>=7){

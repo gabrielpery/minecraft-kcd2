@@ -1134,7 +1134,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $Shared['StrideCommand']=$body
         $Shared['StrideEarly']=$Exchange.Counters().published
     }
-    if($GameplayConnection -and !$body.Contains('GameplayMovementSample(')){
+    if($GameplayConnection -and !$body.Contains('GameplayMovementSample(') -and
+       ($body.Contains('GameplayProjectileTrace(') -or $body.Contains('GameplayProjectileImpact('))){
+        if($TimeoutMilliseconds -ne 150 -or $AfterDispatch -or ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){
+            throw 'Unpaired projectile request contract differs.'
+        }
+        $Shared['UnpairedProjectile']=$true
+    }elseif($GameplayConnection -and !$body.Contains('GameplayMovementSample(')){
         if($TimeoutMilliseconds -ne 150 -or ($AfterDispatch -and (!$Exchange -or !$pendingViewRequest -or $pendingViewRequest.Receipt)) -or !$body.Contains('GameplayMovementPose(') -or
            ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){throw 'Unpaired pose request contract differs.'}
         $Shared['UnpairedCommand']=$body
@@ -1230,7 +1236,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         # line for the worker to recover when it calls End.
         if($body.Contains('GameplayMovementEnd')){return}
         if($body.Contains('GameplayHudBegin')){
-            $clips=@('Stats','QAMWeapon','QAMFood')|ForEach-Object {
+            $clips=@('Stats','QAMWeapon','QAMFood','Cursor')|ForEach-Object {
                 @{clip=$_;original_visible=$true;current_visible=$false;hidden=$true}
             }
             $lease=@{schema=1;run=$Identity.Run;backend='ui_movieclip';element='hud';instance=0;clip='Stats';
@@ -1866,6 +1872,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 Require (@($commands|Where-Object {$_ -match 'GameplayProjectileTrace'}).Count -eq 1 -and $s.Combat.Projectiles.Timing.Count -eq 1) 'Urgent projectile was dispatched or counted more than once.'
                 Require ($s.Combat.CleanupComplete -and $s.Combat.Projectiles.CleanupComplete -and -not $s.Combat.Projectiles.Pending) 'Urgent projectile did not retain combat/worker cleanup.'
                 $directShot=$case.ContainsKey('DirectProjectile')
+                Require ($s.ViewTiming.ProjectileSetupMs -ge 0 -and $s.ViewTiming.UnpairedProjectileRequests -eq [int]$directShot -and
+                    $shared.ContainsKey('UnpairedProjectile') -eq $directShot) 'Projectile setup or connection reuse differs.'
                 Require ($s.Combat.Projectiles.DirectReplies -eq [int]$directShot -and $s.Combat.Projectiles.LogReplies -eq [int](!$directShot)) 'Projectile used the wrong reply path.'
                 if($directShot){Require (@($commands|Where-Object {$_ -match "GameplayMovementViewChannel.*',true\)"}).Count -eq 1) 'Direct combat channel not selected.'}
                 Write-Output ('HOST_PROJECTILE camera_ack_delay_ms=180 direct='+$directShot+' request_receipt_ms='+($shotReply.utc_ms-$shotReply.request_utc_ms))

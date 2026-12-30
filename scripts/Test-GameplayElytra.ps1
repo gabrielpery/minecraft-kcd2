@@ -29,7 +29,7 @@ try{
   $guestDirectory=Join-Path $directory $phase
   $verificationFile=Join-Path $guestDirectory 'verification.json'
  }else{
-  $launchArguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;Flight=$true;GroundPatchFile=$patch}
+  $launchArguments=@{JavaHome=$JavaHome;InstanceDirectory=$instance;EvidenceDirectory=(Join-Path $directory $phase);FixturePhase=$phase;Flight=$true;Hands=(!$Persistence);GroundPatchFile=$patch}
   if($ReceiverPath){$launchArguments.ReceiverPath=$ReceiverPath}
   $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @launchArguments | ForEach-Object {if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}})
   if($result.Count -ne 1){throw 'Missing Elytra guest result.'}
@@ -50,6 +50,14 @@ try{
   $f.game_mode -cne 'survival' -or -not $session.flight_enabled){throw 'Elytra fixture scope/state differs.'}
  if(-not $Persistence){
  $loadout=if($Offhand){'/item replace entity @s weapon.mainhand with minecraft:iron_sword|/item replace entity @s weapon.offhand with minecraft:firework_rocket 3'}else{'/item replace entity @s weapon.mainhand with minecraft:firework_rocket 3'}
+ if(!$verifyOnly -or $f.PSObject.Properties['rocket_swing_frames']){
+    $expectedHand=if($Offhand){'OFF_HAND'}else{'MAIN_HAND'}
+    if(!$session.hands_enabled -or $f.rocket_swing_hand -cne $expectedHand -or $f.rocket_swing_frames -lt 1 -or
+       $f.rocket_swing_frames -gt $session.hand_render_passes -or $f.rocket_swing_progress -le 0 -or
+       $f.rocket_swing_progress -ge 1 -or $session.blocks.rocket_use.accepted -ne 1){
+        throw 'Expected one boost and an animated firework in the matching first-person hand.'
+    }
+ }
  if($Offhand){
     $rockets=$session.blocks.rocket_use
     if($rockets.offhand_uses -ne 1 -or $rockets.accepted -ne 1 -or !$rockets.controls_released -or

@@ -73,9 +73,8 @@ final class GameplayBoatActions {
         if(hit==null)return refuse("boat_requires_open_water");
         var approved=new Placement(ray,hit,c.player.getMainHandStack().copy());
         pending.set(approved);
-        var result=c.interactionManager.interactItem(c.player,Hand.MAIN_HAND);
+        var result=GameplayItemUse.interact(c,Hand.MAIN_HAND);
         if(!result.isAccepted()){pending.compareAndSet(approved,null);return refuse("boat_declined");}
-        if(result.shouldSwingHand())c.player.swingHand(Hand.MAIN_HAND);
         placements++;last="placed";return true;
     }
     BlockHitResult verify(GameplayBlocks blocks,GroundSurface surface,World world,PlayerEntity p){
