@@ -6,7 +6,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [switch]$PrepareDuringLoad,[switch]$RequireMemoryHeadroom,
  [switch]$ScriptedWorld,[string]$ResumeScriptedFrom,[string]$ResumeBackupDirectory,[ValidateRange(0,1024)][int]$TravelMetres=0,
  [switch]$TridentCheck,[switch]$Survival,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
  [string]$RocketFixtureRun)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
@@ -28,6 +28,7 @@ if($TntChainSize){
  $TntCheck=$true;$Combat=$true;$InitialTerrainRadius=1
 }
 if($TntCombatCheck){$TntCheck=$true;$Combat=$true;$InitialTerrainRadius=1}
+if($ShieldGuard -and (!$IncomingCombatCheck -or $IncomingWeapon -cnotin @('bow','crossbow'))){throw 'ShieldGuard requires an incoming bow or crossbow check.'}
 if($IncomingCombatCheck){$InitialTerrainRadius=1}
 elseif($IncomingWeapon -cne 'unarmed'){throw 'IncomingWeapon requires IncomingCombatCheck.'}
 if($RespawnCheck){$InitialTerrainRadius=1}
@@ -271,6 +272,7 @@ try{
  if($CombatCheck){$arguments+='-CombatCheck'};if($ProjectileCheck){$arguments+='-ProjectileCheck'};if($CrossbowCheck){$arguments+='-CrossbowCheck'}
  if($TridentCheck){$arguments+='-NativeTridentCheck'}
  if($IncomingCombatCheck){$arguments+=@('-IncomingCombatCheck','-IncomingWeapon',$IncomingWeapon)}
+ if($ShieldGuard){$arguments+='-ShieldGuard'}
  if($RespawnCheck){$arguments+='-RespawnCheck'}
  if($TntCheck){$arguments+='-TntCheck'}
  if($TntChainSize){$arguments+=@('-TntChainSize',[string]$TntChainSize)}

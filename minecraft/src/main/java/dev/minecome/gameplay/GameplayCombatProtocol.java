@@ -15,7 +15,27 @@ public final class GameplayCombatProtocol {
     static final int MAX_ACTOR_TOKEN=10_000_000;
     public record Point(double x,double y,double z){}
     public record Actor(int token,double x,double y,double z,float width,float height,double health,double maxHealth,boolean alive){}
-    public record Hurt(long seq,int attackerToken,float damage,long sourceUtc,String kind){}
+    /** Keep the original KCD vector in the immutable replay identity. It is
+     * a direction of travel, never a location or a requested damage amount. */
+    public record Hurt(long seq,int attackerToken,float damage,long sourceUtc,String kind,Point impactVelocity){
+        public Hurt(long seq,int attackerToken,float damage,long sourceUtc,String kind){
+            this(seq,attackerToken,damage,sourceUtc,kind,null);
+        }
+        public Hurt{
+            if(impactVelocity!=null&&(!"projectile".equals(kind)||!bounded(impactVelocity.x())||
+                    !bounded(impactVelocity.y())||!bounded(impactVelocity.z())||squared(impactVelocity)<=1e-12))
+                throw new IllegalArgumentException("Invalid incoming projectile velocity");
+        }
+        private static boolean bounded(double n){return Double.isFinite(n)&&Math.abs(n)<=1_000_000;}
+        private static double squared(Point p){return p.x()*p.x()+p.y()*p.y()+p.z()*p.z();}
+        public Point travelDirection(){
+            var p=impactVelocity;
+            if(p==null)return null;
+            // Host east, north, up -> Minecraft east, up, south.
+            double n=Math.sqrt(squared(p));
+            return new Point(p.x()/n,p.z()/n,-p.y()/n);
+        }
+    }
     public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck){
         public boolean fresh(long now){return now>=utc-50&&now-utc<=500;}
     }
@@ -41,10 +61,23 @@ public final class GameplayCombatProtocol {
                 actors.add(new Actor(token,x,y,z,width,height,health,maximum,alive));
             }
             var hurts=new ArrayList<Hurt>();long previous=0;
-            for(var value:array(root,"hurts",32)){var h=value.getAsJsonObject();keys(h,Set.of("seq","attacker_token","damage","kind","source_utc_ms"));long number=integer(h,"seq",1,10_000_000);
+            for(var value:array(root,"hurts",32)){
+                var h=value.getAsJsonObject();
+                boolean motion=h.has("impact_velocity");
+                keys(h,motion?Set.of("seq","attacker_token","damage","kind","source_utc_ms","impact_velocity"):
+                        Set.of("seq","attacker_token","damage","kind","source_utc_ms"));
+                long number=integer(h,"seq",1,10_000_000);
                 String kind=string(h,"kind");if(number<=previous||!Set.of("melee","projectile").contains(kind))throw new IOException("Invalid combat damage order/type");previous=number;
                 long sourceUtc=integer(h,"source_utc_ms",1,Long.MAX_VALUE);if(sourceUtc>utc&&sourceUtc-utc>50)throw new IOException("Combat damage source is in the future");
-                hurts.add(new Hurt(number,(int)integer(h,"attacker_token",1,MAX_ACTOR_TOKEN),(float)number(h,"damage",.001,1000),sourceUtc,kind));
+                Point velocity=null;
+                if(motion){
+                    if(!h.get("impact_velocity").isJsonObject())throw new IOException("Expected impact velocity");
+                    var v=h.getAsJsonObject("impact_velocity");
+                    keys(v,Set.of("x","y","z"));
+                    velocity=new Point(number(v,"x",-1e6,1e6),number(v,"y",-1e6,1e6),number(v,"z",-1e6,1e6));
+                }
+                hurts.add(new Hurt(number,(int)integer(h,"attacker_token",1,MAX_ACTOR_TOKEN),
+                        (float)number(h,"damage",.001,1000),sourceUtc,kind,velocity));
             }
             return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}

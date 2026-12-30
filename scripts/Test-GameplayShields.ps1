@@ -40,36 +40,61 @@ if($s.kind -cne 'minecome_gameplay_session_v1' -or $s.failure -or -not $s.world_
    $f.live_kcd_verified -or $f.position_writes_used -or $f.direct_health_inventory_entity_writes -or $f.world_id -cne $s.world_id){
  throw 'Shield world, scripted scope or guest exit differs.'
 }
+$directional=$f.PSObject.Properties['directional_shield']
+if($directional){
+ if($f.directional_shield -isnot [bool] -or -not $f.directional_shield){throw 'Invalid directional shield marker.'}
+ $health=@(20,20,20,20,12,10,10,2)
+ $arrowIndices=@(1,2,3,5);$blockedIndices=@(0,1,2,5);$rearActors=@(1,4,5);$directed=@(1,3,5)
+ $damage=@(8,8,8,8,2,8,8);$offWear=@(0,0,9,9,9,0,0)
+}else{
+ if(-not $VerifyEvidenceDirectory){throw 'New shield checks require in-flight direction coverage.'}
+ $health=@(20,20,20,20,12,12,4)
+ $arrowIndices=@(1,2,4);$blockedIndices=@(0,1,2,4);$rearActors=@(3);$directed=@()
+ $damage=@(8,8,8,8,8,8);$offWear=@(0,0,9,9,0,0)
+}
+$count=$damage.Count;$arrows=$arrowIndices.Count
 if($m.failure -or -not $m.cleanup_complete -or -not $m.controls_released -or $m.patch_run -cne $terrain.run -or
    $m.patch_sha256 -cne (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -or
    $b.failure -or $b.pending -or -not $b.cleanup_complete -or -not $b.controls_released -or $b.owned_count -ne 0 -or
    ($c.PSObject.Properties['failure'] -and $c.failure) -or -not $c.cleanup_complete -or $c.pending -or
-   $c.outgoing_hits -ne 0 -or $c.attacks_dispatched -ne 0 -or $c.hit_ack -ne 0 -or $c.hurt_ack -ne 6 -or
-   $c.incoming_hurts -ne 6 -or $c.incoming_receipts.Count -ne 6 -or $c.incoming_pending -ne 0 -or
-   $c.incoming_arrow_adapters_created -ne 3 -or $c.incoming_arrow_adapters_removed -ne 3 -or $c.incoming_arrow_adapters_active -ne 0){
+   $c.outgoing_hits -ne 0 -or $c.attacks_dispatched -ne 0 -or $c.hit_ack -ne 0 -or $c.hurt_ack -ne $count -or
+   $c.incoming_hurts -ne $count -or $c.incoming_receipts.Count -ne $count -or $c.incoming_pending -ne 0 -or
+   $c.incoming_arrow_adapters_created -ne $arrows -or $c.incoming_arrow_adapters_removed -ne $arrows -or $c.incoming_arrow_adapters_active -ne 0){
  throw 'Shield combat queue, terrain or ownership differs.'
 }
 if(-not $h.controls_released -or $h.starts -ne 3 -or $h.offhand_starts -ne 2 -or $h.preserved_ticks -lt 20 -or
    $h.rejected -ne 0 -or -not $f.inventory_lowered_shield -or -not $f.attack_suppressed -or -not $f.shield_broke -or
-   $f.shield_hits.Count -ne 6 -or $f.final_state.using -or $f.final_state.blocking -or $f.final_state.health -ne 4 -or
+   $f.shield_hits.Count -ne $count -or $f.final_state.using -or $f.final_state.blocking -or $f.final_state.health -ne $health[-1] -or
    $f.final_state.offhand -cne 'minecraft:air' -or $f.final_state.held -cne 'minecraft:diamond_sword'){
  throw 'Shield hold, release, inventory, attack suppression or breakage differs.'
 }
-$health=@(20,20,20,20,12,12,4)
-for($i=0;$i -lt 6;$i++){
+for($i=0;$i -lt $count;$i++){
  $hit=$c.incoming_receipts[$i];$state=$f.shield_hits[$i]
- $arrow=$i -in 1,2,4;$blocked=$i -in 0,1,2,4
+ $arrow=$i -in $arrowIndices;$blocked=$i -in $blockedIndices;$raised=$i -lt ($count-2)
  $type=if($arrow){'minecraft:arrow'}else{'minecraft:mob_attack'}
  $kind=if($arrow){'projectile'}else{'melee'}
  $result=if($blocked){'blocked'}else{'damaged'}
- if($hit.seq -ne ($i+1) -or $hit.attacker_token -ne 1 -or $hit.requested_damage -ne 8 -or $hit.result -cne $result -or
-    $hit.blocked_damage -ne (8*[int]$blocked) -or $hit.health_before -ne $health[$i] -or $hit.health_after -ne $health[$i+1] -or
+ if($hit.seq -ne ($i+1) -or $hit.attacker_token -ne 1 -or $hit.requested_damage -ne $damage[$i] -or $hit.result -cne $result -or
+    $hit.blocked_damage -ne ($damage[$i]*[int]$blocked) -or $hit.health_before -ne $health[$i] -or $hit.health_after -ne $health[$i+1] -or
     $hit.life -ne 0 -or $hit.kind -cne $kind -or $hit.damage_type -cne $type -or $hit.projectile_tag -ne $arrow -or
     $hit.source_utc_ms -le 0 -or $hit.applied_utc_ms -lt ($hit.source_utc_ms-50) -or $state.seq -ne ($i+1) -or
     $state.mode -cne 'survival' -or $state.armor -ne 0 -or $state.health -ne $health[$i+1] -or
-    $state.facing_attacker -ne ($i -ne 3) -or $state.blocking -ne ($i -lt 4) -or $state.using -ne ($i -lt 4) -or
-    $state.held_damage -ne @(9,18,0,0,0,0)[$i] -or $state.offhand_damage -ne @(0,0,9,9,0,0)[$i]){
+    $state.facing_attacker -ne ($i -notin $rearActors) -or $state.blocking -ne $raised -or $state.using -ne $raised -or
+    $state.held_damage -ne @(9,18,0,0,0,0,0)[$i] -or $state.offhand_damage -ne $offWear[$i]){
   throw "Vanilla shield or damage evidence differs at hit $($i+1)."
+ }
+ if($i -in $directed){
+  $path=$hit.incoming_direction;$change=$hit.velocity_change
+  $nx=if($blocked){-40.0}else{40.0};$norm=[math]::Sqrt(1609)
+  foreach($v in @($path,$change)){
+   foreach($n in @($v.x,$v.y,$v.z)){if($n -isnot [ValueType] -or $n -is [bool] -or -not [double]::IsFinite($n)){throw 'Invalid arrow vector.'}}
+  }
+  if([math]::Abs($path.x-$nx/$norm) -gt 1e-6 -or [math]::Abs($path.y+3/$norm) -gt 1e-6 -or
+     [math]::Abs($path.z) -gt 1e-6 -or ($nx*$change.x -le 0)){
+   throw "Incoming shot direction or rear knockback differs at hit $($i+1)."
+  }
+ }elseif($hit.PSObject.Properties['incoming_direction'] -or $hit.PSObject.Properties['velocity_change']){
+  throw 'Impact motion invented for melee or legacy arrow.'
  }
 }
 if(($f.images.stage -join '|') -cne 'shield-main|shield-off'){throw 'Both shield captures are required.'}

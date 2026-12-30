@@ -3,7 +3,7 @@
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,
  [Parameter(ParameterSetName='Live')][string]$InstanceDirectory,[Parameter(ParameterSetName='Live')][string]$GroundPatchFile,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
- [ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',
+ [ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ShieldGuard,
  [string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native incoming combat check failed: $code"};return}
@@ -11,6 +11,7 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
+ if($ShieldGuard -and $IncomingWeapon -cnotin @('bow','crossbow')){throw 'ShieldGuard requires an incoming bow or crossbow check.'}
  . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
  . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
  . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
@@ -24,7 +25,7 @@ else{
   if($capture.Count -ne 1){throw 'Incoming combat requires one actual terrain capture.'};$GroundPatchFile=$capture[0].GroundPatchFile
  }
  # The session owns readiness, hostile NPC spawning/removal, and its finally cleanup.
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -IncomingCombatCheck -IncomingWeapon $IncomingWeapon -CombatFixtureRun $run | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -IncomingCombatCheck -IncomingWeapon $IncomingWeapon -ShieldGuard:$ShieldGuard -CombatFixtureRun $run | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -32,6 +33,47 @@ else{
 }
 function Read-IncomingProof([string]$Name){Get-Content -LiteralPath (Join-Path $saved $Name) -Raw|ConvertFrom-Json -Depth 48}
 function Assert-IncomingTrue($Value,[string]$Name){if($Value -isnot [bool] -or -not $Value){throw "Incoming verification missing: $Name"}}
+function Assert-IncomingVector($Vector,[string]$Name){
+ if($null -eq $Vector -or @($Vector.PSObject.Properties).Count -ne 3){throw "Malformed $Name"}
+ foreach($axis in @('x','y','z')){
+  $value=$Vector.$axis
+  if($value -isnot [ValueType] -or $value -is [bool] -or ![double]::IsFinite($value) -or [math]::Abs([double]$value) -gt 1e6){throw "Invalid $Name $axis"}
+ }
+}
+function Assert-IncomingGuard($Fixture,$Session,$Receipts){
+ $p=$Fixture.points;$use=$Session.blocks.shield_use
+ if(($p.stage -join '|') -cne 'before|guarded|lowered|armed_hit|after' -or $Receipts.Count -lt 2 -or
+    $Receipts[0].result -cne 'blocked' -or $Receipts[1].result -cne 'damaged' -or $Fixture.first_receipt.seq -ne 2 -or
+    $Receipts[0].vanilla_accepted -or $Receipts[0].blocked_damage -le 0 -or $Receipts[1].blocked_damage -ne 0 -or
+    $Receipts[0].source_utc_ms -lt $p[0].utc_ms-50 -or $Receipts[0].applied_utc_ms -gt $p[1].utc_ms -or
+    $Receipts[1].source_utc_ms -lt $p[2].utc_ms-50 -or $Receipts[1].applied_utc_ms -gt $p[3].utc_ms){
+  throw 'Expected a native shot against the raised shield, then real damage after release.'
+ }
+ if($use.starts -ne 1 -or $use.offhand_starts -ne 1 -or $use.rejected -ne 0 -or $use.interruptions -ne 0 -or
+    $use.preserved_ticks -lt 5 -or !$use.controls_released -or !$Session.blocks.controls_released -or
+    ($Fixture.commands -join '|') -cne 'difficulty normal|gamerule naturalRegeneration false|gamemode survival|item replace entity @s weapon.offhand with minecraft:shield|gamemode creative'){
+  throw 'Shield control, release or preparation changed.'
+ }
+ $amount=[single]$Receipts[0].requested_damage
+ $wear=if($amount -ge 3){1+[math]::Floor($amount)}else{0}
+ $tenths=[math]::Floor([single]($amount*10)+.5)
+ Assert-IncomingNear $Receipts[0].blocked_damage ($tenths/10.) 'independent vanilla shield statistic' .0001
+ for($j=0;$j -lt $p.Count;$j++){
+  $point=$p[$j];$raised=$j -lt 2
+  if($point.server_blocking -isnot [bool] -or $point.server_blocking -ne $raised -or $point.client_blocking -isnot [bool] -or
+     $point.client_blocking -ne $raised -or $point.server_shield_damage -ne $(if($j){$wear}else{0}) -or
+     $point.client_shield_damage -ne $point.server_shield_damage -or $point.blocked_tenths -ne $(if($j){$tenths}else{0}) -or
+     $point.screen -cne 'none' -or $point.mode -cne $(if($j -lt 4){'survival'}else{'creative'}) -or
+     ($j -gt 0 -and ($point.utc_ms -lt $p[$j-1].utc_ms -or $point.server_tick -lt $p[$j-1].server_tick))){
+   throw "Invalid guard state at $($point.stage)"
+  }
+  Assert-IncomingNear $point.client_health $point.server_health 'shield health agreement'
+  if($j -lt 3){Assert-IncomingNear $point.server_health 20 'shielded health'}
+ }
+ $facing=$p[1].server_forward;$shot=$Receipts[0].incoming_direction
+ Assert-IncomingVector $facing 'server guard facing'
+ if($shot.x*$facing.x+$shot.z*$facing.z -ge 0){throw 'Guard did not face the actual incoming shot.'}
+}
 function Assert-IncomingNear([double]$Actual,[double]$Expected,[string]$Name,[double]$Tolerance=.01){if(-not [double]::IsFinite($Actual) -or -not [double]::IsFinite($Expected) -or [Math]::Abs($Actual-$Expected) -gt $Tolerance){throw "Incoming verification differs: $Name ($Actual / $Expected)"}}
 function Assert-IncomingSourceClock($Source,[long]$OriginalUtcMs){
  if(-not $Source.PSObject.Properties['SourceClock']){throw 'Incoming original source clock proof missing.'}
@@ -66,6 +108,15 @@ if($f.kind -cne 'minecome_native_incoming_combat_fixture_v1' -or $f.result -cne 
 $weapon=if($f.PSObject.Properties['weapon']){[string]$f.weapon}else{'unarmed'}
 if($weapon -cnotin @('unarmed','sword','bow','crossbow')){throw 'Unsupported incoming fixture weapon.'}
 if($PSCmdlet.ParameterSetName -ceq 'Live' -and $weapon -cne $IncomingWeapon){throw 'Connected fixture ran a different weapon profile than requested.'}
+$directional=$null -ne $f.PSObject.Properties['shield_guard']
+if($directional -and $f.shield_guard -isnot [bool]){throw 'Invalid guard mode.'}
+$guard=$directional -and $f.shield_guard
+if(($guard -and $weapon -cnotin @('bow','crossbow')) -or ($ShieldGuard -and !$guard) -or
+   ($PSCmdlet.ParameterSetName -ceq 'Live' -and (!$directional -or $guard -ne [bool]$ShieldGuard))){throw 'Incoming shield profile differs.'}
+if($directional){
+ $copy=Read-IncomingProof 'gameplay-incoming-combat-fixture.json'
+ if(($copy|ConvertTo-Json -Depth 48 -Compress) -cne ($f|ConvertTo-Json -Depth 48 -Compress)){throw 'Final incoming fixture differs from session.'}
+}
 $armedWeapon=$weapon -cne 'unarmed';$minimumHits=if($armedWeapon){1}else{2};$nativeMode=if($armedWeapon){'hostile_'+$weapon}else{'hostile'}
 $expectedKind=if($weapon -cin @('bow','crossbow')){'projectile'}else{'melee'}
 if($armedWeapon){Assert-IncomingTrue $f.armed_native_hit_verified 'armed native hit'}
@@ -100,11 +151,13 @@ for($i=0;$i -lt $guestReceipts.Count;$i++){
  if($delta -gt 0){if($hurt.result -cne 'damaged' -or -not $hurt.vanilla_accepted){throw 'Actual native health loss lacks vanilla acceptance.'};$positive+=,$hurt}
  elseif($hurt.result -ceq 'damaged'){throw 'Vanilla damage receipt has no health loss.'}
  if($hurt.result -ceq 'creative'){$creative++;if($delta -ne 0 -or $hurt.vanilla_accepted){throw 'Creative immunity differed from vanilla outcome.'}}
+ elseif($guard -and $i -eq 0 -and $hurt.result -ceq 'blocked'){if($delta -ne 0){throw 'Guarded shot reduced health.'}}
  elseif($hurt.result -cnotin @('damaged','absorbed','vanilla_rejected')){throw 'Unexpected incoming hit result.'}
  $applied+=$delta;$previousHealth=[double]$hurt.health_after
 }
 if($c.incoming_creative_skipped -ne $creative){throw 'Creative receipt accounting differs.'}
 if($positive.Count -lt $minimumHits -or $f.positive_damage_receipts -lt $minimumHits -or $f.positive_damage_receipts -gt $positive.Count){throw 'Required real native attacks did not reduce Minecraft health.'}
+if($guard){Assert-IncomingGuard $f $s $guestReceipts}
 Assert-IncomingNear $f.initial_health 20 'fresh Survival health';Assert-IncomingNear $previousHealth $f.final_health 'final fixture health';Assert-IncomingNear $applied $c.player_damage_applied 'vanilla damage total'
 if(-not $armedWeapon){
 $inventoryHit=@($positive|Where-Object {$_.seq -eq $f.inventory_hit_sequence})
@@ -205,6 +258,25 @@ for($i=0;$i -lt $hostReceipts.Count;$i++){
  if($weapon -ceq 'sword' -and $actual[0].AttackType -notin @(0,1,2)){throw 'Sword fixture damaged with an unarmed action.'}
  if($expectedKind -ceq 'projectile' -and ($actual[0].CauseName -cne 'MissileHit' -or $actual[0].WeaponId -cne $fixtureBegin[0].weapon_item -or
   $source.WeaponId -cne $actual[0].WeaponId -or $source.AmmoId -cne $actual[0].AmmoId)){throw 'Native missile source differs from the fixture weapon.'}
+ if($directional -and $expectedKind -ceq 'projectile'){
+  $v=$actual[0].ImpactVelocity
+  Assert-IncomingVector $v 'raw native velocity'
+  foreach($r in @($source,$row.source)){
+   Assert-IncomingVector $r.ImpactVelocity 'reported native velocity'
+   foreach($axis in @('x','y','z')){Assert-IncomingNear $r.ImpactVelocity.$axis $v.$axis 'original velocity' .000001}
+  }
+  $speed=[math]::Sqrt($v.x*$v.x+$v.y*$v.y+$v.z*$v.z)
+  if($speed -le 1e-6){throw 'Directed check needs nonzero native missile motion.'}
+  $path=$guestHit.incoming_direction;$change=$guestHit.velocity_change
+  Assert-IncomingVector $path 'guest incoming direction'
+  Assert-IncomingVector $change 'guest velocity change'
+  Assert-IncomingNear $path.x ($v.x/$speed) 'east component' .000001
+  Assert-IncomingNear $path.y ($v.z/$speed) 'vertical component' .000001
+  Assert-IncomingNear $path.z (-$v.y/$speed) 'south component' .000001
+  if($guestHit.result -ceq 'damaged' -and $path.x*$change.x+$path.z*$change.z -le 0){throw 'Native arrow knockback disagrees with incoming motion.'}
+ }elseif($guestHit.PSObject.Properties['incoming_direction'] -or $guestHit.PSObject.Properties['velocity_change']){
+  throw 'Unexpected incoming trajectory on melee or historical evidence.'
+ }
  Assert-IncomingNear $actual[0].AttributedDamage $source.AttributedDamage 'raw native attributed damage'
  Assert-IncomingNear $actual[0].Before $source.Before 'raw native prior health';Assert-IncomingNear $actual[0].After $source.After 'raw native resulting health'
  $nativeDamage+=$source.AttributedDamage
@@ -213,7 +285,7 @@ for($i=0;$i -lt $hostReceipts.Count;$i++){
 Assert-IncomingNear $nativeDamage $incoming.AttributedDamage 'native cumulative attributed damage'
 [ordered]@{schema=1;kind='minecome_native_incoming_combat_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;fixture_run=$nativeFixture.run;
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$true;
- native_events=$sourceProof.ToArray();minecraft_health_before=$f.initial_health;minecraft_health_after=$f.final_health;minecraft_damage=$applied;weapon=$weapon;armed_native_hit_verified=$armedWeapon;native_hit_in_inventory_verified=[bool]$f.native_hit_in_inventory_verified;inventory_hit_sequence=$f.inventory_hit_sequence;positive_damage_receipts=$positive.Count;
+ native_events=$sourceProof.ToArray();minecraft_health_before=$f.initial_health;minecraft_health_after=$f.final_health;minecraft_damage=$applied;weapon=$weapon;shield_guard_verified=$guard;incoming_direction_verified=($directional -and $expectedKind -ceq 'projectile');armed_native_hit_verified=$armedWeapon;native_hit_in_inventory_verified=[bool]$f.native_hit_in_inventory_verified;inventory_hit_sequence=$f.inventory_hit_sequence;positive_damage_receipts=$positive.Count;
  native_attacker_removed=$true;native_proxy_health_writes=$incoming.Terminal.health_writes;native_proxy_health_restored=$incoming.Terminal.health_restored;
  minecraft_direct_health_writes=$false;native_cleanup_complete=$incoming.CleanupComplete;native_post_hit_composited_frames=$compositedDelta;native_post_hit_reprojected_frames=$reprojectedDelta;
  native_post_hit_counter_samples=$window;native_source_files_verified=$parsedFiles.Count}|

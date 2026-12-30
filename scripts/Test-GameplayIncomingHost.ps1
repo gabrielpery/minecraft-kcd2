@@ -76,6 +76,12 @@ try{
   }
  }
  Refuses {ConvertFrom-GameplayIncomingTelemetry ($missileJson.Replace('-12.71','1e999')) $victim}
+ foreach($axis in 'x','y','z'){
+  foreach($invalid in -1000000.001,1000000.001){
+   $e=MissileEvent;$e.cause.impactVelocity[$axis]=$invalid
+   Refuses {ConvertFrom-GameplayIncomingTelemetry (Json @($e)) $victim}
+  }
+ }
  foreach($field in @('origMatId0','targetSurfId')){
   $e=MissileEvent;$e.cause[$field]=1.5;Refuses {ConvertFrom-GameplayIncomingTelemetry (Json @($e)) $victim}
  }
@@ -198,12 +204,40 @@ try{
  }
  $missileHost=MissileHost;Update-GameplayIncomingEpochs $missileHost 10440;$incoming=$missileHost.Incoming
  Require ($incoming.Pending.Count -eq 1 -and $incoming.Pending[0].Hurt.kind -ceq 'projectile' -and $incoming.Pending[0].Hurt.attacker_token -eq 7 -and [Math]::Abs($incoming.Pending[0].Hurt.damage-13.2589) -lt .000001 -and $incoming.Pending[0].Hurt.source_utc_ms -eq 10350) 'Missile admission changed source kind, identity, damage scale or original clock.'
+ function Read-PendingPacket($State){
+  # Mirror the combat snapshot's serialization depth and array, including
+  # the one-hit case. Never send the native source record to the guest.
+  $snapshot=[ordered]@{hurts=@($State.Incoming.Pending|ForEach-Object {$_.Hurt})} | ConvertTo-Json -Depth 8 -Compress | ConvertFrom-Json
+  Require ($snapshot.hurts.Count -eq 1) 'Unexpected serialized hurt count.'
+  return $snapshot.hurts[0]
+ }
+ $wire=Read-PendingPacket $missileHost
+ $legacyKeys='seq,attacker_token,damage,kind,source_utc_ms'
+ Require (($wire.PSObject.Properties.Name -join ',') -ceq "$legacyKeys,impact_velocity" -and
+   ($wire.impact_velocity.PSObject.Properties.Name -join ',') -ceq 'x,y,z' -and
+   $wire.impact_velocity.x -eq -12.71 -and $wire.impact_velocity.y -eq -83.8922 -and $wire.impact_velocity.z -eq -1.39005) 'Raw KCD impact direction or wire fields differ.'
  Update-GameplayIncomingEpochs $missileHost 10500
  Require ($incoming.HurtSequence -eq 1 -and $incoming.Events -eq 1) 'Consumed missile epoch repeated admission.'
  Refuses {Accept-GameplayIncomingAck $missileHost 2}
  Accept-GameplayIncomingAck $missileHost 1
  Require ($incoming.Pending.Count -eq 0 -and $incoming.HurtAck -eq 1) 'Missile acknowledgement did not clear the pending packet.'
  Refuses {Accept-GameplayIncomingAck $missileHost 0}
+ function Read-TestHitPacket($Fixture){
+  [IO.File]::WriteAllText((Join-Path $missileEpoch 'eventlog_missile.json'),(Json @($Fixture)))
+  $state=MissileHost;Update-GameplayIncomingEpochs $state 10440
+  Read-PendingPacket $state
+ }
+ foreach($v in @(@{x=0;y=0;z=0},@{x=1e-6;y=0;z=0},@{x=1e-9;y=-2e-9;z=3e-9})){
+  $e=MissileEvent;$e.cause.impactVelocity=$v;$wire=Read-TestHitPacket $e
+  Require ($wire.kind -ceq 'projectile' -and ($wire.PSObject.Properties.Name -join ',') -ceq $legacyKeys) 'Indeterminate impact invented a direction.'
+ }
+ foreach($v in @(@{x=-1e6;y=1e6;z=1e6},@{x=8e-7;y=-8e-7;z=0},@{x=0;y=0;z=1.01e-6})){
+  $e=MissileEvent;$e.cause.impactVelocity=$v;$wire=Read-TestHitPacket $e
+  Require ($wire.impact_velocity.x -eq $v.x -and $wire.impact_velocity.y -eq $v.y -and $wire.impact_velocity.z -eq $v.z) 'Usable impact changed or disappeared.'
+ }
+ $e=Event 3.2 1350;$e.cause.attacker.name='MineComeTestRanged_fixture';$e.cause.victim.name='Dude'
+ $wire=Read-TestHitPacket $e
+ Require ($wire.kind -ceq 'melee' -and ($wire.PSObject.Properties.Name -join ',') -ceq $legacyKeys) 'Melee packet acquired projectile fields.'
  $missileClosed=New-GameplayIncomingEpochReader ('c'*32) $victim 1000 10000 10020
  $missileFiles=@([pscustomobject]@{Name='eventlog_missile.json';Text=$missileJson})
  Require (@(Add-GameplayIncomingClosedEpoch $missileClosed 1 1400 10400 10420 10440 $missileFiles).Count -eq 1) 'Missile closed epoch not admitted.'

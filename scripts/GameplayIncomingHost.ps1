@@ -24,10 +24,10 @@ function Get-GameplayIncomingGuid($Object,[string]$Name='guid'){
     $guid=Get-GameplayIncomingString $Object $Name 36
     if($guid -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'){throw 'Native telemetry GUID invalid.'};return $guid
 }
-function Get-GameplayIncomingVector($Object){
-    [pscustomobject]@{x=(Get-GameplayIncomingNumber $Object 'x' ([double]::MinValue) ([double]::MaxValue));
-        y=(Get-GameplayIncomingNumber $Object 'y' ([double]::MinValue) ([double]::MaxValue));
-        z=(Get-GameplayIncomingNumber $Object 'z' ([double]::MinValue) ([double]::MaxValue))}
+function Get-GameplayIncomingVector($Object,[double]$Limit=[double]::MaxValue){
+    [pscustomobject]@{x=(Get-GameplayIncomingNumber $Object 'x' (-$Limit) $Limit);
+        y=(Get-GameplayIncomingNumber $Object 'y' (-$Limit) $Limit);
+        z=(Get-GameplayIncomingNumber $Object 'z' (-$Limit) $Limit)}
 }
 function Get-GameplayIncomingItem($Object){
     $id=Get-GameplayIncomingGuid $Object 'id';$name=Get-GameplayIncomingString $Object 'name'
@@ -84,7 +84,7 @@ function ConvertFrom-GameplayIncomingTelemetry([string]$Text,[string]$VictimGuid
                 $attackType=[int]$attackType;$damageType=[int]$damageType
             }else{
                 if(-not $victimNameValue -or -not $attackerNameValue){throw 'Native missile actor name is empty.'}
-                $impactVelocity=Get-GameplayIncomingVector (Get-GameplayIncomingProperty $cause 'impactVelocity')
+                $impactVelocity=Get-GameplayIncomingVector (Get-GameplayIncomingProperty $cause 'impactVelocity') 1e6
                 $targetNormal=Get-GameplayIncomingVector (Get-GameplayIncomingProperty $cause 'targetNormal')
                 $weapon=Get-GameplayIncomingItem (Get-GameplayIncomingProperty $cause 'attackerWeapon')
                 # Later real crossbow impacts report null ammo; the cause and
@@ -407,7 +407,15 @@ function Update-GameplayIncomingEpochs($State,[long]$Now){
             if($damage -lt .001 -or $damage -gt 1000 -or $i.Pending.Count -ge 32 -or $hit.SourceUtcMs -lt $i.LastSourceUtcMs){throw 'Incoming native damage/queue/source ordering invalid.'}
             $i.PlayerGuid=$hit.VictimGuid;$source.Guid=$hit.AttackerGuid;$i.HurtSequence++
             $i.LastSourceUtcMs=$hit.SourceUtcMs
-            $hurt=[pscustomobject]@{seq=$i.HurtSequence;attacker_token=$source.Token;damage=$damage;kind=$kind;source_utc_ms=$hit.SourceUtcMs}
+            $hurt=[ordered]@{seq=$i.HurtSequence;attacker_token=$source.Token;damage=$damage;kind=$kind;source_utc_ms=$hit.SourceUtcMs}
+            # Keep the original KCD axes. The guest converts exactly once.
+            # A zero or negligible impact has no usable direction. Preserve
+            # the legacy actor-position fallback for that hit and for melee.
+            if($kind -ceq 'projectile'){
+                $v=$hit.ImpactVelocity
+                if($v.x*$v.x+$v.y*$v.y+$v.z*$v.z -gt 1e-12){$hurt['impact_velocity']=$v}
+            }
+            $hurt=[pscustomobject]$hurt
             $record=[pscustomobject]@{seq=$i.HurtSequence;source_utc_ms=$hit.SourceUtcMs;attacker_token=$source.Token;kind=$kind;damage_mc=$damage;maximum=$i.Begin.native_maximum;source=$hit}
             $i.Pending.Add([pscustomobject]@{Hurt=$hurt;Actor=$source.Actor;AdmittedUtcMs=$Now});$i.Events++;$i.AttributedDamage+=$hit.AttributedDamage;$i.MaxAdmissionAgeMs=[Math]::Max($i.MaxAdmissionAgeMs,$Now-$hit.SourceUtcMs)
             $i.Receipts.Enqueue($record);while($i.Receipts.Count -gt 64){$null=$i.Receipts.Dequeue()}

@@ -139,9 +139,9 @@ or sneak to avoid opening them.
 
 **Shields** work in either hand. Hold right-click to guard and release to
 attack. You can carry a shield in the offhand alongside a sword. Minecraft
-checks facing and applies shield wear. [The shield check](docs/GAMEPLAY_SESSION.md#shields)
-covers melee, arrows and breakage in an isolated Minecraft world. Live NPC
-shield testing is still pending.
+checks facing and applies shield wear. Face the incoming arrow, even if
+the archer has moved. [The shield checks](docs/GAMEPLAY_SESSION.md#shields)
+cover a real KCD2 archer, rear hits, switching hands and shield breakage.
 
 Right-click to [throw a snowball, egg, splash potion or XP bottle](docs/GAMEPLAY_SESSION.md#throwing-items).
 Minecraft handles healing, hatching and XP pickup. These throws can stop

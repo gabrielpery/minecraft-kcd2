@@ -1,5 +1,23 @@
 # MineCome progress — 2026-12-30
 
+## Directional shields
+
+The server now takes arrow direction from the [native missile
+record](research/INCOMING-COMBAT.md#direction-of-impact). The original
+NPC still receives credit. The compiled combat checks cover missing,
+invalid and changed motion. In Minecraft, seven scripted hits checked
+both hands, wear, rear damage, inventory release and breakage. Front
+shots were blocked even when the sampled archer was behind the player.
+The rear shot took health from 20 to 12 with the guard raised.
+
+In the development game, `Test-KcdIncomingCombat.ps1 -IncomingWeapon bow
+-ShieldGuard` recorded a real native archer. The shield lost 11 durability
+and health stayed at 20. The next shot after release reduced health to
+9.06966. Both native directions and Minecraft impulses agreed. The HUD
+advanced 568 frames after NPC removal. Native health returned to its
+baseline, with no arrow adapters left. Scripted actions supplied the
+guard inputs. Initial event-to-application times were 636 and 659 ms.
+
 ## Third-person glide and landing
 
 The new `Test-KcdElytra.ps1 -LandAfterBoost` route uses the existing

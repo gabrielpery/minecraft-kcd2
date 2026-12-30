@@ -14,6 +14,11 @@ the Java session in Windows and warns about mute or zero volume. Only the
 user's explicit Windows mixer adjustment changes that setting. Play hides
 the native crosshair. F1 also hides Minecraft's crosshair, hand and HUD.
 
+[Directional shields](PROGRESS.md#directional-shields) passed with
+a KCD2 archer. Keep the raw missile velocity and attacker identity
+separate. The seven-hit Minecraft check deliberately moves the sampled
+attacker across the player's position before impact.
+
 [Third-person flight and landing](PROGRESS.md#third-person-glide-and-landing)
 passed in both games with an offhand rocket and scenery sampling. For a
 repeat, use `Test-KcdElytra.ps1 -LandAfterBoost` in a fresh development

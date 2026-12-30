@@ -23,6 +23,17 @@ public final class GameplayIncomingDamageTests {
         reject(()->new GameplayIncomingDamage().admit(List.of(new GameplayCombatProtocol.Hurt(1,1,8,UTC,"unknown")),List.of(ACTOR),UTC,NANO),"Unknown native damage classification rejected");
         var projectile=new GameplayIncomingDamage();var arrow=new GameplayCombatProtocol.Hurt(1,1,8,UTC,"projectile");projectile.admit(List.of(arrow),List.of(ACTOR),UTC,NANO);
         check(projectile.due(NANO).hurt().kind().equals("projectile"),"Native projectile classification remains immutable through admission");
+        var directed=new GameplayIncomingDamage();
+        var motion=new GameplayCombatProtocol.Point(30,-40,1);
+        var shot=new GameplayCombatProtocol.Hurt(1,1,8,UTC,"projectile",motion);
+        directed.admit(List.of(shot),List.of(ACTOR),UTC,NANO);
+        directed.admit(List.of(shot),List.of(),UTC+500,NANO+500_000_000L);
+        check(directed.pending()==1&&directed.due(NANO).hurt().impactVelocity().equals(motion),"Duplicate observation preserves exactly one original arrow");
+        for(var changed:List.of(new GameplayCombatProtocol.Point(-30,-40,1),new GameplayCombatProtocol.Point(60,-80,2)))
+            reject(()->directed.admit(List.of(new GameplayCombatProtocol.Hurt(1,1,8,UTC,"projectile",changed)),List.of(ACTOR),UTC,NANO),"Changing speed or direction cannot rewrite an admitted arrow");
+        directed.retire(directed.due(NANO),NANO);
+        reject(()->directed.admit(List.of(arrow),List.of(ACTOR),UTC,NANO),"Replay cannot discard the original motion");
+        reject(()->projectile.admit(List.of(shot),List.of(ACTOR),UTC,NANO),"Replay cannot invent missing motion");
         reject(()->q.admit(List.of(hurt(2,UTC)),List.of(ACTOR),UTC,NANO),"Same sequence changed source time rejected");
         reject(()->q.admit(List.of(hurt(4,UTC)),List.of(ACTOR),UTC,NANO),"Gap rejected");
         for(long source:List.of(UTC-2001,UTC+51))reject(()->new GameplayIncomingDamage().admit(List.of(hurt(1,source)),List.of(ACTOR),UTC,NANO),"First admission rejects expired/future original source");

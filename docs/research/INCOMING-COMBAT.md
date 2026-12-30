@@ -59,11 +59,28 @@ actual hit telemetry and post-session health is checked separately from presence
 Incoming damage carries an immutable `melee` or `projectile` kind through its
 queue. Minecraft uses its normal mob-attack source for melee and its actual
 `DamageSources.arrow` source for admitted native projectiles. The latter uses a
-short-lived, unspawned arrow solely for source attribution; it never flies or
-renders a duplicate native arrow. A `finally` block discards it. This preserves
-vanilla projectile tags, armor and Projectile Protection. An actual Minecraft
-fixture measured6.464 armored damage versus4.396 with Projectile Protection IV
-for the same8-point hit, with two adapters created/removed and none left active.
+short-lived, unspawned arrow to identify the weapon, shooter and direction.
+A `finally` block discards it. This preserves vanilla projectile tags, armor
+and Projectile Protection. An actual Minecraft fixture measured 6.464 armored
+damage versus 4.396 with Projectile Protection IV for the same 8-point hit,
+with two adapters created and removed and none left active.
+
+### Direction of impact
+
+A verified `MissileHit` carries the original `impact_velocity` to Minecraft.
+The server maps east, north and up to X, negative Z and Y, then normalizes
+the vector. The immediate damage source sits one unit upstream of the
+player with this velocity. The original captured NPC remains the attacker.
+This uses the pinned Yarn 1.21.1 methods `LivingEntity.blockedByShield`,
+`DamageSource.getPosition`, `ProjectileEntity.getKnockback` and
+`PlayerEntity.damageShield`. The adapter supplies no extra damage or
+impulse. Vanilla applies its own knockback even on some blocked hits.
+
+Each component must be finite and within ±1,000,000. Velocity of length at
+most 0.000001 has no reliable direction. The host omits that vector and
+preserves the historical actor-position fallback. A malformed explicit
+vector, a vector on melee or a republished event with different motion
+fails validation. Melee and old projectile packets remain readable.
 
 ## Transport and replay
 

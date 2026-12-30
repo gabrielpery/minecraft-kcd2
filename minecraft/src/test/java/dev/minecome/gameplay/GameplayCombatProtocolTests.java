@@ -79,6 +79,20 @@ public final class GameplayCombatProtocolTests {
         altered=valid.deepCopy();for(int i=1;i<33;i++)altered.getAsJsonArray("actors").add(actor.deepCopy());reject(altered,"Actor capacity bound");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").add(altered.getAsJsonArray("hurts").get(0).deepCopy());reject(altered,"Repeated hurt sequence");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("kind","projectile");check(parse(altered.toString()).hurts().getFirst().kind().equals("projectile"),"Native projectile damage kind retained");
+        check(parse(altered.toString()).hurts().getFirst().travelDirection()==null,"Legacy projectile without captured motion keeps its fallback");
+        var shot=altered.getAsJsonArray("hurts").get(0).getAsJsonObject();
+        shot.add("impact_velocity",JsonParser.parseString("{\"x\":3,\"y\":4,\"z\":0}"));
+        var directional=parse(altered.toString()).hurts().getFirst();
+        check(directional.impactVelocity().equals(new Point(3,4,0))&&directional.travelDirection().equals(new Point(.6,0,-.8)),"Retain raw motion and map northward component to negative Minecraft Z");
+        shot.addProperty("kind","melee");reject(altered,"A melee event cannot supply arrow motion");
+        shot.addProperty("kind","projectile");
+        shot.add("impact_velocity",JsonParser.parseString("{\"x\":0,\"y\":0,\"z\":-1000000}"));
+        check(parse(altered.toString()).hurts().getFirst().travelDirection().y()==-1,"Downward arrow preserves vertical sign at speed limit");
+        for(String value:List.of("null","true","[1,2,3]","{}","{\"x\":1,\"y\":2}",
+                "{\"x\":1,\"y\":2,\"z\":3,\"speed\":2}","{\"x\":0,\"y\":0,\"z\":0}",
+                "{\"x\":0.000001,\"y\":0,\"z\":0}","{\"x\":0,\"y\":-1000001,\"z\":0}",
+                "{\"x\":\"3\",\"y\":4,\"z\":0}","{\"x\":1,\"x\":2,\"y\":3,\"z\":4}","{\"x\":1e999,\"y\":2,\"z\":3}"))
+            reject(altered.toString().replace("{\"x\":0,\"y\":0,\"z\":-1000000}",value),"Invalid incoming velocity "+value);
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("kind","explosion");reject(altered,"Unimplemented damage kind rejected");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("damage",1001);reject(altered,"Damage bound");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().remove("source_utc_ms");reject(altered,"Original native damage source time required");
