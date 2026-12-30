@@ -3369,13 +3369,13 @@ and scripted host attacks. `-VerifyEvidenceDirectory` checks the saved
 receipts, durability, health and image hashes without either game.
 
 For a live check, run `Test-KcdIncomingCombat.ps1` with the installed
-`-BundleDirectory`, `-IncomingWeapon bow` and `-ShieldGuard` in a fresh
-development world. The check holds an offhand shield, waits for a native
-shot to block, lowers the shield and waits for an unguarded shot. It
-compares client and server state, shield wear, damage, original missile
-direction and HUD progress before removing its test NPC and closing
-the guest. It uses scripted controls. The normal Play profile needs
-no extra switch.
+`-BundleDirectory`, `-ShieldGuard` and either `-IncomingWeapon bow` or
+`-IncomingWeapon crossbow` in a fresh development world. The check
+raises an offhand shield, blocks a native shot, lowers the shield and
+waits for an unguarded shot. It compares client and server health, shield
+wear, shot direction and knockback, removes its test NPC, then checks
+continued HUD progress before closing the guest. The test scripts the
+controls. Ordinary Play needs no extra switch.
 
 ## NPC melee bridge
 

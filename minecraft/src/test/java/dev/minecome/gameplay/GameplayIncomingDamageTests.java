@@ -46,6 +46,34 @@ public final class GameplayIncomingDamageTests {
         check(stalled.due(NANO+3_599_000_000L)==null&&stalled.due(NANO+3_600_000_000L)!=null,"A stalled Minecraft tick cannot collapse original spacing into vanilla cooldown");
         stalled.admit(List.of(first,second),List.of(),UTC+10000,NANO+10_000_000_000L);
         check(stalled.entries().getFirst().hurt().sourceUtc()==UTC-900,"Accepted queued source survives republishing without renewed freshness");
+        // Matched bow recording. Shot 2 arrived 4.677 s later in the original
+        // log, but waits from the first delivery survived the entire quiet gap.
+        for(boolean cleared:List.of(true,false)){
+            var guard=new GameplayIncomingDamage();var shotOne=hurt(1,UTC-517);
+            guard.admit(List.of(shotOne),List.of(ACTOR),UTC,NANO,cleared);
+            guard.retire(guard.due(NANO),NANO);
+            long arrived=NANO+4_560_000_000L;
+            var shotTwo=hurt(2,shotOne.sourceUtc()+4677);
+            guard.admit(List.of(shotOne,shotTwo),List.of(ACTOR),UTC+4560,arrived,cleared);
+            var next=guard.entries().getFirst();
+            check((guard.due(arrived)!=null)==cleared&&next.releasedNanos()==(cleared?117_000_000L:0),
+                    "Only a separate encounter with a clear vanilla cooldown may shed prior delay");
+            guard.retire(guard.due(next.dueNano()),next.dueNano());
+            var near=hurt(3,shotTwo.sourceUtc()+300);
+            guard.admit(List.of(near),List.of(ACTOR),UTC+4677,next.dueNano()+80_000_000L,true);
+            check(guard.due(next.dueNano()+299_999_999L)==null&&guard.due(next.dueNano()+300_000_000L)!=null,"A following close hit keeps full source spacing");
+        }
+        for(long gap:List.of(2000L,2001L)){
+            var edge=new GameplayIncomingDamage();
+            edge.admit(List.of(hurt(1,UTC-1500)),List.of(ACTOR),UTC,NANO,true);
+            edge.retire(edge.due(NANO),NANO);
+            edge.admit(List.of(hurt(2,UTC-1500+gap)),List.of(ACTOR),UTC+1000,NANO+1_000_000_000L,true);
+            check((edge.due(NANO+1_000_000_000L)!=null)==(gap>2000),"Respect inclusive two-second burst bound");
+        }
+        var early=new GameplayIncomingDamage();
+        early.admit(List.of(hurt(1,UTC-1500)),List.of(ACTOR),UTC,NANO,true);early.retire(early.due(NANO),NANO);
+        early.admit(List.of(hurt(2,UTC+650)),List.of(ACTOR),UTC+900,NANO+900_000_000L,true);
+        check(early.due(NANO+900_000_000L)==null&&early.entries().getFirst().releasedNanos()==0,"A recent delayed hit keeps its wall-clock cooldown protection");
         var sameTime=new GameplayIncomingDamage();sameTime.admit(List.of(hurt(1,UTC),hurt(2,UTC)),List.of(ACTOR),UTC,NANO);
         sameTime.retire(sameTime.due(NANO),NANO);check(sameTime.due(NANO)!=null,"Simultaneous native hits leave vanilla cooldown semantics intact");
         var life=new GameplayIncomingDamage();life.admit(List.of(first,second),List.of(ACTOR),UTC,NANO);

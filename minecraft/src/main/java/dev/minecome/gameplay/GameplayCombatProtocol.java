@@ -36,17 +36,33 @@ public final class GameplayCombatProtocol {
             return new Point(p.x()/n,p.z()/n,-p.y()/n);
         }
     }
-    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck){
+    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend){
         public boolean fresh(long now){return now>=utc-50&&now-utc<=500;}
+
+        /** An unchanged sample can deliver one first set of admitted hurts.
+         * It cannot move actors, renew clocks or acknowledge an attack. */
+        public boolean follows(Snapshot old){
+            if(old==null)return true;
+            if(seq!=old.seq)return seq>old.seq&&utc>=old.utc;
+            return hurtAppend&&!old.hurtAppend&&old.hurts.isEmpty()&&!hurts.isEmpty()&&
+                    utc==old.utc&&hitAck==old.hitAck&&actors.equals(old.actors);
+        }
     }
     private static final Set<String> ROOT=Set.of("schema","kind","run","world_id","target_pid","target_start_filetime","patch_run","patch_sha256","seq","utc_ms","actors","hurts","hit_ack");
+    private static final Set<String> APPEND_ROOT;
+    static{
+        var fields=new HashSet<>(ROOT);fields.add("hurt_append");APPEND_ROOT=Set.copyOf(fields);
+    }
     private GameplayCombatProtocol(){}
     public static Point toMinecraft(Point p,GroundSurface s){return new Point(p.x()-s.centerX(),p.z()-s.centerZ()+GroundPatch.ANCHOR_Y,s.centerY()-p.y());}
     public static Point toHost(Point p,GroundSurface s){return new Point(s.centerX()+p.x(),s.centerY()-p.z(),s.centerZ()+p.y()-GroundPatch.ANCHOR_Y);}
     public static Snapshot parse(String text,HudInputProtocol.Identity identity,String world,GroundSurface surface){
         if(text==null||text.length()>131072)throw new IllegalArgumentException("Oversized combat snapshot");
         try(var reader=new JsonReader(new StringReader(text))){
-            reader.setLenient(false);var root=element(reader,0).getAsJsonObject();if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing combat document");keys(root,ROOT);
+            reader.setLenient(false);var root=element(reader,0).getAsJsonObject();if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing combat document");
+            boolean append=root.has("hurt_append");
+            keys(root,append?APPEND_ROOT:ROOT);
+            if(append&&!bool(root,"hurt_append"))throw new IOException("Invalid incoming append flag");
             if(integer(root,"schema",1,1)!=1||!string(root,"kind").equals("minecome_gameplay_combat_host_v1")||!string(root,"run").equals(identity.run())||
                     !string(root,"world_id").equals(world)||integer(root,"target_pid",1,Integer.MAX_VALUE)!=identity.targetPid()||
                     !string(root,"target_start_filetime").equals(Long.toUnsignedString(identity.targetStart()))||!string(root,"patch_run").equals(surface.run())||!string(root,"patch_sha256").equals(surface.sha256()))throw new IOException("Combat snapshot identity differs");
@@ -79,7 +95,9 @@ public final class GameplayCombatProtocol {
                 hurts.add(new Hurt(number,(int)integer(h,"attacker_token",1,MAX_ACTOR_TOKEN),
                         (float)number(h,"damage",.001,1000),sourceUtc,kind,velocity));
             }
-            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack);
+            if(append&&(hurts.isEmpty()||hurts.stream().anyMatch(h->!tokens.contains(h.attackerToken()))))
+                throw new IOException("Missing attacker or hit in combat append");
+            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}
     }
     public static JsonObject identity(HudInputProtocol.Identity id,String world,GroundSurface surface,String kind){

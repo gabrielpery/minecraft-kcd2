@@ -1,5 +1,47 @@
 # MineCome progress — 2026-12-30
 
+## Incoming hit timing
+
+The host prepares the event reader before control reaches the player.
+KCD2's existing health observer can request an earlier log read. Only
+verified, attributed native events reach Minecraft. With a recent sample
+of the same actor, the host can deliver one batch without waiting for
+the next pose. Minecraft keeps the original actor clock and accepts no
+position or ACK changes on that update. [Details and timing limits](research/INCOMING-COMBAT.md#transport-and-replay)
+include the original fallback.
+
+After the queue drains, an independent shot can shed an earlier delay
+once three conditions hold. The source hits must be over two seconds
+apart, at least one second must have elapsed since application and
+vanilla's cooldown must have cleared. Delayed bursts keep their own
+spacing. No cooldown is reset.
+
+The full 28-task Java build passed. Standalone checks covered 1,112
+combat cases, 161 incoming reader cases, 472 movement worker checks,
+16 Lua tests and one-use delivery with an unchanged actor. Replaying
+the same first arrow record in fresh workers took 74.6 ms cold and
+18.4–19.4 ms after preparing the reader.
+
+| Native check | Blocked shot | Unguarded shot |
+| --- | ---: | ---: |
+| Bow before early publication | 160 ms | 122 ms |
+| Bow with early reads and publication | 173 ms | 168 ms |
+| Bow after preparation, publication and pacing fixes | 103 ms | 60 ms |
+| Crossbow before early publication | 154 ms | 142 ms |
+| Crossbow after preparation, publication and pacing fixes | 123 ms | 42 ms |
+
+These are single two-game sessions measured from the host's log
+processing pass to Minecraft's server decision. They exclude time
+waiting for a native record, input and display. The first early-delivery
+change did not improve the bow result. The final crossbow run avoided
+64.1 ms of old pacing on the second shot. The shield lost 14 durability,
+health went from 20 to 6.65286 only after release, and the HUD advanced
+565 frames after NPC removal.
+
+The final bow run left health at 20 on the shielded shot and 9.177 on
+release. The guard used 11 durability. The HUD advanced 557 frames after
+removal. Both tests restored native health and left no arrow adapters.
+
 ## Directional shields
 
 The server now takes arrow direction from the [native missile
@@ -16,7 +58,8 @@ and health stayed at 20. The next shot after release reduced health to
 9.06966. Both native directions and Minecraft impulses agreed. The HUD
 advanced 568 frames after NPC removal. Native health returned to its
 baseline, with no arrow adapters left. Scripted actions supplied the
-guard inputs. Initial event-to-application times were 636 and 659 ms.
+guard inputs. The original RPG timestamp implied ages of 636 and 659 ms.
+Those include clock differences. See [the common-clock comparison](#incoming-hit-timing).
 
 ## Third-person glide and landing
 

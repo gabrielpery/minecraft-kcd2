@@ -144,6 +144,20 @@ function ConvertFrom-GameplayIncomingTelemetry([string]$Text,[string]$VictimGuid
         return [pscustomobject]@{TotalEvents=$root.GetArrayLength();Hits=$result.ToArray()}
     }finally{$document.Dispose()}
 }
+function Initialize-GameplayIncomingReader {
+    # Prime System.Text.Json and the PowerShell field readers on the same
+    # worker that processes closed files. No health loss, host state, epoch,
+    # player identity, file or game access is involved.
+    $empty='[
+      {"gt":0,"pt":0,"t":"2000-01-01T00:00:00","cause":{"name":"MissileHit",
+       "attacker":{"guid":"00000000-0000-0000-0000-000000000001","name":"reader"},
+       "victim":{"guid":"00000000-0000-0000-0000-000000000002","name":"codec"},
+       "impactVelocity":{"x":0,"y":0,"z":0},"targetNormal":{"x":0,"y":0,"z":0},
+       "attackerWeapon":{"id":"00000000-0000-0000-0000-000000000003","name":"empty"},
+       "attackerAmmo":null,"origMatId0":0,"targetSurfId":0},"effects":[{}]}]'
+    $batch=ConvertFrom-GameplayIncomingTelemetry $empty '' 'codec'
+    if($batch.TotalEvents -ne 1 -or $batch.Hits.Count -ne 0){throw 'Incoming reader produced a hit without a health effect.'}
+}
 function New-GameplayIncomingReader([string]$VictimGuid,[long]$MinimumGameMs){
     if($VictimGuid -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or $MinimumGameMs -lt 0){throw 'Native reader identity invalid.'}
     [pscustomobject]@{VictimGuid=$VictimGuid;MinimumGameMs=$MinimumGameMs;Sources=@{};Incomplete=@{};Batches=0L;DuplicateBatches=0L;Hits=0L;OldHits=0L;AttributedDamage=0.;Stopped=$false}
@@ -263,6 +277,9 @@ function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeC
 function New-GameplayIncomingState([string]$Directory){
     [pscustomobject]@{Enabled=$false;Probe=$null;EpochRoot='';Begin=$null;BeginSentUtcMs=0L;Terminal=$null;Reader=$null;PlayerGuid='';Identity=$null;Identities=@{};LastIdentitySweep=0L;
         LastRotateUtcMs=0L;Rotation=0L;RotationSentUtcMs=0L;RotationPending=$false;Closed=[Collections.Generic.Queue[object]]::new();Audits=[Collections.Generic.Queue[object]]::new();
+        LastHint=0L;HintClockMs=0.;HintUtcMs=0L;HintReads=0;HintRotations=0L;ImmediateSamples=0L;UnpublishedHurt=$false;
+        LastHitCloseMs=0.;ReaderSetupMs=0.
+        HintReceipts=[Collections.Generic.Queue[object]]::new();DeliveryReceipts=[Collections.Generic.Queue[object]]::new();Appends=0L;EmptyCombatPacket=$null;
         HurtSequence=0L;HurtAck=0L;LastSourceUtcMs=0L;Pending=[Collections.Generic.List[object]]::new();Events=0L;UnsupportedEvents=0L;AttributedDamage=0.;MaxAdmissionAgeMs=0L;
         AppliedAck=0L;AppliedPending=0L;AppliedPendingSinceUtcMs=0L;AppliedLastSentUtcMs=0L;AppliedNativeClocks=@{};AppliedReceipts=[Collections.Generic.Queue[object]]::new();
         Receipts=[Collections.Generic.Queue[object]]::new();SourceFiles=[Collections.Generic.Queue[object]]::new();EvidenceFile=(Join-Path $Directory 'incoming-hurts.jsonl')}
@@ -271,6 +288,9 @@ function Get-GameplayIncomingHostState($State){
     $i=$State.Incoming
     [pscustomobject]@{Enabled=$i.Enabled;Begin=$i.Begin;Terminal=$i.Terminal;HurtSequence=$i.HurtSequence;HurtAck=$i.HurtAck;Pending=$i.Pending.Count;Events=$i.Events;
         AppliedAck=$i.AppliedAck;AppliedPending=$i.AppliedPending;AppliedReceipts=@($i.AppliedReceipts.ToArray());
+        InjuryHints=$i.LastHint;HintRotations=$i.HintRotations;ImmediateSamples=$i.ImmediateSamples;Rotations=$i.Rotation;
+        ReaderSetupMs=$i.ReaderSetupMs;
+        HintReceipts=@($i.HintReceipts.ToArray());DeliveryReceipts=@($i.DeliveryReceipts.ToArray());Appends=$i.Appends;
         AttributedDamage=$i.AttributedDamage;UnsupportedEvents=$i.UnsupportedEvents;MaxAdmissionAgeMs=$i.MaxAdmissionAgeMs;Failure=$State.Failure;EvidenceFile=$i.EvidenceFile;EpochRoot=$i.EpochRoot;Receipts=@($i.Receipts.ToArray());SourceFiles=@($i.SourceFiles.ToArray());ClockAnchors=$(if($i.Reader){@($i.Reader.Anchors.ToArray())}else{@()});
         CleanupComplete=(-not $i.Enabled -or $i.BeginSentUtcMs -eq 0 -or ($i.Terminal -and $i.Terminal.cvars_restored -is [bool] -and $i.Terminal.cvars_restored -eq $true -and $i.Terminal.buff_restored -is [bool] -and $i.Terminal.buff_restored -eq $true -and $i.Terminal.health_restored -is [bool] -and $i.Terminal.health_restored -eq $true))}
 }
@@ -295,6 +315,22 @@ function Accept-GameplayIncomingReceipt($State,$Receipt,[long]$Now){
                     -not $names.Add($a.name) -or $a.name -ceq $i.Begin.player_name -or -not(Test-GameplayCombatNumber $a.first_seen_ms) -or $a.first_seen_ms -lt $i.Begin.native_clock_ms -or $a.first_seen_ms -gt $Receipt.native_clock_ms+1){throw 'Incoming actor generation invalid.'}
             }
             $i.Identity=$Receipt
+        }
+        'injury_hint'{
+            # Only a timing cue from the existing validated health observer. No
+            # damage, motion, actor or ACK may be supplied by this message.
+            Assert-GameplayCombatKeys $Receipt @('schema','run','event','sequence','native_clock_ms')
+            if(!$i.Begin -or !(Test-GameplayCombatInteger $Receipt.sequence 1 10000000) -or
+               !(Test-GameplayCombatNumber $Receipt.native_clock_ms) -or $Receipt.native_clock_ms -lt $i.Begin.native_clock_ms -or
+               $Receipt.native_clock_ms -lt $i.HintClockMs -or $Receipt.sequence -lt $i.LastHint){throw 'Invalid incoming injury hint.'}
+            if($Receipt.sequence -eq $i.LastHint){
+                if($Receipt.native_clock_ms -ne $i.HintClockMs){throw 'Incoming injury hint changed on replay.'}
+                return
+            }
+            $i.LastHint=[long]$Receipt.sequence;$i.HintClockMs=$Receipt.native_clock_ms;$i.HintUtcMs=$Now
+            $i.HintReceipts.Enqueue([pscustomobject]@{sequence=$i.LastHint;native_clock_ms=$i.HintClockMs;received_utc_ms=$Now})
+            while($i.HintReceipts.Count -gt 32){$null=$i.HintReceipts.Dequeue()}
+            $i.HintReads=if($i.LastHitCloseMs -ge $i.HintClockMs){0}else{2}
         }
         'closed_segment'{
             if(-not $i.RotationPending -or -not(Test-GameplayCombatInteger $Receipt.sequence $i.Rotation $i.Rotation) -or
@@ -418,6 +454,11 @@ function Update-GameplayIncomingEpochs($State,[long]$Now){
             $hurt=[pscustomobject]$hurt
             $record=[pscustomobject]@{seq=$i.HurtSequence;source_utc_ms=$hit.SourceUtcMs;attacker_token=$source.Token;kind=$kind;damage_mc=$damage;maximum=$i.Begin.native_maximum;source=$hit}
             $i.Pending.Add([pscustomobject]@{Hurt=$hurt;Actor=$source.Actor;AdmittedUtcMs=$Now});$i.Events++;$i.AttributedDamage+=$hit.AttributedDamage;$i.MaxAdmissionAgeMs=[Math]::Max($i.MaxAdmissionAgeMs,$Now-$hit.SourceUtcMs)
+            $i.UnpublishedHurt=$true
+            # A corresponding later close has already yielded damage. Avoid
+            # another early read, even if the cue is processed after the file.
+            $i.LastHitCloseMs=$r.native_clock_ms
+            if($i.LastHitCloseMs -ge $i.HintClockMs){$i.HintReads=0}
             $i.Receipts.Enqueue($record);while($i.Receipts.Count -gt 64){$null=$i.Receipts.Dequeue()}
             [IO.File]::AppendAllText($i.EvidenceFile,($record|ConvertTo-Json -Depth 8 -Compress)+"`n",[Text.UTF8Encoding]::new($false))
         }
@@ -440,7 +481,13 @@ function Get-GameplayIncomingCommands($State,[long]$Now){
     Update-GameplayIncomingEpochs $State $Now
     if($i.Pending.Count -and $Now-$i.Pending[0].AdmittedUtcMs -gt 10000){throw 'Incoming Minecraft acknowledgement expired.'}
     if($i.RotationPending){if($Now-$i.RotationSentUtcMs -gt 1000){throw 'Incoming closed epoch unacknowledged.'};return ''}
-    if($Now-$i.LastRotateUtcMs -lt 250){return ''}
+    # KCD can buffer an impact until the segment following the one that
+    # contains its timestamp. Pull forward two reads on injury, retaining
+    # one outstanding close and the normal 20 ms settle/audit checks.
+    if($i.HintReads -gt 0 -and $Now-$i.HintUtcMs -gt 350){$i.HintReads=0}
+    $interval=if($i.HintReads -gt 0){60}else{250}
+    if($Now-$i.LastRotateUtcMs -lt $interval){return ''}
+    if($i.HintReads -gt 0){$i.HintReads--;$i.HintRotations++}
     $i.Rotation++;if($i.Rotation -gt 999999){throw 'Incoming native epoch capacity exhausted.'}
     [void][IO.Directory]::CreateDirectory($i.EpochRoot+'/'+$i.Rotation.ToString('D6'))
     $i.RotationPending=$true;$i.RotationSentUtcMs=$Now;$i.LastRotateUtcMs=$Now

@@ -22,6 +22,7 @@ function MissileEvent([long]$GameMs=1350){
 }
 function Json($Events){ConvertTo-Json -InputObject @($Events) -Depth 12 -Compress}
 try{
+ Require (@(Initialize-GameplayIncomingReader).Count -eq 0) 'Preparing the parser must not emit a gameplay event.'
  $audit=Join-Path $dir 'audit[1]'
  Refuses {Read-GameplayIncomingClosedFiles $audit}
  [void][IO.Directory]::CreateDirectory($audit)

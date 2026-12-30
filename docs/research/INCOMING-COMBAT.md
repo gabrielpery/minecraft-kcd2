@@ -86,23 +86,57 @@ fails validation. Melee and old projectile packets remain readable.
 
 Each rotation closes an epoch into a unique directory. Reusing the default
 same-second filename can overwrite batches, so it is unsuitable as an event
-queue. Buffered events may land in a later epoch: enforce the session/generation
-lower bounds, not the preceding epoch's clock. Actual captures showed roughly
-0.36–0.60 seconds from hit to closed batch. This path is not instantaneous.
+queue. Buffered events may land in a later epoch. Enforce session and actor
+generation lower bounds and preserve earlier events that arrive in a later batch.
 
-An event cursor is epoch/file/array-index with immutable content hashes. Two
-identical-looking attacks at different cursors remain separate events. Bounded
-send/receipt brackets anchor native event time to UTC. KCD2's game clock can drift
-from Windows time; a fixed session offset failed in live testing. The adapter
-keeps32 recent anchors and converts each event using its enclosing native-clock
-pair once, without extrapolation. Original timestamps survive publication and
-retry; stale first admission fails. Pending hits retain
-their attacker snapshot until Minecraft acknowledges them. Minecraft preserves
-source intervals without resetting vanilla hurt cooldowns and discards old-life
-hits across respawn.
+The regular interval is 250 ms. The existing native health observer now
+sends an optional timing hint on a new loss. The next two rotations may
+run as close as 60 ms apart, with only one close request in flight. This
+window expires after 350 ms. Both reads still require a closed directory,
+a settling period and an audit of prior files. The hint carries a sequence
+and a native clock. It cannot identify an attacker, affect an ACK, refresh
+a source timestamp or apply damage. Lost hints leave normal logging active.
 
-Native actor discovery covers32m, with the existing eight-actor limit. Ranged
-NPCs can retreat beyond the old16m radius before firing. Enlarging discovery
+An event cursor is the epoch, file and array index, protected with content
+hashes. Identical attacks at distinct cursors remain distinct. The adapter
+keeps 32 native clock samples and reconstructs each event's UTC timestamp
+using the enclosing send and receipt brackets. It never extrapolates.
+The timestamp persists across publication and retries. Stale first
+admissions fail. Pending hits retain the original attacker until Minecraft
+acknowledges them. Minecraft preserves the original spacing within a burst
+and discards old-life hits on respawn. When no hit is pending, a source
+gap over two seconds starts a separate burst only if at least one second
+has elapsed since application and vanilla's damage cooldown has cleared.
+This prevents one delayed hit from delaying the next encounter. The bridge
+never writes `Entity.timeUntilRegen`. The pinned 1.21.1 `LivingEntity.damage`
+sets it to 20 on a full hit.
+
+The RPG event timestamp and Lua's clock can differ by hundreds of
+milliseconds even at the same health restoration. Use these timestamps for
+the established ordering and freshness checks. Use the host receipt and
+publication times to measure transport. A clock-derived event age by itself
+does not measure how long a hit took to appear on screen.
+
+The movement worker prepares the JSON readers with a local record that
+has no health effects before taking over the camera. It accepts no
+combat input from this step. For a controlled two-shot check, compare
+`HintReceipts` and `DeliveryReceipts` in the host's `Combat.Incoming`
+with Minecraft's `incoming_receipts`. The server records time from
+admission through the damage decision and any delay avoided by starting
+a separate burst. Multiple hits can share a notice, and a late notice
+can arrive after delivery. Only compare one-to-one notices after
+checking the raw hit records.
+
+The optional `hurt_append` flag delivers an admitted batch with an existing
+actor sample at most once. That packet must have an empty hit list, the
+same attacker objects, unchanged ACK and a sample no more than 200 ms old.
+The guest checks the actor list, timestamp and ACK on reuse. It rejects
+a second append, an unknown attacker and an empty update. The ordinary
+sample stream still carries every pending hit until ACK. A missed update
+can arrive on the next sample, with no duplicate damage.
+
+Native actor discovery covers 32 m, with the existing eight-actor limit. Ranged
+NPCs can retreat beyond the old 16 m radius before firing. Enlarging discovery
 does not increase melee reach or permit damage from an unidentified attacker.
 
 Native health upkeep may generate empty-cause healing records. They are ignored;

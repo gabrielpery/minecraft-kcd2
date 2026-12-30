@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Server-thread event queue. Accepted source times never become publication times. */
 public final class GameplayIncomingDamage {
-    public record Entry(GameplayCombatProtocol.Hurt hurt,GameplayCombatProtocol.Actor actor,long dueNano){}
+    public record Entry(GameplayCombatProtocol.Hurt hurt,GameplayCombatProtocol.Actor actor,long dueNano,long admittedNano,long releasedNanos){}
     private final ArrayDeque<Entry> pending=new ArrayDeque<>();
     private final LinkedHashMap<Long,GameplayCombatProtocol.Hurt> seen=new LinkedHashMap<>();
     private long highest,ack,lastSourceUtc,lastAppliedSourceUtc,lastAppliedNano,lifeCutoffUtc;
@@ -13,6 +13,9 @@ public final class GameplayIncomingDamage {
     public List<Entry> entries(){return List.copyOf(pending);}
     public boolean oldLife(Entry entry){return entry.hurt().sourceUtc()<=lifeCutoffUtc;}
     public void admit(List<GameplayCombatProtocol.Hurt> hurts,List<GameplayCombatProtocol.Actor> actors,long nowUtc,long nowNano){
+        admit(hurts,actors,nowUtc,nowNano,false);
+    }
+    public void admit(List<GameplayCombatProtocol.Hurt> hurts,List<GameplayCombatProtocol.Actor> actors,long nowUtc,long nowNano,boolean cooldownClear){
         for(var hurt:hurts){
             var prior=seen.get(hurt.seq());
             if(prior!=null){if(!prior.equals(hurt))throw new IllegalStateException("Native damage source changed after admission");continue;}
@@ -26,13 +29,22 @@ public final class GameplayIncomingDamage {
             if(actor==null)throw new IllegalStateException("Native damage has no captured attacker");
             if(pending.size()>=32||!pending.isEmpty()&&hurt.sourceUtc()-pending.getFirst().hurt().sourceUtc()>2000)
                 throw new IllegalStateException("Native damage backlog exceeds two seconds/32 events");
-            long due=nowNano;
+            long due=nowNano,released=0;
             if(hurt.sourceUtc()>lifeCutoffUtc){
                 var previous=pending.peekLast();
+                // Keep the spacing of a single incoming batch, including
+                // overdue ticks. Across independent encounters the previous
+                // hit's transport delay must not become a permanent minimum.
+                if(previous==null&&cooldownClear&&lastAppliedSourceUtc>0&&
+                        hurt.sourceUtc()-lastAppliedSourceUtc>2000&&nowNano-lastAppliedNano>=1_000_000_000L){
+                    long oldDue=lastAppliedNano+(hurt.sourceUtc()-lastAppliedSourceUtc)*1_000_000L;
+                    released=Math.max(0,oldDue-nowNano);
+                    lastAppliedSourceUtc=lastAppliedNano=0;
+                }
                 if(previous!=null&&!oldLife(previous))due=Math.max(nowNano,previous.dueNano()+(hurt.sourceUtc()-previous.hurt().sourceUtc())*1_000_000L);
                 else if(lastAppliedSourceUtc>0)due=Math.max(nowNano,lastAppliedNano+(hurt.sourceUtc()-lastAppliedSourceUtc)*1_000_000L);
             }
-            pending.addLast(new Entry(hurt,actor,due));seen.put(hurt.seq(),hurt);highest=hurt.seq();lastSourceUtc=hurt.sourceUtc();
+            pending.addLast(new Entry(hurt,actor,due,nowNano,released));seen.put(hurt.seq(),hurt);highest=hurt.seq();lastSourceUtc=hurt.sourceUtc();
             while(seen.size()>64)seen.remove(seen.keySet().iterator().next());
         }
     }

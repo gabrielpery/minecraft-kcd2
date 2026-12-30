@@ -15,9 +15,16 @@ user's explicit Windows mixer adjustment changes that setting. Play hides
 the native crosshair. F1 also hides Minecraft's crosshair, hand and HUD.
 
 [Directional shields](PROGRESS.md#directional-shields) passed with
-a KCD2 archer. Keep the raw missile velocity and attacker identity
-separate. The seven-hit Minecraft check deliberately moves the sampled
-attacker across the player's position before impact.
+KCD2 bow and crossbow NPCs. Keep the raw missile velocity and attacker
+identity separate. The seven-hit Minecraft check deliberately puts the
+sampled attacker on the opposite side from the incoming shot.
+
+For [incoming hit timing](PROGRESS.md#incoming-hit-timing), compare
+`Combat.Incoming.DeliveryReceipts` in `host-movement.json` with
+`combat.incoming_receipts` in `gameplay-session.json`. A hit can be sent
+before the next actor sample. The native RPG log and Lua clocks can
+differ by hundreds of milliseconds. Use host UTC times to measure
+transport. Preserve the actual source times for attribution and pacing.
 
 [Third-person flight and landing](PROGRESS.md#third-person-glide-and-landing)
 passed in both games with an offhand rocket and scenery sampling. For a

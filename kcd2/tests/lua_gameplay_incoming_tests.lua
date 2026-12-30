@@ -137,14 +137,18 @@ local v={x=1,y=0,z=0}
 local function reaction()return MineCome.GameplayCombatIncomingAllowsReaction(run,movement,player,player.id,v)end
 check(not reaction(),'normal native walking bypassed velocity guard')
 player.hp=96;check(reaction(),'pending real native loss not admitted');local injured=t
+local hint_count=#logs
+check(logs[hint_count]:match('"event":"injury_hint","sequence":1,') and not logs[hint_count]:match('damage'),'missing timing-only injury cue')
 t=t+.1;check(reaction() and p.reaction_at==injured,'repeated health read extended injury window')
 timer=p.timer;timers[timer]=nil;MineCome_GameplayIncomingTick(p.timer_data)
 check(player.hp==100 and reaction(),'confirmed native upkeep lost reaction allowance')
+check(#logs==hint_count,'one health loss emitted more than one timing cue')
 v.x=3.01;check(not reaction(),'unbounded reaction velocity');v.x=1;v.z=6.01;check(not reaction(),'vertical reaction limit relaxed');v.z=0
 local correct=movement.run;movement.run=string.rep('b',32);check(not reaction(),'foreign movement run admitted');movement.run=correct
 movement.stopping=true;check(not reaction(),'stopping movement admitted');movement.stopping=nil
 t=injured+.501;check(not reaction(),'reaction allowance did not expire')
 player.hp=95;check(reaction(),'new actual injury did not reopen window')
+check(#logs==hint_count+1 and logs[#logs]:match('"event":"injury_hint","sequence":2,'),'second injury did not advance timing cue')
 finish();MineCome._gameplay_movement=nil
 print('Bounded native injury reaction ownership, velocity limits and nonrenewing expiry passed')
 reset();begin();p=MineCome._gameplay_incoming.active

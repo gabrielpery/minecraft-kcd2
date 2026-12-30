@@ -34,6 +34,24 @@ public final class GameplayCombatProtocolTests {
         check(good.seq()==1&&good.hitAck()==0&&good.actors().size()==1&&good.hurts().size()==1,"Current host snapshot accepted");
         check(good.actors().getFirst().maxHealth()==100&&good.hurts().getFirst().damage()==4,"Native health and Minecraft damage preserved");
         check(good.fresh(NOW-50)&&good.fresh(NOW+500)&&!good.fresh(NOW-51)&&!good.fresh(NOW+501),"Bounded timestamp freshness");
+        var plain=valid.deepCopy();plain.add("hurts",new JsonArray());
+        var base=parse(plain.toString());
+        var extra=valid.deepCopy();extra.addProperty("hurt_append",true);
+        var appended=parse(extra.toString());
+        check(appended.follows(base)&&appended.follows(null),"First hurt can reuse its recent unchanged actor sample even if the file reader missed the empty packet");
+        check(!appended.follows(appended)&&!base.follows(appended)&&!good.follows(base)&&!appended.follows(good),"Replay, rollback and unmarked same-sequence update rejected");
+        for(String field:List.of("utc_ms","hit_ack","width","x","health")){
+            var mutation=extra.deepCopy();
+            var row=mutation.has(field)?mutation:mutation.getAsJsonArray("actors").get(0).getAsJsonObject();
+            if(field.equals("utc_ms")||field.equals("hit_ack"))row.addProperty(field,row.get(field).getAsLong()+1);
+            else row.addProperty(field,row.get(field).getAsDouble()+(field.equals("health")?-1:.01));
+            check(!parse(mutation.toString()).follows(base),"A hurt cannot refresh actor state or acknowledgements: "+field);
+        }
+        var missing=extra.deepCopy();missing.add("actors",new JsonArray());reject(missing,"A supplemental hit requires a sampled actor");
+        missing=extra.deepCopy();missing.add("hurts",new JsonArray());reject(missing,"Empty append");
+        for(String raw:List.of("false","1","null","\"true\""))reject(extra.toString().replace("\"hurt_append\":true","\"hurt_append\":"+raw),"Strict append flag "+raw);
+        plain.addProperty("seq",2);var newer=parse(plain.toString());
+        check(newer.follows(appended)&&!appended.follows(newer),"Next sample after early delivery still owns its original sequence");
         try{good.actors().clear();throw new AssertionError("Mutable snapshot actors");}catch(UnsupportedOperationException expected){checks++;}
         for(var point:List.of(new GameplayCombatProtocol.Point(120.5,2045.25,56.75),new GameplayCombatProtocol.Point(-500.25,2000.5,-4.25),new GameplayCombatProtocol.Point(1,2,3))){
             var mc=GameplayCombatProtocol.toMinecraft(point,SURFACE);var back=GameplayCombatProtocol.toHost(mc,SURFACE);

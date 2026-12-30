@@ -63,7 +63,14 @@ local function health_write(p,value)
 end
 local function observed_native_injury(p,hp,t)
  -- Repeated reads of one pending loss must not prolong a reaction allowance.
- if not p.reaction_pending_hp or hp<p.reaction_pending_hp-.001 then p.reaction_at=t end
+ if not p.reaction_pending_hp or hp<p.reaction_pending_hp-.001 then
+  p.reaction_at=t
+  -- A scheduling hint only. Attribution, motion and damage still require
+  -- a closed CombatHit or MissileHit from the native RPG log. A lost hint
+  -- leaves the regular host polling cadence in effect.
+  p.injury_hint=(p.injury_hint or 0)+1
+  emit(p,'injury_hint',',"sequence":'..p.injury_hint..',"native_clock_ms":'..number(t*1000))
+ end
  p.reaction_pending_hp=hp
 end
 local function restore_settings(p)

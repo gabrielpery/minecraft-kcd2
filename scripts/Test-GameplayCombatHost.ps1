@@ -130,6 +130,37 @@ try{
  # Native incoming integration: exact name generation -> GUID pin -> immutable
  # hurt, retained attacker after disappearance, and cumulative Minecraft ACK.
  [IO.File]::Delete($file)
+ # Only real observed native losses can pull a read forward. Hints never
+ # produce hits, do not reset an outstanding close and expire if delayed.
+ $timed=New-GameplayCombatState $id $dir ($now+10000);$reader=$timed.Incoming
+ $reader.Enabled=$true;$reader.BeginSentUtcMs=$now;$reader.EpochRoot=($dir+'/hint-epochs').Replace('\','/')
+ [void][IO.Directory]::CreateDirectory($reader.EpochRoot+'/000000')
+ $begin=[pscustomobject]@{schema=1;run=$id.Run;event='begin';player_name='Dude';native_clock_ms=1000.;native_maximum=100.;path=$reader.EpochRoot+'/000000/'}
+ $hint=[pscustomobject]@{schema=1;run=$id.Run;event='injury_hint';sequence=1;native_clock_ms=1040.}
+ Refuses {Accept-GameplayIncomingReceipt $timed $hint ($now+5)}
+ Accept-GameplayIncomingReceipt $timed $begin ($now+10)
+ $bad=$hint.PSObject.Copy();$bad|Add-Member -NotePropertyName damage -NotePropertyValue 5
+ Refuses {Accept-GameplayIncomingReceipt $timed $bad ($now+50)}
+ foreach($invalid in @(0,'1',-1,1.1,$true,10000001)){
+  $bad=$hint.PSObject.Copy();$bad.sequence=$invalid;Refuses {Accept-GameplayIncomingReceipt $timed $bad ($now+50)}
+ }
+ Require ((Get-GameplayIncomingCommands $timed ($now+65)) -ceq '') 'Unexpected idle fast polling.'
+ Accept-GameplayIncomingReceipt $timed $hint ($now+66)
+ Require ((Get-GameplayIncomingCommands $timed ($now+69)) -ceq '') 'Injury bypassed close spacing.'
+ Require ((Get-GameplayIncomingCommands $timed ($now+70)) -like '*IncomingRotate*') 'Injury failed to expedite the first close.'
+ Accept-GameplayIncomingReceipt $timed $hint ($now+71)
+ $bad=$hint.PSObject.Copy();$bad.native_clock_ms++;Refuses {Accept-GameplayIncomingReceipt $timed $bad ($now+72)}
+ Require ($reader.HintReads -eq 1 -and $reader.HintUtcMs -eq $now+66 -and (Get-GameplayIncomingCommands $timed ($now+134)) -ceq '') 'Repeated hint renewed a read or overlapped a close.'
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=1;native_clock_ms=1080.;closed_path=$reader.EpochRoot+'/000000/';next_path=$reader.EpochRoot+'/000001/'}) ($now+135)
+ Require ((Get-GameplayIncomingCommands $timed ($now+164)) -like '*IncomingRotate*') 'Buffered record follow-up close missing.'
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=2;native_clock_ms=1165.;closed_path=$reader.EpochRoot+'/000001/';next_path=$reader.EpochRoot+'/000002/'}) ($now+170)
+ Require ((Get-GameplayIncomingCommands $timed ($now+413)) -ceq '' -and $reader.HurtSequence -eq 0 -and $reader.Pending.Count -eq 0 -and $reader.HintRotations -eq 2) 'A hint manufactured damage or continued fast polling.'
+ Require ((Get-GameplayIncomingCommands $timed ($now+414)) -like '*IncomingRotate*') 'Normal polling failed to resume.'
+ $hint.sequence=3;$hint.native_clock_ms=1450.
+ Accept-GameplayIncomingReceipt $timed $hint ($now+455)
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=3;native_clock_ms=1451.;closed_path=$reader.EpochRoot+'/000002/';next_path=$reader.EpochRoot+'/000003/'}) ($now+460)
+ $null=Get-GameplayIncomingCommands $timed ($now+806)
+ Require ($reader.HintReads -eq 0 -and $reader.HintRotations -eq 2) 'Expired hint accelerated a later unrelated read.'
  $incoming=New-GameplayCombatState $id $dir ($now+10000);$incoming.BeginSent=$true;$incoming.Begin=[pscustomobject]@{result='ready'}
  $incoming.Incoming.Enabled=$true;$incoming.Incoming.EpochRoot=($dir+'/incoming-epochs').Replace('\','/')
  [void][IO.Directory]::CreateDirectory($incoming.Incoming.EpochRoot+'/000000')
@@ -147,9 +178,38 @@ try{
  Update-GameplayIncomingEpochs $incoming ($now+440)
  Require ($incoming.Incoming.HurtSequence -eq 1 -and $incoming.Incoming.Pending[0].Hurt.damage -eq .8 -and $incoming.Incoming.Pending[0].Hurt.source_utc_ms -eq $now+350) 'Native damage fraction/source timestamp changed.'
  Require ($incoming.Incoming.PlayerGuid -ceq '11111111-1111-4111-8111-111111111111' -and $incoming.Incoming.Identities[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Native exact-name GUID pin missing.'
- $null=Get-GameplayCombatCommands $incoming ($now+500)
+ Accept-GameplayIncomingReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='injury_hint';sequence=1;native_clock_ms=1390.}) ($now+441)
+ Require ($incoming.Incoming.HintReads -eq 0 -and $incoming.Incoming.HintReceipts.Count -eq 1) 'A delayed hint accelerated polling after the hit was already logged.'
+ # The same queue entry can arrive between two still-fresh samples.
+ # Test publication with unchanged clocks and exact actor references.
+ $early=New-GameplayCombatState $id $dir ($now+10000)
+ $early.BeginSent=$true;$early.Begin=$incoming.Begin;$early.Sequence=1;$early.PublishedSequence=1
+ $early.LastSendUtcMs=$now+400;$early.LastSampleUtcMs=$now+415;$early.Actors=$incoming.Actors
+ $early.Incoming.Enabled=$true;$early.Incoming.Begin=$incoming.Incoming.Begin;$early.Incoming.LastRotateUtcMs=$now+402
+ Write-GameplayCombatSnapshot $early ($now+415)
+ $base=Get-Content -LiteralPath $early.HostFile -Raw|ConvertFrom-Json
+ $p=$incoming.Incoming.Pending[0];$duplicate=$p.PSObject.Copy();$duplicate.Actor=$p.Actor.PSObject.Copy()
+ $early.Incoming.Pending.Add($duplicate);$early.Incoming.HurtSequence=1;$early.Incoming.UnpublishedHurt=$true
+ Send-GameplayCombatPendingHurt $early ($now+440)
+ Require ($early.Incoming.Appends -eq 0) 'Recreated actor qualified for fast delivery.'
+ $early.Incoming.Pending[0]=$p;$early.HitAck=1
+ Send-GameplayCombatPendingHurt $early ($now+440)
+ Require ($early.Incoming.Appends -eq 0) 'Changed ACK qualified for fast delivery.'
+ $early.HitAck=0
+ Require ((Get-GameplayCombatCommands $early ($now+441)) -ceq '' -and $early.Incoming.Appends -eq 1 -and !$early.Incoming.UnpublishedHurt) 'Fresh hurt waited for a new sample.'
+ $append=Get-Content -LiteralPath $early.HostFile -Raw|ConvertFrom-Json
+ Require ($append.hurt_append -and $append.hurts.Count -eq 1 -and $append.hurts[0].source_utc_ms -eq $now+350 -and $append.utc_ms -eq $base.utc_ms -and $append.seq -eq $base.seq -and
+  $append.hit_ack -eq $base.hit_ack -and ($append.actors|ConvertTo-Json -Compress) -ceq ($base.actors|ConvertTo-Json -Compress)) 'Hurt append changed actor sample, ACK or native source time.'
+ Require (!$early.Incoming.EmptyCombatPacket -and $early.Incoming.DeliveryReceipts.Count -eq 1 -and (Get-GameplayCombatCommands $early ($now+442)) -ceq '') 'Repeated fast delivery on one actor sample.'
+ Require ($incoming.Incoming.Appends -eq 0 -and $incoming.Incoming.UnpublishedHurt) 'Fixture state leaked across sessions.'
+ # A recently published actor sample must not make an admitted hurt wait
+ # for another 100 ms cycle. Coalesce into a request already in flight.
+ $incoming.LastSendUtcMs=$now+420
+ Require ($incoming.Incoming.UnpublishedHurt -and (Get-GameplayCombatCommands $incoming ($now+441)) -like '*GameplayCombatSample*' -and $incoming.Incoming.ImmediateSamples -eq 1) 'First pending hurt did not expedite publication.'
+ Require ((Get-GameplayCombatCommands $incoming ($now+500)) -notlike '*GameplayCombatSample*' -and $incoming.Sequence -eq 2) 'Pending hurt duplicated an in-flight sample.'
  Accept-GameplayIncomingReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='identity';seq=2;player_name='Dude';native_clock_ms=1500.;actors=@()}) ($now+510)
  Accept-GameplayCombatReceipt $incoming ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=2;actors=@();hit_ack=0}) ($now+510)
+ Require (!$incoming.Incoming.UnpublishedHurt -and (Get-GameplayCombatCommands $incoming ($now+511)) -notlike '*GameplayCombatSample*') 'Published hurt kept expedited polling active.'
  $packet=Get-Content -LiteralPath $incoming.HostFile -Raw|ConvertFrom-Json
  Require ($packet.hurts.Count -eq 1 -and $packet.hurts[0].kind -ceq 'melee' -and $packet.actors.Count -eq 1 -and $packet.actors[0].token -eq 1) 'Pending hurt lost its original kind or captured attacker.'
  Refuses {Accept-GameplayIncomingAck $incoming 2}

@@ -40,7 +40,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private record Hit(long seq,long sourceSeq,int token,float damage,String weapon,Vec3d origin,Vec3d target,boolean riptide){}
     private record SpinContact(int token,long sourceSeq,Vec3d from,Vec3d to){}
     private record Rejection(String reason,long planId,int token,long utc,long planAgeMs,long aimAgeMs,long hostAgeMs,long hostSequence,int proxies,Vec3d rayOrigin,Vec3d rayDirection,double obstruction,Box targetBox,boolean intersects){}
-    private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag,int blockedTenths,Impact impact){}
+    private record HurtReceipt(long seq,int token,long sourceUtc,long utc,float requested,float before,float after,boolean accepted,String result,long life,String kind,String damageType,boolean projectileTag,int blockedTenths,Impact impact,long admittedNanos,long releasedNanos){}
     private record Impact(Vec3d direction,Vec3d velocityChange){}
     private record NativeDamage(boolean accepted,String type,boolean projectileTag,Impact impact){}
     private final HudInputProtocol.Identity identity;private final GameplayWorld save;private volatile GroundSurface surface;private final Path hostFile,guestFile,temporary;private final boolean standalone;
@@ -167,7 +167,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(s.hitAck()<hostAck||s.hitAck()>hits)throw new IllegalStateException("Combat hit acknowledgment replay/future");
             var out=outgoing.get();if(out!=null&&s.hitAck()==out.seq()){outgoing.compareAndSet(out,null);hostAck=s.hitAck();}
             else if(s.hitAck()!=hostAck)throw new IllegalStateException("Combat hit acknowledgment identity differs");
-            incoming.admit(s.hurts(),s.actors(),utc,System.nanoTime());incomingPending=incoming.pending();
+            // Pinned Yarn 1.21.1 LivingEntity.damage sets Entity.timeUntilRegen
+            // to 20. Observe it here on the server thread and never reset it.
+            incoming.admit(s.hurts(),s.actors(),utc,System.nanoTime(),player.timeUntilRegen<=0);
+            incomingPending=incoming.pending();
             var tokens=new HashSet<Integer>();
             for(var a:s.actors()){
                 // Retain a dead attacker's adapter until its already-observed
@@ -238,7 +241,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         }
     }
     private void recordHurt(GameplayIncomingDamage.Entry entry,float before,float after,boolean accepted,String result,long life,String damageType,boolean projectileTag,int blocked,Impact impact){
-        var values=new ArrayList<>(hurtReceipts);var hurt=entry.hurt();values.add(new HurtReceipt(hurt.seq(),hurt.attackerToken(),hurt.sourceUtc(),System.currentTimeMillis(),hurt.damage(),before,after,accepted,result,life,hurt.kind(),damageType,projectileTag,blocked,impact));
+        var values=new ArrayList<>(hurtReceipts);var hurt=entry.hurt();values.add(new HurtReceipt(hurt.seq(),hurt.attackerToken(),hurt.sourceUtc(),System.currentTimeMillis(),hurt.damage(),before,after,accepted,result,life,hurt.kind(),damageType,projectileTag,blocked,impact,
+                Math.max(0,System.nanoTime()-entry.admittedNano()),entry.releasedNanos()));
         if(values.size()>64)values.removeFirst();hurtReceipts=List.copyOf(values);
     }
     private void closeIncoming(){incoming.close();incomingPending=0;}
@@ -386,6 +390,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             v.addProperty("health_before",r.before());v.addProperty("health_after",r.after());v.addProperty("vanilla_accepted",r.accepted());
             v.addProperty("result",r.result());v.addProperty("life",r.life());v.addProperty("kind",r.kind());v.addProperty("damage_type",r.damageType());
             v.addProperty("projectile_tag",r.projectileTag());v.addProperty("blocked_damage",r.blockedTenths()/10.0);
+            v.addProperty("admission_to_receipt_ms",r.admittedNanos()/1e6);
+            v.addProperty("prior_delay_avoided_ms",r.releasedNanos()/1e6);
             if(r.impact()!=null){
                 v.add("incoming_direction",point(r.impact().direction()));
                 v.add("velocity_change",point(r.impact().velocityChange()));
@@ -417,7 +423,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         }
     }
     private void files(){
-        long lastSeq=0,lastUtc=0;String lastText=null;
+        String lastText=null;
         var publisher=new GuestPublisher(temporary,guestFile);
         long signalledHit=0,signalledHurt=0;
         try(var wake=new dev.minecome.hud.GameplayHostWake(identity.run(),!standalone);
@@ -429,8 +435,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 if(text!=null){
                     if(!text.equals(lastText)){
                         var next=GameplayCombatProtocol.parse(text,identity,save.id().toString(),surface);
-                        if(next.seq()<=lastSeq||next.utc()<lastUtc||next.utc()>System.currentTimeMillis()+50)throw new IOException("Combat snapshot replay/clock");
-                        snapshot=next;lastSeq=next.seq();lastUtc=next.utc();lastText=text;lastHostAt=System.nanoTime();
+                        var previous=snapshot;
+                        if(!next.follows(previous)||next.utc()>System.currentTimeMillis()+50)throw new IOException("Combat snapshot replay/clock");
+                        if(previous==null||next.seq()!=previous.seq())lastHostAt=System.nanoTime();
+                        snapshot=next;lastText=text;
                     }
                 }
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);

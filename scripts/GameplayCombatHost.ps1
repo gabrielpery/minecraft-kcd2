@@ -146,10 +146,43 @@ function Write-GameplayCombatSnapshot($State,[long]$Now){
     if($actors.Count -gt 32){throw 'Incoming retained actor snapshot capacity exceeded.'}
     $value=[ordered]@{schema=1;kind='minecome_gameplay_combat_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;
         seq=$State.PublishedSequence;utc_ms=$Now;actors=@($actors.Values|Sort-Object token);hurts=@($State.Incoming.Pending|ForEach-Object {$_.Hurt});hit_ack=$State.HitAck}
+    Write-GameplayCombatPacket $State $value $Now $false
+    if($State.Incoming.Enabled -and !$value.hurts.Count){$State.Incoming.EmptyCombatPacket=$value}
+}
+function Write-GameplayCombatPacket($State,$Value,[long]$Now,[bool]$Appended){
     $temp=$State.HostFile+'.tmp';$State.TemporaryClean=$false
     [IO.File]::WriteAllText($temp,($value|ConvertTo-Json -Depth 8 -Compress),[Text.UTF8Encoding]::new($false));Publish-GameplayCombatFile $temp $State.HostFile
     $State.TemporaryClean=$true
     $State.LastPublicationUtcMs=$Now
+    $State.Incoming.EmptyCombatPacket=$null
+    $i=$State.Incoming
+    if($i.UnpublishedHurt){
+        $i.DeliveryReceipts.Enqueue([pscustomobject]@{
+            through=$i.HurtSequence;appended=$Appended;actor_sample=$Value.seq;sample_utc_ms=$Value.utc_ms
+            published_utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        })
+        while($i.DeliveryReceipts.Count -gt 32){$null=$i.DeliveryReceipts.Dequeue()}
+        $i.UnpublishedHurt=$false
+    }
+}
+function Send-GameplayCombatPendingHurt($State,[long]$Now){
+    # Keep the same native sample, clock and ACK. Only append to an empty
+    # hurt list once, and only for the very same captured actor objects.
+    $i=$State.Incoming;$prior=$State.Incoming.EmptyCombatPacket
+    if(!$prior -or !$i.UnpublishedHurt -or !$i.Pending.Count -or $prior.seq -ne $State.PublishedSequence -or
+       $prior.hit_ack -ne $State.HitAck -or $Now -lt $prior.utc_ms -or $Now-$prior.utc_ms -gt 200){return}
+    foreach($pending in $i.Pending){
+        if($pending.Hurt.source_utc_ms -gt $prior.utc_ms+50){return}
+        $found=$false
+        foreach($actor in $prior.actors){
+            if($actor.token -eq $pending.Hurt.attacker_token -and [object]::ReferenceEquals($actor,$pending.Actor)){$found=$true;break}
+        }
+        if(!$found){return}
+    }
+    $prior.hurts=@($i.Pending|ForEach-Object {$_.Hurt})
+    $prior['hurt_append']=$true
+    Write-GameplayCombatPacket $State $prior $Now $true
+    $i.Appends++
 }
 function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
@@ -179,7 +212,12 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
         }
     }
     $incomingCommand=Get-GameplayIncomingCommands $State $Now;if($incomingCommand){$commands.Add($incomingCommand)}
-    if($Now-$State.LastSendUtcMs -ge 100){
+    if($State.Incoming.UnpublishedHurt){Send-GameplayCombatPendingHurt $State $Now}
+    # Stale samples and retired attackers need a fresh publication. An
+    # outstanding sample already carries the original retained attacker.
+    $due=$Now-$State.LastSendUtcMs -ge 100
+    if($due -or ($State.Incoming.UnpublishedHurt -and $State.Sequence -eq $State.PublishedSequence)){
+        if(!$due){$State.Incoming.ImmediateSamples++}
         if($State.Sequence-$State.PublishedSequence -gt 3 -or ($State.LastSampleUtcMs -gt 0 -and $Now-$State.LastSampleUtcMs -gt 1500)){throw 'Native combat samples expired.'}
         $State.Sequence++;$State.LastSendUtcMs=$Now;$commands.Add("MineCome.GameplayCombatSample('$run',$($State.Sequence))")
     }

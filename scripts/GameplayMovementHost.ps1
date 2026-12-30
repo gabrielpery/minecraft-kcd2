@@ -1008,6 +1008,11 @@ function Get-GameplayMovementWorker {
                 $codecAt=$stopwatch.Elapsed.TotalMilliseconds
                 Initialize-GameplayProjectileCodec -IncludeVolley:([bool]$CombatState.Projectiles.Exchange)
                 $viewTiming.ProjectileSetupMs=$stopwatch.Elapsed.TotalMilliseconds-$codecAt
+                if($CombatState.Incoming.Enabled){
+                    $readerAt=$stopwatch.Elapsed.TotalMilliseconds
+                    Initialize-GameplayIncomingReader
+                    $CombatState.Incoming.ReaderSetupMs=$stopwatch.Elapsed.TotalMilliseconds-$readerAt
+                }
             }
             $log=[IO.FileStream]::new($Context.GameLog,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete),1,[IO.FileOptions]::None)
             $remaining=[Math]::Min(86400000,$limit)
