@@ -8,6 +8,7 @@ import net.minecraft.stat.Stats;
 import dev.minecome.terrain.GameplayMovement;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
 import net.minecraft.server.MinecraftServer;
@@ -22,10 +23,15 @@ import java.util.function.Consumer;
 /** Real jump-edge gliding, steering, UI handoff and landing; never writes a flight flag or position. */
 public final class GameplayElytraFixture {
     private record State(long at,Vec3d position,Vec3d velocity,String mode,boolean flying,boolean gliding,
-                         boolean grounded,boolean elytra,int damage,float health,double eyeHeight,float yaw,float pitch,boolean sword,int rockets,int rocketUses,int tick){}
+                         boolean grounded,boolean elytra,int damage,float health,double eyeHeight,float yaw,float pitch,
+                         boolean sword,int rockets,int rocketUses,int tick,Contact lastContact){}
+    private record Contact(int tick,String cause,float healthLost,Vec3d position,Vec3d priorVelocity){}
     private static final String WITNESS="minecome-elytra-fixture.json";
     private final String mode;
     private final boolean nativeMode;
+    private final boolean landAfterBoost;
+    private final JsonArray glideFrames=new JsonArray();
+    private int lastGlideFrameTick=-1,nativeWalkTick;
     private final Hand rocketHand;
     private int rocketSwingFrames;
     private float rocketSwingProgress;
@@ -70,6 +76,9 @@ public final class GameplayElytraFixture {
         nativeMode=mode.equals("elytra-native");
         boolean offhand=mode.equals("elytra-offhand")||nativeMode&&Boolean.getBoolean("minecome.gameplayOffhandElytra");
         rocketHand=offhand?Hand.OFF_HAND:Hand.MAIN_HAND;
+        landAfterBoost=Boolean.getBoolean("minecome.gameplayLandAfterBoost");
+        if(landAfterBoost&&(!nativeMode||!offhand||Boolean.getBoolean("minecome.gameplayScriptedWorld")))
+            throw new IllegalArgumentException("Landing check requires the native offhand fixture");
         if(!Set.of("elytra","elytra-offhand","elytra-save","elytra-resume","elytra-native").contains(mode)||(nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayElytraCheck"):!Boolean.getBoolean("minecome.gameplayStandalone"))
                 ||!Boolean.getBoolean("minecome.gameplayFlight")||!Boolean.getBoolean("minecome.gameplayChat"))
             throw new IllegalArgumentException("Explicit standalone Elytra/flight/chat fixture required");
@@ -105,7 +114,7 @@ public final class GameplayElytraFixture {
             if(!armed||sample==null||!sample.fresh()||sample.schema()!=3||sample.perspective()!=0)return;
         }else if(!armed){complete(c,false,"Native Elytra input authority lost");return;}
         nativeSample=sample;
-        if(sample==null||!sample.fresh()||sample.perspective()!=0){keys(c);movement.suspend(c);return;}
+        if(sample==null||!sample.fresh()||sample.schema()!=3||sample.perspective()!=0&&(!landAfterBoost||stage<11)){keys(c);movement.suspend(c);return;}
         tick(c);
     }
     public void tick(MinecraftClient c){
@@ -170,9 +179,10 @@ public final class GameplayElytraFixture {
         meta.addProperty("rocket_left",c.player.getMainArm()==net.minecraft.util.Arm.RIGHT);
     }
     void captured(HudReadback.Completed frame){
-        if(closing||finished||rocketPixels.size()>=90)return;
+        if(closing||finished)return;
         var meta=frame.description().readOnly();
-        if(!meta.has("rocket_phase"))return;
+        if(meta.has("gliding_player")){sampleGlider(frame,meta);return;}
+        if(!meta.has("rocket_phase")||rocketPixels.size()>=90)return;
         int w=frame.width(),h=frame.height();
         var layers=frame.layersBottomUp();
         HudLayerPixels.require(layers,w,h);
@@ -311,6 +321,53 @@ public final class GameplayElytraFixture {
         }
         default -> throw new IllegalStateException("Unknown Elytra fixture stage");
     }}
+    // Observe the real F5 acknowledgement and matching world-layer draw.
+    // The player must still be gliding on both sides of the integrated game.
+    void markGlider(MinecraftClient c,JsonObject meta){
+        if(!landAfterBoost||stage!=11||closing||finished||c.currentScreen!=null||c.player!=player||
+                c.player==null||!c.player.isFallFlying()||nativeSample==null||!nativeSample.fresh()||
+                nativeSample.perspective()!=1||!meta.has("world_camera")||glideFrames.size()>=8)return;
+        var s=observed.get();
+        if(s==null||!s.gliding()||s.grounded()||s.flying()||System.nanoTime()-s.at()>150_000_000L)return;
+        var eye=nativeSample.aim().origin();
+        var camera=nativeSample.view().origin();
+        if(camera.distanceTo(eye)<.1)return;
+        var sample=new JsonObject();
+        sample.addProperty("server_tick",s.tick());sample.addProperty("eye_height",s.eyeHeight());
+        sample.add("server_position",json(s.position()));sample.add("eye",json(eye));sample.add("camera",json(camera));
+        sample.addProperty("native_utc_ms",nativeSample.aim().capturedUtcMs());
+        meta.add("gliding_player",sample);
+    }
+    private void sampleGlider(HudReadback.Completed frame,JsonObject meta){
+        if(!landAfterBoost||glideFrames.size()>=8||!meta.get("player_pixels").getAsBoolean()||
+                !meta.get("perspective").getAsString().equals("THIRD_PERSON_BACK")||
+                meta.get("rendered_world_blocks").getAsInt()!=0)return;
+        var p=meta.getAsJsonObject("gliding_player");
+        int tick=p.get("server_tick").getAsInt();
+        if(tick<=lastGlideFrameTick)return;
+        int plane=HudPixels.byteSize(frame.width(),frame.height()),visible=0;
+        var layers=frame.layersBottomUp();
+        HudLayerPixels.require(layers,frame.width(),frame.height());
+        var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){
+            float depth=raw.getFloat(plane*2+i);
+            if(depth>0&&depth<1)visible++;
+        }
+        if(visible<64)return;
+        lastGlideFrameTick=tick;
+        var row=p.deepCopy();row.addProperty("frame",frame.id());row.addProperty("world_pixels",visible);
+        row.addProperty("captured_utc_ms",meta.get("captured_utc_ms").getAsLong());
+        glideFrames.add(row);
+    }
+    private void changeView(MinecraftClient c,int expected){
+        ui.apply(c,event(1,0x74));ui.apply(c,event(2,0x74));
+        if(GameplaySession.requestedPerspective()!=expected)throw new IllegalStateException("F5 did not request view "+expected);
+    }
+    private void groundStep(MinecraftClient c,State s){
+        if(s.gliding()||s.flying()||!s.elytra()||s.rocketUses()!=rocketUseBaseline+1||s.rockets()!=rocketBaseline-1||
+                c.player.isFallFlying()||c.player.getAbilities().flying)
+            throw new IllegalStateException("Unexpected flight state or rocket use after landing");
+    }
     private void nativeHold(MinecraftClient c,long now){
         movement.suspend(c);inventory(c);
         stage=10;stageTicks=0;stageAt=now;
@@ -408,7 +465,9 @@ public final class GameplayElytraFixture {
             if(rocketVerified&&elapsed>=26&&!movement.terrainTransition()){
                 if(rocketSwingFrames==0)throw new IllegalStateException("Missing animated rocket in the gameplay hand pass");
                 if(horizontal(baseline,s.position())<9)throw new IllegalStateException("Boost did not cross the starting patch");
-                point("native_after_boost",s);nativeHold(c,now);
+                point("native_after_boost",s);
+                if(landAfterBoost){changeView(c,1);stage=11;stageTicks=0;stageAt=now;}
+                else nativeHold(c,now);
             }
         }
         case 10 -> {
@@ -417,6 +476,40 @@ public final class GameplayElytraFixture {
             if(now-stageAt>=600_000_000L){
                 glidingSaveVerified=true;nativeCompletedUtc=System.currentTimeMillis();point("native_final_hold",s);complete(c,true,null);
             }
+        }
+        case 11 -> {
+            // Leave the velocity and the camera axes untouched. Wait for
+            // Minecraft to land on the live surface and settle the slide.
+            if(!landAfterBoost)throw new IllegalStateException("Unexpected landing path");
+            if(movement.terrainTransition()||s.gliding()||c.player.isFallFlying()||
+                    !s.grounded()||!c.player.isOnGround()||Math.abs(s.eyeHeight()-1.62)>.001||
+                    s.velocity().horizontalLength()>.005)return;
+            groundStep(c,s);
+            if(nativeSample.perspective()!=1||glideFrames.size()<2)
+                throw new IllegalStateException("No confirmed third-person glider before landing: "+glideFrames);
+            landingVerified=true;point("landed",s);changeView(c,2);next(now);
+        }
+        case 12 -> {
+            groundStep(c,s);
+            if(nativeSample.perspective()!=2||!s.grounded())return;
+            point("native_front",s);changeView(c,0);next(now);
+        }
+        case 13 -> {
+            groundStep(c,s);
+            if(nativeSample.perspective()!=0||!c.options.getPerspective().isFirstPerson()||
+                    !s.grounded()||movement.terrainTransition()||s.velocity().horizontalLength()>.005)return;
+            if(nativeSample.aim().origin().distanceTo(nativeSample.view().origin())>.08)return;
+            baseline=s.position();nativeWalkTick=s.tick();point("native_step_start",s);keys(c,'W');next(now);
+        }
+        case 14 -> {
+            groundStep(c,s);
+            if(s.tick()-nativeWalkTick<3)return;
+            keys(c);
+            if(s.tick()-nativeWalkTick<16||movement.terrainTransition()||!s.grounded()||
+                    s.velocity().horizontalLength()>.005||nativeSample.perspective()!=0)return;
+            if(horizontal(baseline,s.position())<.08)throw new IllegalStateException("No voluntary stride after landing");
+            walkingVerified=true;point("walked_after_landing",s);
+            nativeCompletedUtc=System.currentTimeMillis();complete(c,true,null);
         }
         default -> throw new IllegalStateException("Unknown native Elytra fixture stage");
     }}
@@ -472,10 +565,37 @@ public final class GameplayElytraFixture {
         if(closing||finished)return;var p=server.getPlayerManager().getPlayer(playerId);
         if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Elytra fixture server identity changed");
         var chest=p.getEquippedStack(EquipmentSlot.CHEST);
-        observed.set(new State(System.nanoTime(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),p.getAbilities().flying,p.isFallFlying(),p.isOnGround(),chest.isOf(Items.ELYTRA),chest.getDamage(),p.getHealth(),p.getEyeHeight(p.getPose()),p.getYaw(),p.getPitch(),p.getMainHandStack().isOf(Items.IRON_SWORD),p.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)?p.getStackInHand(rocketHand).getCount():0,p.getStatHandler().getStat(Stats.USED,Items.FIREWORK_ROCKET),p.age));
+        var previous=observed.get();
+        var contact=previous==null?null:previous.lastContact();
+        if(landAfterBoost&&previous!=null&&p.getHealth()<previous.health()){
+            // Keep the source from the health change, even if the body
+            // slides or regenerates before the first standing sample.
+            var damage=p.getRecentDamageSource();
+            String cause=damage==null?"unknown":damage.isOf(DamageTypes.FLY_INTO_WALL)?"fly_into_wall":
+                    damage.isOf(DamageTypes.FALL)?"fall":"other";
+            contact=new Contact(p.age,cause,previous.health()-p.getHealth(),p.getPos(),previous.velocity());
+        }
+        observed.set(new State(System.nanoTime(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),
+                p.getAbilities().flying,p.isFallFlying(),p.isOnGround(),chest.isOf(Items.ELYTRA),chest.getDamage(),
+                p.getHealth(),p.getEyeHeight(p.getPose()),p.getYaw(),p.getPitch(),p.getMainHandStack().isOf(Items.IRON_SWORD),
+                p.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)?p.getStackInHand(rocketHand).getCount():0,
+                p.getStatHandler().getStat(Stats.USED,Items.FIREWORK_ROCKET),p.age,contact));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private void requireOwner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Elytra fixture owner changed");}
-    private void point(String name,State s){var j=json(s.position());j.addProperty("gliding",s.gliding());j.addProperty("flying",s.flying());j.addProperty("grounded",s.grounded());j.addProperty("health",s.health());j.addProperty("elytra_damage",s.damage());j.addProperty("eye_height",s.eyeHeight());j.addProperty("yaw",s.yaw());j.addProperty("pitch",s.pitch());j.addProperty("sword",s.sword());j.addProperty("rockets",s.rockets());j.addProperty("rocket_uses",s.rocketUses());j.add("velocity",json(s.velocity()));points.add(name,j);}
+    private void point(String name,State s){
+        var j=json(s.position());j.addProperty("gliding",s.gliding());j.addProperty("flying",s.flying());j.addProperty("grounded",s.grounded());
+        j.addProperty("health",s.health());j.addProperty("elytra_damage",s.damage());j.addProperty("eye_height",s.eyeHeight());
+        j.addProperty("yaw",s.yaw());j.addProperty("pitch",s.pitch());j.addProperty("sword",s.sword());
+        j.addProperty("rockets",s.rockets());j.addProperty("rocket_uses",s.rocketUses());j.add("velocity",json(s.velocity()));
+        j.addProperty("server_tick",s.tick());
+        if(s.lastContact()!=null){
+            var hit=s.lastContact();var damage=new JsonObject();
+            damage.addProperty("tick",hit.tick());damage.addProperty("cause",hit.cause());damage.addProperty("loss",hit.healthLost());
+            damage.add("position",json(hit.position()));damage.add("prior_velocity",json(hit.priorVelocity()));
+            j.add("last_damage",damage);
+        }
+        points.add(name,j);
+    }
     private static Vec3d vector(JsonObject j){return new Vec3d(j.get("x").getAsDouble(),j.get("y").getAsDouble(),j.get("z").getAsDouble());}
     private static double horizontal(Vec3d a,Vec3d b){return Math.hypot(a.x-b.x,a.z-b.z);}
     private static JsonObject json(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
@@ -486,6 +606,10 @@ public final class GameplayElytraFixture {
         j.addProperty("rocket_swing_hand",rocketHand.name());j.addProperty("rocket_swing_frames",rocketSwingFrames);
         j.addProperty("rocket_swing_progress",rocketSwingProgress);
         if(sampleRocket())j.add("rocket_pixels",rocketPixels.deepCopy());
+        if(landAfterBoost){
+            j.addProperty("third_person_glide_verified",glideFrames.size()>=2);
+            j.add("glide_frames",glideFrames.deepCopy());
+        }
         j.addProperty("world_id",save.id().toString());j.addProperty("player_id",playerId==null?null:playerId.toString());j.addProperty("actual_minecraft",true);j.addProperty("standalone_scripted",!nativeMode);j.addProperty("live_kcd_connected",nativeMode);j.addProperty("native_camera_preserved",nativeMode);j.addProperty("native_input_verified",false);j.addProperty("live_kcd_verified",false);j.addProperty("direct_command_api_used",false);j.addProperty("ability_writes_used",false);j.addProperty("position_writes_used",false);j.addProperty("glide_flag_writes_used",false);
         j.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);j.addProperty("stage",stage);j.addProperty("stage_ticks",stageTicks);j.addProperty("text_events",textEvents);j.addProperty("glide_ticks",glideTicks);j.addProperty("inventory_ticks",inventoryTicks);j.addProperty("scripted_view_writes",viewWrites);j.addProperty("native_elytra_started_utc_ms",nativeStartedUtc);j.addProperty("native_elytra_completed_utc_ms",nativeCompletedUtc);j.addProperty("max_altitude",maxAltitude);
         j.addProperty("creative_takeoff_verified",takeoffVerified);j.addProperty("glide_verified",glideVerified);j.addProperty("steering_verified",steeringVerified);j.addProperty("glide_pose_verified",poseVerified);j.addProperty("inventory_hold_verified",inventoryVerified);j.addProperty("glide_resumed_verified",resumedVerified);j.addProperty("landing_verified",landingVerified);j.addProperty("walking_after_landing_verified",walkingVerified);j.addProperty("missing_elytra_rejected",noEquipmentVerified);j.addProperty("rocket_boost_verified",rocketVerified);j.addProperty("ground_rocket_rejected",groundRocketRejected);j.addProperty("gliding_save_verified",glidingSaveVerified);j.addProperty("resume_verified",resumeVerified);j.add("blocks",blocks.evidence(c));

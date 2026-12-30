@@ -14,6 +14,13 @@ the Java session in Windows and warns about mute or zero volume. Only the
 user's explicit Windows mixer adjustment changes that setting. Play hides
 the native crosshair. F1 also hides Minecraft's crosshair, hand and HUD.
 
+[Third-person flight and landing](PROGRESS.md#third-person-glide-and-landing)
+passed in both games with an offhand rocket and scenery sampling. For a
+repeat, use `Test-KcdElytra.ps1 -LandAfterBoost` in a fresh development
+world. A steep rise can deal normal Minecraft wall damage. The Lua
+regression covers a 1.397 m native head after landing. The passing
+live repeat settled at 1.606 m without the correction.
+
 Ordinary Play uses the shared projectile channel. Compare
 `Combat.Projectiles.Timing.Recent` in `host-movement.json` with
 `combat.projectiles.recent_traces` in `gameplay-session.json`. Sort by

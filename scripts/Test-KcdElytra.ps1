@@ -2,14 +2,16 @@
 [CmdletBinding(DefaultParameterSetName='Live')]
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
- [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[Parameter(ParameterSetName='Live')][switch]$OffhandElytra,[string]$JavaHome='C:/Program Files/Java/jdk-24')
+ [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[Parameter(ParameterSetName='Live')][switch]$OffhandElytra,
+ [Parameter(ParameterSetName='Live')][switch]$LandAfterBoost,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native Elytra check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -OffhandElytra:$OffhandElytra -GameplaySounds:$OffhandElytra -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 | ForEach-Object {
+ if($LandAfterBoost){$OffhandElytra=$true}
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -OffhandElytra:$OffhandElytra -LandAfterBoost:$LandAfterBoost -GameplaySounds:$OffhandElytra -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 -Scenery:$LandAfterBoost | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -22,14 +24,23 @@ $f=$s.fixture;$movement=$s.movement
 if($native.kind -cne 'minecome_gameplay_kcd_session_v1' -or $native.elytra_check -ne $true -or
  $native.run -cne $s.run -or $hostProof.Terminal.run -cne $s.run -or $f.world_id -cne $s.world_id -or
  $f.kind -cne 'minecome_gameplay_elytra_fixture_v1' -or $f.mode -cne 'elytra-native' -or $f.result -cne 'passed' -or $f.failure){throw 'Native Elytra receipt identity/result differs.'}
-foreach($flag in @('creative_takeoff_verified','glide_verified','glide_pose_verified','inventory_hold_verified','glide_resumed_verified','gliding_save_verified')){
+$landed=$false
+if($native.PSObject.Properties['land_after_boost']){
+ if($native.land_after_boost -isnot [bool]){throw 'Invalid landing selection.'}
+ $landed=$native.land_after_boost
+}
+if(!$VerifyEvidenceDirectory -and $landed -ne [bool]$LandAfterBoost){throw 'Landing selection differs from the requested profile.'}
+$flags=@('creative_takeoff_verified','glide_verified','glide_pose_verified','inventory_hold_verified','glide_resumed_verified')
+if($landed){$flags+=@('rocket_boost_verified','third_person_glide_verified','landing_verified','walking_after_landing_verified')}
+else{$flags+='gliding_save_verified'}
+foreach($flag in $flags){
  if($f.$flag -isnot [bool] -or -not $f.$flag){throw "Missing native Elytra capability: $flag"}
 }
 if(-not $f.actual_minecraft -or $f.standalone_scripted -or -not $f.live_kcd_connected -or -not $f.native_camera_preserved -or
  $f.native_input_verified -or $f.live_kcd_verified -or $f.scripted_view_writes -ne 0 -or
  $f.direct_command_api_used -or $f.ability_writes_used -or $f.position_writes_used -or $f.glide_flag_writes_used -or
  $f.game_mode -cne 'survival' -or -not $s.flight_enabled -or $f.glide_ticks -lt 10 -or $f.inventory_ticks -lt 10 -or
- $f.max_altitude -lt 3 -or $f.health -le 0 -or -not $f.server_gliding){throw 'Native Elytra did not use live camera input and authoritative vanilla flight.'}
+ $f.max_altitude -lt 3 -or $f.health -le 0 -or $f.server_gliding -isnot [bool] -or $f.server_gliding -eq $landed){throw 'Native Elytra did not use live camera input and authoritative vanilla flight.'}
 foreach($command in @('/item replace entity @s armor.chest with minecraft:elytra','/gamemode survival')){
  if($command -cnotin @($f.submitted_commands)){throw "Missing vanilla chat command: $command"}
 }
@@ -44,20 +55,24 @@ if($displacement -lt .03){throw 'Actual Elytra did not travel between start and 
 if($movement.failure -or $movement.world_id -cne $s.world_id -or -not $movement.flight_enabled -or
  -not $movement.cleanup_complete -or -not $movement.controls_released -or -not $movement.client_collision_released -or -not $movement.server_collision_released -or
  -not $movement.ground_cells_air -or -not $movement.terrain_cells_valid -or -not $movement.resume_checkpoint_present -or
- -not $movement.resume_checkpoint.gliding -or $movement.resume_checkpoint.flying -or $movement.resume_checkpoint.falling -or
+ $movement.resume_checkpoint.gliding -isnot [bool] -or $movement.resume_checkpoint.gliding -eq $landed -or $movement.resume_checkpoint.flying -or $movement.resume_checkpoint.falling -or
  $s.blocks.failure -or -not $s.blocks.cleanup_complete){throw 'Native Elytra save/collision cleanup differs.'}
+$finalEyeHeight=if($landed){1.62}else{.4}
 $pose=Get-Content -LiteralPath (Join-Path $saved 'gameplay-pose.json') -Raw|ConvertFrom-Json
 if($pose.kind -cne 'minecome_gameplay_pose_v1' -or $pose.run -cne $s.run -or $pose.world_id -cne $s.world_id -or
- -not $pose.gliding -or [Math]::Abs([double]$pose.eyeHeight-.4) -gt .0001){throw 'Final Elytra pose publication differs.'}
+ $pose.gliding -isnot [bool] -or $pose.gliding -eq $landed -or [Math]::Abs([double]$pose.eyeHeight-$finalEyeHeight) -gt .0001){throw 'Final Elytra pose publication differs.'}
 if($native.result -cne 'passed' -or -not $native.normal_client_exit -or $hostProof.Failure -or -not $hostProof.ResourcesClosed -or
  $hostProof.Terminal.result -cne 'explicit_stop' -or $hostProof.Terminal.active -or -not $hostProof.Terminal.timers_cancelled -or
  -not $hostProof.Terminal.camera_override_changed -or -not $hostProof.Terminal.camera_restored -or -not $hostProof.Terminal.body_restore_dispatched -or
  $hostProof.Terminal.body_hidden -or $hostProof.ViewCount -lt 5 -or $hostProof.Terminal.applied_seq -le 1 -or $hostProof.Terminal.writes -lt 1){throw 'Native Elytra camera/movement/cleanup proof incomplete.'}
 $view=$hostProof.LastView
+# The standing camera returns to the native head, including its idle offset.
+$eyeTolerance=if($landed){.20}else{.0001}
+$observedEye=$view.eye.z-$view.player.z
 if($view.run -cne $s.run -or $view.event -cne 'view' -or $view.result -cne 'sampled' -or -not $view.camera_basis_valid -or
- $view.perspective -ne 0 -or [Math]::Abs(($view.eye.z-$view.player.z)-.4) -gt .0001 -or
- [Math]::Abs($view.eye.x-$view.player.x) -gt .0001 -or [Math]::Abs($view.eye.y-$view.player.y) -gt .0001 -or
- [Math]::Abs($view.camera.z-$view.eye.z) -gt .03 -or [Math]::Abs($view.camera.x-$view.eye.x) -gt .03 -or [Math]::Abs($view.camera.y-$view.eye.y) -gt .03){throw 'Native readback did not acknowledge the Minecraft glide eye.'}
+ $view.perspective -ne 0 -or [Math]::Abs($observedEye-$finalEyeHeight) -gt $eyeTolerance -or
+ [Math]::Abs($view.eye.x-$view.player.x) -gt $eyeTolerance -or [Math]::Abs($view.eye.y-$view.player.y) -gt $eyeTolerance -or
+ [Math]::Abs($view.camera.z-$view.eye.z) -gt .03 -or [Math]::Abs($view.camera.x-$view.eye.x) -gt .03 -or [Math]::Abs($view.camera.y-$view.eye.y) -gt .03){throw 'Native readback did not acknowledge the Minecraft final eye.'}
 $start=[long]$f.native_elytra_started_utc_ms;$end=[long]$f.native_elytra_completed_utc_ms
 if($start -le 0 -or $end-$start -lt 11000 -or $end-$start -gt 120000){throw 'Native Elytra dwell is missing or outside its bounded duration.'}
 $isOffhand=$native.PSObject.Properties['offhand_elytra'] -and $native.offhand_elytra
@@ -109,6 +124,51 @@ if($isOffhand){
  }
  if($shift -lt .02*$a.height){throw 'Offhand rocket stayed still in the gameplay HUD layer.'}
 }
+$damage=$null
+if($landed){
+ if($movement.scenery_glide_samples -lt 1 -or $movement.scenery_samples -lt $movement.scenery_glide_samples -or
+    $hostProof.Terrain.ScenerySamples -lt $movement.scenery_samples){
+    throw 'Expected native scenery samples while gliding in the landing check.'
+ }
+ $touch=$f.points.landed
+ if($touch.PSObject.Properties['last_damage']){
+    $damage=$touch.last_damage
+    if($damage.cause -cnotin @('fly_into_wall','fall') -or $damage.loss -le 0 -or
+       $damage.tick -le $f.points.native_after_boost.server_tick -or $damage.tick -gt $touch.server_tick){
+       throw 'Unexpected source or time for glide damage.'
+    }
+ }elseif($touch.health -lt $f.points.native_after_boost.health){
+    throw 'A health loss at touchdown has no Minecraft damage source.'
+ }
+ if(!$isOffhand -or $f.gliding_save_verified -or !$s.native_perspective_connected -or
+    $s.native_perspective_requested -ne 0 -or $s.native_perspective_last_acknowledged -ne 0 -or
+    $pose.perspective_request -ne 0 -or $f.glide_frames -isnot [array] -or
+    $f.glide_frames.Count -lt 2 -or $f.glide_frames.Count -gt 8 -or $s.player_render_frames -lt $f.glide_frames.Count){
+    throw 'Landing requires an offhand boost and a third-person glide followed by the original view.'
+ }
+ $tick=$f.points.native_after_boost.server_tick;$id=0;$stamp=0
+ foreach($a in $f.glide_frames){
+    $gap=[Math]::Sqrt([Math]::Pow($a.eye.x-$a.camera.x,2)+[Math]::Pow($a.eye.y-$a.camera.y,2)+[Math]::Pow($a.eye.z-$a.camera.z,2))
+    if($a.server_tick -le $tick -or $a.server_tick -ge $touch.server_tick -or $a.frame -le $id -or $a.native_utc_ms -lt $start -or $a.captured_utc_ms -gt $end -or
+       $a.captured_utc_ms -le $stamp -or $a.captured_utc_ms-$a.native_utc_ms -gt 250 -or $a.native_utc_ms-$a.captured_utc_ms -gt 50 -or
+       [math]::Abs($a.eye_height-.4) -gt .001 -or $gap -lt .1 -or $gap -gt 5 -or $a.world_pixels -lt 64){
+       throw 'Missing fresh and distinct third-person views of the glider.'
+    }
+    $id=$a.frame;$tick=$a.server_tick;$stamp=$a.captured_utc_ms
+ }
+ foreach($name in @('landed','native_front','native_step_start','walked_after_landing')){
+    $p=$f.points.$name
+    if($p.grounded -isnot [bool] -or !$p.grounded -or $p.gliding -or $p.flying -or !$p.sword -or
+       $p.health -le 0 -or $p.rockets -ne 2 -or $p.rocket_uses -ne $f.points.rocket_boost.rocket_uses -or
+       [math]::Abs($p.eye_height-1.62) -gt .001){throw "Grounded player state differs at $name."}
+ }
+ $stand=$f.points.native_step_start;$walk=$f.points.walked_after_landing
+ $stride=[math]::Sqrt([math]::Pow($stand.x-$walk.x,2)+[math]::Pow($stand.z-$walk.z,2))
+ if($stride -lt .08 -or $stride -gt 2 -or [math]::Abs($walk.x-$movement.resume_checkpoint.x) -gt .1 -or
+    [math]::Abs($walk.z-$movement.resume_checkpoint.z) -gt .1 -or [math]::Abs($walk.y-$movement.resume_checkpoint.y) -gt .1){
+    throw 'Expected a short step from rest and a grounded save beside the player.'
+ }
+}
 if($native.PSObject.Properties['scripted_world'] -and $native.scripted_world){
  if(!$s.scripted_world -or !$s.new_world -or $s.input_connected -or $s.input_armed_seen -or
     $s.input_events_applied -ne 0 -or (Test-Path -LiteralPath (Join-Path $saved 'arm.ini'))){
@@ -142,11 +202,12 @@ if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did
 [ordered]@{schema=1;kind='minecome_native_elytra_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;
  actual_minecraft=$true;scripted_guest_input=$true;live_kcd_camera_acknowledged=$true;physical_native_keys_verified=$false;
  fixture_camera_writes_used=$false;ability_writes_used=$false;position_writes_used=$false;glide_flag_writes_used=$false;
- native_glide_eye_height=($view.eye.z-$view.player.z);minecraft_glide_ticks=$f.glide_ticks;minecraft_glide_displacement=$displacement;
- inventory_hold_verified=$true;glide_resumed_verified=$true;gliding_checkpoint_saved=$true;steve_pose_visually_verified=$false;
+ native_glide_eye_height=$(if(!$landed){$observedEye});native_final_eye_height=$observedEye;minecraft_glide_ticks=$f.glide_ticks;minecraft_glide_displacement=$displacement;
+ inventory_hold_verified=$true;glide_resumed_verified=$true;gliding_checkpoint_saved=(!$landed);land_after_boost=$landed;third_person_glide_verified=$landed;steve_pose_visually_verified=$false;
  offhand_elytra=[bool]$isOffhand;rocket_motion_pixels=[math]::Round($shift,1);rocket_boost_verified=[bool]$f.rocket_boost_verified;
+ landing_damage=$damage;post_landing_walk=$(if($landed){$stride});glide_scenery_samples=$(if($landed){$movement.scenery_glide_samples});
  native_composited_during_elytra=$composited;native_reprojected_during_elytra=$reprojected;native_depth_samples=$depthSamples;
  native_log_sha256=(Get-FileHash -LiteralPath $nativeLog).Hash.ToLowerInvariant();normal_client_exit=$native.normal_client_exit;
  camera_restored=$hostProof.Terminal.camera_restored;body_restored=$hostProof.Terminal.body_restore_dispatched}|
  ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $saved 'native-elytra-verification.json') -Encoding utf8NoBOM
-Write-Output "NATIVE_ELYTRA_PASS evidence=$saved offhand=$isOffhand rocket_motion_pixels=$([math]::Round($shift,1))"
+Write-Output "NATIVE_ELYTRA_PASS evidence=$saved landed=$landed offhand=$isOffhand rocket_motion_pixels=$([math]::Round($shift,1))"

@@ -1,5 +1,36 @@
 # MineCome progress — 2026-12-30
 
+## Third-person glide and landing
+
+The new `Test-KcdElytra.ps1 -LandAfterBoost` route uses the existing
+offhand boost, native scenery samples and the same F5 action as Play.
+It checks flight in rear view, front view on the ground, and the return
+to first person before a short W step. It takes a grounded checkpoint.
+The separate airborne save and reopen path is unchanged.
+
+**Two games.** In run `48d2d371ae9841dc9487bf98b9a17fad`, the offhand
+rocket moved 376.5 px and returned. The boost covered 33.59 m horizontally.
+All 86 scenery samples reached Minecraft, including 63 while gliding.
+Eight distinct server ticks showed an airborne player draw, a camera
+behind the eye and depth-tested world pixels. KCD2 composited 1,120
+frames during the test window. The player struck a steep rise at speed.
+Minecraft attributed 10.40 damage to `fly_into_wall`. The camera returned
+to a 1.606 m standing height. The player walked again, saved on the ground
+and released both camera and body overrides. This used scripted input and
+read the Minecraft layers before composition. No visual judgment of the
+finished pose or complete coverage of native scenery is implied.
+
+**Camera fix.** In `270a360ff4ad4c25b9c108112a570238` the final eye was
+1.397 m above the feet on the slope. The old code corrected heights below
+1.27 m. The new lower threshold is 1.42 m, allowing 20 cm of ordinary head
+motion. It still requires a confirmed standing pose, stationary feet,
+agreement between the native head and the unowned camera, and a second
+observation. The passing live run did not reproduce the low stance.
+The Lua regression reproduced the exact offset and now checks the camera
+and both aim paths at 1.62 m. All 16 Lua suites and 56,016 movement checks
+passed. The verifier rejected 19 altered landing records and accepted
+the previous airborne-save record.
+
 ## Multishot timing during the combined combat run
 
 Only the shared-memory worker waits to gather Multishot arrows. Complete

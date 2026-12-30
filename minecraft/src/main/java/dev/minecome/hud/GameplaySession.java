@@ -1546,6 +1546,7 @@ public final class GameplaySession {
         if(combatFixture!=null){var stage=combatFixture.captureStage();if(stage!=null)meta.addProperty("combat_fixture_stage",stage);}
         if(nativeCombatFixture!=null){var stage=nativeCombatFixture.captureStage();if(stage!=null)meta.addProperty("native_combat_stage",stage);}
         if(nativeElytraCheck&&elytraFixture!=null&&handFrameRendered)elytraFixture.markRocketFrame(client,meta);
+        if(nativeElytraCheck&&elytraFixture!=null&&playerFrameRendered)elytraFixture.markGlider(client,meta);
         if(incomingCombatFixture!=null){var stage=incomingCombatFixture.captureStage();if(stage!=null)meta.addProperty("incoming_combat_stage",stage);}
         if(respawnFixture!=null){var stage=respawnFixture.captureStage();if(stage!=null)meta.addProperty("respawn_fixture_stage",stage);}
         if(tntFixture!=null){var stage=tntFixture.captureStage();if(stage!=null)meta.addProperty("tnt_fixture_stage",stage);}

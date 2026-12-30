@@ -490,15 +490,16 @@ function MineCome.GameplayCameraGeometry(run,generation,index,total,ox,oy,oz,com
  if index==total then p.camera_geometry=stage;p.camera_geometry_pending=nil end
  return true,index==total and 'committed' or 'staged'
 end
--- In 6624da59 and 7c0e6946 KCD settled to a 1.14 m eye after flight,
--- including across a new Begin. Confirm this with the unowned native
--- camera and head at rest. A bob, stale head, mount or missing guest
--- height must not trigger a camera takeover. Once confirmed, keep using
--- the normal posed-camera path until cleanup: GetHeadPos can freeze while
--- the camera is owned, so it cannot safely tell us when to switch back.
+-- Native head height settled at 1.14 m in 6624da59 and at 1.397 m
+-- on the uphill landing in 270a360f. Allow 20 cm of ordinary head
+-- movement around the 1.62 m standing eye. A larger drop needs the
+-- unowned camera and head to agree at rest over multiple readings.
+-- Keep the corrected eye until cleanup. GetHeadPos can freeze while
+-- the camera is owned, so it cannot tell us when to switch back.
+local MIN_STANDING_HEAD=1.62-.20
 local function low_native_head(s,p)
  local h,v=s.head_position,s.position
- return vector(h) and h.z-v.z>=1 and h.z-v.z<1.27 and (h.x-v.x)^2+(h.y-v.y)^2<=.25^2
+ return vector(h) and h.z-v.z>=1 and h.z-v.z<MIN_STANDING_HEAD and (h.x-v.x)^2+(h.y-v.y)^2<=.25^2
   and math.abs(s.velocity.z)<=.2 and restored(s,p)
 end
 local function check_standing_eye(p,s,t)

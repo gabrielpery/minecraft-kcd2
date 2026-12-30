@@ -269,8 +269,10 @@ Accepted boosts swing the hand that used the rocket. Two-game tests covered
 both hands. In the [offhand check](docs/PROGRESS.md#offhand-flight-with-sound),
 the rocket visibly moved in Minecraft's HUD layer and returned to rest.
 KCD2 followed the lowered camera and continued drawing the HUD. The check
-also verified the flight and launch sounds. Terrain and height limits still
-apply. Rocket-assisted landings and third-person gliding still need KCD2 checks.
+also verified the flight and launch sounds. A [separate flight](docs/PROGRESS.md#third-person-glide-and-landing)
+verified the third-person glide, impact damage on a steep rise, landing
+and walking after switching back to first person. Terrain and height
+limits still apply.
 
 ## Building and survival
 
@@ -609,12 +611,12 @@ requirements.
 | Capability | Verified scope |
 |---|---|
 | Automatic startup | [Two live launches](docs/PROGRESS.md#startup-and-automatic-recovery) opened the same test world across a KCD2 restart. Both displayed the Minecraft HUD and activated controls with zero input events. |
-| Native HUD | Automated Play checks verify hiding and restoring the stats and equipped-item panels while Minecraft's HUD stays active. |
+| Native HUD | Live Play checks cover hiding the native crosshair, stats and equipped-item panels, restoring them on exit and toggling Minecraft's HUD with F1. |
 | NPC combat | Automated two-game checks cover sword, bow, crossbow and TNT damage to native NPCs. Incoming unarmed, sword, bow and crossbow attacks reduce Minecraft health in Survival. Shield tests use scripted attackers in isolated Minecraft. |
 | Minecraft stone in KCD2 | Actual Minecraft-derived stone appears and disappears in the official KCD2 development world after vanilla placement/breaking. |
 | Hotbar and Creative inventory | Minecraft's real UI is composited inside KCD2. Physical slot selection, inventory opening/closing, clicks, dragging and scrolling have passed live tests. |
 | Creative flight | Native KCD2 takeoff, ascent, hover, inventory and landing pass an automated live check with the HUD visible. Actual-Minecraft fixtures also verify descent, horizontal/sprint flight and airborne save/reopen. Play uses sampled ground and owned blocks with a Y316 ceiling. Single-patch tests retain the 18 m cap. See the separate Elytra path below. |
-| Elytra | Vanilla gliding, steering, rocket boosting, inventory hold, landing/damage and mid-glide save/reopen pass actual-Minecraft checks. Coupled KCD2 glide, camera, HUD and cleanup pass automatically. Flight remains bounded by captured collision and the existing height ceiling. |
+| Elytra | Both games passed rocket-assisted flight, third-person gliding, terrain impact damage, landing and walking again. Saving and reopening a glide passed in isolated Minecraft. Terrain coverage and the height ceiling still apply. |
 | First-person hands and held items | The `-Hands` profile renders the actual vanilla arm, selected item and swing animation in the transparent stream. Seven actual-Minecraft image checks pass. An automated live KCD2 check passes arm/held stone and chat/inventory hiding/restoration. |
 | Third-person Steve | WorldBlocks connects F5 to KCD2's acknowledged camera. Live checks pass Steve, back/front mouse look, inventory suppression, placement/mining and first-person return. Automated guest key events also drive six walking strides in each native view. Camera collision passes against controlled Minecraft walls; physical third-person walking keys and long sessions remain separate acceptance. |
 | Additional world blocks | A two-launch Minecraft check covers dirt, planks, bricks and oriented logs. Automated live KCD2 checks cover dirt and brick placement, reopening, inventory and aimed removal. |

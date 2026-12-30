@@ -1511,6 +1511,32 @@ test('a standing player with a persistently low KCD head gets verified eye and a
  assert(math.abs(f.last_aim.origin.x-1.2)<.0001)
  f:finishPerspective();f:lastReason('explicit_stop');eq(f.camera,nil);eq(f.body_visible,true)
 end)
+test('an uphill landing restores standing eye, combat and aim from a sustained intermediate head height',function()
+ local f=low_head_fixture(1.606);eq(f:beginPerspective(true),true)
+ for i=1,3 do f:stand(i)end
+ eq(f:pose(4,150,1,2,3,1,1,.4,true),true);f:fire('tick',.03);f:fire('tick',.02)
+ assert(f.camera)
+ -- Height observed after the boosted landing in 270a360f.
+ f.height=1.396637
+ for i=5,15 do f:stand(i)end
+ local ok,why=MineCome.GameplayMovementSample(A,1,true);eq(ok,true);eq(why,'sampled')
+ eq(f.last_aim.origin.z,4.62);eq(MineCome.GameplayMovementCombatView(A).origin.z,4.62)
+ eq(f.camera.position.z,4.62);eq(f.writes,0)
+ f:finishPerspective();eq(f.camera,nil);eq(f.body_visible,true)
+end)
+test('standing eye ignores mild native offsets, short dips and real Minecraft crouching',function()
+ local f=low_head_fixture(1.52);eq(f:beginPerspective(true),true)
+ for i=1,6 do f:stand(i)end
+ f.height=1.397;f:stand(7);f.height=1.52
+ for i=8,14 do f:stand(i)end
+ eq(f.camera_writes,0)
+ f.height=1.397
+ for i=15,18 do eq(f:pose(i,(i-1)*50,1,2,3,0,1,1.27,false),true);f:fire('tick',.05)end
+ eq(f.camera.position.z,4.27)
+ f.height=1.52
+ for i=19,25 do f:stand(i)end
+ eq(f.camera,nil);f:finishPerspective()
+end)
 test('an already steep camera cannot reuse a low Begin offset after standing height arrives',function()
  local f=low_head_fixture();local pitch=math.rad(-38)
  f.look={x=0,y=math.cos(pitch),z=math.sin(pitch)}

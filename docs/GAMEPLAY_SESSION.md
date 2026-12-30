@@ -2141,9 +2141,13 @@ the loading screen. Equipment and flight state still have to agree with the
 saved pose. The bridge resets velocity and preserves the distinction between
 Creative flight, a glide and a fall.
 
-The native first-person camera follows Minecraft's actual 0.4-metre gliding eye
-height and restores standing height on landing. Gliding checks the exact vanilla
-movement step against captured coverage before collision runs. Known terrain and
+The camera follows Minecraft's 0.4 m gliding eye. On landing, KCD2 normally
+resumes its own first-person head movement. On steep ground, its head can
+stay low even after Minecraft stands up. When the unmodified KCD2 camera
+and head agree at rest and stay more than 20 cm below the standing eye,
+the bridge uses Minecraft's 1.62 m height for camera, aim and combat.
+Gliding checks each vanilla movement step against captured coverage
+before collision runs. Known terrain and
 owned Minecraft blocks retain vanilla swept collision. Unsampled native walls,
 branches and roofs remain a collision limitation. Play and Explore use the
 same Y316 ceiling as Creative flight. Single-patch profiles retain the 18 m
@@ -2183,7 +2187,19 @@ $guest = Join-Path $PWD ('runtime/gameplay/rocket-check-' + [guid]::NewGuid().To
 & ./scripts/Test-KcdElytra.ps1 -OffhandElytra -BundleDirectory $bundle -InstanceDirectory $guest
 ```
 
-Omitting both switches keeps the unboosted HUD comparison. Use
+To keep gliding past the boost and land, start another fresh development
+world. Use the same level camera with no physical input. This route also
+turns on Play's native scenery sampling. It cycles the view with F5,
+checks the rendered player in flight, waits for ground contact, verifies
+the first-person camera and takes a short step before saving. A steep
+rise can cause Minecraft impact damage. The report includes its source.
+
+```powershell
+$guest = Join-Path $PWD ('runtime/gameplay/landing-' + [guid]::NewGuid().ToString('N'))
+& ./scripts/Test-KcdElytra.ps1 -LandAfterBoost -BundleDirectory $bundle -InstanceDirectory $guest
+```
+
+Omitting these switches keeps the unboosted HUD comparison. Use
 `-VerifyEvidenceDirectory` on a previously saved evidence folder to
 check a receipt without starting either game.
 
