@@ -44,9 +44,66 @@ final class GameplayProjectileInterpolationTests {
             check(attachment(List.of(b),b.point(),contact,invalid).isEmpty(),"Do not animate an invalid attachment "+invalid);
         }
     }
+    private static void missedTick(Sample a,Sample b){
+        var p=new GameplayProjectileInterpolation();
+        var flight=List.of(a,b);
+        var corner=sample(2,150,2,2);
+        long missed=ms(97.91); // measured first poll of Multishot segment five
+        at(p.frame(flight,ms(65)),.6,0,"Normal flight before missed tick");
+        at(p.frame(flight,ms(85)),1.4,0,"Remember last displayed point");
+        double old=1.4;
+        for(double t:new double[]{101,117,133,147}){
+            var f=p.frame(flight,ms(t),missed);
+            check(f.intermediate()&&p.playingThroughWait()&&f.point().x()>old&&f.point().x()<2&&f.point().y()==0,
+                    "Continue to advance strictly on the approved sweep "+t);
+            old=f.point().x();
+        }
+        at(p.frame(flight,ms(148),missed),2,0,"Wait ends no later than one tick after the missed poll");
+        check(!p.playingThroughWait(),"Endpoint is stationary");
+        at(p.frame(flight,ms(149),ms(149)),2,0,"No restart on a repeated miss");
+        at(p.frame(List.of(a,b,corner),ms(175)),2,1,"No additional playback debt on resumption");
+        p.clear();
+        at(p.frame(List.of(a),ms(60),ms(45)),0,0,"A slow first reply cannot invent a launch");
+        at(p.frame(flight,ms(85)),1.4,0,"A launch wait cannot affect the next step");
+        at(p.frame(flight,ms(105),ms(45)),2,0,"A stale wait from a previous segment is ignored");
+        p.clear();p.frame(flight,ms(85));
+        at(p.frame(flight,ms(105),ms(106)),2,0,"Unobserved wait cannot delay a frame");
+        p.clear();p.frame(flight,ms(85));
+        at(p.frame(flight,ms(105),ms(105)),1.4+.6*20/65,0,"A late poll extends only the untouched part");
+        at(p.frame(flight,ms(150),ms(145)),2,0,"Second poll cannot renew the 100 ms playback limit");
+        p.clear();p.frame(flight,ms(85));p.frame(flight,ms(105),missed);
+        var turn=List.of(a,b,sample(2,119,2,2));
+        var f=p.frame(turn,ms(120));
+        check(f.point().x()<2&&f.point().y()==0&&!f.newestSegment(),"Early recovery cannot cut across a corner");
+        at(p.frame(turn,ms(147.91)),2,0,"Reach stretched corner before turning");
+        at(p.frame(turn,ms(169)),2,2,"Next step catches up to its original deadline");
+        p.clear();p.frame(flight,ms(60));
+        at(p.frame(flight,ms(115),missed),2,0,"No replay on a missed renderer frame");
+        p.clear();p.frame(flight,ms(85));
+        var reset=p.frame(List.of(a,sample(1,50,1.5,0)),ms(105),missed);
+        check(reset.point().x()==1.5&&!reset.intermediate()&&!p.playingThroughWait(),"Changed source cannot inherit the wait");
+        // Sweep relative presentation phase and frame rate. All motion stays
+        // monotonic through a 47.91 ms missed poll, 66.71 ms delivery and
+        // 99.22 ms consumption, measured on the three-arrow live fixture.
+        for(int hz:new int[]{30,60,90,120,144}){
+            int bridged=0;
+            for(int phase=0;phase<40;phase++){
+                p.clear();double step=1000./hz,last=0;
+                for(double t=50+phase*step/40;t<149.22;t+=step){
+                    var now=ms(t);f=p.frame(flight,now,now>=missed?missed:0);
+                    check(f.point().x()>=last&&f.point().x()<=2&&f.point().y()==0,"Phase sweep stays on segment");
+                    if(p.playingThroughWait()&&f.point().x()>last)bridged++;
+                    last=f.point().x();
+                }
+                at(p.frame(flight,ms(149.22),missed),2,0,"No extrapolation at actual recovery");
+            }
+            check(bridged>0,"Some progress during a measured miss at "+hz+" Hz");
+        }
+    }
     static int run(){
         checks=0;var p=new GameplayProjectileInterpolation();var a=sample(0,0,0,0);var b=sample(1,50,2,0);
         sceneryAttachment(a,b);
+        missedTick(a,b);
         check(!checkedBeyondGround(List.of(),false,false),"A missing trace cannot bypass walking coverage");
         check(!checkedBeyondGround(List.of(a),false,false),"An offered launch is not a confirmed flight");
         check(checkedBeyondGround(List.of(a,b),false,false),"Consecutive ray-checked segments can leave walking coverage");
@@ -92,6 +149,10 @@ final class GameplayProjectileInterpolationTests {
         p.clear();p.frame(List.of(a),0);
         var burst=List.of(a,tiny,catchup,sample(3,3,.3,0),sample(4,4,.4,0),sample(5,5,.5,0));
         var overflow=p.frame(burst,ms(5));check(overflow.point().equals(burst.getLast().point())&&!overflow.intermediate(),"A burst never exceeds the 100ms cap");
+        p.clear();
+        var catchUpOnly=burst.subList(0,4);
+        p.frame(catchUpOnly,ms(3));p.frame(catchUpOnly,ms(75));
+        check(!p.playingThroughWait(),"Catch-up segments are never counted as late collision playback");
         // The old arrival-relative queue delayed every later point by the
         // initial observation offset, which varied with the render phase.
         p.clear();p.frame(List.of(a),0);

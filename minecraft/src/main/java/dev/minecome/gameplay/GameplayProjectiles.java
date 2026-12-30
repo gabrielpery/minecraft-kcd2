@@ -12,6 +12,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
@@ -41,11 +42,12 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
+        long missedAt;
         boolean spent,parkedRocket,burst,offeredOnSpawn,nativeAnchor,volley;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
         Track(ProjectileEntity arrow){this.arrow=arrow;owner=arrow.getOwner().getUuid();id=arrow.getUuid().toString().replace("-","");confirmed.add(new GameplayProjectileInterpolation.Sample(0,created,presentationPoint(arrow.getPos())));}
     }
-    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,boolean nativePath,List<GameplayProjectileInterpolation.Sample> confirmed){}
+    private record Pose(Vec3d position,Vec3d velocity,float yaw,float pitch,int shake,boolean ground,boolean removed,boolean finished,boolean struck,boolean released,boolean nativePath,long missedAt,List<GameplayProjectileInterpolation.Sample> confirmed){}
     private record Visual(ProjectileEntity arrow,GameplayProjectileInterpolation playback){}
     public record RenderPosition(Vec3d position,boolean visible,boolean intermediate,boolean nativePath,boolean landing){}
     private final GameplayCombat combat;private final HudInputProtocol.Identity identity;private final String worldId,saveName;private volatile GroundSurface surface;
@@ -72,6 +74,7 @@ public final class GameplayProjectiles {
     private int embeddedCount;
     private volatile long spawnRequests,firstTickReady,spawnHeadstartNs;
     private volatile long launchWaitTicks,peakEmbedded,releasedArrows,outsideTerrainArrowSamples,landingSamples;
+    private volatile long followingWaitTicks,waitPlaybackSamples;
     private volatile long outsideTerrainTridentSamples,outsideTerrainLoyaltySamples;
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
@@ -195,7 +198,7 @@ public final class GameplayProjectiles {
                 !released&&!a.isRemoved()&&!t.finished&&!t.struck&&
                 GameplayProjectileInterpolation.checkedBeyondGround(t.confirmed,t.embedded,t.nativeAnchor);
         poses.put(id,new Pose(a.getPos(),a.getVelocity(),a.getYaw(),a.getPitch(),shake,t.embedded,
-                a.isRemoved(),t.finished,t.struck,released,nativePath,t.embedded?landing:released?List.of():List.copyOf(t.confirmed)));
+                a.isRemoved(),t.finished,t.struck,released,nativePath,t.missedAt,t.embedded?landing:released?List.of():List.copyOf(t.confirmed)));
     }
     /** A full wall must not consume every render slot before the next shot. */
     public static boolean inFlight(ProjectileEntity arrow){
@@ -244,7 +247,7 @@ public final class GameplayProjectiles {
         }
         if(visual==null||visual.arrow()!=arrow){visual=new Visual(arrow,new GameplayProjectileInterpolation());s.visuals.put(arrow.getUuid(),visual);}
         if(pose.struck())return null; // normal interpolation during the short gravity-driven fall
-        var frame=visual.playback().frame(pose.confirmed(),System.nanoTime());
+        var frame=visual.playback().frame(pose.confirmed(),System.nanoTime(),pose.missedAt());
         var p=frame.point();
         return new RenderPosition(new Vec3d(p.x(),p.y(),p.z()),true,frame.intermediate(),pose.nativePath(),
                 pose.ground()&&pose.nativePath()&&frame.newestSegment());
@@ -262,6 +265,7 @@ public final class GameplayProjectiles {
         var visual=s.visuals.get(arrow.getUuid());
         if(visual!=null&&visual.arrow()==arrow){
             s.renderedIntermediateSamples++;
+            if(visual.playback().playingThroughWait())s.waitPlaybackSamples++;
             if(position.landing())s.landingSamples++;
         }
     }
@@ -434,7 +438,9 @@ public final class GameplayProjectiles {
             return false;
         }
         if(track.finished)return true;
-        if(track.piercing!=null&&confirming.contains(track)){piercingAckWaits++;return true;}
+        if(track.piercing!=null&&confirming.contains(track)){
+            piercingAckWaits++;markMissedTick(track);return true;
+        }
         if(track.parkedRocket)return false;
         if(!flightReady(track))return true;
         // A damaged trident cannot strike again. Native actor contact has
@@ -446,7 +452,12 @@ public final class GameplayProjectiles {
                 track.offeredOnSpawn=false;spawnHeadstartNs+=System.nanoTime()-track.created;
                 if(reply!=null)firstTickReady++;
             }
-            if(reply==null){waitTicks++;return true;}
+            if(reply==null){
+                waitTicks++;
+                if(track.segment>1){followingWaitTicks++;markMissedTick(track);}
+                return true;
+            }
+            track.missedAt=0;
             lastReply=reply;
             if(reply.result().equals("rejected")){rejectFlight(track);return true;}
             if(arrow.getPos().squaredDistanceTo(track.from)>1e-12||arrow.getPos().add(arrow.getVelocity()).squaredDistanceTo(track.to)>1e-12)throw new IllegalStateException("Pending projectile trajectory changed");
@@ -483,6 +494,12 @@ public final class GameplayProjectiles {
             tridentDrops++;
         }
         track.finished=true;arrow.discard();publishPose(track);rejected++;
+    }
+    private void markMissedTick(Track track){
+        if(track.missedAt!=0||track.confirmed.size()<2||track.embedded||track.finished||
+                !(track.arrow instanceof ArrowEntity))return;
+        track.missedAt=System.nanoTime();
+        publishPose(track);
     }
     private void queueTrace(Track track){
         var from=track.arrow.getPos();var to=from.add(track.arrow.getVelocity());double distance=from.distanceTo(to);
@@ -901,6 +918,8 @@ public final class GameplayProjectiles {
         j.addProperty("spawn_requests",spawnRequests);j.addProperty("first_tick_ready",firstTickReady);
         j.addProperty("spawn_headstart_ms",spawnHeadstartNs/1_000_000.);
         j.addProperty("peak_embedded",peakEmbedded);j.addProperty("launch_wait_ticks",launchWaitTicks);
+        j.addProperty("followup_wait_ticks",followingWaitTicks);
+        j.addProperty("rendered_wait_samples",waitPlaybackSamples);
         j.addProperty("released_arrows",releasedArrows);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);

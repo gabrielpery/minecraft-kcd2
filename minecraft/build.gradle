@@ -77,6 +77,8 @@ loom {
                     vmArgs '-Dminecome.gameplayProjectileCheck=true'
                 if (project.hasProperty('minecomeGameplayCrossbowFixture'))
                     vmArgs '-Dminecome.gameplayCrossbowFixture=true'
+                if (project.hasProperty('minecomeGameplayDelayedVolley'))
+                    vmArgs '-Dminecome.gameplayDelayedVolley=true'
                 if (project.hasProperty('minecomeGameplayTridentFixture'))
                     vmArgs '-Dminecome.gameplayTridentFixture=true'
                 if (project.hasProperty('minecomeGameplayTridentCheck'))

@@ -1,5 +1,35 @@
 # MineCome progress — 2026-12-30
 
+## Drawing arrows through a late reply
+
+When a server tick actually waits for a follow-up arrow check or a
+Piercing confirmation, the renderer can distribute the unseen remainder
+of the previous confirmed step over that extra tick. It never reverses
+an already displayed position, extrapolates past the verified endpoint,
+or renews the budget on another miss. The normal clock and collision,
+damage and pickup decisions are unchanged. There is no extra path to
+show on launch, after reaching an endpoint or during a longer stall.
+
+The full Minecraft build passed. Interpolation checks replayed a
+recorded 66.71 ms reply at five frame rates across 40 phase offsets.
+The real Minecraft standalone control took 425 ms for three arrows
+travelling 13.5 m. With one delayed synthetic reply it took 508 ms,
+including an 83 ms hold. Both finished all five segments per arrow.
+Nine altered receipts failed the timing checks.
+
+A fresh two-game Survival crossbow check recorded 64 traces, 37 mapped
+request/reply pairs and zero rejections. All three Multishot launches
+were ready by the first poll. Two later replies each cost all three
+arrows a tick. Over the whole check, the renderer submitted 202 moving
+samples including 21 during seven follow-up waits. The offhand arrow,
+all three volley contacts, both rocket targets, inventory, walking and
+shutdown passed. The settled offhand shaft had four colour/depth pixels.
+One of six samples during the landing lacked a qualifying pixel.
+These are renderer and server counts. Individual appearances on the
+monitor and perceived latency were not measured.
+
+See `runtime/evidence/confirmed-motion-20261230-1435/RESULTS.md`.
+
 ## Projectile handoff and landing pixels
 
 The projectile I/O worker releases the mapping after signalling the host.

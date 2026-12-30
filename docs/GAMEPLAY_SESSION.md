@@ -3652,7 +3652,11 @@ The renderer keeps the endpoint of each move Minecraft completed along
 a clear segment. KCD2 confirms damage before the bridge requests another
 segment. A matching reply can wake the Minecraft server between ticks
 to start the next collision check. Position changes stay on the regular
-server tick. A late reply can still pause an arrow. See the
+server tick. If the server misses a reply and part of an arrow's last
+completed move is still on screen, playback can use that remaining
+distance for one extra tick. Launches and longer stalls can still pause.
+See the [measured delay replay](PROGRESS.md#drawing-arrows-through-a-late-reply)
+and the
 [motion checks](PROGRESS.md#arrow-motion-after-a-hit).
 
 `Test-GameplayPiercing.ps1` checks three actual shots, including a two-tick
@@ -3692,6 +3696,10 @@ arrows, four synthetic scenery contacts and one synthetic NPC contact. Receipt:
 `runtime/evidence/gameplay-combat-20261114-224304-bcbbdc1fe7f24cd487b0c8a3ac785abb/verification.json`.
 The separate Minecraft fixture uses a [13.5 m target](PROGRESS.md#faster-multishot-flight)
 for the last three arrows so that each flies multiple ticks before impact.
+Run `./scripts/Test-GameplayCombat.ps1 -CrossbowCheck -DelayedVolley`
+to hold a synthetic third-segment reply for at least 65 ms. This
+standalone test uses a disposable world. It reports extra samples
+during waits across the whole run. Omit `-DelayedVolley` for the control.
 The current two-game `-CrossbowCheck` also exercises
 [Quick Charge III and Multishot I](PROGRESS.md#multishot-and-hand-changes).
 It fires a main-hand bolt at an NPC, loads and fires a single-star

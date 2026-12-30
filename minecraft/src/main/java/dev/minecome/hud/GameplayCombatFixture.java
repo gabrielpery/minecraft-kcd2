@@ -79,6 +79,9 @@ public final class GameplayCombatFixture {
     // ends all three on the first tick and hides transport stalls.
     private static final double VOLLEY_RANGE=13.5;
     private volatile long volleyStarted,volleyDuration;
+    private final boolean delayedVolley=Boolean.getBoolean("minecome.gameplayDelayedVolley");
+    private long delayStarted;
+    private volatile long delayedSequence,delayNanos;
     private final int[] volleySegments=new int[3];
     private volatile double projectileHealth=100,projectileDamage;
 
@@ -654,6 +657,15 @@ public final class GameplayCombatFixture {
             var origin=GameplayCombatProtocol.toHost(new GameplayCombatProtocol.Point(projectileOrigin.x,projectileOrigin.y,projectileOrigin.z),movement.surface());
             var hostForward=new Vec3d(forward.x,-forward.z,0);
             boolean volley=crossbowCheck&&shot>=2;
+            // Replay the observed 67 ms reply in the standalone peer only.
+            // Let the peer service other streams. No sleep or game-thread delay.
+            if(volley&&delayedVolley&&q.get("segment").getAsInt()==3&&delayNanos==0){
+                long now=System.nanoTime();
+                if(delayedSequence==0){delayedSequence=seq;delayStarted=now;}
+                if(delayedSequence!=seq)throw new IOException("Deferred volley sequence changed");
+                if(now-delayStarted<65_000_000L)return;
+                delayNanos=now-delayStarted;
+            }
             if(volley&&q.get("segment").getAsInt()!=++volleySegments[shot-2])
                 throw new IOException("Skipped or duplicated Multishot segment");
             double range=volley?VOLLEY_RANGE:shot==1&&recovery==null?2.75:2.25;
@@ -700,6 +712,9 @@ public final class GameplayCombatFixture {
             if(crossbowCheck&&projectileCheck){
                 bow.addProperty("volley_range",VOLLEY_RANGE);
                 bow.addProperty("volley_ms",volleyDuration/1e6);
+                bow.addProperty("delayed_volley",delayedVolley);
+                bow.addProperty("delayed_sequence",delayedSequence);
+                bow.addProperty("delayed_ms",delayNanos/1e6);
                 var segments=new JsonArray();for(int n:volleySegments)segments.add(n);
                 bow.add("volley_segments",segments);
             }

@@ -8,9 +8,11 @@ Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
 [Projectile timing](PROGRESS.md#projectile-handoff-and-landing-pixels)
-passed the connected crossbow and Piercing checks. One delayed
-Multishot response still held a whole group for a tick. See
-`runtime/evidence/flight-timing-20261230-1414/RESULTS.md`.
+and [late replies](PROGRESS.md#drawing-arrows-through-a-late-reply)
+passed the connected crossbow and Piercing scenarios. The latest
+crossbow run drew 21 samples during seven missed follow-up polls.
+The standalone delay test and limits are in
+`runtime/evidence/confirmed-motion-20261230-1435/RESULTS.md`.
 
 [Connected minecart travel](PROGRESS.md#riding-a-minecart-in-kcd2)
 passed. The two-game test checks boarding, a 3.01 m powered ride,

@@ -60,6 +60,9 @@ public final class GameplayMode {
            (!projectileFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplayCrossbowFixture","false"))))
             throw new IllegalArgumentException("Trident fixture requires its own standalone projectile fixture");
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayCrossbowFixture","false"))&&!projectileFixtureEnabled(properties))throw new IllegalArgumentException("Crossbow fixture requires the standalone projectile fixture");
+        if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayDelayedVolley","false"))&&
+           !Boolean.parseBoolean(properties.getProperty("minecome.gameplayCrossbowFixture","false")))
+            throw new IllegalArgumentException("Delayed volley requires the standalone crossbow fixture");
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayOffhandRanged","false"))&&
            (!projectileFixtureEnabled(properties)||Boolean.parseBoolean(properties.getProperty("minecome.gameplayTridentFixture","false"))))
             throw new IllegalArgumentException("Offhand ranged fixture requires standalone bow or crossbow projectile checks");

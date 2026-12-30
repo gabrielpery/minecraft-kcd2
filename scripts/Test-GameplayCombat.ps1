@@ -1,10 +1,11 @@
 # Actual vanilla melee/armour and optional bow use/rendering; synthetic host only.
 [CmdletBinding()]
-param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$OffhandRanged,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck)
+param([string]$JavaHome='C:/Program Files/Java/jdk-24',[string]$ReceiverPath,[switch]$BowCheck,[switch]$OffhandRanged,[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$DelayedVolley,[switch]$TridentCheck)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($TridentCheck -and $CrossbowCheck){throw 'Run the trident and crossbow checks separately.'}
+if($DelayedVolley -and !$CrossbowCheck){throw 'DelayedVolley requires the standalone CrossbowCheck.'}
 if($CrossbowCheck -or $TridentCheck){$ProjectileCheck=$true};if($ProjectileCheck){$BowCheck=$true}
 if($OffhandRanged -and (!$ProjectileCheck -or $TridentCheck)){throw 'OffhandRanged requires ProjectileCheck or CrossbowCheck without TridentCheck.'}
 $root=Split-Path -Parent $PSScriptRoot
@@ -20,6 +21,7 @@ try{
  if($ReceiverPath){$arguments.ReceiverPath=$ReceiverPath}
  if($BowCheck){$arguments.BowCheck=$true};if($ProjectileCheck){$arguments.ProjectileCheck=$true};if($CrossbowCheck){$arguments.CrossbowCheck=$true};if($TridentCheck){$arguments.TridentCheck=$true}
  if($OffhandRanged){$arguments.OffhandRanged=$true}
+ if($DelayedVolley){$arguments.DelayedVolley=$true}
  $result=@(& (Join-Path $PSScriptRoot 'Start-GameplayGuest.ps1') @arguments|ForEach-Object {if($_ -isnot [string] -and $_.PSObject.Properties['VerificationFile']){$_}else{Write-Host $_}})
  if($result.Count -ne 1){throw 'Missing combat result.'}
  $v=Get-Content -LiteralPath $result[0].VerificationFile -Raw|ConvertFrom-Json
@@ -113,6 +115,18 @@ try{
     throw 'Expected one early trace per new shot, valid first-tick timing and no standalone host signals.'
    }
    Write-Output "SHOT_START launches=$expectedLaunches first_ready=$($projectiles.first_tick_ready) total_lead_ms=$($projectiles.spawn_headstart_ms)"
+   if($CrossbowCheck){
+    if($bow.delayed_volley -isnot [bool] -or $bow.delayed_volley -ne [bool]$DelayedVolley){throw 'Wrong Multishot timing mode.'}
+    $late=@($projectiles.recent_traces | Where-Object seq -eq $bow.delayed_sequence)
+    if(!$DelayedVolley -and ($bow.delayed_sequence -ne 0 -or $bow.delayed_ms -ne 0)){throw 'Ordinary Multishot used a synthetic delay.'}
+    if($DelayedVolley -and ($bow.delayed_sequence -le 0 -or $bow.delayed_ms -lt 65 -or $projectiles.followup_wait_ticks -lt 1 -or
+        $late.Count -ne 1 -or $late[0].segment -ne 3 -or $late[0].wait_ticks -lt 1 -or
+        $late[0].received_ms -lt $bow.delayed_ms -or $late[0].consumed_ms -lt $late[0].received_ms -or
+        $projectiles.rendered_wait_samples -lt 1 -or $projectiles.rendered_wait_samples -gt $projectiles.rendered_intermediate_samples)){
+     throw 'The delayed volley did not render intermediate samples through a missed server poll.'
+    }
+    Write-Output "VOLLEY_TIMING held_ms=$($bow.delayed_ms) wait_ticks=$($projectiles.followup_wait_ticks) wait_frames=$($projectiles.rendered_wait_samples)"
+   }
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.prequeued_segments -lt 1){throw 'Actual arrow check did not exercise prompt next-segment dispatch.'}
    if(!$CrossbowCheck -and !$TridentCheck -and $projectiles.rendered_intermediate_samples -lt 1){throw 'Actual arrow check did not render confirmed intermediate flight positions.'}
    $expectedScenery=if($CrossbowCheck){4}else{1}

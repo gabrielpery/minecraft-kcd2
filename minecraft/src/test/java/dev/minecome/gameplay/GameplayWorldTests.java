@@ -63,7 +63,13 @@ public final class GameplayWorldTests {
         var offhand=new java.util.Properties();offhand.putAll(profile);
         offhand.setProperty("minecome.gameplayOffhandRanged","true");GameplayMode.requireExclusive(offhand);
         offhand.setProperty("minecome.gameplayCrossbowFixture","true");GameplayMode.requireExclusive(offhand);
+        offhand.setProperty("minecome.gameplayDelayedVolley","true");GameplayMode.requireExclusive(offhand);
+        offhand.setProperty("minecome.gameplayStandalone","false");
+        reject(()->GameplayMode.requireExclusive(offhand),"Delay cannot run in a connected game");
+        offhand.setProperty("minecome.gameplayStandalone","true");
         offhand.remove("minecome.gameplayCrossbowFixture");
+        reject(()->GameplayMode.requireExclusive(offhand),"Delay requires the crossbow fixture");
+        offhand.remove("minecome.gameplayDelayedVolley");
         offhand.setProperty("minecome.gameplayTridentFixture","true");
         reject(()->GameplayMode.requireExclusive(offhand),"Offhand ranged fixture cannot claim a trident run");
         offhand.remove("minecome.gameplayTridentFixture");offhand.remove("minecome.gameplayProjectileFixture");

@@ -18,7 +18,7 @@ public final class GameplayProjectileInterpolation {
     }
     public record Sample(int segment,long at,Point point){}
     public record Frame(Point point,boolean intermediate,boolean newestSegment){}
-    private record Segment(Point from,Point to,long start,long end){}
+    private record Segment(Point from,Point to,long start,long end,boolean bridged){}
     private final ArrayDeque<Segment> playback=new ArrayDeque<>();
     private Sample latest;private Point held;private long lastNow;
 
@@ -58,15 +58,19 @@ public final class GameplayProjectileInterpolation {
     }
 
     public Frame frame(List<Sample> confirmed,long now){
+        return frame(confirmed,now,0);
+    }
+    Frame frame(List<Sample> confirmed,long now,long missedAt){
         if(confirmed.isEmpty())throw new IllegalArgumentException("Missing confirmed projectile position");
         var newest=confirmed.getLast();
         // The client can first see an arrow after its first server move.
         // Seek into the confirmed history rather than skipping the launch.
         if(latest==null)reset(confirmed.getFirst(),now);
         if(now<lastNow||newest.segment()<latest.segment()||newest.at()>now)return reset(newest,now);
-        lastNow=now;
+        long previous=lastNow;lastNow=now;
         if(newest.segment()==latest.segment()){
             if(!newest.equals(latest))return reset(newest,now);
+            bridgeWait(previous,now,missedAt);
             advance(now);
             return current(now);
         }
@@ -74,19 +78,40 @@ public final class GameplayProjectileInterpolation {
             if(sample.segment()<=latest.segment())continue;
             if(!adjacent(latest,sample)||sample.at()-latest.at()>MAX_CONFIRMATION_GAP_NS)return reset(newest,now);
             if(sample.point().distanceSquared(latest.point())>1e-16){
-                // A native trace stall is time spent stationary, not a slow
-                // projectile. Do not play that wait a second time. Catch-up
+                // Anchor to completion instead of replaying time spent
+                // waiting for the native reply. Catch-up
                 // ticks still traverse the polyline in order, with a minimum
                 // interval for a short burst and a hard upper bound on debt.
                 long start=playback.isEmpty()?sample.at():Math.max(sample.at(),playback.getLast().end());
                 long end=Math.max(start+MIN_SEGMENT_NS,sample.at()+TICK_NS);
                 if(end-now>MAX_PLAYBACK_NS)return reset(newest,now);
-                playback.addLast(new Segment(latest.point(),sample.point(),start,end));
+                playback.addLast(new Segment(latest.point(),sample.point(),start,end,false));
             }
             latest=sample;
         }
         advance(now);
         return current(now);
+    }
+    // Only the integrated server can report a missed tick. Spread whatever
+    // remains of the last *completed* step over that one extra tick. Leave
+    // displayed points, the launch, older corners and catch-up ticks alone.
+    private void bridgeWait(long previous,long now,long missedAt){
+        if(missedAt==0||missedAt>now||missedAt<=latest.at()||playback.size()!=1)return;
+        var step=playback.getFirst();
+        long end=Math.min(latest.at()+MAX_PLAYBACK_NS,missedAt+TICK_NS);
+        if(step.end()!=latest.at()+TICK_NS||!step.to().equals(latest.point())||
+                end<=step.end()||end<=now||previous<=step.start()||previous>=step.end()||
+                now-previous>TICK_NS)return;
+        double shown=(double)(previous-step.start())/(step.end()-step.start());
+        playback.removeFirst();
+        playback.addFirst(new Segment(step.from().lerp(step.to(),shown),step.to(),previous,end,true));
+    }
+    // Count only frames of movement past the ordinary deadline, never a
+    // stationary endpoint or a queued corner.
+    boolean playingThroughWait(){
+        if(playback.size()!=1||latest==null)return false;
+        var step=playback.getFirst();
+        return step.bridged()&&lastNow>=latest.at()+TICK_NS&&lastNow<step.end();
     }
     public void clear(){latest=null;held=null;playback.clear();lastNow=0;}
     private Frame reset(Sample sample,long now){playback.clear();latest=sample;held=sample.point();lastNow=now;return new Frame(held,false,false);}
