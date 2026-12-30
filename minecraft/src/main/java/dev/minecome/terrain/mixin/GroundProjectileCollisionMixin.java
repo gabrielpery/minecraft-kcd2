@@ -16,8 +16,9 @@ import org.spongepowered.asm.mixin.injection.callback.*;
 
 /** Exact 1.21.1 tick/ray hooks inspected in projectile-impact-source-20261109. */
 @Mixin(PersistentProjectileEntity.class)
-public abstract class GroundProjectileCollisionMixin {
+public abstract class GroundProjectileCollisionMixin implements GameplayProjectiles.GroundState {
     @Shadow protected boolean inGround;
+    @Override public boolean minecome$embedded(){return inGround;}
     // Yarn 1.21.1+build.3 PersistentProjectileEntity.onEntityHit calls
     // Entity.damage at 301, then onHit at 400 on success. See the inspected
     // bytecode in runtime/evidence/harming-20261230-1353.

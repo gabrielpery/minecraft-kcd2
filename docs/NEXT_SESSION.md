@@ -7,6 +7,18 @@ is `runtime/hud-display-lens-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Gliding shots and hit reactions](PROGRESS.md#gliding-shots-and-hit-reactions)
+cover boosted bows, the first arrow tick, native NPC recoil and movement
+pacing. The game still owns hit results. Keep the launch limited to the
+same accepted arrow, server tick and checked ray. Preserve the 100 ms
+interpolation bound. Use `Test-KcdElytra.ps1 -GlideBow -MeasureStride`
+in a **fresh disposable instance** for the original midair shooting
+failure. Use `Test-KcdExploration.ps1 -MeasureStride -RouteDegrees -25`
+for the uneven walking route. Compare `native-frames.json` with the
+recorded runs in `runtime/evidence/airborne-combat-20261230-1646/RESULTS.md`.
+First-draw timings are scripted release to Minecraft layer submission.
+Do not equate them with physical mouse-to-screen delay.
+
 [Resting arrows](PROGRESS.md#resting-arrows) passed in both games. The
 new compositor needs the matching shader. Keep the pre-lens bundle and
 rollback chain intact. Run `Test-KcdCombat.ps1 -ProjectileCheck` only in

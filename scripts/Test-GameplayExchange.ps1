@@ -61,7 +61,9 @@ public class FlightExercise {
    stage("take-lock");
    check(!lane.writeProjectile(1,first));
    stage("write-busy");
-   check(lane.writeProjectile(1,first)&&lane.writeProjectile(1,first));
+   check(lane.writeProjectile(1,first));
+   stage("committed");
+   check(lane.writeProjectile(1,first));
    refuse(()->lane.writeProjectile(1,"changed"));refuse(()->lane.writeProjectile(2,"second"));
    hold(run,"read-busy");
    stage("first");
@@ -113,7 +115,7 @@ public class FlightExercise {
   $mutex=[Threading.Mutex]::OpenExisting($key+'_lock')
   $event=[Threading.EventWaitHandle]::OpenExisting($key+'_reply')
   $exchange.SaveProjectiles($requestFile,$replyFile)
-  if($null -ne $exchange.ReadProjectile()){throw 'Fresh projectile mapping was not empty.'}
+  if($exchange.HasProjectile() -or $null -ne $exchange.ReadProjectile()){throw 'Fresh projectile mapping was not empty.'}
   foreach($bad in @(@(0,1),@(4,2),@(4,-1),@(4,10000001),@(8,8193),@(12,1),@(16,1),@(20,1),@(24,-1))){
    $old=$slot.ReadInt32($bad[0]);$slot.Write($bad[0],[int]$bad[1])
    Expect-Refusal { $exchange.ReadProjectile() };$slot.Write($bad[0],$old)
@@ -129,13 +131,17 @@ public class FlightExercise {
   Wait-Checkpoint 'take-lock'
   $locked=$mutex.WaitOne(500);if(!$locked){throw 'Java write contention setup failed.'}
   Wait-Checkpoint 'write-busy'
-  if($slot.ReadInt32(4)){throw 'Busy Java write committed.'}
+  if($slot.ReadInt32(4) -or $exchange.ProjectileReady.WaitOne(0)){throw 'Busy Java write committed.'}
   $mutex.ReleaseMutex();$locked=$false
+  Wait-Checkpoint 'committed'
+  if(!$exchange.ProjectileReady.WaitOne(0) -or $exchange.ProjectileReady.WaitOne(0)){throw 'Missing or duplicated projectile wake.'}
   Wait-Checkpoint 'read-busy'
-  if($null -ne $exchange.ReadProjectile()){throw 'Host consumed a locked request.'}
+  if($exchange.ProjectileReady.WaitOne(0)){throw 'A repeated or invalid request woke the worker.'}
+  if($exchange.HasProjectile() -or $null -ne $exchange.ReadProjectile()){throw 'Host consumed a locked request.'}
   if($exchange.Counters().projectile_busy -ne 1 -or $exchange.Counters().projectile_empty -ne 1){throw 'Busy reads were conflated with empty polls.'}
   Wait-Checkpoint 'first'
-  if($exchange.ReadProjectile() -cne ('Å🚀'+'a'*8186) -or $null -ne $exchange.ReadProjectile()){throw 'Initial request changed or replayed.'}
+  if(!$exchange.HasProjectile() -or !$exchange.HasProjectile()){throw 'Camera preflight consumed or missed a waiting request.'}
+  if($exchange.ReadProjectile() -cne ('Å🚀'+'a'*8186) -or $exchange.HasProjectile() -or $null -ne $exchange.ReadProjectile()){throw 'Initial request changed or replayed.'}
   Expect-Refusal { $exchange.PublishProjectile(2,'bad') }
   Expect-Refusal { $exchange.PublishProjectile(1,('ö'*65537)) }
   Expect-Refusal { $exchange.PublishProjectile(1,[string][char]0xD800) } ([Text.EncoderFallbackException])
@@ -159,6 +165,7 @@ public class FlightExercise {
    Wait-Checkpoint $change[1];$slot.Write($offset,$old)
   }
   Wait-Checkpoint 'second'
+  if(!$exchange.ProjectileReady.WaitOne(0)){throw 'Second committed request did not wake the worker.'}
   if($exchange.ReadProjectile() -cne 'second'){throw 'Second request missing.'}
   Wait-Checkpoint 'publish-busy'
   Expect-Refusal { $exchange.PublishProjectile(2,'reply-2') } ([TimeoutException])
@@ -168,6 +175,7 @@ public class FlightExercise {
   if(!$event.WaitOne(0)){throw 'Missing reply signal.'}
   Wait-Checkpoint 'pending'
   if($exchange.ReadProjectile() -cne 'pending'){throw 'Final pending request missing.'}
+  if($exchange.ProjectileReady.WaitOne(0)){throw 'A polled request left a stale wake.'}
   if([IO.File]::Exists($requestFile) -or [IO.File]::Exists($replyFile)){throw 'Exchange wrote gameplay files early.'}
   $stats=$exchange.Counters()
   if($stats.projectile_requests -ne 3 -or $stats.projectile_replies -ne 2 -or $stats.received -or $stats.published){throw 'Projectile counters differ.'}

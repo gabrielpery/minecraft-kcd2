@@ -210,6 +210,7 @@ function Test-SwordSweep{
      (Get-GameplayCombatCommands $s ($now+7)) -ceq '') 'Partial or ambiguous sweep acknowledged or retried.'
  Accept-GameplayCombatReceipt $s $receipt ($now+8)
  Require ($s.SwordMask -eq 3) 'Only the primary and one confirmed secondary can ignite.'
+ Require ($s.HitMask -eq 3) 'Hit feedback must skip every unconfirmed secondary.'
  Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+9)}
  $rows[0].after=0.
  $summary=Get-GameplayCombatHostState $s
@@ -223,6 +224,7 @@ function Test-SwordSweep{
  $missing.seq=2;$missing.hit_ack=2;$missing.result='no_damage';$missing.after=100.
  Accept-GameplayCombatReceipt $s $missing ($now+12)
  Require (!$s.SwordMask) 'An immune target cannot inherit an earlier ignition.'
+ Require (!$s.HitMask) 'An immune target cannot inherit hit particles.'
  $packet.seq=4;$h.seq=3;$h.PSObject.Properties.Remove('sweep');$h.PSObject.Properties.Remove('sweep_feet');Write-Snapshot $packet
  Require ((Get-GameplayCombatCommands $s ($now+13)) -like '*CombatHit*') 'Plain hit after sweep missing.'
  $receipt.seq=3;$receipt.hit_ack=3;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+14)}

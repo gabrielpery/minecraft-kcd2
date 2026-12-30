@@ -17,7 +17,7 @@ System.SpawnEntity=function(params)
  if host_mode=='missing_properties' then h.Properties=nil elseif host_mode=='default_template' then h.Properties={guidSmartObjectType='DEF0005E-0000-0000-0000-DEF00000005E'}end
  entities[2]=h;names[h.name]=h;return h
 end
-Script={SetTimerForFunction=function(_,_,data)timers[1]=data;return 1 end,KillTimer=function(id)timers[id]=nil end}
+Script={SetTimerForFunction=function(_,name,data)local id=name=='MineCome_CombatFixtureSample' and 2 or 1;timers[id]=data;return id end,KillTimer=function(id)timers[id]=nil end}
 XGenAIModule={SpawnEntity=function(params)
  spawns=spawns+1;last_params=params
  check(params.ClassName=='NPC' and (params.SharedSoulGuid=='88bee0ec-f164-4282-ae1e-6576a76b9bac' or params.SharedSoulGuid=='d2a3c045-2d43-491c-80a4-96137fcb99de' or params.SharedSoulGuid=='b9eb13a6-19ce-47d2-84d0-e412471cfbf6'),'nonofficial test fixture')
@@ -38,6 +38,35 @@ CombatDebug={SetSkillProfile=function(e,level)
  if profile_mode=='throw' then error('profile setup failed')elseif profile_mode=='replace'then entities[e.id]={id=e.id,name=e.name,class='NPC',soul={},actor={}};names[e.name]=entities[e.id]end
 end}
 MineCome={};dofile(MINECOME_MODULE_PATH)
+do
+ local now,hp=1,100
+ System.GetCurrTime=function()return now end
+ check(MineCome.GameplayCombatFixtureBegin(run,5000,0,2,0),'reaction target spawn failed')
+ local target=last_entity
+ target.GetWorldPos=function()return{x=now,y=2,z=0}end
+ target.GetBonePos=function(_,name)return{x=now,y=2,z=(name=='Head' and 1.6 or 1.3)-(hp<100 and .15 or 0)}end
+ target.soul.GetState=function(_,name)check(name=='health','unknown observation');return hp end
+ check(not MineCome.GameplayCombatFixtureObserve('wrong') and MineCome.GameplayCombatFixtureObserve(run),'sample owner binding failed')
+ check(not MineCome.GameplayCombatFixtureObserve(run),'duplicate observer')
+ local first=timers[2];local before=#logs
+ local function tick()
+  local data=timers[2];timers[2]=nil;now=now+.025;MineCome_CombatFixtureSample(data)
+ end
+ for i=1,22 do tick()end
+ check(#logs==before,'idle samples escaped without a hit')
+ hp=65;tick();check(#logs==before+17 and logs[#logs]:find('"hp":65',1,true),'missing bounded pre-hit samples')
+ check(logs[#logs]:find('"head":[0.000000,0.000000,1.450000]',1,true),'motion must be root relative')
+ MineCome_CombatFixtureSample(first);check(#logs==before+17,'replayed timer')
+ for i=1,45 do if timers[2]then tick()end end
+ check(not timers[2] and timers[1] and hp==65,'observation did not finish independently')
+ check(MineCome.GameplayCombatFixtureEnd(run) and next(timers)==nil,'observation cleanup failed')
+ check(MineCome.GameplayCombatFixtureBegin(run,5000,0,2,0),'second observation target failed')
+ last_entity.GetBonePos=target.GetBonePos;last_entity.soul.GetState=target.soul.GetState
+ check(MineCome.GameplayCombatFixtureObserve(run),'observer did not re-arm')
+ local pending=timers[2]
+ check(MineCome.GameplayCombatFixtureEnd(run) and next(timers)==nil,'live sample timer leaked')
+ MineCome_CombatFixtureSample(pending);check(next(timers)==nil,'stale observation restarted')
+end
 for _,mode in ipairs({'entity','handle'})do
  spawn_mode=mode;check(MineCome.GameplayCombatFixtureBegin(run,1000,0,2,0),'valid spawn rejected')
  local destination=PathfindDebugUtils.FindDataTable(1);check(destination.Pos.x==0 and destination.Pos.y==2,'fixture did not hold own destination')

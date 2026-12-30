@@ -16,7 +16,11 @@ public final class GameplayProjectileInterpolation {
         double distanceSquared(Point b){double dx=x-b.x,dy=y-b.y,dz=z-b.z;return dx*dx+dy*dy+dz*dz;}
         Point lerp(Point b,double t){return new Point(x+(b.x-x)*t,y+(b.y-y)*t,z+(b.z-z)*t);}
     }
-    public record Sample(int segment,long at,Point point){}
+    public record Sample(int segment,long at,Point point,boolean glide,boolean shortEmbed){
+        public Sample(int segment,long at,Point point,boolean glide){this(segment,at,point,glide,false);}
+        public Sample(int segment,long at,Point point){this(segment,at,point,false);}
+        double maxSquared(){return glide?GameplayProjectileProtocol.GLIDE_STEP*GameplayProjectileProtocol.GLIDE_STEP:16;}
+    }
     public record Frame(Point point,boolean intermediate,boolean newestSegment){}
     private record Segment(Point from,Point to,long start,long end,boolean bridged){}
     private final ArrayDeque<Segment> playback=new ArrayDeque<>();
@@ -32,21 +36,28 @@ public final class GameplayProjectileInterpolation {
     }
     private static boolean adjacent(Sample from,Sample to){
         return from.segment()>=0&&to.segment()==from.segment()+1&&to.at()>from.at()&&
-                to.point().distanceSquared(from.point())<=16.00000001;
+                from.glide()==to.glide()&&to.point().distanceSquared(from.point())<=from.maxSquared()+1e-8;
     }
 
-    // Called only for the exact scenery contact selected by onBlockHit.
-    // Vanilla backs the shaft away from the hit. Use its actual resting
-    // point only if it lies between the checked start and contact. Never
-    // play through the wall and then back up, or reconnect a missing tick.
+    // Yarn 1.21.1+build.3 PersistentProjectileEntity.onBlockHit 20..126
+    // (airborne-combat-20261230-1646/PersistentProjectileEntity.txt).
+    // Vanilla backs the shaft off by .05f. A hit closer than that to
+    // the start of this sweep can finish just behind the previous point.
+    // Only an exact native scenery contact reaches this method.
+    private static final double SHAFT_OFFSET=.05f;
     static List<Sample> attachment(List<Sample> flight,Point from,Point contact,Sample resting){
         if(flight.isEmpty())return List.of();
         var previous=flight.getLast();
         if(!adjacent(previous,resting)||resting.at()-previous.at()>MAX_CONFIRMATION_GAP_NS||
                 previous.point().distanceSquared(from)>1e-12)return List.of();
         double reach=from.distanceSquared(contact),travel=from.distanceSquared(resting.point());
-        if(!(travel>1e-16&&travel<=reach&&reach<=16.00000001)||
-                from.lerp(contact,Math.sqrt(travel/reach)).distanceSquared(resting.point())>1e-10)return List.of();
+        if(!(travel>1e-16&&reach>1e-16&&reach<=previous.maxSquared()+1e-8))return List.of();
+        if(travel>reach||from.lerp(contact,Math.sqrt(travel/reach)).distanceSquared(resting.point())>1e-10){
+            double length=Math.sqrt(reach);
+            if(length>=SHAFT_OFFSET||from.lerp(contact,1-SHAFT_OFFSET/length)
+                    .distanceSquared(resting.point())>1e-12)return List.of();
+            resting=new Sample(resting.segment(),resting.at(),resting.point(),resting.glide(),true);
+        }
         var path=new ArrayList<>(flight);
         path.add(resting);
         return List.copyOf(path);
@@ -77,6 +88,10 @@ public final class GameplayProjectileInterpolation {
         for(var sample:confirmed){
             if(sample.segment()<=latest.segment())continue;
             if(!adjacent(latest,sample)||sample.at()-latest.at()>MAX_CONFIRMATION_GAP_NS)return reset(newest,now);
+            if(sample.shortEmbed()&&sample==newest&&trimApproach(previous,sample)){
+                latest=sample;
+                break;
+            }
             if(sample.point().distanceSquared(latest.point())>1e-16){
                 // Anchor to completion instead of replaying time spent
                 // waiting for the native reply. Catch-up
@@ -91,6 +106,20 @@ public final class GameplayProjectileInterpolation {
         }
         advance(now);
         return current(now);
+    }
+    // Finish an unplayed approach at the real resting point instead of
+    // going past it and bouncing back. Preserve the last displayed point,
+    // earlier corners and the playback deadline. If the approach has
+    // already finished, smooth only the verified shaft adjustment itself.
+    private boolean trimApproach(long shownAt,Sample resting){
+        var tail=playback.peekLast();
+        if(tail==null||tail.end()<=shownAt||!tail.to().equals(latest.point()))return false;
+        long start=Math.max(shownAt,tail.start());
+        var shown=tail.from().lerp(tail.to(),(double)(start-tail.start())/(tail.end()-tail.start()));
+        long end=Math.max(tail.end(),resting.at()+MIN_SEGMENT_NS);
+        playback.removeLast();
+        playback.addLast(new Segment(shown,resting.point(),start,end,false));
+        return true;
     }
     // Only the integrated server can report a missed tick. Spread whatever
     // remains of the last *completed* step over that one extra tick. Leave

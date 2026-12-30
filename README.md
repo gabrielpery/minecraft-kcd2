@@ -34,6 +34,11 @@ If the terminal closes early, run it once more and let it wait for the
 previous client to finish. Follow any [request to close KCD2](docs/GAMEPLAY_SESSION.md)
 in that terminal.
 
+The first launch of `Play-MineCome.cmd` starts a new Creative world with an
+empty inventory. Later launches restore that world's inventory, builds and position,
+including an active Elytra glide. Land before saving to resume on the ground.
+To change mode during play, use `/gamemode survival` or `/gamemode creative`.
+
 Use [**Play-Survival.cmd**](Play-Survival.cmd) for a [separate Survival save](docs/GAMEPLAY_SESSION.md#survival-start)
 with starter supplies for crafting, trees, farming and a cobblestone
 generator. New Survival worlds also have [mineral outcrops](docs/GAMEPLAY_SESSION.md#finding-ore).
@@ -42,8 +47,6 @@ Use `/minecome survey` to locate ore. Explore diagonally to find
 Use `/minecome survey gravel` to point to a loaded gravel block.
 After respawning, use [`/minecome death track`](docs/GAMEPLAY_SESSION.md#death-and-respawn)
 to follow the HUD guide back to your last death. Drops can scatter or disappear.
-Ordinary Play starts new worlds in Creative. To change mode
-within either save, use `/gamemode survival` or `/gamemode creative`.
 
 KCD2's crosshair, health and stamina bars, weapon and consumable icons hide
 during play and return afterward. **F1** toggles Minecraft's HUD and hand.
@@ -91,7 +94,9 @@ KCD2 FPS and increased the age of the camera view in our
 
 Play includes the experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
 Aim at a KCD2 NPC and left-click to attack. Minecraft calculates weapon
-damage, cooldown and durability. KCD2 controls the NPC's movement and AI.
+damage, cooldown and durability. KCD2 controls the NPC's movement, AI
+and [hit reaction](docs/PROGRESS.md#gliding-shots-and-hit-reactions).
+Confirmed hits above two damage points also show Minecraft's damage particles.
 A fully charged [sword sweep](docs/GAMEPLAY_SESSION.md#sword-sweeps)
 can also hit nearby KCD2 NPCs, including bystanders. Stand still on
 the ground while the sword recharges. Sweeping Edge increases damage
@@ -303,7 +308,9 @@ the rocket visibly moved in Minecraft's HUD layer and returned to rest.
 KCD2 followed the lowered camera and continued drawing the HUD. The check
 also verified the flight and launch sounds. A [separate flight](docs/PROGRESS.md#third-person-glide-and-landing)
 verified the third-person glide, impact damage on a steep rise, landing
-and walking after switching back to first person. Terrain and height
+and walking after switching back to first person. A fully drawn bow
+also works during a rocket boost. The arrow carries your flight speed
+and checks the whole path for scenery and NPCs. Terrain and height
 limits still apply.
 
 ## Building and survival

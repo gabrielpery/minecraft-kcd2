@@ -22,6 +22,7 @@ $restCheck=$ProjectileCheck -and !$CrossbowCheck -and !$TridentCheck -and !$Pier
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+. (Join-Path $PSScriptRoot 'GameplayCombatReaction.ps1')
 if($TridentCheck -or $CrossbowCheck -or $SweepCheck -or $FlameCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
 }
@@ -497,6 +498,15 @@ if($v.result -cne 'passed' -or -not $v.normal_client_exit -or $h.Failure -or -no
 if(-not $ProjectileCheck -and ($h.Combat.Damaged -ne 1 -or $h.Combat.Rejected -ne 0 -or $h.Combat.LastHit.result -cne 'damaged')){throw 'Native melee health receipt failed.'}
 if($f.kind -cne 'minecome_native_combat_fixture_v1' -or $f.result -cne 'passed' -or $f.failure -or -not $f.actual_minecraft -or $f.synthetic_host -or $f.physical_native_keys_verified -or $f.position_writes_used -or $f.camera_writes_used -or $f.direct_health_inventory_entity_writes){throw 'Native combat fixture scope/identity differs.'}
 foreach($flag in @('native_health_damage_verified','durability_verified','inventory_suppression_verified','native_walking_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Native combat capability missing: $flag"}}
+$reaction=$null
+if(!$RiptideCheck -and !$TridentCheck -and !$FlameCheck -and !$SweepCheck -and !$PiercingCheck){
+ $samples=@(Get-MineComeProbeReceipts $log 'MineComeCombatRecoil' $run)
+ ConvertTo-Json -InputObject $samples -Depth 5|Set-Content -LiteralPath (Join-Path $saved 'native-hit-samples.json') -Encoding utf8NoBOM
+ $reaction=Measure-GameplayHitReaction $samples $run $f
+ ConvertTo-Json -InputObject $reaction -Depth 4|Set-Content -LiteralPath (Join-Path $saved 'native-hit-reaction.json') -Encoding utf8NoBOM
+ Assert-GameplayHitIndicators $s @($f.vanilla_damage)
+ if(!$reaction.native_motion_observed){throw 'Health changed but no distinct upper-body motion was observed within 500 ms.'}
+}
 if($f.inventory_native_eye_horizontal_limit -ne .08 -or $f.inventory_native_eye_horizontal_drift -lt 0 -or $f.inventory_native_eye_horizontal_drift -gt .08){throw 'Native inventory camera suppression was not verified.'}
 $expectedDamage=if($RiptideCheck){8}else{7}
 if(-not $ProjectileCheck -and ($c.outgoing_hits -ne 1 -or $c.hit_ack -ne 1 -or $c.incoming_hurts -ne 0 -or $c.pending -or -not $c.cleanup_complete -or $c.server_applied_damage -ne $expectedDamage -or $h.Combat.LastHit.before -ne $f.native_health_before -or [Math]::Abs($h.Combat.LastHit.after-$f.native_health_after) -gt .01)){throw 'Native and vanilla damage evidence disagree.'}
@@ -537,9 +547,16 @@ if($ProjectileCheck){
      $lastShot.request.operation -cne $lastReply.reply.operation){throw 'Final projectile request and receipt differ.'}
  }
 }
-if($SweepCheck){Assert-NativeSweepProof $s $v $h.Combat $run $SweepCheck}
+if($SweepCheck){
+ Assert-NativeSweepProof $s $v $h.Combat $run $SweepCheck
+ Assert-GameplayHitIndicators $s $f.sweep_targets.damage_mc
+}
 if($FlameCheck -or $SweepCheck -ceq 'fire'){Assert-NativeBurnProof $s $v $h.Combat $run $FlameCheck $saved $HarmingAmmo}
-if($PiercingCheck){Assert-NativePiercingProof $s $v $h.Combat $run}
+if($PiercingCheck){
+ Assert-NativePiercingProof $s $v $h.Combat $run
+ # Assert-NativePiercingProof independently checks 12 points per victim.
+ Assert-GameplayHitIndicators $s @(12,12)
+}
 elseif($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
   $p.crossbow_arrows -ne 5 -or $p.bow_arrows -ne 0)){throw 'Connected crossbow load/fire and actual projectile ownership proof missing.'}
@@ -662,6 +679,8 @@ $compositedDelta=$window[-1].composited-$window[0].composited;$reprojectedDelta=
 if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition/reprojection stopped before the post-walk observation.'}
 [ordered]@{schema=1;kind='minecome_native_combat_verification_v1';result='passed';run=$s.run;world_id=$s.world_id;fixture_run=$run;fixture_removed=$removed;rocket_fixture_run=$rocketRun;
  actual_minecraft=$true;actual_native_npc=$true;scripted_guest_input=$true;physical_native_input_verified=$false;reciprocal_native_damage_verified=$false;hostile_free_aim_verified=$false;
+ native_hit_reaction=$reaction;
+ hit_indicator_bursts=$c.hit_indicator_bursts;hit_indicator_count=$c.hit_indicator_count;hit_particle_frames=$s.hit_particle_frames;
  crossbow_check=[bool]$CrossbowCheck;projectile_check=[bool]$ProjectileCheck;native_damage_receipt=$(if($ProjectileCheck){$h.Combat.Projectiles.LastImpact.reply}else{$h.Combat.LastHit});projectiles=$h.Combat.Projectiles;vanilla_damage=$f.vanilla_damage;walk_distance=$f.walk_distance;fixture_evidence=$probe.Directory;
  minecraft_projectiles=$(if($ProjectileCheck){$c.projectiles}else{$null});
  rocket_damage=$(if($CrossbowCheck){$c.blasts.receipts|Where-Object actor_token -eq $f.rocket.actor_token});rocket_verified=[bool]$CrossbowCheck;

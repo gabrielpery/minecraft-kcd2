@@ -36,7 +36,10 @@ public final class GameplayCombatProtocol {
             return new Point(p.x()/n,p.z()/n,-p.y()/n);
         }
     }
-    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask){
+    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask,int hitMask){
+        public Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask){
+            this(seq,utc,actors,hurts,hitAck,hurtAppend,burnAck,swordMask,swordMask);
+        }
         public boolean fresh(long now){return now>=utc-50&&now-utc<=500;}
 
         /** An unchanged sample can deliver one first set of admitted hurts.
@@ -44,9 +47,9 @@ public final class GameplayCombatProtocol {
         public boolean follows(Snapshot old){
             if(old==null)return true;
             if(seq!=old.seq)return seq>old.seq&&utc>=old.utc&&burnAck>=old.burnAck&&
-                    (hitAck!=old.hitAck||swordMask==old.swordMask);
+                    (hitAck!=old.hitAck||swordMask==old.swordMask&&hitMask==old.hitMask);
             return hurtAppend&&!old.hurtAppend&&old.hurts.isEmpty()&&!hurts.isEmpty()&&
-                    utc==old.utc&&hitAck==old.hitAck&&burnAck==old.burnAck&&swordMask==old.swordMask&&actors.equals(old.actors);
+                    utc==old.utc&&hitAck==old.hitAck&&burnAck==old.burnAck&&swordMask==old.swordMask&&hitMask==old.hitMask&&actors.equals(old.actors);
         }
     }
     private static final Set<String> ROOT=Set.of("schema","kind","run","world_id","target_pid","target_start_filetime","patch_run","patch_sha256","seq","utc_ms","actors","hurts","hit_ack");
@@ -67,6 +70,9 @@ public final class GameplayCombatProtocol {
             boolean fire=root.has("burn_ack");
             int swordMask=root.has("sword_mask")?(int)integer(root,"sword_mask",1,255):0;
             if(swordMask!=0)root.remove("sword_mask");
+            int hitMask=root.has("hit_mask")?(int)integer(root,"hit_mask",1,255):swordMask;
+            if((swordMask&~hitMask)!=0)throw new IOException("Ignition without a confirmed hit");
+            root.remove("hit_mask");
             keys(root,fire?(append?BURN_APPEND_ROOT:BURN_ROOT):(append?APPEND_ROOT:ROOT));
             if(append&&!bool(root,"hurt_append"))throw new IOException("Invalid incoming append flag");
             if(integer(root,"schema",1,1)!=1||!string(root,"kind").equals("minecome_gameplay_combat_host_v1")||!string(root,"run").equals(identity.run())||
@@ -103,8 +109,8 @@ public final class GameplayCombatProtocol {
             }
             if(append&&(hurts.isEmpty()||hurts.stream().anyMatch(h->!tokens.contains(h.attackerToken()))))
                 throw new IOException("Missing attacker or hit in combat append");
-            if(swordMask!=0&&ack==0)throw new IOException("Unbound sword result");
-            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append,fire?integer(root,"burn_ack",1,10_000_000):0,swordMask);
+            if(hitMask!=0&&ack==0)throw new IOException("Unbound damage result");
+            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append,fire?integer(root,"burn_ack",1,10_000_000):0,swordMask,hitMask);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}
     }
     public static JsonObject identity(HudInputProtocol.Identity id,String world,GroundSurface surface,String kind){

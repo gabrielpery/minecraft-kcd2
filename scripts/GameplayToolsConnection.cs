@@ -143,9 +143,10 @@ namespace MineCome.Probes
         private readonly WaitHandle[] cameraWaits = new WaitHandle[3];
         private readonly WaitHandle[] timedIdle, timedCamera;
         private readonly GameplayDeadline clock;
-        private int timerWaits, timerFires, walkWakes, walkLate;
-        private readonly WaitHandle[] walking = new WaitHandle[3], timedWalking;
-        public GameplayPoseSignal(string run, WaitHandle cancellation)
+        private int timerWaits, timerFires, walkWakes, walkLate, projectileWakes;
+        private readonly WaitHandle[] idle, walking, timedWalking;
+        public GameplayPoseSignal(string run, WaitHandle cancellation) : this(run, cancellation, null) { }
+        public GameplayPoseSignal(string run, WaitHandle cancellation, WaitHandle projectile)
         {
             if (run == null || run.Length != 32 || !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$"))
                 throw new ArgumentException("Invalid gameplay run.", nameof(run));
@@ -157,10 +158,20 @@ namespace MineCome.Probes
                 throw new IOException("First-stride event already in use.");
             }
             waits = new WaitHandle[] { cancellation, ready };
+            // The exchange owns the optional request event. Only interrupt
+            // idle time. Never consume it as a first stride, a camera reply
+            // or permission to skip the normal validation pass.
+            idle = projectile == null ? waits : new WaitHandle[] { cancellation, ready, projectile };
+            walking = new WaitHandle[idle.Length + 1];
+            idle.CopyTo(walking, 0);
             clock = GameplayDeadline.Open();
             if (clock != null) {
-                timedIdle = new WaitHandle[] { cancellation, ready, clock };
-                timedWalking = new WaitHandle[] { cancellation, ready, null, clock };
+                timedIdle = new WaitHandle[idle.Length + 1];
+                idle.CopyTo(timedIdle, 0);
+                timedIdle[idle.Length] = clock;
+                timedWalking = new WaitHandle[walking.Length + 1];
+                idle.CopyTo(timedWalking, 0);
+                timedWalking[walking.Length] = clock;
                 timedCamera = new WaitHandle[] { cancellation, null, ready, clock };
             }
         }
@@ -179,8 +190,9 @@ namespace MineCome.Probes
         }
         public void Wait(int milliseconds)
         {
-            int which = WaitEither(waits, timedIdle, milliseconds);
+            int which = WaitEither(idle, timedIdle, milliseconds);
             if (which == 1) wakes++;
+            else if (which == 2) projectileWakes++;
             else if (which == WaitHandle.WaitTimeout) timeouts++;
         }
         // This worker has the dispatch clock. A continuing step may
@@ -192,14 +204,15 @@ namespace MineCome.Probes
         public void WaitBetweenViews(WaitHandle stride, int milliseconds, double elapsed, double interval)
         {
             if (stride == null || !WalkFits(elapsed, interval)) { Wait(milliseconds); return; }
-            walking[0] = waits[0]; walking[1] = ready; walking[2] = stride;
-            if (timedWalking != null) timedWalking[2] = stride;
+            walking[idle.Length] = stride;
+            if (timedWalking != null) timedWalking[idle.Length] = stride;
             int previousArms = timerWaits;
             long start = Stopwatch.GetTimestamp();
             int which = WaitEither(walking, timedWalking, milliseconds);
             if (which == 1) wakes++;
             else if (which == WaitHandle.WaitTimeout) timeouts++;
-            else if (which == 2) {
+            else if (idle.Length == 3 && which == 2) projectileWakes++;
+            else if (which == idle.Length) {
                 double waited = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 if (WalkFits(elapsed + waited, interval)) { walkWakes++; return; }
                 // Crossing the cutoff must not produce an extra HTTP
@@ -208,9 +221,10 @@ namespace MineCome.Probes
                 walkLate++;
                 int remaining = Math.Max(0, milliseconds - (int)waited);
                 int result = previousArms == timerWaits
-                    ? WaitHandle.WaitAny(waits, remaining)
-                    : WaitEither(waits, timedIdle, remaining, true);
+                    ? WaitHandle.WaitAny(idle, remaining)
+                    : WaitEither(idle, timedIdle, remaining, true);
                 if (result == 1) wakes++;
+                else if (result == 2) projectileWakes++;
                 else if (result == WaitHandle.WaitTimeout) timeouts++;
             }
         }
@@ -249,7 +263,7 @@ namespace MineCome.Probes
             cameraInterrupts++;
             return true;
         }
-        public object Counters() => new { wakes, timeouts, cameraInterrupts, rechecks, timerWaits, timerFires, walkWakes, walkLate };
+        public object Counters() => new { wakes, timeouts, cameraInterrupts, rechecks, timerWaits, timerFires, walkWakes, walkLate, projectileWakes };
         public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 

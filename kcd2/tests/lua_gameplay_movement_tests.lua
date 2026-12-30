@@ -480,6 +480,51 @@ test('glide scans change ray altitude with descent and never move the player',fu
  eq(MineCome.GameplayMovementSceneryMode(A,player,17,f.position),nil)
  eq(MineCome.GameplayTerrainEnd(A),true);f:finishPerspective()
 end)
+test('test-only cadence sampler tracks owned motion without writing or crossing sessions',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ dofile((MINECOME_MODULE_PATH:gsub('movement_session%.lua$','cadence_fixture.lua')))
+ eq(MineCome.GameplayMeasureFrames(B,false),false)
+ eq(MineCome.GameplayMeasureFrames(A,false),true)
+ eq(MineCome.GameplayMeasureFrames(A,false),false)
+ local function sample()
+  local item
+  for _,e in pairs(f.timers)do if e.alive and e.name=='MineCome_FrameSampler'then item=e;break end end
+  assert(item);item.alive=false
+  local writes=f.writes
+  MineCome_FrameSampler(item.data)
+  MineCome_FrameSampler(item.data)
+  eq(f.writes,writes)
+ end
+ for i=0,23 do
+  eq(f:pose(i+1,50*i,1+i*.2,2,3,0,1,1.62,false),true)
+  f:fire('tick',.05);sample()
+ end
+ MineCome.GameplayMovementEnd(A);sample()
+ local pages=0
+ for _,line in ipairs(f.raw_logs)do
+  if line:match('^%[MineComeFrameSample%]')then
+   pages=pages+1;assert(line:find('"run":"'..A..'"',1,true));assert(#line<4000)
+  end
+ end
+ eq(pages,2);eq(f:activeTimers(),0)
+end)
+test('combat glide eyes use only the two recent accepted positions, never predicted terrain',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,.4,true),true);f:fire('tick',.02)
+ local a=MineCome.GameplayMovementCombatView(A)
+ eq(a.glide_eye.x,1);eq(a.glide_eye.z,3.4);eq(a.previous_glide_eye,nil)
+ eq(f:pose(2,50,2.5,2,3,0,1,.4,true),true)
+ local b=MineCome.GameplayMovementCombatView(A)
+ eq(b.glide_eye.x,2.5);eq(b.previous_glide_eye.x,1);eq(b.origin.x,1);eq(b.glide_stride,true)
+ b.glide_eye.x=10;eq(MineCome.GameplayMovementCombatView(A).glide_eye.x,2.5)
+ f:fire('tick',.11)
+ eq(MineCome.GameplayMovementCombatView(A).glide_eye,nil)
+ eq(f:pose(3,100,3,2,3,0,1,.4,true),true)
+ eq(MineCome.GameplayMovementCombatView(A).previous_glide_eye,nil)
+ eq(f:pose(4,150,3,2,3,0,1,1.62,false),true);f:fire('tick',.02)
+ eq(MineCome.GameplayMovementCombatView(A).glide_eye,nil)
+ f:finishPerspective()
+end)
 test('Riptide accepts standing launch, low spin and one boosted exit without gliding',function()
  local f=perspective_fixture();eq(f:beginPerspective(true),true)
  eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.01)
@@ -896,6 +941,243 @@ test('offset delivery at 20 Hz keeps a steady walk close to the source on uneven
    f:finishPerspective()
   end
  end
+end)
+test('confirmed walking and Elytra strides remain even across publication and delivery jitter',function()
+ -- Run 87576d1f: accepted walks led end-of-tick samples by 32.93 ms
+ -- on average. Alternate those phases on one continuous 20 Hz path.
+ -- Model transport jitter separately, including the 24 ms p95 batch age.
+ local delays={8,18,13,23,16,12,20,5,16,25}
+ local phases={0,0,0,-33,-33,-33,0,0,0,0}
+ for _,mode in ipairs({'walk','glide'})do
+  local glide=mode=='glide'
+  local dx,dy,dz=glide and 1.2 or .2,glide and .3 or 0,glide and -.15 or 0
+  local eye=glide and .4 or 1.62
+  for _,fps in ipairs({60,100,144})do
+   local f=perspective_fixture()
+   eq(MineCome.GameplayMovementBegin(A,86400000,-100,100,-100,100,-100,100,true,true),true)
+   eq(MineCome.GameplayCameraGeometry(A,1,1,1,0,0,0,true,''),true)
+   eq(f:pose(1,0,1,2,3,0,1,eye,glide),true);f:fire('tick',.01)
+   local start,last,k=f.time,1,1
+   local n,square,stalls,lag=0,0,0,0
+   for frame=1,fps*2 do
+    local now=frame/fps;f.time=start+now
+    while true do
+     local j=(k-1)%#delays+1
+     local source=50*k+(glide and 0 or phases[j])
+     if now+1e-7<(source+delays[j])*.001 then break end
+     eq(f:pose(k+1,source,1+dx*k,2+dy*k,3+dz*k,0,1,eye,glide),true)
+     k=k+1
+    end
+    f:fire('tick',0)
+    local x=f.position.x
+    assert(x>=last and x<=1+dx*(k-1))
+    if glide then
+     local camera=f.pending_camera.position
+     eq(camera.x,x);eq(camera.y,f.position.y);eq(camera.z,f.position.z+eye)
+     assert(f.position.z>=3+dz*(k-1))
+    end
+    if now>.35 then
+     n=n+1;square=square+((x-last)*fps/(20*dx)-1)^2
+     if x==last then stalls=stalls+1 end
+     lag=lag+now-(x-1)/(20*dx)
+    end
+    last=x
+   end
+   local rms=math.sqrt(square/n)
+   print(string.format('PACE_CONFIRMED mode=%s fps=%d rms=%.4f phase_ms=%.2f stalls=%d',mode,fps,rms,lag*1000/n,stalls))
+   assert(stalls==0 and rms<.10 and lag/n<.080)
+   f:fire('tick',.101);eq(f.position.x,1+dx*(k-1));f:finishPerspective()
+  end
+ end
+end)
+test('turning on a third-person view during a boost does not stall or renew the flight',function()
+ local f=perspective_fixture()
+ eq(MineCome.GameplayMovementBegin(A,86400000,-100,100,-100,100,-100,100,true,true),true)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,0,0,0,true,''),true)
+ eq(f:pose(1,0,1,2,3,0,1,.4,true),true);f:fire('tick',.01)
+ -- Sequence of short/long batch intervals seen in an actual rocket
+ -- flight. F5 changes the camera, never the motion of the player.
+ local delays={9,22,16,7,24,3,13,18,4,23}
+ local start,last,k=f.time,2,1
+ local sum,n=0,0
+ for i=1,168 do
+  local now=i/84;f.time=start+now
+  if now>=k*.05+delays[(k-1)%#delays+1]*.001 then
+   local mode=math.floor(k/8)%3
+   eq(f:pose(k+1,50*k,1+.28*k,2+1.62*k,3-.042*k,mode,1,.4,true),true)
+   k=k+1
+  end
+  f:fire('tick',0)
+  local dy=f.position.y-last
+  assert(dy>=0 and f.position.y<=2+(k-1)*1.62)
+  if now>.33 then
+   n=n+1;sum=sum+(dy*84/(20*1.62)-1)^2
+   assert(dy>.001 and now-(f.position.y-2)/32.4<.09)
+  end
+  last=f.position.y
+ end
+ assert(math.sqrt(sum/n)<.07)
+ f:fire('tick',.101);eq(f.position.y,2+(k-1)*1.62);f:finishPerspective()
+end)
+test('a rocket boost stays in motion through repeated and coalesced airborne observations',function()
+ -- Real sequence of publication intervals from e18e832b. Two echoes
+ -- and a skipped sequence span both camera perspectives. Normalize
+ -- the course to 32 m/s so a one-frame stop or doubled speed is clear.
+ local dt={50,50,50,50,50,50,60,21,51,49,22,50,29,49,50,85,38,31,51,49,15,51,34,63,51,41,71,82,44,50,50,50}
+ local arrival={50,50,50,50,50,50,51,13,53,53,26,62,47,45,44,88,23,47,36,49,25,38,39,53,54,54,67,79,27,50,50,50}
+ local f=perspective_fixture()
+ eq(MineCome.GameplayMovementBegin(A,86400000,-100,100,-100,100,-100,100,true,true),true)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,0,0,0,true,''),true)
+ eq(f:pose(1,0,1,2,3,0,1,.4,true),true);f:fire('tick',.01)
+ local first,source,seq,k,next_at,last,goal=f.time,0,1,1,arrival[1],2,2
+ local sum,n,stops=0,0,0
+ for ms=10,1600,10 do
+  f.time=first+ms*.001
+  while next_at and ms>=next_at do
+   local skipped=k==29
+   seq=seq+(skipped and 2 or 1)
+   source=source+dt[k]
+   if k~=11 and k~=21 then goal=goal+(skipped and 3.2 or 1.6) end
+   eq(f:pose(seq,source,1,goal,3,k>=21 and 1 or 0,1,.4,true),true)
+   k=k+1;next_at=arrival[k] and next_at+arrival[k]
+  end
+  f:fire('tick',0)
+  local y=f.position.y
+  assert(y>=last and y<=goal)
+  if ms>300 and k<=#dt then
+   if y==last then stops=stops+1 end
+   n=n+1;sum=sum+((y-last)/.32-1)^2
+  end
+  last=y
+ end
+ local rms=math.sqrt(sum/n)
+ print(string.format('GLIDE_PHASE_CHANGE rms=%.4f stops=%d samples=%d',rms,stops,n))
+ assert(k==#dt+1 and n>100 and stops==0 and rms<.15)
+ f:fire('tick',.101);eq(f.position.y,goal);f:finishPerspective()
+end)
+test('two server moves in one boosted sample do not cause a double-speed burst',function()
+ local f=perspective_fixture()
+ eq(MineCome.GameplayMovementBegin(A,86400000,-100,100,-100,100,-100,100,true,true),true)
+ eq(MineCome.GameplayCameraGeometry(A,1,1,1,0,0,0,true,''),true)
+ eq(f:pose(1,0,1,2,3,0,1,.4,true),true);f:fire('tick',.01)
+ for i=1,7 do
+  eq(f:pose(i+1,50*i,1,2+i*1.64,3,0,1,.4,true),true)
+  for j=1,5 do f:fire('tick',.01) end
+ end
+ -- In 7748204c, two packets landed between consecutive observations
+ -- 61 ms apart. The second tick was already accepted on the next wire ID.
+ local target=2+9*1.64
+ eq(f:pose(9,411,1,target,3,0,1,.4,true),true)
+ local last=f.position.y
+ for j=1,10 do
+  -- Cross the deadline by one microsecond on the last frame so
+  -- binary rounding of ten .01 additions cannot leave it just shy.
+  f:fire('tick',j==10 and .010001 or .01)
+  local y=f.position.y
+  assert(y>=last and y<=target and y-last<.49)
+  last=y
+ end
+ eq(last,target);f:finishPerspective()
+end)
+test('a short duplicate and a split step downhill sustain the pace without moving past the confirmed feet',function()
+ -- Rounded arrival frames, server intervals and displacements from a
+ -- continuous 81 Hz downhill walk. A transition is two vertical updates
+ -- and a short stride, often with an early repeated position in between.
+ local route={{6,49,214,0},{2,25,0,0},{4,51,215,78},{4,48,137,1},{1,28,223,0},
+  {6,55,220,0},{3,49,218,0},{2,17,0,0},{5,51,217,78},{3,50,138,13},
+  {3,35,224,0},{4,50,220,0},{4,51,218,0}}
+ for _,fall in ipairs({false,true})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local x,z,seq,ms=1,3,1,0
+  eq(f:pose(seq,ms,x,2,z,0,1,1.62,false),true)
+  local function step()
+   local last=copy(f.position);f:fire('tick',1/81)
+   local d=f.position.x-last.x
+   assert(d>=-1e-7 and f.position.x<=x+1e-6 and f.position.z>=z-1e-6 and f.position.z<=last.z+1e-6)
+   return d
+  end
+  local square,n,stalls=0,0,0
+  for cycle=1,3 do
+   for _,r in ipairs(route)do
+    for i=1,r[1] do
+     local d=step()
+     if seq>6 then
+      n=n+1;square=square+(d*81/4.1-1)^2
+      if d<.0001 then stalls=stalls+1 end
+     end
+    end
+    x,z=x+r[3]*.001,z-r[4]*.001
+    seq,ms=seq+1,ms+r[2]
+    eq(MineCome.GameplayMovementPose(A,seq,ms,x,2,z,0,1,nil,nil,nil,nil,nil,1.62,false,fall and r[4]>20 or nil),true)
+   end
+  end
+  print(string.format('WALK_DESCENT rms=%.4f stalls=%d samples=%d',math.sqrt(square/n),stalls,n))
+  assert(math.sqrt(square/n)<.17 and stalls==0)
+  -- Holding the last position cannot extend the interpolation forever.
+  for i=1,9 do
+   if i%2==0 then eq(f:pose(seq+i/2,ms+i*12,x,2,z,0,1,1.62,false),true)end
+   step()
+  end
+  eq(f.position.x,x);eq(f.position.z,z);f:finishPerspective()
+ end
+end)
+test('a held diagonal walk absorbs a late echo, uneven ground and two advances in one update',function()
+ -- Condensed from the 25 degree KCD walk. Each row is frame count,
+ -- source interval (ms), horizontal distance and height change (mm).
+ local path={{5,50,215,0},{5,50,216,0},{4,50,216,0},{6,50,216,0},{1,10,0,0},
+  {5,50,216,-78},{6,50,137,-22},{4,44,223,0},{6,50,220,0},{4,51,218,0},
+  {7,55,217,0,2},{4,53,0,0},{6,47,216,-78},{4,50,361,128,2},{5,50,220,0},
+  {5,50,218,0},{5,50,0,0},{5,51,217,-78},{5,50,362,-17},{4,36,220,0},
+  {6,52,218,0},{5,50,217,0},{2,11,0,0},{8,80,217,-78},{2,23,138,180},
+  {7,48,223,0},{3,51,220,0,2},{6,49,218,0},{9,101,434,-39,2},{7,51,216,0},
+  {4,52,216,0},{5,46,216,0},{12,101,432,-64,2},{11,100,432,279},{2,36,216,0}}
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local x,y,z,seq,ms=1,2,3,1,0
+ eq(f:pose(seq,ms,x,y,z,0,1,1.62,false),true)
+ local n,square,holds=0,0,0
+ for k,r in ipairs(path)do
+  for i=1,r[1]do
+   local a=copy(f.position);f:fire('tick',.0097)
+   local b=f.position
+   assert(b.x>=a.x and b.x<=x and b.y>=a.y and b.y<=y)
+   assert(b.z>=math.min(a.z,z)-1e-6 and b.z<=math.max(a.z,z)+1e-6)
+   if k>5 then
+    local d=math.sqrt((b.x-a.x)^2+(b.y-a.y)^2)
+    n=n+1;square=square+(d/(.0097*4.2)-1)^2
+    if d<.0002 then holds=holds+1 end
+   end
+  end
+  seq,ms=seq+(r[5] or 1),ms+r[2]
+  x,y,z=x+.0008*r[3],y+.0006*r[3],z+.001*r[4]
+  eq(MineCome.GameplayMovementPose(A,seq,ms,x,y,z,0,1,nil,nil,nil,nil,nil,1.62,false,r[4]==-78 or nil),true)
+ end
+ print(string.format('WALK_UNEVEN rms=%.4f stalls=%d samples=%d',math.sqrt(square/n),holds,n))
+ assert(holds<=3 and math.sqrt(square/n)<.24)
+ f:fire('tick',.101);eq(f.position.x,x);eq(f.position.y,y);eq(f.position.z,z)
+ f:finishPerspective()
+end)
+test('an airborne flag before the first drop keeps the verified end of a walking step in motion',function()
+ -- During a 96 Hz walk the first airborne packet repeated the last
+ -- grounded feet at 42 ms. The first actual drop came 54 ms later.
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local x=1
+ for i=1,6 do
+  eq(f:pose(i,50*(i-1),x,2,3,0,1,1.62,false),true)
+  for j=1,5 do f:fire('tick',.0104)end
+  x=x+.218
+ end
+ eq(f:pose(7,300,x,2,3,0,1,1.62,false),true)
+ for i=1,4 do f:fire('tick',.0104)end
+ eq(MineCome.GameplayMovementPose(A,8,342,x,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,true),true)
+ for i=1,5 do
+  local before=f.position.x;f:fire('tick',.0106)
+  assert(f.position.x>before and f.position.x<=x and f.position.z==3)
+ end
+ -- The repeat does not authorize any additional distance or time.
+ f:fire('tick',.006);eq(f.position.x,x);eq(f.position.z,3)
+ eq(f:pose(9,393,x+.217,2,2.922,0,1,1.62,false),true)
+ f:fire('tick',.012);assert(f.position.x>x and f.position.z<3)
+ f:finishPerspective()
 end)
 test('shallow ground and sweeping turns retain a steady horizontal stride',function()
  -- Independent camera frame periods and early/late server arrivals.

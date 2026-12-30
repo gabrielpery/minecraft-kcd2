@@ -354,6 +354,25 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
             Require ($optional.WaitOne(0) -and $idle.Counters().walkWakes -eq 1) 'A walk escaped cancellation.'
             $passed+=6
         }finally{$first.Dispose();$idle.Dispose();$stopWalk.Dispose();$optional.Dispose()}
+        $pending=[Threading.AutoResetEvent]::new($true)
+        $walkGate=[Threading.AutoResetEvent]::new($true)
+        $exitGate=[Threading.CancellationTokenSource]::new()
+        $notify=[MineCome.Probes.GameplayPoseSignal]::new($signalRun,$exitGate.Token.WaitHandle,$pending)
+        $first=[Threading.EventWaitHandle]::OpenExisting($name)
+        try{
+            Require (!$notify.TryTake() -and !$notify.TryRecheck(1)) 'A projectile impersonated a first stride.'
+            $notify.WaitBetweenViews($walkGate,5,15,20)
+            Require ($notify.Counters().projectileWakes -eq 1 -and $walkGate.WaitOne(0)) 'The late walking cutoff suppressed a shot.'
+            [void]$pending.Set();[void]$first.Set()
+            $notify.Wait(5)
+            Require ($notify.Counters().wakes -eq 1 -and $notify.Counters().projectileWakes -eq 1) 'A simultaneous shot superseded a first step.'
+            $notify.WaitBetweenViews($walkGate,5,1,20)
+            Require ($notify.Counters().projectileWakes -eq 2 -and !$pending.WaitOne(0)) 'The projectile wake did not survive the first step.'
+            [void]$pending.Set();$exitGate.Cancel()
+            $notify.Wait(5)
+            Require ($pending.WaitOne(0) -and $notify.Counters().projectileWakes -eq 2) 'Projectile wake escaped cancellation.'
+            $passed+=5
+        }finally{$first.Dispose();$notify.Dispose();$exitGate.Dispose();$walkGate.Dispose();$pending.Dispose()}
     }
     if($MeasureWaits -and $IsWindows){
         # An idle worker and identical deadlines on this Windows host.

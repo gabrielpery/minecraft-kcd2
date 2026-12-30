@@ -457,7 +457,7 @@ namespace MineCome.Probes {
         }
         // The reservation tests a swept player rectangle two ticks ahead.
         // Project that rectangle along the actual velocity, rather than filling
-        // every corner of the 24 m lookahead box before the next crossing.
+        // every corner of the lookahead box before the next crossing.
         // A candidate still requires an acknowledged, non-diagonal neighbour.
         public static Frontier Plan(TileIndex known,HashSet<string> refused,
             double x,double z,double dx,double dz,double ticks,bool gliding) {
@@ -483,8 +483,13 @@ namespace MineCome.Probes {
             }
             int sx=Math.Sign(dx), sz=Math.Sign(dz);
             double ex=4-sx*rx, ez=4-sz*rz;
+            // The next rocket can accelerate even a slow glide to full
+            // speed in a few ticks. Prepare a narrow corridor along the
+            // observed heading before that happens. These are requests
+            // only, never predictions used as collision or movement.
+            double horizon=gliding ? Math.Max(20/ticks,32/Math.Sqrt(vx*vx+vz*vz)) : 26/ticks;
             int Count(double v,double edge) {
-                double limit=Math.Clamp(.65+(gliding?12:26)*v/ticks,3.25,24);
+                double limit=Math.Clamp(.65+horizon*v,3.25,gliding?32:24);
                 return v<=.001||edge>limit?0:1+(int)Math.Floor((limit-edge)/8);
             }
             int nx=Count(vx,ex),nz=Count(vz,ez);
@@ -500,7 +505,9 @@ namespace MineCome.Probes {
                 if (arrival>=earliest) continue;
                 double exit=Math.Min(vx<=.001?double.PositiveInfinity:(ex+8*i+pad)/vx,
                                      vz<=.001?double.PositiveInfinity:(ez+8*j+pad)/vz);
-                if (arrival>exit+2.0/ticks) continue;
+                // The glide guard sweeps one actual step. Walking and
+                // Creative flight also reserve the second braking step.
+                if (arrival>exit+(gliding?1.0:2.0)/ticks) continue;
                 int a=tx+i*sx, b=tz+j*sz;
                 if (!Available(a,b)||!Edge(a,b)) continue;
                 double score=Math.Max(i==0?0:enterX/vx,j==0?0:enterZ/vz);

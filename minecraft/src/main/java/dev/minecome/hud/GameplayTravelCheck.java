@@ -78,6 +78,7 @@ final class GameplayTravelCheck {
 
     private Vec3d origin,last,inventoryPosition;
     private int pulseCount=12;
+    private boolean measureStride;
     private final JsonArray pulseTimes=new JsonArray();
     private long pulseDue,pressedAt,pressedUtc,clientAt,readbackAt,readbackSeen,requestedUtc,receivedUtc;
     private int pulseTick,pulseDirection;
@@ -207,6 +208,7 @@ final class GameplayTravelCheck {
                     requestsRead=true;
                     if(requested("travel-circuit.request"))circuit=new GameplayCircuitCheck(directory,run);
                     if(requested("travel-timing.request"))pulseCount=48;
+                    measureStride=requested("travel-stride.request");
                 checkCommands=requested("travel-command.request");
                 if(checkCommands&&circuit!=null)throw new IOException("Choose a single building or command travel check");
                 }
@@ -219,7 +221,7 @@ final class GameplayTravelCheck {
                 move(c,movement,'W',false,false);next();
             }
             case 1 -> {
-                if(distance>2.3||ticks>=22){move(c,movement,0,false,false);next();}
+                if(distance>(measureStride?10:2.3)||ticks>=(measureStride?64:22)){move(c,movement,0,false,false);next();}
             }
             case 2 -> {
                 if(ticks<10||!c.player.isOnGround())return null;
@@ -273,6 +275,7 @@ final class GameplayTravelCheck {
                 result.addProperty("result","passed");result.addProperty("scripted_guest_input",true);
                 result.addProperty("down_degrees",down);result.addProperty("up_degrees",up);
                 result.addProperty("walk_m",walk);result.addProperty("inventory_held",true);
+                if(measureStride)result.addProperty("measured_stride",true);
                 result.addProperty("flight_excursion_m",maximum);result.addProperty("flight_height_m",maxAltitude);
                 result.addProperty("return_distance_m",distance);result.addProperty("target_m",metres);
                 result.addProperty("duration_ms",(now-started)/1_000_000);

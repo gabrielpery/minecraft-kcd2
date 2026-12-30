@@ -21,6 +21,11 @@ final class GameplayProjectileDispatch {
     private final ArrayDeque<TraceTiming> recent=new ArrayDeque<>();
     private final java.util.function.LongSupplier clock;
 
+    static void prepareLaunch()throws IllegalAccessException{
+        var lookup=java.lang.invoke.MethodHandles.lookup();
+        lookup.ensureInitialized(Slot.class);
+        lookup.ensureInitialized(TraceTiming.class);
+    }
     GameplayProjectileDispatch(){this(System::nanoTime);}
     GameplayProjectileDispatch(java.util.function.LongSupplier clock){this.clock=clock;}
     synchronized List<TraceTiming> recentTraces(){return List.copyOf(recent);}
@@ -73,7 +78,7 @@ final class GameplayProjectileDispatch {
                     if(!permitsPiercing(id,plan.segment(),i,plan.targets().get(i).token()))
                         throw new IllegalStateException("Piercing impact changed contact order");
                 slot.advanceOnImpact=contact.reply.result().equals("clear");
-            }else if(plan.profile()!=null||plan.motion()!=null||!permits(id,plan.segment(),plan.token()))
+            }else if(!java.util.Objects.equals(plan.profile(),contact.request.profile())||plan.motion()!=null||!permits(id,plan.segment(),plan.token()))
                 throw new IllegalStateException("Projectile contact differs");
             contacts.remove(id);
             impacts.addLast(slot);
@@ -177,7 +182,7 @@ final class GameplayProjectileDispatch {
         var request=slot.request;
         var id=request.projectile();
         boolean piercing=reply.batch()!=null&&!reply.batch().contacts().isEmpty();
-        if(reply.result().equals("clear")||reply.result().equals("actor")&&request.profile()==null||piercing||
+        if(reply.result().equals("clear")||reply.result().equals("actor")&&request.direct()||piercing||
                 slot.advanceOnImpact&&reply.batch()!=null&&!reply.batch().failed())open.add(id);
         if(slots.get(id)!=slot){retire(id);return;} // drain a retired generation
         slot.ready=ready;
@@ -188,6 +193,18 @@ final class GameplayProjectileDispatch {
         else if(more||!waiting.isEmpty()||!impacts.isEmpty())pipelined++;
     }
 
+    // A late reply can wake only a launch whose ordinary tick already
+    // polled and missed. Recheck on the server before resuming. poll()
+    // still owns freshness, contact grants and single consumption.
+    synchronized boolean launchPending(Request request){
+        if(stopped||request.segment()!=1||!request.operation().equals("trace"))return false;
+        // Piercing is still a vanilla arrow. Only its impact authorization
+        // differs. Thrown items and rockets cannot use this arrow callback.
+        if(!request.direct()&&GameplayPiercingProtocol.level(request.profile())==0)return false;
+        var slot=slots.get(request.projectile());
+        return slot!=null&&slot.request==request&&slot.waits>0&&slot.reply!=null&&
+                !slot.reply.result().equals("rejected");
+    }
     // Request identity, not just its UUID, distinguishes this acknowledged
     // hit from later segments, respawns, and already consumed replies.
     synchronized boolean continuationPending(Request request){
@@ -215,7 +232,7 @@ final class GameplayProjectileDispatch {
     }
     synchronized boolean permits(String id,int segment,int token){
         var contact=contacts.get(id);
-        return contact!=null&&contact.request.profile()==null&&contact.request.projectile().equals(id)&&contact.request.segment()==segment&&
+        return contact!=null&&contact.request.direct()&&contact.request.projectile().equals(id)&&contact.request.segment()==segment&&
                 !slots.containsKey(id)&&contact.reply.token()==token&&token>0;
     }
     synchronized boolean permitsPiercing(String id,int segment,int index,int token){

@@ -6,6 +6,7 @@ param(
  [Parameter(ParameterSetName='Live')][switch]$Effects,
  [Parameter(ParameterSetName='Live')][switch]$Circuit,
  [Parameter(ParameterSetName='Live')][switch]$MeasureStarts,
+ [Parameter(ParameterSetName='Live')][switch]$MeasureStride,
  [Parameter(ParameterSetName='Live')][switch]$Scenery,
  [Parameter(ParameterSetName='Live')][switch]$FileBridge,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
@@ -26,6 +27,7 @@ $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
+. (Join-Path $PSScriptRoot 'GameplayFrameSample.ps1')
 
 function Invoke-TravelCircuit($Probe,[string]$Directory,[string]$Run){
  # Match gameplay/movement_session.lua's live pitch mapping. The guest
@@ -139,6 +141,9 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
  # Inspected KCD2 Modding Tools 1.5.5 script_bind_2025_01_14
  # C_ScriptBind_Actor__PlayerSetViewAngles and Scripts/GameRules/SinglePlayer.lua.
  # Exercise the native actor limits. No desktop mouse or direct camera override.
+ if($MeasureStride){
+    Set-Content -LiteralPath (Join-Path $Directory 'travel-stride.request') -Value $Run -Encoding utf8NoBOM -NoNewline
+ }
  if($MeasureStarts){
     Set-Content -LiteralPath (Join-Path $Directory 'travel-timing.request') -Value $Run -Encoding utf8NoBOM -NoNewline
  }
@@ -183,6 +188,7 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
     $results.Add($v)
     Start-Sleep -Milliseconds 240
  }
+ if($MeasureStride){Start-GameplayFrameSample $Probe $Run $false}
  $results|ConvertTo-Json -Depth 6|Out-File -LiteralPath (Join-Path $Directory 'travel-view.json') -Encoding utf8NoBOM -NoClobber
 }
 
@@ -247,6 +253,7 @@ if($PSCmdlet.ParameterSetName -eq 'Verify'){
  $saved=Resolve-MineComeGameplayPath $VerifyEvidenceDirectory -InRuntime
 }else{
  $probe=Get-MineComeProbeContext
+ if($MeasureStride){$frameProbe=New-MineComeProbeRun $probe 'walk-frames' (Join-Path $root 'kcd2/gameplay/cadence_fixture.lua') 'GameplayMeasureFrames'}
  $instance=Join-Path $root ('runtime/gameplay/travel-'+[guid]::NewGuid().ToString('N'))
  $saved=$null
  & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $instance `
@@ -258,6 +265,7 @@ if($PSCmdlet.ParameterSetName -eq 'Verify'){
     Write-Host $_
  }
  if(!$saved){throw 'Missing saved travel session.'}
+ if($MeasureStride){Save-GameplayFrameSample $probe $frameProbe $saved $id}
 }
 $s=Read-MineComeGameplayJson (Join-Path $saved 'gameplay-session.json')
 $v=Read-MineComeGameplayJson (Join-Path $saved 'verification.json')
@@ -281,6 +289,10 @@ if($f.run -cne $s.run -or $f.kind -cne 'minecome_exploration_check_v1' -or $f.re
    $m.world_id -cne $s.world_id -or $m.server_walk -lt $f.target_m-2 -or !$m.cleanup_complete -or $m.failure -or
    !$m.terrain_cells_valid -or $m.terrain_failure -or !$m.resume_checkpoint_present -or $m.resume_checkpoint.falling -or $m.resume_checkpoint.gliding -or
    $m.max_server_altitude -lt 26 -or $m.terrain_tiles -lt [math]::Floor($f.target_m/8)){throw 'Vanilla movement, controls, terrain or flight proof incomplete.'}
+if($MeasureStride -or $f.PSObject.Properties['measured_stride']){
+    if(!$f.measured_stride -or $f.walk_m -lt 5){throw 'Sustained vanilla walk not observed.'}
+    Measure-GameplayFramePacing $saved $s.run $false
+}
 if($f.PSObject.Properties['landing_verified']){
     if(!$f.landing_verified -or $m.resume_checkpoint.flying -or $m.server_flying -or $m.max_server_altitude -lt 76 -or
         $f.max_descent_step -lt 1.7){throw 'Expected high-altitude flight and a confirmed grounded checkpoint.'}

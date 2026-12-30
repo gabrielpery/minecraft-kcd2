@@ -4,6 +4,7 @@ import com.google.gson.*;
 import dev.minecome.gameplay.GameplayWorld;
 import dev.minecome.gameplay.GameplayBlocks;
 import dev.minecome.gameplay.GameplayAimReader;
+import dev.minecome.gameplay.GameplayProjectiles;
 import net.minecraft.stat.Stats;
 import dev.minecome.terrain.GameplayMovement;
 import net.minecraft.client.MinecraftClient;
@@ -24,12 +25,15 @@ import java.util.function.Consumer;
 public final class GameplayElytraFixture {
     private record State(long at,Vec3d position,Vec3d velocity,String mode,boolean flying,boolean gliding,
                          boolean grounded,boolean elytra,int damage,float health,double eyeHeight,float yaw,float pitch,
-                         boolean sword,int rockets,int rocketUses,int tick,Contact lastContact){}
+                         boolean sword,boolean bow,int draw,int ammo,int fired,int rockets,int rocketUses,int tick,Contact lastContact){}
     private record Contact(int tick,String cause,float healthLost,Vec3d position,Vec3d priorVelocity){}
     private static final String WITNESS="minecome-elytra-fixture.json";
     private final String mode;
     private final boolean nativeMode;
     private final boolean landAfterBoost;
+    // Only the opt-in, connected offhand/landing check owns this loadout.
+    private final boolean glideBow;
+    private int bowSetup,bowPhase,bowUseTick;
     private final JsonArray glideFrames=new JsonArray();
     private int lastGlideFrameTick=-1,nativeWalkTick;
     private final Hand rocketHand;
@@ -77,6 +81,7 @@ public final class GameplayElytraFixture {
         boolean offhand=mode.equals("elytra-offhand")||nativeMode&&Boolean.getBoolean("minecome.gameplayOffhandElytra");
         rocketHand=offhand?Hand.OFF_HAND:Hand.MAIN_HAND;
         landAfterBoost=Boolean.getBoolean("minecome.gameplayLandAfterBoost");
+        glideBow=landAfterBoost&&Boolean.getBoolean("minecome.gameplayCombat");
         if(landAfterBoost&&(!nativeMode||!offhand||Boolean.getBoolean("minecome.gameplayScriptedWorld")))
             throw new IllegalArgumentException("Landing check requires the native offhand fixture");
         if(!Set.of("elytra","elytra-offhand","elytra-save","elytra-resume","elytra-native").contains(mode)||(nativeMode?Boolean.getBoolean("minecome.gameplayStandalone")||!Boolean.getBoolean("minecome.gameplayElytraCheck"):!Boolean.getBoolean("minecome.gameplayStandalone"))
@@ -132,7 +137,7 @@ public final class GameplayElytraFixture {
             if(c.player.isFallFlying()&&s.gliding())glideTicks++;
             if(s.health()<=0)throw new IllegalStateException("Elytra fixture player died");
             maxAltitude=Math.max(maxAltitude,s.position().y-groundY);stageTicks++;
-            if(offhandIssued&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
+            if(offhandIssued&&(!glideBow||bowPhase==0||bowPhase==4)&&(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)))
                 throw new IllegalStateException("Offhand boost changed the main hand");
             if(nativeMode)runNative(c,s,now);else if(expected==null)run(c,s,now);else resume(c,s,now);
         }catch(Exception e){complete(c,false,e.toString());}
@@ -218,6 +223,14 @@ public final class GameplayElytraFixture {
         }
         var stack=c.player.getStackInHand(rocketHand);
         if(s.rockets()!=3||!stack.isOf(Items.FIREWORK_ROCKET)||stack.getCount()!=3){stageTicks=0;return false;}
+        if(glideBow&&bowSetup<2){
+            int index=++bowSetup;
+            command(c,"item replace entity @s hotbar."+index+" with minecraft:"+(index==1?"bow":"arrow 3"));
+            stageTicks=0;return false;
+        }
+        if(glideBow&&(!c.player.getInventory().getStack(1).isOf(Items.BOW)||s.ammo()!=3)){
+            stageTicks=0;return false;
+        }
         return true;
     }
     private void run(MinecraftClient c,State s,long now){
@@ -372,6 +385,42 @@ public final class GameplayElytraFixture {
         movement.suspend(c);inventory(c);
         stage=10;stageTicks=0;stageAt=now;
     }
+    private void hotbar(MinecraftClient c,int key){
+        ui.apply(c,event(1,key));ui.apply(c,event(2,key));
+    }
+    // Real slot events, draw and release during the boost. No direct entity
+    // spawn, velocity write, command damage or authoritative item mutation.
+    private boolean shootGliding(MinecraftClient c,State s,int elapsed){
+        if(bowPhase==4)return true;
+        if(elapsed<8)return false;
+        if(elapsed>60)throw new IllegalStateException("Gliding shot did not finish, phase="+bowPhase+
+                ", draw="+s.draw()+", ammo="+s.ammo()+", fired="+s.fired()+", "+blocks.evidence(c).get("ranged_use"));
+        switch(bowPhase){
+            case 0 -> {
+                if(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD)||s.fired()!=0||s.ammo()!=3)
+                    throw new IllegalStateException("Unexpected glide loadout before bow");
+                hotbar(c,'2');bowPhase=1;
+            }
+            case 1 -> {
+                if(!s.bow()||!c.player.getMainHandStack().isOf(Items.BOW))return false;
+                blocks.event(c,event(7,1));
+                if(!c.player.isUsingItem())throw new IllegalStateException("Glide bow use rejected: "+blocks.evidence(c).get("ranged_use"));
+                point("glide_draw",s);bowPhase=2;
+            }
+            case 2 -> {
+                if(s.draw()<20||c.player.getItemUseTime()<20)return false;
+                point("glide_release",s);GameplayProjectiles.measureRelease(c,1);
+                blocks.event(c,event(8,1));bowPhase=3;
+            }
+            case 3 -> {
+                if(s.fired()!=1||s.ammo()!=2||s.draw()!=0||c.player.isUsingItem())return false;
+                if(bowUseTick==0){bowUseTick=s.tick();point("glide_fired",s);hotbar(c,'1');}
+                if(!s.sword()||!c.player.getMainHandStack().isOf(Items.IRON_SWORD))return false;
+                bowPhase=4;
+            }
+        }
+        return bowPhase==4;
+    }
     private void runNative(MinecraftClient c,State s,long now){switch(stage){
         case 0 -> {command(c,"item replace entity @s armor.chest with minecraft:elytra");next(now);}
         case 1 -> {
@@ -403,7 +452,9 @@ public final class GameplayElytraFixture {
             if(movement.terrainTransition()){
                 keys(c);nativeAscentCycleTick=s.tick()+12;nativeAscentReachedTick=0;return;
             }
-            if(s.position().y-groundY>=7){
+            // The bow adds a full second of boosted travel before changing
+            // perspective. Leave room to observe the turn and a real landing.
+            if(s.position().y-groundY>=(glideBow?13:7)){
                 keys(c);if(nativeAscentReachedTick==0)nativeAscentReachedTick=s.tick();
                 if(s.tick()-nativeAscentReachedTick>=12){point("native_before_glide",s);command(c,"gamemode survival");next(now);}
                 return;
@@ -462,6 +513,7 @@ public final class GameplayElytraFixture {
             }
             int elapsed=s.tick()-nativeBoostTick;
             if(!rocketVerified&&elapsed>13)throw new IllegalStateException("No live glide boost: "+blocks.evidence(c).get("rocket_use"));
+            if(rocketVerified&&glideBow&&!shootGliding(c,s,elapsed))return;
             if(rocketVerified&&elapsed>=26&&!movement.terrainTransition()){
                 if(rocketSwingFrames==0)throw new IllegalStateException("Missing animated rocket in the gameplay hand pass");
                 if(horizontal(baseline,s.position())<9)throw new IllegalStateException("Boost did not cross the starting patch");
@@ -578,6 +630,8 @@ public final class GameplayElytraFixture {
         observed.set(new State(System.nanoTime(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),
                 p.getAbilities().flying,p.isFallFlying(),p.isOnGround(),chest.isOf(Items.ELYTRA),chest.getDamage(),
                 p.getHealth(),p.getEyeHeight(p.getPose()),p.getYaw(),p.getPitch(),p.getMainHandStack().isOf(Items.IRON_SWORD),
+                p.getMainHandStack().isOf(Items.BOW),p.isUsingItem()&&p.getActiveItem().isOf(Items.BOW)?p.getItemUseTime():0,
+                p.getInventory().count(Items.ARROW),p.getStatHandler().getStat(Stats.USED,Items.BOW),
                 p.getStackInHand(rocketHand).isOf(Items.FIREWORK_ROCKET)?p.getStackInHand(rocketHand).getCount():0,
                 p.getStatHandler().getStat(Stats.USED,Items.FIREWORK_ROCKET),p.age,contact));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
@@ -586,6 +640,10 @@ public final class GameplayElytraFixture {
         var j=json(s.position());j.addProperty("gliding",s.gliding());j.addProperty("flying",s.flying());j.addProperty("grounded",s.grounded());
         j.addProperty("health",s.health());j.addProperty("elytra_damage",s.damage());j.addProperty("eye_height",s.eyeHeight());
         j.addProperty("yaw",s.yaw());j.addProperty("pitch",s.pitch());j.addProperty("sword",s.sword());
+        if(glideBow){
+            j.addProperty("bow",s.bow());j.addProperty("draw_ticks",s.draw());
+            j.addProperty("ammo",s.ammo());j.addProperty("bow_uses",s.fired());
+        }
         j.addProperty("rockets",s.rockets());j.addProperty("rocket_uses",s.rocketUses());j.add("velocity",json(s.velocity()));
         j.addProperty("server_tick",s.tick());
         if(s.lastContact()!=null){
@@ -606,6 +664,7 @@ public final class GameplayElytraFixture {
         j.addProperty("rocket_swing_hand",rocketHand.name());j.addProperty("rocket_swing_frames",rocketSwingFrames);
         j.addProperty("rocket_swing_progress",rocketSwingProgress);
         if(sampleRocket())j.add("rocket_pixels",rocketPixels.deepCopy());
+        j.addProperty("glide_bow_requested",glideBow);j.addProperty("glide_bow_verified",glideBow&&bowPhase==4);
         if(landAfterBoost){
             j.addProperty("third_person_glide_verified",glideFrames.size()>=2);
             j.add("glide_frames",glideFrames.deepCopy());

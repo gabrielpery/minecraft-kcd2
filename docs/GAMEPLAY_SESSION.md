@@ -18,12 +18,14 @@ The Minecraft window can stay hidden during this wait. If the session
 exits early, check `failure` in `verification.json` for the first cause.
 The separate `cleanup_failure` field records any later shutdown problem.
 
-The default save is
-`runtime/gameplay/instance/saves/MineCome-Gameplay`. Its ownership marker holds a
-stable world UUID. By default a new world starts in Creative, Normal difficulty, with commands
-enabled and vanilla superflat ground. Reopening uses Minecraft's ordinary loader
-and preserves its player state, inventory, game mode and game rules. An existing
-unmarked or incomplete save is refused rather than adopted or reset.
+The Play launcher stores its Creative world under
+`runtime/gameplay/play/instance/saves/MineCome-Gameplay`. Running
+`Start-GameplaySession.ps1` directly without an instance uses
+`runtime/gameplay/instance/saves/MineCome-Gameplay`. Each owned world has a
+stable UUID. New Creative worlds use Normal difficulty with commands
+enabled and vanilla superflat ground. Reopening preserves player state,
+inventory, game mode and game rules. An existing unmarked or incomplete
+save is refused.
 
 **The superflat world is bootstrap ground, not imported KCD2 terrain.** The original
 UI-only connected profile leaves walking with KCD2. A separate `-Movement` profile
@@ -145,6 +147,16 @@ saved death, use the buttons on the death screen once the terminal
 reports **MineCome ready**. The hotbar hint stays hidden in menus.
 
 Play stores its save in `runtime/gameplay/play/instance/saves/MineCome-Gameplay`.
+A new Creative world starts at the terrain spawn with empty inventory.
+Later sessions restore placed blocks and your last safe checkpoint, even in
+mid-flight. To start on foot next time, land and let the player settle
+before saving. For another world, start Play with a separate instance path
+and use that same path each time you want to return to it.
+
+```powershell
+& ./Play-MineCome.cmd -InstanceDirectory (Join-Path $PWD 'runtime/gameplay/second-play')
+```
+
 Play Survival has its own save. Each launcher checks the exact instance,
 world ID, level, HUD bundle and KCD2 process before reconnecting.
 A normal exit from the death screen can also use this path. The world still
@@ -585,6 +597,11 @@ The route depends on the actual grade and visibility at the start. It
 doesn't bypass obstruction, seam or slope checks. To inspect the recorded
 result again, use `-VerifyEvidenceDirectory` with the printed evidence
 directory instead of the live options.
+
+Add `-MeasureStride` to sample a continuous walk of about ten metres.
+The test logs the native feet and camera each frame and prints
+`KCD_FRAME_PACING`. It measures changes in speed while the key stays
+down. The separate `-MeasureStarts` check times the first movement.
 
 For a longer timing comparison add `-MeasureStarts`. The check alternates
 48 forward and backward starts, up from the usual 12. It measures the
@@ -2200,6 +2217,12 @@ branches and roofs remain a collision limitation. Play and Explore use the
 same Y316 ceiling as Creative flight. Single-patch profiles retain the 18 m
 limit over the anchor. The glide step limit is 4 m per tick (80 m/s).
 
+A bow or thrown trident can travel farther than 4 m in one tick while
+gliding. The bridge measures the motion that Minecraft adds to the weapon,
+checks the original aim independently, then sweeps the whole flight segment.
+A bad segment retires that projectile while the session keeps running.
+Crossbows use a different launch method and retain their usual range checks.
+
 Automatic checks:
 
 ```powershell
@@ -2245,6 +2268,25 @@ rise can cause Minecraft impact damage. The report includes its source.
 $guest = Join-Path $PWD ('runtime/gameplay/landing-' + [guid]::NewGuid().ToString('N'))
 & ./scripts/Test-KcdElytra.ps1 -LandAfterBoost -BundleDirectory $bundle -InstanceDirectory $guest
 ```
+
+For a boosted Survival bow shot, start another disposable world and run
+
+```powershell
+$guest = Join-Path $PWD ('runtime/gameplay/glide-shot-' + [guid]::NewGuid().ToString('N'))
+& ./scripts/Test-KcdElytra.ps1 -GlideBow -MeasureStride -BundleDirectory $bundle -InstanceDirectory $guest
+```
+
+The check equips the Elytra, holds flight during inventory, boosts with
+an offhand rocket, draws a bow and releases it at speed. It requires one
+consumed arrow, a native sweep longer than 4 m, a rendered flight and
+a scenery hit, then a landing and a walk. The launch report measures
+each interval from the scripted release. `first_draw_ms` ends at the
+first moving sample in Minecraft's world layer. KCD2 still has to
+compose that frame.
+
+`-MeasureStride` records independent native player and camera positions in
+`native-frames.json`. The first-person speed measurement ends before F5
+moves the camera behind the player.
 
 Omitting these switches keeps the unboosted HUD comparison. Use
 `-VerifyEvidenceDirectory` on a previously saved evidence folder to
@@ -3528,15 +3570,25 @@ onto the same enemy. Physical hostile mouse/keyboard acceptance remains separate
 from the automated incoming-hit check. NPC AI and attacks remain enabled.
 
 The outgoing native call attributes damage using the player's native WUID and
-requests hit reactions (`suppressHitreaction=false`). A basic native recoil was
-visually observed on the owned test NPC; the suppressed control stayed upright.
-This does not establish every enemy animation. Bows are enabled in connected
-`-Combat`: hold right-click to draw, release to fire. Vanilla owns charge,
+requests hit reactions (`suppressHitreaction=false`). The sword, bow and crossbow
+checks measure the head and chest against the actor's own idle motion.
+An NPC's animation still depends on its state. After KCD2 confirms
+health loss, hits above two Minecraft damage points can also display
+vanilla damage particles. A rejected hit produces no such burst.
+The effect never deals extra damage or forces a combat lock.
+
+Hold right-click to draw a bow and release to fire. Vanilla owns charge,
 ammunition, durability, critical arrow damage and embedded-arrow pickup. Inventory
 or lost authority cancels the draw without firing; already-fired arrows continue.
 Each actual arrow segment queries native scenery and NPC collision. A nearer
-Minecraft block or native obstruction wins; NPC damage uses vanilla's actual
+Minecraft block or native obstruction wins. NPC damage uses vanilla's actual
 impact calculation, attributed to the native player with hit reactions enabled.
+
+When firing a bow or trident in an Elytra glide, Minecraft adds the
+player's motion. KCD2 checks the original aim separately and tests the
+entire resulting path for obstacles. A charged crossbow uses its own
+launch speed. The checks record a first moving frame only when the
+projectile lives long enough to draw one.
 
 To throw a trident, hold right-click for at least half a second and release.
 A short press or opening inventory cancels the throw. Minecraft owns the weapon,

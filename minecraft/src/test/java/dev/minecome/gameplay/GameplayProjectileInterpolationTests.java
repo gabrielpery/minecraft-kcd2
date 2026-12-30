@@ -44,6 +44,38 @@ final class GameplayProjectileInterpolationTests {
             check(attachment(List.of(b),b.point(),contact,invalid).isEmpty(),"Do not animate an invalid attachment "+invalid);
         }
     }
+    private static void shortAttachment(Sample a,Sample b){
+        var flight=List.of(a,b);var contact=new Point(2.01,0,0);
+        double rest=contact.x()-.05f;
+        var path=attachment(flight,b.point(),contact,sample(2,100,rest,0));
+        check(path.size()==3&&path.getLast().shortEmbed(),"On-block shaft backoff can cross a sweep boundary");
+        var p=new GameplayProjectileInterpolation();
+        at(p.frame(flight,ms(90)),1.6,0,"Last displayed flight point");
+        double last=1.6;
+        for(int i=100;i<=160;i++){
+            var f=p.frame(path,ms(i));
+            check(f.point().x()>=last&&f.point().x()<=rest,"An unfinished approach cannot overshoot the resting point");
+            if(i==100)check(f.intermediate()&&f.newestSegment(),"The shortened approach still has visible motion");
+            last=f.point().x();
+        }
+        at(p.frame(path,ms(195)),rest,0,"No restart after attachment");
+        p.clear();at(p.frame(flight,ms(100)),2,0,"Previous segment was already displayed");
+        at(p.frame(path,ms(125)),(2+rest)/2,0,"Settle only the remaining measured backoff");
+        at(p.frame(path,ms(160)),rest,0,"The exact vanilla rest remains authoritative");
+        for(var invalid:List.of(sample(2,100,1.951,0),sample(2,100,rest,.0001),sample(2,100,2.04,0))){
+            check(attachment(flight,b.point(),contact,invalid).isEmpty(),"Reject a larger, lateral or forward displacement");
+        }
+        check(attachment(flight,b.point(),b.point(),sample(2,100,1.95,0)).isEmpty(),"Zero ray has no backing direction");
+        // 8b9b646e, Piercing I. The KCD2 contact was only 8.74 mm into
+        // the fifteenth segment. Preserve its full three-dimensional ray.
+        var from=new Point(127.06178741768939,2081.3580435095973,54.16366304127166);
+        var to=new Point(127.063201904,2081.36645508,54.1617507935);
+        var prior=new Sample(14,ms(725),from);
+        var end=new Sample(15,ms(775),to.lerp(from,.05f/Math.sqrt(from.distanceSquared(to))));
+        var near=attachment(List.of(prior),from,to,end);
+        check(near.size()==2&&near.getLast().point().equals(end.point()),"Actual sloped impact retains its shaft endpoint");
+        p.clear();check(p.frame(near,ms(790)).intermediate(),"The final impact moves inside the checked resting offset");
+    }
     private static void missedTick(Sample a,Sample b){
         var p=new GameplayProjectileInterpolation();
         var flight=List.of(a,b);
@@ -103,6 +135,7 @@ final class GameplayProjectileInterpolationTests {
     static int run(){
         checks=0;var p=new GameplayProjectileInterpolation();var a=sample(0,0,0,0);var b=sample(1,50,2,0);
         sceneryAttachment(a,b);
+        shortAttachment(a,b);
         missedTick(a,b);
         check(!checkedBeyondGround(List.of(),false,false),"A missing trace cannot bypass walking coverage");
         check(!checkedBeyondGround(List.of(a),false,false),"An offered launch is not a confirmed flight");
@@ -112,6 +145,12 @@ final class GameplayProjectileInterpolationTests {
         check(!checkedBeyondGround(List.of(),false,true),"A falling pickup cannot inherit the old contact");
         for(var invalid:List.of(sample(2,50,1,0),sample(1,50,4.01,0),sample(1,0,1,0)))
             check(!checkedBeyondGround(List.of(a,invalid),false,false),"Require consecutive bounded flight points");
+        var launch=new Sample(0,0,a.point(),true);
+        var boosted=new Sample(1,ms(50),sample(1,50,4.8,0).point(),true);
+        check(checkedBeyondGround(List.of(launch,boosted),false,false),"Confirmed glide shot can travel beyond four metres");
+        check(!checkedBeyondGround(List.of(a,boosted),false,false),"An ordinary path cannot turn into a glide");
+        check(!checkedBeyondGround(List.of(launch,new Sample(1,ms(50),sample(1,50,7.13,0).point(),true)),false,false),"Glide ray remains bounded");
+        at(new GameplayProjectileInterpolation().frame(List.of(launch,boosted),ms(75)),2.4,0,"Glide shot interpolates its full checked displacement");
         at(p.frame(List.of(a),0),0,0,"Launch pose does not predict its first unchecked segment");
         at(p.frame(List.of(a,b),ms(50)),0,0,"A confirmation starts at the previous confirmed endpoint");
         at(p.frame(List.of(a,b),ms(60)),.4,0,"Repeated publication does not restart interpolation");

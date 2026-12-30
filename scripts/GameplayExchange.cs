@@ -21,8 +21,9 @@ namespace MineCome.Probes {
         readonly MemoryMappedFile poses, cameras, flights;
         readonly MemoryMappedViewAccessor pose, camera, flight;
         readonly Mutex poseLock, cameraLock, flightLock;
-        readonly EventWaitHandle aimReady, viewReady, walkReady, replyReady;
+        readonly EventWaitHandle aimReady, viewReady, walkReady, replyReady, requestReady;
         public WaitHandle WalkReady => walkReady;
+        public WaitHandle ProjectileReady => requestReady;
         readonly byte[] poseBytes = new byte[MaxPose];
         int consumed, sent, busy, overwritten, reads, stale;
         byte[] lastAim, lastView;
@@ -64,6 +65,7 @@ namespace MineCome.Probes {
                 aimReady = NewSignal(c + "_aim");
                 viewReady = NewSignal(c + "_view");
                 replyReady = NewSignal(f + "_reply");
+                requestReady = NewSignal(f + "_request");
                 poses = MemoryMappedFile.CreateNew(p, Header + MaxPose);
                 cameras = MemoryMappedFile.CreateNew(c, Header + 2 * MaxCamera);
                 flights = MemoryMappedFile.CreateNew(f, ReplyOffset + MaxReply);
@@ -129,6 +131,14 @@ namespace MineCome.Probes {
             acknowledged = ack;
             return sequence == requests ? 0 : size;
         }
+        // A hint for a camera-only dispatch. Do not consume a generation
+        // or bypass byte/identity validation in ReadProjectile. A busy
+        // producer is always left for the next normal pass.
+        public bool HasProjectile() {
+            if (!Acquire(flightLock, 0)) return false;
+            try { return flight.ReadInt32(4) > requests; }
+            finally { flightLock.ReleaseMutex(); }
+        }
         public string ReadProjectile() {
             if (!Acquire(flightLock, 0)) { flightBusy++; return null; }
             try {
@@ -140,6 +150,9 @@ namespace MineCome.Probes {
                 string text = Utf8.GetString(data);
                 lastRequest = data;
                 requests++;
+                // The regular poll may have beaten the idle wait. Drain that
+                // hint before the next generation can be acknowledged.
+                requestReady.WaitOne(0);
                 return text;
             } finally { flightLock.ReleaseMutex(); }
         }
@@ -232,6 +245,7 @@ namespace MineCome.Probes {
             flight?.Dispose();
             flights?.Dispose();
             replyReady?.Dispose();
+            requestReady?.Dispose();
             flightLock?.Dispose();
             camera?.Dispose();
             pose?.Dispose();

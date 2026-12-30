@@ -10,7 +10,7 @@ import net.minecraft.util.math.Vec3d;
 
 /** A gameplay-owned frontier/authority hold around otherwise vanilla Elytra travel. */
 public final class GameplayGlideSafety {
-    /** Four blocks per vanilla tick: the matching native glide profile allows80m/s. */
+    /** Four blocks per vanilla tick match the native limit of 80 m/s. */
     public static final double MAX_STEP=4;
     private static final double RADIUS=.31;
     private static Ownership owner;
@@ -21,6 +21,7 @@ public final class GameplayGlideSafety {
         boolean held=true,joining;
         long joinHolds;
         long travelTicks,heldTicks,stepChecks,acceptedSteps,boundaryHolds,clippedSteps;
+        long terrainWaits,speedHolds,ceilingHolds;
         String lastReason="held";
         Ownership(ClientPlayerEntity player,GroundSurface surface){this.player=player;world=(ClientWorld)player.getWorld();this.surface=surface;}
     }
@@ -95,6 +96,11 @@ public final class GameplayGlideSafety {
         own.acceptedSteps++;own.lastReason="none";return false;
     }
     private static boolean refuse(Ownership own,String reason){
+        switch(reason){
+            case "unknown_terrain" -> own.terrainWaits++;
+            case "speed_cap" -> own.speedHolds++;
+            case "ceiling" -> own.ceilingHolds++;
+        }
         own.boundaryHolds++;own.lastReason=reason;own.player.setVelocity(Vec3d.ZERO);return true;
     }
     /** Last line of defence after vanilla acceleration, boosts and knockback.
@@ -176,6 +182,8 @@ public final class GameplayGlideSafety {
         var j=new JsonObject();var own=owner;j.addProperty("installed",own!=null);
         if(own!=null){j.addProperty("join_holds",own.joinHolds);j.addProperty("joining",own.joining);
             j.addProperty("clipped_steps",own.clippedSteps);j.addProperty("held",own.held);j.addProperty("travel_ticks",own.travelTicks);j.addProperty("held_ticks",own.heldTicks);
+            j.addProperty("terrain_waits",own.terrainWaits);j.addProperty("speed_holds",own.speedHolds);
+            j.addProperty("ceiling_holds",own.ceilingHolds);
             j.addProperty("step_checks",own.stepChecks);j.addProperty("accepted_steps",own.acceptedSteps);j.addProperty("boundary_holds",own.boundaryHolds);j.addProperty("last_reason",own.lastReason);}
         return j;
     }

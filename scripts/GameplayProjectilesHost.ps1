@@ -25,7 +25,7 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     # First cover the straight flight seen on most ticks. Follow with a
     # separate terminal hit so the actor-specific checks are also compiled.
     $straight=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='clear';reason='';actor_token=0;contact=$request.to;normal=@{x=0.;y=0.;z=0.};before=$null;after=$null;actor=$null}
-    $clear=[MineCome.Probes.GameplayCameraReply]::DecodeCombat(($straight|ConvertTo-Json -Depth 4 -Compress))
+    $clear=$straight|ConvertTo-Json -Depth 4 -Compress
     # Warm the real approval, single publication and timing paths as well.
     # The sink records one wire per message and has no external handles.
     $newSink={
@@ -42,8 +42,8 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     $preview.Exchange=& $newSink
     $null=ConvertTo-GameplayProjectileCommand $preview $json 1000
     $preview.FlightDispatch=@{Message=1L;WithView=$false;PriorEndUtc=999L;StartUtc=1001L;HttpEndUtc=1019L}
-    Accept-GameplayProjectileReceipt $preview $clear 1020
-    if($preview.Pending -or $preview.Traces -ne 1 -or $preview.TraceGrants.Count -or !$preview.Exchange.Payload -or
+    Complete-GameplayDirectCombatReply $preview $clear $true 1020
+    if($preview.DirectReplies -ne 1 -or $preview.Pending -or $preview.Traces -ne 1 -or $preview.TraceGrants.Count -or !$preview.Exchange.Payload -or
         $preview.Timing.First.HttpMs -ne 18){throw 'Unexpected preflight collision or timing.'}
     $contact=@{schema=1;run=$id.Run;event='projectile_trace';active=$true;seq=1;projectile=$request.projectile;segment=1;result='actor';reason='';actor_token=1;contact=@{x=0.;y=2.;z=1.5};normal=@{x=0.;y=-1.;z=0.};before=$null;after=$null
         actor=@{token=1;x=0.;y=2.;z=0.;width=.6;height=1.8;health=20.;max_health=20.;alive=$true}}
@@ -84,6 +84,20 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     Complete-GameplayProjectilePublication $piercing $row 1040 $publication
     if($piercing.Pending -or $piercing.TraceGrants.Count -or $piercing.Damaged -ne 1 -or
        $piercing.Trajectories[$request.projectile].Next -ne 2){throw 'Piercing codec preflight failed.'}
+    # Bind the separate launch-motion fields here. A real boosted arrow can
+    # arrive within one camera batch of its first vanilla tick. This private
+    # message and receipt never reach either game or an active exchange.
+    $boost=$json|ConvertFrom-Json
+    $boost.request|Add-Member -NotePropertyName profile -NotePropertyValue 'glide'
+    $boost.request|Add-Member -NotePropertyName motion -NotePropertyValue @{x=0.;y=1.5;z=0.}
+    $boost.request.to.y=4.5
+    $launch=New-GameplayProjectileCodecState $id
+    $launch.Exchange=& $newSink
+    $command=ConvertTo-GameplayProjectileCommand $launch ($boost|ConvertTo-Json -Depth 6 -Compress) 1000
+    $end=$straight.Clone();$end.contact=$boost.request.to
+    Complete-GameplayDirectCombatReply $launch ($end|ConvertTo-Json -Depth 5 -Compress) $true 1020
+    if(!$command.EndsWith(",'glide',0,1.5,0)") -or $launch.Pending -or $launch.TraceGrants.Count -or
+       $launch.Traces -ne 1 -or !$launch.Exchange.Payload){throw 'Glide projectile preflight failed.'}
     if(!$IncludeVolley){return}
     # Prepare the batch decoder and atomic reply before any arrow is in
     # flight. This isolated sink has no mapping, console or file handles.
@@ -238,7 +252,7 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
         if(!$track -or !$track.Open -or !$track.Profile.Equals($impactProfile) -or !$grant -or
            $grant.Request.segment -ne $r.segment -or $grant.Actor -ne $r.actor_token){throw 'Projectile impact has no matching native contact.'}
         foreach($point in @('from','to')){foreach($axis in @('x','y','z')){if($r.$point.$axis -ne $grant.Request.$point.$axis){throw 'Projectile impact trajectory changed.'}}}
-        if($impactProfile){
+        if($impactProfile -and $impactProfile -cne 'glide'){
             if($r.targets.Count -gt $grant.Tokens.Count -or $track.Hits.Count+$r.targets.Count -gt $track.Limit){throw 'Piercing impact exceeds its grant.'}
             for($i=0;$i -lt $r.targets.Count;$i++){
                 if($r.targets[$i].actor_token -ne $grant.Tokens[$i]){throw 'Piercing impact skipped or reordered a contact.'}
@@ -268,6 +282,10 @@ function ConvertTo-GameplayProjectileCommand($State,[string]$Text,[long]$Now){
             $suffix+=",'$($r.retired -join '')'"
         }
         return "MineCome.GameplayProjectileTrace('$run',$($v.seq),'$($r.projectile)',$arguments$suffix)"
+    }
+    if($impactProfile -ceq 'glide'){
+        $fraction=([double]$r.damage_fraction).ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+        return "MineCome.GameplayProjectileImpact('$run',$($v.seq),'$($r.projectile)',$($r.segment),$($r.actor_token),$fraction,'glide')"
     }
     if($impactProfile){
         $pairs=foreach($target in $r.targets){
@@ -379,7 +397,7 @@ function ConvertTo-GameplayProjectilePublication($State,$Receipt,[long]$Now,$Mem
         if($Receipt.result -cne 'rejected' -or $Receipt.reason -cne 'damage_unconfirmed'){throw 'Unexpected projectile health outcome.'}
         foreach($value in @($Receipt.before,$Receipt.after)){if($null -ne $value -and (-not(Test-GameplayCombatNumber $value) -or $value -lt 0 -or $value -gt 1000000)){throw 'Unconfirmed projectile health invalid.'}}
     }
-    $grantable=$trace -and (($Receipt.result -ceq 'actor' -and !$request.PSObject.Properties['profile']) -or ($batch -and $Receipt.contacts.Count))
+    $grantable=$trace -and (($Receipt.result -ceq 'actor' -and (!$request.PSObject.Properties['profile'] -or $request.profile -ceq 'glide')) -or ($batch -and $Receipt.contacts.Count))
     if($grantable -and $State.TraceGrants.Count -ge 16){throw 'Projectile native-contact capacity exceeded.'}
     $reply=[ordered]@{operation=$request.operation;projectile=$request.projectile;segment=$request.segment;result=$Receipt.result;reason=$Receipt.reason;actor_token=$Receipt.actor_token;contact=$Receipt.contact;normal=$Receipt.normal;actor=$Receipt.actor;before=$Receipt.before;after=$Receipt.after}
     if($batch){if($trace){$reply.contacts=$Receipt.contacts}else{$reply.outcomes=$Receipt.outcomes}}

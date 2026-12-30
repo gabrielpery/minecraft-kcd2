@@ -32,7 +32,7 @@ public final class GameplayExchange implements AutoCloseable {
     private static final int MAX_GENERATION=10_000_000;
     private final Kernel32 api;
     private final Lane lane;
-    private WinNT.HANDLE mapping,mutex,changed;
+    private WinNT.HANDLE mapping,mutex,changed,requestReady;
     private Pointer view;
     private int generation;
     private final byte[] flightRun,flightBuffer;
@@ -63,6 +63,7 @@ public final class GameplayExchange implements AutoCloseable {
             if(mutex==null)throw new IOException("Missing gameplay exchange lock");
             if(flight){
                 changed=api.OpenEvent(WinNT.SYNCHRONIZE,false,name+"_reply");
+                requestReady=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_request");
             }else if(pose){
                 // Optional. An older host still polls the committed mapping.
                 changed=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_walk");
@@ -167,8 +168,12 @@ public final class GameplayExchange implements AutoCloseable {
             view.setInt(4,(int)sequence);
             submitted=bytes;
             generation=(int)sequence;
-            return true;
         }finally{release();}
+        // This optional hint belongs to a *new*, committed generation.
+        // Signal after releasing the lock so a woken reader can take it.
+        // The host still polls and validates every message on its own.
+        if(requestReady!=null)api.SetEvent(requestReady);
+        return true;
     }
     public synchronized String readProjectileReply()throws IOException {
         if(lane!=Lane.PROJECTILES||view==null)throw new IOException("No projectile reader");
@@ -203,6 +208,7 @@ public final class GameplayExchange implements AutoCloseable {
         boolean done=true;
         if(view!=null){done=api.UnmapViewOfFile(view);view=null;}
         if(changed!=null){done&=api.CloseHandle(changed);changed=null;}
+        if(requestReady!=null){done&=api.CloseHandle(requestReady);requestReady=null;}
         if(mutex!=null){done&=api.CloseHandle(mutex);mutex=null;}
         if(mapping!=null){done&=api.CloseHandle(mapping);mapping=null;}
         if(!done)throw new IOException("Gameplay exchange cleanup incomplete");

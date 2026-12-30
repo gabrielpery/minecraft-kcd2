@@ -698,6 +698,45 @@ a=npc(1,2);entities={a};start();trace(1)
 function a.soul:DealDamage(_,amount)damage_calls=damage_calls+1;a.health=a.health-amount;error('setter changed then failed')end
 before=damage_calls;impact(2);require_true(projectile_receipt('projectile_impact','rejected'):match('damage_unconfirmed'),'unknown projectile setter success claimed')
 impact(2);impact(3);require_true(a.health==75 and damage_calls==before+1,'unknown arrow impact retried');finish()
+-- A real Elytra bow adds motion after spread. Check launch in the
+-- shooter's frame, then sweep the full world displacement (including drift).
+do
+ local previous=MineCome.GameplayMovementCombatView
+ local function glide()
+  local v=previous();v.glide_eye={x=0,y=1.5,z=1.6};v.previous_glide_eye={x=0,y=.8,z=1.6};v.glide_stride=true
+  return v
+ end
+ local function send(y,dx,dy,mx,my,mz)
+  return MineCome.GameplayProjectileTrace(run,1,arrow,1,0,y,1.5,dx,y+dy,1.5,'glide',mx,my,mz)
+ end
+ entities={};ray_hits={};start();send(0,0,4.5,0,1.5,0)
+ require_true(projectile_receipt('projectile_trace','rejected'):match('launch_changed'),'glide without current glide pose')
+ finish();MineCome.GameplayMovementCombatView=glide;start();send(.8,1.5,4,1.5,1,0)
+ projectile_receipt('projectile_trace','clear')
+ require_true(math.abs(last_ray.x-1.5)<.001 and math.abs(last_ray.y-4)<.001,'inherited motion omitted from native ray')
+ MineCome.GameplayMovementCombatView=previous
+ MineCome.GameplayProjectileTrace(run,2,arrow,2,1.5,4.8,1.5,3,8.8,1.45,'glide')
+ projectile_receipt('projectile_trace','clear');finish()
+ MineCome.GameplayMovementCombatView=glide
+ start();send(2.2,0,3.7,0,.7,0)
+ projectile_receipt('projectile_trace','clear');finish()
+ MineCome.GameplayMovementCombatView=function()local v=glide();v.glide_stride=false;return v end
+ start();send(2.2,0,3.7,0,.7,0)
+ projectile_receipt('projectile_trace','rejected');finish()
+ MineCome.GameplayMovementCombatView=glide
+ for _,bad in ipairs({
+  {1.5,0,4.6,0,1.4,0},{1.5,0,4.5,0,1.5},{1.5,0,7.2,0,4.2,0},
+  {1.5,0,5,0,4.1,0},{1.5,0,4.5,1.5,1.5,0},{2.9,0,3.7,0,.7,0},{3,0,4.5,0,1.5,0}})do
+  start();send(unpack(bad));projectile_receipt('projectile_trace','rejected');finish()
+ end
+ local target=npc(76,6);entities={target};start();send(1.5,0,4.5,0,1.5,0)
+ projectile_receipt('projectile_trace','actor')
+ MineCome.GameplayProjectileImpact(run,2,arrow,1,1,.25,'glide')
+ projectile_receipt('projectile_impact','damaged');require_true(target.health==75,'boosted shot failed to apply once')
+ MineCome.GameplayProjectileImpact(run,3,arrow,1,1,.25,'glide')
+ projectile_receipt('projectile_impact','rejected');require_true(target.health==75,'boosted damage repeated')
+ finish();MineCome.GameplayMovementCombatView=previous
+end
 -- Bad initial eye, discontinuity, too long segment and expired trajectory stop.
 entities={};start();trace(1,nil,1,1,3);require_true(projectile_receipt('projectile_trace','rejected'):match('launch_changed'),'remote arrow spawn admitted');finish()
 entities={};start();trace(1,nil,1,0,3);trace(2,nil,2,3.1,6);require_true(projectile_receipt('projectile_trace','rejected'):match('trajectory_changed'),'discontinuous arrow admitted');finish()

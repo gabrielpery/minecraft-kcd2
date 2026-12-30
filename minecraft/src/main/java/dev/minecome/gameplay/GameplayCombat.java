@@ -14,6 +14,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
+import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.server.MinecraftServer;
@@ -76,6 +77,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private volatile long admitted,handled,dispatched,hostAck,hurtAck,hits,hurts,serverRespawns,clientRespawns,serverRejected;private long planSeq;private final AtomicInteger rejected=new AtomicInteger();private int attacks;
     private volatile Rejection lastRejection;
     private volatile int proxyCount;private volatile double serverDamage,playerDamage;private volatile long lastHostAt;
+    private volatile long indicatorBursts,indicatorCount;
     public GameplayCombat(HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone,boolean chainFixture)throws IOException{
         this.identity=identity;this.save=save;this.surface=surface;this.standalone=standalone;
         save.verifyOwnership();var path=directory.toRealPath();hostFile=path.resolve("host-combat.json");guestFile=path.resolve("combat.json");temporary=path.resolve("combat.json.tmp");
@@ -177,11 +179,14 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(out!=null&&s.hitAck()==out.seq()){
                 // Acknowledgement alone includes refused hits. The mask refers
                 // to the exact primary and ordered sweep carried by this packet.
-                if((s.swordMask() >>> (1+out.sweep().size()))!=0)throw new IllegalStateException("Sword result overrun");
-                if(out.weapon().endsWith("_sword")){
-                    confirmSword(out.seq(),out.token(),(s.swordMask()&1)!=0);
-                    for(int i=0;i<out.sweep().size();i++)
-                        confirmSword(out.seq(),out.sweep().get(i).token(),(s.swordMask()&(2<<i))!=0);
+                if((s.hitMask() >>> (1+out.sweep().size()))!=0)throw new IllegalStateException("Hit result overrun");
+                boolean sword=out.weapon().endsWith("_sword");
+                if(sword)confirmSword(out.seq(),out.token(),(s.swordMask()&1)!=0);
+                if((s.hitMask()&1)!=0)confirmedImpact(out.token(),out.damage());
+                for(int i=0;i<out.sweep().size();i++){
+                    var hit=out.sweep().get(i);
+                    if(sword)confirmSword(out.seq(),hit.token(),(s.swordMask()&(2<<i))!=0);
+                    if((s.hitMask()&(2<<i))!=0)confirmedImpact(hit.token(),hit.damage());
                 }
                 outgoing.compareAndSet(out,null);hostAck=s.hitAck();
             }
@@ -303,6 +308,20 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             burns.record(snapshot,System.currentTimeMillis(),new GameplayBurnQueue.Tick(actor.token(),source,remaining,applied,server.getTicks()));
     }
     void confirmedFlame(){flameIgnitions++;}
+    // The adapter restores HP inside applyDamage, before PlayerEntity.attack
+    // can see the delta. Use its vanilla particle recipe once KCD confirms
+    // damage. Yarn 1.21.1+build.3 PlayerEntity.attack bytecode 1246..1300
+    // (runtime/evidence/airborne-combat-20261230-1646/PlayerEntity.txt).
+    void confirmedImpact(int token,float dealt){
+        if(!(dealt>2)||!Float.isFinite(dealt)||closing||server==null||!server.isOnThread())return;
+        var target=proxies.get(token);
+        if(target==null||target.isRemoved()||target.getWorld()!=server.getOverworld())return;
+        int count=(int)(dealt*.5);
+        if(server.getOverworld().spawnParticles(ParticleTypes.DAMAGE_INDICATOR,target.getX(),target.getBodyY(.5),
+                target.getZ(),count,.1,0,.1,.2)>0){
+            indicatorBursts++;indicatorCount+=count;
+        }
+    }
     private void confirmSword(long sequence,int token,boolean damaged){
         var target=proxies.get(token);
         if(target!=null&&target.confirmSword(sequence,damaged))fireAspectIgnitions++;
@@ -529,6 +548,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     public boolean cleanupComplete(){return closing&&serverClosed&&workerClosed;}
     public JsonObject evidence(MinecraftClient c){
         var j=new JsonObject();j.addProperty("enabled",true);j.addProperty("standalone",standalone);j.addProperty("ready",ready());j.addProperty("proxy_count",proxyCount);j.addProperty("attacks_dispatched",attacks);j.addProperty("riptide_attempts",spinAttempts);j.addProperty("riptide_hits",spinHits);if(lastSpin!=null)j.add("last_spin",lastSpin);j.addProperty("outgoing_hits",hits);j.addProperty("hit_ack",hostAck);j.addProperty("hurt_ack",hurtAck);j.addProperty("incoming_hurts",hurts);j.addProperty("server_applied_damage",serverDamage);j.addProperty("player_damage_applied",playerDamage);j.addProperty("rejected",rejected.get());j.addProperty("server_rejected",serverRejected);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null);j.addProperty("cleanup_complete",cleanupComplete());j.addProperty("controls_released",!leftConsumed);j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("host_sequence",snapshot==null?0:snapshot.seq());
+        j.addProperty("hit_indicator_bursts",indicatorBursts);j.addProperty("hit_indicator_count",indicatorCount);
         if(surface instanceof GameplayTerrain coverage)j.addProperty("terrain_generation",coverage.generation());
         j.add("projectiles",projectiles.evidence());
         j.addProperty("sweep_attacks",sweepAttacks);j.addProperty("sweep_hits",sweepHits);

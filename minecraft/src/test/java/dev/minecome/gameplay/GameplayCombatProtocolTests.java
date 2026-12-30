@@ -144,6 +144,18 @@ public final class GameplayCombatProtocolTests {
         check(!parse(later.toString()).follows(parse(sword.toString())),"A newer actor sample cannot rewrite a sword result");
         for(var bad:List.of("0","-1","true","1.0","null","\"1\"","256","1e0"))
             reject(sword.toString().replace("\"sword_mask\":255","\"sword_mask\":"+bad),"Bad sword mask "+bad);
+        var impact=host.deepCopy();impact.addProperty("hit_mask",1);
+        reject(impact,"Unbound damage result");
+        impact.addProperty("hit_ack",1);
+        var axe=parse(impact.toString());
+        check(axe.hitMask()==1&&axe.swordMask()==0,"A confirmed hit need not ignite");
+        impact.addProperty("hit_mask",3);impact.addProperty("seq",2L);
+        check(!parse(impact.toString()).follows(axe),"Duplicate ACK cannot add damage particles");
+        impact.addProperty("sword_mask",4);
+        reject(impact,"Ignition mask must be a subset of the confirmed hits");
+        impact.remove("sword_mask");
+        for(var bad:List.of("0","-1","true","1.0","null","\"1\"","256","1e0"))
+            reject(impact.toString().replace("\"hit_mask\":3","\"hit_mask\":"+bad),"Bad hit mask "+bad);
         check(one.burnAck()==0,"No fire acknowledgement in legacy frames");
         var twoPacket=host.deepCopy();twoPacket.addProperty("seq",2L);twoPacket.addProperty("burn_ack",1L);
         var two=parse(twoPacket.toString());
@@ -316,6 +328,27 @@ public final class GameplayCombatProtocolTests {
         var encoded=GameplayProjectileProtocol.request(request,ID,WORLD,SURFACE);check(encoded.getAsJsonObject("request").get("damage_fraction").getAsDouble()==.35,"Actual vanilla projectile damage normalization preserved");
         var weapon=encoded.getAsJsonObject("request");
         check(!weapon.has("profile")&&!weapon.has("motion"),"No throwable extension on weapons");
+        var far=new GameplayCombatProtocol.Point(1,6.75,3);
+        var drift=new GameplayCombatProtocol.Point(0,1.75,0);
+        var air=new GameplayProjectileProtocol.Request(4,NOW,"trace",request.projectile(),1,request.from(),far,0,0,"glide",drift);
+        check(air.direct()&&GameplayProjectileProtocol.request(air,ID,WORLD,SURFACE).getAsJsonObject("request")
+                .getAsJsonObject("motion").get("y").getAsDouble()==1.75,"Bow displacement includes the exact glide motion");
+        for(String bad:List.of("missing","late","speed","base","impact","nan")){
+            try{
+                new GameplayProjectileProtocol.Request(4,NOW,bad.equals("impact")?"impact":"trace",request.projectile(),
+                        bad.equals("late")?2:1,request.from(),far,0,0,"glide",switch(bad){
+                    case "missing" -> null;
+                    case "speed" -> new GameplayCombatProtocol.Point(0,4.001,0);
+                    case "base" -> new GameplayCombatProtocol.Point(0,1,0);
+                    case "nan" -> new GameplayCombatProtocol.Point(Double.NaN,0,0);
+                    default -> drift;
+                });
+                throw new AssertionError("Accepted invalid gliding weapon "+bad);
+            }catch(IllegalArgumentException expected){checks++;}
+        }
+        check(!GameplayProjectileProtocol.validStep(4.5,false)&&GameplayProjectileProtocol.validStep(4.5,true)
+                &&!GameplayProjectileProtocol.validStep(0,true)&&!GameplayProjectileProtocol.validStep(7.13,true)
+                &&!GameplayProjectileProtocol.validStep(Double.NaN,true),"Segment bounds depend on a captured launch");
         var m=new GameplayCombatProtocol.Point(.24,-.32,-.65);
         for(String profile:List.of("throw","potion","experience")){
             for(int segment:List.of(1,2)){

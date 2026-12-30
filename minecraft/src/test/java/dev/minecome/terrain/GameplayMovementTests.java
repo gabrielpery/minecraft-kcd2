@@ -242,6 +242,7 @@ public final class GameplayMovementTests {
         check(GameplayNavigation.feet(Double.NaN,0,-1)==-1,"unknown height supplies no floor");
         walkRelay(surface,explore,atRest,firstMove);
         slopeRelay();
+        glideRelay(surface,explore);
         var coast=new Vec3d(.32,-.28,-.11);
         var skim=GameplayGlideSafety.clip(explore,new Vec3d(3.65,95,1),coast);
         check(skim.x>.03999&&skim.x<=.04&&skim.y==-.28&&skim.z==-.11,
@@ -424,6 +425,45 @@ public final class GameplayMovementTests {
         for(int k:new int[]{'W','D','S','A'})tap(diagonal,k,now);
         diagonal.tick(now);check(diagonal.down('W',now)&&diagonal.down('D',now)&&!diagonal.down('S',now)&&!diagonal.down('A',now),"two independent axes");
         diagonal.tick(now);check(diagonal.down('S',now)&&diagonal.down('A',now)&&!diagonal.down('W',now)&&!diagonal.down('D',now),"diagonal reversal");
+    }
+    private static void glideRelay(GroundSurface surface,GroundSurface other){
+        var relay=new GameplayGlideRelay();
+        var owner=new Object();
+        var complete=new GameplayCameraCollision.Snapshot(4,true,"");
+        var changed=new GameplayCameraCollision.Snapshot(5,true,"");
+        long t=500_000_000L;
+        var origin=new GameplayBoundary.Motion(0,69,0,0,0,0,false);
+        var moved=new GameplayBoundary.Motion(.28,68.96,1.6,0,0,0,false);
+        var landing=new GameplayBoundary.Motion(.28,68.96,1.6,0,0,0,true);
+        check(!relay.accepts(t,owner,surface,origin,.4F),"no accepted glide without a live predecessor");
+        relay.published(true,false,t,owner,surface,origin,.4F,0,complete);
+        check(relay.accepts(t+42_000_000L,owner,surface,moved,.4F),"confirmed boosted step can lead the server endpoint");
+        check(!relay.accepts(t+50_000_000L,owner,surface,origin,.4F),"stationary glide is not another step");
+        check(!relay.accepts(t+50_000_000L,owner,surface,landing,.4F),"no early landing");
+        check(!relay.accepts(t+50_000_000L,owner,surface,moved,1.62F),"no early standing eye");
+        check(!relay.accepts(t+50_000_000L,new Object(),surface,moved,.4F)&&
+                !relay.accepts(t+50_000_000L,owner,other,moved,.4F),"glide cannot cross player or terrain replacement");
+        check(!relay.accepts(t+5_000_000L,owner,surface,moved,.4F)&&
+                !relay.accepts(t+126_000_000L,owner,surface,moved,.4F),"no clustered or stale early packets");
+        check(!relay.accepts(t+20_000_000L,owner,surface,new GameplayBoundary.Motion(0,69,3,0,0,0,false),.4F),
+                "accepted packet cannot spend unearned movement time");
+        check(!relay.accepts(t+80_000_000L,owner,surface,new GameplayBoundary.Motion(0,74,0,0,0,0,false),.4F),
+                "no packet outside the flight speed limit");
+        check(relay.matchesView(0,complete)&&!relay.matchesView(0,changed)&&!relay.matchesView(1,complete),
+                "changed perspective or collision belongs to the regular tick");
+        t+=50_000_000L;
+        relay.published(true,true,t,owner,surface,moved,.4F,0,complete);
+        check(!relay.repeated(t+1,owner,surface,moved,.4F,1,complete)&&
+                !relay.repeated(t+1,owner,surface,moved,.4F,0,changed)&&
+                !relay.repeated(t+1,owner,surface,origin,.4F,0,complete),"do not hide a changed camera or feet");
+        check(relay.repeated(t+2,owner,surface,moved,.4F,0,complete)&&
+                !relay.repeated(t+3,owner,surface,moved,.4F,0,complete),"one exact tick echo only");
+        relay.published(true,true,t,owner,surface,moved,.4F,0,complete);
+        check(!relay.repeated(t+65_000_000L,owner,surface,moved,.4F,0,complete),"ordinary tick renews a delayed position");
+        relay.published(false,false,t,owner,surface,moved,.4F,0,complete);
+        check(!relay.matchesView(0,complete),"leaving a glide retires the early position");
+        relay.published(true,false,t,owner,surface,moved,.4F,0,new GameplayCameraCollision.Snapshot(4,false,""));
+        check(!relay.matchesView(0,complete),"partial collision cannot authorize an early glide");
     }
     private static void slopeRelay()throws Exception{
         var json=patch();

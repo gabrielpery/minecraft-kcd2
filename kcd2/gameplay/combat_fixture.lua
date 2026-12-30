@@ -41,6 +41,68 @@ end
 local function owned(p)
  return p.entity and System.GetEntity(p.id)==p.entity and System.GetEntityByName(p.name)==p.entity and p.entity.id==p.id and p.entity.soul==p.soul
 end
+-- Read-only on a single passive test target. Official script_bind_2025_01_14
+-- CScriptBind_Entity__GetBonePos, C_ScriptBindSoul__GetState and the male
+-- skeleton joints in IPL_Characters-part3.pak, male.chrparams:79,83,86.
+-- Measure the animated body relative to its root, independently of damage,
+-- camera/actor translation and the base MotionIdle animation state.
+local function finish_observation(p)
+ local o=p.observation;if not o then return end
+ p.observation=nil
+ if o.timer then pcall(Script.KillTimer,o.timer)end
+end
+local function schedule_observation(p,o)
+ local data={owner=p}
+ local ok,id=pcall(Script.SetTimerForFunction,20,'MineCome_CombatFixtureSample',data,true)
+ if not ok or not id then finish_observation(p);return false end
+ o.timer=id;o.data=data;return true
+end
+local function measure(p)
+ local hp=p.soul:GetState('health')
+ local t=System.GetCurrTime()
+ local root=p.entity:GetWorldPos()
+ local head=p.entity:GetBonePos('Head')
+ local chest=p.entity:GetBonePos('Spine4')
+ if not finite(hp) or not finite(t) or not vector(root) or not vector(head) or not vector(chest) or
+    distance(root,head)>3 or distance(root,chest)>3 or distance(chest,head)<.05 then return end
+ local function relative(v)return{x=v.x-root.x,y=v.y-root.y,z=v.z-root.z}end
+ return {hp=hp,t=t,head=relative(head),chest=relative(chest)}
+end
+local function sample_line(p,row)
+ local h,b=row.head,row.chest
+ System.LogAlways(string.format('[MineComeCombatRecoil] {"schema":1,"run":"%s","time":%.7f,"hp":%.6f,"head":[%.6f,%.6f,%.6f],"chest":[%.6f,%.6f,%.6f]}',
+  p.run,row.t,row.hp,h.x,h.y,h.z,b.x,b.y,b.z))
+end
+function MineCome_CombatFixtureSample(data)
+ local p=type(data)=='table' and data.owner;local o=p and p.observation
+ if not o or o.data~=data or p~=state.active or p.stopping or p.stopped then return end
+ o.timer=nil;o.data=nil;o.count=o.count+1
+ if not owned(p) or o.count>1500 then finish_observation(p);return end
+ local ok,s=pcall(measure,p)
+ if ok and s and (not o.previous or s.t>o.previous.t)then
+  if not o.hit and o.previous and s.hp<o.previous.hp then
+   o.hit=s.t
+   for _,row in ipairs(o.idle)do sample_line(p,row)end
+   o.idle=nil
+  end
+  if o.hit then
+   sample_line(p,s)
+   if s.t-o.hit>=.95 then finish_observation(p);return end
+  else
+   if #o.idle==16 then table.remove(o.idle,1)end
+   o.idle[#o.idle+1]=s
+  end
+  o.previous=s
+ end
+ schedule_observation(p,o)
+end
+function MineCome.GameplayCombatFixtureObserve(run)
+ local p=state.active
+ if not p or p.run~=run or p.mode~='passive' or p.second or p.stopping or p.observation or
+    not owned(p) or type(p.entity.GetBonePos)~='function' or type(p.soul.GetState)~='function'then return false end
+ p.observation={idle={},count=0}
+ return schedule_observation(p,p.observation)
+end
 local function host_owned(p)
  return p.host and System.GetEntity(p.host_id)==p.host and System.GetEntityByName(p.host_name)==p.host and p.host.id==p.host_id
 end
@@ -88,6 +150,7 @@ local function stop(p,reason)
  end
  if p.stopping then return true end
  p.stopping=true;p.reason=reason;p.cleanup_polls=40
+ finish_observation(p)
  if p.timer then Script.KillTimer(p.timer);p.timer=nil end;p.timer_data=nil
  if gone(p)then return finish(p,true)end
  -- Native deletion is deferred until an engine update. Issue it exactly once,

@@ -16,7 +16,7 @@ function New-State([int]$InitialTerrainRadius=0){
  $coverage=Read-GameplayTerrainCoverage (Join-Path $directory 'missing.json') $id $base
  [pscustomobject]@{Identity=$id;Context=@{GameHash='d'*64};Probe=@{SourceHash='e'*64};Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=0;Digest=$coverage.Digest;
  CacheFile=(Join-Path $directory 'coverage.json');AdmissionFile=(Join-Path $directory 'admission.json');AckFile=(Join-Path $directory 'ack.json');ExpiresUtcMs=$now+86400000;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
- LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
+ LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;GlideLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Pose([int]$seq,[double]$x,[double]$z){[pscustomobject]@{seq=$seq;utc_ms=$now+50*$seq;position=@{x=120+$x;y=2040-$z;z=56}}}
 function Write-Json([string]$file,$object){[IO.File]::WriteAllText($file,($object|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))}
@@ -223,6 +223,37 @@ function Test-TravelForecast([double]$angle){
     Require ($pauses -le 5 -and $state.Known.Count -le 130 -and [Math]::Sqrt($x*$x+$z*$z) -ge 540) "Excessive terrain waits or overfetch at $angle degrees."
  }finally{$state.Known.Dispose()}
 }
+function Test-GlideForecast([double]$angle){
+ # A slow 1 s lead-in, then a boost in the same direction. The receiver
+ # needs every tile in the 0.31 m swept footprint including diagonal gaps.
+ $s=New-State
+ try{
+    foreach($a in -1,0,1){foreach($b in -1,0,1){if($a -or $b){$s.Known["$a,$b"]=$true}}}
+    $rad=$angle*[Math]::PI/180.;$x=0.;$z=0.;$at=0
+    for($i=1;$i -le 82;$i++){
+        if($s.Pending -and $i -ge $at){
+            $s.Known["$($s.Pending.Tx),$($s.Pending.Tz)"]=$true;$s.Pending=$null
+        }
+        $p=Pose $i $x $z;$p|Add-Member -NotePropertyName gliding -NotePropertyValue $true
+        $pick=Find-GameplayTerrainFrontier $s $p
+        if($pick){
+            Require (!$s.Pending -and !$s.Known.ContainsKey("$($pick.Tx),$($pick.Tz)")) 'Replayed glide tile.'
+            $s.Pending=$pick;$at=$i+2
+        }
+        $speed=if($i -lt 21){.15}else{1.68}
+        $nx=$x+[Math]::Cos($rad)*$speed;$nz=$z+[Math]::Sin($rad)*$speed
+        $xmin=[Math]::Floor(([Math]::Min($x,$nx)+4-.31)/8);$xmax=[Math]::Floor(([Math]::Max($x,$nx)+4+.31)/8)
+        $zmin=[Math]::Floor(([Math]::Min($z,$nz)+4-.31)/8);$zmax=[Math]::Floor(([Math]::Max($z,$nz)+4+.31)/8)
+        for($a=$xmin;$a -le $xmax;$a++){for($b=$zmin;$b -le $zmax;$b++){
+            Require ($s.Known.ContainsKey("$a,$b")) "Boost crossed unknown tile $a,$b at $angle degrees on tick $i."
+        }}
+        $x=$nx;$z=$nz
+    }
+    Require ($s.Known.Count -lt 48 -and $s.GlideLine) 'Excessive glide captures or missing heading.'
+    $null=Find-GameplayTerrainFrontier $s (Pose 83 $x $z)
+    Require (!$s.GlideLine) 'Stale glide heading retained after landing.'
+ }finally{$s.Known.Dispose()}
+}
 try{
  $s=New-State
  foreach($pair in @(@(1,0),@(-1,0),@(0,1),@(0,-1))){$t=New-Tile $pair[0] $pair[1];$tile=ConvertTo-GameplayTerrainTile $t.Tx $t.Tz $t.Json $t.Sha256 $base;Require (Test-GameplayTerrainConnection $s.Known $tile) 'Cardinal edge failed.'}
@@ -355,6 +386,7 @@ try{
  [void]$s.Refused.Add('1,0');$frontier=Find-GameplayTerrainInitialFrontier $s;$status=Get-GameplayTerrainHostState $s
  Require ($frontier.Tx -eq -1 -and $frontier.Tz -eq 0 -and -not $s.InitialCoverageComplete -and -not $status.InitialCaptureComplete -and $status.InitialCaptureRefused -eq 1 -and $s.Known.Count -eq 1) 'Refused initial terrain retried or became known.';$passed++
  foreach($angle in 0,6.72,-6.72,30,120,-150,-60){Test-TravelForecast $angle;$passed++}
+ foreach($angle in 0,45,-48.05,132,210,-80){Test-GlideForecast $angle;$passed++}
  # A gliding player can be more than eight metres above a sloped
  # origin. Admit only explicitly sampled exploration origins.
  $slope=(New-Tile 0 0 47).Data

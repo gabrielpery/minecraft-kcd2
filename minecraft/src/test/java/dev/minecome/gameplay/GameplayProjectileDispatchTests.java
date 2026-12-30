@@ -45,6 +45,83 @@ final class GameplayProjectileDispatchTests {
             }finally{api.CloseHandle(event);}
         }
     }
+    private static void launchWakes(){
+        var g=new GameplayProjectileDispatch();
+        var far=new Point(128,97.5,70);
+        g.offer(new Request(0,0,"trace",A,1,ORIGIN,far,0,0,"glide",new Point(1.5,0,0)),0);
+        var powered=g.next(100,1);
+        var contact=receipt(powered,"actor",7,far);
+        g.deliver(powered,contact,101);
+        check(g.poll(A,"trace",102)==contact&&g.permits(A,1,7),"Glide ray allows a matching direct hit");
+        reject(()->g.offer(new Request(0,0,"impact",A,1,ORIGIN,far,7,5),2));
+        g.offer(new Request(0,0,"impact",A,1,ORIGIN,far,7,5,"glide",null),2);
+        check(g.next(102,3).direct()&&!g.permits(A,1,7),"Only the granted flight can consume a boosted impact");
+        var d=new GameplayProjectileDispatch();
+        d.offer(trace(A),0);
+        check(d.poll(A,"trace",100)==null,"Launch can miss before the worker numbers it");
+        var shot=d.next(100,1);
+        check(!d.launchPending(shot),"A missed poll alone cannot resume a launch");
+        var reply=receipt(shot,"actor",7,END);
+        d.deliver(shot,reply,101);
+        var copy=new Request(shot.seq(),shot.utc(),"trace",A,1,ORIGIN,END,0,0);
+        check(copy.equals(shot)&&!d.launchPending(copy),"An equal request is not the issued request");
+        check(d.launchPending(shot)&&d.launchPending(shot)&&!d.permits(A,1,7),
+                "A wake and its recheck leave the actor decision for vanilla");
+        check(d.poll(A,"trace",102)==reply&&!d.launchPending(shot)&&d.permits(A,1,7),
+                "Regular consumption before the posted wake wins exactly once");
+        d.offer(impact(A,7),2);
+        var hit=d.next(103,3);
+        d.poll(A,"impact",103);
+        d.deliver(hit,receipt(hit,"damaged",7,END),104);
+        check(!d.launchPending(hit)&&!d.launchPending(shot),"An impact cannot revive the launch");
+        d.poll(A,"impact",105);
+
+        d.offer(trace(A),4);
+        var replacement=d.next(106,5);
+        d.poll(A,"trace",106);
+        d.deliver(replacement,receipt(replacement,"clear",0,END),107);
+        check(d.launchPending(replacement)&&!d.launchPending(shot),"A reused UUID cannot satisfy a stale wake");
+        d.reset(false);
+        check(!d.launchPending(replacement),"Respawn clears an already scheduled wake");
+        d.offer(trace(B),6);
+        var rejected=d.next(108,7);
+        d.poll(B,"trace",108);
+        d.deliver(rejected,receipt(rejected,"rejected",0,END),109);
+        check(!d.launchPending(rejected)&&d.poll(B,"trace",109).result().equals("rejected"),
+                "A refused launch stays on the normal rejection path");
+        d.offer(trace(C),8);
+        var late=d.next(110,9);
+        d.poll(C,"trace",110);
+        d.deliver(late,receipt(late,"scenery",0,END),111);
+        check(d.launchPending(late),"A verified scenery contact can wake a missed launch");
+        reject(()->d.poll(C,"trace",412));
+        d.removed(C);
+        check(!d.launchPending(late),"Removal cancels a delayed wake without renewing freshness");
+    }
+    private static void piercingLaunch(){
+        var d=new GameplayProjectileDispatch();
+        d.offer(new Request(0,0,"trace",A,1,ORIGIN,END,0,0,"pierce1",null),0);
+        var q=d.next(100,1);
+        var one=new GameplayPiercingProtocol.Contact(
+                new GameplayCombatProtocol.Actor(1,124,97.5,69,.6f,1.8f,20,20,true),new Point(124,97.5,70));
+        var two=new GameplayPiercingProtocol.Contact(
+                new GameplayCombatProtocol.Actor(2,125,97.5,69,.6f,1.8f,20,20,true),new Point(125,97.5,70));
+        var reply=new Reply(q.seq(),101,100,"trace",A,1,"clear","",0,END,new Point(0,0,0),null,null,null,
+                new GameplayPiercingProtocol.Batch(List.of(one,two),List.of()));
+        check(d.poll(A,"trace",100)==null,"The first ordinary arrow tick missed its Piercing reply");
+        reject(()->d.deliver(q,receipt(q,"clear",0,END),101));
+        check(!d.launchPending(q),"An unverified Piercing reply cannot wake the server");
+        d.deliver(q,reply,101);
+        check(d.launchPending(q)&&!d.permitsPiercing(A,1,0,1),"An early wake cannot apply Piercing damage");
+        check(d.poll(A,"trace",102)==reply&&!d.launchPending(q),"Exactly one tick consumes the Piercing trace");
+        check(d.permitsPiercing(A,1,0,1)&&d.permitsPiercing(A,1,1,2)&&!d.permits(A,1,1)&&!d.permitsPiercing(A,1,0,2),
+                "A resumed Piercing sweep retains its two distinct, ordered grants");
+        var other=new GameplayProjectileDispatch();
+        other.offer(new Request(0,0,"trace",B,1,ORIGIN,END,0,0,"throw",null),0);
+        var item=other.next(100,1);other.poll(B,"trace",100);
+        other.deliver(item,receipt(item,"clear",0,END),101);
+        check(!other.launchPending(item),"A thrown item cannot use the arrow launch wake");
+    }
     private static void traceTiming(){
         var clock=new java.util.concurrent.atomic.AtomicLong();
         var queue=new GameplayProjectileDispatch(clock::get);
@@ -151,7 +228,10 @@ final class GameplayProjectileDispatchTests {
         clock.set(14);
         check(!d.retains(7)&&d.poll(B,"trace",101)==null&&d.waitingFor(1)&&d.pipelined()==0,
                 "Bad final member cannot expose an earlier grant or ready sample");
+        check(!d.launchPending(b),"An invalid volley cannot wake a waiting member");
         clock.set(26);d.deliverFlight(batch,good,101);
+        check(!d.launchPending(a)&&d.launchPending(b)&&!d.launchPending(c),
+                "Only the sibling polled before the atomic reply can resume");
         reject(()->d.deliverFlight(batch,good,101));
         clock.set(30);check(d.poll(B,"trace",102)==good.get(1)&&d.poll(B,"trace",102)==null,"Independent consumption");
         check(d.recentTraces().getFirst().equals(new GameplayProjectileDispatch.TraceTiming(2,B,1,1,9,13,25,29)),
@@ -162,7 +242,9 @@ final class GameplayProjectileDispatchTests {
         d.wakeCombat();check(!d.formingVolley(),"A combat wake suppresses gathering");
         var pair=d.nextFlight(103,33);
         check(pair.size()==2&&pair.getFirst().seq()==4&&pair.getLast().seq()==5,"Two continuations share the next transaction");
+        check(d.poll(A,"trace",103)==null,"Midflight trace is pending");
         d.deliverFlight(pair,clears(pair),104);
+        check(!d.launchPending(pair.getFirst())&&!d.launchPending(b),"Neither a follow-up nor an old launch can wake");
     }
     private static void volleyBarriers(){
         var d=new GameplayProjectileDispatch();
@@ -254,10 +336,31 @@ final class GameplayProjectileDispatchTests {
         full.offer(impact(A,7),5);full.finishActor(B);
         check(full.roomForLaunch()&&full.retains(7)&&full.peak()==16,"Suppressing one same-target shot cannot release another");
     }
+    private static void launchProbe(){
+        var probe=new GameplayLaunchProbe();
+        var a=new java.util.UUID(1,1);var b=new java.util.UUID(2,2);var c=new java.util.UUID(3,3);
+        var other=new java.util.UUID(4,4);
+        probe.spawned(a,0);
+        probe.release(3,10_000_000);probe.spawned(a,9_000_000);probe.spawned(a,11_000_000);
+        probe.spawned(a,12_000_000);probe.spawned(b,12_000_000);probe.spawned(c,13_000_000);
+        probe.spawned(other,14_000_000);
+        probe.drawn(a,23_000_000);probe.checked(a,33_000_000);probe.checked(a,38_000_000);
+        probe.drawn(a,31_000_000);probe.drawn(a,55_000_000);probe.drawn(a,65_000_000);
+        probe.checked(b,32_000_000);
+        var rows=probe.report();
+        check(rows.size()==3,"each Multishot shaft can own only one release sample");
+        var first=rows.get(0).getAsJsonObject();
+        check(first.get("spawn_ms").getAsDouble()==1&&first.get("collision_consumed_ms").getAsDouble()==23&&
+              first.get("first_draw_ms").getAsDouble()==45,"first launch clocks share one release origin");
+        check(!rows.get(1).getAsJsonObject().has("first_draw_ms")&&
+              !rows.get(2).getAsJsonObject().has("collision_consumed_ms"),"no inferred draws or collision timing");
+        probe.release(1,70_000_000);probe.spawned(other,321_000_000);
+        check(probe.report().size()==3,"stale releases cannot label later shots");
+    }
     static int run(){
         checks=0;
         verifyWake();
-        traceTiming();
+        launchWakes();piercingLaunch();traceTiming();launchProbe();
         volleyWakes();volleyTiming();volleyBarriers();volleyContacts();volleyLifetime();
         var d=new GameplayProjectileDispatch();
         try{

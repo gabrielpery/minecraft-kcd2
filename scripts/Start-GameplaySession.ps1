@@ -222,6 +222,10 @@ function Start-GameplayPassiveTarget([string]$FixtureId){
   if($fixtureSpawned){break};Start-Sleep -Milliseconds 25
  }while([DateTime]::UtcNow -lt $fixtureUntil)
  if(-not $fixtureSpawned){throw 'The isolated combat target was not confirmed.'}
+ if(!$pair -and !$RiptideCheck -and !$TridentCheck -and !$FlameCheck -and $FixtureId -ceq $CombatFixtureRun){
+  # Test-only. Read the existing NPC skeleton on both sides of the HP change.
+  Invoke-MineComeProbeConsole $context "#MineCome.GameplayCombatFixtureObserve('$FixtureId')"|Out-Null
+ }
 }
 function Stop-GameplayPassiveTarget([string]$FixtureId){
  $removeOffset=(Get-Item -LiteralPath $context.GameLog).Length
@@ -590,6 +594,12 @@ try{
   -not $session.producer_finished -or $session.producer_failure -or -not $session.controls_released -or -not $session.normal_shutdown_requested -or
   $session.memory_bridge -isnot [bool] -or $session.memory_bridge -ne [bool]$exchange -or
   $session.scripted_world -ne [bool]$ScriptedWorld){throw (Get-GameplayClientError $directory $run 'Gameplay publication/save/shutdown proof failed.')}
+ # A stopped worker can finish between polls. Surface its reason before
+ # looking for a fixture that never had a chance to publish its result.
+ if($hostFollower){
+  $workerState=Get-GameplayMovementHostState $hostFollower
+  if($workerState.Failure){throw "Gameplay follower stopped: $($workerState.Failure)"}
+ }
  if($ScriptedWorld){
   if($session.new_world -isnot [bool] -or $session.new_world -ne (!$ResumeScriptedFrom -and !$CourtyardCheck) -or $session.input_connected -or $session.input_armed_seen -or $session.input_events_applied -ne 0 -or
      -not $session.owned_window_hidden -or $armWritten){throw 'Scripted session acquired input or left its isolated world.'}
@@ -663,6 +673,7 @@ try{
   }
  }
  if($ElytraCheck){
+  if(-not $session.PSObject.Properties['fixture']){throw "Native Elytra check ended before completion: stop_reason=$($session.stop_reason). Inspect native-hud.log and gameplay-session.json."}
   $f=$session.fixture
   if($f.kind -cne 'minecome_gameplay_elytra_fixture_v1' -or $f.mode -cne 'elytra-native' -or $f.result -cne 'passed' -or $f.failure -or
    -not $f.actual_minecraft -or $f.standalone_scripted -or $f.native_input_verified -or $f.position_writes_used){throw 'Native Elytra fixture identity/scope differs.'}

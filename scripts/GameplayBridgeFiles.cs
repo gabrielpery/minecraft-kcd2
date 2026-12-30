@@ -471,7 +471,8 @@ namespace MineCome.Probes {
             var b = Position(r.GetProperty("to"));
             double x = b.X - a.X, y = b.Y - a.Y, z = b.Z - a.Z;
             double lengthSquared = x*x + y*y + z*z;
-            if (lengthSquared <= 0 || lengthSquared > 16.000001)
+            bool glide = r.TryGetProperty("profile", out var label) && Text(label) == "glide";
+            if (lengthSquared <= 0 || lengthSquared > (glide ? 7.125*7.125 : 16.000001))
                 throw new FormatException("Projectile segment length invalid.");
 
             bool piercing = false;
@@ -490,6 +491,16 @@ namespace MineCome.Probes {
                         foreach (var target in targets.EnumerateArray())
                             if (Count(target) != 3 || !seen.Add(Damage(target, true, true)))
                                 throw new FormatException("Invalid or repeated Piercing target.");
+                    }
+                } else if (glide) {
+                    if (trace && segment == 1) {
+                        expected++;
+                        var m = Position(r.GetProperty("motion"));
+                        double dx = x - m.X, dy = y - m.Y, dz = z - m.Z;
+                        double launch = dx*dx + dy*dy + dz*dz;
+                        if (m.X*m.X + m.Y*m.Y + m.Z*m.Z > 16.000001 ||
+                                launch < .28*.28 || launch > 3.1*3.1)
+                            throw new FormatException("Invalid gliding weapon launch.");
                     }
                 } else if (!trace) {
                     throw new FormatException("Profile cannot send a direct impact.");

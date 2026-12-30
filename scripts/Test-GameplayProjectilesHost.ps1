@@ -96,6 +96,40 @@ function Test-TraceInput{
         $document[$key]=$value+[char]0;Refuse-RequestFile;$document[$key]=$value
     }
 }
+function Test-GlideLaunch {
+    $request=[ordered]@{operation='trace';projectile='d'*32;segment=1;from=@{x=120.;y=2040.;z=57.6};to=@{x=120.;y=2044.5;z=57.6};actor_token=0;damage_mc=0.;damage_fraction=0.}
+    $document=([hashtable]$document).Clone()
+    $document.request=$request
+    $s=New-GameplayProjectilesState $id $dir
+    Refuse-RequestFile
+    $request.profile='glide';Refuse-RequestFile
+    foreach($bad in 1.3,4.01,-1.5){
+        $request.motion=@{x=0.;y=$bad;z=0.};Refuse-RequestFile
+    }
+    $request.motion=@{x=0.;y=1.5;z=0.};$request.segment=2;Refuse-RequestFile
+    $request.segment=1;Write-Request
+    $combat=[pscustomobject]@{Failure=$null;Stopping=$false;Begin=$true;ExpiresUtcMs=$now+5000;Projectiles=$s;
+        Blasts=[pscustomobject]@{LastSequence=0L;SnapshotFile=(Join-Path $dir 'unused-blast.json')}}
+    $cmd=''
+    $before=Get-GameplayCombatUrgentCommands $combat $now -SkipIncoming -SeparateGlide ([ref]$cmd)
+    Require (!$before -and $s.Pending.seq -eq 1) 'A glide launch must be dispatched exactly once following its paired pose.'
+    Require ($cmd.EndsWith("2044.5,57.6,'glide',0,1.5,0)")) 'Full boosted displacement and launch motion required.'
+    $a=New-ActorContact
+    Accept-GameplayProjectileReceipt $s $a ($now+3)
+    Require ($s.TraceGrants.Count -eq 1) 'Gliding weapon cannot use its actor grant.'
+    $document.seq=2;$document.utc_ms=$now+4
+    $request.operation='impact';$request.actor_token=1;$request.damage_mc=5.;$request.damage_fraction=.25
+    Refuse-RequestFile
+    $request.Remove('motion');Write-Request
+    $after=''
+    $cmd=Get-GameplayCombatUrgentCommands $combat ($now+4) -SkipIncoming -SeparateGlide ([ref]$after)
+    Require (!$after) 'A contact receipt must not wait for movement.'
+    Require ($cmd.EndsWith(",1,1,0.25,'glide')")) 'Gliding actor impact lost its grant or damage.'
+    $a.seq=2;$a.event='projectile_impact';$a.result='damaged';$a.before=100.;$a.after=75.;$a.actor.health=75.
+    Accept-GameplayProjectileReceipt $s $a ($now+7)
+    Require ($s.Impacts -eq 1 -and !$s.TraceGrants.Count) 'Glide impact was not consumed.'
+    Stop-GameplayProjectilesHost $s
+}
 function Test-TraceProfile([string]$Name){
     $r=$document.request;$r.profile=$Name
     $r.from.y=2040.;$r.to.y=2043.;$r.segment=1;$document.seq=1;$document.utc_ms=$now
@@ -533,6 +567,7 @@ function Test-MappedProjectileCommands{
 }
 try{
  Test-MappedProjectileCommands
+ Test-GlideLaunch
  $entryFiles=@([IO.Directory]::GetFileSystemEntries($dir))
  $preflight=@(Initialize-GameplayProjectileCodec;Initialize-GameplayProjectileCodec -IncludeVolley)
  Require ($preflight.Count -eq 0 -and @([IO.Directory]::GetFileSystemEntries($dir)).Count -eq $entryFiles.Count) 'Projectile codec setup produced a command or wrote a file.'

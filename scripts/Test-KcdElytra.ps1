@@ -3,20 +3,45 @@
 param([Parameter(Mandatory,ParameterSetName='Live')][string]$BundleDirectory,[Parameter(Mandatory,ParameterSetName='Live')][string]$InstanceDirectory,
  [Parameter(Mandatory,ParameterSetName='Verify')][string]$VerifyEvidenceDirectory,
  [Parameter(ParameterSetName='Live')][switch]$ScriptedWorld,[Parameter(ParameterSetName='Live')][switch]$OffhandElytra,
- [Parameter(ParameterSetName='Live')][switch]$LandAfterBoost,[string]$JavaHome='C:/Program Files/Java/jdk-24')
+ [Parameter(ParameterSetName='Live')][switch]$MeasureStride,
+ [Parameter(ParameterSetName='Live')][switch]$LandAfterBoost,[Parameter(ParameterSetName='Live')][switch]$GlideBow,[string]$JavaHome='C:/Program Files/Java/jdk-24')
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native Elytra check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $saved=$null
 if($PSCmdlet.ParameterSetName -ceq 'Verify'){$saved=(Resolve-Path -LiteralPath $VerifyEvidenceDirectory).Path}
 else{
+ if($GlideBow){$LandAfterBoost=$true}
  if($LandAfterBoost){$OffhandElytra=$true}
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -ElytraCheck -OffhandElytra:$OffhandElytra -LandAfterBoost:$LandAfterBoost -GameplaySounds:$OffhandElytra -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 -Scenery:$LandAfterBoost | ForEach-Object {
+ if($MeasureStride){
+  if(!$GlideBow){throw 'The flight cadence check requires the sustained GlideBow route.'}
+  . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
+  . (Join-Path $PSScriptRoot 'GameplayFrameSample.ps1')
+  $probe=Get-MineComeProbeContext
+  $frameProbe=New-MineComeProbeRun $probe 'glide-frames' (Join-Path $PSScriptRoot '../kcd2/gameplay/cadence_fixture.lua') 'GameplayMeasureFrames'
+ }
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -WorldBlocks -Combat:$GlideBow -ElytraCheck -OffhandElytra:$OffhandElytra -LandAfterBoost:$LandAfterBoost -GameplaySounds:$OffhandElytra -ScriptedWorld:$ScriptedWorld -InitialTerrainRadius 1 -Scenery:$LandAfterBoost | ForEach-Object {
+  if($MeasureStride -and $_ -match '^GAMEPLAY_READY run=([a-f0-9]{32}) stop_file=(.+)$'){
+   # The mapped camera writes host-view.json only on shutdown.
+   # The first direct XML sample also proves the movement owner is live.
+   $id=$Matches[1];$dir=Split-Path -Parent $Matches[2]
+   $direct=Join-Path $dir 'camera-reply.xml';$viewFile=Join-Path $dir 'host-view.json'
+   $until=[DateTime]::UtcNow.AddSeconds(5)
+   while(!(Test-Path -LiteralPath $direct) -and !(Test-Path -LiteralPath $viewFile)){
+    if([DateTime]::UtcNow -gt $until){break}
+    Start-Sleep -Milliseconds 25
+   }
+   Start-GameplayFrameSample $probe $id $true
+  }
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
 }
 if(-not $saved){throw 'Native Elytra did not produce a saved session.'}
+if($MeasureStride){
+ Save-GameplayFrameSample $probe $frameProbe $saved $id
+ Measure-GameplayFramePacing $saved $id $true
+}
 $s=Get-Content -LiteralPath (Join-Path $saved 'gameplay-session.json') -Raw|ConvertFrom-Json -Depth 30
 $hostProof=Get-Content -LiteralPath (Join-Path $saved 'host-movement.json') -Raw|ConvertFrom-Json -Depth 30
 $native=Get-Content -LiteralPath (Join-Path $saved 'verification.json') -Raw|ConvertFrom-Json
@@ -30,6 +55,33 @@ if($native.PSObject.Properties['land_after_boost']){
  $landed=$native.land_after_boost
 }
 if(!$VerifyEvidenceDirectory -and $landed -ne [bool]$LandAfterBoost){throw 'Landing selection differs from the requested profile.'}
+$bow=$f.PSObject.Properties['glide_bow_requested'] -and $f.glide_bow_requested
+if(!$VerifyEvidenceDirectory -and $bow -ne [bool]$GlideBow){throw 'Glide bow selection differs.'}
+if($bow){
+ $airShot=$s.combat.projectiles
+ $draw=$f.points.glide_draw;$shot=$f.points.glide_release;$fired=$f.points.glide_fired
+ if(!$landed -or !$f.glide_bow_verified -or !$s.combat_enabled -or !$draw.gliding -or !$draw.bow -or !$shot.gliding -or
+    !$shot.bow -or $shot.draw_ticks -lt 20 -or $shot.ammo -ne 3 -or $shot.bow_uses -ne 0 -or !$fired.gliding -or
+    $fired.ammo -ne 2 -or $fired.bow_uses -ne 1 -or $shot.server_tick -le $draw.server_tick -or
+    $fired.server_tick -le $shot.server_tick -or !$f.points.native_after_boost.sword -or
+    $airShot.glide_launches -ne 1 -or $airShot.glide_traces -lt 1 -or $airShot.longest_glide_segment -le 4 -or $airShot.longest_glide_segment -gt 7.125 -or
+    $airShot.bow_arrows -ne 1 -or $airShot.invalid_segments -or $airShot.invalid_launches -or !$airShot.cleanup_complete -or $airShot.pending -or
+    $airShot.rejected -or $airShot.scenery_hits -ne 1 -or $airShot.rendered_intermediate_samples -lt 2 -or
+    $hostProof.Combat.Projectiles.Rejected -or $hostProof.Combat.Projectiles.Scenery -ne 1 -or
+    $hostProof.Combat.Projectiles.Traces -lt $airShot.glide_traces -or $s.blocks.ranged_use.projectiles_created_directly){
+    throw 'Expected one fully drawn and consumed vanilla glide arrow with a native sweep beyond 4 m followed by landing.'
+ }
+ if(!$VerifyEvidenceDirectory -or $airShot.PSObject.Properties['sampled_launches']){
+  $released=@($airShot.sampled_launches)
+  $first=@($airShot.recent_traces|Where-Object segment -eq 1)
+  if($released.Count -ne 1 -or $first.Count -ne 1 -or $released[0].projectile -cne $first[0].projectile -or
+     $released[0].group -ne 1 -or $released[0].spawn_ms -lt 0 -or
+     $released[0].collision_consumed_ms -lt $released[0].spawn_ms -or
+     !$released[0].PSObject.Properties['first_draw_ms'] -or $released[0].first_draw_ms -lt $released[0].collision_consumed_ms){
+   throw 'Missing or reordered launch, collision and world-layer movement samples.'
+  }
+ }
+}
 $flags=@('creative_takeoff_verified','glide_verified','glide_pose_verified','inventory_hold_verified','glide_resumed_verified')
 if($landed){$flags+=@('rocket_boost_verified','third_person_glide_verified','landing_verified','walking_after_landing_verified')}
 else{$flags+='gliding_save_verified'}
@@ -204,6 +256,8 @@ if($composited -lt 1 -or $reprojected -lt 1){throw 'Native world composition did
  fixture_camera_writes_used=$false;ability_writes_used=$false;position_writes_used=$false;glide_flag_writes_used=$false;
  native_glide_eye_height=$(if(!$landed){$observedEye});native_final_eye_height=$observedEye;minecraft_glide_ticks=$f.glide_ticks;minecraft_glide_displacement=$displacement;
  inventory_hold_verified=$true;glide_resumed_verified=$true;gliding_checkpoint_saved=(!$landed);land_after_boost=$landed;third_person_glide_verified=$landed;steve_pose_visually_verified=$false;
+ glide_bow_verified=$bow;longest_glide_segment=$(if($bow){$airShot.longest_glide_segment});
+ launch_timing=$(if($bow -and $airShot.PSObject.Properties['sampled_launches']){$airShot.sampled_launches[0]});
  offhand_elytra=[bool]$isOffhand;rocket_motion_pixels=[math]::Round($shift,1);rocket_boost_verified=[bool]$f.rocket_boost_verified;
  landing_damage=$damage;post_landing_walk=$(if($landed){$stride});glide_scenery_samples=$(if($landed){$movement.scenery_glide_samples});
  native_composited_during_elytra=$composited;native_reprojected_during_elytra=$reprojected;native_depth_samples=$depthSamples;

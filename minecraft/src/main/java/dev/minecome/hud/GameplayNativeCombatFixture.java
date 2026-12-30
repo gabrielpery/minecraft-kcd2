@@ -89,6 +89,10 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private long began,stageAt,sequence,compositionDwellAt,compositionWindowStartUtc,compositionWindowEndUtc;private int stage,ticks,readyTick=-1,held;private volatile boolean closed,finished;
     private int targetToken;private double beforeHealth,afterHealth,maximum,actualDamage,walkDistance,inventoryNativeHorizontalDrift;private Vec3d inventoryStart,inventoryEyeStart,walkStart,eyeStart;
     private boolean nativeHitVerified,durabilityVerified,inventoryVerified,walkVerified,renderVerified;private JsonObject initialCombat;
+    private static final long REACTION_HOLD_MS=1200;
+    private JsonObject reactionWindow;
+    private long reactionStarted;
+    private boolean hitPointRecorded;
     private boolean airSwingStarted,airSwingAnimated,drawAttackSuppressed;
     private HudReadback.Completed tridentFallback,volleyFrame;
     private boolean tridentOutside;
@@ -187,7 +191,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var target=actor(targetToken);if(target==null||target.health()>=beforeHealth)return;afterHealth=target.health();actualDamage=proof.get("server_applied_damage").getAsDouble();
                 if(Math.abs(actualDamage-7)>.01||Math.abs((beforeHealth-afterHealth)/maximum-actualDamage/20)>.02)throw new IllegalStateException("Native NPC health differs from vanilla sword damage: before="+beforeHealth+", after="+afterHealth+", max="+maximum+", MC="+actualDamage);
                 if(sweepCheck&&!verifySweep(proof))return;
-                nativeHitVerified=durabilityVerified=true;if(!images.containsKey("hit"))return;point("hit",c,s);
+                nativeHitVerified=durabilityVerified=true;
+                if(!hitObservationComplete(c,s))return;
                 if(aspectCheck)waitForFire(s,now);else openInventory(c,now);
             }
             case 3->{
@@ -214,6 +219,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 // A partial bow draw leaves enough room for Harming II to
                 // improve the hit. Keep the charged crossbow/throw timings.
                 if(s.useTicks()<(tridentCheck?12:usesCrossbow?25:8))return;
+                if(!usesCrossbow)GameplayProjectiles.measureRelease(c,1);
                 blocks.event(c,event(8,1));next(usesCrossbow?25:21,now);
             }
             case 25->{
@@ -223,7 +229,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 crossbowLoadVerified=true;
                 if(piercingCheck&&(!images.containsKey("loaded")||s.loadedRounds()!=1||
                         !bolts.isEmpty()||!alignPair(c)||!GameplaySession.freshBlockInput(c,blocks)))return;
-                point("crossbow_loaded",c,s);crossbowFire(c);next(21,now);
+                point("crossbow_loaded",c,s);crossbowFire(c,1);next(21,now);
             }
             case 21->{
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
@@ -236,7 +242,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(harmingAmmo&&(proof.get("harming_hits").getAsInt()!=1||proof.get("harming_increases").getAsInt()!=1||
                         Math.abs(actualDamage-12)>.01))
                     throw new IllegalStateException("Missing vanilla Harming II bow impact");
-                nativeHitVerified=durabilityVerified=true;if(crossbowCheck){if(s.charged())throw new IllegalStateException("Fired crossbow retained charged ammunition");crossbowSecondClickVerified=true;}if(!images.containsKey("hit"))return;point("hit",c,s);
+                nativeHitVerified=durabilityVerified=true;
+                if(crossbowCheck){if(s.charged())throw new IllegalStateException("Fired crossbow retained charged ammunition");crossbowSecondClickVerified=true;}
+                if(!hitObservationComplete(c,s))return;
                 if(flameCheck){waitForFire(s,now);return;}
                 // An injured NPC can move away. The host acknowledges its
                 // cleanup before creating the next independently owned actor.
@@ -272,7 +280,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(rounds.size()!=1||GameplayCrossbowRockets.stars(rounds.getFirst())!=1||rocketShot!=null)
                     throw new IllegalStateException("Crossbow selected an arrow or fired during rocket loading");
                 if(!GameplaySession.freshBlockInput(c,blocks))return;
-                point("rocket_loaded",c,s);crossbowFire(c);next(40,now);
+                point("rocket_loaded",c,s);crossbowFire(c,1);next(40,now);
             }
             case 40->{
                 var proof=combat.evidence(c);
@@ -352,6 +360,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(!s.usingOffhand()||!c.player.isUsingItem()||c.player.getActiveHand()!=Hand.OFF_HAND||
                         (tridentCheck?!loyaltyBesideSword(c,s,false):!offhandWeapon(c,s,1)))
                     throw new IllegalStateException("Scenery shot lost its offhand owner during draw");
+                if(!crossbowCheck)GameplayProjectiles.measureRelease(c,1);
                 GameplaySession.worldButton(c,event(8,1));
                 next(crossbowCheck?26:24,now);
             }
@@ -360,6 +369,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
                 if(proof.get("impacts").getAsLong()!=1||proof.get("scenery_hits").getAsLong()!=0)throw new IllegalStateException("Second crossbow load changed projectile contacts");
                 point("crossbow_scenery_loaded",c,s);
+                GameplayProjectiles.measureRelease(c,1);
                 GameplaySession.worldButton(c,event(7,1));GameplaySession.worldButton(c,event(8,1));next(24,now);
             }
             case 24->{
@@ -460,7 +470,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(s.damage()!=0||bolts.size()!=2||!combat.knownActors().isEmpty())
                     throw new IllegalStateException("Unexpected shot or actor before Multishot release");
                 if(!GameplaySession.freshBlockInput(c,blocks))return;
-                point("multishot_loaded",c,s);volleyFired=System.nanoTime();crossbowFire(c);next(34,now);
+                point("multishot_loaded",c,s);volleyFired=System.nanoTime();crossbowFire(c,3);next(34,now);
             }
             case 34->{
                 var proof=combat.evidence(c).getAsJsonObject("projectiles");
@@ -496,6 +506,35 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             default->throw new IllegalStateException("Unknown native combat stage");
         }
     }catch(Exception e){finish(c,false,e.toString());}}
+    // Keep the ordinary single-target sword, bow and crossbow checks in first
+    // person before inventory or NPC removal. The host can match its buffered
+    // frames to this confirmation. Neither a timestamp nor the guest HUD proves
+    // that a native reaction was visible. Fire and multi-target checks retain
+    // their own timing, as do the separate trident and Riptide checks.
+    private boolean hitObservationComplete(MinecraftClient c,State s)throws IOException{
+        if(!sweepCheck&&!flameCheck&&!tridentCheck&&reactionWindow==null){
+            reactionStarted=System.nanoTime();
+            var marker=new JsonObject();
+            marker.addProperty("schema",1);marker.addProperty("kind","minecome_native_combat_reaction_window_v1");
+            marker.addProperty("confirmed_utc_ms",System.currentTimeMillis());
+            marker.addProperty("world_id",save.id().toString());marker.addProperty("weapon",weapon);
+            marker.addProperty("actor_token",targetToken);marker.addProperty("server_tick",s.tick());
+            marker.addProperty("before",beforeHealth);marker.addProperty("after",afterHealth);
+            marker.addProperty("hold_ms",REACTION_HOLD_MS);
+            var temporary=directory.resolve("combat-reaction-window.json.tmp");
+            Files.writeString(temporary,marker.toString(),StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
+            Files.move(temporary,directory.resolve("combat-reaction-window.json"),StandardCopyOption.ATOMIC_MOVE);
+            reactionWindow=marker;
+        }
+        if(!images.containsKey("hit"))return false;
+        if(!hitPointRecorded){point("hit",c,s);hitPointRecorded=true;}
+        if(reactionWindow==null)return true;
+        long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-reactionStarted);
+        if(elapsed<REACTION_HOLD_MS)return false;
+        reactionWindow.addProperty("end_utc_ms",System.currentTimeMillis());
+        reactionWindow.addProperty("elapsed_ms",elapsed);
+        return true;
+    }
     private void waitForFire(State s,long now){
         burnStarted=s.tick();
         if(flameCheck){
@@ -968,7 +1007,10 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         GameplaySession.itemAction(c,'F');next(35,now);
     }
     private void bowPress(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));if(!c.player.isUsingItem())throw new IllegalStateException("Connected "+weapon+" use did not start: "+blocks.evidence(c).get("ranged_use"));}
-    private void crossbowFire(MinecraftClient c){blocks.tick(c,true);blocks.event(c,event(7,1));blocks.event(c,event(8,1));}
+    private void crossbowFire(MinecraftClient c,int rounds){
+        blocks.tick(c,true);GameplayProjectiles.measureRelease(c,rounds);
+        blocks.event(c,event(7,1));blocks.event(c,event(8,1));
+    }
     private boolean delayAfter(State s,int duration){if(readyTick<0){readyTick=s.tick();return false;}return s.tick()-readyTick>=duration;}
     private void key(MinecraftClient c,int code){if(code=='E'){combat.suspend(c);blocks.suspend(c);movement.suspend(c);}ui.apply(c,event(1,code));ui.apply(c,event(2,code));}
     private void movementKey(MinecraftClient c,int code,boolean down){movement.event(c,event(down?1:2,code),System.nanoTime());held=down?code:0;}
@@ -1136,6 +1178,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private void finish(MinecraftClient c,boolean passed,String why){if(finished)return;finished=true;try{release(c);combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;why=e.toString();}
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_native_combat_fixture_v1");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",why);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("scripted_guest_input",true);p.addProperty("synthetic_host",false);p.addProperty("physical_native_keys_verified",false);p.addProperty("position_writes_used",false);p.addProperty("velocity_writes_used",false);p.addProperty("camera_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);
         p.addProperty("player_id",String.valueOf(playerId));
+        if(reactionWindow!=null)p.add("reaction_window",reactionWindow.deepCopy());
         p.addProperty("landing_frames",landingFrames);p.addProperty("visible_landings",visibleLandings);
         p.addProperty("landing_ticks",landingTicks);p.addProperty("settled_utc_ms",settledUtc);
         if(rest!=null)p.add("arrow_rest",rest.evidence());

@@ -524,12 +524,35 @@ local PIERCE_LEVEL={pierce1=1,pierce2=2,pierce3=3,pierce4=4}
 local ROCKET_POWER,ROCKET_RADIUS=2.5,5
 local DISPERSION=math.sqrt(3)*.0172275
 local LOB_COS,LOB_SIN=math.cos(math.rad(20)),math.sin(math.rad(20))
+local function launch_origin(view,origin,profile,mx,my,mz)
+ -- Only a live, owned glide can authorize an inherited airborne launch.
+ if profile=='glide' and not vector(view.glide_eye)then return false end
+ if distance(origin,view.origin)<=.6 then return true end
+ if not vector(view.glide_eye)then return false end
+ if distance(origin,view.glide_eye)<=.6 then return true end
+ local prev=view.previous_glide_eye
+ if not vector(prev)then return false end
+ if distance(origin,prev)<=.6 then return true end
+ -- A release is consumed before the next movement publication. Only
+ -- admit one additional tick if BOTH accepted eyes and the inherited
+ -- launch velocity agree with that step. Never advance the camera.
+ if profile~='glide' or not view.glide_stride then return false end
+ local prior={x=origin.x-mx,y=origin.y-my,z=origin.z-mz}
+ local back={x=view.glide_eye.x-mx,y=view.glide_eye.y-my,z=view.glide_eye.z-mz}
+ return distance(prior,view.glide_eye)<=.22 and distance(back,prev)<=.22
+end
 local function launch_matches(view,direction,profile,origin,target,mx,my,mz)
  if not profile or PIERCE_LEVEL[profile] or profile=='rocket' then return direction.x*view.x+direction.y*view.y+direction.z*view.z>=.97 end
  -- Remove inherited motion only for checking launch. The native ray always
  -- follows the complete displacement, including the shooter's contribution.
  local dx,dy,dz=target.x-origin.x-(mx or 0),target.y-origin.y-(my or 0),target.z-origin.z-(mz or 0)
  local length=math.sqrt(dx*dx+dy*dy+dz*dz);local speed=THROW_SPEED[profile]
+ if profile=='glide'then
+  -- Yarn 1.21.1+build.3 ProjectileEntity:345-364, BowItem:126 and
+  -- TridentItem:144 (airborne-combat-20261230-1646). Check the dispersed
+  -- muzzle velocity separately. Raycast the entire inherited displacement.
+  return length>=.28 and length<=3.1 and dx*view.x+dy*view.y+dz*view.z>=.97*length
+ end
  if math.abs(length-speed)>speed*DISPERSION+.002 then return false end -- native coordinate rounding
  local z=view.z
  if profile~='throw' then
@@ -749,11 +772,12 @@ local function retire_flights(p,id,segment,batch)
  for old in pairs(seen)do projectile_close(p,old)end
  return true
 end
-local function segment_geometry(ox,oy,oz,tx,ty,tz,rocket)
+local function segment_geometry(ox,oy,oz,tx,ty,tz,profile)
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
  if not vector(origin) or not vector(target)then return nil end
  local length=distance(origin,target)
- if length<.000001 or length>4 or rocket and (length<1.45 or length>1.75)then return nil end
+ if length<.000001 or length>(profile=='glide' and 7.125 or 4) or
+  profile=='rocket' and (length<1.45 or length>1.75)then return nil end
  return origin,target,length
 end
 local function continuation_error(trajectory,profile,segment,origin)
@@ -765,13 +789,17 @@ local function projectile_trace(replies,run,sequence,id,segment,ox,oy,oz,tx,ty,t
  local request={sequence,'projectile_trace',id,segment,ox,oy,oz,tx,ty,tz,profile,mx,my,mz,retired,replies=replies}
  local p,t=projectile_request(run,request);if not p then return t=='duplicate',t end
  local level,rocket=PIERCE_LEVEL[profile],profile=='rocket'
- if profile~=nil and not rocket and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
+ if profile~=nil and not rocket and profile~='glide' and not level and not THROW_SPEED[profile]then return projectile_reject(p,request,'invalid_profile')end
  if rocket and p.blasts[id]then return projectile_reject(p,request,'explosion_reused')end
- if mx~=nil or my~=nil or mz~=nil then
+ if profile=='glide' and segment==1 then
+  if not finite(mx) or not finite(my) or not finite(mz) or mx*mx+my*my+mz*mz>16.000001 then
+   return projectile_reject(p,request,'invalid_motion')
+  end
+ elseif mx~=nil or my~=nil or mz~=nil then
   if not THROW_SPEED[profile] or segment~=1 or not finite(mx) or not finite(my) or not finite(mz) or
    mx*mx+my*my>.160000001 or math.abs(mz)>.65 then return projectile_reject(p,request,'invalid_motion')end
  end
- local origin,target,length=segment_geometry(ox,oy,oz,tx,ty,tz,rocket)
+ local origin,target,length=segment_geometry(ox,oy,oz,tx,ty,tz,profile)
  if not origin then return projectile_reject(p,request,'invalid_segment')end
  local direction={x=(tx-ox)/length,y=(ty-oy)/length,z=(tz-oz)/length}
  if retired~=nil and not retire_flights(p,id,segment,retired)then return projectile_reject(p,request,'invalid_retirement')end
@@ -791,7 +819,7 @@ local function projectile_trace(replies,run,sequence,id,segment,ox,oy,oz,tx,ty,t
   if active>=16 then return projectile_reject(p,request,'projectile_capacity')end
   local ok,view=pcall(function()return MineCome.GameplayMovementCombatView(run)end)
   if not ok or type(view)~='table' or view.entity~=p.player or view.id~=p.player_id or not vector(view.origin) or not vector(view.direction) or
-   distance(origin,view.origin)>.6 or math.abs(view.direction.x^2+view.direction.y^2+view.direction.z^2-1)>.02 or
+   not launch_origin(view,origin,profile,mx,my,mz) or math.abs(view.direction.x^2+view.direction.y^2+view.direction.z^2-1)>.02 or
    not launch_matches(view.direction,direction,profile,origin,target,mx,my,mz)then return projectile_reject(p,request,'launch_changed')end
   trajectory={started=t,segment=0,distance=0,profile=profile};p.projectiles[id]=trajectory;p.projectile_count=p.projectile_count+1
  end
@@ -828,7 +856,7 @@ local function projectile_trace(replies,run,sequence,id,segment,ox,oy,oz,tx,ty,t
   local found=actor_token(p,current,ended)
   if not found then return projectile_reject(p,request,'actor_capacity')end
   current.token=found
-  if profile then projectile_close(p,id)
+  if profile and profile~='glide'then projectile_close(p,id)
   else trajectory.collision={time=ended,actor=current,point=nearest.point,normal=nearest.normal,origin=copy(origin),direction=direction,length=length}end
   return projectile_reply(p,request,'actor','',nearest.point,nearest.normal,current)
  end
@@ -953,8 +981,8 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  projectile_close(p,id) -- Consume before any native damage setter, including errors.
  p.rockets[id]=nil -- A rocket can only damage through its separate blast grant.
  if trajectory and PIERCE_LEVEL[trajectory.profile]then return pierce_impact(p,request,t,trajectory)end
- if trajectory and trajectory.profile then return projectile_reply(p,request,'rejected','trace_only')end
- if profile~=nil or request[8]>3 or request[9]~=nil or request[10]~=nil or request[11]~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
+ if trajectory and trajectory.profile and trajectory.profile~='glide'then return projectile_reply(p,request,'rejected','trace_only')end
+ if profile~=(trajectory and trajectory.profile) or request[8]>3 or request[9]~=nil or request[10]~=nil or request[11]~=nil then return projectile_reply(p,request,'rejected','invalid_impact')end
  if not integer(actor_token,1,MAX_ACTOR_TOKEN) or not finite(fraction) or fraction<=0 or fraction>50 then return projectile_reply(p,request,'rejected','invalid_damage')end
  if not trajectory or trajectory.segment~=segment or not collision or collision.actor.token~=actor_token or t-collision.time>FRESH then return projectile_reply(p,request,'rejected','stale_impact')end
  local current=current_actor(collision.actor)

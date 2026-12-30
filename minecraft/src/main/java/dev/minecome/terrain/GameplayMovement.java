@@ -77,6 +77,7 @@ public final class GameplayMovement {
     private Observation lastAirbornePose;
     private volatile int earlyGroundCorrections;
     private final GameplayWalkRelay walkRelay=new GameplayWalkRelay();
+    private final GameplayGlideRelay glideRelay=new GameplayGlideRelay();
     private final boolean acceptedSteps;
     private volatile boolean aerialConfirmed;
     private GameplayBoundary.Motion startFrom;
@@ -641,21 +642,38 @@ public final class GameplayMovement {
         if(o!=null){clientWalk=Math.max(clientWalk,Math.hypot(current.x()-anchor.x(),current.z()-anchor.z()));serverWalk=Math.max(serverWalk,Math.hypot(o.motion().x()-anchor.x(),o.motion().z()-anchor.z()));}
     }
     /** onPlayerMove TAIL already owns the accepted server coordinates. Send
-     * starts and permit one supported walking step between ordinary observations.
+     * supported walking starts, steps and checked glides between observations.
      * Lifecycle, checkpoints and collision ownership stay with END_SERVER_TICK. */
     public void acceptedMotion(ServerPlayerEntity p){
         var request=requestedStart.get();
         var walk=request==null?walkRelay.pending():null;
-        if((request==null&&walk==null)||!ready()||p==null||p!=serverPlayer||server==null||!server.isOnThread()||
+        if(!ready()||p==null||p!=serverPlayer||server==null||!server.isOnThread()||
            deathAnchor!=null||respawnStep!=null||travel!=null||serverAdmission!=null||failure.get()!=null)return;
         try{
+            boolean gliding=flight&&worldBlocks&&p.isFallFlying();
+            if(!gliding&&request==null&&walk==null)return;
             var previous=observation.get();
             long now=System.nanoTime(),utc=System.currentTimeMillis();
-            if(previous==null||previous.player()!=p||!previous.alive()||!previous.grounded()||previous.riptide()||p.isUsingRiptide()||
-               p.getWorld()!=serverWorld||!p.isAlive()||p.hasVehicle()||p.isSpectator()||p.isFallFlying()||p.getAbilities().flying||
+            if(previous==null||previous.player()!=p||!previous.alive()||(!gliding&&!previous.grounded())||previous.riptide()||p.isUsingRiptide()||
+               p.getWorld()!=serverWorld||!p.isAlive()||p.hasVehicle()||p.isSpectator()||(!gliding&&p.isFallFlying())||p.getAbilities().flying||
                server.getPlayerManager().getPlayer(playerId)!=p||!GroundCollision.matches(server.getOverworld(),serverSurface,true)||
                (now-born)/1_000<=lastPublishedMicros)return;
             var m=motion(p);
+            if(gliding){
+                // Same inspected ServerPlayNetworkHandler.onPlayerMove TAIL
+                // as GameplayAcceptedMoveMixin. Only the accepted entity has
+                // authority. An update to terrain, geometry or view must go
+                // through the regular end-of-tick gate first.
+                float eye=(float)(p.getEyeY()-p.getY());
+                if(!previous.gliding()||serverSurface!=committedSurface||blocks==null||!blocks.ready()||
+                        !glideRelay.accepts(now,p,serverSurface,m,eye))return;
+                var collision=collisionSnapshot();
+                if(closing||!glideRelay.matchesView(dev.minecome.hud.GameplaySession.requestedPerspective(),collision))return;
+                var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),false,
+                        false,false,p.fallDistance,true,true,false,false,false,false,eye);
+                publish(o,PoseTiming.GLIDE,collision);
+                return;
+            }
             if(!serverSurface.containsFeet(m.x(),m.z(),.31))return;
             if(request!=null){
                 if(!request.live(utc,now)||
@@ -755,13 +773,17 @@ public final class GameplayMovement {
         if(blocks==null)throw new IllegalStateException("WorldBlocks camera collision owner missing");
         return blocks.cameraCollision(server,(ServerPlayerEntity)serverPlayer);
     }
-    private enum PoseTiming { TICK, FIRST, WALK, SLOPE }
+    private enum PoseTiming { TICK, FIRST, WALK, SLOPE, GLIDE }
     private void publish(Observation o,PoseTiming timing,GameplayCameraCollision.Snapshot collision){
         boolean early=timing!=PoseTiming.TICK,firstStep=timing==PoseTiming.FIRST;
         int perspective=worldBlocks?dev.minecome.hud.GameplaySession.requestedPerspective():0;
         boolean level=worldBlocks&&o.alive()&&o.grounded()&&!o.flying()&&!o.falling()&&!o.gliding()&&!o.riptide()&&
             deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
         if(!early&&walkRelay.repeated(level,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision))return;
+        boolean glide=worldBlocks&&flight&&o.alive()&&o.gliding()&&!o.grounded()&&!o.flying()&&!o.falling()&&!o.riptide()&&
+                deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
+        if(timing==PoseTiming.GLIDE&&(!glide||!glideRelay.matchesView(perspective,collision)))return;
+        if(glide&&!early&&glideRelay.repeated(o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision))return;
         // The first accepted movement and an ordinary server sample can
         // share a millisecond. Keep measured microseconds in both paths.
         long micros=(o.at()-born)/1_000;
@@ -830,6 +852,7 @@ public final class GameplayMovement {
         if(trip!=null){
             if(arrival)arrivalSent=trip.epoch();else departureSent=trip.epoch();
         }
+        glideRelay.published(glide,timing==PoseTiming.GLIDE,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision);
         walkRelay.published(collision);
         if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep,timing==PoseTiming.SLOPE));
@@ -1076,6 +1099,7 @@ public final class GameplayMovement {
         j.addProperty("client_max_advance_ms",stepClock.maxLeadMs());
         j.addProperty("client_advance_pending",stepClock.paying());
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
+        glideRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
         j.addProperty("command_travels",commandTravels);j.addProperty("command_refusals",commandRefusals);

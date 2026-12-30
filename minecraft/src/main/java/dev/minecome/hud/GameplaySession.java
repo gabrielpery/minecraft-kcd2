@@ -178,7 +178,7 @@ public final class GameplaySession {
     private int renderedMiningStage=-1;
     private long miningFrames;
     private GameplayParticles.Counts renderedParticles=GameplayParticles.Counts.EMPTY;
-    private int renderedTnt;private long tntRenderFrames,blastParticleFrames,waterParticleFrames,fireworkParticleFrames;
+    private int renderedTnt;private long tntRenderFrames,hitParticleFrames,blastParticleFrames,waterParticleFrames,fireworkParticleFrames;
     private java.util.List<GameplayTntRenderer.Tnt> renderedTntDetails=java.util.List.of();
     private int renderedProjectiles;private long projectileRenderFrames;
     private java.util.List<GameplayProjectileRenderer.Projectile> renderedProjectileDetails=java.util.List.of();
@@ -1431,6 +1431,7 @@ public final class GameplaySession {
         if(s.renderedTnt>0)s.tntRenderFrames++;
         s.renderedParticles=result.particles();
         if(s.renderedParticles.blasts()>0)s.blastParticleFrames++;
+        if(s.renderedParticles.hits()>0)s.hitParticleFrames++;
         if(s.renderedParticles.water()>0)s.waterParticleFrames++;
         if(s.renderedParticles.fireworks()>0)s.fireworkParticleFrames++;
         if(s.renderedProjectiles>0)s.projectileRenderFrames++;
@@ -1771,6 +1772,7 @@ public final class GameplaySession {
         e.addProperty("mob_render_frames",mobRenderFrames);
         e.addProperty("cart_render_frames",cartRenderFrames);e.addProperty("boat_render_frames",boatRenderFrames);
         e.addProperty("tnt_render_frames",tntRenderFrames);e.addProperty("blast_particle_frames",blastParticleFrames);
+        e.addProperty("hit_particle_frames",hitParticleFrames);
         e.addProperty("water_particle_frames",waterParticleFrames);
         e.addProperty("firework_particle_frames",fireworkParticleFrames);
         e.addProperty("projectile_render_frames",projectileRenderFrames);

@@ -153,7 +153,7 @@ function New-GameplayCombatState($Identity,[string]$Directory,[long]$ExpiresUtcM
         -not(Test-GameplayCombatInteger $Identity.Pid 1 2147483647) -or $Identity.Start -isnot [string] -or $Identity.Start -cnotmatch '^[0-9]{16,20}$' -or $ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Combat identity/expiry invalid.'}
     [pscustomobject]@{Identity=$Identity;Directory=$Directory;SnapshotFile=(Join-Path $Directory 'combat.json');HostFile=(Join-Path $Directory 'host-combat.json');ExpiresUtcMs=$ExpiresUtcMs;StartedUtcMs=$now;Probe=$null;
         BeginSent=$false;Begin=$null;Terminal=$null;Failure=$null;Stopping=$false;LastSendUtcMs=0L;Sequence=0L;PublishedSequence=0L;LastSampleUtcMs=0L;SampleTimes=@{};Actors=@();Projectiles=(New-GameplayProjectilesState $Identity $Directory);Blasts=(New-GameplayBlastsState $Identity $Directory);Incoming=(New-GameplayIncomingState $Directory);
-        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;SwordMask=0;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;
+        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;SwordMask=0;HitMask=0;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;
         SweepHitCount=0L;SweepDamageCount=0L;SweepRejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true;
         BurnAck=0L;BurnSeen=0L;BurnCanonical='';PendingBurn=$null;PendingBurnSinceUtcMs=0L;BurnReceiptCanonical='';
         BurnCount=0L;BurnHitCount=0L;BurnDamageCount=0L;BurnRejectedCount=0L;BurnStaleCount=0L;RecentBurns=[Collections.Generic.Queue[object]]::new(32)}
@@ -204,6 +204,7 @@ function Write-GameplayCombatSnapshot($State,[long]$Now){
         seq=$State.PublishedSequence;utc_ms=$Now;actors=@($actors.Values|Sort-Object token);hurts=@($State.Incoming.Pending|ForEach-Object {$_.Hurt});hit_ack=$State.HitAck}
     if($State.BurnAck){$value['burn_ack']=$State.BurnAck}
     if($State.SwordMask){$value['sword_mask']=$State.SwordMask}
+    if($State.HitMask -ne $State.SwordMask){$value['hit_mask']=$State.HitMask}
     Write-GameplayCombatPacket $State $value $Now $false
     if($State.Incoming.Enabled -and !$value.hurts.Count){$State.Incoming.EmptyCombatPacket=$value}
 }
@@ -230,6 +231,8 @@ function Send-GameplayCombatPendingHurt($State,[long]$Now){
     if(!$prior -or !$i.UnpublishedHurt -or !$i.Pending.Count -or $prior.seq -ne $State.PublishedSequence -or
        $prior.hit_ack -ne $State.HitAck -or [long]$prior['burn_ack'] -ne $State.BurnAck -or
        [int]$prior['sword_mask'] -ne $State.SwordMask -or
+       ($prior.Contains('hit_mask') -and [int]$prior['hit_mask'] -ne $State.HitMask) -or
+       (!$prior.Contains('hit_mask') -and $State.SwordMask -ne $State.HitMask) -or
        $Now -lt $prior.utc_ms -or $Now-$prior.utc_ms -gt 200){return}
     foreach($pending in $i.Pending){
         if($pending.Hurt.source_utc_ms -gt $prior.utc_ms+50){return}
@@ -244,7 +247,7 @@ function Send-GameplayCombatPendingHurt($State,[long]$Now){
     Write-GameplayCombatPacket $State $prior $Now $true
     $i.Appends++
 }
-function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null,$SeparateBurn=$null){
+function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null,$SeparateBurn=$null,$SeparateGlide=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
     $run=$State.Identity.Run
     # Native archers retreat beyond 16m. Keep their exact generation observable
@@ -277,7 +280,7 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
         $h=$snapshot.hit
         if($h -and $h.seq -gt $State.HitAck -and !$State.PendingHit){
             $sample=$State.SampleTimes[[long]$h.source_seq]
-            if($null -eq $sample -or $Now-[long]$sample -gt 300){$State.HitAck=[long]$h.seq;$State.SwordMask=0;$State.RejectedCount++;$State.LastHit=[pscustomobject]@{seq=$h.seq;result='stale_source'} }
+            if($null -eq $sample -or $Now-[long]$sample -gt 300){$State.HitAck=[long]$h.seq;$State.SwordMask=0;$State.HitMask=0;$State.RejectedCount++;$State.LastHit=[pscustomobject]@{seq=$h.seq;result='stale_source'} }
             else{
                 $State.PendingHit=$h;$State.PendingSinceUtcMs=$Now
                 $values=@($h.seq,$h.token,$h.source_seq,$h.damage_fraction,$h.origin.x,$h.origin.y,$h.origin.z,$h.target.x,$h.target.y,$h.target.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
@@ -304,7 +307,7 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
         if($State.Sequence-$State.PublishedSequence -gt 3 -or ($State.LastSampleUtcMs -gt 0 -and $Now-$State.LastSampleUtcMs -gt 1500)){throw 'Native combat samples expired.'}
         $State.Sequence++;$State.LastSendUtcMs=$Now;$commands.Add("MineCome.GameplayCombatSample('$run',$($State.Sequence))")
     }
-    $projectileCommand=Get-GameplayCombatUrgentCommands $State $Now -SkipIncoming -SeparateVolley $SeparateVolley;if($projectileCommand){$commands.Add($projectileCommand)}
+    $projectileCommand=Get-GameplayCombatUrgentCommands $State $Now -SkipIncoming -SeparateVolley $SeparateVolley -SeparateGlide $SeparateGlide;if($projectileCommand){$commands.Add($projectileCommand)}
     return [string]::Join(';',$commands)
 }
 function Read-GameplayCombatGuest($State,[long]$Now){
@@ -347,7 +350,7 @@ function Read-GameplayCombatGuest($State,[long]$Now){
     if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit -and !$hasBurn){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
     return $snapshot
 }
-function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming,$SeparateVolley=$null){
+function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming,$SeparateVolley=$null,$SeparateGlide=$null){
     # Projectile flight waits for native collision, so it may use the existing
     # console owner's camera-ACK wait. Do not advance melee/sample cadence here.
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
@@ -364,6 +367,13 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
     $projectile=Get-GameplayProjectileCommands $State.Projectiles $Now
     if($projectile -and $SeparateVolley -is [ref] -and $State.Projectiles.Volley){
         $SeparateVolley.Value=$projectile;$projectile=''
+    }elseif($projectile -and $SeparateGlide -is [ref] -and !$State.Projectiles.Volley){
+        # Keep contact grants, later segments, and all other requests in
+        # their original order. Only the boosted first sweep carries motion.
+        $q=$State.Projectiles.Pending.request
+        if($q.operation -ceq 'trace' -and $q.segment -eq 1 -and $q.PSObject.Properties['profile'] -and $q.profile -ceq 'glide'){
+            $SeparateGlide.Value=$projectile;$projectile=''
+        }
     }
     if(!$blast -and !$projectile){return $applied}
     return (@($applied,$blast,$projectile)|Where-Object {$_}) -join ';'
@@ -373,13 +383,16 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
 function Receive-GameplayDirectCombatReply($Stream,[string]$Path,[bool]$Projectile){
     if($Stream.LogReplies -or (!$Stream.Pending -and !($Stream.Stopped -and $Stream.AbandonedRequest -and !$Stream.AbandonedReceipt))){return}
     $text=[MineCome.Probes.GameplayCameraReply]::Read($Path)
+    Complete-GameplayDirectCombatReply $Stream $text $Projectile
+}
+function Complete-GameplayDirectCombatReply($Stream,[string]$Text,[bool]$Projectile,[long]$Now=0){
     if(!$text -or $text.Equals($Stream.LastDirectText)){return}
     $receipt=[MineCome.Probes.GameplayCameraReply]::DecodeCombat($text)
     $expected=if($Stream.Pending){$Stream.Pending}else{$Stream.AbandonedRequest}
     if($receipt.seq -ne $expected.seq){throw 'Direct combat acknowledgement sequence differs.'}
-    $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    if($Projectile){Accept-GameplayProjectileReceipt $Stream $receipt $utc}
-    else{Accept-GameplayBlastReceipt $Stream $receipt $utc}
+    if(!$Now){$Now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+    if($Projectile){Accept-GameplayProjectileReceipt $Stream $receipt $Now}
+    else{Accept-GameplayBlastReceipt $Stream $receipt $Now}
     $Stream.LastDirectText=$text
     if(!$Stream.Stopped){$Stream.DirectReplies++}
 }
@@ -515,17 +528,19 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
             # receipt retires this hit, even when a secondary is unconfirmed.
             Assert-GameplayMeleeReceipt $State $Receipt
             $State.LastHit=$Receipt|ConvertTo-Json -Depth 5 -Compress|ConvertFrom-Json -Depth 5
-            # Bit zero represents the primary, then up to seven secondaries
-            # in their original order. Rejected or lethal hits cannot light a body.
-            $State.SwordMask=0
-            if($Receipt.result -ceq 'damaged' -and $State.PendingHit.weapon -clike 'minecraft:*_sword'){
-                if($Receipt.after -gt 0){$State.SwordMask=1}
+            # Only confirmed damage emits hit particles. Ignition also
+            # requires a sword and a living recipient. Bit 0 is the primary.
+            $State.SwordMask=0;$State.HitMask=0
+            if($Receipt.result -ceq 'damaged'){
+                $State.HitMask=1
+                $sword=$State.PendingHit.weapon -clike 'minecraft:*_sword'
+                if($sword -and $Receipt.after -gt 0){$State.SwordMask=1}
                 if($Receipt.PSObject.Properties['sweep']){
                     for($i=0;$i -lt $Receipt.sweep.Count;$i++){
                         $child=$Receipt.sweep[$i]
-                        if($child.result -ceq 'damaged' -and $child.after -gt 0){
-                            $State.SwordMask=$State.SwordMask -bor (2 -shl $i)
-                        }
+                        if($child.result -cne 'damaged'){continue}
+                        $State.HitMask=$State.HitMask -bor (2 -shl $i)
+                        if($sword -and $child.after -gt 0){$State.SwordMask=$State.SwordMask -bor (2 -shl $i)}
                     }
                 }
             }

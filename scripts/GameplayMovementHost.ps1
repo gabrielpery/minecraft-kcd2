@@ -487,13 +487,13 @@ function Get-GameplayMovementWorker {
         $recentPoses=[Collections.Generic.Queue[object]]::new(12)
         $lastMount=$null
         $sequence=0L;$source=-1.0;$viewSequence=0L;$views=0L;$poses=0L;$lastPoseUtc=0L;$lastPoseAt=0.0;$failure=$null;$started=$false;$stage='starting'
-        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false;RecheckStride=$false
+        $wire=@{RequestCount=0L;MaxRequestPathLength=0;LastDispatch=$null;RequestedUtc=$null;DispatchCancelled=$false;RecheckInput=$false;LastFlightRecheck=0L
                 HttpEndUtc=0L;LastViewAt=-1000.0;ViewHttpCompletedUtc=0L;ViewHttpElapsedMs=0.0;Timing=$null}
         $viewTiming=[ordered]@{Count=0L;MaxDispatchMs=0.0;MaxAckAgeMs=0L;MaxPublicationMs=0L;Samples=[Collections.Generic.Queue[object]]::new()}
         $viewTiming.LastSkippedView=0L;$viewTiming.LastSkippedAgeMs=0L;$viewTiming.SkippedAfterTimeout=0L
         $viewTiming.DirectReplies=0L;$viewTiming.LogReplies=0L;$viewTiming.PreparedReplies=0L
         $viewTiming.AdvancedStepViews=0L;$viewTiming.PosesWithView=0L;$viewTiming.PosesJustBeforeView=0L;$viewTiming.UnpairedPoseRequests=0L;$viewTiming.ViewsDuringPose=0L
-        $viewTiming.UnpairedProjectileRequests=0L;$viewTiming.SplitVolleyRequests=0L
+        $viewTiming.UnpairedProjectileRequests=0L;$viewTiming.SplitVolleyRequests=0L;$viewTiming.LateProjectileRequests=0L
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $viewTiming.JoinedAfterReply=0L
         $cameraTiming=if($WorldBlocks){[MineCome.Probes.GameplayCameraTiming]::new()}
@@ -662,11 +662,23 @@ function Get-GameplayMovementWorker {
                     # encoded and checked. Yield at most once, before sending
                     # any bytes or changing the actual dispatch clock. Never
                     # defer a pose, another command or a pending response.
+                    # The server can finish a bow release during the pose pass.
+                    # Rebuild an unsent camera once to carry the new request.
+                    # A hint never consumes bytes or acknowledges a collision.
+                    if($ViewCall -and $Bodies.Count -eq 1 -and $requests.Count -eq 1 -and
+                       $directCombat -and $Exchange -and !$pendingViewRequest -and
+                       $viewTiming.DirectReplies -and $viewSequence -gt $wire.LastFlightRecheck -and
+                       !$CombatState.Projectiles.Pending -and $Exchange.HasProjectile()){
+                        $wire.LastFlightRecheck=$viewSequence
+                        $viewTiming.LateProjectileRequests++
+                        $wire.RecheckInput=$true
+                        return
+                    }
                     if($ViewCall -and $Bodies.Count -eq 1 -and $requests.Count -eq 1 -and
                        $stepCadence -and $poseSignal -and !$pendingViewRequest -and
                        $viewTiming.DirectReplies -and $sampleAt-$previousViewAt -ge 20 -and
                        $poseSignal.TryRecheck($viewSequence)){
-                        $wire.RecheckStride=$true
+                        $wire.RecheckInput=$true
                         return
                     }
                 }
@@ -921,7 +933,7 @@ function Get-GameplayMovementWorker {
             # sample, volley, pose and view can then share the 2000-byte URL.
             # Compound commands and legacy sessions retain the inline guard.
             if($viewTiming.DirectReplies -and !$viewTiming.LogReplies -and
-               $Call -cmatch '\AMineCome\.Gameplay(?:Movement(?:Pose|Sample)|ProjectileVolley)\([^;()\r\n]*\)\z'){
+               $Call -cmatch '\AMineCome\.Gameplay(?:Movement(?:Pose|Sample)|Projectile(?:Volley|Trace))\([^;()\r\n]*\)\z'){
                 return "MineCome.GameplayMovementCheck('$run',$Call)"
             }
             "local ok,why=$Call;if ok==false then if type(why)~='string' or not why:match('^[a-z_]+$') then why='invalid_reason' end;System.LogAlways('[MineComeGameplayMovement] {`"schema`":1,`"run`":`"$run`",`"event`":`"rejected`",`"result`":`"'..why..'`"}') end"
@@ -1051,7 +1063,10 @@ function Get-GameplayMovementWorker {
                 Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)'$extraChannel)")
                 try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}
                 catch{$staged.Signal=$null} # File notifications are optional.
-                try{$poseSignal=[MineCome.Probes.GameplayPoseSignal]::new($run,$cancelWait)}
+                try{
+                    $notify=if($Exchange -and $directCombat){$Exchange.ProjectileReady}else{$null}
+                    $poseSignal=[MineCome.Probes.GameplayPoseSignal]::new($run,$cancelWait,$notify)
+                }
                 catch{$poseSignal=$null}
             }
             if($HideNativeVitals){
@@ -1103,9 +1118,13 @@ function Get-GameplayMovementWorker {
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
                 # any pose carrying that same vanilla knockback is dispatched.
-                $combatCommand='';$volley='';$burn=''
+                $combatCommand='';$volley='';$burn='';$glideLaunch=''
                 if($CombatState){
-                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied -SeparateVolley ([ref]$volley) -SeparateBurn ([ref]$burn)
+                    # If the release and the latest glide arrive in the same
+                    # pass, let the native launch check see the actual feet
+                    # first. Never wait for a future pose or delay an impact.
+                    $glideRef=if($pose -and $Flight -and $pose.gliding){[ref]$glideLaunch}
+                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied -SeparateVolley ([ref]$volley) -SeparateBurn ([ref]$burn) -SeparateGlide $glideRef
                     $applied=Get-GameplayIncomingAppliedCommand $CombatState $utc;if($applied){$parts.Add((RejectWrapper $applied))}
                 }
                 if($WorldBlocks -and $pose){
@@ -1159,6 +1178,7 @@ function Get-GameplayMovementWorker {
                 if($pose){
                     $parts.Add((RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $WorldBlocks)))
                 }
+                if($glideLaunch){$parts.Add((RejectWrapper $glideLaunch))}
                 # A prefetched log line or direct timer reply can arrive while
                 # validating a stride. Check before another synchronous request.
                 if($pendingViewRequest -and -not $pendingViewRequest.Receipt -and
@@ -1234,10 +1254,10 @@ function Get-GameplayMovementWorker {
                         $startView,$pose.seq,$posePollUtc,$viewSequence)}
                     Send $parts.ToArray() $viewCall
                     if($wire.DispatchCancelled){break}
-                    if($wire.RecheckStride){
+                    if($wire.RecheckInput){
                         # The reserved query was never sent. Reuse its ID and
                         # resume the full validation path, including expiry.
-                        $wire.RecheckStride=$false;$wire.Timing=$null
+                        $wire.RecheckInput=$false;$wire.Timing=$null
                         $viewSequence--;$wire.LastViewAt=$previousViewAt
                         continue movementPass
                     }
@@ -1273,7 +1293,7 @@ function Get-GameplayMovementWorker {
                     if(-not $requestView){break}
                     # Flight must not wait for a camera ACK before asking native
                     # collision. Reuse this sole console owner and its identity
-                    # gate; reserve the full150ms HTTP timeout plus polling room
+                    # gate; reserve the full 150 ms HTTP timeout plus polling room
                     # inside the original camera deadline. This request also
                     # flushes pending native log lines. Never renew either UTC.
                     if($CombatState -and -not $Token.IsCancellationRequested -and $until-$stopwatch.Elapsed.TotalMilliseconds -ge 165){

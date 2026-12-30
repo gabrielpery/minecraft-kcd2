@@ -1,5 +1,101 @@
 # MineCome progress — 2026-12-30
 
+## Gliding shots and hit reactions
+
+Minecraft's bow adds the airborne shooter's velocity to the shot. A
+boosted shot could exceed the bridge's old 4 m range per tick and stop
+the whole session. The bridge now validates both velocities and checks
+the full path in KCD2. Only a verified gliding launch gets that range.
+An invalid segment retires one flight. It cannot authorize damage,
+shorten a ray, or leave a duplicate trident.
+
+**Source.** Pinned Yarn 1.21.1+build.3 bytecode in
+`runtime/evidence/airborne-combat-20261230-1646` confirms the inherited
+velocity in `ProjectileEntity` lines 345–364, the calls from `BowItem`
+126 and `TridentItem` 144, and the separate overload in `CrossbowItem`
+270. `ServerWorld` 1584–1606, `PersistentProjectileEntity` 246–249,
+`ArrowEntity` 121–159 and `SpectralArrowEntity` 46–70 support the
+same-tick continuation. The server resumes only a first arrow tick
+already stopped at the collision gate. A changed owner, age, position,
+velocity, world or segment prevents the continuation. Every collision
+still needs its own KCD2 receipt.
+
+**Hit feedback.** The existing KCD2 damage call already requested hit
+reactions. After confirmed health loss the bridge also restores the
+vanilla damage particles that the invisible combat target masked.
+`PlayerEntity.attack` lines 1246–1300 supply the damage threshold and
+particle count. Each victim gets its own check. No extra damage, forced
+knockdown or camera lock is added.
+
+The disposable target test compares head and chest positions relative
+to the actor's root against 16 idle samples. It uses the documented
+`GetBonePos` binding and the installed male skeleton. Native animation
+depends on actor state. In both games a diamond sword took health from
+100 to 65, a Harming arrow to 40 and a crossbow bolt to 50. Distinct
+motion first registered at 48, 42 and 43 ms respectively after damage.
+The Minecraft layer rendered three, six and five damage indicators
+respectively. Sweeping Edge and Piercing each hit two targets once.
+
+On a repeat bow run the target's head and chest moved beyond the
+idle threshold 48 ms after the health drop. The KCD2 window showed the
+recoil and a burst of six indicators. The separate shot into scenery
+first drew at 33.6 ms and passed 35 rest samples over 2.31 seconds.
+A Loyalty trident also hit the actor and then scenery in two throws,
+with the weapon returned and no duplicate drops.
+
+**Movement.** The server can forward an accepted glide ahead of its
+tick-end echo. The terrain reader looks farther along sustained travel.
+KCD2 now paces repeated or combined steps using only confirmed positions.
+The optional frame sampler reads the player and camera directly on the
+game thread. In separate connected runs on the same downhill route,
+stalled camera frames fell from five of 161 to zero of 195. On a route
+25 degrees south of east the count fell from 16 of 198 to
+two of 202, with a longest pause of 9.7 ms. Terrain, packet timing and
+the game frame rate still affect individual runs.
+
+On the route 25 degrees north of east, a packet flagged the player as
+falling without changing their feet. Letting the in-progress stride
+finish over that transition reduced four stalled frames out of 190
+(longest 32.6 ms) to zero out of 192 in the follow-up run. Horizontal
+speed still varied on uneven ground. None of these checks predicted
+movement past an accepted point.
+
+**Build and offline tests.** JDK 24 and Gradle offline passed 3,628
+combat, 56,042 movement, 152 world and 881 HUD checks. All 54
+Release CTest targets passed. The PowerShell checks covered 538
+projectile cases, 477 movement cases, 41 terrain cases, 20 hit
+verification cases, the combat channel and Windows shared memory
+with the Java guest. Offline interpolation tests used a measured
+8.75 mm scenery contact, where vanilla's 5 cm shaft adjustment can
+otherwise look like a backwards hop. Connected shots verified a
+stable landing. That exact near-contact case was replayed offline.
+
+**Standalone Minecraft.** A separate save and reopen test resumed an
+active Elytra glide with the same player and position, then landed
+and saved on the ground.
+
+**Connected tests on 30 December 2026.** In a clean Play instance the
+player spawned on the ground with empty inventory. Ordinary Play
+reopens the last world and can resume a saved glide. No default kit,
+staged flight or build is injected by the launcher.
+
+A Survival bow fired under rocket boost reached 4.62 m in one tick.
+KCD2 checked four segments, the arrow stuck in scenery, 13 intermediate
+samples rendered, and the player landed and walked again. The 62 flight
+steps were accepted without terrain, boundary or speed holds. The KCD2
+camera covered 46.6 m in the measured portion of the glide with no
+stalled frames out of 126. Repeated runs can still see variation.
+One earlier run hit a tools timeout after landing. The next runs
+finished normally. Timeouts still stop the session safely.
+
+A first boosted shot took 85.5 ms from scripted release to the first
+moving Minecraft draw before class preparation and 50.5 and 57.2 ms in
+two later runs. The corresponding Piercing runs went from 165.8 to
+122.2 to 84.2 ms. Once the native reply reached Minecraft, the last
+two Piercing runs took 41.5 and 0.38 ms respectively to use it. These
+are individual samples. They exclude physical input and presentation
+delay. The game threads and local tools requests still affect timing.
+
 ## Flame with Arrows of Harming
 
 A Flame I bow can now ignite a KCD2 target with a standard Arrow of

@@ -87,7 +87,7 @@ function New-GameplayTerrainHost {
         CacheFile=$CacheFile;AdmissionFile=$AdmissionFile;AckFile=$AckFile;ExpiresUtcMs=$ExpiresUtcMs;Probe=$probe;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
         SceneryFile=$sceneryFile;ScenerySamples=0L;SceneryRefusals=0L;SceneryRelay=$sceneryRelay;
         SceneryDrops=[pscustomobject]@{Inactive=0L;Invalid=0L;IO=0L;LastError=0};
-        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
+        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;GlideLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Get-GameplayTerrainInitialCoverage($State){
     $radius=if($State.PSObject.Properties['InitialTerrainRadius']){[int]$State.InitialTerrainRadius}else{0}
@@ -119,13 +119,30 @@ function Find-GameplayTerrainInitialFrontier($State){
     return $null
 }
 function Find-GameplayTerrainFrontier($State,$Pose){
-    if(-not $Pose){return $null};$old=$State.LastPose;$State.LastPose=$Pose
-    if(-not $old -or $Pose.seq -le $old.seq -or $Pose.utc_ms-$old.utc_ms -gt 500 -or $Pose.utc_ms -lt $old.utc_ms){return $null}
-    if($State.Pending -or $State.CapacityReached -or $State.Known.Count -ge 32768){return $null}
+    if(!$Pose){return $null}
+    $old=$State.LastPose
+    if($old -and $Pose.seq -le $old.seq){return $null}
+    $State.LastPose=$Pose
+    if(!$old -or $Pose.utc_ms-$old.utc_ms -gt 500 -or $Pose.utc_ms -lt $old.utc_ms){
+        $State.GlideLine=$null;return $null
+    }
+    $gliding=$Pose.PSObject.Properties['gliding'] -and $Pose.gliding
+    if(!$gliding){$State.GlideLine=$null}
+    if(($State.Pending -and !$gliding) -or $State.CapacityReached -or $State.Known.Count -ge 32768){return $null}
     $dx=[double]$Pose.position.x-$old.position.x;$dz=[double]$old.position.y-$Pose.position.y
     $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
     $ticks=[Math]::Max(1.,($Pose.utc_ms-$old.utc_ms)/50.)
-    $gliding=$Pose.PSObject.Properties['gliding'] -and $Pose.gliding
+    if($gliding){
+        # Retain a single heading for capture scheduling only. Never feed
+        # forecast coordinates into the movement, camera or admission paths.
+        if(!$old.PSObject.Properties['gliding'] -or !$old.gliding){$State.GlideLine=$null}
+        elseif([math]::Abs($dx) -gt .001 -or [math]::Abs($dz) -gt .001){
+            $State.GlideLine=@{X=$x;Z=$z;Dx=$dx;Dz=$dz;Ticks=$ticks;At=$Pose.utc_ms}
+        }elseif($State.GlideLine -and $Pose.utc_ms-$State.GlideLine.At -le 500){
+            $dx=$State.GlideLine.Dx;$dz=$State.GlideLine.Dz;$ticks=$State.GlideLine.Ticks
+        }else{$State.GlideLine=$null}
+        if($State.Pending){return $null}
+    }
     return [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$x,$z,$dx,$dz,$ticks,$gliding)
 }
 function Test-GameplayTerrainCell($State,[int]$X,[int]$Z){
@@ -182,11 +199,20 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     if($State.PSObject.Properties['SceneryRelay'] -and $State.SceneryRelay -and $State.SceneryRelay.Pending){
         Publish-GameplayTerrainScenery $State '' $Now -Retry
     }
-    if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State}
+    $admitted=$false
+    if($State.Pending -and $State.Pending.Tile){Read-GameplayTerrainAck $State;$admitted=!$State.Pending}
     # Lifecycle poses are frozen or intentionally relocated. Never treat
     # either as travel. Keep receiving the current request and heartbeats.
     $lifecycle=$null -ne $Pose -and $null -ne $Pose.PSObject.Properties['lifecycle']
-    $frontier=if($lifecycle){$State.LastPose=$null;$null}else{Find-GameplayTerrainFrontier $State $Pose}
+    $frontier=if($lifecycle){$State.LastPose=$null;$State.GlideLine=$null;$null}
+        elseif($Pose){Find-GameplayTerrainFrontier $State $Pose}
+        elseif($admitted -and $State.GlideLine -and $State.LastPose -and $Now-$State.LastPose.utc_ms -le 100 -and
+               $Now-$State.GlideLine.At -le 500){
+            # The receipt often lands between 20 Hz poses. Use that time to
+            # start the next tile, still requiring the preceding admission.
+            $v=$State.GlideLine
+            [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$v.X,$v.Z,$v.Dx,$v.Dz,$v.Ticks,$true)
+        }
     if(!$lifecycle -and -not $State.Pending -and (-not $State.PSObject.Properties['InitialCoverageComplete'] -or -not $State.InitialCoverageComplete)){
         $initial=Find-GameplayTerrainInitialFrontier $State;if($initial){$frontier=$initial}
     }
