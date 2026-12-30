@@ -92,8 +92,13 @@ final class GameplayPiercingTests {
         var last=results.set(level,outcome(76,false));
         reject(()->d.deliver(commit,parse(reply),105));
         var normal=results.set(0,outcome(1,true));reject(()->parse(reply));results.set(0,normal);results.set(level,last);
-        d.deliver(commit,parse(reply),105);d.removed(SHOT);
+        check(!d.continuationPending(commit),"Cannot prequeue another segment before confirmation");
+        d.deliver(commit,parse(reply),105);
+        check(d.continuationPending(commit)==(!wall&&!failed),"Only a clear, accepted hit can resume");
+        check(!d.continuationPending(q),"Earlier segment cannot act on the same UUID");
+        d.removed(SHOT);
         check(d.poll(SHOT,"impact",106).batch().failed()==failed,"Outcome remains after vanilla discard");
+        check(!d.continuationPending(commit),"Tick already consumed the continuation");
         reject(()->d.offer(impact(level,List.of(new Damage(1,6))),7));
         d.retire(SHOT);d.offer(new Request(0,0,"trace",NEXT,1,FROM,TO,0,0),8);
         check(d.next(107,9).retired().equals(wall||failed?List.of():List.of(SHOT)),"Only successful clear needs retirement");

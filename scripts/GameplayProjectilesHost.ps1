@@ -109,30 +109,71 @@ function Initialize-GameplayProjectileCodec([switch]$IncludeVolley) {
     $null=ConvertTo-GameplayProjectileCommand $codec $json 1000
     $wire=ConvertTo-GameplayProjectilePublication $codec $receipt 1020
     if(!$wire.Grantable -or $codec.TraceGrants.Count -or $codec.HostFile -or $codec.SnapshotFile){throw 'Projectile codec preflight failed.'}
+    Complete-GameplayProjectilePublication $codec $receipt 1020 $wire
+    $hit=$json|ConvertFrom-Json
+    $hit.seq=2;$hit.request.operation='impact';$hit.request.actor_token=1
+    $hit.request.damage_mc=5.;$hit.request.damage_fraction=.25
+    $null=ConvertTo-GameplayProjectileCommand $codec ($hit|ConvertTo-Json -Depth 6 -Compress) 1030
+    $receipt.event='projectile_impact';$receipt.seq=2;$receipt.result='damaged'
+    $receipt.before=20.;$receipt.after=15.;$receipt.actor.health=15.
+    $wire=ConvertTo-GameplayProjectilePublication $codec $receipt 1040
+    Complete-GameplayProjectilePublication $codec $receipt 1040 $wire
+    if($codec.Pending -or $codec.TraceGrants.Count -or $codec.Damaged -ne 1){throw 'Projectile impact preflight failed.'}
+    # The first Piercing hit also takes the batch path and must confirm
+    # damage before the next tick can travel. Bind both halves in memory
+    # during setup, separate from all live grants, files and transports.
+    $piercing=New-GameplayProjectileCodecState $id
+    $shot=$json|ConvertFrom-Json
+    $shot.request|Add-Member -NotePropertyName profile -NotePropertyValue 'pierce1'
+    $null=ConvertTo-GameplayProjectileCommand $piercing ($shot|ConvertTo-Json -Depth 6 -Compress) 1000
+    $through=$straight.Clone()
+    $through.contacts=@(@{actor=$contact.actor;contact=$contact.contact})
+    $row=$through|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+    $publication=ConvertTo-GameplayProjectilePublication $piercing $row 1020
+    Complete-GameplayProjectilePublication $piercing $row 1020 $publication
+    $shot.seq=2;$shot.request.operation='impact'
+    $shot.request|Add-Member -NotePropertyName targets -NotePropertyValue @(@{actor_token=1;damage_mc=5.;damage_fraction=.25})
+    $null=ConvertTo-GameplayProjectileCommand $piercing ($shot|ConvertTo-Json -Depth 6 -Compress) 1030
+    $impact=$straight.Clone();$impact.event='projectile_impact';$impact.seq=2;$impact.result='applied'
+    $impact.outcomes=@(@{actor_token=1;result='damaged';reason='';before=20.;after=15.})
+    $row=$impact|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+    $publication=ConvertTo-GameplayProjectilePublication $piercing $row 1040
+    Complete-GameplayProjectilePublication $piercing $row 1040 $publication
+    if($piercing.Pending -or $piercing.TraceGrants.Count -or $piercing.Damaged -ne 1 -or
+       $piercing.Trajectories[$request.projectile].Next -ne 2){throw 'Piercing codec preflight failed.'}
     if(!$IncludeVolley){return}
     # Prepare the batch decoder and atomic reply before any arrow is in
     # flight. This isolated sink has no mapping, console or file handles.
     $group=New-GameplayProjectileCodecState $id
-    $group.Exchange=[pscustomobject]@{Payload=$null}
+    $group.Exchange=[pscustomobject]@{Payload=$null;Next=1}
     $group.Exchange|Add-Member -MemberType ScriptMethod -Name PublishProjectile -Value {
         param([long]$number,[string]$body)
-        if($number -ne 1 -or $this.Payload){throw 'Duplicate volley preflight publication.'}
+        if($number -ne $this.Next -or $this.Payload){throw 'Duplicate volley preflight publication.'}
         $this.Payload=$body
+        $this.Next++
     }
-    $packets=foreach($i in 1..3){
-        $member=$json|ConvertFrom-Json
-        $member.seq=$i;$member.request.projectile=([string]$i)*32
-        $member
+    # Exercise both launch and continued flight. This also moves the
+    # first repeated-call compilation out of the first real volley.
+    foreach($segment in 1,2){
+        $group.Exchange.Payload=$null
+        $packets=foreach($i in 1..3){
+            $member=$json|ConvertFrom-Json
+            $member.seq=3*($segment-1)+$i;$member.request.projectile=([string]$i)*32
+            $member.request.segment=$segment
+            $member.request.from.y=3.*($segment-1);$member.request.to.y=3.*$segment
+            $member
+        }
+        $replies=foreach($packet in $packets){
+            $ray=$straight.Clone();$ray.seq=$packet.seq;$ray.projectile=$packet.request.projectile
+            $ray.segment=$segment;$ray.contact=$packet.request.to
+            $ray
+        }
+        $null=ConvertTo-GameplayVolleyCommand $group (ConvertTo-Json -InputObject $packets -Depth 5 -Compress) 1000
+        $envelope=@{schema=1;run=$id.Run;event='projectile_volley';seq=$packets[0].seq;replies=$replies}|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
+        Accept-GameplayProjectileReceipt $group $envelope 1020
+        if($group.Pending -or $group.Volley -or $group.TraceGrants.Count -or $group.Traces -ne 3*$segment -or
+            @(ConvertFrom-Json -InputObject $group.Exchange.Payload).Count -ne 3){throw 'Volley codec preflight failed.'}
     }
-    $replies=foreach($packet in $packets){
-        $ray=$straight.Clone();$ray.seq=$packet.seq;$ray.projectile=$packet.request.projectile
-        $ray
-    }
-    $null=ConvertTo-GameplayVolleyCommand $group (ConvertTo-Json -InputObject $packets -Depth 5 -Compress) 1000
-    $envelope=@{schema=1;run=$id.Run;event='projectile_volley';seq=1;replies=$replies}|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json
-    Accept-GameplayProjectileReceipt $group $envelope 1020
-    if($group.Pending -or $group.Volley -or $group.TraceGrants.Count -or $group.Traces -ne 3 -or
-        @(ConvertFrom-Json -InputObject $group.Exchange.Payload).Count -ne 3){throw 'Volley codec preflight failed.'}
 }
 function New-GameplayProjectilesState($Identity,[string]$Directory){
     $state=New-GameplayProjectileCodecState $Identity

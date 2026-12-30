@@ -47,6 +47,7 @@ function Assert-NativePiercingProof($Session,$Verification,$HostCombat,[string]$
  if($f.crossbow_bolts.Count -ne 1 -or $f.crossbow_bolts[0].pierce_level -ne 1 -or !$f.crossbow_bolts[0].collectible -or
     $p.crossbow_arrows -ne 1 -or $p.bow_arrows -ne 0 -or $p.piercing_arrows -ne 1 -or $p.piercing_hits -ne 2 -or
     $p.piercing_batches -ne 1 -or $p.piercing_continued -ne 1 -or $p.actor_hits -ne 2 -or $p.impacts -ne 2 -or
+    $p.piercing_completed_moves -ne 1 -or $p.rendered_intermediate_samples -lt 1 -or $p.rendered_landing_samples -lt 1 -or
     $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or !$p.cleanup_complete -or
     $native.Impacts -ne 1 -or $native.Actors -ne 2 -or $native.Damaged -ne 2 -or $native.Scenery -ne 1 -or
     $native.Rejected -ne 0 -or $native.Abandoned -ne 0 -or $native.Pending -or !$native.CleanupComplete){

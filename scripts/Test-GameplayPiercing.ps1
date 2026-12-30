@@ -27,6 +27,7 @@ Invoke-MineComeGameplayScenario -Phase piercing -JavaHome $JavaHome -ReceiverPat
     !$p.enabled -or !$p.cleanup_complete -or $p.pending -or $p.rejected -or $p.invalid_launches -or
     $p.crossbow_arrows -ne 3 -or $p.piercing_arrows -ne 3 -or $p.piercing_hits -ne 6 -or $p.piercing_batches -ne 4 -or
     $p.piercing_continued -ne 1 -or $p.traces -ne 4 -or $p.clear_segments -ne 3 -or $p.scenery_hits -ne 1 -or
+    $p.piercing_completed_moves -ne 1 -or $p.rendered_intermediate_samples -lt 1 -or $p.rendered_landing_samples -lt 1 -or
     $p.impacts -ne 6 -or $p.actor_hits -ne 6 -or $p.removed_on_stop -or $p.damage -le 0 -or $p.native_damage -le 0 -or
     $Blocks.places -ne 2 -or $Blocks.ground_places -ne 1 -or $Blocks.breaks -or $Blocks.owned_count -ne 2 -or
     !$bow.enabled -or $bow.crossbow_fires -ne 3 -or $bow.unsupported -or $bow.rejected -or $bow.projectiles_created_directly -or

@@ -75,6 +75,7 @@ public final class GameplayProjectiles {
     private volatile long outsideTerrainTridentSamples,outsideTerrainLoyaltySamples;
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
+    private volatile long piercingMoves,piercingWakeups,piercingAckWaits;
     private volatile double damage,minecraftDamage;private volatile String failure;
     public GameplayProjectiles(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone)throws IOException{
         this.combat=combat;this.identity=identity;this.worldId=save.id().toString();this.saveName=save.saveName();this.surface=surface;
@@ -101,6 +102,17 @@ public final class GameplayProjectiles {
                     t.isRemoved()||t.getOwner()!=owner;
         });
         if(dispatch.expired(System.nanoTime()))fail("Native projectile reply expired; no replay");
+        consumeImpacts();
+        tracks.values().removeIf(track->{
+            if(!track.arrow.isRemoved())return false;
+            dispatch.removed(track.id);
+            forgetPose(track);
+            return true;
+        });
+    }
+    // Called only by the integrated server, either at the normal tick
+    // boundary or after an exact, still-pending Piercing reply.
+    private void consumeImpacts(){
         for(var it=confirming.iterator();it.hasNext();){
             var track=it.next();
             var reply=dispatch.poll(track.id,"impact",System.currentTimeMillis());
@@ -116,11 +128,25 @@ public final class GameplayProjectiles {
             lastReply=lastImpact=reply;
             it.remove();
         }
-        tracks.values().removeIf(track->{
-            if(!track.arrow.isRemoved())return false;
-            dispatch.removed(track.id);
-            forgetPose(track);
-            return true;
+    }
+    private void deliver(GameplayProjectileProtocol.Request request,GameplayProjectileProtocol.Reply reply){
+        dispatch.deliver(request,reply,System.currentTimeMillis());
+        if(request.targets().isEmpty()||!dispatch.continuationPending(request))return;
+        var source=server;
+        if(source==null||closed)return;
+        // A hit can be acknowledged just after END_SERVER_TICK. Wake the
+        // server to submit the next collision check between ticks. No entity
+        // advances here. The ordinary tick still owns movement and is also
+        // the fallback if it consumes the reply first.
+        source.execute(()->{
+            try{
+                if(closed||!ready||this!=active||source!=server||!dispatch.continuationPending(request))return;
+                if(!source.isOnThread())throw new IllegalStateException("Projectile reply off server thread");
+                if(player==null||player.getWorld()!=source.getOverworld()||
+                        source.getPlayerManager().getPlayer(player.getUuid())!=player)return;
+                piercingWakeups++;
+                consumeImpacts();
+            }catch(Exception e){fail(e.toString());}
         });
     }
     private void completePiercing(Track t,GameplayProjectileProtocol.Reply reply){
@@ -405,7 +431,8 @@ public final class GameplayProjectiles {
             if(limited!=motion)arrow.setVelocity(limited);
             return false;
         }
-        if(track.finished||confirming.contains(track)&&track.piercing!=null)return true;
+        if(track.finished)return true;
+        if(track.piercing!=null&&confirming.contains(track)){piercingAckWaits++;return true;}
         if(track.parkedRocket)return false;
         if(!flightReady(track))return true;
         // A damaged trident cannot strike again. Native actor contact has
@@ -685,7 +712,9 @@ public final class GameplayProjectiles {
                 if(t.spent)s.releasedArrows++;
             }
             if(!inGround)t.nativeAnchor=false;
-            t.embedded=inGround;boolean confirmedClear=t.trace!=null&&t.trace.result().equals("clear");
+            t.embedded=inGround;
+            boolean confirmedClear=t.trace!=null&&t.trace.result().equals("clear");
+            boolean completedPiercingMove=false;
             if(t.trace!=null&&t.trace.result().equals("actor")&&!inGround&&arrow instanceof PersistentProjectileEntity){
                 // TridentEntity.onEntityHit sets dealtDamage even when damage
                 // is blocked. Vanilla prevents a second hit but keeps flying.
@@ -703,6 +732,14 @@ public final class GameplayProjectiles {
                     }else s.dispatch.finishActor(t.id);
                     // The next native sweep must wait for impact consumption.
                     if(!inGround&&!arrow.isRemoved()&&(!flight.hasDamage()||flight.refused()))s.rejectFlight(t);
+                    // The impact ACK gates the *next* ray. This tick already
+                    // traversed a native-clear segment. Preserve its exact
+                    // endpoint so the renderer has no gap before the next
+                    // confirmed move or attachment. Never infer a deflection.
+                    completedPiercingMove=confirmedClear&&flight.hasDamage()&&!flight.refused()&&
+                            !inGround&&!t.struck&&!t.finished&&!arrow.isRemoved()&&
+                            arrow.getPos().squaredDistanceTo(t.to)<=1e-12;
+                    if(completedPiercingMove)s.piercingMoves++;
                     confirmedClear=false;
                 }
                 flight.end();
@@ -711,7 +748,7 @@ public final class GameplayProjectiles {
             t.trace=null;
             if(confirmedClear&&(inGround||t.finished||arrow.isRemoved()||t.struck))
                 s.dispatch.retire(t.id);
-            if(confirmedClear&&!inGround&&!t.finished&&!arrow.isRemoved()){
+            if((confirmedClear||completedPiercingMove)&&!inGround&&!t.finished&&!arrow.isRemoved()){
                 t.confirmed.add(new GameplayProjectileInterpolation.Sample(t.segment,System.nanoTime(),presentationPoint(arrow.getPos())));
                 if(t.confirmed.size()>8)t.confirmed.removeFirst();
             }
@@ -781,7 +818,7 @@ public final class GameplayProjectiles {
             dispatch.deliverFlight(requests,replies,System.currentTimeMillis());
         }else{
             var reply=GameplayProjectileProtocol.parse(text,identity,worldId,surface);
-            dispatch.deliver(first,reply,System.currentTimeMillis());
+            deliver(first,reply);
         }
     }
     void filesStep(dev.minecome.hud.GameplayHostWake wake,GameplayExchange flight)throws IOException,InterruptedException{
@@ -806,7 +843,7 @@ public final class GameplayProjectiles {
         var reply=GameplayProjectileProtocol.parse(text,identity,worldId,surface);
         if(reply.seq()<readSequence||reply.seq()==readSequence&&!text.equals(readText)||reply.seq()>request.seq())throw new IOException("Projectile receipt replay/future");
         readText=text;readSequence=reply.seq();
-        if(reply.seq()==request.seq()&&!closed)dispatch.deliver(request,reply,System.currentTimeMillis());
+        if(reply.seq()==request.seq()&&!closed)deliver(request,reply);
     }
     void pollUntilCombatUpdate(dev.minecome.hud.GameplayHostWake wake,GameplayBlasts blasts,GameplayExchange flight)throws IOException,InterruptedException{
         long deadline=System.nanoTime()+20_000_000L;
@@ -855,6 +892,8 @@ public final class GameplayProjectiles {
         j.addProperty("released_arrows",releasedArrows);
         j.addProperty("piercing_arrows",piercingArrows);j.addProperty("piercing_hits",piercingHits);
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);
+        j.addProperty("piercing_completed_moves",piercingMoves);j.addProperty("piercing_wakeups",piercingWakeups);
+        j.addProperty("piercing_ack_wait_ticks",piercingAckWaits);
         j.addProperty("mapped_messages",flightMessages);j.addProperty("mapped_volleys",volleyMessages);
         j.addProperty("rendered_intermediate_samples",renderedIntermediateSamples);
         j.addProperty("outside_terrain_arrow_samples",outsideTerrainArrowSamples);

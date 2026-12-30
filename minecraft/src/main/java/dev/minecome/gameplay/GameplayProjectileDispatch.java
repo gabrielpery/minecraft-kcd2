@@ -188,6 +188,13 @@ final class GameplayProjectileDispatch {
         else if(more||!waiting.isEmpty()||!impacts.isEmpty())pipelined++;
     }
 
+    // Request identity, not just its UUID, distinguishes this acknowledged
+    // hit from later segments, respawns, and already consumed replies.
+    synchronized boolean continuationPending(Request request){
+        var slot=slots.get(request.projectile());
+        return !stopped&&slot!=null&&slot.request==request&&slot.advanceOnImpact&&
+                slot.reply!=null&&slot.reply.batch()!=null&&!slot.reply.batch().failed();
+    }
     synchronized Reply poll(String id,String operation,long utc){
         var slot=slots.get(id);
         if(slot==null||!slot.request.operation().equals(operation))return null;

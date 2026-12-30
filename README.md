@@ -175,8 +175,10 @@ Arrows test their actual flight segments against KCD2 scenery
 and NPCs, stop at scenery, and transfer Minecraft-calculated impact damage to
 native NPC health. Minecraft retains charge, ammunition, durability, embedded
 arrow pickup and rendering. Opening inventory or losing focus cancels
-an unfinished draw. Arrows now follow confirmed flight segments through
-the last stretch into scenery. The [direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
+an unfinished draw. Arrows follow confirmed flight segments through NPCs
+and into scenery. A [Piercing hit](docs/PROGRESS.md#arrow-motion-after-a-hit)
+now keeps the part of the flight that crossed the target. The
+[direct reply path](docs/GAMEPLAY_SESSION.md#crossbow-rockets)
 has been tested with the bow and crossbow against KCD2 NPCs and scenery.
 Slow collision replies can still pause flight. Left-clicking clear air
 swings the main hand once.

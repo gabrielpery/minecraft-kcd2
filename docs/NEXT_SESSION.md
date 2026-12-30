@@ -7,6 +7,11 @@ is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Arrow motion](PROGRESS.md#arrow-motion-after-a-hit) now keeps the
+completed move through Piercing targets. Multishot passed without a
+mid-flight wait in the latest connected run. Slow initial replies can
+still hold launch. See `runtime/evidence/arrow-motion-20261230-1344/RESULTS.md`.
+
 [Riptide and input recovery](PROGRESS.md#riptide-and-input-recovery)
 passed against a live KCD2 NPC. A deliberate hitch after the walk
 expired both input leases. One pause and resume followed, then a clean

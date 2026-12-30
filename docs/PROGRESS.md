@@ -1,5 +1,37 @@
 # MineCome progress — 2026-12-30
 
+## Arrow motion after a hit
+
+A Piercing hit used to drop the completed movement sample while the
+bridge waited for damage confirmation. This could also invalidate the
+next landing path. The renderer keeps that endpoint only when Minecraft
+reaches the end of the checked segment. The next sweep still waits for
+KCD2 to acknowledge the impact. A matching reply can wake the integrated
+server before the next tick. The server owns the arrow and all movement.
+
+The host now exercises the impact, Piercing and second Multishot packets
+in memory during startup. Across six alternating fresh PowerShell
+processes per version, median setup rose from 229 to 322 ms. Median
+processing of the first two-target trace and impact fell from 46.3
+to 9.4 ms. Those figures exclude both games and transport.
+
+* Three real Minecraft shots against the test peer passed, including a
+  two-segment flight into a wall. The guest recorded a completed move
+  through the targets and three landing samples.
+* One live Piercing I shot hit two KCD2 NPCs, leaving 65 and 60 health.
+  The first reply took 58 ms. The shot waited one tick for the first
+  trace and one for damage confirmation. The remaining traces needed
+  no extra tick. The renderer counted 40 intermediate samples and three
+  at landing. All 15 direct replies arrived and both actors were removed.
+* The connected crossbow run had 64 traces. All three Multishot arrows
+  waited at launch, then landed within 990 ms without another wait.
+  A rocket damaged both NPCs in line. Both live runs passed inventory,
+  walking, cleanup and save. Timing varies with frame load. These
+  scripted checks do not measure perceived smoothness.
+
+Local measurements and run IDs are in
+`runtime/evidence/arrow-motion-20261230-1344/RESULTS.md`.
+
 ## Blast cover and paired firework damage
 
 One KCD2 character could shield another from crossbow rockets. Two

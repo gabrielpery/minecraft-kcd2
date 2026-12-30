@@ -3639,6 +3639,13 @@ stop the arrow even when it hits an entity in the same tick. Each NPC
 can be struck once per arrow. The native side rechecks the same actor,
 position and clear line of sight before applying each hit.
 
+The renderer keeps the endpoint of each move Minecraft completed along
+a clear segment. KCD2 confirms damage before the bridge requests another
+segment. A matching reply can wake the Minecraft server between ticks
+to start the next collision check. Position changes stay on the regular
+server tick. A late reply can still pause an arrow. See the
+[motion checks](PROGRESS.md#arrow-motion-after-a-hit).
+
 `Test-GameplayPiercing.ps1` checks three actual shots, including a two-tick
 flight and a working target block shielding a simulated NPC. The
 [connected check](PROGRESS.md#piercing-through-two-kcd2-npcs) uses
