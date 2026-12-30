@@ -1,5 +1,9 @@
 package dev.minecome.terrain.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import dev.minecome.gameplay.GameplayActorEntity;
+import net.minecraft.entity.projectile.ArrowEntity;
 import dev.minecome.gameplay.GameplayProjectiles;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
@@ -14,6 +18,15 @@ import org.spongepowered.asm.mixin.injection.callback.*;
 @Mixin(PersistentProjectileEntity.class)
 public abstract class GroundProjectileCollisionMixin {
     @Shadow protected boolean inGround;
+    // Yarn 1.21.1+build.3 PersistentProjectileEntity.onEntityHit calls
+    // Entity.damage at 301, then onHit at 400 on success. See the inspected
+    // bytecode in runtime/evidence/harming-20261230-1353.
+    @WrapMethod(method="onEntityHit")
+    private void minecome$arrowEffects(EntityHitResult hit,Operation<Void> original){
+        if(hit.getEntity() instanceof GameplayActorEntity actor&&(Object)this instanceof ArrowEntity arrow)
+            actor.duringArrow(arrow,()->original.call(hit));
+        else original.call(hit);
+    }
     @Inject(method="tick",at=@At("HEAD"),cancellable=true)
     private void minecome$awaitNativeSegment(CallbackInfo callback){if(GameplayProjectiles.beforeTick((PersistentProjectileEntity)(Object)this,inGround))callback.cancel();}
     @Inject(method="tick",at=@At("RETURN"))

@@ -76,6 +76,8 @@ public final class GameplayProjectiles {
     private volatile long rockets,rocketActorContacts,rocketSceneryContacts,rocketLocalContacts,parkedRockets;
     private volatile long piercingArrows,piercingBatches,piercingHits,piercingContinued;
     private volatile long piercingMoves,piercingWakeups,piercingAckWaits;
+    private volatile long harmingHits,harmingIncreases;
+    private volatile double harmingBonus;
     private volatile double damage,minecraftDamage;private volatile String failure;
     public GameplayProjectiles(GameplayCombat combat,HudInputProtocol.Identity identity,GameplayWorld save,GroundSurface surface,Path directory,boolean standalone)throws IOException{
         this.combat=combat;this.identity=identity;this.worldId=save.id().toString();this.saveName=save.saveName();this.surface=surface;
@@ -778,6 +780,11 @@ public final class GameplayProjectiles {
     public void applied(GameplayActorEntity target,DamageSource source,float amount){
         if(!accepts(target,source,amount))throw new IllegalStateException("Projectile damage escaped its native contact");
         var arrow=(PersistentProjectileEntity)source.getSource();var t=tracks.get(arrow.getUuid());t.applied=true;actorHits++;minecraftDamage+=amount;
+        var effect=target.harming();
+        if(effect!=null&&effect.evaluated()){
+            harmingHits++;
+            if(effect.bonus()>0){harmingIncreases++;harmingBonus+=effect.bonus();}
+        }
         if(t.piercing!=null){t.piercing.damage(target,amount);piercingHits++;return;}
         var request=new GameplayProjectileProtocol.Request(0,0,"impact",t.id,t.segment,nativePoint(t.from),nativePoint(t.to),target.token(),amount);
         dispatch.offer(request,System.nanoTime());
@@ -894,6 +901,8 @@ public final class GameplayProjectiles {
         j.addProperty("piercing_batches",piercingBatches);j.addProperty("piercing_continued",piercingContinued);
         j.addProperty("piercing_completed_moves",piercingMoves);j.addProperty("piercing_wakeups",piercingWakeups);
         j.addProperty("piercing_ack_wait_ticks",piercingAckWaits);
+        j.addProperty("harming_hits",harmingHits);j.addProperty("harming_increases",harmingIncreases);
+        j.addProperty("harming_bonus",harmingBonus);
         j.addProperty("mapped_messages",flightMessages);j.addProperty("mapped_volleys",volleyMessages);
         j.addProperty("rendered_intermediate_samples",renderedIntermediateSamples);
         j.addProperty("outside_terrain_arrow_samples",outsideTerrainArrowSamples);

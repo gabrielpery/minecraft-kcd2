@@ -7,6 +7,9 @@ import net.minecraft.client.render.entity.EntityRenderer;
 import net.minecraft.entity.*;
 import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.data.*;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.*;
@@ -34,6 +37,23 @@ public final class GameplayActorEntity extends LivingEntity {
             .dimensions(.6f,1.8f).disableSaving().disableSummon().maxTrackingRange(10).trackingTickInterval(1).build("minecome:host_actor");
     private static boolean registered;
     private DamageSink sink;
+    private GameplayHarming harming;
+    GameplayHarming harming(){return harming;}
+    public void duringArrow(ArrowEntity arrow,Runnable vanilla){
+        var hit=sink==null?null:GameplayHarming.begin(this,arrow);
+        if(hit==null){vanilla.run();return;}
+        if(harming!=null)throw new IllegalStateException("Nested Harming arrow");
+        harming=hit;
+        try{
+            vanilla.run();
+            hit.finish(this,sink);
+        }finally{harming=null;}
+    }
+    @Override public boolean addStatusEffect(StatusEffectInstance effect,Entity cause){
+        if(effect.getEffectType().equals(StatusEffects.INSTANT_DAMAGE))
+            return harming!=null&&harming.effect(this,effect,cause);
+        return super.addStatusEffect(effect,cause);
+    }
     private ServerPlayerEntity spinSource;
     private Vec3d spinStart;
     /** Marks just the nested vanilla attack call on the integrated server. */
@@ -67,15 +87,25 @@ public final class GameplayActorEntity extends LivingEntity {
     @Override protected EntityDimensions getBaseDimensions(EntityPose pose){return EntityDimensions.changing(dataTracker.get(WIDTH),dataTracker.get(HEIGHT));}
     @Override public boolean damage(DamageSource source,float amount){
         if(getWorld().isClient||sink==null)return false;
+        if(harming!=null){
+            if(!Float.isFinite(amount)||amount<=0||amount>1000)return false;
+            if(harming.updating())return harming.authorizeMagic(source)&&super.damage(source,amount);
+            if(!harming.authorizePhysical(source))return false;
+        }
         if(!Float.isFinite(amount)||amount<=0||amount>1000||!sink.accepts(this,source,amount)){sink.attempted(this,source,false);return false;}
-        boolean accepted=super.damage(source,amount);sink.attempted(this,source,accepted);return accepted;
+        boolean accepted=super.damage(source,amount);
+        if(harming!=null)harming.accepted(accepted);
+        sink.attempted(this,source,accepted);return accepted;
     }
     @Override protected void applyDamage(DamageSource source,float amount){
         // 1.21.1 applies armour/effects/absorption inside super.applyDamage.
         // Read its real health delta, then restore this unsaved adapter before
         // the outer vanilla damage() checks death. Host death owns removal.
         float before=getHealth();super.applyDamage(source,amount);float applied=before-getHealth();setHealth(before);
-        if(applied>0&&sink!=null)sink.applied(this,source,applied);
+        if(applied>0&&sink!=null){
+            if(harming!=null)harming.record(source,applied);
+            else sink.applied(this,source,applied);
+        }
     }
     @Override public void tick(){baseTick();setVelocity(Vec3d.ZERO);}
     @Override public void updateTrackedPositionAndAngles(double x,double y,double z,float yaw,float pitch,int steps){refreshPositionAndAngles(x,y,z,yaw,pitch);}

@@ -31,7 +31,7 @@ function Assert-NativePiercingProof($Session,$Verification,$HostCombat,[string]$
     $f.velocity_writes_used -or !$f.piercing_check -or !$f.projectile_check -or $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow'){
     throw 'Piercing proof does not belong to this isolated session.'
  }
- if(($f.commands -join '|') -cne 'gamemode survival|item replace entity @s hotbar.0 with minecraft:crossbow[minecraft:enchantments={levels:{"minecraft:piercing":1}}]|item replace entity @s hotbar.1 with minecraft:arrow 4' -or
+ if(($f.commands -join '|') -cne 'gamemode survival|item replace entity @s hotbar.0 with minecraft:crossbow[minecraft:enchantments={levels:{"minecraft:piercing":1}}]|item replace entity @s hotbar.1 with minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 4' -or
     ($f.points.stage -join '|') -cne 'before|crossbow_loaded|hit|inventory|after' -or
     !$f.crossbow_load_without_shot_verified -or !$f.crossbow_second_click_fire_verified -or !$f.draw_attack_suppressed -or
     !$f.native_projectile_scenery_verified -or $c.attacks_dispatched -or $c.outgoing_hits -or $c.incoming_hurts){
@@ -47,6 +47,7 @@ function Assert-NativePiercingProof($Session,$Verification,$HostCombat,[string]$
  if($f.crossbow_bolts.Count -ne 1 -or $f.crossbow_bolts[0].pierce_level -ne 1 -or !$f.crossbow_bolts[0].collectible -or
     $p.crossbow_arrows -ne 1 -or $p.bow_arrows -ne 0 -or $p.piercing_arrows -ne 1 -or $p.piercing_hits -ne 2 -or
     $p.piercing_batches -ne 1 -or $p.piercing_continued -ne 1 -or $p.actor_hits -ne 2 -or $p.impacts -ne 2 -or
+    $p.harming_hits -ne 2 -or $p.harming_increases -ne 2 -or $p.harming_bonus -lt 2 -or $p.harming_bonus -gt 10 -or
     $p.piercing_completed_moves -ne 1 -or $p.rendered_intermediate_samples -lt 1 -or $p.rendered_landing_samples -lt 1 -or
     $p.scenery_hits -ne 1 -or $p.rejected -ne 0 -or $p.pending -or !$p.cleanup_complete -or
     $native.Impacts -ne 1 -or $native.Actors -ne 2 -or $native.Damaged -ne 2 -or $native.Scenery -ne 1 -or
@@ -68,6 +69,7 @@ function Assert-NativePiercingProof($Session,$Verification,$HostCombat,[string]$
     $out=$impact.outcomes[$i];$row=$rows[$i]
     if($out.actor_token -ne $row.token -or $out.result -cne 'damaged' -or $out.reason -or
        $out.before -ne $row.before -or [Math]::Abs($out.after-$row.after) -gt .01 -or
+       [Math]::Abs(20*($out.before-$out.after)/$row.maximum-12) -gt .01 -or
        $out.after -le 0 -or $out.after -ge $out.before -or $row.maximum -lt $row.before){
        throw 'Native Piercing damage differs from the corresponding live actor snapshot.'
     }
@@ -361,6 +363,15 @@ elseif($ProjectileCheck){
   throw 'Expected one animated empty attack and no melee dispatch after NPC removal.'
  }
  if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
+ if(!$CrossbowCheck -and !$TridentCheck -and
+    ($p.bow_arrows -ne 2 -or $p.harming_hits -ne 1 -or $p.harming_increases -ne 1 -or $p.harming_bonus -le 0 -or
+     $p.harming_bonus -ge 12 -or [Math]::Abs($p.damage-12) -gt .001 -or
+     $f.commands[2] -cne 'item replace entity @s hotbar.1 with minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 4')){
+  throw 'Harming II bow damage or offhand scenery shot differs.'
+ }
+ if(($CrossbowCheck -or $TridentCheck) -and ($p.harming_hits -or $p.harming_increases -or $p.harming_bonus)){
+  throw 'A projectile without a Harming potion applied magic.'
+ }
  $expectedScenery=if($CrossbowCheck){4}else{1}
  if(-not $f.projectile_check -or -not $f.native_projectile_scenery_verified -or $p.impacts -ne 1 -or $p.scenery_hits -ne $expectedScenery -or $p.rejected -ne 0 -or $p.pending -or -not $p.cleanup_complete -or
   $native.Impacts -ne 1 -or $native.Scenery -ne $expectedScenery -or $native.Damaged -ne 1 -or $native.Rejected -ne 0 -or $native.Pending -or -not $native.CleanupComplete -or

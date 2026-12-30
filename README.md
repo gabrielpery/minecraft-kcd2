@@ -195,8 +195,13 @@ offhand loading, Multishot, flight and area damage. One
 [single-star shot](docs/PROGRESS.md#blast-cover-and-paired-firework-damage)
 damaged two KCD2 NPCs in a line. The farther NPC took less damage.
 Rocket Multishot was checked with simulated targets.
-Tipped and spectral arrows use the collision path, but their special
-effects are not transferred to KCD2 NPCs. In the [two-game check](docs/PROGRESS.md#multishot-and-hand-changes)
+
+[Arrows of Harming I and II](docs/GAMEPLAY_SESSION.md#arrows-of-harming)
+work with bows and crossbows against KCD2 characters. A weak draw can
+benefit more than a strong hit because Minecraft applies the hurt cooldown.
+Other tipped effects and spectral highlighting do not carry over to KCD2.
+
+In the [two-game check](docs/PROGRESS.md#multishot-and-hand-changes)
 an ordinary bolt damaged a KCD2 NPC. A Quick Charge III crossbow with
 Multishot I then sent three arrows into KCD2 scenery. All three landed
 before the inventory and walking checks.

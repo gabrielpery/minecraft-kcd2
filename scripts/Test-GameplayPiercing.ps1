@@ -14,7 +14,12 @@ Set-StrictMode -Version Latest
 $commands=@(
  $slot=0
  foreach($level in 1,4,2){
-  '/item replace entity @s hotbar.'+$slot+' with minecraft:crossbow[enchantments={levels:{"minecraft:piercing":'+$level+'}},charged_projectiles=[{id:"minecraft:arrow",count:1}]]'
+  $ammo=switch($slot){
+   1 {'{id:"minecraft:tipped_arrow",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:strong_harming"}}}'}
+   2 {'{id:"minecraft:tipped_arrow",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:harming"}}}'}
+   default {'{id:"minecraft:arrow",count:1}'}
+  }
+  '/item replace entity @s hotbar.'+$slot+' with minecraft:crossbow[enchantments={levels:{"minecraft:piercing":'+$level+'}},charged_projectiles=['+$ammo+']]'
   $slot++
  }
  '/item replace entity @s hotbar.3 with minecraft:stone'
@@ -35,6 +40,17 @@ Invoke-MineComeGameplayScenario -Phase piercing -JavaHome $JavaHome -ReceiverPat
   throw 'Piercing fixture did not deliver three vanilla arrows, four batches, six hits and two walls.'
  }
  $done=$Checks.wall;$proof=$done.peer
+ # Three Harming II contacts, each worth max(physical,12). The last
+ # shot has Harming I, which cannot improve a fresh 7..11 crossbow roll.
+ $ordinary=@($proof.segments[0].targets.damage_mc)
+ $strong=@($proof.segments[1].targets.damage_mc)+@($proof.segments[2].targets.damage_mc)
+ $weak=$proof.segments[3].targets[0].damage_mc
+ if($p.harming_hits -ne 4 -or $p.harming_increases -ne 3 -or $p.harming_bonus -lt 3 -or $p.harming_bonus -gt 15 -or
+    $ordinary.Count -ne 2 -or @($ordinary|Where-Object {$_ -lt 7 -or $_ -gt 11}).Count -or
+    $strong.Count -ne 3 -or @($strong|Where-Object {$_ -ne 12}).Count -or $weak -lt 7 -or $weak -gt 11 -or
+    [Math]::Abs($p.damage-(36+$weak+($ordinary|Measure-Object -Sum).Sum)) -gt .001){
+  throw 'Harming must use the vanilla cooldown, retain the ordinary hit and transfer each target once.'
+ }
  if(($Checks.PSObject.Properties.Name -join ',') -cne 'ready,limit,scenery,wall' -or
     $Checks.ready.loaded -ne 7 -or $Checks.limit.loaded -ne 6 -or $Checks.scenery.loaded -ne 4 -or $done.loaded -ne 0 -or
     $Checks.limit.arrow_x.Count -or $Checks.limit.peer.hits -ne 2 -or $Checks.scenery.arrow_x.Count -ne 1 -or

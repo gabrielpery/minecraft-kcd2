@@ -3654,6 +3654,21 @@ Survival arrow struck two KCD2 NPCs on the same tick before hitting
 scenery on a later tick. It used one arrow and one durability point.
 Levels II–IV still need live coverage.
 
+#### Arrows of Harming
+
+Place an Arrow of Harming in your offhand or keep only those arrows in
+your inventory. Fire a bow or load a crossbow as usual. In a world with
+commands enabled you can supply Harming II arrows with
+`/give @s minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 8`.
+
+A stronger initial hit leaves less for the potion to add. With the
+[connected bow check](PROGRESS.md#arrows-of-harming), a hit of 3 became
+12. A hit of 10 stayed at 10 in the Minecraft Harming I check. Each
+victim of a Piercing shot uses its own hurt cooldown. The standard
+one-tick effect runs during the hit so KCD2 can receive the total once.
+Custom mixtures, other effects and spectral outlines have no added
+effect on KCD2 characters.
+
 #### Crossbow checks
 
 Automatic crossbow acceptance passes a real KCD2 NPC hit (health 100→60 from
@@ -3731,9 +3746,8 @@ The queue carries 16 flight requests at once. The ordinary flight limits
 are 4 metres per segment, 64 metres of cumulative travel and 10 seconds.
 Crossbow rockets can travel up to 96 metres to accommodate flight duration III.
 Existing embedded arrows retain vanilla aging, save
-and pickup. Standard bow arrows are covered by live checks. Standard, spectral
-and tipped crossbow arrows share the collision path; spectral/tipped effects are
-not transferred to native NPCs.
+and pickup. Ordinary and tipped arrows share the same collision path.
+The [Harming effect](#arrows-of-harming) works on native NPCs.
 Incoming events keep their original source timestamps and identities through
 acknowledgement. Earlier checks measured roughly 0.6–1 s of incoming hit delay.
 The bridge preserves vanilla hurt cooldowns. Death/respawn discards old-life pending

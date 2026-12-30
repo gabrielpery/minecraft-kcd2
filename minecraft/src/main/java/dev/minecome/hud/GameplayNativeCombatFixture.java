@@ -51,6 +51,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private JsonArray piercingTargets=new JsonArray();
     private final boolean tridentCheck=Boolean.getBoolean("minecome.gameplayTridentCheck");
     private final boolean riptideCheck=Boolean.getBoolean("minecome.gameplayRiptideCheck");
+    private final boolean harmingAmmo=projectileCheck&&!tridentCheck&&!crossbowCheck;
     private final JsonObject spin=new JsonObject();
     private Vec3d spinStart,spinView;
     private double cameraTravel,bodyTravel;
@@ -115,7 +116,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     piercingCheck?"[minecraft:enchantments={levels:{\"minecraft:piercing\":1}}]":
                     tridentCheck?"[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]":""));
             if(riptideCheck)send(c,"weather rain 60");
-            if(projectileCheck&&!tridentCheck)send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");
+            if(projectileCheck&&!tridentCheck)send(c,"item replace entity @s hotbar.1 with "+
+                    (harmingAmmo?"minecraft:tipped_arrow[minecraft:potion_contents={potion:\"minecraft:strong_harming\"}] 4":"minecraft:arrow 4"));
             if(tridentCheck)send(c,"item replace entity @s hotbar.1 with minecraft:iron_sword");
             key(c,'1');next(1,now);return;
         }
@@ -137,7 +139,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 }else{
                     var actors=combat.knownActors();if(actors.size()!=1||actors.get(0).token()!=1)throw new IllegalStateException("Native combat fixture target is not isolated token1");
                     var target=aimedActor(c);if(target==null)return;targetToken=target.token();beforeHealth=target.health();maximum=target.maxHealth();
-                    if(beforeHealth<=maximum*(tridentCheck?.40:.35))throw new IllegalStateException("Fixture NPC cannot survive the test hit");
+                    if(beforeHealth<=maximum*(harmingAmmo?.60:tridentCheck?.40:.35))throw new IllegalStateException("Fixture NPC cannot survive the test hit");
                 }
                 if(!images.containsKey("before"))return;initialCombat=combat.evidence(c);point("before",c,s);
                 if(projectileCheck){bowPress(c);next(20,now);return;}
@@ -176,7 +178,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                         throw new IllegalStateException("Primary press interrupted draw or sent a melee attack");
                     drawAttackSuppressed=true;
                 }
-                if(s.useTicks()<(tridentCheck?12:25))return;
+                // A partial bow draw leaves enough room for Harming II to
+                // improve the hit. Keep the charged crossbow/throw timings.
+                if(s.useTicks()<(tridentCheck?12:usesCrossbow?25:8))return;
                 blocks.event(c,event(8,1));next(usesCrossbow?25:21,now);
             }
             case 25->{
@@ -196,6 +200,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var target=actor(targetToken);if(target==null||target.health()>=beforeHealth)return;
                 afterHealth=target.health();actualDamage=proof.get("damage").getAsDouble();
                 if(actualDamage<=0||actualDamage>20||Math.abs((beforeHealth-afterHealth)/maximum-actualDamage/20)>.02)throw new IllegalStateException("Native NPC health differs from vanilla projectile damage");
+                if(harmingAmmo&&(proof.get("harming_hits").getAsInt()!=1||proof.get("harming_increases").getAsInt()!=1||
+                        Math.abs(actualDamage-12)>.01))
+                    throw new IllegalStateException("Missing vanilla Harming II bow impact");
                 nativeHitVerified=durabilityVerified=true;if(crossbowCheck){if(s.charged())throw new IllegalStateException("Fired crossbow retained charged ammunition");crossbowSecondClickVerified=true;}if(!images.containsKey("hit"))return;point("hit",c,s);
                 // An injured NPC can move away. The host acknowledges its
                 // cleanup before creating the next independently owned actor.
@@ -611,6 +618,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             if(!server.isOnThread()||arrow.getOwner()!=server.getPlayerManager().getPlayer(playerId)||
                     !arrow.isCritical()||!Double.isFinite(speed)||speed<3||speed>3.3||bolts.size()>=(piercingCheck?1:5)||
                     arrow.getPierceLevel()!=(piercingCheck?1:0)||
+                    piercingCheck&&!arrow.getItemStack().isOf(Items.TIPPED_ARROW)||
                     bolts.stream().anyMatch(b->b.id().equals(arrow.getUuid()))){
                 failure.compareAndSet(null,"Unexpected owner, speed or duplicate crossbow bolt");return;
             }
@@ -745,6 +753,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(proof.get("impacts").getAsInt()!=2||s.arrows()!=3||!mainWeapon(c,s,1)||s.loadedRounds()!=0)return;
         if(!nativeHitVerified){
             if(bolts.size()!=1||!bolts.getFirst().collectible()||rocketShot!=null||
+                    proof.get("harming_hits").getAsInt()!=2||proof.get("harming_increases").getAsInt()!=2||
                     proof.get("piercing_batches").getAsInt()!=1||proof.get("piercing_hits").getAsInt()!=2)
                 throw new IllegalStateException("Did not observe two impacts from one Survival bolt");
             var victims=new JsonArray();double total=0;
@@ -760,6 +769,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                     throw new IllegalStateException("Piercing target identity or health changed");
                 double delta=(a.health()-current.health())/a.maxHealth()*20;total+=delta;
                 var row=new JsonObject();
+                if(Math.abs(delta-12)>.01)throw new IllegalStateException("Harming II did not use the victim's hurt cooldown");
                 row.addProperty("token",a.token());row.addProperty("entry",hit.entry());
                 row.addProperty("before",a.health());row.addProperty("after",current.health());row.addProperty("maximum",a.maxHealth());
                 victims.add(row);
@@ -784,7 +794,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private void owner(MinecraftClient c){if(!c.isOnThread()||c.world!=world||c.player!=player||c.getServer()!=server||!c.isIntegratedServerRunning())throw new IllegalStateException("Native combat owner changed");}
     private void observe(){if(!observing.compareAndSet(false,true))return;server.execute(()->{try{
         if(closed||finished)return;var p=server.getPlayerManager().getPlayer(playerId);if(!server.isOnThread()||p==null||p.getWorld()!=server.getOverworld()||!save.saveName().equals(server.getSaveProperties().getLevelName()))throw new IllegalStateException("Native combat server owner changed");
-        var held=p.getMainHandStack();observed.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),p.getInventory().count(Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),tridentCheck?stock(p):null,
+        var held=p.getMainHandStack();observed.set(new State(System.nanoTime(),server.getTicks(),p.getUuid(),p.getPos(),p.getVelocity(),p.interactionManager.getGameMode().getName(),Registries.ITEM.getId(held.getItem()).toString(),held.getDamage(),p.getInventory().count(harmingAmmo?Items.TIPPED_ARROW:Items.ARROW),p.isUsingItem(),p.getItemUseTime(),CrossbowItem.isCharged(held),tridentCheck?stock(p):null,
                 Registries.ITEM.getId(p.getOffHandStack().getItem()).toString(),
                 p.getOffHandStack().getDamage(),CrossbowItem.isCharged(p.getOffHandStack()),p.isUsingItem()&&p.getActiveHand()==Hand.OFF_HAND,
                 usesCrossbow?held.getOrDefault(DataComponentTypes.CHARGED_PROJECTILES,ChargedProjectilesComponent.DEFAULT).getProjectiles().size():0,

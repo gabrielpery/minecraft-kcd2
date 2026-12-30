@@ -26,8 +26,13 @@ final class GameplayPiercingFixture extends GameplayScenarioFixture<GameplayPier
             "item replace entity @s hotbar.3 with minecraft:stone",
             "item replace entity @s hotbar.4 with minecraft:target");
     private static String supply(int slot,int level){
+        String ammo=switch(slot){
+            case 1 -> "{id:\"minecraft:tipped_arrow\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:strong_harming\"}}}";
+            case 2 -> "{id:\"minecraft:tipped_arrow\",count:1,components:{\"minecraft:potion_contents\":{potion:\"minecraft:harming\"}}}";
+            default -> "{id:\"minecraft:arrow\",count:1}";
+        };
         return "item replace entity @s hotbar."+slot+" with minecraft:crossbow[enchantments={levels:{\"minecraft:piercing\":"+
-                level+"}},charged_projectiles=[{id:\"minecraft:arrow\",count:1}]]";
+                level+"}},charged_projectiles=["+ammo+"]]";
     }
     record Scene(int slot,int loaded,boolean supplied,boolean base,int power,List<Double> arrows){
         static Scene read(PlayerEntity p){

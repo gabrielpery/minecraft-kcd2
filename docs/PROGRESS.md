@@ -1,5 +1,32 @@
 # MineCome progress — 2026-12-30
 
+## Arrows of Harming
+
+A bow or crossbow can fire Harming I and II arrows at KCD2 NPCs.
+Minecraft's physical hit must succeed. For a standard Arrow of Harming,
+the proxy runs the one-tick Instant Damage effect while it can still
+identify that arrow, shooter and victim. This can bring the potion
+effect forward by one victim tick. Vanilla processes both damage calls
+and its hurt cooldown. KCD2 receives one measured health change for
+each confirmed victim. No other magic source gains permission to
+damage an NPC. Normal Minecraft targets use their original hit path.
+
+* Three Minecraft shots with scripted collision replies gave ordinary
+  hits of 10 and 8, three Harming II hits of 12 and a Harming I hit of
+  10. Two walls stopped arrows and the vanilla target block emitted power.
+* A partial bow draw dealt 3 physical and 9 additional damage in the
+  two-game check. One NPC went from 100 to 40. The offhand follow-up
+  landed in scenery without a second damage message.
+* One Survival Piercing I shot through two real KCD2 NPCs used one
+  tipped arrow and one durability point. Both went from 100 to 40.
+  The two physical rolls totalled 16 and Harming II added 8 across the
+  pair. The bolt reached scenery. Both tests passed inventory, walking,
+  save and cleanup. The Piercing test rejected 20 altered records.
+
+Other potion effects, custom mixtures and spectral outlines on KCD2
+actors remain outside this implementation. See the local
+`runtime/evidence/harming-20261230-1353/RESULTS.md` for the run IDs.
+
 ## Arrow motion after a hit
 
 A Piercing hit used to drop the completed movement sample while the
