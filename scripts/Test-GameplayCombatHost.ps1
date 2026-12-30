@@ -9,6 +9,112 @@ function Refuses([scriptblock]$action){$bad=$false;try{& $action|Out-Null}catch{
 $hit=[ordered]@{seq=1;token=1;damage_mc=2.;damage_fraction=.1;weapon='minecraft:iron_sword';source_seq=1;origin=@{x=0.;y=0.;z=1.6};target=@{x=0.;y=1.7;z=1.6}}
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;hurt_ack=0;hit=$hit}
 function Write-Snapshot($v){[IO.File]::WriteAllText($file,($v|ConvertTo-Json -Depth 8 -Compress))}
+function Test-CombatBurn{
+ $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
+ $packet|Add-Member -NotePropertyName burn -NotePropertyValue $null
+ Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}
+ $arrow='a'+'0123456789abcdef'*2
+ $sword=[pscustomobject]@{token=1;source='s10000000';remaining=140;damage_mc=1.;damage_fraction=.05}
+ $flame=[pscustomobject]@{token=10000000;source=$arrow;remaining=80;damage_mc=.625;damage_fraction=.03125}
+ $burn=[pscustomobject]@{seq=1;source_seq=1;rows=@($sword,$flame)};$packet.burn=$burn
+ $raw=$packet|ConvertTo-Json -Depth 8 -Compress
+ foreach($wrong in @($raw.Replace('"remaining":140','"remaining":140,"rema\u0069ning":140'),
+    $raw.Replace('"source_seq":1','"source_seq":1,"extra":1'),$raw.Replace('"source":"s10000000",',''),
+    $raw.Replace('"source":"s10000000"','"source":["s10000000"]'),$raw.Replace($id.Run,$id.Run+'\u0000'))){
+    Require (!$wrong.Equals($raw)) 'Burn substitution failed.'
+    Refuses {ConvertFrom-GameplayCombatSnapshot $wrong $id $now}
+ }
+ foreach($obj in $burn,$sword,$flame){
+    $limits=if($obj -eq $burn){@{seq=@(0,'1',1.5,10000001);source_seq=@($false,'1',0,10000001);
+       rows=@($null,$sword,@(),@($sword,$sword),(@($sword)*9))}}
+    elseif($obj -eq $sword){@{token=@(0,10000001,'1',1.1);source=@('s','s0','s01','s10000001','S1',"s1`n","s1'","s1;",1,$true);
+       remaining=@(0,19,21,160,20.1,'20');damage_mc=@(0,-1,'1',1.00000001,.5);damage_fraction=@(0,.04,.050000001,'0.05')}}
+    else{@{source=@($arrow.ToUpperInvariant(),$arrow.Substring(0,32),($arrow+'0'),('a'+('g'*32)));remaining=@(100,140)}}
+    foreach($key in $limits.Keys){
+       $old=$obj.$key
+       foreach($wrong in $limits[$key]){$obj.$key=$wrong;Write-Snapshot $packet;Refuses {Read-GameplayCombatSnapshot $file $id $now}}
+       $obj.$key=$old
+    }
+ }
+ $rows=@($sword,$flame)+@(2..7|ForEach-Object {[pscustomobject]@{token=$_;source='s1';remaining=20;damage_mc=.25;damage_fraction=.0125}})
+ $burn.rows=$rows;Write-Snapshot $packet
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ $s.BeginSent=$true;$s.Begin=[pscustomobject]@{result='ready'};$s.LastSendUtcMs=$now;$s.SampleTimes[1L]=$now
+ # A camera wait can observe the packet first. It must pin the request,
+ # without dispatching a setter or consuming its deadline.
+ $seen=Read-GameplayCombatGuest $s $now
+ Require ($seen.burn.rows.Count -eq 8 -and !$s.PendingBurn -and !$s.GuestIdle) 'Urgent poll dispatched or cached a burn as idle.'
+ $packet.seq=2;$sword.remaining=120;Write-Snapshot $packet;Refuses {Get-GameplayCombatCommands $s $now}
+ $sword.remaining=140;Write-Snapshot $packet
+ $expected="MineCome.GameplayCombatBurn('$($id.Run)',1,1,'1:s10000000:140:0.05;10000000:$($arrow):80:0.03125;2:s1:20:0.0125;3:s1:20:0.0125;4:s1:20:0.0125;5:s1:20:0.0125;6:s1:20:0.0125;7:s1:20:0.0125')"
+ $culture=[Globalization.CultureInfo]::CurrentCulture
+ try{
+    [Globalization.CultureInfo]::CurrentCulture=[Globalization.CultureInfo]::GetCultureInfo('de-DE')
+    $separate='';$primary=Get-GameplayCombatCommands $s $now -SeparateBurn ([ref]$separate)
+    Require ($separate.Equals($expected) -and $primary.Equals("MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,0,1.6,0,1.7,1.6)")) 'Burn packing changed order, numbers or melee.'
+ }finally{[Globalization.CultureInfo]::CurrentCulture=$culture}
+ Require ((Get-GameplayCombatCommands $s ($now+1)) -ceq '') 'Outstanding damage repeated.'
+ $packet.seq=3;$burn.seq=2;Write-Snapshot $packet;Refuses {Read-GameplayCombatGuest $s ($now+2)}
+ $burn.seq=1;$burn.rows=$rows[7..0];Write-Snapshot $packet;Refuses {Read-GameplayCombatGuest $s ($now+2)}
+ $burn.rows=$rows;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+3)) -ceq '' -and $s.PendingBurnSinceUtcMs -eq $now) 'Heartbeat retried or renewed a pending burn.'
+ $outcomes=foreach($item in $rows){[pscustomobject]@{token=$item.token;source=$item.source;remaining=$item.remaining;result='invalid_source';before=$null;after=$null}}
+ $outcomes[0].result='damaged';$outcomes[0].before=100.;$outcomes[0].after=95.
+ $outcomes[1].result='no_damage';$outcomes[1].before=95.;$outcomes[1].after=95.
+ $outcomes[2].result='damage_unconfirmed';$outcomes[2].before=80.
+ $outcomes[3].result='target_changed';$outcomes[4].result='stale_target'
+ $receipt=[pscustomobject]@{schema=1;run=$id.Run;event='burn';result='applied';active=$true;seq=1;hit_ack=0;rows=$outcomes;
+     timers_cancelled=$false;lock_policy_active=$true;lock_policy_restored=$false}
+ foreach($wrong in @($null,$outcomes[0],$outcomes[0..6],$outcomes[7..0],($outcomes[0..6]+@($outcomes[0])))){
+    $copy=$receipt.PSObject.Copy();$copy.rows=$wrong;Refuses {Accept-GameplayCombatReceipt $s $copy ($now+4)}
+ }
+ foreach($keys in @(@{seq='1'},@{seq=2},@{hit_ack=1},@{active=1},@{lock_policy_active=1},@{result='invalid_source'},@{run=('b'*32)})){
+    $copy=$receipt.PSObject.Copy();foreach($key in $keys.Keys){$copy.$key=$keys[$key]}
+    Refuses {Accept-GameplayCombatReceipt $s $copy ($now+4)}
+ }
+ foreach($keys in @(@{source='s2'},@{token='7'},@{remaining='20'},@{remaining=40},@{result='occluded'},@{before=0},@{after=0},
+    @{result='damage_unconfirmed';before=1000001},@{result='no_damage';before=2;after=1},@{result='damaged';before=3;after=3})){
+    $copy=$outcomes[7].PSObject.Copy();foreach($key in $keys.Keys){$copy.$key=$keys[$key]}
+    $receipt.rows=$outcomes[0..6]+@($copy);Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+4)}
+ }
+ $receipt.rows=$outcomes
+ Require ($s.PendingBurn -and !$s.BurnAck -and !$s.BurnHitCount -and !$s.RecentBurns.Count -and $s.PendingHit -and !$s.HitAck -and
+    (Get-GameplayCombatCommands $s ($now+5)) -ceq '') 'Malformed burn receipt partially committed or repeated a setter.'
+ Accept-GameplayCombatReceipt $s $receipt ($now+6)
+ Require ($s.BurnAck -eq 1 -and $s.PendingHit -and !$s.HitAck) 'Burn consumed independent melee.'
+ Accept-GameplayCombatReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='hit';result='damaged';active=$true;seq=1;hit_ack=1;before=95.;after=85.}) ($now+7)
+ Accept-GameplayCombatReceipt $s $receipt ($now+8)
+ $outcomes[0].after=94.;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+9)}
+ $summary=Get-GameplayCombatHostState $s
+ Require ($summary.Hits -eq 1 -and $summary.Damaged -eq 1 -and $summary.HitAck -eq 1 -and $summary.LastHit.after -eq 85. -and
+    $summary.BurnCount -eq 1 -and $summary.BurnHitCount -eq 8 -and $summary.BurnDamageCount -eq 1 -and $summary.BurnRejectedCount -eq 6 -and
+    !$summary.BurnPending -and $summary.RecentBurns.Count -eq 1 -and $summary.RecentBurns[0].rows[0].after -eq 95.) 'Burn receipt replay changed evidence or primary totals.'
+ $packet.seq=4;$packet.hit=$null;$sword.remaining=120;Write-Snapshot $packet;Refuses {Get-GameplayCombatCommands $s ($now+10)}
+ $sword.remaining=140;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+10)) -ceq '' -and !$s.GuestIdle) 'Already acknowledged burn was repeated or treated as idle.'
+ $burn.seq=3;Write-Snapshot $packet;Refuses {Get-GameplayCombatCommands $s ($now+11)}
+ $burn.seq=2;$burn.rows=@($flame);$packet.seq=5;Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*CombatBurn*' -and $s.BurnAck -eq 2 -and $s.BurnStaleCount -eq 1 -and !$s.PendingBurn) 'Stale fire sent native damage.'
+ Accept-GameplayCombatReceipt $s ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=1;actors=@();hit_ack=1}) ($now+302)
+ $published=Get-Content -LiteralPath $s.HostFile -Raw|ConvertFrom-Json
+ Require ($published.burn_ack -eq 2 -and $published.hit_ack -eq 1) 'Sample lost independent acknowledgements.'
+ $receipt.hit_ack=1;$receipt.rows=@($outcomes[1])
+ foreach($i in 3..35){
+    $packet.seq++;$burn.seq=$i;Write-Snapshot $packet
+    Require ((Get-GameplayCombatCommands $s ($now+303+$i)).Equals("MineCome.GameplayCombatBurn('$($id.Run)',$i,1,'10000000:$($arrow):80:0.03125')")) 'One-row burn command differs.'
+    $receipt.seq=$i;Accept-GameplayCombatReceipt $s $receipt ($now+304+$i)
+ }
+ $summary=Get-GameplayCombatHostState $s
+ Require ($summary.BurnCount -eq 34 -and $summary.RecentBurns.Count -eq 32 -and $summary.RecentBurns[0].seq -eq 4 -and
+    $summary.RecentBurns[-1].seq -eq 35 -and $summary.BurnStaleCount -eq 1) 'Native burn receipt history not bounded or ordered.'
+ $packet.seq++;$burn.seq=36;Write-Snapshot $packet
+ $null=Get-GameplayCombatCommands $s ($now+350)
+ $packet.seq++;$packet.PSObject.Properties.Remove('burn');Write-Snapshot $packet
+ Require ((Get-GameplayCombatCommands $s ($now+351)) -ceq '' -and $s.PendingBurn -and $s.GuestIdle) 'Missing burn field released a setter or disabled the idle cache.'
+ Refuses {Get-GameplayCombatCommands $s ($now+1851)}
+ $receipt.seq=36;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+1851)}
+ Require ($s.BurnAck -eq 35 -and $s.PendingBurn -and $s.PendingBurnSinceUtcMs -eq $now+350) 'Ambiguous burn retired or deadline changed.'
+}
 function Test-SwordSweep{
  $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
  $h=$packet.hit
@@ -103,6 +209,7 @@ function Test-SwordSweep{
  Require (!$s.HitAck -and $s.PendingHit -and !$s.SweepHitCount -and !$s.HitCount -and !$s.LastHit -and
      (Get-GameplayCombatCommands $s ($now+7)) -ceq '') 'Partial or ambiguous sweep acknowledged or retried.'
  Accept-GameplayCombatReceipt $s $receipt ($now+8)
+ Require ($s.SwordMask -eq 3) 'Only the primary and one confirmed secondary can ignite.'
  Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+9)}
  $rows[0].after=0.
  $summary=Get-GameplayCombatHostState $s
@@ -115,6 +222,7 @@ function Test-SwordSweep{
  Require ((Get-GameplayCombatCommands $s ($now+11)).EndsWith("'2:0.125')")) 'Single bystander lost.'
  $missing.seq=2;$missing.hit_ack=2;$missing.result='no_damage';$missing.after=100.
  Accept-GameplayCombatReceipt $s $missing ($now+12)
+ Require (!$s.SwordMask) 'An immune target cannot inherit an earlier ignition.'
  $packet.seq=4;$h.seq=3;$h.PSObject.Properties.Remove('sweep');$h.PSObject.Properties.Remove('sweep_feet');Write-Snapshot $packet
  Require ((Get-GameplayCombatCommands $s ($now+13)) -like '*CombatHit*') 'Plain hit after sweep missing.'
  $receipt.seq=3;$receipt.hit_ack=3;Refuses {Accept-GameplayCombatReceipt $s $receipt ($now+14)}
@@ -179,6 +287,7 @@ function Test-RiptideContact{
  Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*Hit*' -and $s.LastHit.result -ceq 'stale_source') 'Stale Riptide source applied damage.'
 }
 try{
+ Test-CombatBurn
  Test-SwordSweep
  Test-RiptideContact
  Assert-GameplayCombatKeys ([pscustomobject]@{b=1;a=2}) @('a','b')
@@ -230,6 +339,7 @@ try{
  $actor=[pscustomobject]@{token=1;x=0.;y=2.;z=0.;width=.6;height=1.8;health=100.;max_health=100.;alive=$true}
  Accept-GameplayCombatReceipt $state ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=1;actors=@($actor);hit_ack=0}) ($now+100)
  $published=Get-Content -LiteralPath $state.HostFile -Raw|ConvertFrom-Json;Require ($published.actors.Count -eq 1 -and $published.hurts.Count -eq 0) 'Native snapshot/unsupported hurt differs.'
+ Require (!$published.PSObject.Properties['burn_ack']) 'Pre-burn session changed legacy sample fields.'
  $valid.utc_ms=$now+101;Write-Snapshot $valid
  Require ((Get-GameplayCombatCommands $state ($now+101)).Equals("MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,0,1.6,0,1.7,1.6)")) 'Legacy melee command changed.'
  Require ((Get-GameplayCombatCommands $state ($now+102)) -eq '') 'Pending attack repeated.'
@@ -316,6 +426,7 @@ try{
  $early.BeginSent=$true;$early.Begin=$incoming.Begin;$early.Sequence=1;$early.PublishedSequence=1
  $early.LastSendUtcMs=$now+400;$early.LastSampleUtcMs=$now+415;$early.Actors=$incoming.Actors
  $early.Incoming.Enabled=$true;$early.Incoming.Begin=$incoming.Incoming.Begin;$early.Incoming.LastRotateUtcMs=$now+402
+ $early.BurnAck=1
  Write-GameplayCombatSnapshot $early ($now+415)
  $base=Get-Content -LiteralPath $early.HostFile -Raw|ConvertFrom-Json
  $p=$incoming.Incoming.Pending[0];$duplicate=$p.PSObject.Copy();$duplicate.Actor=$p.Actor.PSObject.Copy()
@@ -325,11 +436,14 @@ try{
  $early.Incoming.Pending[0]=$p;$early.HitAck=1
  Send-GameplayCombatPendingHurt $early ($now+440)
  Require ($early.Incoming.Appends -eq 0) 'Changed ACK qualified for fast delivery.'
- $early.HitAck=0
+ $early.HitAck=0;$early.BurnAck=2
+ Send-GameplayCombatPendingHurt $early ($now+440)
+ Require ($early.Incoming.Appends -eq 0 -and $early.Incoming.EmptyCombatPacket.burn_ack -eq 1) 'Hurt append changed or reused an obsolete burn ACK.'
+ $early.BurnAck=1
  Require ((Get-GameplayCombatCommands $early ($now+441)) -ceq '' -and $early.Incoming.Appends -eq 1 -and !$early.Incoming.UnpublishedHurt) 'Fresh hurt waited for a new sample.'
  $append=Get-Content -LiteralPath $early.HostFile -Raw|ConvertFrom-Json
  Require ($append.hurt_append -and $append.hurts.Count -eq 1 -and $append.hurts[0].source_utc_ms -eq $now+350 -and $append.utc_ms -eq $base.utc_ms -and $append.seq -eq $base.seq -and
-  $append.hit_ack -eq $base.hit_ack -and ($append.actors|ConvertTo-Json -Compress) -ceq ($base.actors|ConvertTo-Json -Compress)) 'Hurt append changed actor sample, ACK or native source time.'
+  $append.hit_ack -eq $base.hit_ack -and $append.burn_ack -eq $base.burn_ack -and ($append.actors|ConvertTo-Json -Compress) -ceq ($base.actors|ConvertTo-Json -Compress)) 'Hurt append changed actor sample, ACK or native source time.'
  Require (!$early.Incoming.EmptyCombatPacket -and $early.Incoming.DeliveryReceipts.Count -eq 1 -and (Get-GameplayCombatCommands $early ($now+442)) -ceq '') 'Repeated fast delivery on one actor sample.'
  Require ($incoming.Incoming.Appends -eq 0 -and $incoming.Incoming.UnpublishedHurt) 'Fixture state leaked across sessions.'
  # A recently published actor sample must not make an admitted hurt wait
@@ -397,7 +511,7 @@ try{
  Require ($history.Count -le 130 -and !$history[2] -and $history[321] -and $history[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Incoming history grew unbounded, dropped a current attacker or lost its GUID.'
  $route.Incoming.Identity=[pscustomobject]@{seq=321;actors=@([pscustomobject]@{token=321;name='Impostor';first_seen_ms=$clock})}
  Refuses {Bind-GameplayIncomingActors $route ([pscustomobject]@{seq=321})}
- 'PASS combat host strict identity, numeric bounds, ordered sword sweeps, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
+ 'PASS combat host strict identity, independent fire ticks, numeric bounds, ordered sword sweeps, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $resolved.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolved) -notlike 'minecome-combat-*'){throw 'Unexpected test cleanup directory.'}

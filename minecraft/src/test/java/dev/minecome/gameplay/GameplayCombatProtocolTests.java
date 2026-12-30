@@ -119,7 +119,8 @@ public final class GameplayCombatProtocolTests {
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW+51);reject(altered,"Future native damage source rejected");
         altered=valid.deepCopy();altered.getAsJsonArray("hurts").get(0).getAsJsonObject().addProperty("source_utc_ms",NOW-5000);check(parse(altered.toString()).hurts().getFirst().sourceUtc()==NOW-5000,"Parser retains pending source time; only first admission checks expiry");
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
-        swordSweeps();projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
+        swordSweeps();burnQueue();projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
+        checks+=GameplayIgnitionTests.run();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayProjectileDispatchTests.run();
         checks+=new GameplayPiercingTests(ID,WORLD,SURFACE).run();
@@ -127,11 +128,90 @@ public final class GameplayCombatProtocolTests {
         checks+=GameplayIncomingDamageTests.run();
         System.out.println("GameplayCombatProtocolTests: "+checks+" checks passed; no games");
     }
+    private static void burnQueue(){
+        var host=snapshot();
+        host.add("hurts",new JsonArray());
+        var one=parse(host.toString());
+        var sword=host.deepCopy();sword.addProperty("sword_mask",1);
+        reject(sword,"Sword mask without a hit");
+        sword.addProperty("hit_ack",1);
+        for(int bits=1;bits<=255;bits++){
+            sword.addProperty("sword_mask",bits);
+            var parsed=parse(sword.toString());
+            check(parsed.swordMask()==bits,"All primary and seven secondary burn masks survive transport");
+        }
+        var later=sword.deepCopy();later.addProperty("seq",2L);later.addProperty("sword_mask",3);
+        check(!parse(later.toString()).follows(parse(sword.toString())),"A newer actor sample cannot rewrite a sword result");
+        for(var bad:List.of("0","-1","true","1.0","null","\"1\"","256","1e0"))
+            reject(sword.toString().replace("\"sword_mask\":255","\"sword_mask\":"+bad),"Bad sword mask "+bad);
+        check(one.burnAck()==0,"No fire acknowledgement in legacy frames");
+        var twoPacket=host.deepCopy();twoPacket.addProperty("seq",2L);twoPacket.addProperty("burn_ack",1L);
+        var two=parse(twoPacket.toString());
+        check(two.follows(one)&&two.burnAck()==1,"Host retires one burn batch independently of melee");
+        var drop=host.deepCopy();drop.addProperty("seq",3L);
+        check(!parse(drop.toString()).follows(two),"Fire ACK cannot be lost after publication");
+        var same=snapshot();same.addProperty("hurt_append",true);
+        same.addProperty("burn_ack",1L);
+        check(!parse(same.toString()).follows(one),"Hurt append cannot retire a fire batch");
+        same.addProperty("seq",2L);
+        check(parse(same.toString()).follows(two),"Unchanged fire acknowledgement permits appended hurt");
+        for(var bad:List.of("0","-1","true","1.0","null","\"1\"","10000001","1e0"))
+            reject(twoPacket.toString().replace("\"burn_ack\":1","\"burn_ack\":"+bad),"Bad fire ACK "+bad);
+
+        String arrow="a"+"b".repeat(32);
+        for(String source:List.of("s0","s01","s10000001","1","",arrow+"a","x"+arrow,arrow.toUpperCase(java.util.Locale.ROOT))){
+            try{new GameplayBurnQueue.Tick(1,source,20,1f,99);throw new AssertionError("Forged fire source "+source);}
+            catch(IllegalArgumentException expected){checks++;}
+        }
+        for(int left:new int[]{-20,0,19,21,100,160}){
+            try{new GameplayBurnQueue.Tick(1,arrow,left,1f,99);throw new AssertionError("Bad Flame duration");}
+            catch(IllegalArgumentException expected){checks++;}
+        }
+        for(float amount:new float[]{-1,0,1.001f,Float.NaN,Float.POSITIVE_INFINITY}){
+            try{new GameplayBurnQueue.Tick(1,"s4",20,amount,99);throw new AssertionError("Boosted fire");}
+            catch(IllegalArgumentException expected){checks++;}
+        }
+
+        var burns=new GameplayBurnQueue();
+        var hit=new GameplayBurnQueue.Tick(1,"s4",140,1f,99);
+        burns.record(one,NOW,hit);burns.record(one,NOW,hit);
+        check(burns.busy()&&burns.pending()==null,"Held until end of tick");
+        check(burns.flush(one,NOW)&&burns.pending().ticks().equals(List.of(hit)),"One receipt per actor in a batch");
+        var original=burns.pending();
+        check(!original.json(false).getAsJsonArray("rows").get(0).getAsJsonObject().has("server_tick"),
+                "Local timing stays out of the wire payload");
+        burns.record(one,NOW+20,new GameplayBurnQueue.Tick(1,arrow,80,.5f,100));
+        check(!burns.flush(one,NOW+25)&&burns.pending()==original,"Later tick cannot replace an outstanding burn");
+        check(burns.flush(two,NOW+40)&&burns.pending().seq()==2&&burns.pending().sample()==1,"Use the original host sample");
+        burns.discardWaiting();
+        check(burns.pending().seq()==2,"Respawn cannot undo a transmitted packet");
+        var three=new GameplayCombatProtocol.Snapshot(3,NOW+41,two.actors(),List.of(),0,false,2,0);
+        check(!burns.flush(three,NOW+41)&&!burns.busy(),"ACK clears all work");
+        try{burns.flush(one,NOW+42);throw new AssertionError("Burn ACK rollback");}catch(IllegalStateException expected){checks++;}
+        try{new GameplayBurnQueue().flush(two,NOW+42);throw new AssertionError("Future burn ACK");}catch(IllegalStateException expected){checks++;}
+        burns.record(null,NOW,hit);burns.record(three,NOW+342,hit);
+        burns.record(three,NOW+43,new GameplayBurnQueue.Tick(2,arrow,20,1f,121));
+        burns.record(three,NOW+44,hit);burns.discardWaiting();
+        burns.record(three,NOW+44,hit);
+        check(!burns.flush(three,NOW+342)&&!burns.busy(),"An expired burn cannot move onto another host sample");
+        var proof=burns.evidence();
+        check(proof.get("ticks").getAsInt()==2&&proof.get("damage_mc").getAsDouble()==1.5&&
+                proof.get("dropped").getAsInt()==6&&proof.get("ack").getAsInt()==2,"Only submitted ticks count as sent");
+        var pair=host.deepCopy();
+        var actors=pair.getAsJsonArray("actors");
+        for(int token=2;token<=8;token++){
+            var actor=actors.get(0).getAsJsonObject().deepCopy();actor.addProperty("token",token);actors.add(actor);
+        }
+        var group=parse(pair.toString());var multi=new GameplayBurnQueue();
+        for(int token=1;token<=8;token++)multi.record(group,NOW,new GameplayBurnQueue.Tick(token,"s10000000",60,1f,150));
+        check(multi.flush(group,NOW)&&multi.pending().ticks().size()==8&&multi.pending().ticks().getLast().token()==8,
+                "Eight active burns travel in one ordered packet");
+    }
     private static void swordSweeps(){
         var actors=new ArrayList<GameplayCombatProtocol.Actor>();
         for(int token=1;token<=17;token++)
             actors.add(new GameplayCombatProtocol.Actor(token,120,2047,56,.6f,1.8f,token==2?0:100,100,token!=2));
-        var sample=new GameplayCombatProtocol.Snapshot(1,NOW,List.copyOf(actors),List.of(),0,false);
+        var sample=new GameplayCombatProtocol.Snapshot(1,NOW,List.copyOf(actors),List.of(),0,false,0,0);
         var sweep=new GameplaySweep(sample,1);
         java.util.function.Supplier<GameplaySweep.Result> forbidden=()->{throw new AssertionError("Unexpected secondary damage call");};
         for(int token:new int[]{1,2,18,0,-1,GameplayCombatProtocol.MAX_ACTOR_TOKEN+1})
@@ -196,6 +276,11 @@ public final class GameplayCombatProtocolTests {
                 publisher.publish(other,NOW+342,342_000_000L);
                 check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("hurt_ack").getAsLong()==3,"A blocked ACK retries before the heartbeat");
             }
+            var burn=other.deepCopy();burn.add("burn",hit);
+            check(publisher.publish(burn,NOW+360,460_000_000L)&&publisher.publish(burn,NOW+380,480_000_000L),
+                    "Pending burn remains at active cadence without melee");
+            check(publisher.publish(other,NOW+400,500_000_000L)&&!publisher.publish(other,NOW+420,520_000_000L),
+                    "Fire packet clears immediately, then returns to idle cadence");
         }finally{Files.deleteIfExists(temp);Files.deleteIfExists(file);Files.delete(dir);}
     }
     private static void projectileReplies(){

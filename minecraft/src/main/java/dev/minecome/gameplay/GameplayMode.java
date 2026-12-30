@@ -53,14 +53,17 @@ public final class GameplayMode {
     public static void requireExclusive(Properties properties){
         survivalStart(properties);
         var sweep=properties.getProperty("minecome.gameplaySweepCheck");
-        if(sweep!=null&&(!Set.of("plain","edge").contains(sweep)||
+        boolean flame=Boolean.parseBoolean(properties.getProperty("minecome.gameplayFlameCheck"));
+        if((sweep!=null||flame)&&(
+                sweep!=null&&(flame||!Set.of("plain","edge","fire").contains(sweep))||
+                Boolean.parseBoolean(properties.getProperty("minecome.gameplayProjectileCheck"))!=flame||
                 !Set.of("gameplay","gameplayCombat","gameplayCombatCheck","gameplayWorldBlocks").stream()
                         .allMatch(name->Boolean.parseBoolean(properties.getProperty("minecome."+name)))||
                 Set.of("gameplayStandalone","gameplayScriptedWorld","gameplayIncomingCombatCheck","gameplayTridentCheck",
-                        "gameplayRiptideCheck","gameplayProjectileCheck","gameplayCrossbowCheck","gameplayPiercingCheck").stream()
+                        "gameplayRiptideCheck","gameplayCrossbowCheck","gameplayPiercingCheck").stream()
                         .anyMatch(name->Boolean.parseBoolean(properties.getProperty("minecome."+name)))||
                 properties.containsKey("minecome.playLaunch")||properties.containsKey("minecome.gameplayFixture")))
-            throw new IllegalArgumentException("Sword sweeps require a separate connected melee check");
+            throw new IllegalArgumentException("Sword sweeps and Flame bows require separate connected combat checks");
         if(!Boolean.parseBoolean(properties.getProperty("minecome.gameplay","false")))return;
         if(Boolean.parseBoolean(properties.getProperty("minecome.gameplayBowFixture","false"))&&!bowFixtureEnabled(properties))
             throw new IllegalArgumentException("Experimental bow input requires the standalone WorldBlocks combat fixture");

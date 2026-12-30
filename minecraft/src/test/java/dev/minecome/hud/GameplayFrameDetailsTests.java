@@ -5,7 +5,8 @@ import java.lang.management.ManagementFactory;
 import java.util.*;
 
 final class GameplayFrameDetailsTests {
-    private static JsonObject scene(int n){
+    private static JsonObject scene(int n){return scene(n,false);}
+    private static JsonObject scene(int n,boolean flames){
         var m=new JsonObject();
         m.addProperty("state","hotbar");m.addProperty("screen",0);m.addProperty("screen_kind","none");
         m.addProperty("captured_utc_ms",1798403128625L);m.addProperty("selected_slot",1);
@@ -41,7 +42,7 @@ final class GameplayFrameDetailsTests {
             if(i<GameplayDroppedItemRenderer.MAX_ITEMS)items.add(new GameplayDroppedItemRenderer.Item(
                 new UUID(3,i),"minecraft:polished_blackstone_pressure_plate",64,x,y,z));
             if(i<GameplayProjectileRenderer.MAX_PROJECTILES)shots.add(new GameplayProjectileRenderer.Projectile(
-                new UUID(5,i),"minecraft:spectral_arrow",owner,x,y,z));
+                new UUID(5,i),"minecraft:spectral_arrow",owner,x,y,z,flames&&i%2==0));
             if(i<GameplayTntRenderer.MAX_TNT)primed.add(new GameplayTntRenderer.Tnt(new UUID(7,i),80,x,y,z));
         }
         m.addProperty("dropped_item_render_count",items.size());
@@ -59,8 +60,8 @@ final class GameplayFrameDetailsTests {
         check(value.readOnly()==m);
     }
     static void verify(){
-        for(int n:new int[]{0,1,15,16,31,32,33,64,256}){
-            var full=scene(n);
+        for(boolean flames:new boolean[]{false,true})for(int n:new int[]{0,1,15,16,31,32,33,64,256}){
+            var full=scene(n,flames);
             size(full);
             var length=full.toString().length();
             var camera=full.get("world_camera").toString();
@@ -72,13 +73,20 @@ final class GameplayFrameDetailsTests {
             check(tree.get("projectile_render_count").getAsInt()==Math.min(n,64));
             check(tree.getAsJsonArray("tnt").size()==Math.min(n,16));
             int kept=length>HudFrameMetadata.LIMIT?16:Math.min(n,32);
+            for(int i=0;i<kept;i++){
+                var shot=tree.getAsJsonArray("projectiles").get(i).getAsJsonObject();
+                check(shot.has("burning")==(flames&&i%2==0));
+                if(shot.has("burning"))check(shot.get("burning").getAsBoolean());
+            }
             for(String field:List.of("projectiles","dropped_items")){
                 check(tree.getAsJsonArray(field).size()==kept);
                 check(tree.get(field+"_truncated").getAsBoolean()==(kept<n));
             }
         }
-        // Ordinary examples still fit just below the limit. Exercise the
-        // fallback separately with a deliberately long fixture label.
+        // The busy unlit scene can keep a full sample. Both a row of
+        // burning arrows and a long fixture label can force compaction.
+        check(scene(256).toString().length()<=HudFrameMetadata.LIMIT);
+        check(scene(256,true).toString().length()>HudFrameMetadata.LIMIT);
         var overflow=scene(256);
         overflow.addProperty("world_blocks_fixture_stage","x".repeat(512));
         int before=overflow.toString().length();

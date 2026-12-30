@@ -36,22 +36,25 @@ public final class GameplayCombatProtocol {
             return new Point(p.x()/n,p.z()/n,-p.y()/n);
         }
     }
-    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend){
+    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask){
         public boolean fresh(long now){return now>=utc-50&&now-utc<=500;}
 
         /** An unchanged sample can deliver one first set of admitted hurts.
          * It cannot move actors, renew clocks or acknowledge an attack. */
         public boolean follows(Snapshot old){
             if(old==null)return true;
-            if(seq!=old.seq)return seq>old.seq&&utc>=old.utc;
+            if(seq!=old.seq)return seq>old.seq&&utc>=old.utc&&burnAck>=old.burnAck&&
+                    (hitAck!=old.hitAck||swordMask==old.swordMask);
             return hurtAppend&&!old.hurtAppend&&old.hurts.isEmpty()&&!hurts.isEmpty()&&
-                    utc==old.utc&&hitAck==old.hitAck&&actors.equals(old.actors);
+                    utc==old.utc&&hitAck==old.hitAck&&burnAck==old.burnAck&&swordMask==old.swordMask&&actors.equals(old.actors);
         }
     }
     private static final Set<String> ROOT=Set.of("schema","kind","run","world_id","target_pid","target_start_filetime","patch_run","patch_sha256","seq","utc_ms","actors","hurts","hit_ack");
-    private static final Set<String> APPEND_ROOT;
+    private static final Set<String> APPEND_ROOT,BURN_ROOT,BURN_APPEND_ROOT;
     static{
         var fields=new HashSet<>(ROOT);fields.add("hurt_append");APPEND_ROOT=Set.copyOf(fields);
+        fields.add("burn_ack");BURN_APPEND_ROOT=Set.copyOf(fields);
+        fields.remove("hurt_append");BURN_ROOT=Set.copyOf(fields);
     }
     private GameplayCombatProtocol(){}
     public static Point toMinecraft(Point p,GroundSurface s){return new Point(p.x()-s.centerX(),p.z()-s.centerZ()+GroundPatch.ANCHOR_Y,s.centerY()-p.y());}
@@ -61,7 +64,10 @@ public final class GameplayCombatProtocol {
         try(var reader=new JsonReader(new StringReader(text))){
             reader.setLenient(false);var root=element(reader,0).getAsJsonObject();if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Trailing combat document");
             boolean append=root.has("hurt_append");
-            keys(root,append?APPEND_ROOT:ROOT);
+            boolean fire=root.has("burn_ack");
+            int swordMask=root.has("sword_mask")?(int)integer(root,"sword_mask",1,255):0;
+            if(swordMask!=0)root.remove("sword_mask");
+            keys(root,fire?(append?BURN_APPEND_ROOT:BURN_ROOT):(append?APPEND_ROOT:ROOT));
             if(append&&!bool(root,"hurt_append"))throw new IOException("Invalid incoming append flag");
             if(integer(root,"schema",1,1)!=1||!string(root,"kind").equals("minecome_gameplay_combat_host_v1")||!string(root,"run").equals(identity.run())||
                     !string(root,"world_id").equals(world)||integer(root,"target_pid",1,Integer.MAX_VALUE)!=identity.targetPid()||
@@ -97,7 +103,8 @@ public final class GameplayCombatProtocol {
             }
             if(append&&(hurts.isEmpty()||hurts.stream().anyMatch(h->!tokens.contains(h.attackerToken()))))
                 throw new IOException("Missing attacker or hit in combat append");
-            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append);
+            if(swordMask!=0&&ack==0)throw new IOException("Unbound sword result");
+            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append,fire?integer(root,"burn_ack",1,10_000_000):0,swordMask);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}
     }
     public static JsonObject identity(HudInputProtocol.Identity id,String world,GroundSurface surface,String kind){

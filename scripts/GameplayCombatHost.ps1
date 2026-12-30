@@ -84,15 +84,38 @@ function Assert-GameplaySwordSweep($Hit){
         }
     }
 }
+function Assert-GameplayCombatBurn($Burn){
+    Assert-GameplayCombatKeys $Burn @('seq','source_seq','rows')
+    if(!(Test-GameplayCombatInteger $Burn.seq 1 10000000) -or !(Test-GameplayCombatInteger $Burn.source_seq 1 10000000) -or
+       $Burn.rows -isnot [array] -or $Burn.rows.Count -lt 1 -or $Burn.rows.Count -gt 8){throw 'Invalid combat burn packet.'}
+    $seen=[Collections.Generic.HashSet[long]]::new()
+    foreach($row in $Burn.rows){
+        Assert-GameplayCombatKeys $row @('token','source','remaining','damage_mc','damage_fraction')
+        # These IDs and fractions are packed into a single quoted Lua argument.
+        # The first attempt on ignition belongs to the original hit.
+        if(!(Test-GameplayCombatToken $row.token) -or !$seen.Add([long]$row.token) -or
+           $row.source -isnot [string] -or $row.source -cnotmatch '\A(?:s(?:[1-9][0-9]{0,6}|10000000)|a[0-9a-f]{32})\z' -or
+           !(Test-GameplayCombatInteger $row.remaining 20 140) -or $row.remaining%20 -ne 0 -or
+           ($row.source[0] -ceq 'a' -and $row.remaining -gt 80) -or
+           !(Test-GameplayCombatNumber $row.damage_mc) -or $row.damage_mc -le 0 -or $row.damage_mc -gt 1 -or
+           !(Test-GameplayCombatNumber $row.damage_fraction) -or $row.damage_fraction -le 0 -or $row.damage_fraction -gt .05 -or
+           [Math]::Abs($row.damage_mc/20-$row.damage_fraction) -gt 1e-7*$row.damage_fraction){
+            throw 'Combat burn source, tick or damage differs.'
+        }
+    }
+}
 function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     $doc=[Text.Json.JsonDocument]::Parse($Json)
     try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
     $v=$Json|ConvertFrom-Json -Depth 8 -NoEnumerate
-    Assert-GameplayCombatKeys $v @('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
-    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -cne 'minecome_gameplay_combat_guest_v1' -or
+    $fields=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
+    if($v.PSObject.Properties['burn']){$fields+='burn'}
+    Assert-GameplayCombatKeys $v $fields
+    if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -isnot [string] -or !$v.kind.Equals('minecome_gameplay_combat_guest_v1') -or
         -not(Test-GameplayCombatInteger $v.target_pid 1 2147483647) -or $v.target_start_filetime -isnot [string]){throw 'Combat snapshot identity differs.'}
     Assert-GameplayCombatGuestIdentity $v $Identity
     if(-not(Test-GameplayCombatInteger $v.seq 1 10000000) -or -not(Test-GameplayCombatInteger $v.utc_ms 1 ($Now+50)) -or -not(Test-GameplayCombatInteger $v.hurt_ack 0 10000000)){throw 'Combat clock/sequence invalid.'}
+    if($v.PSObject.Properties['burn']){Assert-GameplayCombatBurn $v.burn}
     if($null -ne $v.hit){
         $h=$v.hit;$keys=@('seq','token','damage_mc','damage_fraction','weapon','source_seq','origin','target')
         $spin=$h.PSObject.Properties['riptide']
@@ -119,9 +142,10 @@ function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     return $v
 }
 function Assert-GameplayCombatGuestIdentity($v,$Identity){
-    if($v.run -cne $Identity.Run -or $v.world_id -cne $Identity.WorldId -or $v.target_pid -ne $Identity.Pid -or
-       $v.target_start_filetime -cne $Identity.Start -or $v.patch_run -cne $Identity.PatchRun -or
-       $v.patch_sha256 -cne $Identity.PatchHash){throw 'Combat snapshot identity differs.'}
+    if($v.run -isnot [string] -or !$v.run.Equals($Identity.Run) -or $v.world_id -isnot [string] -or !$v.world_id.Equals($Identity.WorldId) -or
+       $v.target_pid -ne $Identity.Pid -or !$v.target_start_filetime.Equals($Identity.Start) -or
+       $v.patch_run -isnot [string] -or !$v.patch_run.Equals($Identity.PatchRun) -or
+       $v.patch_sha256 -isnot [string] -or !$v.patch_sha256.Equals($Identity.PatchHash)){throw 'Combat snapshot identity differs.'}
 }
 function New-GameplayCombatState($Identity,[string]$Directory,[long]$ExpiresUtcMs){
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -129,8 +153,10 @@ function New-GameplayCombatState($Identity,[string]$Directory,[long]$ExpiresUtcM
         -not(Test-GameplayCombatInteger $Identity.Pid 1 2147483647) -or $Identity.Start -isnot [string] -or $Identity.Start -cnotmatch '^[0-9]{16,20}$' -or $ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Combat identity/expiry invalid.'}
     [pscustomobject]@{Identity=$Identity;Directory=$Directory;SnapshotFile=(Join-Path $Directory 'combat.json');HostFile=(Join-Path $Directory 'host-combat.json');ExpiresUtcMs=$ExpiresUtcMs;StartedUtcMs=$now;Probe=$null;
         BeginSent=$false;Begin=$null;Terminal=$null;Failure=$null;Stopping=$false;LastSendUtcMs=0L;Sequence=0L;PublishedSequence=0L;LastSampleUtcMs=0L;SampleTimes=@{};Actors=@();Projectiles=(New-GameplayProjectilesState $Identity $Directory);Blasts=(New-GameplayBlastsState $Identity $Directory);Incoming=(New-GameplayIncomingState $Directory);
-        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;
-        SweepHitCount=0L;SweepDamageCount=0L;SweepRejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true}
+        GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;SwordMask=0;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;
+        SweepHitCount=0L;SweepDamageCount=0L;SweepRejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true;
+        BurnAck=0L;BurnSeen=0L;BurnCanonical='';PendingBurn=$null;PendingBurnSinceUtcMs=0L;BurnReceiptCanonical='';
+        BurnCount=0L;BurnHitCount=0L;BurnDamageCount=0L;BurnRejectedCount=0L;BurnStaleCount=0L;RecentBurns=[Collections.Generic.Queue[object]]::new(32)}
 }
 function New-GameplayCombatHost {
     param($Context,$Identity,[string]$Directory,[long]$ExpiresUtcMs)
@@ -176,6 +202,8 @@ function Write-GameplayCombatSnapshot($State,[long]$Now){
     if($actors.Count -gt 32){throw 'Incoming retained actor snapshot capacity exceeded.'}
     $value=[ordered]@{schema=1;kind='minecome_gameplay_combat_host_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;
         seq=$State.PublishedSequence;utc_ms=$Now;actors=@($actors.Values|Sort-Object token);hurts=@($State.Incoming.Pending|ForEach-Object {$_.Hurt});hit_ack=$State.HitAck}
+    if($State.BurnAck){$value['burn_ack']=$State.BurnAck}
+    if($State.SwordMask){$value['sword_mask']=$State.SwordMask}
     Write-GameplayCombatPacket $State $value $Now $false
     if($State.Incoming.Enabled -and !$value.hurts.Count){$State.Incoming.EmptyCombatPacket=$value}
 }
@@ -200,7 +228,9 @@ function Send-GameplayCombatPendingHurt($State,[long]$Now){
     # hurt list once, and only for the very same captured actor objects.
     $i=$State.Incoming;$prior=$State.Incoming.EmptyCombatPacket
     if(!$prior -or !$i.UnpublishedHurt -or !$i.Pending.Count -or $prior.seq -ne $State.PublishedSequence -or
-       $prior.hit_ack -ne $State.HitAck -or $Now -lt $prior.utc_ms -or $Now-$prior.utc_ms -gt 200){return}
+       $prior.hit_ack -ne $State.HitAck -or [long]$prior['burn_ack'] -ne $State.BurnAck -or
+       [int]$prior['sword_mask'] -ne $State.SwordMask -or
+       $Now -lt $prior.utc_ms -or $Now-$prior.utc_ms -gt 200){return}
     foreach($pending in $i.Pending){
         if($pending.Hurt.source_utc_ms -gt $prior.utc_ms+50){return}
         $found=$false
@@ -214,7 +244,7 @@ function Send-GameplayCombatPendingHurt($State,[long]$Now){
     Write-GameplayCombatPacket $State $prior $Now $true
     $i.Appends++
 }
-function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null){
+function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null,$SeparateBurn=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
     $run=$State.Identity.Run
     # Native archers retreat beyond 16m. Keep their exact generation observable
@@ -222,14 +252,32 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
     if(-not $State.BeginSent){$State.BeginSent=$true;$State.LastSendUtcMs=$Now;return "MineCome.GameplayCombatBegin('$run',$([Math]::Min(86400000,$State.ExpiresUtcMs-$Now)),32,8)"}
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Native combat begin unacknowledged.'};return ''}
     if($State.PendingHit -and $Now-$State.PendingSinceUtcMs -gt 1500){throw 'Native combat damage acknowledgement missing; attack will not be retried.'}
+    if($State.PendingBurn -and $Now-$State.PendingBurnSinceUtcMs -gt 1500){throw 'Native burn acknowledgement missing; damage will not be retried.'}
     $snapshot=Read-GameplayCombatGuest $State $Now
     $commands=[Collections.Generic.List[string]]::new()
     if(-not $DeferApplied){$applied=Get-GameplayIncomingAppliedCommand $State $Now;if($applied){$commands.Add($applied)}}
     if($snapshot){
+        if($snapshot.PSObject.Properties['burn'] -and !$State.PendingBurn -and $snapshot.burn.seq -gt $State.BurnAck){
+            $burn=$snapshot.burn
+            $sample=$State.SampleTimes[[long]$burn.source_seq]
+            if($null -eq $sample -or $Now-[long]$sample -gt 300){
+                $State.BurnAck=[long]$burn.seq;$State.BurnStaleCount++;$State.BurnReceiptCanonical=''
+            }else{
+                $pairs=foreach($row in $burn.rows){
+                    [string]::Format([Globalization.CultureInfo]::InvariantCulture,
+                        '{0}:{1}:{2}:{3:R}',[long]$row.token,$row.source,[long]$row.remaining,[double]$row.damage_fraction)
+                }
+                $call="MineCome.GameplayCombatBurn('$run',$([long]$burn.seq),$([long]$burn.source_seq),'$($pairs -join ';')')"
+                $State.PendingBurn=$burn;$State.PendingBurnSinceUtcMs=$Now
+                # Resolve a previous ignition ahead of this pass's hit and
+                # sample, so a due sample can publish the new health and ACK.
+                if($SeparateBurn -is [ref]){$SeparateBurn.Value=$call}else{$commands.Add($call)}
+            }
+        }
         $h=$snapshot.hit
         if($h -and $h.seq -gt $State.HitAck -and !$State.PendingHit){
             $sample=$State.SampleTimes[[long]$h.source_seq]
-            if($null -eq $sample -or $Now-[long]$sample -gt 300){$State.HitAck=[long]$h.seq;$State.RejectedCount++;$State.LastHit=[pscustomobject]@{seq=$h.seq;result='stale_source'} }
+            if($null -eq $sample -or $Now-[long]$sample -gt 300){$State.HitAck=[long]$h.seq;$State.SwordMask=0;$State.RejectedCount++;$State.LastHit=[pscustomobject]@{seq=$h.seq;result='stale_source'} }
             else{
                 $State.PendingHit=$h;$State.PendingSinceUtcMs=$Now
                 $values=@($h.seq,$h.token,$h.source_seq,$h.damage_fraction,$h.origin.x,$h.origin.y,$h.origin.z,$h.target.x,$h.target.y,$h.target.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
@@ -283,9 +331,20 @@ function Read-GameplayCombatGuest($State,[long]$Now){
        !($snapshot.hit|ConvertTo-Json -Depth 5 -Compress).Equals(($State.PendingHit|ConvertTo-Json -Depth 5 -Compress))){
         throw 'Pending melee request changed.'
     }
+    # An urgent poll can observe a burn before the ordinary pass dispatches
+    # it. Pin that request across guest heartbeat, melee and hurt updates.
+    $hasBurn=$snapshot.PSObject.Properties['burn']
+    if($hasBurn){
+        $burn=$snapshot.burn
+        $burnCanonical=$burn|ConvertTo-Json -Depth 5 -Compress
+        if($burn.seq -eq $State.BurnSeen){
+            if(!$State.BurnCanonical.Equals($burnCanonical)){throw 'Combat burn changed within its sequence.'}
+        }elseif($burn.seq -ne $State.BurnAck+1){throw 'Combat burn skipped or regressed.'}
+    }
     Accept-GameplayIncomingAck $State ([long]$snapshot.hurt_ack)
+    if($hasBurn){$State.BurnSeen=[long]$burn.seq;$State.BurnCanonical=$burnCanonical}
     $State.GuestSequence=[long]$snapshot.seq;$State.GuestUtcMs=[long]$snapshot.utc_ms;$State.GuestCanonical=$canonical;$State.LastGuestUtcMs=$Now
-    if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
+    if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit -and !$hasBurn){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
     return $snapshot
 }
 function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncoming,$SeparateVolley=$null){
@@ -324,19 +383,19 @@ function Receive-GameplayDirectCombatReply($Stream,[string]$Path,[bool]$Projecti
     $Stream.LastDirectText=$text
     if(!$Stream.Stopped){$Stream.DirectReplies++}
 }
-function Assert-GameplayMeleeHealth($Row){
+function Assert-GameplayCombatHealth($Row){
     foreach($field in 'before','after'){
         $reading=$Row.$field
         if($null -ne $reading -and (!(Test-GameplayCombatNumber $reading) -or $reading -lt 0 -or $reading -gt 1000000)){
-            throw 'Native melee health reading invalid.'
+            throw 'Native combat health reading invalid.'
         }
     }
     if($Row.result -cin 'damaged','no_damage'){
         if($null -eq $Row.before -or $null -eq $Row.after -or $Row.before -le 0 -or
            ($Row.result -ceq 'damaged' -and $Row.after -ge $Row.before) -or
-           ($Row.result -ceq 'no_damage' -and $Row.after -ne $Row.before)){throw 'Native melee health outcome differs.'}
+            ($Row.result -ceq 'no_damage' -and $Row.after -ne $Row.before)){throw 'Native combat health outcome differs.'}
     }elseif($Row.result -cne 'damage_unconfirmed' -and ($null -ne $Row.before -or $null -ne $Row.after)){
-        throw 'Blocked melee contact supplied health readings.'
+        throw 'Blocked combat contact supplied health readings.'
     }
 }
 function Assert-GameplayMeleeReceipt($State,$Receipt){
@@ -371,7 +430,7 @@ function Assert-GameplayMeleeReceipt($State,$Receipt){
         }
         return
     }
-    Assert-GameplayMeleeHealth $Receipt
+    Assert-GameplayCombatHealth $Receipt
     if($Receipt.result -cne 'damaged'){return}
     if($Receipt.sweep -isnot [array] -or $Receipt.sweep.Count -ne $hit.sweep.Count){throw 'Sword sweep count differs.'}
     for($i=0;$i -lt $hit.sweep.Count;$i++){
@@ -381,11 +440,56 @@ function Assert-GameplayMeleeReceipt($State,$Receipt){
            $row.result -isnot [string] -or $row.result -cnotmatch '\A(?:damaged|no_damage|target_changed|stale_target|view_changed|out_of_reach|occluded|occlusion_unknown|damage_unconfirmed)\z'){
             throw 'Sword sweep target order or outcome differs.'
         }
-        Assert-GameplayMeleeHealth $row
+        Assert-GameplayCombatHealth $row
     }
 }
+function Accept-GameplayCombatBurnReceipt($State,$Receipt,[long]$Now){
+    # Lua replays the original receipt, even if its hit_ack now predates a
+    # later melee hit. A burn must never advance the melee acknowledgement.
+    if($Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
+       $Receipt.event -isnot [string] -or !$Receipt.event.Equals('burn') -or
+       $Receipt.result -isnot [string] -or !$Receipt.result.Equals('applied') -or
+       $Receipt.active -isnot [bool] -or !$Receipt.active -or
+       !(Test-GameplayCombatInteger $Receipt.seq 1 10000000) -or !(Test-GameplayCombatInteger $Receipt.hit_ack 0 $State.HitAck) -or
+       $Receipt.rows -isnot [array] -or $Receipt.rows.Count -lt 1 -or $Receipt.rows.Count -gt 8){
+        throw 'Combat burn acknowledgement differs.'
+    }
+    $keys=@('schema','run','event','result','active','hit_ack','seq','rows')
+    foreach($field in 'timers_cancelled','lock_policy_active','lock_policy_restored'){
+        if($Receipt.PSObject.Properties[$field]){
+            $keys+=$field
+            if($Receipt.$field -isnot [bool]){throw 'Invalid burn receipt metadata.'}
+        }
+    }
+    Assert-GameplayCombatKeys $Receipt $keys
+    $canonical=$Receipt|ConvertTo-Json -Depth 6 -Compress
+    if($Receipt.seq -eq $State.BurnAck -and $State.BurnReceiptCanonical.Equals($canonical)){return}
+    $burn=$State.PendingBurn
+    if(!$burn -or $Receipt.seq -ne $burn.seq -or $Receipt.rows.Count -ne $burn.rows.Count -or
+       $Now-$State.PendingBurnSinceUtcMs -gt 1500){throw 'Unexpected or late combat burn receipt.'}
+    $damaged=0;$rejected=0
+    for($i=0;$i -lt $burn.rows.Count;$i++){
+        $row=$Receipt.rows[$i];$expected=$burn.rows[$i]
+        Assert-GameplayCombatKeys $row @('token','source','remaining','result','before','after')
+        if(!(Test-GameplayCombatToken $row.token) -or $row.token -ne $expected.token -or
+           $row.source -isnot [string] -or !$row.source.Equals($expected.source) -or
+           !(Test-GameplayCombatInteger $row.remaining 20 140) -or $row.remaining -ne $expected.remaining -or
+           $row.result -isnot [string] -or $row.result -cnotmatch '\A(?:damaged|no_damage|damage_unconfirmed|target_changed|stale_target|invalid_source)\z'){
+            throw 'Combat burn target, source, tick or outcome differs.'
+        }
+        Assert-GameplayCombatHealth $row
+        if($row.result -ceq 'damaged'){$damaged++}elseif($row.result -cne 'no_damage'){$rejected++}
+    }
+    # No partial retirement. Even unconfirmed ticks may have run a setter.
+    $copy=$canonical|ConvertFrom-Json -Depth 6
+    if($State.RecentBurns.Count -ge 32){$null=$State.RecentBurns.Dequeue()}
+    $State.RecentBurns.Enqueue($copy)
+    $State.BurnReceiptCanonical=$canonical;$State.BurnAck=[long]$Receipt.seq;$State.PendingBurn=$null
+    $State.BurnCount++;$State.BurnHitCount+=$Receipt.rows.Count;$State.BurnDamageCount+=$damaged;$State.BurnRejectedCount+=$rejected
+}
 function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
-    if(-not(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -cne $State.Identity.Run){throw 'Combat receipt identity differs.'}
+    if(-not(Test-GameplayCombatInteger $Receipt.schema 1 1) -or $Receipt.run -isnot [string] -or !$Receipt.run.Equals($State.Identity.Run) -or
+       $Receipt.event -isnot [string]){throw 'Combat receipt identity differs.'}
     if($Receipt.event -cin @('projectile_trace','projectile_impact','projectile_volley')){Accept-GameplayProjectileReceipt $State.Projectiles $Receipt $Now;$State.Projectiles.LogReplies++;return}
     if($Receipt.event -cin @('blast_prepare','blast_commit')){Accept-GameplayBlastReceipt $State.Blasts $Receipt $Now;$State.Blasts.LogReplies++;return}
     switch -CaseSensitive ($Receipt.event){
@@ -405,11 +509,26 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
             foreach($key in @($State.SampleTimes.Keys)){if($Now-$State.SampleTimes[$key] -gt 300 -or [long]$key -lt $State.PublishedSequence-4){$State.SampleTimes.Remove($key)}}
             Write-GameplayCombatSnapshot $State $Now
         }
+        'burn'{Accept-GameplayCombatBurnReceipt $State $Receipt $Now}
         'hit'{
             # The native setter may already have run. Only the complete ordered
             # receipt retires this hit, even when a secondary is unconfirmed.
             Assert-GameplayMeleeReceipt $State $Receipt
             $State.LastHit=$Receipt|ConvertTo-Json -Depth 5 -Compress|ConvertFrom-Json -Depth 5
+            # Bit zero represents the primary, then up to seven secondaries
+            # in their original order. Rejected or lethal hits cannot light a body.
+            $State.SwordMask=0
+            if($Receipt.result -ceq 'damaged' -and $State.PendingHit.weapon -clike 'minecraft:*_sword'){
+                if($Receipt.after -gt 0){$State.SwordMask=1}
+                if($Receipt.PSObject.Properties['sweep']){
+                    for($i=0;$i -lt $Receipt.sweep.Count;$i++){
+                        $child=$Receipt.sweep[$i]
+                        if($child.result -ceq 'damaged' -and $child.after -gt 0){
+                            $State.SwordMask=$State.SwordMask -bor (2 -shl $i)
+                        }
+                    }
+                }
+            }
             $State.HitAck=[long]$Receipt.seq;$State.PendingHit=$null;$State.HitCount++
             if($Receipt.result -ceq 'damaged'){$State.DamageCount++}elseif($Receipt.result -cne 'no_damage'){$State.RejectedCount++}
             if($Receipt.PSObject.Properties['sweep']){
@@ -427,5 +546,7 @@ function Get-GameplayCombatStopCommand($State){$State.Stopping=$true;Remove-Game
 function Get-GameplayCombatHostState($State){
     [pscustomobject]@{Run=$State.Identity.Run;Begin=$State.Begin;Terminal=$State.Terminal;Failure=$State.Failure;Samples=$State.PublishedSequence;Actors=@($State.Actors).Count;Hits=$State.HitCount;Damaged=$State.DamageCount;Rejected=$State.RejectedCount;HitAck=$State.HitAck;LastHit=$State.LastHit;
         SweepHitCount=$State.SweepHitCount;SweepDamageCount=$State.SweepDamageCount;SweepRejectedCount=$State.SweepRejectedCount;
+        BurnAck=$State.BurnAck;BurnPending=[bool]$State.PendingBurn;BurnCount=$State.BurnCount;BurnHitCount=$State.BurnHitCount;
+        BurnDamageCount=$State.BurnDamageCount;BurnRejectedCount=$State.BurnRejectedCount;BurnStaleCount=$State.BurnStaleCount;RecentBurns=$State.RecentBurns.ToArray();
         Projectiles=(Get-GameplayProjectilesHostState $State.Projectiles);Blasts=(Get-GameplayBlastsHostState $State.Blasts);Incoming=(Get-GameplayIncomingHostState $State);IncomingDamageImplemented=$State.Incoming.Enabled;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and (Get-GameplayIncomingHostState $State).CleanupComplete -and (Get-GameplayProjectilesHostState $State.Projectiles).CleanupComplete -and (Get-GameplayBlastsHostState $State.Blasts).CleanupComplete -and (-not $State.BeginSent -or ($State.Terminal -and $State.Terminal.result -ceq 'explicit_stop' -and $State.Terminal.timers_cancelled -eq $true -and $State.Terminal.lock_policy_restored -is [bool] -and $State.Terminal.lock_policy_restored -eq $true)))}
 }

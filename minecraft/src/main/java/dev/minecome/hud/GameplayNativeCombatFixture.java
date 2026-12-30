@@ -36,7 +36,7 @@ import java.util.function.Consumer;
  * Its external native helper owns the isolated test targets and removes them afterward.
  */
 public final class GameplayNativeCombatFixture implements AutoCloseable {
-    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components,SpinState spin,SwordState sword){}
+    private record State(long at,int tick,UUID player,Vec3d position,Vec3d velocity,String mode,String held,int damage,int arrows,boolean using,int useTicks,boolean charged,Stock stock,String offhand,int offDamage,boolean offCharged,boolean usingOffhand,int loadedRounds,int pullTicks,JsonElement components,SpinState spin,SwordState sword,int ignitionLevel){}
     private record SpinState(boolean wet,boolean grounded,boolean spinning,int level,int count){}
     private record SwordState(int level,boolean ready){}
     private record Stock(int count,int slot,int loyalty,JsonElement identity,boolean inWorld,int departures,boolean swordIntact){}
@@ -49,6 +49,11 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private final boolean piercingCheck=Boolean.getBoolean("minecome.gameplayPiercingCheck");
     private final String sweepMode=System.getProperty("minecome.gameplaySweepCheck","");
     private final boolean sweepCheck=!sweepMode.isEmpty();
+    private final boolean aspectCheck=sweepMode.equals("fire");
+    private final boolean flameCheck=Boolean.getBoolean("minecome.gameplayFlameCheck");
+    private final JsonObject burnProof=new JsonObject();
+    private List<GameplayCombatProtocol.Actor> burnVictims=List.of();
+    private int burnStarted;
     private List<GameplayCombatProtocol.Actor> sweepPair=List.of();
     private double sweepDistance;
     private JsonArray sweepTargets=new JsonArray();
@@ -57,7 +62,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private JsonArray piercingTargets=new JsonArray();
     private final boolean tridentCheck=Boolean.getBoolean("minecome.gameplayTridentCheck");
     private final boolean riptideCheck=Boolean.getBoolean("minecome.gameplayRiptideCheck");
-    private final boolean harmingAmmo=projectileCheck&&!tridentCheck&&!crossbowCheck;
+    private final boolean harmingAmmo=projectileCheck&&!tridentCheck&&!crossbowCheck&&!flameCheck;
     private final JsonObject spin=new JsonObject();
     private Vec3d spinStart,spinView;
     private double cameraTravel,bodyTravel;
@@ -67,7 +72,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
     private int departures; // integrated server thread only
     private boolean returnVerified;
     private boolean crossbowLoadVerified,crossbowSecondClickVerified;
-    private final List<String> CAPTURES=riptideCheck?List.of("before","charging","hit","inventory","walking","after"):
+    private final List<String> CAPTURES=aspectCheck?List.of("before","hit","fire","inventory","walking","after"):
+        flameCheck?List.of("before","hit","fire","scenery","inventory","walking","after"):
+        riptideCheck?List.of("before","charging","hit","inventory","walking","after"):
         piercingCheck?List.of("before","loaded","hit","inventory","walking","after"):
         crossbowCheck?List.of("before","hit","burst","scenery","volley","inventory","walking","after"):
         projectileCheck?List.of("before","hit","scenery","inventory","walking","after"):List.of("before","hit","inventory","walking","after");
@@ -121,7 +128,9 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             if(!armed||!movement.ready()||!blocks.ready()||!combat.ready()||nativeSample==null||!nativeSample.fresh()||nativeSample.schema()!=3||nativeSample.perspective()!=0)return;
             sample=nativeSample;begin(c);send(c,"gamemode survival");
             send(c,"item replace entity @s hotbar.0 with minecraft:"+weapon+
-                    (sweepMode.equals("edge")?"[minecraft:enchantments={levels:{\"minecraft:sweeping_edge\":3}}]":
+                    (aspectCheck?"[minecraft:enchantments={levels:{\"minecraft:fire_aspect\":2}}]":
+                    flameCheck?"[minecraft:enchantments={levels:{\"minecraft:flame\":1}}]":
+                    sweepMode.equals("edge")?"[minecraft:enchantments={levels:{\"minecraft:sweeping_edge\":3}}]":
                     riptideCheck?"[minecraft:enchantments={levels:{\"minecraft:riptide\":3}}]":
                     piercingCheck?"[minecraft:enchantments={levels:{\"minecraft:piercing\":1}}]":
                     tridentCheck?"[minecraft:enchantments={levels:{\"minecraft:loyalty\":3}}]":""));
@@ -144,6 +153,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 if(tridentCheck?!holdingTrident(c,s,0):!c.player.getMainHandStack().isOf(projectileCheck?(usesCrossbow?Items.CROSSBOW:Items.BOW):Items.DIAMOND_SWORD))return;
                 if(readyTick<0){readyTick=s.tick();return;}if(s.tick()-readyTick<25)return;
                 if(!piercingCheck&&combat.aimedTargetDistance(c,sample.aim())<0)return;
+                if((flameCheck||aspectCheck)&&(s.ignitionLevel()!=(flameCheck?1:2)||
+                        ignitionLevel(c.player.getMainHandStack())!=s.ignitionLevel()))return;
                 if(piercingCheck){
                     if(s.arrows()!=4||!mainWeapon(c,s,0)||!alignPair(c))return;
                 }else if(sweepCheck){
@@ -168,7 +179,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 var target=actor(targetToken);if(target==null||target.health()>=beforeHealth)return;afterHealth=target.health();actualDamage=proof.get("server_applied_damage").getAsDouble();
                 if(Math.abs(actualDamage-7)>.01||Math.abs((beforeHealth-afterHealth)/maximum-actualDamage/20)>.02)throw new IllegalStateException("Native NPC health differs from vanilla sword damage: before="+beforeHealth+", after="+afterHealth+", max="+maximum+", MC="+actualDamage);
                 if(sweepCheck&&!verifySweep(proof))return;
-                nativeHitVerified=durabilityVerified=true;if(!images.containsKey("hit"))return;point("hit",c,s);inventoryStart=c.player.getPos();inventoryEyeStart=sample.aim().origin();key(c,'E');next(3,now);
+                nativeHitVerified=durabilityVerified=true;if(!images.containsKey("hit"))return;point("hit",c,s);
+                if(aspectCheck)waitForFire(s,now);else openInventory(c,now);
             }
             case 3->{
                 if(!(c.currentScreen instanceof InventoryScreen))return;if(ticks==2)movementKey(c,'W',true);if(ticks==8)release(c);
@@ -217,10 +229,12 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                         Math.abs(actualDamage-12)>.01))
                     throw new IllegalStateException("Missing vanilla Harming II bow impact");
                 nativeHitVerified=durabilityVerified=true;if(crossbowCheck){if(s.charged())throw new IllegalStateException("Fired crossbow retained charged ammunition");crossbowSecondClickVerified=true;}if(!images.containsKey("hit"))return;point("hit",c,s);
+                if(flameCheck){waitForFire(s,now);return;}
                 // An injured NPC can move away. The host acknowledges its
                 // cleanup before creating the next independently owned actor.
                 removeTarget("projectile",targetToken,crossbowCheck?37:22,now);
             }
+            case 61->verifyFire(c,s,now);
             case 60->{
                 if(removed("projectile",1)&&combat.knownActors().isEmpty())openInventory(c,now);
             }
@@ -474,9 +488,56 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             default->throw new IllegalStateException("Unknown native combat stage");
         }
     }catch(Exception e){finish(c,false,e.toString());}}
-    private static int swordLevel(ItemStack stack){
+    private void waitForFire(State s,long now){
+        burnStarted=s.tick();
+        if(flameCheck){
+            var victim=actor(targetToken);
+            if(victim==null||victim.health()!=afterHealth)throw new IllegalStateException("Missing arrow victim");
+            burnVictims=List.of(victim);
+        }else{
+            burnVictims=sweepPair.stream().map(a->actor(a.token())).toList();
+        }
+        next(61,now);
+    }
+    private void verifyFire(MinecraftClient c,State s,long now)throws IOException{
+        // Observe a full additional second after the enchantment would expire.
+        // No synthetic ticks, setters or second attack during this interval.
+        var burns=combat.evidence(c).getAsJsonObject("burns");
+        if(s.tick()-burnStarted<(flameCheck?120:180)||burns.get("pending").getAsBoolean())return;
+        int count=flameCheck?4:7;
+        if(!images.containsKey("fire"))throw new IllegalStateException("No depth-tested native fire image");
+        if(s.damage()!=1||!s.mode().equals("survival")||s.ignitionLevel()!=(flameCheck?1:2)||
+                burns.get("ticks").getAsInt()!=count*burnVictims.size()||burns.get("dropped").getAsInt()!=0||
+                burns.get("ack").getAsLong()!=burns.get("packets").getAsLong())
+            throw new IllegalStateException("Missing or duplicate measured fire damage: "+burns);
+        var targets=new JsonArray();
+        for(var start:burnVictims){
+            var end=actor(start.token());
+            if(end==null||!end.alive()||end.maxHealth()!=start.maxHealth()||
+                    Math.abs((start.health()-end.health())/end.maxHealth()-count/20.)>.001)
+                throw new IllegalStateException("Fire health differs at token "+start.token()+" after "+s.tick()+" ticks: "+end);
+            var target=new JsonObject();
+            target.addProperty("token",start.token());target.addProperty("before",start.health());
+            target.addProperty("max",start.maxHealth());target.addProperty("after",end.health());
+            targets.add(target);
+        }
+        burnProof.add("targets",targets);burnProof.addProperty("begin_tick",burnStarted);
+        burnProof.addProperty("end_tick",s.tick());burnProof.addProperty("weapon_wear",s.damage());
+        if(flameCheck)removeTarget("projectile",targetToken,22,now);
+        else openInventory(c,now);
+    }
+    private int ignitionLevel(ItemStack stack){
+        if(!flameCheck&&!aspectCheck)return 0;
+        var entries=stack.getEnchantments().getEnchantmentEntries();
+        if(entries.size()==1)for(var entry:entries)
+            if(entry.getKey().matchesKey(flameCheck?Enchantments.FLAME:Enchantments.FIRE_ASPECT))
+                return entry.getIntValue();
+        return -1;
+    }
+    private int swordLevel(ItemStack stack){
         if(!stack.isOf(Items.DIAMOND_SWORD))return -1;
         var enchants=stack.getEnchantments().getEnchantmentEntries();
+        if(aspectCheck)return ignitionLevel(stack)==2?0:-1;
         if(enchants.isEmpty())return 0;
         if(enchants.size()==1)for(var entry:enchants)
             if(entry.getKey().matchesKey(Enchantments.SWEEPING_EDGE))return entry.getIntValue();
@@ -871,7 +932,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
                 crossbowCheck&&held.isOf(Items.CROSSBOW)?CrossbowItem.getPullTime(held,p):0,
                 crossbowCheck?GameplayRangedUse.componentIdentity(held,p.getWorld().getRegistryManager()):null,
                 riptideCheck?new SpinState(p.isTouchingWaterOrRain(),p.isOnGround(),p.isUsingRiptide(),riptide(held),p.getInventory().count(Items.TRIDENT)):null,
-                sweepCheck?new SwordState(swordLevel(held),p.isOnGround()&&!p.isSprinting()&&p.getAttackCooldownProgress(.5f)>=1):null));
+                sweepCheck?new SwordState(swordLevel(held),p.isOnGround()&&!p.isSprinting()&&p.getAttackCooldownProgress(.5f)>=1):null,
+                ignitionLevel(flameCheck&&held.isEmpty()?p.getOffHandStack():held)));
     }catch(Exception e){failure.compareAndSet(null,e.toString());}finally{observing.set(false);}});}
     private HudInputProtocol.Event event(int kind,int code){return new HudInputProtocol.Event(++sequence,System.currentTimeMillis(),kind,code,0,0,0);}
     private void openInventory(MinecraftClient c,long now){
@@ -912,6 +974,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         boolean off=!tridentCheck&&(label.equals("crossbow_scenery_loaded")||label.equals("scenery"));
         p.addProperty("weapon_hand",off?"OFF_HAND":"MAIN_HAND");
         p.addProperty("held_damage",off?s.offDamage():s.damage());p.addProperty("arrows",s.arrows());p.addProperty("charged",off?s.offCharged():s.charged());
+        if(flameCheck||aspectCheck)p.addProperty("ignition_level",s.ignitionLevel());
         if(sweepCheck){
             if(s.sword().level()!=(sweepMode.equals("edge")?3:0)||swordLevel(c.player.getMainHandStack())!=s.sword().level()||
                     s.damage()!=(label.equals("before")?0:1)||!s.mode().equals("survival"))
@@ -935,6 +998,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
             case 25->piercingCheck&&crossbowLoadVerified?"loaded":null;
             case 50->ticks>=7?"charging":null;
             case 2,21,51->nativeHitVerified?"hit":null;
+            case 61->System.nanoTime()-stageAt>1_100_000_000L?"fire":null;
             // A Loyalty trident has already left the world by the time its
             // return is verified. Capture its flight, then match the UUID.
             case 24->(tridentCheck?throwsSeen.size()==2:sceneryVerified&&
@@ -952,6 +1016,14 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         var meta=JsonParser.parseString(frame.metadata()).getAsJsonObject();if(!meta.has("native_combat_stage"))return;
         String name=meta.get("native_combat_stage").getAsString();
         if(!CAPTURES.contains(name)||queued.contains(name))return;
+        if(name.equals("fire")){
+            var tokens=meta.getAsJsonArray("burning_actor_tokens");
+            if(tokens==null||tokens.size()!=burnVictims.size()||meta.get("projectile_render_count").getAsInt()!=0||
+                    meta.get("player_pixels").getAsBoolean()||meta.get("rendered_world_blocks").getAsInt()!=0||
+                    meta.get("effect_particles").getAsInt()!=0)return;
+            var seen=new HashSet<Integer>();for(var token:tokens)seen.add(token.getAsInt());
+            for(var actor:burnVictims)if(!seen.contains(actor.token()))return;
+        }
         if(name.equals("burst")){
             if(!meta.has("firework_particles")||meta.get("firework_particles").getAsInt()<8)return;
             // At this range the initial flash can cover the entire image.
@@ -1042,7 +1114,7 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         if(meta.get("frame_format").getAsInt()!=2||!meta.has("world_camera")||meta.get("screen").getAsInt()!=(inventory?1:0))throw new IllegalStateException("Native combat HUD/world capture differs: "+f.stage());
         byte[] layers=frame.layersBottomUp();HudLayerPixels.require(layers,frame.width(),frame.height());int plane=HudPixels.byteSize(frame.width(),frame.height());long pixels=0;for(int i=3;i<plane;i+=4)if((layers[i]&255)>8)pixels++;if(pixels<1000)throw new IllegalStateException("Native combat HUD pixels missing");
         byte[] png=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,0,plane),frame.width(),frame.height()),frame.width(),frame.height());String file="native-combat-"+f.stage()+".png";Files.write(directory.resolve(file),png,StandardOpenOption.CREATE_NEW);
-        var p=new JsonObject();p.addProperty("stage",f.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",meta);        if(f.stage().equals("scenery")||f.stage().equals("volley")||f.stage().equals("burst")){long worldPixels=0,depthPixels=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){worldPixels++;float depth=raw.getFloat(plane*2+i);if(Float.isFinite(depth)&&depth>0&&depth<1)depthPixels++;}if(worldPixels<1||depthPixels<1)throw new IllegalStateException("Native combat world pixels/depth missing for "+f.stage());byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),frame.width(),frame.height()),frame.width(),frame.height());String worldFile="native-combat-"+f.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_depth_pixels",depthPixels);}
+        var p=new JsonObject();p.addProperty("stage",f.stage());p.addProperty("file",file);p.addProperty("sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));p.addProperty("hud_pixels",pixels);p.add("metadata",meta);        if(f.stage().equals("fire")||f.stage().equals("scenery")||f.stage().equals("volley")||f.stage().equals("burst")){long worldPixels=0,depthPixels=0;var raw=java.nio.ByteBuffer.wrap(layers).order(java.nio.ByteOrder.LITTLE_ENDIAN);for(int i=0;i<plane;i+=4)if((layers[plane+i+3]&255)>8){worldPixels++;float depth=raw.getFloat(plane*2+i);if(Float.isFinite(depth)&&depth>0&&depth<1)depthPixels++;}if(worldPixels<1||depthPixels<1)throw new IllegalStateException("Native combat world pixels/depth missing for "+f.stage());byte[] worldPng=HudPixels.png(HudPixels.straightTopLeft(Arrays.copyOfRange(layers,plane,plane*2),frame.width(),frame.height()),frame.width(),frame.height());String worldFile="native-combat-"+f.stage()+"-world.png";Files.write(directory.resolve(worldFile),worldPng,StandardOpenOption.CREATE_NEW);p.addProperty("world_file",worldFile);p.addProperty("world_sha256",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(worldPng)));p.addProperty("world_pixels",worldPixels);p.addProperty("world_depth_pixels",depthPixels);}
         images.put(f.stage(),p);
     }}catch(Exception e){if(!closed)failure.compareAndSet(null,e.toString());}}
     private static JsonObject vector(Vec3d v){var j=new JsonObject();j.addProperty("x",v.x);j.addProperty("y",v.y);j.addProperty("z",v.z);return j;}
@@ -1054,6 +1126,8 @@ public final class GameplayNativeCombatFixture implements AutoCloseable {
         p.addProperty("trident_check",tridentCheck);
         p.addProperty("riptide_check",riptideCheck);if(riptideCheck)p.add("spin",spin.deepCopy());
         p.addProperty("sweep_check",sweepMode);if(sweepCheck)p.add("sweep_targets",sweepTargets.deepCopy());
+        p.addProperty("flame_check",flameCheck);
+        if(flameCheck||aspectCheck)p.add("burn",burnProof.deepCopy());
         p.addProperty("air_swing_verified",airSwingStarted&&airSwingAnimated);
         p.addProperty("draw_attack_suppressed",drawAttackSuppressed);
         p.addProperty("offhand_drink_verified",offhandDrinkVerified);

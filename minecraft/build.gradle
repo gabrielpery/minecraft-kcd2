@@ -19,13 +19,16 @@ if (project.hasProperty('minecomeGameplayTridentFixture')) {
     }
 }
 if (project.hasProperty('minecomeGameplayTridentCheck') || project.hasProperty('minecomeGameplayRiptideCheck') ||
-        project.hasProperty('minecomeGameplayPiercingCheck') || project.hasProperty('minecomeGameplaySweepCheck')) {
+        project.hasProperty('minecomeGameplayPiercingCheck') || project.hasProperty('minecomeGameplaySweepCheck') ||
+        project.hasProperty('minecomeGameplayFlameCheck')) {
     boolean spin = project.hasProperty('minecomeGameplayRiptideCheck')
     boolean piercing = project.hasProperty('minecomeGameplayPiercingCheck')
     def sweep = project.findProperty('minecomeGameplaySweepCheck')
     if (!project.hasProperty('minecomeGameplay') || !project.hasProperty('minecomeGameplayCombat') ||
             !project.hasProperty('minecomeGameplayCombatCheck') || project.hasProperty('minecomeGameplayProjectileCheck') == (spin || sweep != null) ||
-            (sweep != null && (!(sweep in ['plain', 'edge']) || spin || piercing || project.hasProperty('minecomeGameplayTridentCheck') ||
+            (project.hasProperty('minecomeGameplayFlameCheck') && (sweep != null || spin || piercing ||
+                project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
+            (sweep != null && (!(sweep in ['plain', 'edge', 'fire']) || spin || piercing || project.hasProperty('minecomeGameplayTridentCheck') ||
                 !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
             (piercing && (spin || project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayWorldBlocks'))) ||
             (spin && (project.hasProperty('minecomeGameplayTridentCheck') || !project.hasProperty('minecomeGameplayExplore') ||
@@ -92,6 +95,8 @@ loom {
                     vmArgs '-Dminecome.gameplayPiercingCheck=true'
                 if (project.hasProperty('minecomeGameplaySweepCheck'))
                     vmArgs "-Dminecome.gameplaySweepCheck=${project.property('minecomeGameplaySweepCheck')}"
+                if (project.hasProperty('minecomeGameplayFlameCheck'))
+                    vmArgs '-Dminecome.gameplayFlameCheck=true'
                 if (project.hasProperty('minecomeGameplayCrossbowCheck'))
                     vmArgs '-Dminecome.gameplayCrossbowCheck=true'
                 if (project.hasProperty('minecomeGameplayCombatCheck'))

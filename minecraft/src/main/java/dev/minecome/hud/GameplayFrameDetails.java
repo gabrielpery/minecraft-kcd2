@@ -41,6 +41,7 @@ final class GameplayFrameDetails {
             d.addProperty("id",shot.id().toString());
             d.addProperty("type",shot.type());
             d.addProperty("owner",shot.owner().toString());
+            if(shot.burning())d.addProperty("burning",true);
             position(d,shot.x(),shot.y(),shot.z());
             projectiles.add(d);
         }

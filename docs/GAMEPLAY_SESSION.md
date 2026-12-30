@@ -3464,6 +3464,32 @@ with a fresh Tools world. Choose `-SweepCheck edge` for Sweeping Edge III.
 Each check uses two temporary actors in Survival and checks their health,
 sword wear, inventory, walking and cleanup.
 
+### Fire Aspect and Flame
+
+Use a Fire Aspect I or II sword against a KCD2 actor. A successful
+sweep can also light the nearby actors it hits. For a ranged attack,
+fire an ordinary arrow from a Flame I bow. An arrow on fire from an
+unrelated source, a tipped arrow or a crossbow shot does not qualify. The
+world layer renders the Minecraft fire animation on lit arrows, even
+after landing, and on burning Minecraft mobs. NPC fire is sized to a
+player's width. This leaves the larger native hitbox intact.
+
+Minecraft runs the fire timer, hit immunity and damage calculation.
+Only a confirmed hit on a surviving actor can start dealing burn
+damage. A fresh, uninterrupted hit on an unprotected target normally
+adds three damage ticks for Fire Aspect I, seven for Fire Aspect II
+and four for Flame. The flames follow the actor even when you aim away.
+Losing the actor, death, extinguishing in Minecraft or leaving the
+session can end the effect early. KCD2 scenery does not catch fire.
+Water that exists only in KCD2 may not extinguish the Minecraft effect.
+
+For a disposable two-actor test use
+`./scripts/Test-KcdCombat.ps1 -BundleDirectory $bundle -SweepCheck fire`.
+Use `-FlameCheck` instead for a Flame bow and a separate offhand shot
+into scenery. Start a fresh Tools world per check.
+
+### Incoming hits and remaining combat limits
+
 The outgoing bridge covers melee, bows, crossbow arrows, thrown tridents and the TNT path above. Incoming native
 unarmed, sword, bow and crossbow attacks now reduce real Minecraft health; unarmed hits are also
 verified during inventory.
@@ -3472,7 +3498,7 @@ to Minecraft's 20-health scale and invokes vanilla damage. Minecraft applies
 armor, hurt cooldowns, Creative immunity and its own knockback. Native health is
 temporarily maintained as a proxy, with its original health and owned protection
 restored on stop. Use `-Combat -Explore` for room to move under knockback.
-Outgoing knockback and persistent effects such as Fire Aspect remain unfinished. Native incoming damage still includes
+Outgoing knockback and other persistent effects remain unfinished. Native incoming damage still includes
 native armor before Minecraft armor. These values may differ from
 vanilla weapon parity. See [incoming source and limits](research/INCOMING-COMBAT.md).
 The automated sword check now also verifies owned injury protection, preventing

@@ -7,6 +7,13 @@ is `runtime/hud-stall-recovery-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
+[Fire Aspect and Flame](PROGRESS.md#fire-aspect-and-flame-against-kcd2-npcs)
+passed with a Fire Aspect II two-actor sweep and a Flame I bow. Fire
+uses the vanilla model position and actor-specific approvals. Keep the
+proxy invisible after potion visibility refresh. Both effects, including
+the burning arrow on scenery, were visible in KCD2. See
+`runtime/evidence/enchantment-fire-20261230-1500/RESULTS.md`.
+
 [Sword sweeps](PROGRESS.md#sword-sweeps-against-kcd2-npcs) passed
 with a plain diamond sword and with Sweeping Edge III in two fresh
 connected worlds. The ray to each secondary must exclude the actor

@@ -30,7 +30,7 @@ public final class GameplayMobRenderer {
     public static final int MAX_MOBS=64;
     public static final double MAX_DISTANCE=48;
     /** Submission evidence, independent of whether terrain hides the model. */
-    public record Mob(UUID id,String type,double x,double y,double z,float health){}
+    public record Mob(UUID id,String type,double x,double y,double z,float health,boolean burning){}
     private GameplayMobRenderer(){}
 
     // Test the centre of the feet, allowing for interpolation over a ground
@@ -86,15 +86,17 @@ public final class GameplayMobRenderer {
             var renderer=dispatcher.getRenderer(mob);
             var offset=renderer.getPositionOffset(mob,delta);
             if(offset==null||!Double.isFinite(offset.lengthSquared()))continue;
+            boolean burning;
             matrices.push();
             try{
                 matrices.translate(x-origin.x+offset.x,y-origin.y+offset.y,z-origin.z+offset.z);
                 // Keep the registered model, features and animations. The dispatcher's
                 // wrapper would also draw shadows on the hidden superflat world.
                 renderer.render(mob,yaw,delta,matrices,vertices,dispatcher.getLight(mob,delta));
+                burning=GameplayEntityFire.draw(dispatcher,mob,matrices,vertices);
             }finally{matrices.pop();}
             submitted.add(new Mob(mob.getUuid(),Registries.ENTITY_TYPE.getId(mob.getType()).toString(),
-                    x,y,z,mob.getHealth()));
+                    x,y,z,mob.getHealth(),burning));
         }
         return List.copyOf(submitted);
     }

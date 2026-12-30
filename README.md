@@ -95,7 +95,9 @@ damage, cooldown and durability. KCD2 controls the NPC's movement and AI.
 A fully charged [sword sweep](docs/GAMEPLAY_SESSION.md#sword-sweeps)
 can also hit nearby KCD2 NPCs, including bystanders. Stand still on
 the ground while the sword recharges. Sweeping Edge increases damage
-to the additional targets.
+to the additional targets. [Fire Aspect and Flame](docs/GAMEPLAY_SESSION.md#fire-aspect-and-flame)
+can set KCD2 NPCs on fire. Use an enchanted sword or shoot a regular
+arrow from a Flame bow.
 An automated two-game check passes a sword hit, inventory suppression, subsequent
 walking, continued HUD composition and cleanup. Standalone Minecraft checks also
 cover weapons, armor, cooldowns and block occlusion. A separate native hostile

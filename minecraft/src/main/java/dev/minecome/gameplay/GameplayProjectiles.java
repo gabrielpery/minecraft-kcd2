@@ -42,6 +42,7 @@ public final class GameplayProjectiles {
         final ProjectileEntity arrow;final UUID owner;final String id;final long created=System.nanoTime();
         final List<GameplayProjectileInterpolation.Sample> confirmed=new ArrayList<>();
         GameplayPiercingFlight piercing;
+        GameplayActorEntity flameActor;
         long missedAt;
         boolean spent,parkedRocket,burst,offeredOnSpawn,nativeAnchor,volley;
         int segment;boolean embedded,finished,applied,struck;GameplayProjectileProtocol.Reply trace;Vec3d from,to;GameplayActorEntity actor;
@@ -124,6 +125,8 @@ public final class GameplayProjectiles {
             if(reply==null)continue;
             if(track.piercing!=null)completePiercing(track,reply);
             else{
+                if(track.flameActor!=null)track.flameActor.confirmFlame(track.id,
+                        reply.token()==track.flameActor.token()&&reply.result().equals("damaged")&&reply.before()>reply.after());
                 if(reply.result().equals("rejected"))rejected++;
                 else{impacts++;damage+=Math.max(0,reply.before()-reply.after());}
                 // A non-Loyalty trident must still be able to fall and be retrieved.
@@ -803,6 +806,7 @@ public final class GameplayProjectiles {
             if(effect.bonus()>0){harmingIncreases++;harmingBonus+=effect.bonus();}
         }
         if(t.piercing!=null){t.piercing.damage(target,amount);piercingHits++;return;}
+        if(arrow instanceof ArrowEntity plain&&target.flameApplied(plain,t.id))t.flameActor=target;
         var request=new GameplayProjectileProtocol.Request(0,0,"impact",t.id,t.segment,nativePoint(t.from),nativePoint(t.to),target.token(),amount);
         dispatch.offer(request,System.nanoTime());
         confirming.add(t);

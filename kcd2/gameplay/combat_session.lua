@@ -10,6 +10,7 @@ MineCome._gameplay_combat=MineCome._gameplay_combat or {}
 local state=MineCome._gameplay_combat
 local LEASE,FRESH=2,.3
 local MAX_ACTOR_TOKEN,MAX_LIVE_ACTORS=10000000,256
+local BURN_LIFETIME,MAX_BURN_CONFIRMATIONS=15,64
 -- A sampled generation can reappear for up to 32 samples. The incoming
 -- host retains its name/GUID substantially longer for delayed damage.
 local GENERATION_GAP=32
@@ -108,6 +109,7 @@ local function stop(p,why)
  if p.timer then local ok,v=pcall(Script.KillTimer,p.timer);if ok and v~=false then p.timer=nil else p.reason='timer_cleanup_failed'end end
  if not restore_lock_policy(p)then p.reason='lock_policy_cleanup_unconfirmed'end
  p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored
+ p.burns={};p.burn_last=nil
  p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.rockets={};p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
  emit(p,'terminal',p.reason);return p.cleanup_complete
 end
@@ -150,6 +152,18 @@ local function current_actor(old,allow_dead)
  if not ok or entity~=old.entity then return nil end
  local current=actor(entity);return same(old,current) and (current.alive or allow_dead) and current or nil
 end
+-- Minecraft owns ignition and the individual fire ticks. Keep only confirmed
+-- damaging contacts, keyed by both the original cause and actor generation.
+-- A second hit on a burning actor must not replace the still-active cause.
+local function prune_burns(p,t)
+ while p.burns[1] and t-p.burns[1].time>=BURN_LIFETIME do table.remove(p.burns,1)end
+end
+local function remember_burn(p,t,a,source)
+ if not same(p.actors[a.token],a)then return end
+ prune_burns(p,t)
+ if #p.burns>=MAX_BURN_CONFIRMATIONS then table.remove(p.burns,1)end
+ p.burns[#p.burns+1]={time=t,actor=a,source=source,remaining=source:sub(1,1)=='s' and 160 or 100}
+end
 -- Only sweep at capacity. Keep all actionable contacts, including up to
 -- six on a Piercing IV flight and any grant currently being assembled.
 -- Never recycle a wire token.
@@ -157,6 +171,9 @@ local function retain_targets(p,t,preparing)
  local live={}
  local function pin(actors)for id in pairs(actors)do live[id]=p.actors[id]end end
  for _,sample in pairs(p.samples)do pin(sample.actors)end
+ for _,g in ipairs(p.burns)do
+  if t-g.time<BURN_LIFETIME then live[g.actor.token]=p.actors[g.actor.token]end
+ end
  for _,trajectory in pairs(p.projectiles)do
   local c=trajectory.collision
   if c and t-c.time<=FRESH then
@@ -207,6 +224,7 @@ function MineCome.GameplayCombatBegin(run,duration_ms,radius,max_actors)
  if type(player)~='table' or not player.id or not wuid(player) or type(player.soul)~='table' or read(player.actor,'IsDead')~=false then return false,'player_unavailable'end
  local t=clock();if not t then return false,'clock_unavailable'end
  local p={run=run,deadline=t+duration_ms/1000,received=t,last_clock=t,player=player,player_id=player.id,player_wuid=wuid(player),player_soul=player.soul,radius=radius,max_actors=max_actors,next_token=1,actors={},samples={},sequence=0,hit_ack=0,projectiles={},projectile_count=0,projectile_ack=0,rockets={},blasts={},blast_count=0,blast_ack=0}
+ p.burns={};p.burn_ack=0
  if not prepare_lock_policy(p)then return false,'lock_policy_baseline_unavailable'end
  state.active=p;if not schedule(p)then state.active=nil;return false,'timer_unavailable'end
  if not apply_lock_policy(p)then stop(p,'lock_policy_setup_failed');return false,'lock_policy_setup_failed'end
@@ -216,6 +234,7 @@ function MineCome.GameplayCombatSample(run,sequence)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return false,why end
  if not integer(sequence,1,10000000) or sequence<=p.sequence then return false,'invalid_sequence'end
+ prune_burns(p,t)
  local list=nearby(p);if not list then stop(p,'enumeration_failed');return false,'enumeration_failed'end
  p.sequence=sequence;p.received=t;local sample={time=t,actors={}};local rows={}
  p.samples[sequence]=sample;for id,s in pairs(p.samples)do if t-s.time>FRESH or id<sequence-4 then p.samples[id]=nil end end
@@ -405,17 +424,91 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  local result,before,after=melee_damage(p,again,fraction)
  local locked_after=read(p.player.player,'IsLockedToOpponent',again.id)
  if result=='damage_unconfirmed'then return reject(p,sequence,result,before,after)end
+ local source='s'..string.format('%.0f',sequence)
+ if not riptide and result=='damaged' and after>0 then remember_burn(p,t,old,source)end
  local extra=',"seq":'..sequence..',"before":'..number(before)..',"after":'..number(after)..',"locked_before":'..boolean(locked_before)..',"locked_after":'..boolean(locked_after)
  if sweep and result=='damaged'then
   local rows={}
   for i,row in ipairs(sweep)do
    local outcome,hp,left=sweep_hit(p,t,sample,old,origin,sweep,row)
+   if outcome=='damaged' and left>0 then remember_burn(p,t,row.actor,source)end
    rows[i]='{"token":'..row.actor.token..',"result":"'..outcome..'","before":'..number(hp)..',"after":'..number(left)..'}'
   end
   extra=extra..',"sweep":['..table.concat(rows,',')..']'
  end
  p.last_hit={seq=sequence,result=result,extra=extra}
  emit(p,'hit',result,p.last_hit.extra);return true
+end
+local function burn_targets(packed)
+ if type(packed)~='string' or #packed==0 or #packed>768 then return nil end
+ local seen,rows={},{}
+ for pair in (packed..';'):gmatch('(.-);')do
+  local id,source,remaining,fraction=pair:match('^([1-9]%d*):([as][0-9a-f]+):([1-9]%d*):([%d%.eE%+%-]+)$')
+  id,remaining,fraction=tonumber(id),tonumber(remaining),tonumber(fraction)
+  if #rows>=8 or not integer(id,1,MAX_ACTOR_TOKEN) or seen[id] or not finite(fraction) or fraction<=0 or fraction>.05 then return nil end
+  local sword=source:sub(1,1)=='s'
+  if sword then
+   if not source:match('^s[1-9]%d*$') or not integer(tonumber(source:sub(2)),1,10000000)then return nil end
+  elseif not token(source:sub(2))then return nil end
+  if not integer(remaining,20,sword and 140 or 80) or remaining%20~=0 then return nil end
+  seen[id]=true;rows[#rows+1]={token=id,source=source,remaining=remaining,fraction=fraction}
+ end
+ return rows
+end
+local function burn_tick(p,t,source_seq,row)
+ local grant
+ for i=#p.burns,1,-1 do
+  local g=p.burns[i]
+  if g.actor.token==row.token and g.source==row.source then
+   -- Spend even stale, rejected or ambiguous ticks. Neither a later sample
+   -- nor a new packet sequence may recover an earlier fire interval.
+   if row.remaining>=g.remaining then return 'invalid_source'end
+   grant=g;g.remaining=row.remaining
+   if row.remaining==20 then table.remove(p.burns,i)end
+   break
+  end
+ end
+ local sample=p.samples[source_seq];local old=sample and sample.actors[row.token]
+ if not old or not old.alive or t-sample.time>FRESH then return 'stale_target'end
+ if not grant or not same(grant.actor,old)then return 'invalid_source'end
+ -- No new aiming or proximity test. Re-resolve the actor after all earlier
+ -- setters and recheck the player, lock and sample at the point of damage.
+ local current=current_actor(old)
+ if not current or not same(p.actors[row.token],current)then return 'target_changed'end
+ local ended=valid(p)
+ if not ended or state.active~=p or p.stopped then return 'target_changed'end
+ local again=current_actor(old)
+ if not same(current,again) or not same(p.actors[row.token],again) or not lock_policy_owned(p) or
+    player~=p.player or player.id~=p.player_id or player.soul~=p.player_soul or wuid(player)~=p.player_wuid or
+    read(player.actor,'IsDead')~=false then return 'target_changed'end
+ local now=clock()
+ if not now or now<ended or now>=p.deadline or now-t>.1 or now-sample.time>FRESH or p.samples[source_seq]~=sample then return 'stale_target'end
+ if now-grant.time>=BURN_LIFETIME then return 'invalid_source'end
+ return melee_damage(p,again,row.fraction)
+end
+function MineCome.GameplayCombatBurn(run,sequence,source_seq,packed,...)
+ local p=state.active;if not p or p.run~=run then return false,'session_missing'end
+ local t,why=valid(p);if not t then stop(p,why);return false,why end
+ if select('#',...)~=0 or not integer(sequence,1,10000000) or not integer(source_seq,1,10000000)then return false,'invalid_request'end
+ if sequence==p.burn_ack and p.burn_last then
+  local last=p.burn_last
+  if source_seq~=last.sample or packed~=last.packed then return false,'request_changed'end
+  if not publish(p,nil,last.payload)then stop(p,'log_failed');return false,'log_failed'end
+  return true,'duplicate'
+ end
+ if sequence<=p.burn_ack then return false,'replayed_request'end
+ local targets=burn_targets(packed)
+ if not targets then return false,'invalid_targets'end
+ p.burn_ack=sequence;p.burn_last=nil;p.received=t;prune_burns(p,t)
+ local rows={}
+ for i,row in ipairs(targets)do
+  local result,before,after=burn_tick(p,t,source_seq,row)
+  rows[i]='{"token":'..row.token..',"source":"'..row.source..'","remaining":'..row.remaining..',"result":"'..result..'","before":'..number(before)..',"after":'..number(after)..'}'
+ end
+ local payload=receipt(p,'burn','applied',',"seq":'..sequence..',"rows":['..table.concat(rows,',')..']')
+ p.burn_last={sample=source_seq,packed=packed,payload=payload}
+ if not publish(p,nil,payload)then stop(p,'log_failed');return false,'log_failed'end
+ return true,'applied'
 end
 -- Only launch uses the shooter's eye. Weapons may subsequently report a
 -- vanilla damage fraction. Thrown items receive a trace only, even on actors.
@@ -875,12 +968,11 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  local again=current_actor(current)
  if ended-t>.1 or ended-collision.time>FRESH or not again or distance(current.lo,again.lo)>.03 or distance(current.hi,again.hi)>.03 then return projectile_reply(p,request,'rejected','target_changed')end
  again.token=actor_token
- local before=again.health;local damage=math.min(before,fraction*again.max_health)
- local applied=pcall(again.soul.DealDamage,again.soul,0,damage,p.player_wuid,false)
- local after=read(again.soul,'GetState','health')
- if not applied or not finite(after) or after<0 or after>before+.01 then return projectile_reply(p,request,'rejected','damage_unconfirmed',point,normal,again,before,after)end
+ local result,before,after=melee_damage(p,again,fraction)
+ if result=='damage_unconfirmed'then return projectile_reply(p,request,'rejected','damage_unconfirmed',point,normal,again,before,after)end
  again.health=after;again.alive=after>0 and read(again.entity.actor,'IsDead')==false
- return projectile_reply(p,request,after<before and 'damaged' or 'no_damage','',point,normal,again,before,after)
+ if result=='damaged' and again.alive then remember_burn(p,t,again,'a'..id)end
+ return projectile_reply(p,request,result,'',point,normal,again,before,after)
 end
 -- Owned vanilla TNT uses its explosion centre, never the current melee eye.
 -- Prepare freezes a native actor/exposure grant for at most one second. Commit

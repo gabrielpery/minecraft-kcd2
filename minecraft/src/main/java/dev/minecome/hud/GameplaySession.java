@@ -166,6 +166,8 @@ public final class GameplaySession {
     private final boolean nativeDropsCheck=Boolean.getBoolean("minecome.gameplayDropsCheck");
     private int renderedMobs,renderedDecorations;
     private java.util.List<GameplayMobRenderer.Mob> renderedMobDetails=java.util.List.of();
+    private java.util.List<Integer> burningTokens=java.util.List.of();
+    private long actorFireFrames;
     private long mobRenderFrames;
     private java.util.List<GameplayVehicleRenderer.Vehicle> renderedVehicleDetails=java.util.List.of();
     private long cartRenderFrames,boatRenderFrames;
@@ -1405,6 +1407,7 @@ public final class GameplaySession {
         s.renderedExperienceOrbs=result.experienceOrbs();
         s.renderedDecorations=result.decorations();s.renderedMobs=result.mobs();s.renderedMobDetails=result.mobDetails();
         if(s.renderedMobs>0)s.mobRenderFrames++;
+        s.burningTokens=result.burningTokens();if(!s.burningTokens.isEmpty())s.actorFireFrames++;
         s.renderedVehicleDetails=result.vehicleDetails();
         if(!s.renderedVehicleDetails.isEmpty()){
             boolean boat=false,rail=false;
@@ -1468,7 +1471,7 @@ public final class GameplaySession {
         return result;
     }
     private static JsonObject vector(double x,double y,double z){var value=new JsonObject();value.addProperty("x",x);value.addProperty("y",y);value.addProperty("z",z);return value;}
-    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedDecorations==0&&renderedMobs==0&&renderedVehicleDetails.isEmpty()&&renderedDroppedItems==0&&renderedTnt==0&&renderedParticles.total()==0&&renderedProjectiles==0&&!playerFrameRendered;}
+    private boolean suppressWorldPixels(){return renderedWorldBlocks==0&&renderedFallingAnvils==0&&renderedFallingGranular==0&&renderedExperienceOrbs==0&&renderedDecorations==0&&renderedMobs==0&&burningTokens.isEmpty()&&renderedVehicleDetails.isEmpty()&&renderedDroppedItems==0&&renderedTnt==0&&renderedParticles.total()==0&&renderedProjectiles==0&&!playerFrameRendered;}
     public static void handRenderCompleted(){
         var s=active;
         if(s!=null&&s.handsMode&&s.frameTransparent&&s.owns(MinecraftClient.getInstance())){
@@ -1514,6 +1517,7 @@ public final class GameplaySession {
         priorBlend=new int[]{GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA)};
         frameTransparent=true;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedDecorations=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedParticles=GameplayParticles.Counts.EMPTY;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;
         renderedVehicleDetails=java.util.List.of();
+        burningTokens=java.util.List.of();
         frameWorldCamera=null;worldLayers.beginFrame();
         worldLayers.clearCurrentColour();
     }
@@ -1526,7 +1530,7 @@ public final class GameplaySession {
         catch(Exception e){s.requestStop(client,"render_failure",e.toString());}
         finally{try{s.readback.discardStagedWorld();}finally{s.restoreBlend();}}
     }
-    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedDecorations=0;renderedMobs=0;renderedMobDetails=java.util.List.of();renderedVehicleDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedParticles=GameplayParticles.Counts.EMPTY;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
+    private void restoreBlend(){nativeView.endFrame();frameTransparent=false;handFrameRendered=false;playerFrameRendered=false;renderedFallingAnvils=0;renderedFallingGranular=0;renderedExperienceOrbs=0;renderedDecorations=0;renderedMobs=0;burningTokens=java.util.List.of();renderedMobDetails=java.util.List.of();renderedVehicleDetails=java.util.List.of();renderedDroppedItems=0;renderedDropDetails=java.util.List.of();renderedTnt=0;renderedParticles=GameplayParticles.Counts.EMPTY;renderedTntDetails=java.util.List.of();renderedProjectiles=0;renderedProjectileDetails=java.util.List.of();renderedWorldBlocks=0;renderedMiningStage=-1;renderedEnchantingBooks=0;renderedTerrainOccluders=0;outlinedBlock=null;if(priorBlend!=null){RenderSystem.blendFuncSeparate(priorBlend[0],priorBlend[1],priorBlend[2],priorBlend[3]);priorBlend=null;}}
     private void pollReadbacks(){
         readback.poll(readbackPool,frame->{
             if(frame.id()<=lastReadbackId||stopping||output==null){
@@ -1571,6 +1575,10 @@ public final class GameplaySession {
             meta.addProperty("dropped_item_render_count",renderedDroppedItems);
             if(renderedDecorations!=0)meta.addProperty("world_decorations",renderedDecorations);
             meta.addProperty("world_mobs",renderedMobs);
+            if(nativeCombatFixture!=null){
+                var flames=new com.google.gson.JsonArray();burningTokens.forEach(flames::add);
+                meta.add("burning_actor_tokens",flames);
+            }
             if(mobFixture!=null||pursuitFixture!=null||raidFixture!=null||
                     scenarioFixture instanceof GameplayTrailFixture||scenarioFixture instanceof GameplayCreeperFixture||
                     scenarioFixture instanceof GameplayHorseFixture||scenarioFixture instanceof GameplayPastureFixture||
@@ -1581,7 +1589,9 @@ public final class GameplaySession {
                     var entry=new JsonObject();
                     entry.addProperty("id",actor.id().toString());entry.addProperty("type",actor.type());
                     entry.addProperty("x",actor.x());entry.addProperty("y",actor.y());entry.addProperty("z",actor.z());
-                    entry.addProperty("health",actor.health());details.add(entry);
+                    entry.addProperty("health",actor.health());
+                    if(mobFixture!=null)entry.addProperty("burning",actor.burning());
+                    details.add(entry);
                 }
                 meta.add("world_mob_details",details);
             }
@@ -1763,6 +1773,7 @@ public final class GameplaySession {
         if(worldBlocksMode){
             e.addProperty("terrain_depth_render_frames",terrainDepthFrames);
             e.add("world_render_work",GameplayRenderEntities.evidence());
+            e.addProperty("actor_fire_frames",actorFireFrames);
         }
         if(worldBlocksMode)e.add("item_keys",itemKeys.evidence());
         if(ui!=null&&chatMode){e.add("chat_input",ui.chatDiagnostics());e.add("hotbar_scroll",ui.hotbarDiagnostics());}

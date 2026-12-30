@@ -11,6 +11,7 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -48,6 +49,19 @@ abstract class GameplaySwordSweepMixin {
             return attack!=null&&attack.secondary(actor,source,amount,()->original.call(target,source,amount));
         }
         return original.call(target,source,amount);
+    }
+
+    // Yarn 1.21.1+build.3 PlayerEntity.attack bytes 834 (sweep) and
+    // 1120 (primary). Vanilla Fire Aspect is a direct post_attack effect,
+    // not part of the earlier damage amount. Keep its actual callback.
+    @WrapOperation(method="attack",require=2,allow=2,at=@At(value="INVOKE",
+            target="Lnet/minecraft/enchantment/EnchantmentHelper;onTargetDamaged(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/damage/DamageSource;)V"))
+    private void minecome$swordEffects(ServerWorld world,Entity target,DamageSource source,Operation<Void> original,
+            @Share("sword") LocalRef<GameplayCombat.SwordAttack> swing){
+        var attack=swing.get();
+        if(attack!=null&&target instanceof GameplayActorEntity actor)
+            attack.postAttack(actor,source,()->original.call(world,target,source));
+        else original.call(world,target,source);
     }
 
     // Publish once after the vanilla loop and weapon post-hit handling.

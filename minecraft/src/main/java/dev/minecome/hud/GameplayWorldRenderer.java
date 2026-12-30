@@ -1,6 +1,7 @@
 package dev.minecome.hud;
 
 import dev.minecome.gameplay.GameplayChunks;
+import dev.minecome.gameplay.GameplayActorEntity;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.VertexSorter;
 import dev.minecome.gameplay.GameplayBlocks;
@@ -67,10 +68,10 @@ public final class GameplayWorldRenderer {
                          int droppedItems,List<GameplayDroppedItemRenderer.Item> droppedItemDetails,
                          int projectiles,List<GameplayProjectileRenderer.Projectile> projectileDetails,
                          int tnt,List<GameplayTntRenderer.Tnt> tntDetails,GameplayParticles.Counts particles,int sideDraws,int sideCulled,int enchantingBooks,int experienceOrbs,int fallingAnvils,int fallingGranular,
-                         int mobs,List<GameplayMobRenderer.Mob> mobDetails,List<GameplayVehicleRenderer.Vehicle> vehicleDetails,int decorations){
-        public Result{droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);vehicleDetails=List.copyOf(vehicleDetails);}
+                         int mobs,List<GameplayMobRenderer.Mob> mobDetails,List<GameplayVehicleRenderer.Vehicle> vehicleDetails,int decorations,List<Integer> burningTokens){
+        public Result{burningTokens=List.copyOf(burningTokens);droppedItemDetails=List.copyOf(droppedItemDetails);projectileDetails=List.copyOf(projectileDetails);tntDetails=List.copyOf(tntDetails);mobDetails=List.copyOf(mobDetails);vehicleDetails=List.copyOf(vehicleDetails);}
     }
-    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of(),List.of(),0);
+    private static final Result EMPTY=new Result(0,null,-1,0,false,0,List.of(),0,List.of(),0,List.of(),GameplayParticles.Counts.EMPTY,0,0,0,0,0,0,0,List.of(),List.of(),0,List.of());
     public record View(Vec3d origin,Vec3d forward,Vec3d up,double verticalFovRadians) {
         public View {
             if(!finite(origin)||!finite(forward)||!finite(up)||
@@ -100,15 +101,16 @@ public final class GameplayWorldRenderer {
                 GameplayDisplayRenderer.collect(client,view.origin(),surface);
         if(displays.isEmpty())active&=~GameplayRenderEntities.DISPLAY;
         var effects=isolateTnt?null:GameplayParticles.active(client);
+        var fires=GameplayRenderEntities.burning(client.world,view.origin());
         boolean firstPerson=client.options.getPerspective().isFirstPerson();
         // Streamed terrain only occludes submitted models. Fixed surfaces
         // also support an independent depth-only pass with no colour at all.
-        if(firstPerson&&active==0&&effects==null&&blocks.isEmpty()&&surface instanceof dev.minecome.terrain.GameplayTerrain){
+        if(firstPerson&&active==0&&fires.isEmpty()&&effects==null&&blocks.isEmpty()&&surface instanceof dev.minecome.terrain.GameplayTerrain){
             GameplayWorldLayers.clearEmptyDepth();
             GameplayRenderEntities.emptyWorld();
             return EMPTY;
         }
-        int radius=firstPerson&&active==0&&effects==null&&surface instanceof dev.minecome.terrain.GameplayTerrain
+        int radius=firstPerson&&active==0&&fires.isEmpty()&&effects==null&&surface instanceof dev.minecome.terrain.GameplayTerrain
                 ?GameplayTerrainDepth.blockRadius(view.origin(),blocks.keySet()):GameplayTerrainDepth.MAX_RADIUS;
         var framebuffer=client.getFramebuffer();
         if(framebuffer.textureWidth<=0||framebuffer.textureHeight<=0)return EMPTY;
@@ -180,6 +182,7 @@ public final class GameplayWorldRenderer {
                 if(cacheLighting)BlockModelRenderer.disableBrightnessCache();
             }
             var mobs=GameplayMobRenderer.render(client,candidates,tickDelta,view.origin(),surface,matrices,vertices);
+            var burningTokens=drawActorFire(client,fires,tickDelta,view.origin(),surface,matrices,vertices);
             List<GameplayVehicleRenderer.Vehicle> vehicles=vehicleCandidates.isEmpty()?List.of():
                     GameplayVehicleRenderer.render(client,vehicleCandidates,tickDelta,view.origin(),surface,matrices,vertices);
             int decorations=displays.isEmpty()?0:
@@ -231,7 +234,7 @@ public final class GameplayWorldRenderer {
                 }
             }
             return new Result(rendered,outlined,damage,terrainOccluders,playerRendered,droppedItems.size(),droppedItems,projectiles.size(),projectiles,tnt.size(),tnt,particles,
-                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs,vehicles,decorations);
+                    pass.draws,pass.culled,pass.books,experienceOrbs,falling.anvils(),falling.granular(),mobs.size(),mobs,vehicles,decorations,burningTokens);
         } finally {
             if(viewport!=null)RenderSystem.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
             modelView.popMatrix();RenderSystem.applyModelViewMatrix();
@@ -272,6 +275,34 @@ public final class GameplayWorldRenderer {
         if(granular+anvils==0)return NO_FALLING;
         owner.rendered(anvils>0,granular>0);
         return new Falling(anvils,granular);
+    }
+    // Native bounds include arms and equipment. Vanilla renderFire uses
+    // width for all three axes (20..37). Limit the visual to a player's
+    // width around the actual feet, leaving the full collision box intact.
+    private static List<Integer> drawActorFire(MinecraftClient client,List<GameplayActorEntity> actors,
+            float delta,Vec3d origin,GroundSurface surface,MatrixStack matrices,
+            net.minecraft.client.render.VertexConsumerProvider vertices){
+        if(actors.isEmpty()||!Float.isFinite(delta))return List.of();
+        var dispatcher=client.getEntityRenderDispatcher();
+        var tokens=new java.util.ArrayList<Integer>(actors.size());
+        for(var actor:actors){
+            if(actor.getWorld()!=client.world||actor.isRemoved()||!actor.renderApprovedFire()||
+                    !GameplayChunks.loaded(client.world,actor.getBlockPos()))continue;
+            double x=MathHelper.lerp(delta,actor.lastRenderX,actor.getX());
+            double y=MathHelper.lerp(delta,actor.lastRenderY,actor.getY());
+            double z=MathHelper.lerp(delta,actor.lastRenderZ,actor.getZ());
+            if(!(origin.squaredDistanceTo(x,y,z)<=48*48)||!surface.containsFeet(x,z,.001))continue;
+            float width=actor.getWidth();
+            if(!Float.isFinite(width)||width<=0)continue;
+            float scale=Math.min(1f,net.minecraft.entity.EntityType.PLAYER.getWidth()/width);
+            matrices.push();
+            try{
+                matrices.translate(x-origin.x,y-origin.y,z-origin.z);
+                matrices.scale(scale,scale,scale);
+                if(GameplayEntityFire.draw(dispatcher,actor,matrices,vertices))tokens.add(actor.token());
+            }finally{matrices.pop();}
+        }
+        return tokens;
     }
     private static MatrixStack rotation(Vec3d f,Vec3d u){
         var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);

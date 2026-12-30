@@ -52,7 +52,7 @@ public final class GameplayWorldTests {
         var sword=new java.util.Properties();
         for(String key:java.util.List.of("gameplay","gameplayCombat","gameplayCombatCheck","gameplayWorldBlocks"))
             sword.setProperty("minecome."+key,"true");
-        for(String mode:java.util.List.of("plain","edge")){
+        for(String mode:java.util.List.of("plain","edge","fire")){
             sword.setProperty("minecome.gameplaySweepCheck",mode);
             GameplayMode.requireExclusive(sword);
             for(String key:java.util.List.of("gameplayStandalone","gameplayFixture","playLaunch","gameplayScriptedWorld",
@@ -62,6 +62,13 @@ public final class GameplayWorldTests {
                 sword.remove("minecome."+key);
             }
         }
+        sword.setProperty("minecome.gameplayFlameCheck","true");
+        reject(()->GameplayMode.requireExclusive(sword),"No mixed sword and Flame checks");
+        sword.remove("minecome.gameplaySweepCheck");
+        reject(()->GameplayMode.requireExclusive(sword),"Flame needs projectile checks");
+        sword.setProperty("minecome.gameplayProjectileCheck","true");
+        GameplayMode.requireExclusive(sword);
+        sword.remove("minecome.gameplayProjectileCheck");sword.remove("minecome.gameplayFlameCheck");
         sword.setProperty("minecome.gameplaySweepCheck","custom");
         reject(()->GameplayMode.requireExclusive(sword),"Unknown sweep profile");
         sword.setProperty("minecome.gameplaySweepCheck","edge");sword.remove("minecome.gameplayCombatCheck");

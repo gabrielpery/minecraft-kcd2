@@ -42,7 +42,7 @@ try{
      [guid]::Parse($f.cow_id) -eq [guid]::Empty){throw "Unexpected mob scope or action in $phase."}
   if($phase -ceq 'mobs'){
    $commands=@('/gamemode survival','/item replace entity @s hotbar.0 with minecraft:cow_spawn_egg',
-        '/item replace entity @s hotbar.1 with minecraft:bucket','/item replace entity @s hotbar.2 with minecraft:diamond_sword')
+        '/item replace entity @s hotbar.1 with minecraft:bucket','/item replace entity @s hotbar.2 with minecraft:diamond_sword[minecraft:enchantments={levels:{"minecraft:fire_aspect":1}}]')
    if(!$s.new_world -or $f.resume_verified -or $b.egg_uses -ne 1 -or $b.mob_interactions -ne 1 -or $b.mob_attacks -ne 0 -or
       ($f.submitted_commands -join '|') -cne ($commands -join '|')){throw 'Egg, bucket or setup command differs.'}
    Assert-CowState $f.spawned $f.cow_id 'HATCHED' $false
@@ -65,7 +65,7 @@ try{
    $stage=$capture.stage;$meta=$capture.metadata
    $health=if($stage -ceq 'impact'){$f.damaged.health}else{10}
    $actors=@($meta.world_mob_details|Where-Object {$_.id -ceq $f.cow_id -and $_.type -ceq 'minecraft:cow' -and $_.health -eq $health})
-   if($actors.Count -ne 1 -or $meta.world_mobs -lt 1 -or $meta.world_id -cne $s.world_id -or
+   if($actors.Count -ne 1 -or $actors[0].burning -ne ($stage -ceq 'impact') -or $meta.world_mobs -lt 1 -or $meta.world_id -cne $s.world_id -or
       $meta.mob_fixture_stage -cne $stage -or $meta.screen_kind -cne 'none' -or $meta.screen -ne 0 -or
       $meta.rendered_world_blocks -ne 0 -or $meta.frame_format -ne 2 -or $capture.hud_pixels -lt 1000 -or
       !$capture.depth_finite_unit_range -or $capture.world_with_depth_pixels -lt 100 -or

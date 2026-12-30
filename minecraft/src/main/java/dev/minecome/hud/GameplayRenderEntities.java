@@ -14,6 +14,11 @@ import net.minecraft.entity.projectile.FishingBobberEntity;
 import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.vehicle.VehicleEntity;
 import dev.minecome.gameplay.GameplayThrows;
+import dev.minecome.gameplay.GameplayActorEntity;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.WeakHashMap;
 
 /** Fabric lifecycle-events-v1 2.6.0 ClientEntityEvents load/unload pairs
@@ -31,6 +36,7 @@ final class GameplayRenderEntities {
 
     static final class Counts {
         private final int[] counts=new int[Integer.bitCount(ALL)];
+        private final ArrayList<Integer> actorIds=new ArrayList<>();
         private int total,mask;
         private boolean broken;
         void change(int bit,int delta){
@@ -60,11 +66,37 @@ final class GameplayRenderEntities {
         return 0;
     }
     private static void track(ClientWorld w,Entity entity,int delta){
-        worlds.computeIfAbsent(w,ignored->new Counts()).change(kind(entity),delta);
+        var counts=worlds.computeIfAbsent(w,ignored->new Counts());
+        counts.change(kind(entity),delta);
+        if(entity instanceof GameplayActorEntity){
+            Integer id=entity.getId();
+            if(delta>0){
+                if(counts.actorIds.contains(id))counts.broken=true;
+                else counts.actorIds.add(id);
+            }else if(!counts.actorIds.remove(id))counts.broken=true;
+        }
     }
     static void register(){
         ClientEntityEvents.ENTITY_LOAD.register((e,w)->track(w,e,1));
         ClientEntityEvents.ENTITY_UNLOAD.register((e,w)->track(w,e,-1));
+    }
+    // IDs, never strong references to entities or worlds. A stationary NPC
+    // can begin or finish burning between load and unload, so read its
+    // synchronized approval and vanilla fire flag on the render thread.
+    static List<GameplayActorEntity> burning(ClientWorld world,Vec3d origin){
+        var counts=worlds.get(world);
+        if(counts==null||!counts.reliable(world.getRegularEntityCount())){
+            return world.getEntitiesByClass(GameplayActorEntity.class,new Box(origin,origin).expand(48),
+                    GameplayActorEntity::renderApprovedFire);
+        }
+        ArrayList<GameplayActorEntity> visible=null;
+        for(int i=0;i<counts.actorIds.size();i++){
+            if(world.getEntityById(counts.actorIds.get(i)) instanceof GameplayActorEntity actor&&actor.renderApprovedFire()){
+                if(visible==null)visible=new ArrayList<>();
+                visible.add(actor);
+            }
+        }
+        return visible==null?List.of():visible;
     }
     static int active(ClientWorld world){
         frames++;

@@ -1,5 +1,49 @@
 # MineCome progress — 2026-12-30
 
+## Fire Aspect and Flame against KCD2 NPCs
+
+The sword and bow bridges now carry confirmed ignitions. Fire Aspect I
+and II use the mapped 1.21.1 sword post-attack callbacks. Flame I uses
+a burning ordinary arrow and the actual bow. Minecraft owns the fire
+counter, immunity and damage. A confirmed hit on a living actor enables
+its own timer, including individual sweep targets. Each accepted damage
+tick needs the original attack or projectile, a fresh actor sample and a
+shorter remaining burn time. KCD2 rechecks identity and health for each
+tick. An uncertain result is never retried as a new hit.
+
+The first bow run stopped before activation after a 514 ms gap in KCD2
+updates. The 400 ms movement limit stayed in place. The retry applied
+all four burn ticks but the visual check caught a missing effect.
+`LivingEntity.updatePotionVisibility` had cleared the proxy's invisible
+flag on the first tick. The proxy now stays invisible. The world layer
+uses the original `EntityRenderDispatcher.renderFire` at the model
+position for NPCs, projectiles and mobs. The NPC effect is limited to
+player width so a wide collision box cannot fill the view.
+
+The Minecraft build, combat, projectile, blast, incoming, movement
+and 54 native checks passed. A standalone Survival save kept the same
+cow across restart. The sword hit took it from 10 to 3 HP and showed
+flames, sweep and damage particles. Fresh connected Tools worlds used
+scripted guest controls, temporary actors and disposable saves.
+
+The Flame bow took a 100 HP actor to 85, then 65 after four damage
+ticks. The second arrow burned on scenery with 10,952 depth pixels.
+The live KCD2 window showed the smaller effect on the actor and the
+arrow after landing.
+
+One Fire Aspect II sweep took two actors from 100 HP each to 65 and
+95, followed by seven ticks each, ending at 30 and 60. No extra damage
+appeared through the expiry check. Both flames were visible together
+in the KCD2 window.
+
+Both sessions passed the saved evidence checks. The verifiers rejected
+42 altered bow records, 35 altered sword burn records and 23 altered
+sweep records. The checks included ammo or wear, walking, inventory
+suppression, saving and cleanup. Physical controls, Fire Aspect I against a native NPC and
+extinguishing in host-only water were outside those connected checks.
+No KCD2 scenery burns. Local results are in
+`runtime/evidence/enchantment-fire-20261230-1500/RESULTS.md`.
+
 ## Sword sweeps against KCD2 NPCs
 
 A vanilla sword swing aimed at a KCD2 actor now carries up to seven

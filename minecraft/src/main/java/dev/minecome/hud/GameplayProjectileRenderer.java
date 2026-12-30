@@ -41,7 +41,7 @@ public final class GameplayProjectileRenderer {
     public static final int MAX_PROJECTILES=64;
     public static final double MAX_DISTANCE=64;
     /** Submitted geometry, not proof that depth-tested pixels were visible. */
-    public record Projectile(UUID id,String type,UUID owner,double x,double y,double z){}
+    public record Projectile(UUID id,String type,UUID owner,double x,double y,double z,boolean burning){}
     private GameplayProjectileRenderer(){}
 
     static List<Projectile> render(float tickDelta,Vec3d origin,GroundSurface surface,
@@ -124,14 +124,16 @@ public final class GameplayProjectileRenderer {
             float yaw=MathHelper.lerp(tickDelta,projectile.prevYaw,projectile.getYaw());if(!Float.isFinite(yaw))continue;
             var renderer=dispatcher.getRenderer(projectile);var offset=renderer.getPositionOffset(projectile,tickDelta);
             if(!finite(offset))continue;
+            boolean burning;
             matrices.push();
             try{
                 matrices.translate(x-origin.x+offset.x,y-origin.y+offset.y,z-origin.z+offset.z);
                 renderer.render(projectile,yaw,tickDelta,matrices,vertices,dispatcher.getLight(projectile,tickDelta));
+                burning=GameplayEntityFire.draw(dispatcher,projectile,matrices,vertices);
                 if(owner==player)GameplayProjectiles.rendered(projectile,presentation,outsideTerrain);
             }finally{matrices.pop();}
             submitted.add(new Projectile(projectile.getUuid(),Registries.ENTITY_TYPE.getId(projectile.getType()).toString(),
-                owner.getUuid(),x,y,z));
+                owner.getUuid(),x,y,z,burning));
         }
         // No world/entity references survive the frame, including disconnect or
         // respawn. Ordinary vanilla entity lifetime and cleanup remain intact.

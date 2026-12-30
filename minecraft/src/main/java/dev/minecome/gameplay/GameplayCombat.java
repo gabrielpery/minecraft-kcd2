@@ -5,6 +5,7 @@ import dev.minecome.hud.HudInputProtocol;
 import dev.minecome.terrain.*;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.EntityType;
@@ -52,6 +53,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private final GameplayBlasts blasts;
     private volatile long workerSignals;
     private final GameplayIncomingDamage incoming=new GameplayIncomingDamage();
+    private final GameplayBurnQueue burns=new GameplayBurnQueue();
     private volatile List<HurtReceipt> hurtReceipts=List.of();private volatile int incomingPending;private volatile long creativeHurts,oldLifeHurts;
     private volatile long incomingArrowsCreated,incomingArrowsRemoved;private volatile int incomingArrowsActive;
     /** Written only by the server's synchronous damage call, never the file/client threads. */
@@ -67,6 +69,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private volatile long sweepAttacks,sweepHits;
     private volatile double sweepDamage;
     private volatile List<GameplaySweep.Delta> lastSweep=List.of();
+    private volatile long fireAspectIgnitions,flameIgnitions;
     private volatile GameplayCombatProtocol.Snapshot snapshot;
     private volatile MinecraftServer server;private volatile UUID playerId;private Object clientWorld,clientPlayer;private volatile ServerPlayerEntity serverPlayer;
     private volatile boolean closing,workerClosed,serverClosed,ready,enabled;private boolean leftConsumed;private GameplayBlocks.Aim aim;private double blockingDistance=-1;
@@ -168,10 +171,23 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             blasts.observe(source,player);
             long utc=System.currentTimeMillis();var s=snapshot;
             if(lastHostAt>0&&System.nanoTime()-lastHostAt>2_000_000_000L)throw new IllegalStateException("Combat host snapshot expired");
-            if(s==null||!s.fresh(utc)){removeAll();admitted=0;applyIncoming(source,player);return;}
+            if(s==null||!s.fresh(utc)){burns.discardWaiting();removeAll();admitted=0;applyIncoming(source,player);return;}
             if(s.hitAck()<hostAck||s.hitAck()>hits)throw new IllegalStateException("Combat hit acknowledgment replay/future");
-            var out=outgoing.get();if(out!=null&&s.hitAck()==out.seq()){outgoing.compareAndSet(out,null);hostAck=s.hitAck();}
+            var out=outgoing.get();
+            if(out!=null&&s.hitAck()==out.seq()){
+                // Acknowledgement alone includes refused hits. The mask refers
+                // to the exact primary and ordered sweep carried by this packet.
+                if((s.swordMask() >>> (1+out.sweep().size()))!=0)throw new IllegalStateException("Sword result overrun");
+                if(out.weapon().endsWith("_sword")){
+                    confirmSword(out.seq(),out.token(),(s.swordMask()&1)!=0);
+                    for(int i=0;i<out.sweep().size();i++)
+                        confirmSword(out.seq(),out.sweep().get(i).token(),(s.swordMask()&(2<<i))!=0);
+                }
+                outgoing.compareAndSet(out,null);hostAck=s.hitAck();
+            }
             else if(s.hitAck()!=hostAck)throw new IllegalStateException("Combat hit acknowledgment identity differs");
+            if(!player.isAlive())burns.discardWaiting();
+            if(burns.flush(s,utc))wakeFiles();
             // Pinned Yarn 1.21.1 LivingEntity.damage sets Entity.timeUntilRegen
             // to 20. Observe it here on the server thread and never reset it.
             incoming.admit(s.hurts(),s.actors(),utc,System.nanoTime(),player.timeUntilRegen<=0);
@@ -282,6 +298,24 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         contact=new SpinContact(target.token(),state.seq(),nativePoint(from),nativePoint(end));
         return true;
     }
+    void recordBurn(GameplayActorEntity actor,String source,int remaining,float applied){
+        if(!standalone&&ownsBurn(actor,serverPlayer))
+            burns.record(snapshot,System.currentTimeMillis(),new GameplayBurnQueue.Tick(actor.token(),source,remaining,applied,server.getTicks()));
+    }
+    void confirmedFlame(){flameIgnitions++;}
+    private void confirmSword(long sequence,int token,boolean damaged){
+        var target=proxies.get(token);
+        if(target!=null&&target.confirmSword(sequence,damaged))fireAspectIgnitions++;
+    }
+    boolean ownsBurn(GameplayActorEntity actor,ServerPlayerEntity owner){
+        var state=snapshot;
+        if(server==null||!server.isOnThread()||closing||failure.get()!=null||owner==null||owner!=serverPlayer||
+                !owner.isAlive()||owner.getWorld()!=server.getOverworld()||server.getPlayerManager().getPlayer(playerId)!=owner||
+                actor!=proxies.get(actor.token())||!actor.isAlive()||actor.getWorld()!=owner.getWorld()||
+                state==null||!state.fresh(System.currentTimeMillis()))return false;
+        var nativeActor=find(state,actor.token());
+        return nativeActor!=null&&nativeActor.alive();
+    }
     private static final Set<String> VANILLA_SWORDS=Set.of("minecraft:wooden_sword","minecraft:stone_sword",
             "minecraft:iron_sword","minecraft:golden_sword","minecraft:diamond_sword","minecraft:netherite_sword");
     SwordAttack swordAttack(GameplayActorEntity primary,ServerPlayerEntity player,DamageSource source){
@@ -298,6 +332,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         private final Plan plan=intent.get();
         private Accepted selected;
         private GameplaySweep sweep;
+        private int fireAspect;
+        private Map<GameplayActorEntity,Integer> fireBefore;
         private Vec3d feet;
         private float applied;
         private boolean finished,measuring;
@@ -315,6 +351,10 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(result.damaged()){
                 applied=result.applied();
                 sweep=new GameplaySweep(selected.sample(),primary.token());
+                for(var entry:player.getMainHandStack().getEnchantments().getEnchantmentEntries()){
+                    if(entry.getKey().matchesKey(Enchantments.FIRE_ASPECT)&&entry.getIntValue()>=1&&entry.getIntValue()<=2)
+                        fireAspect=entry.getIntValue();
+                }
             }else{
                 finished=true;
                 completeMelee(plan,result.accepted());
@@ -339,6 +379,21 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 },()->other.measureSword(GameplayCombat.this,source,amount,vanilla));
             }finally{measuring=false;}
         }
+        public void postAttack(GameplayActorEntity actor,DamageSource actual,Runnable vanilla){
+            // A sweep calls onTargetDamaged even when damage() returned false.
+            // Only admit a positive delta already measured in this attack.
+            if(!server.isOnThread()||finished||measuring||fireAspect==0||sweep==null||source!=actual||
+                    plan!=intent.get()||!ownsBurn(actor,player)||actor!=primary&&
+                    sweep.hits().stream().noneMatch(hit->hit.token()==actor.token())){
+                vanilla.run();return;
+            }
+            int before=actor.getFireTicks();
+            actor.duringIgnition(fireAspect*80,vanilla);
+            if(actor.getFireTicks()>before){
+                if(fireBefore==null)fireBefore=new IdentityHashMap<>();
+                fireBefore.putIfAbsent(actor,before);
+            }
+        }
         public void finish(){
             if(!server.isOnThread()||finished||sweep==null||measuring)return;
             finished=true;
@@ -347,6 +402,9 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             // Vanilla may already have broken the sword at this point.
             var deltas=sweep.hits();
             publishMelee(plan,selected,primary,applied,deltas.isEmpty()?null:nativePoint(feet),deltas);
+            if(fireBefore!=null)fireBefore.forEach((actor,before)->{
+                actor.igniteSword(player,hits,fireAspect,before);
+            });
             handled=plan.id();
         }
     }
@@ -453,6 +511,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 oldPlayer.getWorld()!=server.getOverworld()||next.getWorld()!=server.getOverworld()||oldPlayer.networkHandler!=next.networkHandler||serverRespawns!=clientRespawns)
             throw new IllegalStateException("Combat server respawn ownership changed");
         spinFeet=null;contact=null;spentSpin=false;
+        burns.discardWaiting();
+        proxies.values().forEach(GameplayActorEntity::clearIgnition);
         for(var entry:incoming.newLife(System.currentTimeMillis())){recordHurt(entry,next.getHealth(),next.getHealth(),false,"old_life",serverRespawns+1,"not_applied",false,0,null);oldLifeHurts++;hurts++;}
         hurtAck=incoming.ack();incomingPending=0;
         projectiles.respawn();intent.set(null);admitted=dispatched=0;serverPlayer=next;serverRespawns++;
@@ -473,9 +533,11 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         j.add("projectiles",projectiles.evidence());
         j.addProperty("sweep_attacks",sweepAttacks);j.addProperty("sweep_hits",sweepHits);
         j.addProperty("sweep_damage",sweepDamage);j.add("last_sweep",GameplaySweep.json(lastSweep));
+        j.addProperty("fire_aspect_ignitions",fireAspectIgnitions);j.addProperty("flame_ignitions",flameIgnitions);
+        j.add("burns",burns.evidence());
         j.add("blasts",blasts.evidence());
         j.addProperty("host_wake_signals",workerSignals);
-        j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0);
+        j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0||burns.busy());
         j.addProperty("incoming_arrow_adapters_created",incomingArrowsCreated);j.addProperty("incoming_arrow_adapters_removed",incomingArrowsRemoved);j.addProperty("incoming_arrow_adapters_active",incomingArrowsActive);
         var receipts=new JsonArray();
         for(var r:hurtReceipts){
@@ -505,7 +567,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         private long sequence,lastUtc,lastNanos;
         GuestPublisher(Path temporary,Path guestFile){this.temporary=temporary;this.guestFile=guestFile;}
         boolean publish(JsonObject payload,long utc,long nanos)throws IOException{
-            boolean idle=payload.get("hit").isJsonNull();
+            boolean idle=payload.get("hit").isJsonNull()&&!payload.has("burn");
             if(idle&&utc>=lastUtc&&utc-lastUtc<100&&nanos-lastNanos<100_000_000L&&payload.equals(lastIdle))return false;
             var packet=payload.deepCopy();
             packet.addProperty("seq",++sequence);packet.addProperty("utc_ms",utc);
@@ -519,7 +581,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private void files(){
         String lastText=null;
         var publisher=new GuestPublisher(temporary,guestFile);
-        long signalledHit=0,signalledHurt=0;
+        long signalledHit=0,signalledHurt=0,signalledBurn=0;
         try(var wake=new dev.minecome.hud.GameplayHostWake(identity.run(),!standalone);
             var flight=standalone?null:dev.minecome.hud.GameplayExchange.connect(identity.run(),dev.minecome.hud.GameplayExchange.Lane.PROJECTILES)){
             while(!closing){
@@ -541,9 +603,12 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                     if(!h.sweep().isEmpty()){v.add("sweep_feet",point(h.sweepFeet()));v.add("sweep",GameplaySweep.json(h.sweep()));}
                     j.add("hit",v);
                 }
+                var burn=burns.pending();
+                if(burn!=null)j.add("burn",burn.json(false));
                 if(publisher.publish(j,System.currentTimeMillis(),System.nanoTime())){
                     long hit=j.get("hit").isJsonNull()?0:h.seq(),ack=j.get("hurt_ack").getAsLong();
-                    if(hit>signalledHit||ack>signalledHurt){
+                    if(hit>signalledHit||ack>signalledHurt||burn!=null&&burn.seq()>signalledBurn){
+                        if(burn!=null)signalledBurn=burn.seq();
                         wake.signal();signalledHit=Math.max(hit,signalledHit);signalledHurt=Math.max(ack,signalledHurt);
                     }
                 }

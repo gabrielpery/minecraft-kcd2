@@ -349,6 +349,159 @@ local function projectile_receipt(event,result)
  local text=logs[#logs];require_true(text:match('"event":"'..event..'"') and text:match('"result":"'..result..'"'),'projectile receipt differs: '..text)
  require_true(#text<4000,'projectile log exceeded native limit');return text
 end
+-- Only confirmed impacts can admit the guest's later fire damage. No native
+-- ignition, timer-driven native hits, aim refresh or additional ray is used.
+do
+ local burn=MineCome.GameplayCombatBurn
+ local flame='a'..arrow
+ local function row(id,source,remaining,result,hp,left)
+  return '{"token":'..id..',"source":"'..source..'","remaining":'..remaining..',"result":"'..result..'","before":'..(hp or 'null')..',"after":'..(left or 'null')..'}'
+ end
+ local function check(seq,source,packed,rows)
+  local prior=#logs
+  require_true(burn(run,seq,source,packed) and #logs==prior+1,'fire tick rejected or receipt missing: '..packed)
+  local line=logs[#logs]
+  require_true(line:find('"event":"burn","result":"applied"',1,true) and line:find(',"seq":'..seq..',"rows":['..rows..']}',1,true) and #line<4000,'unexpected burn receipt: '..line)
+  return line
+ end
+ local function setup(n)
+  a=npc(1,2);entities={a}
+  for i=2,n or 1 do entities[i]=npc(i,2);entities[i].pos.x=i*.1 end
+  clock=clock+3;require_true(MineCome.GameplayCombatBegin(run,30000,16,8),'fire session failed')
+  before=damage_calls;sample(1)
+ end
+ local function sweep()
+  return MineCome.GameplayCombatHit(run,1,1,1,.1,0,0,1.6,0,1.7,1.6,nil,0,0,0,'2:.1;3:.1;4:.1;5:.1;6:.1;7:.1;8:.1')
+ end
+ setup();require_true(hit(1) and trace(1) and impact(2) and hit(2),'independent sources failed')
+ local first='1:s1:140:5E-2'
+ local line=check(2,1,first,row(1,'s1',140,'damaged',55,50))
+ hit(3);sample(2)
+ require_true(burn(run,2,1,first) and logs[#logs]==line and a.health==40,'duplicate burn reapplied or changed hit_ack')
+ require_true(not burn(run,2,2,first) and not burn(run,2,1,'1:s1:120:.04') and not burn(run,1,1,first),'changed or older burn replayed')
+ check(4,2,first,row(1,'s1',140,'invalid_source'))
+ check(5,2,'1:'..flame..':80:.05',row(1,flame,80,'damaged',40,35))
+ check(6,2,'1:s1:100:.01',row(1,'s1',100,'damaged',35,34))
+ check(7,2,'1:s1:120:.01',row(1,'s1',120,'invalid_source'))
+ check(8,2,'1:s2:140:.02',row(1,'s2',140,'damaged',34,32))
+ require_true(damage_calls==before+8,'overlapping sources interfered');finish()
+ require_true(not next(MineCome._gameplay_combat.last.burns) and not MineCome._gameplay_combat.last.burn_last,'fire references retained at cleanup')
+ -- Validate the full packet before spending a good prefix, including the
+ -- same actor repeated with another source, malformed numbers and TTL caps.
+ setup();hit(1)
+ for _,bad in ipairs({'',false,';','0:s1:20:.01','02:s1:20:.01','2:s0:20:.01','2:s01:20:.01','2:s10000001:20:.01','2:s1a:20:.01',
+   '2:a123:20:.01','2:a'..arrow:upper()..':20:.01','2:'..flame..':100:.01','2:s1:0:.01','2:s1:21:.01','2:s1:160:.01',
+   '2:s1:020:.01','2:s1:20:0','2:s1:20:-.001','2:s1:20:0.05001','2:s1:20:1e999','2:s1:20:nan','2:s1:20:0x1',
+   '1:s2:120:.01','2:s1:20:.01;','2:s1:20:.01;3:s1:20:.01;4:s1:20:.01;5:s1:20:.01;6:s1:20:.01;7:s1:20:.01;8:s1:20:.01;9:s1:20:.01',string.rep('2',769)})do
+  require_true(not burn(run,1,1,bad and first..';'..bad or bad),'malformed fire packet admitted: '..tostring(bad))
+ end
+ require_true(not burn(run,0,1,first) and not burn(run,10000001,1,first) and not burn(run,1,0,first) and not burn(run,1,1,first,nil),'invalid burn identity/arity admitted')
+ require_true(damage_calls==before+1 and a.health==90,'malformed suffix spent valid burn prefix')
+ check(1,1,first,row(1,'s1',140,'damaged',90,85));finish()
+ -- Ordered full sweep, with independent failures and no dependency on the
+ -- player's view. A damaged sibling must not authorize a blocked sibling.
+ setup(8);entities[5].dead=true
+ require_true(sweep(),'could not prepare eight targets')
+ local rows,packed={},{}
+ entities[4]=npc(4,2)
+ for i=8,1,-1 do
+  local outcome=i==5 and 'invalid_source' or i==4 and 'target_changed' or 'damaged'
+  rows[#rows+1]=outcome=='damaged' and row(i,'s1',100,outcome,90,85) or row(i,'s1',100,outcome)
+  packed[#packed+1]=i..':s1:100:.05'
+ end
+ local saved_view=MineCome.GameplayMovementCombatView
+ MineCome.GameplayMovementCombatView=function()error('burn used combat aim')end
+ on_ray=function()error('burn recast contact')end
+ check(1,1,table.concat(packed,';'),table.concat(rows,','))
+ require_true(damage_calls==before+13 and entities[4].health==100,'partial sweep burn count')
+ on_ray=nil;MineCome.GameplayMovementCombatView=saved_view;finish()
+ -- Enforce the seven- and four-tick budgets without renewing the source.
+ for _,cause in ipairs({'s1',flame})do
+  setup();if cause=='s1'then hit(1)else trace(1);impact(2)end
+  local hp=a.health;local seq=0
+  for remaining=cause=='s1' and 140 or 80,20,-20 do
+   seq=seq+1;clock=clock+1;sample(seq+1)
+   local one='1:'..cause..':'..remaining..':.01'
+   check(2*seq,seq+1,one,row(1,cause,remaining,'damaged',hp,hp-1));hp=hp-1
+   check(2*seq+1,seq+1,one,row(1,cause,remaining,'invalid_source'))
+  end
+  require_true(damage_calls==before+seq+1 and not next(MineCome._gameplay_combat.active.burns),'fire count not bounded');finish()
+ end
+ setup();hit(1);clock=clock+.301
+ check(1,1,first,row(1,'s1',140,'stale_target'))
+ sample(2);check(2,2,first,row(1,'s1',140,'invalid_source'))
+ check(3,33,'1:s1:120:.05;7:s1:20:.05',row(1,'s1',120,'stale_target')..','..row(7,'s1',20,'stale_target'))
+ check(4,2,'1:s1:120:.05',row(1,'s1',120,'invalid_source'))
+ require_true(damage_calls==before+1,'stale ticks revived');finish()
+ setup();hit(1)
+ for i=2,16 do clock=clock+1;sample(i)end
+ check(1,16,first,row(1,'s1',140,'invalid_source'))
+ require_true(not next(MineCome._gameplay_combat.active.burns),'expired contact retained');finish()
+ setup();for seq=1,65 do hit(seq,1,1,.001)end
+ require_true(#MineCome._gameplay_combat.active.burns==64,'burn retention unbounded')
+ check(1,1,first,row(1,'s1',140,'invalid_source'));finish()
+ -- The same token at a recycled handle, a changed owner or an expired
+ -- sample at the final lookup cannot authorize a write, even after recovery.
+ for _,fault in ipairs({'replacement','owner','dead','lock','stale','changed_soul'})do
+  setup();hit(1)
+  if fault=='stale'then clock=clock+.29 end
+  local reads,resolve,soul=0,System.GetEntity,a.soul
+  System.GetEntity=function(id)
+   reads=reads+1
+   if reads==2 then
+    if fault=='replacement'then entities[1]=npc(1,2)
+    elseif fault=='owner'then player.this.id='different'
+    elseif fault=='dead'then player.dead=true
+    elseif fault=='lock'then cvars[lock_names[1]]=4
+    elseif fault=='stale'then clock=clock+.02
+    elseif fault=='changed_soul'then a.soul=npc(1,2).soul end
+   end
+   return resolve(id)
+  end
+  check(1,1,first,row(1,'s1',140,fault=='stale' and 'stale_target' or 'target_changed'))
+  System.GetEntity=resolve;entities[1]=a;player.this.id=saved_wuid;player.dead=false;cvars[lock_names[1]]=0;a.soul=soul
+  sample(2);check(2,2,first,row(1,'s1',140,'invalid_source'))
+  require_true(damage_calls==before+1 and a.health==90,'burn fault was retried: '..fault);finish()
+ end
+ -- False returns, partial native writes, invalid readback and zero damage
+ -- spend one tick each. Only the original receipt may be replayed.
+ for _,fault in ipairs({'throw','false','bad_hp','blocked'})do
+  setup();hit(1);local original=a.soul.DealDamage
+  function a.soul:DealDamage(...)
+   if fault=='blocked'then damage_calls=damage_calls+1;return end
+   original(self,...)
+   if fault=='throw'then error('damage outcome uncertain')elseif fault=='false'then return false else a.health=-1 end
+  end
+  local left=fault=='blocked' and 90 or 85;if fault=='bad_hp'then left=nil end
+  local expected=fault=='blocked' and 'no_damage' or 'damage_unconfirmed'
+  line=check(1,1,first,row(1,'s1',140,expected,90,left))
+  a.soul.DealDamage=original;a.health=left or 85
+  require_true(burn(run,1,1,first) and logs[#logs]==line,'uncertain tick not replayed exactly')
+  check(3,1,first,row(1,'s1',140,'invalid_source'))
+  require_true(damage_calls==before+2,'uncertain or blocked burn scored again');finish()
+ end
+ setup(8);sweep()
+ local deal=a.soul.DealDamage
+ function a.soul:DealDamage(...)deal(self,...);entities[2]=npc(2,2)end
+ check(1,1,first..';2:s1:140:.05;3:s1:140:.05',row(1,'s1',140,'damaged',90,85)..','..row(2,'s1',140,'target_changed')..','..row(3,'s1',140,'damaged',90,85))
+ require_true(entities[2].health==100 and damage_calls==before+10,'first tick retargeted a later row');finish()
+ -- An ambiguous impact, harmless swing or Riptide spin cannot ignite.
+ for _,fault in ipairs({'spin','arrow_false','sword_throw','blocked'})do
+  setup();local original=a.soul.DealDamage
+  if fault=='spin'then
+   MineCome.GameplayMovementTakeRiptide=function()return function()return true end end
+   require_true(MineCome.GameplayCombatHit(run,1,1,1,.1,0,0,0,0,1.5,0,true) and a.health==90,'spin setup failed')
+   MineCome.GameplayMovementTakeRiptide=nil
+  elseif fault=='arrow_false'then
+   function a.soul:DealDamage(...)original(self,...);return false end
+   trace(1);impact(2);require_true(projectile_receipt('projectile_impact','rejected'):match('damage_unconfirmed'),'false arrow accepted')
+  elseif fault=='sword_throw'then function a.soul:DealDamage(...)original(self,...);error('unknown sword')end;hit(1)
+  else function a.soul:DealDamage()end;hit(1)end
+  a.soul.DealDamage=original
+  local cause=fault=='arrow_false' and flame or 's1'
+  check(1,1,'1:'..cause..':60:.05',row(1,cause,60,'invalid_source'));finish()
+ end
+end
 do
  local writes={}
  MineCome.GameplayMovementCombatReply=function(k,stream,payload)
@@ -1288,4 +1441,4 @@ do
  entities={replacement};sample(66);require_true(p.samples[66].actors[259]~=nil,'expired generation reused')
  finish();require_true(not next(p.actors) and not next(p.samples),'actor references retained on stop')
 end
-print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, sword sweeps, weapon, Multishot, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')
+print('PASS native combat lifecycle, normalization, replay, identity, occlusion, owned lock cleanup, sword sweeps, Fire Aspect and Flame ticks, weapon, Multishot, Piercing, thrown and rocket trajectories, TNT and rocket blast prepare/commit (simulated engine)')

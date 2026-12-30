@@ -40,7 +40,7 @@ public final class GameplayMobFixture {
             "gamemode survival",
             "item replace entity @s hotbar.0 with minecraft:cow_spawn_egg",
             "item replace entity @s hotbar.1 with minecraft:bucket",
-            "item replace entity @s hotbar.2 with minecraft:diamond_sword");
+            "item replace entity @s hotbar.2 with minecraft:diamond_sword[minecraft:enchantments={levels:{\"minecraft:fire_aspect\":1}}]");
     private static final List<String> CAPTURES=List.of("milked","resumed","impact");
     private static final Vec3d EAST=new Vec3d(1,0,0);
     private enum Stage {START, SETUP, SPAWN, BUCKET, MILK, SWORD, ATTACK}
@@ -324,6 +324,7 @@ public final class GameplayMobFixture {
         for(var row:m.getAsJsonArray("world_mob_details")){
             var mob=row.getAsJsonObject();
             if(cowId.toString().equals(mob.get("id").getAsString())&&"minecraft:cow".equals(mob.get("type").getAsString())&&
+                    mob.get("burning").getAsBoolean()==name.equals("impact")&&
                     mob.get("health").getAsFloat()==(name.equals("impact")?damaged.cow().health():10))return true;
         }
         throw new IllegalStateException("The rendered cow differs from the server cow");
@@ -346,7 +347,8 @@ public final class GameplayMobFixture {
             boolean seen=false;
             for(var row:meta.getAsJsonArray("world_mob_details")){
                 var mob=row.getAsJsonObject();
-                if(cowId.toString().equals(mob.get("id").getAsString())&&mob.get("health").getAsFloat()<10)seen=true;
+                if(cowId.toString().equals(mob.get("id").getAsString())&&mob.get("health").getAsFloat()<10&&
+                        mob.get("burning").getAsBoolean())seen=true;
             }
             if(!seen)return;
         }

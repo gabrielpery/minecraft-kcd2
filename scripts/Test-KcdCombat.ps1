@@ -2,10 +2,14 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleDirectory,[string]$InstanceDirectory,[string]$GroundPatchFile,
  [string]$JavaHome='C:/Program Files/Java/jdk-24',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[switch]$TridentCheck,[switch]$RiptideCheck,[switch]$PiercingCheck,
- [ValidateSet('','plain','edge',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FileBridge)
+ [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$FileBridge)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){$code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters;if($code -ne 0){throw "Native combat check failed: $code"};return}
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+if($FlameCheck){
+ if($CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){throw 'Run the Flame bow separately.'}
+ $ProjectileCheck=$true
+}
 if($SweepCheck -and ($ProjectileCheck -or $CrossbowCheck -or $TridentCheck -or $RiptideCheck -or $PiercingCheck)){
  throw 'Run the sword sweep separately from the other weapons.'
 }
@@ -16,20 +20,111 @@ if($TridentCheck -or $CrossbowCheck -or $PiercingCheck){$ProjectileCheck=$true}
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudProfile.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
-if($TridentCheck -or $CrossbowCheck -or $SweepCheck){
+if($TridentCheck -or $CrossbowCheck -or $SweepCheck -or $FlameCheck){
  . (Join-Path $PSScriptRoot 'GameplayCombatHost.ps1')
 }
-if($TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck){
+if($TridentCheck -or $RiptideCheck -or $PiercingCheck -or $SweepCheck -or $FlameCheck){
  if($InstanceDirectory -and (Test-Path -LiteralPath (Resolve-MineComeGameplayPath $InstanceDirectory -InRuntime))){
-  if($SweepCheck){throw 'Native sword sweeps require a new disposable instance in runtime.'}
+  if($SweepCheck -or $FlameCheck){throw 'Native enchantment checks require a new disposable instance in runtime.'}
   if($PiercingCheck){throw 'Native Piercing requires a new disposable instance in runtime.'}
   throw 'Native trident checks require a new disposable instance in runtime.'
  }
 }
 
+function Assert-NativeBurnProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[bool]$Bow,[string]$SavedDirectory){
+ $f=$Session.fixture;$c=$Session.combat;$guest=$c.burns;$observed=$f.burn
+ $ticks=if($Bow){4}else{7};$level=if($Bow){1}else{2};$total=if($Bow){4}else{14}
+ $flames=@($f.images|Where-Object stage -CEQ 'fire')
+ if($flames.Count -ne 1 -or $flames[0].world_depth_pixels -lt 100 -or $flames[0].world_pixels -lt 100 -or
+    $flames[0].world_file -cne 'native-combat-fire-world.png' -or
+    (Get-FileHash -LiteralPath (Join-Path $SavedDirectory 'native-combat-fire-world.png')).Hash.ToLowerInvariant() -cne $flames[0].world_sha256 -or
+    $flames[0].metadata.no_world_pixels -or $flames[0].metadata.effect_particles -or $flames[0].metadata.projectile_render_count -or
+    $flames[0].metadata.player_pixels -or $flames[0].metadata.rendered_world_blocks -or
+    (($flames[0].metadata.burning_actor_tokens|Sort-Object) -join ',') -cne (($observed.targets.token|Sort-Object) -join ',') -or
+    $f.images[0].metadata.burning_actor_tokens.Count -or $f.images[-1].metadata.burning_actor_tokens.Count){
+    throw 'Missing isolated fire layer for confirmed targets or a leaked effect outside the burn.'
+ }
+ if($c.fire_aspect_ignitions -ne $(if($Bow){0}else{2}) -or $c.flame_ignitions -ne [int]$Bow){
+    throw 'Missing confirmed vanilla ignition or unexpected additional fire sources.'
+ }
+ if($f.flame_check -ne $Bow -or $Verification.flame_check -ne $Bow -or $f.projectile_check -ne $Bow -or
+    $Verification.run -cne $Session.run -or $Verification.combat_fixture_run -cne $FixtureRun -or
+    $HostCombat.Run -cne $Session.run -or $f.world_id -cne $Session.world_id -or !$Session.new_world -or
+    $Session.standalone -or !$Session.input_connected -or !$f.scripted_guest_input -or $f.velocity_writes_used -or
+    !$Verification.combat_check -or $Verification.projectile_check -ne $Bow -or
+    $observed.weapon_wear -ne 1 -or $observed.begin_tick -ne $f.points[1].server_tick -or
+    $observed.end_tick-$observed.begin_tick -lt ($ticks+2)*20 -or
+    $observed.end_tick -gt $f.points[-1].server_tick -or @($f.points|Where-Object ignition_level -NE $level).Count){
+    throw 'Missing connected enchantment, stable weapon or expiry observation.'
+ }
+ $baselines=@{};$maxima=@{}
+ if($Bow){
+    $impact=$HostCombat.Projectiles.LastImpact.reply
+    $embedded=@($f.images | Where-Object stage -CEQ 'scenery')
+    if($embedded.Count -ne 1 -or $embedded[0].metadata.burning_actor_tokens.Count -ne 0 -or
+       $embedded[0].metadata.projectiles.Count -ne 1 -or !$embedded[0].metadata.projectiles[0].burning -or
+       $embedded[0].metadata.projectiles[0].id.Replace('-','') -cne $c.projectiles.last_scenery.projectile -or
+       $embedded[0].world_depth_pixels -lt 8){
+        throw 'The second Flame arrow must burn on the scenery after the target fire expired.'
+    }
+    if(($f.commands -join '|') -cne 'gamemode survival|item replace entity @s hotbar.0 with minecraft:bow[minecraft:enchantments={levels:{"minecraft:flame":1}}]|item replace entity @s hotbar.1 with minecraft:arrow 4' -or
+       $c.projectiles.bow_arrows -ne 2 -or $c.projectiles.harming_hits -or $c.projectiles.actor_hits -ne 1 -or
+       $impact.result -cne 'damaged' -or $impact.actor_token -ne $f.target_token -or
+       $impact.projectile -cnotmatch '\A[0-9a-f]{32}\z' -or $impact.projectile -cne $c.projectiles.last_impact.projectile -or
+       $c.projectiles.last_scenery.projectile -ceq $impact.projectile -or $f.points[1].arrows -ne 3 -or
+       $f.points[1].held_damage -ne 1 -or !$f.draw_attack_suppressed){
+        throw 'Flame must use a real bow, one ordinary arrow and an independent scenery shot.'
+    }
+    $source='a'+$impact.projectile;$baselines[[int]$impact.actor_token]=$impact.after;$maxima[[int]$impact.actor_token]=$f.native_max_health
+ }else{
+    if($f.sweep_check -cne 'fire' -or $f.sweep_targets.Count -ne 2 -or $c.outgoing_hits -ne 1){throw 'Fire Aspect needs both damaged sword targets.'}
+    $source='s'+$HostCombat.LastHit.seq
+    foreach($row in $f.sweep_targets){$baselines[[int]$row.token]=$row.after;$maxima[[int]$row.token]=$row.max}
+ }
+ if($guest.dropped -or $guest.pending -or $guest.ticks -ne $total -or $guest.damage_mc -ne $total -or
+    $guest.packets -ne $guest.ack -or $guest.packets -ne $guest.batches.Count -or $guest.ack -ne $HostCombat.BurnAck -or
+    $guest.packets -ne $HostCombat.BurnCount -or $HostCombat.RecentBurns.Count -ne $guest.packets -or
+    $HostCombat.BurnDamageCount -ne $total -or $HostCombat.BurnHitCount -ne $total -or $HostCombat.BurnPending -or
+    $HostCombat.BurnRejectedCount -or $HostCombat.BurnStaleCount -or $observed.targets.Count -ne $baselines.Count){
+    throw 'Tick counts or acknowledgements differ between Minecraft and KCD2.'
+ }
+ $left=@{};$clock=@{};$health=$baselines.Clone();$previous=0L
+ for($i=0;$i -lt $guest.packets;$i++){
+    $batch=$guest.batches[$i];$native=$HostCombat.RecentBurns[$i]
+    if($batch.seq -ne $i+1 -or $batch.source_seq -le $previous -or $native.seq -ne $batch.seq -or
+       $native.run -cne $Session.run -or $native.result -cne 'applied' -or $native.event -cne 'burn' -or
+       $batch.rows.Count -lt 1 -or $batch.rows.Count -gt $baselines.Count -or $native.rows.Count -ne $batch.rows.Count){
+        throw 'Fire series differed from the native receipt order.'
+    }
+    $previous=$batch.source_seq
+    for($j=0;$j -lt $batch.rows.Count;$j++){
+        $row=$batch.rows[$j];$result=$native.rows[$j];$token=[int]$row.token
+        if(!$left.ContainsKey($token)){$left[$token]=$ticks*20}
+        if(!$baselines.ContainsKey($token) -or $row.source -cne $source -or $result.source -cne $source -or
+           $row.remaining -ne $left[$token] -or $result.remaining -ne $row.remaining -or
+           $row.server_tick -le $observed.begin_tick -or $row.server_tick -gt $observed.end_tick -or
+           ($clock.ContainsKey($token) -and $row.server_tick-$clock[$token] -ne 20) -or
+           $row.damage_mc -ne 1 -or $row.damage_fraction -ne .05 -or $result.result -cne 'damaged' -or $result.token -ne $token -or
+           !(Test-GameplayCombatNumber $result.before) -or !(Test-GameplayCombatNumber $result.after) -or
+           [Math]::Abs($result.before-$health[$token]) -gt .01 -or [Math]::Abs($result.before-$result.after-$maxima[$token]/20) -gt .01){
+            throw 'Fire attribution, vanilla tick timing or native health changed.'
+        }
+        $clock[$token]=$row.server_tick;$left[$token]-=20;$health[$token]=$result.after
+    }
+ }
+ foreach($result in $observed.targets){
+    $token=[int]$result.token
+    if(!$baselines.ContainsKey($token) -or !$left.ContainsKey($token) -or $left[$token] -ne 0 -or
+       $result.max -ne $maxima[$token] -or [Math]::Abs($result.before-$baselines[$token]) -gt .01 -or
+       [Math]::Abs($result.after-$health[$token]) -gt .01){throw 'Final actor health differs from the recorded burn chain.'}
+    $baselines.Remove($token)
+ }
+ if($baselines.Count){throw 'Missing final burn target.'}
+}
+
 function Assert-NativeSweepProof($Session,$Verification,$HostCombat,[string]$FixtureRun,[string]$Mode){
  $f=$Session.fixture;$c=$Session.combat;$hit=$HostCombat.LastHit
- if($Mode -cnotin 'plain','edge' -or $Verification.sweep_check -cne $Mode -or $f.sweep_check -cne $Mode -or
+ if($Mode -cnotin 'plain','edge','fire' -or $Verification.sweep_check -cne $Mode -or $f.sweep_check -cne $Mode -or
     $Verification.run -cne $Session.run -or $HostCombat.Run -cne $Session.run -or $hit.run -cne $Session.run -or
     $Verification.combat_fixture_run -cne $FixtureRun -or $f.world_id -cne $Session.world_id -or
     !$Verification.combat_check -or $Verification.projectile_check -or $f.projectile_check -or
@@ -41,6 +136,7 @@ function Assert-NativeSweepProof($Session,$Verification,$HostCombat,[string]$Fix
  $level=if($edge){3}else{0}
  $amount=if($edge){6.25}else{1}
  if($edge){$item+='[minecraft:enchantments={levels:{"minecraft:sweeping_edge":3}}]'}
+ if($Mode -ceq 'fire'){$item+='[minecraft:enchantments={levels:{"minecraft:fire_aspect":2}}]'}
  if(($f.commands -join '|') -cne "gamemode survival|item replace entity @s hotbar.0 with $item" -or
     ($f.points.stage -join '|') -cne 'before|hit|inventory|after' -or !$f.points[0].ready){
     throw 'Sword check needs one fully cooled Survival attack and the original inventory.'
@@ -308,7 +404,7 @@ $probe=New-MineComeProbeRun $context 'gameplay-combat-fixture' (Join-Path $conte
 $saved=$null;$attempted=$false;$removed=$false
 try{
  $attempted=$true
- & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
+ & (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $BundleDirectory -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -GroundPatchFile $GroundPatchFile -Combat -CombatCheck -FileBridge:$FileBridge -ProjectileCheck:$ProjectileCheck -CrossbowCheck:$CrossbowCheck -TridentCheck:$TridentCheck -RiptideCheck:$RiptideCheck -PiercingCheck:$PiercingCheck -SweepCheck $SweepCheck -FlameCheck:$FlameCheck -CombatFixtureRun $run -RocketFixtureRun $rocketRun | ForEach-Object {
   if($_ -is [string] -and $_.StartsWith('GAMEPLAY_SESSION_SAVED evidence=')){$saved=$_.Substring('GAMEPLAY_SESSION_SAVED evidence='.Length)}
   Write-Host $_
  }
@@ -395,6 +491,7 @@ if($ProjectileCheck){
  }
 }
 if($SweepCheck){Assert-NativeSweepProof $s $v $h.Combat $run $SweepCheck}
+if($FlameCheck -or $SweepCheck -ceq 'fire'){Assert-NativeBurnProof $s $v $h.Combat $run $FlameCheck $saved}
 if($PiercingCheck){Assert-NativePiercingProof $s $v $h.Combat $run}
 elseif($ProjectileCheck){
  if($CrossbowCheck -and (-not $f.crossbow_check -or $f.ranged_weapon -cne 'crossbow' -or -not $f.crossbow_load_without_shot_verified -or -not $f.crossbow_second_click_fire_verified -or
@@ -423,13 +520,13 @@ elseif($ProjectileCheck){
   throw 'Expected one animated empty attack and no melee dispatch after NPC removal.'
  }
  if(-not $CrossbowCheck -and -not $TridentCheck -and ($p.rendered_intermediate_samples -lt 1 -or $p.prequeued_segments -lt 1)){throw 'Native projectile check did not exercise flight dispatch and rendering smoothing.'}
- if(!$CrossbowCheck -and !$TridentCheck -and
+ if(!$FlameCheck -and !$CrossbowCheck -and !$TridentCheck -and
     ($p.bow_arrows -ne 2 -or $p.harming_hits -ne 1 -or $p.harming_increases -ne 1 -or $p.harming_bonus -le 0 -or
      $p.harming_bonus -ge 12 -or [Math]::Abs($p.damage-12) -gt .001 -or
      $f.commands[2] -cne 'item replace entity @s hotbar.1 with minecraft:tipped_arrow[minecraft:potion_contents={potion:"minecraft:strong_harming"}] 4')){
   throw 'Harming II bow damage or offhand scenery shot differs.'
  }
- if(($CrossbowCheck -or $TridentCheck) -and ($p.harming_hits -or $p.harming_increases -or $p.harming_bonus)){
+ if(($FlameCheck -or $CrossbowCheck -or $TridentCheck) -and ($p.harming_hits -or $p.harming_increases -or $p.harming_bonus)){
   throw 'A projectile without a Harming potion applied magic.'
  }
  $expectedScenery=if($CrossbowCheck){4}else{1}
@@ -487,6 +584,7 @@ elseif($ProjectileCheck){
  }
 }
 $expectedCaptures=if($PiercingCheck){'before|loaded|hit|inventory|walking|after'}elseif($RiptideCheck){'before|charging|hit|inventory|walking|after'}elseif($CrossbowCheck){'before|hit|burst|scenery|volley|inventory|walking|after'}elseif($ProjectileCheck){'before|hit|scenery|inventory|walking|after'}else{'before|hit|inventory|walking|after'}
+if($FlameCheck -or $SweepCheck -ceq 'fire'){$expectedCaptures=$expectedCaptures.Replace('|hit|','|hit|fire|')}
 if(($f.images.stage -join '|') -cne $expectedCaptures){throw 'Native combat capture sequence incomplete.'}
 $windowStart=[long]$f.native_composition_window_started_utc_ms;$windowEnd=[long]$f.native_composition_window_completed_utc_ms
 if($windowStart -le 0 -or $windowEnd-$windowStart -lt 11000 -or $windowEnd-$windowStart -gt 14000){throw 'Native post-walk composition observation window differs.'}
@@ -520,6 +618,7 @@ if($compositedDelta -lt 1 -or $reprojectedDelta -lt 1){throw 'Native composition
  multishot_verified=($CrossbowCheck -and $f.multishot_verified);multishot_ms=$(if($CrossbowCheck){$f.multishot_ms});
  piercing_check=[bool]$PiercingCheck;piercing_targets=$(if($PiercingCheck){$f.piercing_targets});
  sweep_check=$SweepCheck;sweep_targets=$(if($SweepCheck){$f.sweep_targets});
+ flame_check=[bool]$FlameCheck;burn_ticks=$(if($FlameCheck -or $SweepCheck -ceq 'fire'){$c.burns});
  trident_check=[bool]$TridentCheck;trident_throws=$(if($TridentCheck){$f.trident_throws});trident_return_verified=($TridentCheck -and $f.trident_return_verified);
  riptide_check=[bool]$RiptideCheck;riptide_contact=$(if($RiptideCheck){$c.last_spin});riptide_motion=$(if($RiptideCheck){$f.spin});
  native_composited_frames=($depth.composited|Measure-Object -Maximum).Maximum;native_reprojected_frames=($depth.reprojected|Measure-Object -Maximum).Maximum;

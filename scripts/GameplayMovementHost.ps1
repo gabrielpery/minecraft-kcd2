@@ -836,7 +836,18 @@ function Get-GameplayMovementWorker {
                     }
                     if($m.Groups[1].Value -ceq 'Blocks'){if($BlocksState){Accept-GameplayBlocksReceipt $BlocksState $r};continue}
                     if($m.Groups[1].Value -ceq 'Terrain'){if($TerrainState){Accept-GameplayTerrainReceipt $TerrainState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
-                    if($m.Groups[1].Value -ceq 'Combat'){if($CombatState){Accept-GameplayCombatReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
+                    if($m.Groups[1].Value -ceq 'Combat'){
+                        if($CombatState){
+                            if($r.event -ceq 'burn'){
+                                # ConvertFrom-Json collapses duplicate keys, including
+                                # actor/source substitutions inside a burn row.
+                                $doc=[Text.Json.JsonDocument]::Parse($m.Groups[2].Value)
+                                try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
+                            }
+                            Accept-GameplayCombatReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+                        }
+                        continue
+                    }
                     if($m.Groups[1].Value -ceq 'Incoming'){if($CombatState){Accept-GameplayIncomingReceipt $CombatState $r ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())};continue}
                     # A wall in the log fallback uses the same strict scalar and duplicate-key
                     # checks as SaveXML. Keep ordinary and legacy log packets on their old path.
@@ -1084,9 +1095,9 @@ function Get-GameplayMovementWorker {
                 $parts=[Collections.Generic.List[string]]::new()
                 # Consume the guest's actual hurt ACK and notify native before
                 # any pose carrying that same vanilla knockback is dispatched.
-                $combatCommand='';$volley=''
+                $combatCommand='';$volley='';$burn=''
                 if($CombatState){
-                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied -SeparateVolley ([ref]$volley)
+                    $combatCommand=Get-GameplayCombatCommands $CombatState $utc -DeferApplied -SeparateVolley ([ref]$volley) -SeparateBurn ([ref]$burn)
                     $applied=Get-GameplayIncomingAppliedCommand $CombatState $utc;if($applied){$parts.Add((RejectWrapper $applied))}
                 }
                 if($WorldBlocks -and $pose){
@@ -1131,6 +1142,9 @@ function Get-GameplayMovementWorker {
                        (-not $Identity.PSObject.Properties['RespawnCoverage'] -or -not(Test-GameplayRespawnCoverage $Identity.RespawnCoverage $pose.position))){throw 'Gameplay relocation leaves captured cells.'}
                 }
                 if($BlocksState){$command=Get-GameplayBlocksCommands $BlocksState $utc;if($command){$parts.Add((RejectWrapper $command))}}
+                # A packed burn is one complete statement. Resolve it before
+                # any due actor sample so that sample can carry its ACK.
+                if($burn){$parts.Add((RejectWrapper $burn))}
                 if($combatCommand){$parts.Add((RejectWrapper $combatCommand))}
                 # Let the URL guard split only between complete statements.
                 if($volley){$parts.Add((RejectWrapper $volley))}
