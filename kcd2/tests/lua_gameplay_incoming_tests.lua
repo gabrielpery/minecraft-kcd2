@@ -310,6 +310,53 @@ do
  check(not MineCome._gameplay_incoming.active.reaction_at and owner.writes==0,'brush authorized a hit or position write')
  finish();MineCome._gameplay_movement=nil;all[47]=nil
 end
+-- On the next Play visit, actor 1 closed by 15.56 cm in the final
+-- two samples. Reproduce the measured velocity and centres. Native
+-- logs retain only the larger box width, so vary the other extent
+-- and sample interval rather than assuming either from the log.
+do
+ reset();begin()
+ local walker=npc(48,'tachov_exit');entities={walker}
+ local x,y,width,hz,height=.711914,.376709,.974365,.012451,1.756058
+ local half_y=.35
+ function walker:GetWorldBBox()
+  return{x=x-width/2,y=y-half_y,z=hz},{x=x+width/2,y=y+half_y,z=hz+height}
+ end
+ local feet={x=0,y=0,z=0}
+ local owner={run=run,entity=player,id=player.id,allow_perspective=true,flight=true,body_hidden=true,
+  sequence=685,applied=684,writes=1,last_owned=feet,latest={seq=685,stationary=true,target=feet,received=t}}
+ MineCome._gameplay_movement={active=owner}
+ local impulse={x=-.619393,y=-.597734,z=0}
+ local function crossing(v)
+  return MineCome.GameplayCombatIncomingAllowsReaction(run,owner,player,player.id,v or impulse,feet)
+ end
+ check(MineCome.GameplayCombatSample(run,304),'approach after rising')
+ t=t+.09;owner.latest.received=t
+ x,y,width,hz,height=.51355,.398193,1.135498,.025917,1.73288
+ check(MineCome.GameplayCombatSample(run,305),'fast outward contact')
+ local samples=MineCome._gameplay_combat.active.samples
+ local before=samples[304];local _,prior=next(before.actors)
+ before.time=t-.19;check(not crossing(),'slow approach caused faster push');before.time=t-.09
+ local old=prior.x
+ prior.x=x+.06;check(not crossing(),'box jitter allowed fast push')
+ prior.x=x+1;check(not crossing(),'jump in approach admitted')
+ prior.x=old
+ half_y=.08;check(not crossing(),'square proxy incorrectly authorized fast contact');half_y=.35
+ x=.74;check(not crossing(),'distant readback admitted');x=.51355
+ for _,v in ipairs({{x=-.9,y=0,z=0},{x=-1.21,y=-.9,z=0},{x=.619393,y=.597734,z=0}})do
+  check(not crossing(v),'sideways, excessive or inward push admitted')
+ end
+ check(not owner.body_contact,'rejected fast approach established a lease')
+ local ok,r=crossing()
+ check(ok and r.reason=='stationary_actor_contact' and not r.injury_age_ms and r.guest_hurt_ack==0,
+       'verified brisk separation stopped the player')
+ local admitted=owner.body_contact.at
+ t=t+.04;check(crossing() and owner.body_contact.at==admitted,'fast contact lease drift')
+ before.time=t-.23;check(not crossing(),'repeated push outran earlier approach')
+ check(owner.writes==1 and owner.contact_ticks==2 and not MineCome._gameplay_incoming.active.reaction_at,
+       'contact moved or damaged the player')
+ finish();MineCome._gameplay_movement=nil;all[48]=nil
+end
 -- One unchanged actor and seven replacements per sample. Raw IDs, soul
 -- IDs and names repeat, but each replacement has a distinct native entity.
 reset();begin()

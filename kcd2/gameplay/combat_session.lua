@@ -175,19 +175,22 @@ end
 -- damage. The first observed case was a 0.46 m/s push with no drift.
 -- Require a short, outward impulse at the actual standing actor, never
 -- an arbitrary velocity towards a nearby proxy or a different floor.
-local function touches_walker(a,feet,v)
+local function touches_walker(a,feet,v,fast)
  if not a or not a.alive or a.height<.9 or a.height>2.5 or a.width>2 or
     a.lo.z>feet.z+.30 or a.lo.z<feet.z-.30 or
     feet.x+.30<a.lo.x or feet.x-.30>a.hi.x or feet.y+.30<a.lo.y or feet.y-.30>a.hi.y then return false end
  local x,y=feet.x-a.x,feet.y-a.y
  local d2=x*x+y*y;local outward=x*v.x+y*v.y
+ -- The faster seated-villager exit in Tachov pushed directly away
+ -- from less than 75 cm. Do not extend this to a glancing impulse.
+ if fast then return d2<=.75^2 and outward>0 and outward*outward>=.90^2*d2*(v.x*v.x+v.y*v.y) end
  return d2<=1 and outward>0 and outward*outward>=.25*d2*(v.x*v.x+v.y*v.y)
 end
 -- An idle player can be brushed by a passer-by long after the dialogue
 -- camera is gone. A recent walk segment or a position write cannot prove
 -- that contact. Require an approach by this same live generation, plus
 -- actual overlap on both the last sample and the independent readback.
-local function approaching(p,sample,id,old,feet)
+local function approaching(p,sample,id,old,feet,fast)
  for n=p.sequence-1,p.sequence-3,-1 do
   local last=p.samples[n];local a=last and last.actors[id]
   if not a or not a.alive or not same(a,old) or last.time>=sample.time or sample.time-last.time>.2 then break end
@@ -195,7 +198,13 @@ local function approaching(p,sample,id,old,feet)
   local x,y=old.x-a.x,old.y-a.y
   local d=x*x+y*y
   if math.abs(old.z-a.z)>.20 or d>.65^2 then break end
-  if d>=.035^2 and x*dx+y*dy>.5*math.sqrt(d*(dx*dx+dy*dy)) then return true end
+  if d>=.035^2 and x*dx+y*dy>.5*math.sqrt(d*(dx*dx+dy*dy)) then
+   if not fast then return true end
+   -- Require measured closing speed at least as high as the push.
+   -- Small changes in a rotating box are insufficient.
+   local closing=math.sqrt((feet.x-a.x)^2+(feet.y-a.y)^2)-math.sqrt(dx*dx+dy*dy)
+   if closing>=.08 and closing>=fast*(sample.time-last.time) then return true end
+  end
  end
  return false
 end
@@ -219,20 +228,21 @@ function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
  local still=a.stationary==true and finite(a.received) and t>=a.received and t-a.received<=.15 and
   m.applied and m.applied>=1 and distance(m.last_owned,a.target)<=.01 and
   distance(feet,m.last_owned)<=(contact and contact.still and .04 or .01) and
-  speed2>.2^2 and speed2<=.8^2 and math.abs(velocity.z)<=.15
+  speed2>.2^2 and speed2<=1.5^2 and math.abs(velocity.z)<=.15
  if not walking and not still then return false end
  local upright=still or walking and not a.stationary and distance(feet,m.last_owned)<=.01 and
   speed2<=1.5^2 and math.abs(velocity.z)<=.5
  local anchor=still and contact and contact.still and m.last_owned or feet
+ local fast=still and speed2>.8^2 and math.sqrt(speed2)
  for id,old in pairs(sample.actors) do
   if not contact or id==contact.id then
    local floor=walking and touches_floor_actor(old,feet)
-   local passing=upright and touches_walker(old,anchor,velocity) and
-    (not still or contact and contact.still or approaching(p,sample,id,old,feet))
+   local passing=upright and touches_walker(old,anchor,velocity,fast) and
+    (not still or contact and contact.still and not fast or approaching(p,sample,id,old,anchor,fast))
    local current=(floor or passing) and current_actor(old,true)
    -- Require overlap twice, on the same re-resolved generation. Never
    -- let a change of identity or state extend the original allowance.
-   if current and (floor and touches_floor_actor(current,feet) or passing and touches_walker(current,feet,velocity)) then
+   if current and (floor and touches_floor_actor(current,feet) or passing and touches_walker(current,feet,velocity,fast)) then
     if not contact then m.body_contact={at=t,id=id,still=still and not floor}end
     m.body_contact.last=copy(feet)
     m.contact_ticks=(m.contact_ticks or 0)+1
