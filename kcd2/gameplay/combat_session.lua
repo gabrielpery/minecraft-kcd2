@@ -183,6 +183,22 @@ local function touches_walker(a,feet,v)
  local d2=x*x+y*y;local outward=x*v.x+y*v.y
  return d2<=1 and outward>0 and outward*outward>=.25*d2*(v.x*v.x+v.y*v.y)
 end
+-- An idle player can be brushed by a passer-by long after the dialogue
+-- camera is gone. A recent walk segment or a position write cannot prove
+-- that contact. Require an approach by this same live generation, plus
+-- actual overlap on both the last sample and the independent readback.
+local function approaching(p,sample,id,old,feet)
+ for n=p.sequence-1,p.sequence-3,-1 do
+  local last=p.samples[n];local a=last and last.actors[id]
+  if not a or not a.alive or not same(a,old) or last.time>=sample.time or sample.time-last.time>.2 then break end
+  local dx,dy=feet.x-old.x,feet.y-old.y
+  local x,y=old.x-a.x,old.y-a.y
+  local d=x*x+y*y
+  if math.abs(old.z-a.z)>.20 or d>.65^2 then break end
+  if d>=.035^2 and x*dx+y*dy>.5*math.sqrt(d*(dx*dx+dy*dy)) then return true end
+ end
+ return false
+end
 function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
  local p=state.active
  if not p or p.run~=run or not m or not MineCome._gameplay_movement or MineCome._gameplay_movement.active~=m or
@@ -190,27 +206,37 @@ function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
     not m.allow_perspective or not m.flight or not m.body_hidden or not vector(feet) or not vector(velocity) or
     velocity.x^2+velocity.y^2>9 or math.abs(velocity.z)>3 or distance(feet,m.last_owned)>.05 then return false end
  local a,b=m.latest,m.segment
- if not a or not b or a.seq~=m.sequence or a.first or a.falling or a.gliding or a.riptide or a.minecart or a.boat or a.horse or
-    not b.walk or b.walk<=.02 or b.walk>.32 or math.abs(a.target.z-feet.z)>.12 or m.writes<1 then return false end
+ if not a or a.seq~=m.sequence or a.first or a.falling or a.gliding or a.riptide or a.minecart or a.boat or a.horse or
+    m.dialogue or m.last_mount or math.abs(a.target.z-feet.z)>.12 then return false end
  local sample=p.samples[p.sequence]
  local t=valid(p)
- if not t or not sample or t<sample.time or t-sample.time>.15 or t<b.sampled_at or t-b.sampled_at>.12 then return false end
+ if not t or not sample or t<sample.time or t-sample.time>.15 then return false end
  local contact=m.body_contact
  if contact and (t<contact.at or t-contact.at>.45) then return false end
- local upright=not a.stationary and distance(feet,m.last_owned)<=.01 and
-  velocity.x^2+velocity.y^2<=1.5^2 and math.abs(velocity.z)<=.5
+ local walking=b and b.walk and b.walk>.02 and b.walk<=.32 and m.writes>=1 and
+  t>=b.sampled_at and t-b.sampled_at<=.12
+ local speed2=velocity.x^2+velocity.y^2
+ local still=a.stationary==true and finite(a.received) and t>=a.received and t-a.received<=.15 and
+  m.applied and m.applied>=1 and distance(m.last_owned,a.target)<=.01 and
+  distance(feet,m.last_owned)<=(contact and contact.still and .04 or .01) and
+  speed2>.2^2 and speed2<=.8^2 and math.abs(velocity.z)<=.15
+ if not walking and not still then return false end
+ local upright=still or walking and not a.stationary and distance(feet,m.last_owned)<=.01 and
+  speed2<=1.5^2 and math.abs(velocity.z)<=.5
+ local anchor=still and contact and contact.still and m.last_owned or feet
  for id,old in pairs(sample.actors) do
   if not contact or id==contact.id then
-   local floor=touches_floor_actor(old,feet)
-   local passing=upright and touches_walker(old,feet,velocity)
+   local floor=walking and touches_floor_actor(old,feet)
+   local passing=upright and touches_walker(old,anchor,velocity) and
+    (not still or contact and contact.still or approaching(p,sample,id,old,feet))
    local current=(floor or passing) and current_actor(old,true)
    -- Require overlap twice, on the same re-resolved generation. Never
    -- let a change of identity or state extend the original allowance.
    if current and (floor and touches_floor_actor(current,feet) or passing and touches_walker(current,feet,velocity)) then
-    if not contact then m.body_contact={at=t,id=id}end
+    if not contact then m.body_contact={at=t,id=id,still=still and not floor}end
     m.body_contact.last=copy(feet)
     m.contact_ticks=(m.contact_ticks or 0)+1
-    return true,passing and 'actor_contact' or 'floor_contact'
+    return true,floor and 'floor_contact' or still and 'stationary_actor_contact' or 'actor_contact'
    end
   end
  end

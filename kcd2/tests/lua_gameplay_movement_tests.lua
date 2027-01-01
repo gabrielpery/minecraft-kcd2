@@ -102,6 +102,18 @@ test('another fallen-body crossing needs both quiet time and confirmed travel',f
  f:fire('tick',.06);eq(p.body_contact,nil)
 end)
 
+test('idle NPC contact expires after sustained quiet even without guest travel',function()
+ local f=fixture();assert(f:begin());assert(f:pose(1,0,1,2,3));f:fire('tick',.01)
+ local m=MineCome._gameplay_movement.active
+ m.body_contact={still=true,at=f.time,last=copy(f.position)}
+ for i=2,9 do
+  assert(f:pose(i,(i-1)*100,1,2,3));f:fire('tick',.1)
+  if i==6 then assert(m.body_contact) end
+ end
+ eq(m.body_contact,nil)
+ f.velocity.y=.31;f:fire('tick',.01);f:lastReason('native_input_or_velocity')
+end)
+
 test('only explicit Creative flight permits vanilla sprint flight speed',function()
  local f=fixture();eq(MineCome.GameplayMovementBegin(A,86400000,-10,10,-10,10,-10,10,'true'),false);eq(f.serial,0)
  f:begin();f:pose(1,0,1,2,3);f:fire('tick',.001)

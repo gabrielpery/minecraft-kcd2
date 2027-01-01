@@ -185,7 +185,10 @@ local function safe(s,p,no_view)
    -- separate crossing requires sustained quiet AND confirmed travel.
    local at=clock()
    c.quiet=c.quiet or at
-   if at and at-c.quiet>=.15 and distance(p.last_owned,c.last)>.4 then p.body_contact=nil end
+   -- A stationary brush can end without a single guest step. Only
+   -- another independently observed approach may start it again.
+   if at and (at-c.quiet>=.15 and distance(p.last_owned,c.last)>.4 or
+              c.still and at-c.quiet>=.6) then p.body_contact=nil end
   end
  end
  if moving then

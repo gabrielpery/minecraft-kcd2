@@ -205,7 +205,7 @@ do
  check(allowed and reason.reason=='floor_contact' and not reason.injury_age_ms and reason.guest_hurt_ack==0,'physical contact mistaken for hurt')
  local admitted=owner.body_contact.at
  t=t+.05;check(not crossing(),'stale walking segment admitted')
- owner.segment.sampled_at=t;check(crossing() and owner.body_contact.at==admitted,'contact renewed')
+ owner.latest.stationary=true;owner.segment.sampled_at=t;check(crossing() and owner.body_contact.at==admitted,'contact renewed')
  t=t+.06;owner.segment.sampled_at=t;check(not crossing(),'old actor sample admitted')
  t=admitted+.451;owner.segment.sampled_at=t;check(MineCome.GameplayCombatSample(run,2),'contact resample')
  check(not crossing(),'persistent velocity kept alive by fresh samples')
@@ -258,6 +258,57 @@ do
  check(not crossing(),'live contact gave unbounded permission')
  check(not MineCome._gameplay_incoming.active.reaction_at,'passing contact changed health authorization')
  finish();MineCome._gameplay_movement=nil;all[36]=nil
+end
+-- Tachov after the quest update. No guest movement or injury, then an
+-- outward 0.31 m/s push. The log gives the longest side only, so vary
+-- the actual Y extent separately to distinguish a near miss.
+do
+ reset();begin()
+ local walker=npc(47,'tachov_brush');entities={walker}
+ local x,y,base,w,ht=.30249,-.840820,.024612,1.0180664,1.78204
+ local half_y
+ function walker:GetWorldBBox()
+  return{x=x-.27,y=y-(half_y or w*.5),z=base},{x=x+.27,y=y+(half_y or w*.5),z=base+ht}
+ end
+ local feet={x=0,y=0,z=0}
+ local owner={run=run,entity=player,id=player.id,allow_perspective=true,flight=true,body_hidden=true,
+  sequence=11628,applied=11628,writes=0,last_owned=feet,latest={seq=11628,stationary=true,target=feet,received=t}}
+ MineCome._gameplay_movement={active=owner}
+ local impulse={x=-.096092105,y=.298586607,z=0}
+ local function crossing(v,pos)
+  return MineCome.GameplayCombatIncomingAllowsReaction(run,owner,player,player.id,v or impulse,pos or feet)
+ end
+ check(MineCome.GameplayCombatSample(run,5312),'Tachov approach')
+ t=t+.08;x,y,base,w,ht=.294434,-.718018,.00827,.869629,1.799866
+ check(MineCome.GameplayCombatSample(run,5313),'Tachov brush')
+ local samples=MineCome._gameplay_combat.active.samples
+ local prev=samples[5312];samples[5312]=nil
+ check(not crossing(),'unobserved approach admitted');samples[5312]=prev
+ local _,a=next(prev.actors);local ox,oy=a.x,a.y
+ a.x=x;a.y=y;check(not crossing(),'motionless NPC admitted')
+ a.y=y+.1;check(not crossing(),'receding NPC admitted');a.x=ox;a.y=oy
+ half_y=.20;check(not crossing(),'proxy overlap alone admitted');half_y=nil
+ owner.latest.received=t-.16;check(not crossing(),'old pose admitted');owner.latest.received=t-.01141
+ owner.dialogue={};check(not crossing(),'dialogue still owned');owner.dialogue=nil
+ owner.applied=0;check(not crossing(),'unsettled guest admitted');owner.applied=11628
+ for _,v in ipairs({{x=.09,y=-.29,z=0},{x=.09,y=.81,z=0},{x=-.1,y=.3,z=.16},{x=-.03,y=.1,z=0}})do
+  check(not crossing(v),'wrong impulse admitted at rest')
+ end
+ check(not crossing(nil,{x=.011,y=0,z=0}),'pre-existing drift admitted')
+ local replacement=npc(47,'tachov_brush');replacement.GetWorldBBox=walker.GetWorldBBox
+ check(not crossing(),'replacement NPC admitted');all[47]=walker
+ check(not owner.body_contact,'stationary refusal started a contact')
+ local allowed,reason=crossing()
+ check(allowed and reason.reason=='stationary_actor_contact' and not reason.injury_age_ms and reason.guest_hurt_ack==0,
+       'a verified passing NPC stopped a stationary player')
+ local admitted=owner.body_contact.at
+ t=t+.04;y=-.665
+ check(crossing(nil,{x=-.006,y=.02,z=0}) and owner.body_contact.at==admitted,'small follow-through or original deadline lost')
+ check(not crossing(nil,{x=-.006,y=.04,z=0}),'excessive follow-through allowed')
+ t=admitted+.451;owner.latest.received=t;check(MineCome.GameplayCombatSample(run,5314),'Tachov resample')
+ check(not crossing(),'stationary brush extended past deadline')
+ check(not MineCome._gameplay_incoming.active.reaction_at and owner.writes==0,'brush authorized a hit or position write')
+ finish();MineCome._gameplay_movement=nil;all[47]=nil
 end
 -- One unchanged actor and seven replacements per sample. Raw IDs, soul
 -- IDs and names repeat, but each replacement has a distinct native entity.
