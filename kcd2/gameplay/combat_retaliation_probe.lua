@@ -21,7 +21,7 @@ local function owned_player(p)
 end
 local function owned_npc(p)
  local f=MineCome._gameplay_combat_fixture and MineCome._gameplay_combat_fixture.active
- return p.fixture and f==p.fixture and f.run==p.run and f.mode=='hostile' and f.entity==p.npc and
+ return p.fixture and f==p.fixture and f.run==p.run and f.mode==p.mode and f.entity==p.npc and
   p.npc.id==p.npc_id and p.npc.soul==p.npc_soul and wuid(p.npc)==p.npc_wuid and
   System.GetEntity(p.npc_id)==p.npc and System.GetEntityByName(f.name)==p.npc
 end
@@ -29,12 +29,14 @@ local function fixture_removed(p)
  if not p.spawn_attempted then return true end
  local s=MineCome._gameplay_combat_fixture
  local f=s and s.last
- return f and f.run==p.run and f.mode=='hostile' and f.removed==true and f.path_restored==true and s.active~=f
+ return f and f.run==p.run and f.mode==p.mode and f.removed==true and f.path_restored==true and s.active~=f
 end
 local function emit(p)
  local hits={}
  for _,h in ipairs(p.hits)do hits[#hits+1]='{"damage":'..n(h.damage)..',"shooter_matches":'..b(h.shooter_matches)..',"target_matches":'..b(h.target_matches)..'}'end
- System.LogAlways('[MineComeRetaliation] {"schema":1,"run":"'..p.run..'","completed":'..b(p.completed)..',"reason":"'..clean(p.reason)..'","before":'..n(p.before)..',"after":'..n(p.after)..',"maximum":'..n(p.maximum)..',"health_loss":'..n(p.before and p.after and math.max(0,p.before-p.after))..',"health_loss_observed":'..b(p.health_loss_observed==true)..',"attack_observed":'..b(p.matching_damage_callback==true or p.brain_attack_observed==true)..',"callback_count":'..p.callback_count..',"callbacks_truncated":'..b(p.callback_count>#p.hits)..',"hits":['..table.concat(hits,',')..'],"brain_type":"'..clean(p.brain_type or 'unread')..'","brain_attacker_matches":'..b(p.brain_attacker_matches)..',"brain_hit_strength":'..n(p.brain_strength)..',"brain_attack_observed":'..b(p.brain_attack_observed==true)..',"lock_before":'..b(p.lock_before)..',"lock_seen":'..b(p.lock_seen==true)..',"samples":'..p.samples..',"fixture_removed":'..b(p.fixture_removed==true)..',"buff_removed":'..b(p.buff_removed==true)..',"protection_retained":'..b(p.buff_attempted==true and p.buff_removed~=true)..',"callback_restored":'..b(p.callback_restored==true)..',"timers_cancelled":'..b(p.timer==nil)..',"direct_player_damage":false,"health_refund":false,"movement_writes":0}')
+ System.LogAlways('[MineComeRetaliation] {"schema":1,"run":"'..p.run..'","completed":'..b(p.completed)..',"reason":"'..clean(p.reason)..'","before":'..n(p.before)..',"after":'..n(p.after)..',"maximum":'..n(p.maximum)..',"health_loss":'..n(p.before and p.after and math.max(0,p.before-p.after))..',"health_loss_observed":'..b(p.health_loss_observed==true)..',"attack_observed":'..b(p.matching_damage_callback==true or p.brain_attack_observed==true)..',"callback_count":'..p.callback_count..',"callbacks_truncated":'..b(p.callback_count>#p.hits)..',"hits":['..table.concat(hits,',')..'],"brain_type":"'..clean(p.brain_type or 'unread')..'","brain_attacker_matches":'..b(p.brain_attacker_matches)..',"brain_hit_strength":'..n(p.brain_strength)..',"brain_attack_observed":'..b(p.brain_attack_observed==true)..',"lock_samples":'..n(p.lock_samples or 0)..',"lock_before":'..b(p.lock_before)..',"lock_seen":'..b(p.lock_seen==true)..',"samples":'..p.samples..',"fixture_removed":'..b(p.fixture_removed==true)..',"buff_removed":'..b(p.buff_removed==true)..',"protection_retained":'..b(p.buff_attempted==true and p.buff_removed~=true)..',"callback_restored":'..b(p.callback_restored==true)..',"timers_cancelled":'..b(p.timer==nil)..',"direct_player_damage":false,"health_refund":false,"movement_writes":0'..
+  ',"target_mode":"'..p.mode..'","target_before":'..n(p.hit and p.hit.before)..',"target_after":'..n(p.hit and p.hit.after)..
+  ',"alert_seen":'..b(p.alerted==true)..',"response":"'..(p.reaction or '')..'"}')
 end
 local function finish(p,reason,completed)
  if p.finished then return end
@@ -81,6 +83,39 @@ local function cleanup(p,reason,complete)
  local t=System.GetCurrTime()
  if p.timer~=nil or not finite(t) or t<p.started or t-p.started>=20 or p.cleanup_polls>=80 or not schedule(p,100)then finish(p,p.reason,false)end
 end
+-- TriggerBase.lua:423 and C_ScriptBindSoul__HasScriptContext.
+-- Observe, never set, the native crime states consumed by
+-- AI/npc/basic/switch/handleStimulusHit.xml.
+local reactions={'Attack','Flee','Report','Arrest','Selfhelp','WarnPlayer','Mercy'}
+local function observe_response(p,t)
+ local reaction
+ for _,name in ipairs(reactions)do
+  if p.npc_soul:HasScriptContext('crime_interrupt'..name)==true then reaction=name;break end
+ end
+ local alerted=p.npc_soul:IsInCombatDanger()==true
+ if p.hit then
+  p.reaction=p.reaction or reaction
+  p.alerted=p.alerted or alerted
+  return
+ end
+ -- A pre-existing fight cannot demonstrate provocation.
+ require_true(p.lock_samples==p.samples and not p.lock_seen,'neutral_lock_unconfirmed')
+ require_true(not p.health_loss_observed and not p.matching_damage_callback and not p.brain_attack_observed and
+  not alerted and not reaction,'not_neutral_at_baseline')
+ if t-p.observation_started<1.5 then return end
+ local c=MineCome._gameplay_combat and MineCome._gameplay_combat.active
+ require_true(c and c.run==p.run and c.hit_ack==0 and owned_npc(p) and owned_player(p),'combat_ownership_changed')
+ local v=p.player:GetWorldPos()
+ local begun,reason=MineCome.GameplayMovementBegin(p.run,10000,v.x-5,v.x+5,v.y-5,v.y+5,v.z-2,v.z+3,false,true)
+ require_true(begun,'movement_'..tostring(reason))
+ local result={}
+ local ok,why=pcall(MineCome.GameplayCombatFixtureStrike,p.run,result,p.fixture)
+ local ended=MineCome.GameplayMovementEnd(p.run)
+ require_true(ended,'movement_end_failed')
+ require_true(ok,why)
+ require_true(result.hit_result=='damaged' and result.after>0 and result.after==result.duplicate_after,'nonlethal_hit_unconfirmed')
+ p.hit=result
+end
 local function sample(p)
  require_true(owned_player(p) and owned_npc(p),'identity_changed')
  local hp=p.soul:GetState('health');local dead=p.actor:IsDead()
@@ -90,8 +125,14 @@ local function sample(p)
  local getter=p.player.player and p.player.player.IsLockedToOpponent
  if type(getter)=='function' then
   local ok,value=pcall(getter,p.player.player,p.npc_id)
-  if ok and type(value)=='boolean'then if p.samples==1 then p.lock_before=value end;p.lock_seen=p.lock_seen or value end
+  if ok and type(value)=='boolean'then
+   p.lock_samples=(p.lock_samples or 0)+1
+   if p.samples==1 then p.lock_before=value end;p.lock_seen=p.lock_seen or value
+  end
  end
+ -- The development player need not have a hitReaction brain variable.
+ -- A provocation check reads the target's native response directly.
+ if p.mode~='hostile' then return end
  local ok,brain=pcall(XGenAIModule.GetBrainVariable,p.player_wuid,'hitReaction')
  p.brain_type=ok and type(brain) or 'error'
  if ok and type(brain)=='table' then
@@ -114,7 +155,7 @@ function MineCome_RetaliationTick(data)
   require_true(p.soul:HasBuffDebug(BUFF)==true,'owned_protection_missing')
   if not p.spawn_attempted then
    p.spawn_attempted=true
-   local spawned,reason=MineCome.GameplayCombatFixtureBegin(p.run,15000,p.spawn.x,p.spawn.y,p.spawn.z,'hostile')
+   local spawned,reason=MineCome.GameplayCombatFixtureBegin(p.run,15000,p.spawn.x,p.spawn.y,p.spawn.z,p.mode)
    local fs=MineCome._gameplay_combat_fixture
    -- Fixture preflight refusals cannot own a hostile. A post-spawn unknown
    -- outcome leaves its active/last record and is deliberately not waived.
@@ -125,15 +166,25 @@ function MineCome_RetaliationTick(data)
    require_true(p.npc_wuid~=nil,'npc_wuid_missing');p.observation_started=t
   end
   sample(p)
+  if p.mode~='hostile' then observe_response(p,t) end
   if t-p.observation_started>=10 then cleanup(p,'observed',true)
   else require_true(schedule(p,100),'timer_unavailable')end
  end)
  if not ok then cleanup(p,clean(why),false)end
 end
-function MineCome.GameplayRetaliationProbe(run)
+function MineCome.GameplayRetaliationProbe(run,mode)
+ if mode==nil then mode='hostile'end
+ if mode~='hostile' then
+  if mode~='crime_civilian' and mode~='crime_guard' then return false,'invalid_fixture_mode'end
+  local c=MineCome._gameplay_combat and MineCome._gameplay_combat.active
+  if not c or c.run~=run or c.hit_ack~=0 or type(MineCome.GameplayCombatFixtureStrike)~='function' or
+   type(MineCome.GameplayMovementBegin)~='function' or type(MineCome.GameplayMovementEnd)~='function' then
+   return false,'fresh_combat_required'
+  end
+ end
  if type(run)~='string' or #run~=32 or not run:match('^[0-9a-f]+$')then return false,'invalid_run'end
  if state.active or (MineCome._gameplay_combat_fixture and MineCome._gameplay_combat_fixture.active)then return false,'probe_owned'end
- local p={run=run,player=player,player_id=player and player.id,player_wuid=wuid(player),soul=player and player.soul,actor=player and player.actor,hits={},callback_count=0,samples=0}
+ local p={run=run,mode=mode,player=player,player_id=player and player.id,player_wuid=wuid(player),soul=player and player.soul,actor=player and player.actor,hits={},callback_count=0,samples=0}
  state.active=p
  local ok,why=pcall(function()
   require_true(p.player_wuid and type(p.soul)=='table' and type(p.actor)=='table','player_unavailable')

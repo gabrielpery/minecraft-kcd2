@@ -20,6 +20,10 @@ local state=MineCome._gameplay_combat_fixture
 local ranged_soul='b9eb13a6-19ce-47d2-84d0-e412471cfbf6'
 local ranged_host_template='06d77d74-922b-4816-b376-043fab4e87f4'
 local configurations={
+ -- Tables.pak Libs/Tables/rpg/soul__tests.xml:35,42. These test
+ -- actors have normal perception and no forced hostility to the player.
+ crime_civilian={soul='4252d32a-9a2a-b7b5-6d31-7f9e4720f585',preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
+ crime_guard={soul='433f92b2-6f62-2e71-f68c-c6947b685480',preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
  hostile={preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
  hostile_sword={preset='9b042396-e438-4a79-ab9d-138c12cda0a6',weapon='9e31a288-7de0-4c0d-81cd-5cf00548d2d5',max_distance=5},
  hostile_bow={preset='540bab62-09ea-41a9-bc44-e30a8cf98d56',weapon='b4a0b9c9-bf92-4cce-ad43-f20f57c892b9',ammo='ad6f0f01-aec4-44d1-982c-1210eb01b74a',melee={'65a211bd-2c7e-40a8-984f-66c8730444e4','55f81ddb-7c17-41c5-a17c-c9948766c1c8'},min_distance=5.5,max_distance=8},
@@ -170,7 +174,7 @@ local function spawn_actor(p,configuration)
  if not configuration then
   params.SharedSoulGuid='88bee0ec-f164-4282-ae1e-6576a76b9bac';params.PercepDestinationrObjectAI=false;params.PerceptibleObjectAI=false
  else
-  params.SharedSoulGuid=configuration.ammo and ranged_soul or 'd2a3c045-2d43-491c-80a4-96137fcb99de'
+  params.SharedSoulGuid=configuration.soul or (configuration.ammo and ranged_soul or 'd2a3c045-2d43-491c-80a4-96137fcb99de')
   -- Official CombatDebug faces new enemies toward the player (1004-1007).
   params.Rot={x=0,y=0,z=p.rotation.z+math.pi}
  end

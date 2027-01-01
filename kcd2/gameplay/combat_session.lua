@@ -111,7 +111,7 @@ local function stop(p,why)
  p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored
  p.burns={};p.burn_last=nil
  p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.rockets={};p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
- emit(p,'terminal',p.reason);return p.cleanup_complete
+ emit(p,'terminal',p.reason,',"ai_events":'..(p.ai_events or 0)..',"ai_skips":'..(p.ai_skips or 0));return p.cleanup_complete
 end
 local function valid(p)
  local t=clock();if not t or t<p.last_clock or t>=p.deadline or t-p.received>LEASE then return nil,'lease_expired'end
@@ -371,7 +371,28 @@ local function sweep_reach(primary,a,feet)
         primary.hi.z+.25>a.lo.z and primary.lo.z-.25<a.hi.z and distance(feet,a)<3
 end
 local sweep_sight -- shares the precise native cover query below
-local function melee_damage(p,a,fraction)
+-- Scripts.pak Scripts/Systems/Crime.lua:4-8 and Scripts/Utils/TableUtils.lua:363-375.
+-- SendMessageToEntityData is the documented WUID + typed table binding.
+-- AI/MessageTypes.xml:56 and AI/npc/basic/switch/switch.xml:322-323 route
+-- hitReaction through the victim's normal threat and witness checks.
+-- Tables.pak Libs/Tables/ai/ai_types.xml:1640-1645, ai_enums.xml:912-931.
+local MELEE,MISSILE,UNPLEASANT=1,6,3
+local function notify_hit(p,a,recipient,kind)
+ if not kind or not recipient or recipient==p.player_wuid or a.entity.class~='NPC' or not XGenAIModule or
+    type(XGenAIModule.SendMessageToEntityData)~='function' or type(table.MakeFromType)~='function' then return false end
+ local data=table.MakeFromType('hitReaction',{attacker=p.player_wuid,hitType=kind,hitStrength=UNPLEASANT})
+ if type(data)~='table' or data.attacker~=p.player_wuid or data.hitType~=kind or data.hitStrength~=UNPLEASANT then return false end
+ if p~=state.active or p.stopped or not valid(p) or not current_actor(a) or wuid(a.entity)~=recipient then return false end
+ return XGenAIModule.SendMessageToEntityData(recipient,'hitReaction',data)~=false
+end
+local function react(p,a,recipient,kind)
+ -- No retries. A failed notification must not invalidate a delivered hit.
+ local ok,sent=pcall(notify_hit,p,a,recipient,kind)
+ if ok and sent then p.ai_events=(p.ai_events or 0)+1
+ else p.ai_skips=(p.ai_skips or 0)+1 end
+end
+local function hit_damage(p,a,fraction,kind)
+ local recipient=kind and wuid(a.entity)
  -- Official hostageSituation scripts attribute DealDamage to player.this.id
  -- (WUID). player.id is only the entity handle used by ray/view APIs.
  local before=a.health
@@ -380,7 +401,9 @@ local function melee_damage(p,a,fraction)
  if not finite(after) or after<0 or after>1000000 then after=nil end
  if not applied or value==false or not after or after>before then return 'damage_unconfirmed',before,after end
  -- A delta lost at the wire precision cannot prove a decrease to the host.
- return number(after)~=number(before) and 'damaged' or 'no_damage',before,after
+ if number(after)==number(before) then return 'no_damage',before,after end
+ if kind and after>0 then react(p,a,recipient,kind) end
+ return 'damaged',before,after
 end
 local function sweep_hit(p,t,sample,primary,origin,targets,row)
  local old=row.actor
@@ -409,7 +432,7 @@ local function sweep_hit(p,t,sample,primary,origin,targets,row)
  local ended=valid(p)
  if not ended or state.active~=p or p.stopped then return 'view_changed'end
  if ended-t>.1 or ended-sample.time>FRESH or p.samples[targets.source_seq]~=sample then return 'stale_target'end
- return melee_damage(p,again,row.fraction)
+ return hit_damage(p,again,row.fraction,MELEE)
 end
 function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction,ox,oy,oz,tx,ty,tz,riptide,...)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
@@ -477,7 +500,7 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
   if checked-t>.1 or checked-sample.time>FRESH or p.samples[source_seq]~=sample then return reject(p,sequence,'stale_target')end
   again=fresh
  end
- local result,before,after=melee_damage(p,again,fraction)
+ local result,before,after=hit_damage(p,again,fraction,MELEE)
  local locked_after=read(p.player.player,'IsLockedToOpponent',again.id)
  if result=='damage_unconfirmed'then return reject(p,sequence,result,before,after)end
  local source='s'..string.format('%.0f',sequence)
@@ -540,7 +563,7 @@ local function burn_tick(p,t,source_seq,row)
  local now=clock()
  if not now or now<ended or now>=p.deadline or now-t>.1 or now-sample.time>FRESH or p.samples[source_seq]~=sample then return 'stale_target'end
  if now-grant.time>=BURN_LIFETIME then return 'invalid_source'end
- return melee_damage(p,again,row.fraction)
+ return hit_damage(p,again,row.fraction)
 end
 function MineCome.GameplayCombatBurn(run,sequence,source_seq,packed,...)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
@@ -1009,15 +1032,9 @@ local function pierce_impact(p,request,t,trajectory)
    if ended-t>.1 or ended-c.time>FRESH then reason='stale_impact'
    elseif not current then reason=problem
    else
-    before=current.health;local damage=math.min(before,target.fraction*current.max_health)
-    local applied,value=pcall(current.soul.DealDamage,current.soul,0,damage,p.player_wuid,false)
-    after=read(current.soul,'GetState','health')
-    if not finite(after) or after<0 or after>1000000 then after=nil end
-    if not applied or value==false or not after or after>before then reason='damage_unconfirmed'
-    else
-     result=number(after)~=number(before) and 'damaged' or 'no_damage';reason=''
-     trajectory.hit[#trajectory.hit+1]=old
-    end
+    result,before,after=hit_damage(p,current,target.fraction,MISSILE)
+    if result=='damage_unconfirmed' then result='rejected';reason='damage_unconfirmed'
+    else reason='';trajectory.hit[#trajectory.hit+1]=old end
    end
    failed=result=='rejected'
   end
@@ -1052,7 +1069,7 @@ function MineCome.GameplayProjectileImpact(run,sequence,id,segment,actor_token,f
  local again=current_actor(current)
  if ended-t>.1 or ended-collision.time>FRESH or not again or distance(current.lo,again.lo)>.03 or distance(current.hi,again.hi)>.03 then return projectile_reply(p,request,'rejected','target_changed')end
  again.token=actor_token
- local result,before,after=melee_damage(p,again,fraction)
+ local result,before,after=hit_damage(p,again,fraction,MISSILE)
  if result=='damage_unconfirmed'then return projectile_reply(p,request,'rejected','damage_unconfirmed',point,normal,again,before,after)end
  again.health=after;again.alive=after>0 and read(again.entity.actor,'IsDead')==false
  if result=='damaged' and again.alive then remember_burn(p,t,again,'a'..id)end

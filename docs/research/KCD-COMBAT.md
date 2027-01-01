@@ -126,6 +126,48 @@ visual observation; the log-only runner deliberately continues to report
 owned debug NPC, not every enemy/stagger variation or a new coupled-HUD visual
 acceptance. No animation was forced and no native combat lock was requested.
 
+## Provoking a neutral NPC (2027-01-01)
+
+A change in health and a visible recoil did not establish hostility. With
+the former adapter, a neutral tough civilian lost 35 of 100 HP and showed
+no attack, flight or report state in a ten-second observation. With the
+updated adapter, the same fixture entered `crime_interruptAttack` after
+one hit. A fresh guard also entered that state. The protected player lost
+7.79 native HP during the guard check. The callback did not identify a
+specific blow, so that health delta alone is insufficient to prove the
+source of damage.
+
+The adapter sends the struck NPC one typed `hitReaction` after a confirmed
+nonlethal melee, sweep or projectile hit. It resolves the exact actor and
+player again and leaves the response to the native AI. Damage remains
+acknowledged if notification fails. A duplicate command, immune target,
+lethal hit or later fire tick cannot trigger another notice.
+
+- `Scripts/Systems/Crime.lua` lines 4–8 and `Scripts/Utils/TableUtils.lua`
+  lines 363–375 show the WUID message binding and typed table construction.
+- `Libs/Tables/ai/ai_types.xml` lines 1640–1645 and `ai_enums.xml`
+  lines 912–931 define the payload, melee (1), bullet (6) and unpleasant (3).
+- `AI/MessageTypes.xml` line 56 and `AI/npc/basic/switch/switch.xml`
+  lines 322–323 route the message. See `AI/crime/translateHitReaction.xml`
+  lines 37–51 and `AI/npc/basic/switch/handleHitReaction.xml` lines
+  236–275 and 305–309 for the decision to emit a crime stimulus.
+- `AI/npc/basic/switch/handleStimulusHit.xml` contains the native response
+  branches. `TriggerBase.lua` line 423 illustrates the read-only
+  `soul:HasScriptContext` check. The two initially neutral test souls
+  are from `soul__tests.xml` lines 35 and 42.
+
+Use `scripts/Test-KcdRetaliation.ps1 -ExpectedPid <test PID> -Provoke crime_civilian`
+or `-Provoke crime_guard` in a fresh disposable development world with
+the player at full health. A hostile response can cause real native damage.
+The check spawns its own actor, observes a neutral baseline, uses the
+production melee path and repeats the same request to test deduplication.
+It checks target removal, callback and protection cleanup, unchanged
+movement and restored lock settings. Neither a delivered message nor an
+alert alone passes. Both actors stayed unlocked in the tests (96 and 97
+samples). Each lost 35 HP once. The isolated civilian had no home or main
+crime district. These runs do not demonstrate a witness reporting to
+guards, a ranged reaction in a live settlement or a full Survival exchange.
+
 ## Incoming damage and unrestricted camera remain separate requirements
 
 `Scripts/GameRules/SinglePlayer.lua:291-298` forwards `Client.OnHit(hit)` to

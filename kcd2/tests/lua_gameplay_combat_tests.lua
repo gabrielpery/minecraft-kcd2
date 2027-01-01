@@ -6,7 +6,7 @@ local defaults={4,7,3};local cvars,writes={},{};local cvar_behavior
 for i,name in ipairs(lock_names)do cvars[name]=defaults[i]end
 local function require_true(v,m)if not v then error(m,2)end end
 local function npc(raw,y)
- local e={id=raw,raw=raw,this={id='wuid-'..raw},health=100,max_health=100,dead=false,pos={x=0,y=y,z=0}}
+ local e={class='NPC',id=raw,raw=raw,this={id='wuid-'..raw},health=100,max_health=100,dead=false,pos={x=0,y=y,z=0}}
  e.soul={};e.actor={}
  function e:GetRawId()return self.raw end
  function e:GetWorldPos()return self.pos end
@@ -348,6 +348,80 @@ end
 local function projectile_receipt(event,result)
  local text=logs[#logs];require_true(text:match('"event":"'..event..'"') and text:match('"result":"'..result..'"'),'projectile receipt differs: '..text)
  require_true(#text<4000,'projectile log exceeded native limit');return text
+end
+-- Native animation is independent of the informed AI. A fresh, surviving
+-- victim may receive one directed event only after verified damage.
+do
+ local make,ai=table.MakeFromType,XGenAIModule
+ for _,mode in ipairs({'melee','ranged','fatal','missing','non_npc','immune','wrong_recipient','replace','changed_wuid','typed_error','throw','decline'})do
+  local unit=npc(1,2);entities={unit};start();sample(1)
+  local reports,seen=0;local calls=damage_calls
+  table.MakeFromType=function(name,record)
+   if mode=='typed_error' then error('typed event missing')end
+   if name=='hitReaction' then return record end
+  end
+  XGenAIModule={SendMessageToEntityData=function(id,name,data)
+   reports=reports+1
+   seen={id=id,name=name,kind=data.hitType,source=data.attacker,strength=data.hitStrength,health=unit.health}
+   if mode=='throw' then error('AI unavailable')end
+   if mode=='decline' then return false end
+  end}
+  if mode=='missing' then XGenAIModule=nil end
+  if mode=='non_npc' then unit.class='Horse' end
+  if mode=='wrong_recipient' then unit.this=player.this end
+  if mode=='immune' then function unit.soul:DealDamage()damage_calls=damage_calls+1 end end
+  if mode=='replace' or mode=='changed_wuid' then
+   local original=unit.soul.DealDamage
+   function unit.soul:DealDamage(...)
+    original(self,...)
+    if mode=='replace' then entities={npc(1,2)}else unit.this.id='new-soul'end
+   end
+  end
+  if mode=='ranged' then
+   require_true(trace(1) and impact(2) and impact(2),'duplicate impact ack')
+  else
+   require_true(hit(1,1,1,mode=='fatal' and 1 or .1) and hit(1),'duplicate melee ack')
+  end
+  local live=mode=='melee' or mode=='ranged'
+  local requested=live or mode=='throw' or mode=='decline'
+  local state=MineCome._gameplay_combat.active
+  require_true(damage_calls==calls+1 and reports==(requested and 1 or 0),'reaction delivery differed for '..mode)
+  require_true((state.ai_events or 0)==(live and 1 or 0),'false AI delivery '..mode)
+  if requested then
+   require_true(seen.name=='hitReaction' and seen.id==unit.this.id and seen.source==player.this.id and
+    seen.kind==(mode=='ranged' and 6 or 1) and seen.strength==3 and seen.health==unit.health and
+    unit.health==(mode=='ranged' and 75 or 90),'wrong hit kind or recipient '..mode)
+  end
+  finish()
+ end
+ -- A sweep or a piercing bolt can hit more than one person. Send one
+ -- event per verified victim. Replayed acknowledgements and later fire
+ -- ticks must not look like fresh assaults.
+ local seen={}
+ table.MakeFromType=function(name,record)if name=='hitReaction' then return record end end
+ XGenAIModule={SendMessageToEntityData=function(id,name,data)
+  seen[#seen+1]={id=id,kind=data.hitType}
+ end}
+ local first,other=npc(1,2),npc(2,2);other.pos.x=.9
+ entities={first,other};start();sample(1)
+ for _=1,2 do
+  require_true(MineCome.GameplayCombatHit(run,1,1,1,.1,0,0,1.6,0,1.7,1.6,nil,0,0,0,'2:.125'),'sweep refused')
+ end
+ require_true(MineCome.GameplayCombatBurn(run,2,1,'1:s1:140:.05'),'burn refused')
+ require_true(first.health==85 and other.health==87.5 and #seen==2 and seen[1].id==first.this.id and
+  seen[2].id==other.this.id and seen[1].kind==1 and seen[2].kind==1,'sweep or fire triggered extra reactions')
+ finish()
+ local living=ent_living;ent_living=2
+ first,other=npc(1,1),npc(2,2);entities={first,other};seen={}
+ start()
+ require_true(MineCome.GameplayProjectileTrace(run,1,arrow,1,0,0,1.6,0,3,1.6,'pierce1'),'piercing trace')
+ for _=1,2 do
+  require_true(MineCome.GameplayProjectileImpact(run,2,arrow,1,0,0,'pierce1','1:0.1;2:0.2'),'piercing impact')
+ end
+ require_true(first.health==90 and other.health==80 and #seen==2 and seen[1].id==first.this.id and
+  seen[2].id==other.this.id and seen[1].kind==6 and seen[2].kind==6,'piercing duplicated or lost a reaction')
+ finish()
+ ent_living=living;table.MakeFromType=make;XGenAIModule=ai
 end
 -- Only confirmed impacts can admit the guest's later fire damage. No native
 -- ignition, timer-driven native hits, aim refresh or additional ray is used.
