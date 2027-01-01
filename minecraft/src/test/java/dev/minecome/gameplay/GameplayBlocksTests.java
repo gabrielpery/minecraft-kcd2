@@ -352,27 +352,33 @@ public final class GameplayBlocksTests {
     }
     private static void airSwingTests(){
         long utc=5_000,now=1_000_000_000L;
-        var direction=new Vec3d(0,1,0);
+        var direction=new Vec3d(0,-1,0);
         var air=new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,true,-1,false);
+        var ground=new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,true,1.62,true);
+        var scenery=new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,true,0,false);
+        var wall=new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,new Vec3d(1,0,0),4.5,true,3.49,false,
+                Vec3d.ZERO,new Vec3d(-1,0,0));
         var press=new HudInputProtocol.Event(1,utc,7,0,0,0,0);
         for(boolean limited:new boolean[]{false,true}){
-            check(GameplayBlocks.missCooldown(press,air,utc,now,0,limited)==(limited?10:0),
-                    "Fresh primary miss gets vanilla Survival or Creative cooldown");
-            check(GameplayBlocks.missCooldown(press,air,utc,now,1,limited)<0,"Outstanding attack cooldown blocks a new miss");
-            check(GameplayBlocks.missCooldown(null,air,utc,now,0,limited)<0,"A held repeat has no new press");
-            for(var edge:List.of(new HudInputProtocol.Event(2,utc,8,0,0,0,0),
-                    new HudInputProtocol.Event(3,utc,7,1,0,0,0),
-                    new HudInputProtocol.Event(4,utc-251,7,0,0,0,0),
-                    new HudInputProtocol.Event(5,utc+101,7,0,0,0,0)))
-                check(GameplayBlocks.missCooldown(edge,air,utc,now,0,limited)<0,
-                        "Release, use or stale primary edge cannot swing");
+            for(var miss:List.of(air,ground,scenery,wall)){
+                check(GameplayBlocks.missCooldown(press,miss,utc,now,0,limited)==(limited?10:0),
+                        "Air, ground, scenery and native walls get the same vanilla miss cooldown");
+                check(GameplayBlocks.missCooldown(press,miss,utc,now,1,limited)<0,"Outstanding attack cooldown blocks a new miss");
+                check(GameplayBlocks.missCooldown(null,miss,utc,now,0,limited)<0,"A held repeat has no new press");
+                for(var edge:List.of(new HudInputProtocol.Event(2,utc,8,0,0,0,0),
+                        new HudInputProtocol.Event(3,utc,7,1,0,0,0),
+                        new HudInputProtocol.Event(4,utc-251,7,0,0,0,0),
+                        new HudInputProtocol.Event(5,utc+101,7,0,0,0,0)))
+                    check(GameplayBlocks.missCooldown(edge,miss,utc,now,0,limited)<0,
+                            "Release, use or stale primary edge cannot swing");
+            }
             for(var ray:List.of(new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,false,-1,false),
-                    new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,true,1,true),
-                    new GameplayBlocks.Aim(utc,now,Vec3d.ZERO,direction,4.5,true,1,false),
+                    new GameplayBlocks.Aim(utc-301,now,Vec3d.ZERO,direction,4.5,true,1,true),
+                    new GameplayBlocks.Aim(utc,now-300_000_001L,Vec3d.ZERO,direction,4.5,true,1,false),
                     new GameplayBlocks.Aim(utc-301,now,Vec3d.ZERO,direction,4.5,true,-1,false),
                     new GameplayBlocks.Aim(utc,now-300_000_001L,Vec3d.ZERO,direction,4.5,true,-1,false)))
                 check(GameplayBlocks.missCooldown(press,ray,utc,now,0,limited)<0,
-                        "Unknown, obstructed or stale ray cannot swing");
+                        "Unknown or stale ray cannot swing");
         }
     }
     private static void miningTimingTests(){

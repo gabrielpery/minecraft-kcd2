@@ -32,7 +32,7 @@ try{
   -not $f.actual_minecraft -or -not $f.standalone_scripted -or -not $f.synthetic_host -or $f.native_input_verified -or $f.live_kcd_verified -or $f.position_writes_used -or $f.direct_health_inventory_entity_writes -or
   $f.world_id -cne $session.world_id -or $session.kcd_movement_connected -or $session.host_command_typing_verified){throw 'Combat verification scope differs.'}
  foreach($flag in @('fist_damage_verified','wooden_sword_verified','diamond_sword_verified','cooldown_verified','durability_verified','inventory_suppression_verified','minecraft_block_occlusion_verified','incoming_damage_verified','armor_verified','incoming_projectile_verified','projectile_protection_verified','render_pixels_verified')){if($f.$flag -ne $true){throw "Missing actual combat capability: $flag"}}
- if($f.hits.Count -ne 4 -or $f.barehand_damage -ne 1 -or $f.wooden_sword_damage -ne 4 -or $f.diamond_sword_damage -ne 7 -or
+ if($f.obstructed_sword_swings_verified -ne 2 -or $f.hits.Count -ne 4 -or $f.barehand_damage -ne 1 -or $f.wooden_sword_damage -ne 4 -or $f.diamond_sword_damage -ne 7 -or
   $f.rapid_diamond_damage -le 0 -or $f.rapid_diamond_damage -ge $f.diamond_sword_damage -or $f.unarmored_hurt -ne 8 -or $f.armored_hurt -le 0 -or $f.armored_hurt -ge 8 -or
   $f.final_state.held_damage -ne 2 -or $f.final_state.chest_damage -le 0 -or -not $f.final_state.chest_enchanted -or
   [Math]::Abs($f.projectile_hurt-$f.armored_hurt) -gt .001 -or [Math]::Abs($f.projectile_protected_hurt-$f.projectile_hurt*.68) -gt .001){throw 'Vanilla weapons/cooldown/armour/projectile protection evidence differs.'}

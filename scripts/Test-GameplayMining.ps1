@@ -11,7 +11,8 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayScenario.ps1')
 
 $commands=@('/gamemode survival','/item replace entity @s hotbar.0 with minecraft:stone',
-            '/item replace entity @s hotbar.1 with minecraft:iron_pickaxe')
+            '/item replace entity @s hotbar.1 with minecraft:iron_pickaxe',
+            '/item replace entity @s hotbar.2 with minecraft:diamond_sword')
 Invoke-MineComeGameplayScenario -Phase mining -JavaHome $JavaHome -ReceiverPath $ReceiverPath -Commands $commands -Stages intact,early,late,reset -Verify {
  param($session,$fixture,$checks,$blocks,$folder)
  if(!$session.new_world -or !$session.standalone -or !$session.controls_released -or $session.mining_render_frames -lt 2 -or
@@ -19,8 +20,8 @@ Invoke-MineComeGameplayScenario -Phase mining -JavaHome $JavaHome -ReceiverPath 
     ($checks.PSObject.Properties.Name -join '|') -cne 'start|intact|reset|harvested' -or
     $blocks.places -ne 1 -or $blocks.ground_places -ne 1 -or $blocks.breaks -ne 1 -or
     $blocks.survival_breaks -ne 1 -or $blocks.survival_preserved_ticks -lt 30 -or
-    $blocks.partial_releases -ne 1 -or $blocks.final_strikes -ne 1 -or $blocks.cancellations -ne 1 -or
-    $blocks.rejections -ne 1 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0){
+    $blocks.partial_releases -ne 1 -or $blocks.final_strikes -ne 1 -or $blocks.cancellations -ne 2 -or
+    $blocks.rejections -ne 2 -or $blocks.air_swings -ne 1 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0){
   throw 'Expected one interrupted Survival strike, one completed strike and a cleared ledger.'
  }
  $prior=-1
@@ -36,6 +37,9 @@ Invoke-MineComeGameplayScenario -Phase mining -JavaHome $JavaHome -ReceiverPath 
    throw "Stone, held item, durability, mining stat or cobblestone differs at $name."
   }
   $prior=$point.tick
+ }
+ if($checks.harvested.sword_presses -ne 2 -or $checks.harvested.sword_damage -ne 0){
+  throw 'A quick sword tap or obstructed swing failed or wore the sword.'
  }
  if($checks.reset.result -cne 'cancelled_partial_break' -or $checks.intact.fist_ticks -ne 0 -or
     $checks.reset.fist_ticks -lt 65 -or $checks.reset.fist_ticks -ge 138 -or $checks.reset.server_holds -lt 40 -or

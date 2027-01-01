@@ -115,6 +115,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(event.code()!=0||(event.kind()!=7&&event.kind()!=8))return false;
         if(event.kind()==8){boolean consumed=leftConsumed;leftConsumed=false;return consumed;}
         if(!enabled||!ready()||c.player==null||c.world==null||c.interactionManager==null||c.currentScreen!=null||c.getOverlay()!=null||c.isPaused())return false;
+        if(leftConsumed)return true;
         requireClient(c);
         // Yarn 1.21.1+build.3 MinecraftClient.handleInputEvents 589..682
         // drains attack edges during use. Consume the matching release as
@@ -122,7 +123,18 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(c.player.isUsingItem()||c.player.isUsingRiptide()){leftConsumed=true;return true;}
         var selected=select(c.world,c.player,aim,blockingDistance);if(selected==null)return false;
         leftConsumed=true;
-        if(intent.get()!=null||outgoing.get()!=null){rejected.incrementAndGet();return true;}
+        if(intent.get()!=null||outgoing.get()!=null){
+            // A previous attack can still be awaiting the KCD acknowledgement.
+            // A separate valid press can swing without replacing or retrying it.
+            if(c.attackCooldown<=0&&c.player.isAlive()&&!c.player.isSpectator()&&
+                    c.player.currentScreenHandler==c.player.playerScreenHandler&&
+                    c.player.getMainHandStack().isItemEnabled(c.world.getEnabledFeatures())){
+                try{HudInputProtocol.validateEvent(event,System.currentTimeMillis(),true,true,true);}
+                catch(IllegalArgumentException invalid){rejected.incrementAndGet();return true;}
+                c.player.swingHand(Hand.MAIN_HAND);
+            }
+            rejected.incrementAndGet();return true;
+        }
         var p=new Plan(++planSeq,selected.entity().token(),selected.entity().getId(),aim,c.player.getInventory().selectedSlot,Registries.ITEM.getId(c.player.getMainHandStack().getItem()).toString(),System.nanoTime());
         intent.set(p);dispatched=p.id();
         // Normal vanilla attack packet immediately after client selection. The

@@ -116,11 +116,12 @@ function Invoke-MineComeGameplayScenario {
      $f.fixture_entities_spawned -ne $(if($currentPhase -ceq 'volley'){68}else{0}) -or $f.world_id -cne $s.world_id -or
      $s.kcd_movement_connected -or $s.host_command_typing_verified){throw "Scenario verification scope differs in $currentPhase."}
   $blockedLids=if($currentPhase -ceq 'portable-reopen'){1}else{0}
-  $partialBreaks=if($currentPhase -ceq 'ore'){2}elseif($currentPhase -ceq 'mining'){1}else{0}
+  # Mining releases a fist mid-strike and taps a sword before dispatch.
+  $cancelledBreaks=if($currentPhase -in 'ore','mining'){2}else{0}
   if($m.failure -or !$m.cleanup_complete -or !$m.controls_released -or !$m.terrain_cells_valid -or
      $m.patch_run -cne $run -or $m.patch_sha256 -cne $hash -or (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant() -cne $hash -or
      $b.failure -or $b.pending -or !$b.cleanup_complete -or !$b.controls_released -or
-     $b.rejections -ne ($blockedLids+$partialBreaks) -or $b.cancellations -ne $partialBreaks -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
+     $b.rejections -ne ($blockedLids+$cancelledBreaks) -or $b.cancellations -ne $cancelledBreaks -or $b.minecraft_blocks_removed_on_stop -ne 0 -or
      $b.persisted_revision -ne $b.revision -or
      $b.food_use.starts -ne 0 -or $b.food_use.server_consumptions -ne 0 -or !$b.food_use.controls_released -or $b.food_use.server_using_item){
    throw "Scenario controller, terrain or cleanup differs in $currentPhase."

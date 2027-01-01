@@ -194,7 +194,7 @@ public final class GameplayBlocks {
     private final GameplayCartActions carts=new GameplayCartActions();
     private final GameplayBoatActions boats=new GameplayBoatActions();
     private boolean equipmentPress;
-    private long endedAttackAt,finalStrikeAt;
+    private long endedAttackAt,finalStrikeAt,swungPlan;
     private long bedUses,bedSpawnRequest,signUses,signPlan;
     private net.minecraft.item.Item signItem;
     private int signUsedBefore;
@@ -670,25 +670,30 @@ public final class GameplayBlocks {
         client.player.sendMessage(Text.literal(message),true);
     }
     // Pinned Yarn 1.21.1+build.3 MinecraftClient.doAttack 0..9,46..84,
-    // 216..245. Only a real MISS resets attack strength. Vanilla owns the
-    // cooldown countdown and clearing it on release (handleBlockBreaking 0..13).
+    // 215..245. With no attackable target a known KCD wall or ground hit is a
+    // Minecraft MISS. ClientPlayerEntity.swingHand 0..20 sends only the swing.
+    // Vanilla owns the countdown and release (tick 366..380, handleBlockBreaking 0..13).
     static int missCooldown(HudInputProtocol.Event press,Aim ray,long utc,long now,int cooldown,boolean limited){
         if(press==null||press.kind()!=7||press.code()!=0||cooldown>0||ray==null||
-                !ray.fresh(utc,now)||!ray.obstructionKnown()||ray.obstructionDistance()>=0)return -1;
+                !ray.fresh(utc,now)||!ray.obstructionKnown())return -1;
         try{HudInputProtocol.validateEvent(press,utc,true,true,true);}
         catch(IllegalArgumentException invalid){return -1;}
         return limited?10:0;
     }
-    private boolean swingAtMiss(MinecraftClient client,HudInputProtocol.Event press,Aim ray){
-        if(!freshClientOwner(client)||!dev.minecome.hud.GameplaySession.freshBlockInput(client,this)||
-                client.interactionManager==null||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return false;
+    private int swingCooldown(MinecraftClient client,HudInputProtocol.Event press,Aim ray){
+        if(press==null||!freshClientOwner(client)||!dev.minecome.hud.GameplaySession.freshBlockInput(client,this)||
+                client.interactionManager==null||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return -1;
         var player=client.player;
         if(!player.isAlive()||player.isSpectator()||player.isRiding()||player.isUsingItem()||player.isUsingRiptide()||
                 player.currentScreenHandler!=player.playerScreenHandler||
-                !player.getMainHandStack().isItemEnabled(client.world.getEnabledFeatures()))return false;
-        int cooldown=missCooldown(press,ray,System.currentTimeMillis(),System.nanoTime(),
-                client.attackCooldown,client.interactionManager.hasLimitedAttackSpeed());
+                !player.getMainHandStack().isItemEnabled(client.world.getEnabledFeatures()))return -1;
+        return missCooldown(press,ray,System.currentTimeMillis(),System.nanoTime(),client.attackCooldown,
+                client.interactionManager.hasLimitedAttackSpeed());
+    }
+    private boolean swingAtMiss(MinecraftClient client,HudInputProtocol.Event press,Aim ray){
+        int cooldown=swingCooldown(client,press,ray);
         if(cooldown<0)return false;
+        var player=client.player;
         if(cooldown>0)client.attackCooldown=cooldown;
         player.resetLastAttackedTicks();
         player.swingHand(Hand.MAIN_HAND);airSwings++;return true;
@@ -737,6 +742,12 @@ public final class GameplayBlocks {
                     action==0||action==1?GameplayChests.change(selected.target(),action==0?snapshot.get(cell(selected.target())):expected,action==1):null,now);
             var request=new Intent(pending,0);
             dispatched=false;finalStrike=false;intent.set(request);lastResult="awaiting_server";
+            // Animate a valid down edge even if the matching up edge arrives
+            // before server admission. Only the packet and mining need the plan.
+            if(action==0&&swingCooldown(client,press,current)>=0){
+                swungPlan=pending.id();
+                client.player.swingHand(Hand.MAIN_HAND);
+            }
             if(worldBlocks)requestAdmission(client,request);
         }catch(IllegalArgumentException rejected){
             rejections++;lastResult=rejected.getMessage();
@@ -940,14 +951,15 @@ public final class GameplayBlocks {
                 if(before==null||before.plan()!=p||!intent.compareAndSet(before,sending))
                     throw new IllegalArgumentException(sendCancelled);
             }
-            // MinecraftClient.doAttack 191..245 and doItemUse 288..300,
-            // 386..398. Do not swing for a locally refused interaction.
+            // MinecraftClient.doAttack 191..245 ignores attackBlock's boolean
+            // for the swing. Item use still requires an accepted ActionResult.
             var stack=client.player.getMainHandStack();
             int count=stack.getCount();
             boolean accepted;
             ActionResult use=null;
             if(p.action()==0){
                 accepted=client.interactionManager.attackBlock(p.selection().target(),p.selection().hit().getSide());
+                if(p.id()!=swungPlan)client.player.swingHand(Hand.MAIN_HAND);
             }else{
                 use=bucket(p.action())?client.interactionManager.interactItem(client.player,Hand.MAIN_HAND):
                         client.interactionManager.interactBlock(client.player,Hand.MAIN_HAND,p.selection().hit());
@@ -959,9 +971,10 @@ public final class GameplayBlocks {
             if(sending==null)intent.set(sent);
             else if(!intent.compareAndSet(sending,sent)){finish(client,sendCancelled,false);return;}
             dispatched=true;
-            if(use==null)client.player.swingHand(Hand.MAIN_HAND); // accepted attack
-            else if(bucket(p.action()))GameplayItemUse.feedback(client,Hand.MAIN_HAND,use);
-            else GameplayItemUse.blockFeedback(client,Hand.MAIN_HAND,use,stack,count);
+            if(use!=null){
+                if(bucket(p.action()))GameplayItemUse.feedback(client,Hand.MAIN_HAND,use);
+                else GameplayItemUse.blockFeedback(client,Hand.MAIN_HAND,use,stack,count);
+            }
             if(p.action()==0&&!p.creative())checkFinalStrike(client);
             queueToDispatch.elapsed(p.at(),dispatchedAt);lastDispatch=dispatchedAt;lastResult="awaiting_confirmation";
         }catch(IllegalArgumentException rejected){finish(client,rejected.getMessage(),false);}
@@ -1021,15 +1034,25 @@ public final class GameplayBlocks {
         var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,
                 action==SCOOP?RaycastContext.FluidHandling.SOURCE_ONLY:RaycastContext.FluidHandling.NONE,player));
         double distance=hit.getType()==HitResult.Type.BLOCK?hit.getPos().distanceTo(ray.origin()):-1;
+        // A fresh primary press can animate without a mining plan. Neither a
+        // hidden block nor an unowned surface is a target for this press, even
+        // if the player holds the button and later looks past the obstruction.
+        boolean attackPress=reportAttackMiss&&action==0;
         if(worldBlocks&&action==1&&ray.wallNormal()!=null&&(distance<0||ray.obstructionDistance()<distance-.05))
             return wallPlacement(world,player,ray,cells);
         if(distance>=0&&!terrainPrecedesBlock(action,ray,distance)){
-            if(!cells.contains(cell(hit.getBlockPos()))||!supported(world.getBlockState(hit.getBlockPos())))throw new IllegalArgumentException("unowned_target");
+            if(!cells.contains(cell(hit.getBlockPos()))||!supported(world.getBlockState(hit.getBlockPos()))){
+                if(attackPress)return null;
+                throw new IllegalArgumentException("unowned_target");
+            }
             if(ray.obstructionDistance()>=0&&ray.obstructionDistance()<distance-.05){
-                if(action==HOVER)return null;
+                if(action==HOVER||attackPress)return null;
                 throw new IllegalArgumentException("native_obstruction");
             }
-            requireCameraVisibility(world,player,ray,hit.getPos(),cells);
+            if(!cameraVisible(world,player,ray,hit.getPos(),cells)){
+                if(attackPress)return null;
+                throw new IllegalArgumentException("camera_obstruction");
+            }
             var hitState=world.getBlockState(hit.getBlockPos());
             if(bucket(action))return bucketSelection(world,player,hit,false,action,cells);
             if(action==ITEM_USE){
@@ -1066,13 +1089,14 @@ public final class GameplayBlocks {
             // Vanilla chooses the replaceable hit cell for a slab merge, otherwise
             // its adjacent cell. Never assume every placement offsets a full cube.
             var target=action==1?resolvePlacement(player,hit).getBlockPos():hit.getBlockPos();
+            if(attackPress&&!player.canInteractWithBlockAt(target,0))return null;
             // An extension can be farther away than the clicked base.
             // resolvePlacement checks reach on that base and the full route.
             if(action!=1||!player.getMainHandStack().isOf(Items.SCAFFOLDING))
                 validateTarget(world,player,target,action,cells);
             return new Selection(target.toImmutable(),hit,false);
         }
-        if(action==HOVER||reportAttackMiss&&action==0&&hit.getType()==HitResult.Type.MISS)return null;
+        if(action==HOVER||attackPress&&hit.getType()==HitResult.Type.MISS)return null;
         if((action!=1&&action!=POUR)||!ray.terrainHit()||ray.obstructionDistance()<0)throw new IllegalArgumentException("no_owned_block_hit");
         var point=ray.origin().add(ray.direction().multiply(ray.obstructionDistance()));
         requireCameraVisibility(world,player,ray,point,cells);
@@ -2062,7 +2086,10 @@ public final class GameplayBlocks {
         return !player.shouldCancelInteraction()||(player.getMainHandStack().isEmpty()&&player.getOffHandStack().isEmpty());
     }
     private void requireCameraVisibility(World world,PlayerEntity player,Aim ray,Vec3d target,Set<GameplayBlocksLedger.Cell> cells){
-        if(!worldBlocks||ray.cameraOrigin().squaredDistanceTo(ray.origin())<1e-12)return;
+        if(!cameraVisible(world,player,ray,target,cells))throw new IllegalArgumentException("camera_obstruction");
+    }
+    private boolean cameraVisible(World world,PlayerEntity player,Aim ray,Vec3d target,Set<GameplayBlocksLedger.Cell> cells){
+        if(!worldBlocks||ray.cameraOrigin().squaredDistanceTo(ray.origin())<1e-12)return true;
         var context=ShapeContext.of(player);
         // Cull only cells whose padded extents miss the entire segment.
         // The exact outline raycast below still decides all near hits.
@@ -2075,8 +2102,9 @@ public final class GameplayBlocks {
             var position=pos(cell);
             if(!GameplayChunks.loaded(world,position))continue;
             var shape=world.getBlockState(position).getOutlineShape(world,position,context);
-            if(cameraOccludes(ray,target,position,shape))throw new IllegalArgumentException("camera_obstruction");
+            if(cameraOccludes(ray,target,position,shape))return false;
         }
+        return true;
     }
     /** Pinned Yarn1.21.1 VoxelShape.raycast tests the actual voxel boxes and
      * reports a start inside solid geometry. Use the same outline shape as the

@@ -52,6 +52,8 @@ public final class GameplayCombatFixture {
     private volatile boolean closing,finished;private volatile long hitAck,hurtAck,requestedHurt,hostWrites,viewWrites;
     private volatile Vec3d forward=new Vec3d(1,0,0);private int targetToken=1,stage,ticks,actionTick,readyTick=-1;
     private long begun,stageAt,events;private double bareHit,woodHit,diamondHit,quickHit,bareHurt,armoredHurt;
+    private boolean missHeld,missAnimated;
+    private int verifiedSwordMisses;
     private double projectileHurt,projectileProtectedHurt;private boolean incomingProjectileVerified,projectileProtectionVerified;
     private boolean fistVerified,woodVerified,diamondVerified,cooldownVerified,durabilityVerified,inventoryVerified,inventoryAttackAttempted,occlusionVerified,incomingVerified,armorVerified,rendered;
     private float beforeHurt;private State finalState;
@@ -173,7 +175,9 @@ public final class GameplayCombatFixture {
                 case 43->{if(hurtAck<4||s.health()>=beforeHurt||s.chestDamage()==0)return;projectileProtectedHurt=beforeHurt-s.health();near(projectileProtectedHurt,projectileHurt*.68,"Vanilla ProjectileProtectionIV reduces arrow damage by32percent");projectileProtectionVerified=true;finalState=s;if(bowCheck)next(tridentCheck?80:crossbowCheck?50:20,now);else complete(c,true,null);}
                 case 12->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isOf(Blocks.STONE))return;if(combat.aimedTargetDistance(c,renderAim())>=0||combat.event(c,event(7,0)))throw new IllegalStateException("Minecraft wall permitted actor attack");combat.event(c,event(8,0));actionTick=s.tick();next(13,now);}
                 case 13->{if(s.tick()-actionTick<5)return;if(hits.size()!=4||hitAck!=4)throw new IllegalStateException("Occluded actor attack changed host health");send(c,"fill 1 65 -1 1 65 1 minecraft:air");next(14,now);}
-                case 14->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isAir()||combat.aimedTargetDistance(c,renderAim())<0)return;occlusionVerified=true;beforeHurt=s.health();requestedHurt=1;next(9,now);}
+                case 14->{if(!c.world.getBlockState(new BlockPos(1,65,0)).isAir()||combat.aimedTargetDistance(c,renderAim())<0)return;occlusionVerified=true;next(15,now);}
+                case 15->{if(swordMiss(c,s,false))next(16,now);}
+                case 16->{if(swordMiss(c,s,true)){beforeHurt=s.health();requestedHurt=1;next(9,now);}}
                 case 20->{if(!c.player.isOnGround()||c.player.getVelocity().horizontalLengthSquared()>.0001||!delay(s,10))return;prepareRangedAim(s);equipRanged(c,"bow");send(c,"item replace entity @s hotbar.1 with minecraft:arrow 4");projectileOrigin=s.position();if(!projectileCheck)send(c,bowWallCommand("stone"));next(21,now);}
                 case 21->{if(!s.held().equals("minecraft:bow")||s.arrows()!=4||c.player.getInventory().count(Items.ARROW)!=4||!rangedStack(c).isOf(Items.BOW)||!delay(s,6))return;bowPress(c);next(22,now);}
                 case 22->{if(!s.using()||s.useTicks()<25)return;blocks.suspend(c);key(c,'E');actionTick=s.tick();next(23,now);}
@@ -369,6 +373,35 @@ public final class GameplayCombatFixture {
     private double damage(int index){return hits.get(index).get("damage_mc").getAsDouble();}
     private static void near(double value,double expected,String label){if(Math.abs(value-expected)>.01)throw new IllegalStateException(label+" differs: "+value);}
     private void attack(MinecraftClient c){combat.tick(c,true,renderAim(),-1);if(!combat.event(c,event(7,0)))throw new IllegalStateException("Combat controller did not consume aimed attack");combat.event(c,event(8,0));}
+    /** Route a synthetic host obstruction through the ordinary world button.
+     * First hide an otherwise hittable actor, then aim straight at the ground. */
+    private boolean swordMiss(MinecraftClient c,State s,boolean ground){
+        if(!missHeld){
+            if(!ready(c)||!blocks.itemKeyReady(c)||c.attackCooldown>0||c.player.handSwinging)return false;
+            var clear=renderAim();
+            if(!ground&&combat.aimedTargetDistance(c,clear)<0)return false;
+            var ray=new GameplayBlocks.Aim(clear.capturedUtcMs(),clear.observedAtNanos(),clear.origin(),
+                    ground?new Vec3d(0,-1,0):clear.direction(),clear.range(),true,ground?1.62:.5,ground);
+            blocks.aim(ray);combat.tick(c,true,ray,-1);
+            GameplaySession.worldButton(c,event(7,0));
+            // Yarn 1.21.1+build.3 MinecraftClient.doAttack 215..245 and
+            // PlayerEntity.getAttackCooldownProgress 0..17, resetLastAttackedTicks 0..5.
+            if(!c.player.handSwinging||c.player.preferredHand!=Hand.MAIN_HAND||
+                    c.attackCooldown!=10||c.player.getAttackCooldownProgress(0)!=0||blocks.hasPendingAction())
+                throw new IllegalStateException("Missing vanilla sword miss: "+blocks.evidence(c).get("last_result"));
+            missHeld=true;missAnimated=false;actionTick=s.tick();return false;
+        }
+        if(c.player.handSwingProgress>0&&c.player.preferredHand==Hand.MAIN_HAND)missAnimated=true;
+        if(c.player.handSwinging||s.tick()-actionTick<8)return false;
+        GameplaySession.worldButton(c,event(8,0));blocks.aim(null);missHeld=false;
+        var proof=blocks.evidence(c);
+        if(!missAnimated||proof.get("air_swings").getAsInt()!=verifiedSwordMisses+1||
+                blocks.hasPendingAction()||proof.get("breaks").getAsInt()!=0||c.interactionManager.isBreakingBlock()||
+                hits.size()!=4||hitAck!=4||combat.evidence(c).get("attacks_dispatched").getAsInt()!=4||
+                !c.player.getMainHandStack().isOf(Items.DIAMOND_SWORD)||c.player.getMainHandStack().getDamage()!=2||s.heldDamage()!=2)
+            throw new IllegalStateException("Obstructed sword press repeated, mined or damaged a target");
+        verifiedSwordMisses++;return true;
+    }
     private void equipRanged(MinecraftClient c,String weapon){
         if(offhandRanged&&!offhandEquipped)send(c,"item replace entity @s hotbar.0 with minecraft:iron_sword");
         send(c,"item replace entity @s "+(offhandRanged?"weapon.offhand":"hotbar.0")+" with minecraft:"+weapon);
@@ -693,6 +726,7 @@ public final class GameplayCombatFixture {
     private void complete(MinecraftClient c,boolean passed,String error){
         if(finished)return;finished=true;try{combat.suspend(c);movement.suspend(c);blocks.suspend(c);if(ui!=null)ui.releaseAndClose(c);}catch(Exception e){passed=false;error=e.toString();}
         var p=new JsonObject();p.addProperty("schema",1);p.addProperty("kind","minecome_gameplay_combat_fixture_v1");p.addProperty("mode",shieldCheck?"combat-shield":"combat");p.addProperty("result",passed?"passed":"failed");p.addProperty("failure",error);p.addProperty("world_id",save.id().toString());p.addProperty("actual_minecraft",true);p.addProperty("standalone_scripted",true);p.addProperty("synthetic_host",true);p.addProperty("native_input_verified",false);p.addProperty("live_kcd_verified",false);p.addProperty("position_writes_used",false);p.addProperty("direct_health_inventory_entity_writes",false);p.addProperty("fist_damage_verified",fistVerified);p.addProperty("wooden_sword_verified",woodVerified);p.addProperty("diamond_sword_verified",diamondVerified);p.addProperty("cooldown_verified",cooldownVerified);p.addProperty("durability_verified",durabilityVerified);p.addProperty("inventory_suppression_verified",inventoryVerified);p.addProperty("minecraft_block_occlusion_verified",occlusionVerified);p.addProperty("incoming_damage_verified",incomingVerified);p.addProperty("armor_verified",armorVerified);p.addProperty("render_pixels_verified",rendered);p.addProperty("barehand_damage",bareHit);p.addProperty("wooden_sword_damage",woodHit);p.addProperty("diamond_sword_damage",diamondHit);p.addProperty("rapid_diamond_damage",quickHit);p.addProperty("unarmored_hurt",bareHurt);p.addProperty("armored_hurt",armoredHurt);p.addProperty("incoming_projectile_verified",incomingProjectileVerified);p.addProperty("projectile_protection_verified",projectileProtectionVerified);p.addProperty("projectile_hurt",projectileHurt);p.addProperty("projectile_protected_hurt",projectileProtectedHurt);p.addProperty("host_writes",hostWrites);p.addProperty("scripted_view_writes",viewWrites);p.addProperty("last_stage",stage);p.addProperty("elapsed_ms",begun==0?0:(System.nanoTime()-begun)/1_000_000);var a=new JsonArray();commands.forEach(a::add);p.add("commands",a);a=new JsonArray();for(var h:hits)a.add(h.deepCopy());p.add("hits",a);a=new JsonArray();if(images.containsKey("combat"))a.add(images.get("combat").deepCopy());p.add("images",a);p.add("final_state",state(finalState==null?observation.get():finalState));p.add("combat",combat.evidence(c));
+        p.addProperty("obstructed_sword_swings_verified",verifiedSwordMisses);
         if(shieldCheck){
             p.add("shield_hits",shieldHits.deepCopy());
             p.addProperty("directional_shield",true);

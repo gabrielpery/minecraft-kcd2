@@ -25,8 +25,9 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
     private static final Vec3d TARGET=Vec3d.ofCenter(STONE);
     private static final List<String> SUPPLY=List.of("gamemode survival",
             "item replace entity @s hotbar.0 with minecraft:stone",
-            "item replace entity @s hotbar.1 with minecraft:iron_pickaxe");
-    private int sent,fistTicks,resetAt=-1,serverHolds;
+            "item replace entity @s hotbar.1 with minecraft:iron_pickaxe",
+            "item replace entity @s hotbar.2 with minecraft:diamond_sword");
+    private int sent,fistTicks,resetAt=-1,serverHolds,swordPresses;
     private boolean pressing,earlySaved;
     private volatile boolean fist;
     private volatile GameplayWorldRenderer.View lens;
@@ -43,7 +44,7 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                     inv.count(Items.COBBLESTONE),p.getMainHandStack().isEmpty());
         }
     }
-    record State(Scene scene,boolean survival,int mined,int drops,int pickedUp,int holds){}
+    record State(Scene scene,boolean survival,int mined,int drops,int pickedUp,int holds,int swordDamage){}
     GameplayMiningFixture(Setup setup){super(setup);}
     @Override void begin(MinecraftClient c){
         if(!setup.save().newlyCreated()||!blocks.ownedBlocks().isEmpty()||
@@ -60,8 +61,9 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
         }
         for(var e:p.getServerWorld().getEntitiesByClass(ItemEntity.class,new Box(STONE).expand(8),
                 item->!item.isRemoved()&&item.getStack().isOf(Items.COBBLESTONE)))drops+=e.getStack().getCount();
+        var sword=p.getInventory().getStack(2);
         return new State(v,survival,stats.getStat(Stats.MINED,Blocks.STONE),drops,
-                stats.getStat(Stats.PICKED_UP,Items.COBBLESTONE),serverHolds);
+                stats.getStat(Stats.PICKED_UP,Items.COBBLESTONE),serverHolds,sword.isOf(Items.DIAMOND_SWORD)?sword.getDamage():-1);
     }
     @Override Vec3d look(MinecraftClient c){return TARGET.subtract(c.player.getEyePos());}
     @Override GameplayBlocks.Aim renderAim(){
@@ -94,6 +96,7 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
         j.addProperty("owned",blocks.ownedCount());j.addProperty("damage",v.damage);j.addProperty("mined",s.mined);
         j.addProperty("inventory",v.cobble);j.addProperty("drops",s.drops);j.addProperty("picked_up",s.pickedUp);
         j.addProperty("fist_ticks",fistTicks);j.addProperty("server_holds",s.holds);
+        j.addProperty("sword_presses",swordPresses);j.addProperty("sword_damage",s.swordDamage);
         j.addProperty("result",blocks.evidence(c).get("last_result").getAsString());checks.add(stage,j);
     }
     @Override void advance(MinecraftClient c,State s){
@@ -124,7 +127,33 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                 if(!image(stage))return;
                 mark(c,s);
                 if(stage.equals("intact"))press(c,true);
-                else{key(c,'2');next("pick");}
+                else{key(c,'3');next("sword");}
+            }
+            case "sword","obstructed","swordDone"->{
+                if(!v.stone||v.slot!=2||s.mined!=0||v.damage!=0||s.drops+v.cobble!=0||
+                        s.swordDamage!=0||!c.player.getMainHandStack().isOf(Items.DIAMOND_SWORD)||
+                        c.player.getMainHandStack().getDamage()!=0||c.interactionManager.isBreakingBlock()||
+                        c.player.handSwinging||c.attackCooldown>0)return;
+                if(stage.equals("swordDone")){
+                    if(swordPresses!=2||!blocks.evidence(c).get("last_result").getAsString().equals("air_swing"))
+                        throw new IllegalStateException("Third-person obstruction became a block action");
+                    key(c,'2');next("pick");return;
+                }
+                boolean obstructed=stage.equals("obstructed");
+                if(obstructed&&!blocks.evidence(c).get("last_result").getAsString().equals("cancelled_before_dispatch"))
+                    throw new IllegalStateException("Quick release started a mine");
+                var ray=renderAim();
+                if(ray==null)return;
+                // Keep the eye on the same stone but put the third-person
+                // camera inside its shape. No damage or progress is permitted.
+                blocks.aim(obstructed?new GameplayBlocks.Aim(ray.capturedUtcMs(),ray.observedAtNanos(),
+                        ray.origin(),ray.direction(),ray.range(),true,-1,false,TARGET):ray);
+                blocks.event(c,event(7,0));
+                if(!c.player.handSwinging||c.player.preferredHand!=net.minecraft.util.Hand.MAIN_HAND||
+                        blocks.hasPendingAction()==obstructed)
+                    throw new IllegalStateException("Incorrect sword press at "+stage+": "+blocks.evidence(c).get("last_result"));
+                blocks.event(c,event(8,0));swordPresses++;
+                next(obstructed?"swordDone":"obstructed");
             }
             case "pick"->{
                 if(v.stone&&v.slot==1&&v.damage==0&&c.player.getMainHandStack().isOf(Items.IRON_PICKAXE))press(c,false);
@@ -147,6 +176,16 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
             case "late"->fist&&chips>0&&progress>=6&&progress<=8;
             default->false;
         };
+    }
+    @Override boolean acceptsPixels(String name,HudReadback.Completed frame){
+        if(!name.equals("early")&&!name.equals("late"))return true;
+        // Chip placement is random. Wait for a frame with at most 50
+        // foreground samples before judging the outline. The original
+        // image verifier still checks every gap on the accepted frame.
+        int w=frame.width(),h=frame.height();
+        byte[] pixels=frame.layersBottomUp();HudLayerPixels.require(pixels,w,h);
+        var raw=ByteBuffer.wrap(pixels).order(ByteOrder.LITTLE_ENDIAN);
+        return checkOutline(lens,pixels,raw,w,h,HudPixels.byteSize(w,h),null)<=50;
     }
     @Override String detail(MinecraftClient c){return "client="+Scene.read(c.player)+" held="+fistTicks+" early="+earlySaved;}
 
@@ -193,7 +232,7 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
     // Project the four edges of the front face. Test the entire raw
     // border, including sloping sides where the dark and light strokes
     // can otherwise fight for depth outside the stone silhouette.
-    private static void checkOutline(GameplayWorldRenderer.View view,byte[] pixels,ByteBuffer raw,
+    private static int checkOutline(GameplayWorldRenderer.View view,byte[] pixels,ByteBuffer raw,
                                      int w,int h,int plane,JsonObject image){
         var right=view.forward().crossProduct(view.up()).normalize();
         double focal=h/(2*Math.tan(view.verticalFovRadians()/2));
@@ -212,17 +251,20 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                     if(px<0||px>=w||py<0||py>=h)continue;
                     int o=4*((h-1-py)*w+px);
                     // A fragment in front of the stroke really obscures that sample.
-                if(j==0&&(pixels[plane+o+3]&255)>=192&&nearer(raw.getFloat(2*plane+o),d))occluded=true;
+                    if(j==0&&(pixels[plane+o+3]&255)>=192&&nearer(raw.getFloat(2*plane+o),d))occluded=true;
                 found=(pixels[plane+o+3]&255)>=192&&light(pixels,plane+o)>=180&&atDepth(raw.getFloat(2*plane+o),d);
                 }
                 probes++;
                 if(found)gap=0;
-            else if(occluded){covered++;gap=0;}
+                else if(occluded){covered++;gap=0;}
                 else{missing++;longest=Math.max(longest,++gap);}
             }
         }
-        image.addProperty("outline_samples",probes);image.addProperty("outline_gaps",missing);
-        image.addProperty("outline_covered",covered);image.addProperty("longest_gap",longest);
+        if(image!=null){
+            image.addProperty("outline_samples",probes);image.addProperty("outline_gaps",missing);
+            image.addProperty("outline_covered",covered);image.addProperty("longest_gap",longest);
+        }
+        return covered;
     }
     private static int light(byte[] rgba,int offset){
         return (54*(rgba[offset]&255)+183*(rgba[offset+1]&255)+19*(rgba[offset+2]&255)+128)>>8;
