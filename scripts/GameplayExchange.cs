@@ -89,6 +89,24 @@ namespace MineCome.Probes {
             }
         }
 
+        // Caller has a redundant, unsent heartbeat. A hint or an
+        // occupied mutex is insufficient. Leave bytes, hints and sequence
+        // untouched until the regular reader validates the new packet.
+        public bool NextPoseReady() {
+            if (!Acquire(poseLock, 0)) return false;
+            try { return PoseGeneration(out _) == consumed + 1; }
+            finally { poseLock.ReleaseMutex(); }
+        }
+        int PoseGeneration(out int count) {
+            int generation = pose.ReadInt32(4);
+            count = pose.ReadInt32(8);
+            if (pose.ReadInt32(0) != PoseMagic || pose.ReadInt32(12) != 0 ||
+                generation < consumed || generation > LastGeneration ||
+                (generation == 0 ? count != 0 : count < 2 || count > MaxPose))
+                throw new InvalidDataException("Invalid movement snapshot header.");
+            return generation;
+        }
+
         public string ReadPose() {
             // A regular read supersedes a pending continuing-stride hint.
             // Consume it before reading, never after a newer commit.
@@ -96,12 +114,7 @@ namespace MineCome.Probes {
             if (!Acquire(poseLock, 0)) { busy++; return null; }
             int count;
             try {
-                int generation = pose.ReadInt32(4);
-                count = pose.ReadInt32(8);
-                if (pose.ReadInt32(0) != PoseMagic || pose.ReadInt32(12) != 0 ||
-                    generation < consumed || generation > LastGeneration ||
-                    (generation == 0 ? count != 0 : count < 2 || count > MaxPose))
-                    throw new InvalidDataException("Invalid movement snapshot header.");
+                int generation = PoseGeneration(out count);
                 if (generation == consumed) return null;
                 if (pose.ReadArray(Header, poseBytes, 0, count) != count)
                     throw new InvalidDataException("Incomplete movement snapshot.");

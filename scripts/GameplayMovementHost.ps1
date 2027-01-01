@@ -490,6 +490,19 @@ function Test-GameplayContinuousPose($Pose){
     }
     return $true
 }
+# Both poses have passed the same world, terrain and geometry checks.
+# Only a literal repeat of an already dispatched ordinary stance may
+# yield to the next committed packet. It cannot move, mount or look.
+function Test-GameplayRestRepeat($Prior,$Current){
+    if(!(Test-GameplayContinuousPose $Prior) -or !(Test-GameplayContinuousPose $Current)){return $false}
+    return $Current.seq -eq $Prior.seq+1 -and $Current.source_ms -gt $Prior.source_ms -and
+        $Current.source_ms-$Prior.source_ms -le 65 -and $Current.perspective_request -eq 0 -and
+        $Prior.perspective_request -eq 0 -and $Prior.eyeHeight -eq $Current.eyeHeight -and
+        [Math]::Abs($Current.eyeHeight-1.62) -lt .0001 -and
+        $Current.position.x -eq $Prior.position.x -and $Current.position.y -eq $Prior.position.y -and
+        $Current.position.z -eq $Prior.position.z -and
+        $Current.camera_collision.generation -eq $Prior.camera_collision.generation
+}
 # Never acknowledge an unrelated action or publish a timed-out camera frame.
 function Test-GameplayTimeoutReceipt([string]$File,[string]$Run,[long]$ViewSequence,[long]$PoseSequence,
     [string[]]$Bodies,$Pose,[long]$RequestedUtc,[long]$ObservedUtc){
@@ -555,6 +568,7 @@ function Get-GameplayMovementWorker {
         $viewTiming.UnpairedProjectileRequests=0L;$viewTiming.SplitVolleyRequests=0L;$viewTiming.LateProjectileRequests=0L
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $viewTiming.JoinedAfterReply=0L;$viewTiming.IdleFrameWaits=0L
+        $viewTiming.ReplacedRestViews=0L
         $cameraTiming=if($WorldBlocks){
             if($Identity.PSObject.Properties['MeasureStartFocus'] -and $Identity.MeasureStartFocus){
                 New-GameplayCameraTiming -MeasureTarget $Identity.Pid
@@ -708,7 +722,7 @@ function Get-GameplayMovementWorker {
             Publish-GameplayMovementView $temp $ViewFile
             $AcceptedView.ViewPublicationUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
-        function Send([string[]]$Bodies,[string]$ViewCall='',[scriptblock]$AfterViewDispatch){
+        function Send([string[]]$Bodies,[string]$ViewCall='',[scriptblock]$AfterViewDispatch,$PreparedPose=$null,[long]$BatchUtc=0){
             $requests=@(ConvertTo-GameplayMovementRequests $run $Bodies)
             if($AfterViewDispatch -and (!$ViewCall -or $requests.Count -ne 1 -or !$requests[0].Command.Contains($ViewCall))){throw 'View publication requires a standalone camera prefetch.'}
             foreach($request in $requests){
@@ -744,6 +758,25 @@ function Get-GameplayMovementWorker {
                         $wire.RecheckInput=$true
                         return
                     }
+                    # An accepted first step can also race a repeated
+                    # heartbeat. Rebuild this unsent pair once, without
+                    # waiting, only with a newer committed generation.
+                    # The full next pass revalidates all bytes and clocks.
+                    if($PreparedPose -and $ViewCall -and $Bodies.Count -eq 2 -and $requests.Count -eq 1 -and
+                       $WorldBlocks -and $Flight -and $Exchange -and $stepCadence -and $poseSignal -and
+                       !$pendingViewRequest -and !$recoveringPose -and $viewTiming.DirectReplies -and
+                       $stepCadence.Resting -and $recentPoses.Count -and
+                       $Exchange.NextPoseReady() -and (Test-GameplayRestRepeat ($recentPoses.ToArray()[-1]) $PreparedPose) -and
+                       $poseSignal.TryRecheck($viewSequence)){
+                        $viewTiming.ReplacedRestViews++
+                        $wire.RecheckInput=$true
+                        return
+                    }
+                }
+                if($PreparedPose -and $cameraTiming){
+                    $cameraTiming.AddPose($PreparedPose.utc_ms,$utc,$batchUtc,$PreparedPose.position.x,$PreparedPose.position.y,
+                        $startView,$PreparedPose.seq,$posePollUtc,$viewSequence)
+                    $PreparedPose=$null
                 }
                 $wire.RequestCount++
                 if($requests.Count -gt 1 -and $request.Command.Contains('MineCome.GameplayProjectileVolley(')){$viewTiming.SplitVolleyRequests++}
@@ -1211,6 +1244,7 @@ function Get-GameplayMovementWorker {
                 if($Token.IsCancellationRequested){break}
                 if($utc -ge $ExpiresUtcMs -or $elapsed -ge $limit){throw 'Gameplay host identity expired.'}
                 if($pose -and $utc-$pose.utc_ms -gt 250){$pose=$null}
+                $recoveringPose=$wire.RequirePoseAfter
                 if($wire.RequirePoseAfter){
                     if(!(Test-GameplayContinuousPose $pose) -or $pose.seq -le $sequence -or
                        $pose.utc_ms -le $wire.RequirePoseAfter -or $utc-$pose.utc_ms -gt 100 -or
@@ -1363,9 +1397,9 @@ function Get-GameplayMovementWorker {
                 }
                 $dispatchAt=$stopwatch.Elapsed.TotalMilliseconds
                 if($parts.Count){
-                    if($pose -and $cameraTiming){$cameraTiming.AddPose($pose.utc_ms,$utc,[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),$pose.position.x,$pose.position.y,
-                        $startView,$pose.seq,$posePollUtc,$viewSequence)}
-                    Send $parts.ToArray() $viewCall
+                    if($pose -and $cameraTiming){
+                        Send $parts.ToArray() $viewCall -PreparedPose $pose -BatchUtc ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+                    }else{Send $parts.ToArray() $viewCall}
                     if($wire.DispatchCancelled){break}
                     if($wire.RecheckInput){
                         # The reserved query was never sent. Reuse its ID and

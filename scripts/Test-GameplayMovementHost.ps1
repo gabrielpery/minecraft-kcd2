@@ -97,6 +97,22 @@ try{
         $walk.timing.view_interval_ms.count -eq 99 -and $walk.timing.view_interval_ms.max -eq 20 -and
         $walk.timing.request_to_view_ms.p50 -eq 13) 'Walk timing included out-of-window requests.'
     Require (!$tracker.Walk(20,42000) -and !$tracker.Walk(40020,100001)) 'An incomplete window was reported as a full walk.'
+    # A stand can only be skipped after ordinary pose validation.
+    $stand=[pscustomobject]@{seq=10;source_ms=500.;position=[pscustomobject]@{x=1.;y=2.;z=3.}
+        gliding=$false;eyeHeight=1.62;perspective_request=0;camera_collision=[pscustomobject]@{generation=4}}
+    $echo=$stand.PSObject.Copy();$echo.seq++;$echo.source_ms+=50
+    Require (Test-GameplayRestRepeat $stand $echo) 'An identical stationary report was not recognized.'
+    foreach($key in 'lifecycle','riptide','minecart','horse','boat','falling','grounded_start','terrain_rise'){
+        $other=$echo.PSObject.Copy();$other|Add-Member -NotePropertyName $key -NotePropertyValue $true
+        Require (!(Test-GameplayRestRepeat $stand $other)) "A $key report was dropped."
+    }
+    foreach($change in @(@('seq',12),@('source_ms',566.),@('source_ms',500.),@('gliding',$true),@('eyeHeight',1.619),
+        @('perspective_request',1),@('position',[pscustomobject]@{x=1.;y=2.;z=3.000001}),
+        @('camera_collision',[pscustomobject]@{generation=5}))){
+        $other=$echo.PSObject.Copy();$other.($change[0])=$change[1]
+        Require (!(Test-GameplayRestRepeat $stand $other)) "A change to $($change[0]) was dropped."
+    }
+    $passed+=17
     $idleStep=[MineCome.Probes.GameplayStepCadence]::new()
     $idleStep.Dispatched(0)
     [void]$idleStep.Pair(0,0,1,2,3,$true)
@@ -1153,6 +1169,24 @@ function Wait-GameplayMovementTick($Cancellation,[int]$Milliseconds){
     & $script:originalWait $Cancellation $Milliseconds
 }
 function Assert-MineComeProbeContext($Context){
+    if($WorldBlocks -and $Context.RestRace -and $viewSequence -ge 4 -and !$Shared.ContainsKey('StartPose') -and
+       $request.Command.Contains('GameplayMovementSample(') -and $request.Command.Contains('GameplayMovementPose(')){
+        # The producer commits a real start as the host finishes encoding a
+        # stationary heartbeat. No other dispatch can manufacture this step.
+        if($Exchange.NextPoseReady()){throw 'The current generation counted as new.'}
+        $next=$script:restBytes|ConvertFrom-Json
+        $Shared['RestPose']=[long]$next.seq
+        $Shared['RestView']=$viewSequence
+        $script:fixtureSequence++
+        $next.seq=$script:fixtureSequence;$next.source_ms+=50;$next.position.x=1.1
+        $next.utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $next|Add-Member -NotePropertyName grounded_start -NotePropertyValue $true
+        [MineCome.Tests.DelayedGameplayLog]::Pose($Identity.Run,($next|ConvertTo-Json -Depth 5 -Compress),$next.seq)
+        if(!$Exchange.NextPoseReady()){throw 'Adjacent commit not visible.'}
+        $writer=[Threading.EventWaitHandle]::OpenExisting('Local\MineComeFirstStride_'+$Identity.Run)
+        try{[void]$writer.Set()}finally{$writer.Dispose()}
+        $Shared['StartPose']=[long]$next.seq
+    }
     if($WorldBlocks -and $Context.LateStart -and $Shared.ContainsKey('LateReserved') -and !$Shared.ContainsKey('LatePost') -and
        $request.Command.Contains('GameplayMovementSample(') -and !$request.Command.Contains('GameplayMovementPose(')){
         # The real stride arrives after the normal pose poll and during
@@ -1701,7 +1735,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($Context.FixtureFault -eq 'direct_stride' -and $viewSequence -ge 2){$p.position.x=1.125}
         if($Context.FixtureFault -eq 'direct_start'){
             $p.source_ms=$script:fixtureSequence*50
-            if($viewSequence -ge 4){
+            if($Context.RestRace){$p.eyeHeight=1.62;$p.gliding=$false}
+            if($Context.RestRace -and !$Shared.ContainsKey('StartPose')){
+                Start-Sleep -Milliseconds 25
+            }elseif($viewSequence -ge 4){
                 $p.position.x=1.1
                 if(!$Shared.ContainsKey('StartPose')){
                     # Usually make the next view due. Also run the registered
@@ -1725,6 +1762,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }
     }
     if($Exchange){
+        if($Context.RestRace){$script:restBytes=$p|ConvertTo-Json -Depth 5 -Compress}
         [MineCome.Tests.DelayedGameplayLog]::Pose($Identity.Run,($p|ConvertTo-Json -Depth 5 -Compress),$script:fixtureSequence)
     }else{[IO.File]::WriteAllText($PoseFile,($p|ConvertTo-Json -Depth 5 -Compress))}
 }
@@ -1786,6 +1824,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=0;Fault='direct_start';Memory=$true},@{Perspective=0;Fault='direct_start'},
         @{Perspective=0;Fault='direct_start';Memory=$true;SoloStart=$true},
         @{Perspective=0;Fault='direct_start';Memory=$true;LateStart=$true},
+        @{Perspective=0;Fault='direct_start';Memory=$true;RestRace=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true},@{Perspective=1;Fault='';Memory=$true},
         @{Perspective=0;Fault='direct_memory';Memory=$true;FailUnpaired=$true},
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
@@ -1840,6 +1879,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;ReceiptDelay=[string]$case['Delay'];SoloStart=$case.ContainsKey('SoloStart');LateStart=$case.ContainsKey('LateStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context|Add-Member -NotePropertyName RestRace -NotePropertyValue $case.ContainsKey('RestRace')
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
@@ -1848,7 +1888,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $expires=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000
         $combatState=if($case.Fault -in @('projectile_wait','direct')){New-GameplayCombatState $identity $directory $expires}else{$null}
         if($case.Fault -eq 'direct'){$combatState.SnapshotFile=Join-Path $directory 'cold-read.json'}
-        $flight=$case.Fault -eq 'riptide_depart' -or $context.Passenger
+        $flight=$case.Fault -eq 'riptide_depart' -or $context.Passenger -or $context.RestRace
         $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($case.Fault -like 'hud_*').AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
@@ -1883,6 +1923,15 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $solo=@($commands|Where-Object {$_ -match "GameplayMovementPose\('[a-f0-9]+',\d+,[^)]*,1\.62,false,nil,\d+\)"})
             Require ($tag -gt 0 -and $starts.Count+$solo.Count -eq [int]($null -ne $exchange)) "Wrong first step count on $tag"
             if($context.SoloStart){Require ($solo.Count -eq 1) 'An immediate start waited for a camera.'}
+            if($context.RestRace){
+                $skipped=$shared['RestPose'];$retained=$shared['RestView']
+                Require ($s.ViewTiming.ReplacedRestViews -eq 1 -and $skipped+1 -eq $tag -and
+                    !@($commands|Where-Object {$_.Contains("GameplayMovementPose('$($identity.Run)',$skipped,")}).Count -and
+                    $starts.Count -eq 1 -and $starts[0].Contains("GameplayMovementSample('$($identity.Run)',$retained,true,$tag)") -and
+                    @($commands|Where-Object {$_.Contains("GameplayMovementSample('$($identity.Run)',$retained,")}).Count -eq 1
+                ) 'A stationary heartbeat blocked the start or reused a sent ID.'
+                $passed++
+            }
             if($context.LateStart){
                 $reserved=$shared['LateReserved']
                 Require ($s.ViewTiming.PoseWake.rechecks -eq 1 -and $reserved -eq $shared['LatePost'] -and
