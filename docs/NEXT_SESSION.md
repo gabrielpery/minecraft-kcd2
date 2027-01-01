@@ -7,12 +7,16 @@ is `runtime/hud-display-lens-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
 
-[Walking and terrain](PROGRESS.md#walking-and-terrain) covers the last
-Play stop, holes in the terrain mask, camera return and frame pacing.
-KCD2 reported sideways velocity at the last written position beside
-a fallen actor. Minecraft saved and exited cleanly. Keep the contact
-check separate from damage acknowledgement. A terrain hole needs a
-measured static floor near known ground with scenery enabled.
+[January Play results](PROGRESS.md#walking-starts-survival-hits-and-the-january-play-stop)
+cover the last session exit, sword swings, NPC reactions and walking.
+The unexpected stop came from the native velocity guard. Minecraft
+saved normally. Keep the live-actor overlap check separate from damage
+acknowledgements. For earlier terrain work see [walking and terrain](PROGRESS.md#walking-and-terrain).
+
+Two neutral KCD2 fixtures entered an attack state through the production
+hit path. A real settlement witness reporting an assault and the full
+Survival exchange still need separate evidence. Preserve native AI
+decisions, one damage application and the unlocked camera.
 
 Both 30 FPS and normal runs confirmed uphill steps. A deliberate
 camera interruption also verified that a held ascent resumes once on
@@ -28,15 +32,22 @@ Minecraft instance.
 ```
 
 It timestamps 48 starts, then walks 32 m before Creative flight.
-Compare the walking window in `native-frames.json`
-and the start samples with the local results in
-`runtime/evidence/terrain-pace-20270101-0951/RESULTS.md`.
-These are scripted measurements. Keep the 100 ms endpoint, normal
-server tick rate and authority checks.
+Use the new disposable world only when memory permits. Count foreground
+runs only if `KCD_START_FOCUS` confirms all 48 starts. Compare
+`native-frames.json` with the local results in
+`runtime/evidence/camera-steps-20270101-1459/RESULTS.md`.
+The two foreground medians fell from the former 24.47 ms to 17.64
+and 21.55 ms at different frame rates. Both walks had zero stopped
+frames. Keep the 100 ms endpoint and the original server tick rate.
 
-Check `KCD_START_FOCUS` before comparing medians. A foreground run
-measured 24.47 ms across 48 starts. Background runs were near 70 ms
-with 35–36 ms native frame times. Older logs lack this flag.
+For any unpaired start inspect `ViewTiming.Pose.first_steps[].window`
+in `host-movement.json` before changing the dispatch budget. Older
+evidence lacks these fields. The landing, slow-frame and worker
+fixes passed replay and host tests after the last foreground run.
+The local evidence folder contains `verify_results.py` for live
+receipts and `verify_pacing.py` for repeatable movement comparisons.
+The follow-up KCD2 launch stayed in the background and was closed
+before Minecraft started. No need to repeat the manual input sequence.
 
 [Gliding shots and hit reactions](PROGRESS.md#gliding-shots-and-hit-reactions)
 cover boosted bows, the first arrow tick, native NPC recoil and movement

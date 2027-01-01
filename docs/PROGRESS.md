@@ -1,5 +1,128 @@
 # MineCome progress — 2027-01-01
 
+## Walking starts, Survival hits and the January Play stop
+
+### Why Play closed
+
+The 1 January Play run stopped with `native_input_or_velocity`. KCD2
+reported a horizontal impulse of 0.46 m/s with no change from the
+last written feet, no vertical velocity and full health. Minecraft
+saved its chunks and exited normally. KCD2 also exited normally.
+A nearby character is a plausible source. The saved proxy alone
+cannot prove contact.
+
+The movement check now recognizes a short outward separation while
+walking. A fresh sample and a second lookup of the same living actor
+must both overlap the player on the same floor. Position error may be
+at most 1 cm, horizontal speed 1.5 m/s and vertical speed 0.5 m/s.
+The allowance expires after 450 ms and grants no damage acknowledgement.
+In a live KCD2 fixture, replaying the logged impulse failed away from
+the test actor and passed on contact. The original shove was simulated.
+
+### Sword swings and neutral actors
+
+A fresh attack on a known obstruction or a miss now swings the hand.
+A quick Survival release retires an unsent mining plan on that edge.
+A new press cannot sustain the previous plan. A valid, fresh view more
+than 35 cm behind the player's eye can animate a miss without giving
+either position authority to mine. Menu and freshness checks still apply.
+
+Real Minecraft fixtures with a simulated host covered two combat misses
+and three sword taps. The third tap reproduced `eye_disagrees` with a
+40 cm gap before the fix. Afterward, the stone tap, obstructed third-person
+tap and displaced tap all swung. None wore the sword or started a late
+break. A pickaxe still mined the stone and produced one drop.
+
+After a nonlethal hit the bridge tells the struck actor who hit it.
+KCD2 chooses how to respond. The old melee path took 35 HP from a
+neutral civilian who stayed passive for ten seconds. With the fix,
+both a civilian and a guard entered `crime_interruptAttack` after
+one strike in separate KCD2 checks. Repeating the request caused no
+second injury. The camera stayed unlocked. These checks used owned
+test actors and the production damage path. They did not establish
+that a witness will summon guards. See the [native reaction evidence](research/KCD-COMBAT.md#provoking-a-neutral-npc-2027-01-01).
+
+### First movement and walking pace
+
+After an idle period, a server-confirmed departure can share a camera
+request using time saved by previous late dispatches. One unsent
+stationary heartbeat may yield to the new position. The previous
+response still has to finish. There is no extra request, new lease
+or prediction. A verified first-person eye follows the fraction of
+a stride that KCD2 has already applied, including after one skipped
+idle update. This can avoid a full frame of camera wait.
+
+Both coupled runs kept KCD2 in front for all 48 starts. Each sample
+runs from a scripted press in Minecraft until the guest sees the
+changed KCD2 camera. Hardware input and monitor scan-out are excluded.
+
+| Build in the live run | Median | p95 | Timed walk | Camera speed variation | Stopped frames (feet / camera) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First camera change | 17.64 ms | 28.96 ms | 29.95 m over 772 frames | 8.72% RMS | 0 / 0 |
+| Skipped idle update handled | 21.55 ms | 37.18 ms | 30.00 m over 624 frames | 5.65% RMS | 0 / 0 |
+
+The previous comparison measured 24.47 ms. The two newer walks ran
+at approximately 109 and 88 native FPS. Different frame rates and
+system load limit comparisons. The second run completed 44 paired
+writes and 44 same-callback camera updates. Every paired sample used
+the intended pose and moved the camera by 13–22 mm. One 62.54 ms
+guest reading included a smaller initial movement below the test's
+axis threshold. Native movement was visible in the reply at 18 ms.
+
+There is no further whole native callback to remove on those 44
+starts. Even making the other four instantaneous would leave a
+19.66 ms median with the paired readings fixed. This bound applies
+only to this recording. The game frame schedule, server, worker and
+guest can all affect input latency. Future measured starts include
+the scheduling window in `ViewTiming.Pose.first_steps[].window`.
+The original recordings cannot uniquely identify each missed pairing.
+
+In the first run, four previous view requests were sent between
+server capture of the new position and its first host poll. There
+were none in the second. Capture can precede publication, so the
+earlier four positions may not yet have been readable. In the
+second run, 9 of 13 poll waits of at least 6 ms overlapped a prior
+request. Those overlaps accounted for 90 of the 178 total ms from
+capture to poll across 48 starts, measured at millisecond resolution.
+
+Two short downhill steps could produce a burst on landing. Lua now
+preserves the previous horizontal pace for an aligned, adjacent
+second gravity step with a confirmed landing. On 31 recorded walks
+replayed through Lua with simulated bindings (9,736 frames), RMS speed
+variation fell from 11.63% to 9.15%. Frames below 2.6 m/s fell from
+120 to 79, and those above 5.85 m/s from 46 to 15. Estimated average
+following distance expressed as time increased from 64.4 to 66.2 ms.
+This is the steady walking tradeoff, separate from starting delay.
+
+A repeated position during a long frame can slow a confirmed step
+prematurely. The remaining distance now eases to the same endpoint.
+At 50 FPS the speed on the affected frame increased from 1.68 m/s
+to over 2.6 m/s without extending the original deadline. Across 270
+simulated schedules the change removed all 41 slow frames in the
+30–60 FPS group. The 75, 90, 120 and 144 FPS groups kept their
+existing scores. In another 264 simulations with uneven frame times,
+slow frames fell from 92 to 50. These compare just the last change,
+using the same 2.6 m/s threshold.
+
+All 10 remaining stationary frames in replay had reached their last
+confirmed target. That target was already 111–190 ms old. Seven came
+from one overloaded run. Continuing past it would require a new
+accepted position or movement prediction. Keep the 100 ms limit.
+
+The camera worker now builds bounded console batches in one pass
+when they fit and validates simple combat heartbeats without a second
+JSON parser. In isolated measurements the typical batch preparation
+fell from 86 to 12 µs and a fresh idle combat read from 1.44 to
+0.44 ms. Play also validates hits, burn and damage acknowledgements.
+The exploration test runs without combat, so its timings cannot
+measure the gain from the combat parser.
+
+The Java build and HUD tests, 55 native and integration tests, and
+580 host checks passed. The final host, landing and slow-frame changes
+were checked after the two foreground runs. The latest Minecraft
+fixtures used a simulated host. A later KCD2 launch stayed in the
+background and was closed before the two games were paired.
+
 ## Walking and terrain
 
 ### Play session and terrain
