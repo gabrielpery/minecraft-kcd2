@@ -59,7 +59,9 @@ local function observe(s,p,t)
   elseif q.gliding or dx*dx+dy*dy<1.44 then return true end
   s.start=t;s.moved=t
  end
- if q.gliding~=s.flight or t-s.start>5 or #s.samples>=1400 then return false end
+ -- The optional 32 m walk lasts about eight seconds. Keep the flight
+ -- budget, sample cap, stationary cutoff and absolute deadline intact.
+ if q.gliding~=s.flight or t-s.start>(s.flight and 5 or 12) or #s.samples>=1400 then return false end
  if not q.stationary then s.moved=t end
  if t-s.moved>.36 then return false end
  local a=player:GetWorldPos();local b=System.GetViewCameraPos()

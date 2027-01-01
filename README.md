@@ -56,9 +56,10 @@ After a brief frame stall, release the controls the same way if input pauses.
 See [controls and first launch](docs/GAMEPLAY_SESSION.md#play-on-the-configured-development-machine)
 for setup, automatic loading and how to resume your world.
 
-Play streams terrain as you travel. If movement stalls, a short message above
-the hotbar explains the limit. Keep holding a movement key to resume as new
-ground loads. The mouse wheel selects hotbar slots in the world and scrolls
+Play [streams terrain as you travel](docs/GAMEPLAY_SESSION.md#grow-captured-terrain-during-a-session).
+Keep holding a movement key to resume as new ground loads. Brief waits stay
+silent. If the game cannot verify the ground ahead, it shows a temporary
+notice above the hotbar. The mouse wheel selects hotbar slots and scrolls
 the inventory when a screen is open. Middle-click a highlighted block to
 [pick it](docs/GAMEPLAY_SESSION.md#pick-block). You can also place a solid
 cube against a [verified wall surface](docs/GAMEPLAY_SESSION.md#building-against-walls)

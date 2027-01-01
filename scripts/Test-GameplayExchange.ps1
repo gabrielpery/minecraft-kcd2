@@ -217,8 +217,11 @@ namespace MineCome.Tests {
   public static Task Start(string directory,string run,EventWaitHandle request,EventWaitHandle ack,
        Func<string> read,Func<byte[],byte[],long,long> publish) {
    return Task.Run(() => {
+    using var pending=EventWaitHandle.OpenExisting(@"Local\MineComeMotionV1_"+run+"_starting");
     for (int i=-4;i<578;i++) {
      if (!request.WaitOne(i==-4 ? 120000 : 5000)) throw new TimeoutException("Missing guest request " + i);
+     if(i==-1 && (!pending.WaitOne(0)||pending.WaitOne(0)))throw new IOException("Expected exactly one optional pending press.");
+     if(i==0 && pending.WaitOne(0))throw new IOException("A withdrawn press replayed.");
      if (i < -1) {
       var pair=read().Split('\n');
       if(pair.Length!=2 || publish(Utf8.GetBytes(pair[0]),Utf8.GetBytes(pair[1]),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())==0)

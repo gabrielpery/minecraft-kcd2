@@ -409,20 +409,23 @@ public final class GameplaySession {
         if(s.input!=null||s.movementFixture!=null)s.walkWake.begin();
         int next=s.movement.walkFrameLimit(client,limit,s.queuedWalk(client));
         if(next!=limit)s.walkWake.end();
-        if(next==120&&s.aimReader!=null)
-            s.walkReadback.begin(s.movement.acceptedStep(),s.nativeView.current(),System.nanoTime());
+        if((next==120||next==limit)&&s.aimReader!=null){
+            var step=s.movement.acceptedStep();
+            if(step!=null){
+                long now=System.nanoTime();
+                if(now-step.at()<GameplayWalkReadback.LATE_LIMIT)s.walkReadback.begin(step,s.nativeView.current(),now,next);
+            }
+        }
         return next;
     }
     public static double walkDeadline(double deadline){
         var s=active;
         if(s==null)return deadline;
-        if(s.walkReadback.waiting()){
-            if(s.canPaceWalk(MinecraftClient.getInstance())&&s.aimReader!=null&&
-                    s.walkReadback.claim(s.aimReader.worldSample(),System.nanoTime())){
-                s.shorterReadbacks++;
-                return deadline-(1.0/120-1.0/240);
-            }
-            return deadline;
+        if(s.walkReadback.waiting()&&s.canPaceWalk(MinecraftClient.getInstance())&&s.aimReader!=null&&
+                s.walkReadback.claim(s.aimReader.worldSample(),System.nanoTime())){
+            s.walkWake.end();
+            s.shorterReadbacks++;
+            return deadline-s.walkReadback.advance();
         }
         if(!s.walkWake.claim())return deadline;
         var client=MinecraftClient.getInstance();
@@ -432,6 +435,7 @@ public final class GameplaySession {
         int base=GameplayCaptureCadence.RENDER_FPS;
         int next=s.movement.walkFrameLimit(client,base,edge);
         if(next<=base)return deadline;
+        if(s.walkReadback.waiting())s.walkReadback.end();
         s.shorterWaits++;
         return deadline-(1.0/base-1.0/next);
     }
@@ -481,6 +485,10 @@ public final class GameplaySession {
                 updateCombat(client);
                 inputTick(client);
                 if(stopping)return;
+            }else if(scriptedWorld&&windowHideVerified&&movement.ready()&&aimReader!=null){
+                // The previous tick can predate a recovered view by 50 ms.
+                // Inspect the current pair without synthesizing an input edge.
+                scriptedMotion(client,aimReader.worldSample());
             }
             if(combatFixture!=null)combatFixture.beforeTick(client);if(respawnFixture!=null)respawnFixture.beforeTick(client);if(tntFixture!=null)tntFixture.beforeTick(client);if(furnaceFixture!=null)furnaceFixture.beforeTick(client);if(brewingFixture!=null)brewingFixture.beforeTick(client);if(pursuitFixture!=null)pursuitFixture.beforeTick(client);
             if(stonecuttingFixture!=null)stonecuttingFixture.beforeTick(client);
@@ -1076,16 +1084,20 @@ public final class GameplaySession {
         long published=output.lastPublishedAt(),age=System.nanoTime()-published;
         return age>=0&&age<=250_000_000L&&System.currentTimeMillis()<identity.expiresUtcMs();
     }
+    private boolean scriptedMotion(MinecraftClient client,GameplayAimReader.RenderSample sample){
+        if(input!=null||!hiddenClientUnfocused(client))throw new IllegalStateException("Scripted client must stay hidden");
+        boolean ready=scriptReady()&&(savedTrip==null||!savedTrip.waiting())&&(sample==null||sample.schema()==3);
+        boolean live=ready&&sample!=null&&sample.fresh();
+        // Check input ownership independently of the camera, as in Play.
+        movement.authority(client,System.nanoTime(),ready,live);
+        return live;
+    }
     private void inputTick(MinecraftClient client){
         if(scriptedWorld){
             // No native reader, Windows hooks, events or acknowledgements. The
             // movement controller still checks its own live view and server lease.
-            if(input!=null||!hiddenClientUnfocused(client))throw new IllegalStateException("Scripted client must stay hidden");
             ui.synchronizeScreen(client);
-            var sample=nativeView.current();
-            boolean live=scriptReady()&&sample!=null&&sample.fresh()&&sample.schema()==3;
-            movement.authority(client,System.nanoTime(),live&&(savedTrip==null||!savedTrip.waiting()));
-            if(live)audio.tick(client,movement.surface());else audio.suspend(client);
+            if(scriptedMotion(client,nativeView.current()))audio.tick(client,movement.surface());else audio.suspend(client);
             return;
         }
         if(input==null&&output.publishedFrames()>0){

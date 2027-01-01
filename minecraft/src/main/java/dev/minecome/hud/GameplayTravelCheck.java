@@ -78,7 +78,7 @@ final class GameplayTravelCheck {
 
     private Vec3d origin,last,inventoryPosition;
     private int pulseCount=12;
-    private boolean measureStride;
+    private boolean measureStride,longWalk;
     private final JsonArray pulseTimes=new JsonArray();
     private long pulseDue,pressedAt,pressedUtc,clientAt,readbackAt,readbackSeen,requestedUtc,receivedUtc;
     private int pulseTick,pulseDirection;
@@ -195,7 +195,11 @@ final class GameplayTravelCheck {
         var pos=c.player.getPos();
         double distance=pos.subtract(origin).horizontalLength();
         maximum=Math.max(maximum,distance);maxAltitude=Math.max(maxAltitude,pos.y-origin.y);
-        if(pos.subtract(last).horizontalLength()<.001)stalled++;else stalled=0;
+        // Ascent is purely vertical. Fail promptly if a held Space was lost
+        // after takeoff instead of idling through the entire route deadline.
+        if(stage==4){
+            if(pos.y-last.y<.001)stalled++;else stalled=0;
+        }else if(pos.subtract(last).horizontalLength()<.001)stalled++;else stalled=0;
         if(stage==8)maxDescent=Math.max(maxDescent,last.y-pos.y);
         last=pos;ticks++;
         if(circuit!=null&&stage!=0)circuit.observe(c,blocks);
@@ -209,8 +213,10 @@ final class GameplayTravelCheck {
                     if(requested("travel-circuit.request"))circuit=new GameplayCircuitCheck(directory,run);
                     if(requested("travel-timing.request"))pulseCount=48;
                     measureStride=requested("travel-stride.request");
-                checkCommands=requested("travel-command.request");
-                if(checkCommands&&circuit!=null)throw new IOException("Choose a single building or command travel check");
+                    longWalk=requested("travel-long-walk.request");
+                    if(longWalk&&!measureStride)throw new IOException("Long walk needs frame sampling");
+                    checkCommands=requested("travel-command.request");
+                    if(checkCommands&&circuit!=null)throw new IOException("Choose a single building or command travel check");
                 }
                 if(circuit!=null&&!circuit.tick(c,ui,movement,blocks,sample))return null;
                 if(Math.abs(c.player.getPitch())>2||Math.abs(c.player.getYaw()+90)>48)return null;
@@ -221,11 +227,13 @@ final class GameplayTravelCheck {
                 move(c,movement,'W',false,false);next();
             }
             case 1 -> {
-                if(distance>(measureStride?10:2.3)||ticks>=(measureStride?64:22)){move(c,movement,0,false,false);next();}
+                double goal=longWalk?32:measureStride?10:2.3;
+                int limit=longWalk?220:measureStride?64:22;
+                if(distance>goal||ticks>=limit){move(c,movement,0,false,false);next();}
             }
             case 2 -> {
                 if(ticks<10||!c.player.isOnGround())return null;
-                walk=distance;if(walk<1.65)throw new IOException("Ground stride too short: "+walk);
+                walk=distance;if(walk<(longWalk?32:1.65))throw new IOException("Ground stride too short: "+walk);
                 inventoryPosition=pos;inventory(c,ui,movement);next();
             }
             case 3 -> {
@@ -237,6 +245,7 @@ final class GameplayTravelCheck {
             case 4 -> {
                 move(c,movement,0,false,ticks==3||ticks>=6);
                 if(ticks>18&&!c.player.getAbilities().flying)throw new IOException("Double jump did not start flight");
+                if(stalled>40)throw new IOException("Creative ascent stopped at "+pos+" after "+ticks+" ticks");
                 if(pos.y-origin.y>76){move(c,movement,0,false,false);next();}
             }
             case 5,6 -> {
@@ -276,6 +285,7 @@ final class GameplayTravelCheck {
                 result.addProperty("down_degrees",down);result.addProperty("up_degrees",up);
                 result.addProperty("walk_m",walk);result.addProperty("inventory_held",true);
                 if(measureStride)result.addProperty("measured_stride",true);
+                if(longWalk)result.addProperty("long_walk",true);
                 result.addProperty("flight_excursion_m",maximum);result.addProperty("flight_height_m",maxAltitude);
                 result.addProperty("return_distance_m",distance);result.addProperty("target_m",metres);
                 result.addProperty("duration_ms",(now-started)/1_000_000);

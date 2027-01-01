@@ -4,24 +4,48 @@ package dev.minecome.terrain;
  * leases, collisions or simulation state depend on this message. */
 final class GameplayTravelHint {
     enum Reason {
-        GROUND("Terrain edge. Wait or try another direction."),
+        GROUND("Waiting for terrain..."),
         FULL("Terrain limit reached. Return to explored ground."),
         HEIGHT("Height limit. Descend or fly level."),
         SPEED("Speed limit. Slow down to continue.");
         final String text;
         Reason(String text){this.text=text;}
     }
-    private Reason waiting;
-    private int ticks;
-    private long shown;
     private static final int WAIT_TICKS=9; // 400 ms from first refusal at 20 Hz
-    void reset(){waiting=null;ticks=0;}
+    private static final int GROUND_HELP_TICKS=41, GROUND_HIDE_TICKS=81, GROUND_QUIET_TICKS=100;
+    private Reason waiting;
+    private int ticks,groundQuiet;
+    private boolean recovering;
+    private long shown;
+    void reset(){waiting=null;ticks=groundQuiet=0;recovering=false;}
     void update(Reason reason){
-        if(reason==null){reset();return;}
-        if(waiting!=reason){waiting=reason;ticks=0;}
-        if(ticks<WAIT_TICKS&&++ticks==WAIT_TICKS)shown++;
+        if(groundQuiet>0)groundQuiet--;
+        // A single admitted step can precede another wait on the same seam.
+        // Keep an existing cue across that step, never start one during it.
+        if(reason==null&&waiting==Reason.GROUND&&ticks>=WAIT_TICKS&&!recovering){
+            recovering=true;
+            return;
+        }
+        recovering=false;
+        if(waiting!=reason){
+            if(waiting==Reason.GROUND&&ticks>=WAIT_TICKS)groundQuiet=GROUND_QUIET_TICKS;
+            waiting=reason;
+            ticks=0;
+        }
+        // Suppress nearby tile reminders. A real height, speed or capacity
+        // limit still gets its own delay and stays visible until resolved.
+        if(reason==null||reason==Reason.GROUND&&groundQuiet>0)return;
+        int limit=reason==Reason.GROUND?GROUND_HIDE_TICKS:WAIT_TICKS;
+        if(ticks<limit&&++ticks==WAIT_TICKS)shown++;
     }
-    String text(){return ticks==WAIT_TICKS?waiting.text:null;}
+    String text(){
+        if(ticks<WAIT_TICKS)return null;
+        if(waiting==Reason.GROUND){
+            if(ticks>=GROUND_HIDE_TICKS)return null;
+            if(ticks>=GROUND_HELP_TICKS)return "Terrain unavailable. Back up if stuck.";
+        }
+        return waiting.text;
+    }
     long shown(){return shown;}
     static Reason glide(String refusal,boolean full){
         return switch(refusal){

@@ -637,13 +637,13 @@ public final class GameplayWireTests {
         long after=at+30_000_000L;
         wake.signal(moved,after);
         check(!wake.waiting()&&posts[0]==0);
-        wake.begin(step,moved,at); // future baseline cannot arm the receiver
+        wake.begin(step,moved,at,120); // future baseline cannot arm the receiver
         check(!wake.waiting());
-        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,Double.NaN,0),before,at);
+        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,Double.NaN,0),before,at,120);
         check(!wake.waiting());
-        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,0,0),before,at);
+        wake.begin(new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,0,0),before,at,120);
         check(!wake.waiting());
-        wake.begin(step,before,at);
+        wake.begin(step,before,at,120);
         for(var other:new dev.minecome.gameplay.GameplayAimReader.RenderSample[]{
                 null,before,still,walkSample(999,.04,0),walkSample(1010,-.04,0),walkSample(1020,.04,1),
                 walkSample(1031,.05,0),walkSample(1020,.005,0)}){
@@ -654,20 +654,38 @@ public final class GameplayWireTests {
         wake.signal(moved,after);
         check(posts[0]==1&&!wake.claim(still,after));
         check(wake.claim(moved,after)&&!wake.waiting()&&!wake.claim(moved,after));
-        wake.begin(step,before,after);
+        wake.begin(step,before,after,120);
         check(!wake.waiting());
         var second=new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,.12,0);
-        wake.begin(second,before,at);
+        wake.begin(second,before,at,120);
         wake.end();
         wake.signal(moved,after);
         check(posts[0]==1&&!wake.claim(moved,after));
-        wake.begin(second,before,at);
+        wake.begin(second,before,at,120);
         check(!wake.claim(moved,at+64_000_000L));
         wake.end();
-        wake.begin(second,before,at+64_000_000L);
+        wake.begin(second,before,at+64_000_000L,120);
         check(!wake.waiting());
-        wake.begin(second,before,after);
+        wake.begin(second,before,after,120);
         check(wake.claim(moved,after)&&posts[0]==1); // camera already arrived during draw
+        check(wake.advance()==1.0/120-.001);
+        var late=new dev.minecome.terrain.GameplayMovement.AcceptedStep(at,1000,.12,0);
+        var returned=walkSample(1080,.045,0);
+        long slow=at+90_000_000L;
+        wake.begin(late,before,slow,90);
+        check(!wake.waiting());
+        wake.begin(late,still,slow,60); // post-step baseline
+        check(!wake.waiting());
+        wake.begin(late,before,slow,60);
+        wake.signal(returned,slow);
+        check(wake.waiting()&&posts[0]==2&&!wake.claim(returned,at+120_000_000L));
+        wake.end();
+        wake.begin(late,before,at+120_000_000L,60);
+        check(!wake.waiting());
+        wake.begin(late,before,slow,60);
+        check(wake.claim(returned,slow)&&wake.advance()==1.0/60-.001);
+        wake.begin(late,before,slow,60);
+        check(!wake.waiting()); // one camera per accepted step, across both rates
     }
     private static dev.minecome.gameplay.GameplayAimReader.RenderSample walkSample(long utc,double x,int perspective){
         var origin=new net.minecraft.util.math.Vec3d(x,0,0);

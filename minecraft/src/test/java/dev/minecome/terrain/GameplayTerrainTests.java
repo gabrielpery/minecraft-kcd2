@@ -56,6 +56,36 @@ public final class GameplayTerrainTests {
         // A real saved position after gliding along the refused north tile.
         // The east and northeast tiles were both admitted, leaving one missing corner.
         var northeast=east.admit(1,-1,parse(patch(1,-1).toString()));
+        // A handoff appends cells. A permit may still use the immutable
+        // predecessor while the new tile is being installed or saved.
+        var origin=new GameplayBoundary.Motion(3.4,64,0,0,0,0,true);
+        var interior=new GameplayBoundary.Motion(3.6,64,0,.1,0,0,true);
+        var crossing=new GameplayBoundary.Motion(3.70,64,0,.1,0,0,true);
+        var permit=new GameplayWalkRelay.Permit(4,initial,origin);
+        check(permit.covered(east,initial,origin,interior)&&permit.covered(east,east,origin,interior),
+              "a remote tile handoff cannot interrupt a covered stride");
+        check(!permit.covered(east,initial,origin,crossing)&&!permit.covered(east,east,crossing,interior),
+              "the old footprint must cover the whole step, including the previous observation");
+        check(!permit.covered(northeast,east,origin,interior)&&!permit.covered(east,northeast,origin,interior)&&
+              !permit.covered(initial,east,origin,interior),"expired, reversed or skipped handoffs");
+        var other=GameplayTerrain.initial(initial.base());
+        check(!permit.covered(east,other,origin,interior)&&!permit.covered(other,other,origin,interior),
+              "equal terrain data is not a shared predecessor");
+        var incline=patch(0,0);
+        for(var point:incline.getAsJsonArray("points")){
+            var q=point.getAsJsonObject();
+            double rise=Math.max(0,2-Math.abs(q.get("x").getAsDouble()-122))*.31;
+            q.addProperty("z",q.get("z").getAsDouble()+rise);
+        }
+        var hill=GameplayTerrain.initial(parse(incline.toString()));
+        var expanded=hill.admit(1,0,parse(eastRaw));
+        var baseFeet=new GameplayBoundary.Motion(.6,hill.groundForFeet(.6,0,.3),0,.2,0,0,true);
+        var higherFeet=new GameplayBoundary.Motion(.8,hill.groundForFeet(.8,0,.3),0,.2,0,0,true);
+        var stride=new GameplayWalkRelay.Permit(10,hill,baseFeet);
+        check(stride.publishedRise(11,expanded,hill,higherFeet,.60,null)&&stride.publishedRise(11,expanded,expanded,higherFeet,.60,null),
+                "an unrelated append can coincide with a verified 32 cm step");
+        check(!stride.publishedRise(11,expanded,east,higherFeet,.60,null)&&!stride.publishedRise(11,east,hill,higherFeet,.60,null)&&
+                !stride.publishedRise(11,expanded,hill,higherFeet,.30,null),"unrelated surfaces and excessive steps stay unmarked");
         var gate=new GameplayBoundary(northeast);
         double x0=4.226616521533016,z0=-3.689958525569512;
         var stopped=new GameplayBoundary.Motion(x0,65.39661121926842,z0,0,0,0,false);

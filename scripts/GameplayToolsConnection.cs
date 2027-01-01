@@ -22,6 +22,8 @@ namespace MineCome.Probes
         double priorDx, priorDy, priorLength2;
         public bool JoinedWalk { get; private set; }
         public bool StartsWalk { get; private set; }
+        public bool Resting => since >= 0 && previous - since >= 100 && !turning;
+        bool turning;
         double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
 
         // An accepted step can arrive before its view has earned enough
@@ -44,16 +46,59 @@ namespace MineCome.Probes
                 return Interval;
             }
             double dx = x-viewX, dy = y-viewY, dz = z-viewZ;
-            bool turn = haveDirection && dx*dx + dy*dy + dz*dz > .000025;
+            turning = haveDirection && dx*dx + dy*dy + dz*dz > .000025;
             haveDirection = true;
             viewX=x; viewY=y; viewZ=z;
-            return turn ? Math.Max(1000d/60, Interval-spare) : Interval;
+            return turning ? Math.Max(1000d/60, Interval-spare) : Interval;
         }
+
+        // A slow KCD frame can keep a heartbeat on the single HTTP
+        // connection for its entire duration. At rest, leave part of the
+        // NEXT frame open for a step before polling again. Use consecutive
+        // direct replies and both clocks, never just a late worker wake.
+        // This can change only an interruptible idle wait, never a pose,
+        // a pending reply or the dispatch budget.
+        double engineAt, observedAt, idleUntil, idleX, idleY, idleZ;
+        bool slowReply, reserved, regular;
+        public double AfterView(double at, double x, double y, double z, double engineSeconds, double httpMs)
+        {
+            double interval = AfterView(at,x,y,z);
+            double dt = (engineSeconds-engineAt)*1000, gap = at-observedAt;
+            double dx = x-idleX, dy = y-idleY, dz = z-idleZ;
+            double length2 = x*x + y*y + z*z;
+            bool valid = dispatched >= 0 && at >= dispatched && at-dispatched < 50 &&
+                httpMs > 0 && httpMs <= at-dispatched && engineSeconds > 0 &&
+                double.IsFinite(engineSeconds) && length2 > .99 && length2 < 1.01;
+            bool slow = valid && httpMs >= 21;
+            bool same = valid && engineAt > 0 && dx*dx+dy*dy+dz*dz <= .000025;
+            bool steady = same && dt >= 27 && dt <= 42 && Math.Abs(dt-gap) <= 7;
+            // A turn seen before a slow spell must not lock out the wait
+            // indefinitely. Two consistent slow samples prove it has stopped.
+            if (steady && slowReply && slow) turning = false;
+            bool reserve = Resting && steady && slowReply && (slow || (reserved && httpMs >= 6));
+            // A steady 100–110 FPS host often reports two native frames
+            // in just under 20 ms. Keep that phase interruptible too.
+            // Leave 6 ms for preparation and game dispatch, or 9 ms on
+            // a slow frame. No interval credit is spent until Dispatched.
+            bool normal = same && Resting && dt >= 18 && dt <= 25 &&
+                Math.Abs(dt-gap) <= 4 && at-dispatched < 1000d/60;
+            idleUntil = reserve ? at + Math.Min(24, dt-9) :
+                normal && regular ? at + Math.Min(16, dt-6) : 0;
+            regular = normal;
+            slowReply = slow || reserve;
+            engineAt = valid ? engineSeconds : 0;
+            observedAt=at; idleX=x; idleY=y; idleZ=z;
+            reserved = reserve;
+            return interval;
+        }
+        public int IdleMilliseconds(double now) =>
+            Resting && now >= observedAt && now < idleUntil ? (int)(idleUntil-now) : 0;
 
         public void Dispatched(double at)
         {
             if (dispatched >= 0)
                 spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance + WalkAdvance);
+            idleUntil = 0;
             dispatched = at;
             FollowInterval = Interval;
         }
@@ -188,6 +233,7 @@ namespace MineCome.Probes
             timerFires++;
             return WaitHandle.WaitTimeout;
         }
+        public bool PreciseWait => clock != null;
         public void Wait(int milliseconds)
         {
             int which = WaitEither(idle, timedIdle, milliseconds);
@@ -239,7 +285,25 @@ namespace MineCome.Probes
         // of a due, read-only camera. Recheck once per previous view.
         // A stale event must never postpone the same view twice.
         private long lastRecheck;
-        private int rechecks;
+        private int rechecks, anticipated, joinedStarts;
+        // A press can race an otherwise idle camera a few milliseconds
+        // before the first accepted server packet. Yield once, only before
+        // dispatch and only using the precise timer. Cancellation, a real
+        // packet and a projectile all interrupt this wait. A timeout still
+        // goes back through the full worker pass with the original view ID.
+        public bool TryRecheck(long sequence, WaitHandle pressing, bool resting)
+        {
+            if (TryRecheck(sequence)) return true;
+            if (sequence <= lastRecheck || !resting || clock == null || pressing == null ||
+                waits[0].WaitOne(0) || !pressing.WaitOne(0) || !clock.Arm(6)) return false;
+            lastRecheck = sequence;
+            anticipated++;
+            timerWaits++;
+            int which = WaitEither(idle, timedIdle, 6, true);
+            if (which == 1) { wakes++; joinedStarts++; }
+            else if (which == 2) projectileWakes++;
+            return true;
+        }
         public bool TryRecheck(long sequence)
         {
             if (sequence <= lastRecheck || !TryTake()) return false;
@@ -263,7 +327,7 @@ namespace MineCome.Probes
             cameraInterrupts++;
             return true;
         }
-        public object Counters() => new { wakes, timeouts, cameraInterrupts, rechecks, timerWaits, timerFires, walkWakes, walkLate, projectileWakes };
+        public object Counters() => new { wakes, timeouts, cameraInterrupts, rechecks, anticipated, joinedStarts, timerWaits, timerFires, walkWakes, walkLate, projectileWakes };
         public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 

@@ -2,19 +2,19 @@ package dev.minecome.terrain;
 
 /**
  * Change only the phase of the local client's ordinary 20 Hz tick.
- * One start from rest can take the imminent tick up to 37.5 ms early.
- * Give the entire lead back over at most six ticks of running time.
+ * One start from rest can take the imminent tick up to 43.75 ms early.
+ * Give the entire lead back over at most seven ticks of running time.
  * The sum of ticks plus the fractional remainder, less this lead, is
  * invariant. No second advance while repaying and no catch-up burst.
  */
 public final class GameplayStepClock {
-    // Keep at least 1/4 tick between the last vanilla tick and the first
-    // accepted walk tick. At 1/8 repayment the maximum lead clears in 300 ms.
-    public static final float START_FRACTION=.25f;
-    // Do not spend the first 8 ms of a fresh press waiting for one
-    // hidden frame. Split just that interval in two, then go back to
-    // 120 Hz for readback. Cap each burst at the old eight frames.
-    private static final long INITIAL=8_333_334L, WINDOW=64_000_000L, COOLDOWN=300_000_000L;
+    // Keep at least 1/8 tick between the last vanilla tick and the first
+    // accepted walk tick. At 1/8 repayment the maximum lead clears in 350 ms.
+    public static final float START_FRACTION=.125f;
+    // One very short hidden frame on a new edge. If it arrived just
+    // after a vanilla tick, cover the rest of the minimum 1/8 tick in
+    // two slices. Keep the same eight-frame budget, then return to 60.
+    private static final long INITIAL=6_250_000L, WINDOW=64_000_000L, COOLDOWN=300_000_000L;
     /** A single wake hint for a wait that is already in progress. The
      * producer only rings the bell. The render thread rechecks the input.
      * Disarming synchronizes with a concurrent post before GLFW teardown. */
@@ -42,11 +42,12 @@ public final class GameplayStepClock {
     private long edge,quickFrames;
     private int frames;
     private boolean seen,pending;
-    void walking(long now){
-        if(seen&&now-edge<COOLDOWN)return;
+    boolean walking(long now){
+        if(seen&&now-edge<COOLDOWN)return false;
         edge=now;
         frames=0;
         pending=seen=true;
+        return true;
     }
     void cancelFrames(){pending=false;}
     int frameLimit(int limit,long now){
@@ -58,7 +59,8 @@ public final class GameplayStepClock {
         }
         quickFrames++;
         frames++;
-        return elapsed<INITIAL&&frames<=2?240:120;
+        if(elapsed<INITIAL&&frames<=3)return frames==1?1000:360;
+        return 120;
     }
     long quickFrames(){return quickFrames;}
 

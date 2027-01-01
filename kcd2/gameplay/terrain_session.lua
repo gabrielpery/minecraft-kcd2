@@ -3,7 +3,7 @@
 -- signature/ent_terrain evidence is the same as probes/ground_extension.lua:
 -- kcd2-mod-docs9cb0675 script_bind_2025_01_14 and installed PressurizedObject.lua
 --308-310. Script timers use the existing gameplay movement/blocks binding.
--- Fixed world anchor, three nine-ray rows per frame, no player/world writes.
+-- Fixed world anchor, at most three nine-point rows per frame, no world writes.
 -- Optional static rays: Entity.GetWorldPos (script_bind_2025_01_14,
 -- also probes/ground_extension.lua:55-56), installed Data/Scripts.pak
 -- Cloth.lua:82 ent_static and PressurizedObject.lua:308-310 range/skip IDs.
@@ -28,6 +28,9 @@ local function emit(p,event,result,job,first)
   s=s..',"request":'..job.id..',"tx":'..job.tx..',"tz":'..job.tz..',"ray_count":'..job.rays..',"mask":'..number(p.mask)
   if event=='captured' then
    s=s..',"anchor":{"x":'..number(p.x)..',"y":'..number(p.y)..',"z":'..number(p.z)..'}'
+   if job.floors then
+    s=s..',"floor_mask":'..number(p.scenery.mask)..',"floor_indices":['..table.concat(job.floors,',')..'],"extra_rays":'..job.extra
+   end
   elseif event=='samples' then
    -- The native log truncates individual lines at4095 bytes. Nine samples fit
    -- below that bound; the final header commits the otherwise private batches.
@@ -82,7 +85,7 @@ function MineCome.GameplayTerrainCapture(run,request,tx,tz)
  if not integer(request,1,1000000) or request<=p.sequence or not integer(tx,-OFFSET,OFFSET) or not integer(tz,-OFFSET,OFFSET) or p.seen[tx..':'..tz] or p.job then return false,'request_or_capacity'end
  local ok,why=MineCome.GameplayTerrainHeartbeat(run);if not ok then return false,why end
  p.sequence=request;p.seen[tx..':'..tz]=true
- local job={id=request,tx=tx,tz=tz,points={},rays=0,started=p.last_clock}
+ local job={id=request,tx=tx,tz=tz,points={},rays=0,extra=0,started=p.last_clock}
  if p.tiles>=CAPACITY then emit(p,'refused','capacity_reached',job);return true end
  -- Don't wait up to 100 ms for the idle heartbeat before starting a tile.
  -- The callback identity check also retires a late tick of the old timer.
@@ -105,14 +108,59 @@ local function matches_axis(hit,expected)
  while magnitude>=4096 do magnitude=magnitude*.5;unit=unit*2 end
  return delta<=unit*.5 and hit/unit==math.floor(hit/unit)
 end
+-- A genuine empty terrain query is the only reason to try another mask.
+-- An invalid or ambiguous native reply never supplies ground.
+local function ground_hit(p,x,y,z,length,mask,limit,min_up)
+ local hits={}
+ local ok,count=pcall(Physics.RayWorldIntersection,{x=x,y=y,z=z},{x=0,y=0,z=-length},limit,mask,p.player_id,nil,hits)
+ if ok and count==0 and next(hits)==nil then return nil,'empty'end
+ if not ok or count~=1 or type(hits[1])~='table' or hits[2]~=nil then return nil,'terrain_miss'end
+ local h=hits[1];if not vector(h.pos) or not vector(h.normal) or not finite(h.dist) or h.dist<0 or h.dist>length then return nil,'terrain_hit_invalid'end
+ local n=h.normal;local norm=n.x*n.x+n.y*n.y+n.z*n.z
+ if math.abs(norm-1)>.05 or n.z<min_up or not matches_axis(h.pos.x,x) or not matches_axis(h.pos.y,y) or h.pos.z-p.z< -120 or h.pos.z-p.z>224 or math.abs(z-h.pos.z-h.dist)>.05 then return nil,'terrain_hit_invalid'end
+ return h
+end
+local axes={{1,0},{0,1},{-1,0},{0,-1}}
+local function floor_hit(p,job,x,y,index)
+ -- Paths and buildings can cut holes in ent_terrain. Casting ent_static
+ -- from above the map would return a roof. Only search around the local
+ -- terrain and keep the actual hit at this XY, never a neighbour's height.
+ -- Probe in world space so both tiles at a shared edge use identical rays.
+ local function owned()
+  return state.active==p and p.job==job and player==p.player and player.id==p.player_id and ent_terrain==p.mask and p.scenery and ent_static==p.scenery.mask
+ end
+ if not owned() then return end
+ local levels={}
+ for radius=1,3 do
+  for i=1,4 do
+   local offset=axes[i]
+   local h,why=ground_hit(p,x+radius*offset[1],y+radius*offset[2],p.z+225,346,p.mask,1,.1)
+   job.extra=job.extra+1
+   if not owned() or not h and why~='empty' then return end
+   if h then levels[#levels+1]=h.pos.z end
+  end
+  if #levels>=2 then break end
+ end
+ if #levels<2 then return end
+ table.sort(levels)
+ local center=(levels[math.ceil(#levels/2)]+levels[math.floor(#levels/2)+1])*.5
+ if levels[#levels]-levels[1]>4 then return end
+ job.extra=job.extra+1
+ local floor=ground_hit(p,x,y,center+1.6,3.2,p.scenery.mask,16,.7)
+ if not owned() or not floor or floor.dist<.02 or math.abs(floor.pos.z-center)>1.6 then return end
+ job.floors=job.floors or {};job.floors[#job.floors+1]=index
+ return floor
+end
 local function ray(p,job,index)
  local row=math.floor((index-1)/9);local col=(index-1)%9
- local x,y=p.x+(8*job.tx+col-4),p.y+(-8*job.tz+row-4);local origin={x=x,y=y,z=p.z+225};local hits={}
- local ok,count=pcall(Physics.RayWorldIntersection,origin,{x=0,y=0,z=-346},1,p.mask,p.player_id,nil,hits);job.rays=job.rays+1
- if not ok or count~=1 or type(hits[1])~='table' or hits[2]~=nil then return nil,'terrain_miss'end
- local h=hits[1];if not vector(h.pos) or not vector(h.normal) or not finite(h.dist) or h.dist<0 or h.dist>346 then return nil,'terrain_hit_invalid'end
- local n=h.normal;local norm=n.x*n.x+n.y*n.y+n.z*n.z
- if math.abs(norm-1)>.05 or n.z<.1 or not matches_axis(h.pos.x,x) or not matches_axis(h.pos.y,y) or h.pos.z-p.z< -120 or h.pos.z-p.z>224 or math.abs(origin.z-h.pos.z-h.dist)>.05 then return nil,'terrain_hit_invalid'end
+ local x,y=p.x+(8*job.tx+col-4),p.y+(-8*job.tz+row-4)
+ job.rays=job.rays+1
+ local h,why=ground_hit(p,x,y,p.z+225,346,p.mask,1,.1)
+ if why=='empty' then
+  h=floor_hit(p,job,x,y,index);why='terrain_miss'
+ end
+ if not h then return nil,why end
+ local n=h.normal
  -- Preserve the requested lattice, as ground_patch.lua does. The engine hit
  -- vector rounds XY to float precision; only height and normal are sampled.
  local q={x=x,y=y,z=h.pos.z,nx=n.x,ny=n.y,nz=n.z}
@@ -196,15 +244,19 @@ function MineCome_GameplayTerrainTick(data)
  if job then
   if t-job.started>1.5 then emit(p,'refused','capture_expired',job);p.job=nil
   else
+   -- Charge the supporting rays to this frame as well. Finish at most
+   -- one point already started at the budget (27 + 13 rays maximum).
+   local budget=job.rays+job.extra+9*ROWS
    for _=1,ROWS do
-    local first=#job.points+1
-    for index=first,first+8 do
+    local first=math.floor(#job.points/9)*9+1
+    for index=#job.points+1,first+8 do
+     if job.rays+job.extra>=budget then break end
      local q,reason=ray(p,job,index)
      if player~=p.player or player.id~=p.player_id then stop(p,'player_changed');return end
      if not q then emit(p,'refused',reason,job);p.job=nil;break end
      job.points[index]=q
     end
-    if p.job~=job then break end
+    if p.job~=job or #job.points<first+8 then break end
     local alive,expired,finished=valid(p);if not alive then stop(p,expired);return end
     if finished-job.started>1.5 then emit(p,'refused','capture_expired',job);p.job=nil;break
     elseif not emit(p,'samples','sampling',job,first)then stop(p,'log_failed');return

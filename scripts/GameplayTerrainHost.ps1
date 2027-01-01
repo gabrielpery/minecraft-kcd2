@@ -87,7 +87,7 @@ function New-GameplayTerrainHost {
         CacheFile=$CacheFile;AdmissionFile=$AdmissionFile;AckFile=$AckFile;ExpiresUtcMs=$ExpiresUtcMs;Probe=$probe;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
         SceneryFile=$sceneryFile;ScenerySamples=0L;SceneryRefusals=0L;SceneryRelay=$sceneryRelay;
         SceneryDrops=[pscustomobject]@{Inactive=0L;Invalid=0L;IO=0L;LastError=0};
-        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;GlideLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
+        LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;TravelLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Get-GameplayTerrainInitialCoverage($State){
     $radius=if($State.PSObject.Properties['InitialTerrainRadius']){[int]$State.InitialTerrainRadius}else{0}
@@ -124,25 +124,28 @@ function Find-GameplayTerrainFrontier($State,$Pose){
     if($old -and $Pose.seq -le $old.seq){return $null}
     $State.LastPose=$Pose
     if(!$old -or $Pose.utc_ms-$old.utc_ms -gt 500 -or $Pose.utc_ms -lt $old.utc_ms){
-        $State.GlideLine=$null;return $null
+        $State.TravelLine=$null;return $null
     }
+    if($State.CapacityReached -or $State.Known.Count -ge 32768){$State.TravelLine=$null;return $null}
     $gliding=$Pose.PSObject.Properties['gliding'] -and $Pose.gliding
-    if(!$gliding){$State.GlideLine=$null}
-    if(($State.Pending -and !$gliding) -or $State.CapacityReached -or $State.Known.Count -ge 32768){return $null}
     $dx=[double]$Pose.position.x-$old.position.x;$dz=[double]$old.position.y-$Pose.position.y
     $x=[double]$Pose.position.x-$State.Base.Data.center.x;$z=$State.Base.Data.center.y-[double]$Pose.position.y
     $ticks=[Math]::Max(1.,($Pose.utc_ms-$old.utc_ms)/50.)
-    if($gliding){
-        # Retain a single heading for capture scheduling only. Never feed
-        # forecast coordinates into the movement, camera or admission paths.
-        if(!$old.PSObject.Properties['gliding'] -or !$old.gliding){$State.GlideLine=$null}
-        elseif([math]::Abs($dx) -gt .001 -or [math]::Abs($dz) -gt .001){
-            $State.GlideLine=@{X=$x;Z=$z;Dx=$dx;Dz=$dz;Ticks=$ticks;At=$Pose.utc_ms}
-        }elseif($State.GlideLine -and $Pose.utc_ms-$State.GlideLine.At -le 500){
-            $dx=$State.GlideLine.Dx;$dz=$State.GlideLine.Dz;$ticks=$State.GlideLine.Ticks
-        }else{$State.GlideLine=$null}
-        if($State.Pending){return $null}
-    }
+    # This hint schedules capture only. It never supplies player positions
+    # or makes a tile usable before Minecraft's durable acknowledgement.
+    if($gliding -and $old.PSObject.Properties['gliding'] -and $old.gliding){
+        if([math]::Abs($dx) -gt .001 -or [math]::Abs($dz) -gt .001){
+            $State.TravelLine=@{X=$x;Z=$z;Dx=$dx;Dz=$dz;Ticks=$ticks;At=$Pose.utc_ms;Glide=$true}
+        }elseif($State.TravelLine -and $State.TravelLine.Glide -and $Pose.utc_ms-$State.TravelLine.At -le 500){
+            $dx=$State.TravelLine.Dx;$dz=$State.TravelLine.Dz;$ticks=$State.TravelLine.Ticks
+        }else{$State.TravelLine=$null}
+    }elseif(!$gliding -and $State.Pending -and !($old.PSObject.Properties['gliding'] -and $old.gliding) -and
+             ([math]::Abs($dx) -gt .001 -or [math]::Abs($dz) -gt .001)){
+        # Remember the latest real step only while waiting for the previous
+        # tile. A stop or landing invalidates this shorter heading immediately.
+        $State.TravelLine=@{X=$x;Z=$z;Dx=$dx;Dz=$dz;Ticks=$ticks;At=$Pose.utc_ms;Glide=$false}
+    }else{$State.TravelLine=$null}
+    if($State.Pending){return $null}
     return [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$x,$z,$dx,$dz,$ticks,$gliding)
 }
 function Test-GameplayTerrainCell($State,[int]$X,[int]$Z){
@@ -204,14 +207,15 @@ function Get-GameplayTerrainCommands($State,[long]$Now,$Pose=$null){
     # Lifecycle poses are frozen or intentionally relocated. Never treat
     # either as travel. Keep receiving the current request and heartbeats.
     $lifecycle=$null -ne $Pose -and $null -ne $Pose.PSObject.Properties['lifecycle']
-    $frontier=if($lifecycle){$State.LastPose=$null;$State.GlideLine=$null;$null}
+    $frontier=if($lifecycle){$State.LastPose=$null;$State.TravelLine=$null;$null}
         elseif($Pose){Find-GameplayTerrainFrontier $State $Pose}
-        elseif($admitted -and $State.GlideLine -and $State.LastPose -and $Now-$State.LastPose.utc_ms -le 100 -and
-               $Now-$State.GlideLine.At -le 500){
+        elseif($admitted -and $State.TravelLine -and $State.LastPose -and $Now -ge $State.LastPose.utc_ms -and
+               $Now-$State.LastPose.utc_ms -le 100 -and
+               $Now-$State.TravelLine.At -le 500 -and !$State.CapacityReached){
             # The receipt often lands between 20 Hz poses. Use that time to
             # start the next tile, still requiring the preceding admission.
-            $v=$State.GlideLine
-            [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$v.X,$v.Z,$v.Dx,$v.Dz,$v.Ticks,$true)
+            $v=$State.TravelLine
+            [MineCome.Probes.GameplayTerrainReader]::Plan($State.Known,$State.Refused,$v.X,$v.Z,$v.Dx,$v.Dz,$v.Ticks,$v.Glide)
         }
     if(!$lifecycle -and -not $State.Pending -and (-not $State.PSObject.Properties['InitialCoverageComplete'] -or -not $State.InitialCoverageComplete)){
         $initial=Find-GameplayTerrainInitialFrontier $State;if($initial){$frontier=$initial}
@@ -251,6 +255,30 @@ function Publish-GameplayTerrainScenery($State,[string]$Text,[long]$Now,[switch]
         }else{$State.SceneryDrops.Invalid++}
     }
 }
+function Add-GameplayTerrainFloorEvidence($State,$Receipt,$Tile){
+    # The 81 regular terrain rays are always present. Extra downward rays
+    # must be explicitly attributed to the enabled static collision source.
+    $fields=$Receipt.PSObject.Properties
+    if(!$fields['floor_indices'] -and !$fields['floor_mask'] -and !$fields['extra_rays']){return}
+    if(!$State.PSObject.Properties['SceneryRelay'] -or !$State.SceneryRelay -or
+        !$fields['floor_indices'] -or !$fields['floor_mask'] -or !$fields['extra_rays'] -or
+        $Receipt.floor_indices -isnot [array] -or $Receipt.floor_indices.Count -lt 1 -or $Receipt.floor_indices.Count -gt 81 -or
+        -not(Test-GameplayTerrainInteger $Receipt.floor_mask 1 2147483647) -or $Receipt.mask -eq $Receipt.floor_mask){
+        throw 'Static floor source differs.'
+    }
+    $count=$Receipt.floor_indices.Count
+    if(-not(Test-GameplayTerrainInteger $Receipt.extra_rays (5*$count) (13*$count)) -or ($Receipt.extra_rays-$count)%4){
+        throw 'Static floor ray count differs.'
+    }
+    $last=0
+    foreach($index in $Receipt.floor_indices){
+        if(-not(Test-GameplayTerrainInteger $index ($last+1) 81) -or $Tile.points[$index-1].nz -lt .7){
+            throw 'Static floor sample differs.'
+        }
+        $last=$index
+    }
+    $Tile.provenance.static_floor=[ordered]@{mask=$Receipt.floor_mask;indices=$Receipt.floor_indices;extra_rays=$Receipt.extra_rays}
+}
 function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
     # Recognize a malformed sensor packet even when its event is absent.
     # Neither ring field belongs to the durable terrain protocol.
@@ -287,6 +315,7 @@ function Accept-GameplayTerrainReceipt($State,$Receipt,[long]$Now){
             $tile=[ordered]@{schema=1;run=$State.Identity.Run;grid_size=9;spacing=1;walking_area='wide';center=[ordered]@{x=$State.Base.Data.center.x+8*$p.Tx;y=$State.Base.Data.center.y-8*$p.Tz;z=$State.Base.Data.center.z};point_count=81;valid_count=81;
                 approximate_heightfield=$true;full_collision_export_verified=$false;stable_player_identity=$true;points=@($p.Points.ToArray());
                 provenance=[ordered]@{kind=$State.Base.Data.provenance.kind;game_pid=$State.Identity.Pid;game_start_filetime=$State.Identity.Start;game_exe_hash=$State.Context.GameHash.ToLowerInvariant();source_sha256=$State.Probe.SourceHash.ToLowerInvariant()}}
+            Add-GameplayTerrainFloorEvidence $State $Receipt $tile
             $json=$tile|ConvertTo-Json -Depth 8 -Compress;$hash=Get-GameplayTerrainHash $json;$candidate=ConvertTo-GameplayTerrainTile $p.Tx $p.Tz $json $hash $State.Base
             if(-not(Test-GameplayTerrainConnection $State.Known $candidate)){[void]$State.Refused.Add("$($p.Tx),$($p.Tz)");$State.LastRefusal='shared_edge_changed';$State.Pending=$null;return}
             $p.Tile=$candidate;$id=$State.Identity

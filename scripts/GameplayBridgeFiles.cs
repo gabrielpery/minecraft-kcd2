@@ -299,9 +299,16 @@ namespace MineCome.Probes {
                     throw new FormatException("Incompatible mounted pose.");
                 expected++;
             }
+            bool rise = root.TryGetProperty("terrain_rise", out var supported);
+            if (rise) {
+                if (!worldBlocks || !flight || !Flag(supported) || !hasGlide || gliding || !hasHeight ||
+                    falling || transition || riptide || mounts != 0)
+                    throw new FormatException("Invalid terrain rise.");
+                expected++;
+            }
             if (root.TryGetProperty("grounded_start", out var start)) {
                 if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
-                    Math.Abs(height - 1.62) >= .0001 || falling || transition || riptide || mounts != 0)
+                    Math.Abs(height - 1.62) >= .0001 || rise || falling || transition || riptide || mounts != 0)
                     throw new FormatException("Invalid grounded first step.");
                 expected++;
             }

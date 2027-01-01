@@ -1,4 +1,4 @@
-# Resume checkpoint — 30 December 2026
+# Resume checkpoint — 1 January 2027
 
 ## Play and current test results
 
@@ -6,6 +6,37 @@ Open Steam and run `Play-MineCome.cmd`. The installed development bundle
 is `runtime/hud-display-lens-20261230a`. No reinstall is needed on this PC.
 Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
 save out of replay tests. Features and fixes are both in scope again.
+
+[Walking and terrain](PROGRESS.md#walking-and-terrain) covers the last
+Play stop, holes in the terrain mask, camera return and frame pacing.
+KCD2 reported sideways velocity at the last written position beside
+a fallen actor. Minecraft saved and exited cleanly. Keep the contact
+check separate from damage acknowledgement. A terrain hole needs a
+measured static floor near known ground with scenery enabled.
+
+Both 30 FPS and normal runs confirmed uphill steps. A deliberate
+camera interruption also verified that a held ascent resumes once on
+a fresh reading. Keep the original input lease and the single pending
+camera request. Automatic startup was verified on a disposable world.
+
+For a longer comparison start a fresh development world, then run the
+following from the project root in PowerShell 7. The test creates its own
+Minecraft instance.
+
+```powershell
+& './scripts/Test-KcdExploration.ps1' -BundleDirectory 'runtime/hud-display-lens-20261230a' -Metres 72 -MeasureStride -MeasureStarts -LongWalk -Effects -Scenery -RouteDegrees -25
+```
+
+It timestamps 48 starts, then walks 32 m before Creative flight.
+Compare the walking window in `native-frames.json`
+and the start samples with the local results in
+`runtime/evidence/terrain-pace-20270101-0951/RESULTS.md`.
+These are scripted measurements. Keep the 100 ms endpoint, normal
+server tick rate and authority checks.
+
+Check `KCD_START_FOCUS` before comparing medians. A foreground run
+measured 24.47 ms across 48 starts. Background runs were near 70 ms
+with 35–36 ms native frame times. Older logs lack this flag.
 
 [Gliding shots and hit reactions](PROGRESS.md#gliding-shots-and-hit-reactions)
 cover boosted bows, the first arrow tick, native NPC recoil and movement

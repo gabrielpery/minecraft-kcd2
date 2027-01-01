@@ -21,7 +21,8 @@ namespace MineCome.Probes {
         readonly MemoryMappedFile poses, cameras, flights;
         readonly MemoryMappedViewAccessor pose, camera, flight;
         readonly Mutex poseLock, cameraLock, flightLock;
-        readonly EventWaitHandle aimReady, viewReady, walkReady, replyReady, requestReady;
+        readonly EventWaitHandle aimReady, viewReady, walkReady, startPending, replyReady, requestReady;
+        public WaitHandle StartPending => startPending;
         public WaitHandle WalkReady => walkReady;
         public WaitHandle ProjectileReady => requestReady;
         readonly byte[] poseBytes = new byte[MaxPose];
@@ -62,6 +63,7 @@ namespace MineCome.Probes {
                 cameraLock = NewLock(c);
                 flightLock = NewLock(f);
                 walkReady = NewSignal(p + "_walk");
+                startPending = NewSignal(p + "_starting");
                 aimReady = NewSignal(c + "_aim");
                 viewReady = NewSignal(c + "_view");
                 replyReady = NewSignal(f + "_reply");
@@ -252,6 +254,7 @@ namespace MineCome.Probes {
             cameras?.Dispose();
             poses?.Dispose();
             walkReady?.Dispose();
+            startPending?.Dispose();
             viewReady?.Dispose();
             aimReady?.Dispose();
             cameraLock?.Dispose();

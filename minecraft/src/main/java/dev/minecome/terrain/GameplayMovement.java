@@ -68,20 +68,27 @@ public final class GameplayMovement {
         }
     }
     private final AtomicReference<StartRequest> requestedStart=new AtomicReference<>();
-    private volatile long earlyStarts,groundedStarts,acceptedUtc;
+    private volatile long earlyStarts,groundedStarts,acceptedUtc,handoffSteps;
     public record AcceptedStep(long at,long utc,double dx,double dz){}
     private volatile AcceptedStep acceptedStep;
     public AcceptedStep acceptedStep(){return acceptedStep;}
     private long startRequests,retiredStarts,stalledStarts;
     private long lastPublishedMicros=-1,wireSequence;
-    private Observation lastAirbornePose;
+    private Observation lastAirbornePose,lastWalkingPose;
+    private GroundSurface lastWalkingSurface;
+    private GameplayBoundary.Motion walkingApproach;
     private volatile int earlyGroundCorrections;
+    private volatile long supportedRises,earlyRises,handoffRises;
     private final GameplayWalkRelay walkRelay=new GameplayWalkRelay();
     private final GameplayGlideRelay glideRelay=new GameplayGlideRelay();
     private final boolean acceptedSteps;
     private volatile boolean aerialConfirmed;
     private GameplayBoundary.Motion startFrom;
     private long sourcePauses,heldSourcePauses;private JsonObject lastSourcePause,lastHeldSourcePause;
+    private boolean renderReady=true;
+    private float heldForward;
+    private boolean heldAscent;
+    private long viewResumes;
     private long clientFlightTicks,serverFlightTicks,serverRiptideTicks,serverCartTicks,serverHorseTicks,serverBoatTicks;
     private volatile boolean passengerCheckpoint,horseCheckpoint,boatCheckpoint,waterResume;
     private int spinTick=-1;private double maxClientAltitude,maxServerAltitude;
@@ -176,7 +183,7 @@ public final class GameplayMovement {
                 requestedStart.get()!=null||edge<=0||edge>utc+5||utc-edge>55)return;
         var p=client.player;
         if(p!=null&&p==clientPlayer&&p.isAlive()&&p.isOnGround()&&!p.hasVehicle()&&!p.getAbilities().flying&&
-                p.getVelocity().horizontalLengthSquared()<1e-6)stepClock.walking(now);
+                p.getVelocity().horizontalLengthSquared()<1e-6&&stepClock.walking(now))files.startPending(now);
     }
 
     /** A timing hint cannot create input, bypass its lease, or move the player.
@@ -412,11 +419,21 @@ public final class GameplayMovement {
     }
     public boolean terrainTransition(){return admission!=null;}
     public void authority(MinecraftClient client,long now,boolean fresh){
-        authority=fresh&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&respawnStep==null&&travel==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();keys.authority(now,authority);if(!authority){stepClock.cancelFrames();inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);travelHint.reset();release(client);stopFlightDrift(client);}
+        authority(client,now,fresh,true);
+    }
+    public void authority(MinecraftClient client,long now,boolean connected,boolean renderReady){
+        this.renderReady=renderReady;
+        authority=connected&&ready()&&client.player!=null&&client.player.isAlive()&&deathAnchor==null&&
+                respawnStep==null&&travel==null&&client.currentScreen==null&&client.getOverlay()==null&&!client.isPaused();
+        keys.authority(now,authority);
+        if(!authority){
+            stepClock.cancelFrames();inputAt=startAt=0;walkRelay.cancel();requestedStart.set(null);
+            travelHint.reset();release(client);stopFlightDrift(client);
+        }
     }
     public void event(MinecraftClient client,HudInputProtocol.Event event,long now){
         if(!flight&&(event.code()==0x10||event.code()==0x11))return;
-        if(keys.event(event.kind(),event.code(),now,authority&&ready())){
+        if(keys.event(event.kind(),event.code(),now,authority&&renderReady&&ready())){
             events++;
             if(inputAt==0&&event.code()>='A'&&event.code()<='Z'){
                 inputAt=event.capturedUtcMs();inputDispatched=System.currentTimeMillis();
@@ -432,9 +449,24 @@ public final class GameplayMovement {
         if(!client.player.isAlive()||deathAnchor!=null||respawnStep!=null||travel!=null){paused=travel!=null?"teleport_pending":respawnStep!=null?"respawn_pending":"dead";suspend(client);if(blocks!=null)blocks.suspend(client);return;}
         if(!ready()||!authority||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused()){suspend(client);return;}
         var view=views.current(System.currentTimeMillis(),now);var reading=readObservation();var observed=fresh(reading);
-        if(view==null||observed==null){recordSourcePause(now,view==null,observed==null,reading);paused="source_stale";suspend(client);return;}
+        boolean plainMove=worldBlocks&&flight&&!client.player.hasVehicle()&&!client.player.isFallFlying()&&
+                !client.player.isUsingRiptide()&&!client.player.isSwimming();
+        if(!renderReady||view==null||observed==null){
+            recordSourcePause(now,!renderReady||view==null,observed==null,reading);paused="source_stale";
+            if(observed==null||!plainMove||observed.riptide()){suspend(client);return;}
+            // Do not use the old view or renew a hold. Key-up, loss of input,
+            // a menu, a vehicle or the original lease deadline cancel it.
+            if(controlsOwned){
+                heldForward=client.player.input.movementForward;
+                heldAscent=client.player.input.jumping;
+            }
+            keys.pauseView(now,creativeFlight(client.player));
+            stepClock.cancelFrames();inputAt=startAt=0;requestedStart.set(null);travelHint.reset();
+            release(client);stopFlightDrift(client);return;
+        }
         client.player.setYaw(view.view().yaw());client.player.setPitch(view.view().pitch());
         if(client.player.isFallFlying()&&(!flight||!fixture&&!worldBlocks)||client.player.getAbilities().flying&&(!flight||!creativeFlight(client.player))){paused="flight_not_connected";suspend(client);return;}
+        int resumed=keys.resumeView(now,plainMove&&!observed.riptide(),creativeFlight(client.player));
         keys.tick(now);
         var motion=motion(client.player);
         int forward=(keys.down('W',now)?1:0)-(keys.down('S',now)?1:0),side=(keys.down('A',now)?1:0)-(keys.down('D',now)?1:0);
@@ -474,11 +506,11 @@ public final class GameplayMovement {
             if(controls!=requested&&surface instanceof GameplayTerrain terrain){
                 travelHint.update(GameplayTravelHint.refusal(requested,controls,flying,speed,
                         flying&&!boundary.ascentFits(motion,requested.vertical(),speed),terrain.tileCount()>=GameplayTerrain.MAX_TILES));
-            }else travelHint.reset();
+            }else travelHint.update(null);
         }else if(gliding&&surface instanceof GameplayTerrain terrain){
             travelHint.update(GameplayTravelHint.glide(GameplayGlideSafety.lastRefusal(client.player),
                     terrain.tileCount()>=GameplayTerrain.MAX_TILES));
-        }else travelHint.reset();
+        }else travelHint.update(null);
         if(controls==null){
             // A frontier only inhibits this simulation step. The live input
             // lease still owns the keys, including releases or a new heading.
@@ -513,11 +545,12 @@ public final class GameplayMovement {
             }
         }
         if(acceptedSteps&&worldBlocks&&flight&&controls==requested&&(forward!=0||side!=0)&&
-           !jump&&!sneak&&!flying&&!gliding&&!client.player.isUsingRiptide()&&!observed.riptide()&&motion.ground()&&observed.grounded()&&
-           requestedStart.get()==null&&admission==null&&blocks!=null&&blocks.ready()&&!blocks.hasPendingAction()){
+           !jump&&!sneak&&!flying&&!gliding&&!client.player.isUsingRiptide()&&!observed.riptide()&&
+           (motion.ground()||falling(client.player))&&(observed.grounded()||observed.falling())&&
+           requestedStart.get()==null&&blocks!=null&&blocks.ready()&&!blocks.hasPendingAction()){
             // The integrated server can finish a tick during this client tick.
             // Match the starting feet against its sample at packet return.
-            walkRelay.open(now,surface,motion);
+            walkRelay.open(now,committedSurface,motion);
         }
         inputAt=0;
         if(controls!=requested)boundaryFiltered++;
@@ -530,6 +563,17 @@ public final class GameplayMovement {
         client.options.leftKey.setPressed(controls.side()>0);client.options.rightKey.setPressed(controls.side()<0);
         client.options.jumpKey.setPressed(controls.jump());
         if(flight)applyModifiers(client,controls.sneak(),sprint);
+        if(resumed!=0){
+            // Yarn 1.21.1 ClientPlayerEntity.tickMovement reads the previous
+            // jump and walking levels before KeyboardInput.tick replaces them.
+            // Carry the two old levels across a missed sample only. Otherwise
+            // vanilla sees a false double tap and can cancel Creative flight.
+            if(controls.forward()>0&&heldForward>0&&GameplayMovementKeys.resumed(resumed,'W'))
+                client.player.input.movementForward=heldForward;
+            if(flying&&controls.jump()&&heldAscent&&GameplayMovementKeys.resumed(resumed,0x20))
+                client.player.input.jumping=true;
+            viewResumes++;
+        }
         if(!keys.neutral(now))heldTicks++;
     }
     public void afterTick(MinecraftClient client,long now){
@@ -648,13 +692,14 @@ public final class GameplayMovement {
         var request=requestedStart.get();
         var walk=request==null?walkRelay.pending():null;
         if(!ready()||p==null||p!=serverPlayer||server==null||!server.isOnThread()||
-           deathAnchor!=null||respawnStep!=null||travel!=null||serverAdmission!=null||failure.get()!=null)return;
+           deathAnchor!=null||respawnStep!=null||travel!=null||failure.get()!=null)return;
         try{
             boolean gliding=flight&&worldBlocks&&p.isFallFlying();
+            if(serverAdmission!=null&&(gliding||walk==null))return;
             if(!gliding&&request==null&&walk==null)return;
             var previous=observation.get();
             long now=System.nanoTime(),utc=System.currentTimeMillis();
-            if(previous==null||previous.player()!=p||!previous.alive()||(!gliding&&!previous.grounded())||previous.riptide()||p.isUsingRiptide()||
+            if(previous==null||previous.player()!=p||!previous.alive()||(!gliding&&!previous.grounded()&&(walk==null||!previous.falling()))||previous.riptide()||p.isUsingRiptide()||
                p.getWorld()!=serverWorld||!p.isAlive()||p.hasVehicle()||p.isSpectator()||(!gliding&&p.isFallFlying())||p.getAbilities().flying||
                server.getPlayerManager().getPlayer(playerId)!=p||!GroundCollision.matches(server.getOverworld(),serverSurface,true)||
                (now-born)/1_000<=lastPublishedMicros)return;
@@ -678,8 +723,18 @@ public final class GameplayMovement {
             if(request!=null){
                 if(!request.live(utc,now)||
                    !startDisplacement(request.from(),previous.motion(),m))return;
-            }else if(!walk.admits(now,serverSurface,previous.motion(),m)||!grounded(m,(BlockView)serverWorld)||
-                    blocks==null||!blocks.ready()||blocks.cameraActionPending())return;
+            }else{
+                if(blocks==null||!blocks.ready()||blocks.cameraActionPending()||spinTick==server.getTicks())return;
+                if(!walk.covered(serverSurface,committedSurface,previous.motion(),m))return;
+                if(!walk.admits(now,walk.surface(),previous.motion(),m)){
+                    // onPlayerMove TAIL has accepted this position. A short
+                    // terrain transition is distinct from a jump, flight,
+                    // a placed block or changing collision ownership.
+                    if(p.isTouchingWater()||p.isInLava()||p.isClimbing()||
+                            !walk.terrainStep(now,walk.surface(),previous.motion(),m,p.getStepHeight()))return;
+                }
+                if(m.ground() ? !grounded(m,(BlockView)serverWorld) : !falling(p))return;
+            }
             var collision=collisionSnapshot();
             if(request!=null){
                 if(!requestedStart.compareAndSet(request,null))return;
@@ -687,8 +742,9 @@ public final class GameplayMovement {
             if(closing)return;
             var o=new Observation(p.getWorld(),p,++sequence,now,utc,m,p.getYaw(),p.getPitch(),p.isOnGround(),
                 false,falling(p),p.fallDistance,true,false,false,false,false,false,(float)(p.getEyeY()-p.getY()));
-            var timing=request!=null?PoseTiming.FIRST:walk.heightChanged(m)?PoseTiming.SLOPE:PoseTiming.WALK;
+            var timing=request!=null?PoseTiming.FIRST:(walk.heightChanged(m)||!m.ground())?PoseTiming.SLOPE:PoseTiming.WALK;
             publish(o,timing,collision);
+            if(walk!=null&&walk.surface()!=serverSurface)handoffSteps++;
             if(request!=null){
                 acceptedUtc=utc;earlyStarts++;
                 if(o.grounded())acceptedStep=new AcceptedStep(now,utc,m.x()-request.from().x(),m.z()-request.from().z());
@@ -777,9 +833,15 @@ public final class GameplayMovement {
     private void publish(Observation o,PoseTiming timing,GameplayCameraCollision.Snapshot collision){
         boolean early=timing!=PoseTiming.TICK,firstStep=timing==PoseTiming.FIRST;
         int perspective=worldBlocks?dev.minecome.hud.GameplaySession.requestedPerspective():0;
-        boolean level=worldBlocks&&o.alive()&&o.grounded()&&!o.flying()&&!o.falling()&&!o.gliding()&&!o.riptide()&&
-            deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
-        if(!early&&walkRelay.repeated(level,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision))return;
+        boolean ordinary=worldBlocks&&o.alive()&&!o.flying()&&!o.gliding()&&!o.riptide()&&
+                deathAnchor==null&&respawnStep==null&&travel==null;
+        var durable=committedSurface;
+        boolean level=ordinary&&o.grounded()&&!o.falling()&&serverAdmission==null&&serverSurface==durable;
+        // Only an already published, identical pose on this exact server
+        // surface can coalesce. Starts and checkpoint ownership still
+        // require the complete handoff.
+        boolean walking=ordinary&&(o.grounded()&&!o.falling()||flight&&o.falling());
+        if(!early&&walkRelay.repeated(walking,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision))return;
         boolean glide=worldBlocks&&flight&&o.alive()&&o.gliding()&&!o.grounded()&&!o.flying()&&!o.falling()&&!o.riptide()&&
                 deathAnchor==null&&respawnStep==null&&travel==null&&serverAdmission==null&&serverSurface==committedSurface;
         if(timing==PoseTiming.GLIDE&&(!glide||!glideRelay.matchesView(perspective,collision)))return;
@@ -846,15 +908,35 @@ public final class GameplayMovement {
                 }
             }
         }
+        // Check successive published feet on the integrated server thread.
+        // A high step only changes interpolation, never movement admission.
+        var prior=lastWalkingPose;
+        var previousSurface=lastWalkingSurface;
+        var approach=walkingApproach;
+        lastWalkingPose=ordinary&&o.grounded()&&!o.falling()&&flight&&!j.has("falling")?o:null;
+        lastWalkingSurface=lastWalkingPose==null?null:durable;
+        boolean continuous=lastWalkingPose!=null&&!firstStep&&prior!=null&&prior.player()==o.player()&&prior.world()==o.world();
+        walkingApproach=continuous&&previousSurface==durable&&o.at()>prior.at()&&o.at()-prior.at()<=90_000_000L?
+                prior.motion():null;
+        if(continuous&&
+                o.motion().y()-prior.motion().y()>.30&&o.player() instanceof ServerPlayerEntity player&&
+                !player.isTouchingWater()&&!player.isInLava()&&!player.isClimbing()&&
+                new GameplayWalkRelay.Permit(prior.at(),previousSurface,prior.motion())
+                        .publishedRise(o.at(),serverSurface,durable,o.motion(),player.getStepHeight(),approach)){
+            j.addProperty("terrain_rise",true);
+            supportedRises++;
+            if(early)earlyRises++;
+            if(previousSurface!=serverSurface)handoffRises++;
+        }
         j.add("position",nativePosition(published));
-        files.pose(j,firstStep,early&&level&&!firstStep);
+        files.pose(j,firstStep,early&&walking&&!firstStep);
         ordinaryGroundSent=level;
         if(trip!=null){
             if(arrival)arrivalSent=trip.epoch();else departureSent=trip.epoch();
         }
         glideRelay.published(glide,timing==PoseTiming.GLIDE,o.at(),o.player(),serverSurface,o.motion(),o.eyeHeight(),perspective,collision);
         walkRelay.published(collision);
-        if(early&&level)walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
+        if(early&&(firstStep?level:walking))walkRelay.forwarded(new GameplayWalkRelay.Sent(o.at(),o.player(),serverSurface,o.motion(),
                 o.eyeHeight(),perspective,collision,firstStep,timing==PoseTiming.SLOPE));
     }
     // On a rapid descent the integrated server can report onGround one
@@ -938,7 +1020,7 @@ public final class GameplayMovement {
             if(candidate.expected()!=surface||!(surface instanceof GameplayTerrain))throw new IllegalStateException("Terrain predecessor changed");
             // A tile adds only previously unreachable cells. Pending actions
             // target the last committed surface and keep their original plan.
-            walkRelay.cancel();admission=candidate;admissionAt=now;admissionSubmitted=false;
+            admission=candidate;admissionAt=now;admissionSubmitted=false;
             server.execute(()->{
                 try{installServerTerrain(candidate);}
                 catch(Exception e){failure.compareAndSet(null,"Terrain server handoff: "+e);}
@@ -1093,12 +1175,16 @@ public final class GameplayMovement {
         j.add("capture_to_direction_tick",inputTiming.json());j.add("capture_to_server_start",serverStartTiming.json());
         j.addProperty("server_start_retired",retiredStarts);j.addProperty("server_stalled_starts",stalledStarts);
         j.addProperty("server_grounded_starts",groundedStarts);
+        j.addProperty("server_terrain_rises",supportedRises);
+        j.addProperty("server_early_terrain_rises",earlyRises);
+        j.addProperty("server_handoff_terrain_rises",handoffRises);
         j.addProperty("client_start_frames",stepClock.quickFrames());
         j.addProperty("client_early_ticks",stepClock.advances());
         j.addProperty("client_total_advance_ms",stepClock.totalLeadMs());
         j.addProperty("client_max_advance_ms",stepClock.maxLeadMs());
         j.addProperty("client_advance_pending",stepClock.paying());
         j.addProperty("server_start_requests",startRequests);j.addProperty("server_start_publications",earlyStarts);j.addProperty("server_walk_wakes",files.strideWakes());walkRelay.evidence(j);
+        j.addProperty("server_walk_during_handoff",handoffSteps);
         glideRelay.evidence(j);
         j.addProperty("boundary_filtered",boundaryFiltered);j.addProperty("boundary_resumes",boundaryResumes);j.addProperty("terrain_held_ticks",terrainHeldTicks);
         j.addProperty("travel_hints",travelHint.shown());
@@ -1109,6 +1195,7 @@ public final class GameplayMovement {
         j.addProperty("departure_ack_epoch",departureAck);j.addProperty("arrival_ack_epoch",arrivalAck);
         j.addProperty("movement_events",events);j.addProperty("held_ticks",heldTicks);j.addProperty("client_walk",clientWalk);j.addProperty("server_walk",serverWalk);j.addProperty("boundary_pauses",boundaryPauses);j.addProperty("paused",paused);
         j.addProperty("respawn_epoch",lifecycleEpoch);j.addProperty("death_pending",deathPending());j.addProperty("respawn_pending",respawnPending());j.addProperty("server_respawns",serverRespawns);j.addProperty("client_respawns",clientRespawns);j.addProperty("death_acknowledged",deathAcknowledged.get());j.addProperty("respawn_acknowledged",respawnAcknowledged.get());
+        j.addProperty("camera_hold_resumes",viewResumes);
         j.addProperty("source_pauses",sourcePauses);j.addProperty("held_source_pauses",heldSourcePauses);if(lastSourcePause!=null)j.add("last_source_pause",lastSourcePause.deepCopy());if(lastHeldSourcePause!=null)j.add("last_held_source_pause",lastHeldSourcePause.deepCopy());
         if(flight)j.add("glide_safety",finalGlideSafety==null?GameplayGlideSafety.evidence():finalGlideSafety.deepCopy());
         j.addProperty("server_cart_ticks",serverCartTicks);j.addProperty("cart_checkpoint",passengerCheckpoint);

@@ -87,6 +87,21 @@ test('owned incoming reaction keeps drift and vertical guards intact',function()
  f.velocity.x=1;f:fire('tick',.01);f:lastReason('native_input_or_velocity')
 end)
 
+test('another fallen-body crossing needs both quiet time and confirmed travel',function()
+ local f=fixture();assert(f:begin());assert(f:pose(1,0,1,2,3));f:fire('tick',.01)
+ local p=MineCome._gameplay_movement.active
+ MineCome.GameplayCombatIncomingAllowsReaction=function(run,m,e,id,v,feet)
+  eq(m,p);eq(feet.x,f.position.x);eq(feet.y,f.position.y);eq(feet.z,f.position.z)
+  m.body_contact=m.body_contact or {at=f.time,last=copy(feet)};return true
+ end
+ f.velocity.x=1;f:fire('tick',.01);assert(p.body_contact)
+ f.velocity.x=0;f:fire('tick',.01);f:fire('tick',.16);assert(p.body_contact)
+ f.velocity.x=1;f:fire('tick',.01);eq(p.body_contact.quiet,nil)
+ f.velocity.x=0;assert(f:pose(2,200,1.6,2,3));f:fire('tick',.01);f:fire('tick',.10)
+ assert(p.body_contact and f.position.x>1.4)
+ f:fire('tick',.06);eq(p.body_contact,nil)
+end)
+
 test('only explicit Creative flight permits vanilla sprint flight speed',function()
  local f=fixture();eq(MineCome.GameplayMovementBegin(A,86400000,-10,10,-10,10,-10,10,'true'),false);eq(f.serial,0)
  f:begin();f:pose(1,0,1,2,3);f:fire('tick',.001)
@@ -1121,6 +1136,230 @@ test('a short duplicate and a split step downhill sustain the pace without movin
   eq(f.position.x,x);eq(f.position.z,z);f:finishPerspective()
  end
 end)
+test('a late downhill step uses only the remainder of its original 100 ms window',function()
+ for _,echo in ipairs({0,4,7})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local seq=1
+  local function move(ms,x,z,fall)
+   eq(MineCome.GameplayMovementPose(A,seq,ms,x,2,z,0,1,nil,nil,nil,nil,nil,1.62,false,fall),true)
+   seq=seq+1
+  end
+  move(0,1,3);f:fire('tick',.05)
+  for k=1,6 do
+   move(50*k,1+.216*k,3)
+   for _=1,5 do f:fire('tick',.01)end
+  end
+  local x=1+.216*7
+  move(350,x,2.922,true)
+  local segment=MineCome._gameplay_movement.active.segment
+  assert(segment.walk and segment.step2)
+  for frame=1,10 do
+   local last=f.position
+   if frame==echo then move(350+frame*10,x,2.922,false)end
+   f:fire('tick',.01)
+   assert(f.position.x>=last.x and f.position.x<=x)
+   assert(f.position.z<=last.z and f.position.z>=2.922)
+   if frame<=9 then assert(f.position.x>last.x and f.position.x<x,'stopped at frame '..frame)end
+  end
+  f:fire('tick',.001);assert(math.abs(f.position.x-x)<1e-8 and math.abs(f.position.z-2.922)<1e-8)
+  local end_x=f.position.x
+  f:fire('tick',.035);eq(f.position.x,end_x)
+  f:finishPerspective()
+ end
+end)
+test('a coalesced downhill pair retains pace only across one missing shallow step',function()
+ for _,v in ipairs({{2,.357,.233632,true},{2,.357,.24,false},{1,.357,.233632,false},{2,.26,.233632,false}})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local x=1
+  for i=1,7 do
+   eq(MineCome.GameplayMovementPose(A,i,(i-1)*50,x,2,3,0,1,nil,nil,nil,nil,nil,1.62,false,i==7 or nil),true)
+   for _=1,5 do f:fire('tick',.01)end
+   if i<7 then x=x+.216 end
+  end
+  local target=x+v[2]
+  eq(MineCome.GameplayMovementPose(A,7+v[1],360,target,2,3-v[3],0,1,nil,nil,nil,nil,nil,1.62,false,true),true)
+  local p=MineCome._gameplay_movement.active
+  eq(p.segment.step2~=nil,v[4])
+  local before=f.position.x
+  for k=1,11 do
+   f:fire('tick',.01)
+   if k==1 and v[4] then assert(f.position.x-before<.051)end
+   assert(f.position.x>=before and f.position.x<=target and f.position.z>=3-v[3])
+   before=f.position.x
+  end
+  assert(math.abs(f.position.x-target)<1e-8 and math.abs(f.position.z-(3-v[3]))<1e-8)
+  f:finishPerspective()
+ end
+end)
+test('a 30 Hz timer never charges a level echo twice or loses the pace of a paired rise',function()
+ -- 30 Hz native frames, 20 Hz accepted walk. The echo and its
+ -- successor divide one source interval into 37 and 13 ms.
+ local f=first_step()
+ local x,z,ms,seq=1,3,100,3
+ local function advance(frames,delay,dx,dz,skip)
+  for i=1,frames do
+   f.time=f.time+.033
+   if i==frames then
+    seq=seq+(skip and 2 or 1);ms=ms+delay
+    x=x+dx;z=z+dz
+    eq(f:pose(seq,ms,x,2,z,0),true)
+   end
+   local a=f.position
+   f:fire('tick',0)
+   assert(f.position.x>=a.x and f.position.x<=x and f.position.z>=a.z and f.position.z<=z)
+   if seq>=10 then
+    local speed=(f.position.x-a.x)/.033
+    -- On the last frame before a 99 ms gap the next two
+    -- positions are still unknown. Require forward motion and
+    -- allow a short coast only on this frame.
+    local coasting=frames==3 and i==2
+    assert(speed>(coasting and 2.2 or 2.6) and speed<5.6,'speed at '..seq..' was '..speed)
+   end
+  end
+ end
+ for i=1,8 do advance(i%2+1,50,.216,i==5 and .2 or 0)end
+ advance(1,37,0,0)
+ advance(1,13,.216,0)
+ advance(1,50,.216,0)
+ advance(2,50,.216,0)
+ advance(1,50,.216,0)
+ advance(3,101,.432,.351,true)
+ assert(MineCome._gameplay_movement.active.segment.step2)
+ advance(2,50,.216,0)
+ advance(2,50,.216,0)
+ f:fire('tick',.101);eq(f.position.x,x);eq(f.position.z,z)
+ f:finishPerspective()
+end)
+test('single tall steps keep a supported walking rhythm without granting speed or jump authority',function()
+ local function rise(seq,x,z,mark,falling,cart)
+  return MineCome.GameplayMovementPose(A,seq,(seq-1)*50,x,2,z,0,1,nil,nil,nil,nil,nil,1.62,false,falling,nil,nil,cart,nil,nil,mark)
+ end
+ for _,v in ipairs({{.31746,true,1,true},{.6,true,1,true},{.601,true,1,false},
+                    {.31746,nil,1,false},{.31746,true,2,false}})do
+  local f=first_step();local x=1
+  for i=1,6 do
+   x=x+.216;eq(f:pose(i+3,100+i*50,x,2,3,0),true)
+   for k=1,5 do f:fire('tick',.01)end
+  end
+  x=x+.22364;local z=3+v[1]
+  eq(rise(9+v[3],x,z,v[2]),true)
+  local q=MineCome._gameplay_movement.active.segment
+  eq(q.step2~=nil,v[4])
+  if v[4] then assert(q.walk and q.duration>=.06 and q.duration<=.1) end
+  for i=1,11 do
+   local last=f.position;f:fire('tick',.01)
+   assert(f.position.x>=last.x and f.position.x<=x and f.position.z>=last.z and f.position.z<=z)
+  end
+  assert(math.abs(f.position.x-x)<.0001 and math.abs(f.position.z-z)<.0001)
+  f:finishPerspective()
+ end
+ for _,v in ipairs({{false},{'true'},{true,true},{true,nil,true}})do
+  local f=first_step();eq(rise(4,1.22,3.31,v[1],v[2],v[3]),false)
+  f:lastReason('terrain_rise_profile_invalid')
+ end
+ local f=first_step();eq(rise(4,5,3.31,true),false);f:lastReason('source_velocity_invalid')
+end)
+test('a 30 Hz walk over a tall landing has no catch-up lurch on the next stride',function()
+ -- Consecutive frames, source ms, horizontal mm, vertical mm,
+ -- airborne, skipped sequence. Includes a double echo on a descent
+ -- before the measured 317 mm rise.
+ local path={{2,51,216},{1,51,216},{2,51,216},{1,51,216},{2,51,216},
+  {1,56,216,0,true,true},{2,49,216,-78,nil,true},{1,46,138,-36},
+  {2,51,223},{1,34,220},{1,53,218},{1,17,0,0,true},{1,34,217,-78,true},
+  {1,16,0},{1,35,138,-23},{2,64,224,317},{1,38,220},{1,51,218},
+  {2,50,217},{1,50,217,-54},{2,50,216},{1,50,216}}
+ local f=first_step()
+ local seq,ms,x,z=3,100,1,3
+ for k,r in ipairs(path)do
+  for i=1,r[1]do
+   local old=f.position
+   f.time=f.time+.033
+   if i==r[1]then
+    seq=seq+(r[6] and 2 or 1);ms=ms+r[2]
+    x=x+r[3]*.001;z=z+(r[4] or 0)*.001
+    local rise=r[4]==317 or nil
+    eq(MineCome.GameplayMovementPose(A,seq,ms,x,2,z,0,1,nil,nil,nil,nil,nil,1.62,false,r[5],nil,nil,nil,nil,nil,rise),true)
+   end
+   f:fire('tick',0)
+   assert(f.position.x>=old.x and f.position.x<=x)
+   if k>16 or k==16 and i==r[1] then
+    local speed=(f.position.x-old.x)/.033
+    assert(speed>3.4 and speed<5.3,'speed after rise at '..k..' was '..speed)
+   end
+  end
+ end
+ f:fire('tick',.101);eq(f.position.x,x);eq(f.position.z,z)
+ f:finishPerspective()
+end)
+test('an uphill walk keeps moving over two late arrivals without running ahead',function()
+ -- Native frames, elapsed ms, source ms and optional rise in mm.
+ -- An 81 ms interval and a later 75 ms interval ran the segment
+ -- down to the last few millimetres of a confirmed step.
+ local path={{5,50,50},{5,50,50},{6,57,50},{6,57,51},{6,57,51,118},
+  {4,38,51},{4,38,34,286},{5,48,51},{6,58,52},{6,57,49},{4,38,51,60},
+  {5,47,51},{6,57,50},{5,48,52},{5,49,50},{3,31,50},{3,33,52},
+  {7,81,52,257},{5,58,50},{4,46,50},{7,75,52,34},{4,39,50},{4,39,50}}
+ local f=first_step()
+ local x,z,ms=1,3,100
+ local slow,peak=99,0
+ for i,r in ipairs(path)do
+  local dt=r[2]*.001/r[1]
+  for j=1,r[1]do
+   local before=f.position
+   f.time=f.time+dt
+   if j==r[1]then
+    x=x+.216;z=z+.001*(r[4] or 0);ms=ms+r[3]
+    eq(f:pose(3+i,ms,x,2,z,0,1,1.62,false),true)
+   end
+   f:fire('tick',0)
+   assert(f.position.x>=before.x and f.position.x<=x and f.position.z>=before.z and f.position.z<=z)
+   if i>=18 then
+    local speed=(f.position.x-before.x)/dt
+    slow=math.min(slow,speed);peak=math.max(peak,speed)
+   end
+  end
+ end
+ print(string.format('WALK_LATE_CLIMB min=%.3f peak=%.3f',slow,peak))
+ assert(slow>.9 and peak<5.6)
+ f:fire('tick',.101);eq(f.position.x,x);eq(f.position.z,z)
+ f:finishPerspective()
+end)
+test('a combined uphill move needs a skipped update and two strides at walking speed',function()
+ -- Number of sequences, source ms, horizontal and vertical metres.
+ for _,v in ipairs({{2,100,.432,.351,true},{1,100,.432,.351,false},
+                    {2,68,.432,.351,false},{2,100,.27,.351,false},{2,100,.432,.61,false}})do
+  local f=first_step()
+  local x=1
+  for i=1,6 do
+   x=x+.216;eq(f:pose(i+3,100+i*50,x,2,3,0),true)
+   for k=1,5 do f:fire('tick',.01)end
+  end
+  eq(f:pose(9+v[1],400+v[2],x+v[3],2,3+v[4],0),true)
+  eq(MineCome._gameplay_movement.active.segment.step2~=nil,v[5])
+  f:fire('tick',.101);eq(f.position.x,x+v[3]);eq(f.position.z,3+v[4])
+  f:finishPerspective()
+ end
+end)
+test('switching off descent pacing pays down an early step without a speed jump',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ local x=1
+ for i=1,17 do
+  x=1+(i-1)*.216
+  eq(f:pose(i,(i-1)*50,x,2,i<8 and 3 or 2.922,0,1,1.62,false),true)
+  for _=1,(i==16 and 4 or 5) do f:fire('tick',.01)end
+ end
+ -- The next interval crosses the downhill timer with almost a
+ -- full step still queued. Only the admitted endpoint may be used.
+ x=x+.216
+ eq(f:pose(18,850,x,2,2.922,0,1,1.62,false),true)
+ local p=MineCome._gameplay_movement.active
+ assert(p.segment.descent_until and f.time>=p.segment.descent_until)
+ for _=1,3 do
+  local prior=f.position.x;f:fire('tick',.01)
+  assert(f.position.x>prior+.034 and f.position.x<prior+.051 and f.position.x<=x)
+ end
+ f:fire('tick',.071);eq(f.position.x,x);f:finishPerspective()
+end)
 test('a held diagonal walk absorbs a late echo, uneven ground and two advances in one update',function()
  -- Condensed from the 25 degree KCD walk. Each row is frame count,
  -- source interval (ms), horizontal distance and height change (mm).
@@ -1179,6 +1418,35 @@ test('an airborne flag before the first drop keeps the verified end of a walking
  f:fire('tick',.012);assert(f.position.x>x and f.position.z<3)
  f:finishPerspective()
 end)
+test('compressed frame times cannot force a steady walk to burst at twice the speed',function()
+ -- Approximate frame timing from a foreground to background transition.
+ -- The 50 ms steps arrived only 12 to 28 ms apart for four native ticks.
+ local transition={{10,10,10,10,10},{10,10,10,10,10},{10,10,10,10,10},{10,10,10,10,10},
+  {11,11,11},{11,11,11,11,11,11},{11},{12,13},{15},{17},{20,24},{28},{36},{38,38}}
+ local sparse={{50},{50},{50},{50},{50},{66},{32},{64},{12},{28},{17},{20},{52},{36},{60},{50},{50}}
+ for _,frames in ipairs({transition,sparse})do
+  local f=first_step()
+  local last,peak=1,0
+  for k,ticks in ipairs(frames)do
+   local goal=1+k*.216
+   for j,ms in ipairs(ticks)do
+    f.time=f.time+ms*.001
+    if j==1 then eq(f:pose(k+3,100+k*50,goal,2,3,0),true) end
+    local q=MineCome._gameplay_movement.active.segment
+    assert(q.started+q.duration<=q.sampled_at+.100001)
+    f:fire('tick',0)
+    assert(f.position.x>=last and f.position.x<=goal)
+    if k>=5 then peak=math.max(peak,(f.position.x-last)*1000/ms) end
+    last=f.position.x
+   end
+  end
+  print(string.format('WALK_BURST peak=%.3f',peak))
+  assert(peak<6.5)
+  f:fire('tick',.11);eq(f.position.x,1+#frames*.216)
+  f:finishPerspective()
+ end
+end)
+
 test('shallow ground and sweeping turns retain a steady horizontal stride',function()
  -- Independent camera frame periods and early/late server arrivals.
  -- A small change of support must not force a full easing restart.
@@ -1218,6 +1486,48 @@ test('shallow ground and sweeping turns retain a steady horizontal stride',funct
    assert(rms<.11 and phase/n<.075 and stalls==0 and vertical<1.10)
    print(string.format('WALK_HILL route=%s fps=%d rms=%.4f phase_ms=%.2f stalls=%d max_vertical=%.3f',name,fps,rms,phase*1000/n,stalls,vertical))
    f:fire('tick',.11);eq(f.position.x,confirmed.x);eq(f.position.y,confirmed.y);eq(f.position.z,confirmed.z)
+   f:finishPerspective()
+  end
+ end
+end)
+
+test('supported climbs keep horizontal pace across long frames and changing delivery order',function()
+ -- A 32 m live walk crossed rises over 20 cm. At 30 FPS, processing
+ -- each accepted stride just before the timer lost half a frame.
+ local lag={8,18,7,13,11,22,9,19,17,5,20}
+ local offset={0,4,-3,1,3,-1,0,-2,5,-3,1}
+ for _,fps in ipairs({30,60,93,115})do
+  for _,mixed in ipairs({false,true})do
+   local f=first_step()
+   local start=f.time
+   local x,y,z,k=1,2,3,1
+   local n,square,phase=0,0,0
+   for i=1,math.floor(fps*1.8)do
+    local now=i/fps;f.time=start+now
+    local before=copy(f.position)
+    local late=mixed and i%3==2
+    if late then f:fire('tick',0)end
+    local j=(k-1)%#lag+1
+    local ms=k*50+offset[j]
+    if now+1e-7>=(ms+lag[j])*.001 then
+     x=x+.216*math.cos(.07*k);y=y+.216*math.sin(.07*k)
+     if k%6==0 then z=z+.208 end
+     eq(f:pose(k+3,100+ms,x,y,z,0),true);k=k+1
+    end
+    if not late then f:fire('tick',0)end
+    local p=f.position
+    assert(p.z>=before.z and p.z<=z and (p.z-before.z)*fps<3.5)
+    if now>.33 then
+     local d=math.sqrt((p.x-before.x)^2+(p.y-before.y)^2)
+     assert(d>.0002 and d*fps<5.5)
+     n=n+1;square=square+(d*fps/4.32-1)^2
+     phase=phase+now-(k-1)*.05+math.sqrt((x-p.x)^2+(y-p.y)^2)/4.32
+    end
+   end
+   local rms=math.sqrt(square/n)
+   print(string.format('WALK_CLIMB fps=%d mixed=%s rms=%.4f phase_ms=%.2f',fps,tostring(mixed),rms,1000*phase/n))
+   assert(rms<(mixed and .16 or .10) and phase/n<(mixed and .09 or .08))
+   f:fire('tick',.101);eq(f.position.x,x);eq(f.position.y,y);eq(f.position.z,z)
    f:finishPerspective()
   end
  end

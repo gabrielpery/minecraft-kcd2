@@ -167,9 +167,21 @@ local function safe(s,p)
  if p and p.allow_perspective and (distance(camera_eye(s,p),s.position)>3 or not unit(s.head_direction) or not up_for(unit(s.head_direction))) then return 'head_camera_unavailable' end
  if p and (s.entity~=p.entity or s.id~=p.id or (s.link==nil)~=p.link_nil) then return 'player_changed' end
  if p and distance(s.position,p.last_owned)>0.35 then return 'unexpected_player_navigation' end
- if math.sqrt(s.velocity.x*s.velocity.x+s.velocity.y*s.velocity.y)>0.2 or math.abs(s.velocity.z)>6 then
+ local c=p and p.body_contact
+ local moving=s.velocity.x*s.velocity.x+s.velocity.y*s.velocity.y>.2*.2 or math.abs(s.velocity.z)>6
+ if c then
+  if moving then c.quiet=nil
+  else
+   -- A wide, recumbent body can enclose the entire turnaround. A
+   -- separate crossing requires sustained quiet AND confirmed travel.
+   local at=clock()
+   c.quiet=c.quiet or at
+   if at and at-c.quiet>=.15 and distance(p.last_owned,c.last)>.4 then p.body_contact=nil end
+  end
+ end
+ if moving then
   local ok,allowed,diagnostic=false,false,nil
-  if p and type(MineCome.GameplayCombatIncomingAllowsReaction)=='function'then ok,allowed,diagnostic=pcall(MineCome.GameplayCombatIncomingAllowsReaction,p.run,p,s.entity,s.id,s.velocity)end
+  if p and type(MineCome.GameplayCombatIncomingAllowsReaction)=='function'then ok,allowed,diagnostic=pcall(MineCome.GameplayCombatIncomingAllowsReaction,p.run,p,s.entity,s.id,s.velocity,s.position)end
   if math.abs(s.velocity.z)>6 or not ok or allowed~=true then
    if p then local at=clock();p.rejected_motion={at=at,velocity=copy(s.velocity),position=copy(s.position),last_owned=copy(p.last_owned),target=p.latest and copy(p.latest.target),source_age_ms=at and p.latest and (at-p.latest.received)*1000 or nil,reaction=type(diagnostic)=='table' and diagnostic or{reason=ok and 'unavailable' or 'guard_failed'}}end
    return 'native_input_or_velocity'
@@ -277,6 +289,7 @@ local function emit(p,event,result,s,seq)
  if p.allow_perspective then t=t:sub(1,-2)..',"body_visible_baseline_owned":true,"body_hidden":'..tostring(p.body_hidden==true)..',"body_restore_dispatched":'..tostring(p.body_restore_dispatched==true)..',"body_draw_calls":'..number(p.body_draw_calls or 0)..'}' end
  if p.allow_perspective then local g=p.camera_geometry;t=t:sub(1,-2)..',"camera_collision_generation":'..number(g and g.generation or 0)..',"camera_collision_required":'..number(p.latest and p.latest.camera_generation or 0)..',"camera_collision_complete":'..tostring(g~=nil and g.complete==true)..',"camera_collision_boxes":'..number(g and #g.boxes or 0)..',"camera_collision_distance":'..number(p.camera_owned_distance or 0)..'}' end
  if event=='terminal' and p.allow_perspective then
+  if p.contact_ticks then t=t:sub(1,-2)..',"floor_contact_checks":'..number(p.contact_ticks)..'}' end
   t=t:sub(1,-2)..',"deferred_step_views":'..number(p.deferred_steps or 0)..',"same_tick_step_views":'..number(p.same_tick_steps or 0)
    ..',"solo_start_writes":'..number(p.solo_writes or 0)..',"paired_start_writes":'..number(p.paired_writes or 0)..',"paired_start_views":'..number(p.paired_views or 0)..'}'
   local r=p.resume_head
@@ -757,7 +770,7 @@ end
 -- confirmed distance to pace the next segment. Early arrivals leave a
 -- small reserve for late ones. This is interpolation only: neither
 -- speed nor timing can move the actor beyond the latest accepted feet.
-local function stride_duration(p,target,t,delta,duration,glide,falling,skipped)
+local function stride_duration(p,target,t,delta,duration,glide,falling,skipped,rise)
  local a=p.latest.target
  local dx,dy,dz=target.x-a.x,target.y-a.y,glide and target.z-a.z or 0
  local rx,ry,rz=a.x-p.segment.from.x,a.y-p.segment.from.y,glide and a.z-p.segment.from.z or 0
@@ -796,18 +809,53 @@ local function stride_duration(p,target,t,delta,duration,glide,falling,skipped)
  local fall=falling or p.latest.falling
  local prev=p.segment
  local distance_z=target.z-a.z
- if prev.walk and (distance_z<-.001 or t<(prev.descent_until or 0)) and
-    delta>=.008 and delta<=.120 and t-prev.sampled_at<=.135 and distance_z>=-.085 and distance_z<=.30 and
-    math.abs(a.z-p.last_owned.z)<=.31 and (not falling or distance_z<=.001) then
+ local projected=(a.x-p.last_owned.x)*dx+(a.y-p.last_owned.y)*dy
+ local comparable=prev.walk and step>=prev.walk^2*.75 and step<=prev.walk^2*1.33
+ -- For a single taller stride require the server's support check on
+ -- both ends of this exact move. Never infer it on a sequence gap.
+ local measured=rise and not skipped and not fall and distance_z>.30 and distance_z<=.6001 and step<=.1024
+ local climb=comparable and not fall and not p.latest.stationary and distance_z>=0 and
+  (measured or distance_z<=.30 and t>=(prev.descent_until or 0)) and
+  (distance_z>.08 and t+.45 or prev.climb_until and t<prev.climb_until and prev.climb_until)
+ -- Dropping straight from the descent controller to a half-step cap
+ -- while most of a step is still owed caused a 6 m/s pulse. Allow up
+ -- to five aligned walking ticks to clear that backlog.
+ local settling=prev.descent_until and t<prev.descent_until+.25 and prev.walk and prev.step2 and
+  projected>step*.5 and comparable and math.abs(distance_z)<=.08
+ -- One missing observation can combine the first two small drops
+ -- (78.4 + 155.2 mm) or two supported rises. Require two matching
+ -- horizontal strides. A rise also needs two ticks of source time
+ -- within the same tolerance as the stride estimator.
+ local pair=skipped and prev.walk and step>=(1.55*prev.walk)^2 and step<=(2.3*prev.walk)^2 and
+  (fall and distance_z>=-.234 and distance_z<0 or not fall and not p.latest.stationary and
+    delta>=.075 and distance_z>=0 and distance_z<=.60)
+ local echo=comparable and p.latest.stationary and not fall and math.abs(distance_z)<=.08
+ if prev.walk and (pair or measured or climb or echo or fall or distance_z<-.001 or t<(prev.descent_until or 0) or settling) and
+    delta>0 and delta<=.120 and t-prev.sampled_at<=.135 and (distance_z>=-.085 and distance_z<=.30 or pair or measured) and
+    math.abs(a.z-p.last_owned.z)<=(climb and prev.climb_until and .6001 or .31) and (not falling or distance_z<=.001) then
   local raw=math.sqrt(step)
   local paired=(skipped or p.latest.stationary or delta>.075 or raw>.32) and raw>=prev.walk*1.55 and raw<=prev.walk*2.3
   local stride=paired and raw*.5 or raw
   if stride>=prev.walk*.58 and stride<=prev.walk*1.5 then
    local mean=prev.walk+.12*(stride-prev.walk)
    local remaining=math.sqrt((target.x-p.last_owned.x)^2+(target.y-p.last_owned.y)^2)
-   local ahead=((a.x-p.last_owned.x)*dx+(a.y-p.last_owned.y)*dy)/(raw*mean)
-   local speed=mean*20*(1+math.max(-.16,math.min(.16,.13*(ahead-.76))))
-   return math.min(SMOOTH,remaining/speed),nil,stride*stride,mean
+   local ahead=projected/(raw*mean)
+   -- A climb has no airborne echo to wait for. Reserve a quarter
+   -- stride there and keep at least 60 ms for the vertical transition.
+   -- Once the descent window closes, drain the excess gradually
+   -- before returning to the level controller's half-stride cap.
+   local recovery=settling and t>=(prev.descent_until or 0)
+   local reserve=(climb or recovery) and .25 or .76
+   -- A late arrival uphill can leave almost no stride for the next
+   -- frame. Rebuild the reserve only during measured delivery jitter.
+   -- Ease back to the usual quarter stride at half a step in hand.
+   if climb and ahead<.5 and p.jitter_until and t<p.jitter_until then
+    reserve=math.min(.76,.25+2*(.5-ahead))
+   end
+   local speed=mean*20*(1+math.max(-.16,math.min(.16,.13*(ahead-reserve))))
+   local pace=remaining/speed
+   if climb and distance_z>.08 then pace=math.max(.06,pace) end
+   return math.min(SMOOTH,pace),nil,stride*stride,mean,nil,climb or nil
   end
  end
  if step>.1024 or skipped or fall or p.latest.stationary or p.latest.first then return duration end
@@ -819,7 +867,7 @@ local function stride_duration(p,target,t,delta,duration,glide,falling,skipped)
  local steady=prior and step>=prior*.75 and step<=prior*1.33
  if (delta<.03 or delta>.07) and (not steady or delta<.01 or delta>.09) then return duration end
  local cadence=steady and .05 or .05+.25*math.max(0,delta-.05)
- local owed=(a.x-p.last_owned.x)*dx+(a.y-p.last_owned.y)*dy+(a.z-p.last_owned.z)*dz
+ local owed=projected+(a.z-p.last_owned.z)*dz
  -- Keep up to one confirmed step across an early walking packet.
  -- Ordinary delivery needs only half a step and an 18 ms jitter reserve.
  local previous=p.segment.reserve or 0
@@ -827,6 +875,14 @@ local function stride_duration(p,target,t,delta,duration,glide,falling,skipped)
  local behind=math.max(0,math.min(early and 1 or .5,owed/step))
  local reserve=math.min(early and .05 or .018,math.max(0,previous+(steady and .05 or delta)-(t-p.latest.received)-.0005))
  local pace=math.min(SMOOTH,cadence*(1+.7*behind)+.3*(reserve+.002))
+ -- The engine clock can slow sharply while 50 ms source steps keep
+ -- arriving. With a full stride still to travel, the half-step cap
+ -- above could force nearly double speed. Aim for at most 1.25x and
+ -- use only the frame already charged below plus the original 100 ms.
+ if steady and prev.walk and owed>step*.75 then
+  local window=SMOOTH+math.min(t-p.last_clock,.05)
+  pace=math.max(pace,math.min(window,.04*(1+owed/step)))
+ end
  -- Crossing a shallow cell edge should not produce a sharp vertical bob.
  if math.abs(target.z-p.last_owned.z)>.04 then pace=math.max(.06,pace,(pace+duration)*.5) end
  return pace,reserve,step
@@ -849,6 +905,25 @@ end
 -- paths. Both execute on the tools game thread. Neither can extrapolate.
 local function position_at(p,t)
   local f=p.latest.first and 1 or math.max(0,math.min(1,(t-p.segment.started)/p.segment.duration))
+  -- A paired update can take two ticks to reach a slope. Spend the
+  -- last part of a confirmed stride more slowly when an update
+  -- runs late. At the join, speed is continuous. The endpoint
+  -- is fixed at the original receipt + SMOOTH, even across an echo.
+  local q=p.segment
+  if q.walk and q.step2 and not p.latest.first then
+   local edge=q.descent_until and q.sampled_at<q.descent_until
+   -- At low frame rates even a level stride can be complete by
+   -- 55 ms. Keep its last tenth available for a late packet.
+   local join=math.min(q.sampled_at+.055,q.started+q.duration*(edge and .8 or .9))
+   local span=q.sampled_at+SMOOTH-join
+   if t>join and q.started<=join and t<q.sampled_at+SMOOTH then
+    local left=q.duration-(join-q.started)
+    if left>.004 and left<span then
+     local u=(t-join)/span
+     f=1-(1-u)*left/(q.duration*(1+(span/left-1)*u))
+    end
+   end
+  end
   local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
   return target,f
 end
@@ -871,7 +946,7 @@ local function write_start(p,s,t)
  p.writes=p.writes+1;p.last_owned=copy(observed.position);p.segment.leading=nil
  return observed,safe(observed,p)
 end
-function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling,solo_start,riptide,minecart,horse,boat)
+function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling,solo_start,riptide,minecart,horse,boat,terrain_rise)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  local target={x=x,y=y,z=z};local t=clock();local reason
  local life=p.lifecycle;local from={x=from_x,y=from_y,z=from_z};local relocate=false;local new_epoch=false
@@ -884,6 +959,9 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  elseif gliding~=nil and type(gliding)~='boolean' then reason='gliding_mode_invalid'
  elseif falling~=nil and (type(falling)~='boolean' or falling and (gliding or not p.flight or not p.allow_perspective or lifecycle~=nil)) then reason='falling_mode_invalid'
  elseif gliding==true and (not p.flight or not finite(eye_height) or math.abs(eye_height-.4)>.0001) then reason='gliding_profile_invalid'
+ elseif terrain_rise~=nil and (terrain_rise~=true or not p.flight or not p.allow_perspective or gliding~=false or
+        not finite(eye_height) or falling~=nil or lifecycle~=nil or solo_start~=nil or riptide~=nil or supplied>0) then
+  reason='terrain_rise_profile_invalid'
  elseif supplied>0 and (not mount or supplied~=1 or not p.flight or not p.allow_perspective or
         gliding~=false or not finite(eye_height) or falling~=nil or lifecycle~=nil or solo_start~=nil or riptide~=nil) then
   reason=boat~=nil and 'boat_profile_invalid' or horse~=nil and 'horse_profile_invalid' or 'minecart_profile_invalid'
@@ -960,7 +1038,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  local descend=(ordinary and (falling==true or p.latest.falling or horse==true and p.latest.horse) or
   mount_change and falling==true) and target.z<p.last_owned.z
  if not continuing and not hold then
-  local duration,reserve,step2,walk,late=SMOOTH;local started=t;local leading=false
+  local duration,reserve,step2,walk,late,climb=SMOOTH;local started=t;local leading=false
   -- An F5 perspective change must not reset a live flight's cadence.
   if same_path then
    local delta=(source_ms-p.latest.source_ms)*.001
@@ -984,9 +1062,15 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
      (p.last_owned.x-target.x)^2+(p.last_owned.y-target.y)^2>.005^2
    else
     if not mount and not riptide and (seq==p.latest.seq+1 or seq==p.latest.seq+2 and (gliding or p.segment.walk)) then
-     duration,reserve,step2,walk,late=stride_duration(p,target,t,delta,duration,gliding,falling,seq>p.latest.seq+1)
+     duration,reserve,step2,walk,late,climb=stride_duration(p,target,t,delta,duration,gliding,falling,seq>p.latest.seq+1,terrain_rise)
     end
-    started=math.max(p.last_clock,t-(cushion>.01 and .016 or 1/60))
+    -- At 30 FPS a 16 ms cap throws away half a frame on arrival
+    -- and doubles the apparent step on the next tick. Count up to
+    -- one 30 Hz frame on a confirmed slope. The aligned level path
+    -- returns a reserve (including zero) and accounts for up to one
+    -- 50 ms step. Never charge more than the frame actually elapsed.
+    local elapsed=p.segment.walk and step2 and (reserve~=nil and .05 or 1/30) or cushion>.01 and .016 or 1/60
+    started=math.max(p.last_clock,t-elapsed)
    end
   end
   if not walk and ordinary and not mount and not gliding and not riptide and p.flight and
@@ -995,8 +1079,14 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    if stride>.02 and stride<=.32 then walk=stride end
   end
   local descent=walk and (target.z<p.latest.target.z-.001 and t+.45 or p.segment and p.segment.descent_until)
+  -- A repeated or coalesced update can also interrupt a level walk.
+  -- Use the same recovery pace for up to five subsequent ticks.
+  if walk and step2 and (p.latest.stationary or seq>p.latest.seq+1) then
+   descent=math.max(descent or 0,t+.25)
+  end
   p.segment={from=copy(p.last_owned),started=started,duration=duration,reserve=reserve,step2=step2,
-   walk=walk,sampled_at=t,late_glide=late,descent_until=descent,descend=descend,leading=leading and seq or nil}
+   walk=walk,sampled_at=t,late_glide=late,climb_until=climb,descent_until=descent,
+   descend=descend,leading=leading and seq or nil}
  elseif hold and gliding and p.segment.step2 and not p.latest.stationary and t-p.segment.sampled_at<.070 then
   -- An early echo can precede the next packet by a full tick plus
   -- transport jitter. Only stretch an unfinished, moving segment once.
@@ -1015,13 +1105,15 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   -- once within 100 ms. Keep the camera handoff on the ground.
   local prev=p.segment
   if prev.walk and not p.latest.stationary and t-prev.sampled_at<.075 and
-     not prev.leading and not prev.descend and not p.step_readback and
+     not prev.leading and (not prev.descend or math.abs(prev.from.z-target.z)<=.085) and not p.step_readback and
      not (p.pending_view and p.pending_view.before_step) then
-   local at=math.max(p.last_clock,t-.016)
+   -- Count the elapsed part of a slow frame only once. The rest
+   -- of a 50 ms tick can cushion the next accepted step.
+   local at=math.max(p.last_clock,t-(prev.step2 and 1/30 or .016))
    local left=prev.duration-(at-prev.started)
    local horizon=math.min(.066,prev.sampled_at+SMOOTH-at)
    if left>.002 and left<horizon then
-    prev.from=copy(p.last_owned);prev.started=at;prev.duration=math.min(horizon,left+.04)
+    prev.from=copy(p.last_owned);prev.started=at;prev.duration=math.min(horizon,left+math.min(.04,.05-(t-at)))
    end
   end
   if not falling then

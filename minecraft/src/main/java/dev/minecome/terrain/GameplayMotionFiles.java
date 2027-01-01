@@ -31,7 +31,11 @@ final class GameplayMotionFiles {
     private volatile String failure;
     private volatile GameplayTerrainBinding.Position checkpoint;
     private Thread worker;private long writes;
-    private volatile long strideWakes;
+    private volatile long strideWakes,pressAt;
+    // Only the I/O worker touches the optional kernel event. A lost or
+    // late notification leaves all normal polling and commits unchanged.
+    void startPending(long now){pressAt=now;LockSupport.unpark(worker);}
+    private static final long PRESS_NS=12_000_000L;
     GameplayMotionFiles(Path root,Path directory,GameplayTerrainBinding binding,String run)throws IOException{
         if(!run.matches("[0-9a-f]{32}"))throw new IOException("Invalid gameplay run");
         runId=run;
@@ -73,6 +77,8 @@ final class GameplayMotionFiles {
         try(var wake=new GameplayHostWake(runId,true);
             var channel=GameplayExchange.connect(runId,GameplayExchange.Lane.POSE)){
             String published=null;
+            long seenPress=0;
+            boolean pendingStart=false;
             while(true){
                 // Observe close before draining so a close during I/O gets one final pass.
                 boolean last=closing,retry=false;
@@ -81,6 +87,11 @@ final class GameplayMotionFiles {
                     wake.connect();
                     if(!write(directory.resolve("gameplay-movement-ready.json"),signal))
                         retry=ready.compareAndSet(null,signal);
+                }
+                long edge=pressAt,age=System.nanoTime()-edge;
+                if(edge!=seenPress){
+                    seenPress=edge;
+                    if(channel!=null&&age>=0&&age<PRESS_NS)pendingStart=channel.startPending(true);
                 }
                 Pending pending=latest.getAndSet(null);
                 if(pending!=null){
@@ -101,16 +112,22 @@ final class GameplayMotionFiles {
                         retry|=latest.updateAndGet(newer->Pending.combine(pending,newer))==pending;
                     }
                 }
+                if(pendingStart&&(last||pending!=null&&pending.wake()||System.nanoTime()-seenPress>=PRESS_NS)){
+                    channel.startPending(false);
+                    pendingStart=false;
+                }
                 if(last){
                     if(retry)throw new IOException("Last gameplay pose could not be committed");
                     if(checkpoint!=null)binding.checkpoint(checkpoint);
                     if(published!=null&&!write(pose,published))throw new IOException("Last gameplay pose could not be archived");
                     break;
                 }
-                // A signal between the empty check and park leaves a permit. Bursts
-                // coalesce without queuing wakes or making game threads wait for I/O.
-                if(!closing&&(retry||(latest.get()==null&&ready.get()==null)))
-                    LockSupport.parkNanos(this,retry?10_000_000L:100_000_000L);
+                // A signal between the empty check and park leaves a permit.
+                if(!closing&&seenPress==pressAt&&(retry||(latest.get()==null&&ready.get()==null))){
+                    long wait=retry?10_000_000L:100_000_000L;
+                    if(pendingStart)wait=Math.min(wait,PRESS_NS-(System.nanoTime()-seenPress));
+                    if(wait>0)LockSupport.parkNanos(this,wait);
+                }
                 if(Thread.interrupted())throw new InterruptedException();
             }
         }catch(Exception e){failure=e.toString();}finally{

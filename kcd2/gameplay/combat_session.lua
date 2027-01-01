@@ -137,7 +137,7 @@ local function actor(e)
  if not finite(hp) or not finite(maximum) or maximum<=0 or maximum>1000000 or hp<0 or hp>maximum or type(dead)~='boolean' or not integer(raw,1,9007199254740991) or soul_id==nil or not vector(lo) or not vector(hi) then return nil end
  local width=math.max(hi.x-lo.x,hi.y-lo.y);local height=hi.z-lo.z
  if width<.05 or width>4 or hi.x<=lo.x or hi.y<=lo.y or height<.05 or height>5 then return nil end
- return {entity=e,id=e.id,soul=e.soul,soul_id=soul_id,raw=raw,lo=copy(lo),hi=copy(hi),x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2,z=lo.z,width=width,height=height,health=hp,max_health=maximum,alive=not dead and hp>0}
+ return {entity=e,id=e.id,soul=e.soul,soul_id=soul_id,raw=raw,lo=copy(lo),hi=copy(hi),x=(lo.x+hi.x)/2,y=(lo.y+hi.y)/2,z=lo.z,width=width,height=height,health=hp,max_health=maximum,dead=dead,alive=not dead and hp>0}
 end
 local function same(a,b)return a and b and a.entity==b.entity and a.id==b.id and a.soul==b.soul and a.soul_id==b.soul_id and a.raw==b.raw end
 local function matching_box(old,current,margin)
@@ -151,6 +151,47 @@ local function current_actor(old,allow_dead)
  local ok,entity=pcall(System.GetEntity,old.id)
  if not ok or entity~=old.entity then return nil end
  local current=actor(entity);return same(old,current) and (current.alive or allow_dead) and current or nil
+end
+-- A walking SetWorldPos can briefly give the native actor physical
+-- velocity over a ragdoll without moving its feet or causing injury.
+-- Require the real (often asymmetric) box, not the square proxy sent
+-- to Minecraft. Never infer contact just from a token or a nearby NPC.
+local function touches_floor_actor(a,feet)
+ return a and a.dead and a.health==0 and a.height<=1.1 and
+  a.lo.z<=feet.z+.25 and a.hi.z>=feet.z-.12 and
+  feet.x+.30>=a.lo.x and feet.x-.30<=a.hi.x and
+  feet.y+.30>=a.lo.y and feet.y-.30<=a.hi.y
+end
+function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
+ local p=state.active
+ if not p or p.run~=run or not m or not MineCome._gameplay_movement or MineCome._gameplay_movement.active~=m or
+    m.run~=run or m.entity~=p.player or m.id~=p.player_id or m.terminal or m.stopping or m.lifecycle or
+    not m.allow_perspective or not m.flight or not m.body_hidden or not vector(feet) or not vector(velocity) or
+    velocity.x^2+velocity.y^2>9 or math.abs(velocity.z)>3 or distance(feet,m.last_owned)>.05 then return false end
+ local a,b=m.latest,m.segment
+ if not a or not b or a.seq~=m.sequence or a.first or a.falling or a.gliding or a.riptide or a.minecart or a.boat or a.horse or
+    not b.walk or b.walk<=.02 or b.walk>.32 or math.abs(a.target.z-feet.z)>.12 or m.writes<1 then return false end
+ local sample=p.samples[p.sequence]
+ local t=valid(p)
+ if not t or not sample or t<sample.time or t-sample.time>.15 or t<b.sampled_at or t-b.sampled_at>.12 then return false end
+ local contact=m.body_contact
+ if contact and (t<contact.at or t-contact.at>.45) then return false end
+ for id,old in pairs(sample.actors) do
+  if (not contact or id==contact.id) and touches_floor_actor(old,feet) then
+   local current=current_actor(old,true)
+   -- Ragdoll limbs can move substantially within one sample. Require
+   -- overlap twice, always on the same re-resolved entity generation.
+   if touches_floor_actor(current,feet) then
+    -- Repeated callbacks cannot extend this allowance. The movement owner
+    -- retires it only after quiet movement away from the last contact.
+    if not contact then m.body_contact={at=t,id=id}end
+    m.body_contact.last=copy(feet)
+    m.contact_ticks=(m.contact_ticks or 0)+1
+    return true
+   end
+  end
+ end
+ return false
 end
 -- Minecraft owns ignition and the individual fire ticks. Keep only confirmed
 -- damaging contacts, keyed by both the original cause and actor generation.

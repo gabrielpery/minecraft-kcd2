@@ -7,6 +7,10 @@ public final class GameplayMovementKeys {
     public static final long LEASE_NS=150_000_000L;
     private static final int DIRECTIONS=15,JUMP=64;
     private int raw,held;
+    // Park only sampled levels, never queued presses or released taps.
+    private int parked;
+    private long parkedAt,parkedUntil;
+    private boolean parkedFlying;
     private final boolean tickJump;
     private final ArrayDeque<Boolean> jumpEdges=new ArrayDeque<>();
     private boolean sampledJump;
@@ -33,7 +37,7 @@ public final class GameplayMovementKeys {
         if(!movement(key)||(kind!=1&&kind!=2))throw new IllegalArgumentException("Not a movement edge");expire(now);
         int b=bit(key);
         if(kind==2){
-            raw&=~b;
+            raw&=~b;parked&=~b;
             if(tickJump&&b==JUMP&&(held&b)!=0)queueJump(false);
             held&=~b;
             if(raw==0&&allowed&&!closed&&now<until)neutral=false;
@@ -81,8 +85,39 @@ public final class GameplayMovementKeys {
         if(tickJump&&!jumpEdges.isEmpty())sampledJump=jumpEdges.removeFirst();
     }
     private int effective(){return (held|sampled)&~gap;}
-    public void suspend(){held=pending=second=sampled=gap=lastDirections=0;jumpEdges.clear();sampledJump=false;neutral=true;until=0;}
-    public void expire(long now){if((heldInput()||lastDirections!=0||!jumpEdges.isEmpty())&&(now>=until||now<until-LEASE_NS))suspend();}
+    private void clearSample(){
+        held=pending=second=sampled=gap=lastDirections=0;
+        jumpEdges.clear();sampledJump=false;
+    }
+    /** Input is still connected but this tick lacks a current camera. Clear
+     * vanilla output. A renewal cannot extend the original parked deadline. */
+    void pauseView(long now,boolean flying){
+        expire(now);
+        if(parked==0&&tickJump&&!neutral&&!closed&&now<until&&now>=until-LEASE_NS){
+            int levels=lastDirections;
+            if(flying&&sampledJump&&jumpEdges.isEmpty())levels|=JUMP;
+            // Shift and Ctrl can be held with an already sampled direction.
+            if((held&levels)!=0||flying)levels|=16|32;
+            parked=raw&held&levels&~(pending|second|gap);
+            parkedAt=now;parkedUntil=until;parkedFlying=flying;
+        }
+        clearSample();
+    }
+    /** Called only on a fresh camera and matching live server observation. */
+    int resumeView(long now,boolean ordinary,boolean flying){
+        if(parked==0)return 0;
+        expire(now);
+        int resume=ordinary&&parkedFlying==flying&&!closed&&!neutral&&now<until?parked&raw:0;
+        parked=0;held|=resume;
+        if((resume&JUMP)!=0)sampledJump=true;
+        return resume;
+    }
+    static boolean resumed(int mask,int key){return (mask&bit(key))!=0;}
+    public void suspend(){clearSample();parked=0;neutral=true;until=0;}
+    public void expire(long now){
+        if(parked!=0&&(now>=parkedUntil||now<parkedAt))parked=0;
+        if((heldInput()||lastDirections!=0||!jumpEdges.isEmpty())&&(now>=until||now<until-LEASE_NS))suspend();
+    }
     public boolean down(int key,long now){expire(now);return tickJump&&key==0x20?sampledJump:(effective()&bit(key))!=0;}
     public boolean neutral(long now){expire(now);return effective()==0&&!sampledJump;}
     /** Diagnostic only; observing a held edge must not renew or expire its lease. */

@@ -5,6 +5,7 @@ param([switch]$MeasureWaits)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'GameplayCourtyard.ps1')
+. (Join-Path $PSScriptRoot 'GameplayFrameSample.ps1')
 if(-not ('MineCome.Tests.DelayedGameplayLog' -as [type])){Add-Type -TypeDefinition @'
 using System;using System.IO;using System.Threading.Tasks;using System.Collections.Concurrent;
 using System.IO.MemoryMappedFiles;using System.Threading;using System.Text;
@@ -96,6 +97,79 @@ try{
         $walk.timing.view_interval_ms.count -eq 99 -and $walk.timing.view_interval_ms.max -eq 20 -and
         $walk.timing.request_to_view_ms.p50 -eq 13) 'Walk timing included out-of-window requests.'
     Require (!$tracker.Walk(20,42000) -and !$tracker.Walk(40020,100001)) 'An incomplete window was reported as a full walk.'
+    $idleStep=[MineCome.Probes.GameplayStepCadence]::new()
+    $idleStep.Dispatched(0)
+    [void]$idleStep.Pair(0,0,1,2,3,$true)
+    [void]$idleStep.Pair(50,50,1,2,3,$true)
+    Require (!$idleStep.Resting) 'A single short pause was mistaken for ordinary rest.'
+    [void]$idleStep.Pair(100,100,1,2,3,$true)
+    Require $idleStep.Resting 'Steady grounded rest was not recognized.'
+    $slowStep=[MineCome.Probes.GameplayStepCadence]::new()
+    foreach($n in 0,1,2){[void]$slowStep.Pair(($n*50),($n*50),0,1,2,$true)}
+    $slowStep.Dispatched(110)
+    [void]$slowStep.AfterView(137,1,0,0,1,26)
+    Require (!$slowStep.IdleMilliseconds(137)) 'One long call cannot establish a slow camera.'
+    $slowStep.Dispatched(143)
+    [void]$slowStep.AfterView(170,1,0,0,1.033,26)
+    Require ($slowStep.IdleMilliseconds(170) -in 23,24 -and !$slowStep.IdleMilliseconds(169) -and
+        !$slowStep.IdleMilliseconds(194)) 'Slow camera did not bound the next interruptible wait.'
+    $slowStep.Dispatched(189)
+    [void]$slowStep.AfterView(203,1,0,0,1.066,13)
+    Require ($slowStep.IdleMilliseconds(204) -in 22,23) 'Shorter HTTP wait lost stable native timing.'
+    $slowStep.Dispatched(222)
+    [void]$slowStep.AfterView(233,0,1,0,1.096,10)
+    Require (!$slowStep.IdleMilliseconds(233)) 'A turn did not release the slow-frame wait.'
+    $slowStep.Dispatched(240)
+    [void]$slowStep.AfterView(265,0,1,0,1.128,23)
+    $slowStep.Dispatched(272)
+    [void]$slowStep.AfterView(298,0,1,0,1.161,25)
+    Require ($slowStep.IdleMilliseconds(298) -gt 0) 'Steady replies after a turn never resumed the wait.'
+    [void]$slowStep.Pair(300,150,.2,1,2,$true)
+    Require (!$slowStep.IdleMilliseconds(300)) 'A moving pose inherited an idle wait.'
+    $paced=[MineCome.Probes.GameplayStepCadence]::new()
+    foreach($n in 0,1,2){[void]$paced.Pair(($n*50),($n*50),0,1,2,$true)}
+    foreach($i in 0,1,2){
+        $at=110+22*$i
+        $paced.Dispatched($at)
+        Require ($paced.AfterView(($at+8),1,0,0,(1+.022*$i),7) -eq 20) 'Rest changed the dispatch budget.'
+        if($i -lt 2){Require (!$paced.IdleMilliseconds(($at+8))) 'A single interval scheduled a wait.'}
+    }
+    Require ($paced.IdleMilliseconds(162) -in 15,16 -and !$paced.IdleMilliseconds(178)) 'Two stable intervals did not yield a bounded wait.'
+    $paced.Dispatched(176)
+    [void]$paced.AfterView(184,0,1,0,1.066,7)
+    Require (!$paced.IdleMilliseconds(184)) 'An active turn inherited an idle frame.'
+    $quick=[MineCome.Probes.GameplayStepCadence]::new()
+    foreach($n in 0,1,2){[void]$quick.Pair(($n*50),($n*50),0,1,2,$true)}
+    foreach($i in 0..2){
+        $at=110+20*$i
+        $quick.Dispatched($at)
+        [void]$quick.AfterView(($at+9-$i),1,0,0,(1+.019*$i),(8-$i))
+    }
+    Require ($quick.IdleMilliseconds(157) -in 12,13 -and !$quick.IdleMilliseconds(170)) 'Two 19 ms samples missed their interruptible phase.'
+    $quick.Dispatched(171)
+    [void]$quick.AfterView(174,1,0,0,1.053,2)
+    Require (!$quick.IdleMilliseconds(174)) 'A single short frame set an invalid idle phase.'
+    $passed+=2
+    $passed+=7
+    $passed+=2
+    foreach($case in @(@(1.033,28,0),@(1.033,28,3),@(1.01,28,25),@(1.050,28,25),@(1.033,48,25),@([double]::NaN,28,25))){
+        $slowStep=[MineCome.Probes.GameplayStepCadence]::new()
+        foreach($n in 0,1,2){[void]$slowStep.Pair(($n*50),($n*50),0,1,2,$true)}
+        $slowStep.Dispatched(110)
+        [void]$slowStep.AfterView(137,1,0,0,1,26)
+        $slowStep.Dispatched(143)
+        [void]$slowStep.AfterView((143+$case[1]),1,0,0,$case[0],$case[2])
+        Require (!$slowStep.IdleMilliseconds((143+$case[1]))) 'Unstable clock or worker stall reserved bridge time.'
+    }
+    $passed+=10
+    $idleStep.Dispatched(101)
+    [void]$idleStep.AfterView(105,1,0,0)
+    $idleStep.Dispatched(121)
+    [void]$idleStep.AfterView(126,0,1,0)
+    Require (!$idleStep.Resting) 'Active camera turn yielded to a press.'
+    [void]$idleStep.Pair(150,150,1.2,2,3,$true)
+    Require (!$idleStep.Resting) 'Movement did not clear rest.'
+    $passed+=4
     # A view can only advance after real dispatch slack and a confirmed
     # first step. Phase offsets in ticks and on the wire are independent.
     $cadence=[MineCome.Probes.GameplayStepCadence]::new()
@@ -266,6 +340,27 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         $timingPose.capture_to_batch_ms.count -eq 5 -and $timingPose.capture_to_batch_ms.p50 -eq 4 -and
         $timingPose.first_step_to_batch_ms.count -eq 1 -and $timingPose.first_step_to_batch_ms.max -eq 9) 'Pose timing counted repeated movement, a duplicate or clock skew incorrectly.'
     $passed++
+    Require ($null -eq $timingPose.first_steps[0].target_foreground) 'An ordinary host must not query focus.'
+    $focused=[MineCome.Probes.GameplayCameraTiming]::new(19,[Func[int,bool]]{param($target) $target -eq 19})
+    $lost=[MineCome.Probes.GameplayCameraTiming]::new(19,[Func[int,bool]]{param($target) $false})
+    $unknown=[MineCome.Probes.GameplayCameraTiming]::new(19,[Func[int,bool]]{param($target) throw 'unavailable'})
+    foreach($sample in $focused,$lost,$unknown){
+        $sample.AddPose(1,2,3,5,3)
+        $sample.AddPose(112,113,114,5,4)
+    }
+    $yes=$focused.Pose().first_steps[0];$no=$lost.Pose().first_steps[0];$missing=$unknown.Pose().first_steps[0]
+    Require ($yes.target_foreground -eq $true -and $no.target_foreground -is [bool] -and !$no.target_foreground -and
+        $null -eq $missing.target_foreground) 'Foreground measurement must distinguish unavailable data from an inactive game.'
+    $rows=@(foreach($item in @(@($yes,35000),@($no,90000),@($yes,25000),@($no,72000),@($no,88000),
+                               @($missing,1000),@([pscustomobject]@{},2000),@([pscustomobject]@{target_foreground='false'},3000))){
+        [pscustomobject]@{step=$item[0];edge=[pscustomobject]@{camera_return_us=$item[1]}}
+    })
+    $groups=@(Measure-GameplayStartFocus $rows)
+    Require ($groups.Count -eq 2 -and
+        $groups[0] -ceq 'KCD_START_FOCUS foreground=True count=2 camera_median_ms=30 camera_p95_ms=35' -and
+        $groups[1] -ceq 'KCD_START_FOCUS foreground=False count=3 camera_median_ms=88 camera_p95_ms=90') 'Focus buckets mixed or included unknown starts.'
+    Require (@(Measure-GameplayStartFocus $rows[5..7]).Count -eq 0) 'Older evidence should still verify without a focus label.'
+    $passed+=4
     $trace=[MineCome.Probes.GameplayCameraTiming]::new()
     $reply=@{pose_seq=1L;sampled_engine_seconds=.125;camera=@{x=12.25;y=7L}}
     for($i=1;$i -le 3;$i++){$trace.Observe($i,20*$i,20*$i+3,20*$i+2,20*$i+4,20*$i+4,20*$i+5,$reply)}
@@ -323,6 +418,24 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
             }finally{$camera.Dispose()}
         }finally{if($writer){$writer.Dispose()};$wake.Dispose();$cts.Dispose()}
         Refuses {[Threading.EventWaitHandle]::OpenExisting($name)}
+        $press=[Threading.AutoResetEvent]::new($true)
+        $stopPress=[Threading.CancellationTokenSource]::new()
+        $waiter=[MineCome.Probes.GameplayPoseSignal]::new($signalRun,$stopPress.Token.WaitHandle)
+        $first=[Threading.EventWaitHandle]::OpenExisting($name)
+        try{
+            Require (!$waiter.TryRecheck(1,$press,$false) -and $press.WaitOne(0)) 'Moving input yielded a camera.'
+            [void]$first.Set()
+            Require ($waiter.TryRecheck(2,$press,$true)) 'First accepted pose lost precedence over an intent.'
+            [void]$press.Set()
+            $held=$waiter.TryRecheck(3,$press,$true)
+            if($held){
+                Require (!$waiter.TryRecheck(3,$press,$true) -and !$press.WaitOne(0) -and
+                    $waiter.Counters().anticipated -eq 1 -and !$waiter.Counters().joinedStarts) 'Empty press rechecked twice or created a step.'
+            }else{Require ($press.WaitOne(0)) 'Missing high-resolution clock consumed a press.'}
+            $stopPress.Cancel();[void]$press.Set()
+            Require (!$waiter.TryRecheck(4,$press,$true) -and $press.WaitOne(0)) 'Canceled work consumed the pending press.'
+            $passed+=4
+        }finally{$first.Dispose();$waiter.Dispose();$press.Dispose();$stopPress.Dispose()}
         $passed+=7
         $cad=[MineCome.Probes.GameplayPoseSignal]
         Require ($cad::WalkFits(10,20) -and !$cad::WalkFits(10.001,20) -and
@@ -616,6 +729,21 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
         Write-Pose $v
         Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}
         $passed++
+    }
+    $v=Copy-WorldPose;$v.perspective_request=0;$v.eyeHeight=1.62;$v.gliding=$false;$v.terrain_rise=$true;Write-Pose $v
+    $rise=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+    Require ((ConvertTo-GameplayMovementPoseCommand $identity.Run $rise $true).EndsWith(',1.62,false,nil,nil,nil,nil,nil,nil,true)')) 'Terrain rise shifted pose arguments.'
+    Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run $rise $true $true}
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $false}
+    $passed+=3
+    foreach($change in @(@{terrain_rise=$false},@{terrain_rise='true'},@{terrain_rise=$null},@{grounded_start=$true},
+                           @{riptide=$true},@{boat=$true},@{falling=$true},@{gliding=$true;eyeHeight=.4},@{lifecycle='dead';respawn_epoch=1})){
+        $bad=$v.Clone()
+        foreach($key in $change.Keys){$bad[$key]=$change[$key]}
+        Write-Pose $bad
+        Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}
+        Refuses {ConvertTo-GameplayMovementPoseCommand $identity.Run ([pscustomobject]$bad) $true}
+        $passed+=2
     }
     $v=Copy-WorldPose;$v.eyeHeight=1.62;$v.falling=$true;$v.gliding=$false;Write-Pose $v
     $fall=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
@@ -1029,6 +1157,15 @@ $script:originalPoseRead=${function:Read-GameplayMovementPose}
 $script:originalViewRead=${function:Read-GameplayViewReply}
 $script:strideRequest=$null
 function Read-GameplayViewReply {
+    if($Context.FixtureFault -like 'direct_cold*' -and $pendingViewRequest -and
+       $pendingViewRequest.Sequence -eq 1 -and !$Shared.ContainsKey('SlowFirstParse')){
+        # The game has already written the answer. Stall the host reader
+        # without changing the request clock or its original deadline.
+        $reply=& $script:originalViewRead @args
+        $Shared['SlowFirstParse']=$true
+        [Threading.Thread]::Sleep(335)
+        return $reply
+    }
     if($Context.FixtureFault -eq 'direct_stride' -and $pendingViewRequest -and
        $pendingViewRequest.Sequence -eq 2 -and !$script:strideRequest){
         # The pose was committed at the end of the HTTP exchange. Signal
@@ -1043,6 +1180,7 @@ function Read-GameplayViewReply {
 }
 $script:queuedView=''
 function Read-GameplayMovementPose {
+    if($WorldBlocks -and $Context.FixtureFault -like 'direct_cold*' -and !$viewSequence){return}
     if($WorldBlocks -and $Context.FixtureFault -eq 'direct' -and $viewTiming.DirectReplies){
         if($pendingViewRequest){throw 'Direct dispatch bypassed the pose batch.'}
         $paired=Read-GameplayAimSnapshot $ViewFile
@@ -1328,6 +1466,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $r.eye=@{x=1.;y=2.;z=4.62};$r.aim_direction=@{x=1.;y=0.;z=0.}
             $r.camera=@{x=1.;y=-1.;z=4.62};$r.camera_forward=@{x=0.;y=-1.;z=0.};$r.camera_up=@{x=0.;y=0.;z=1.}
             $r.perspective=$Context.FixturePerspective;$r.fov=1.2
+            if($Context.FixtureFault -like 'direct_cold*' -and $r.seq -eq 1){
+                $r.pose_seq=0;$r.applied_seq=0;$r.writes=0
+                if($Context.FixtureFault -eq 'direct_cold_motion'){$r.pose_seq=1}
+            }
             if($Context.FixtureFault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
                 $r.pose_seq=if($body -match "GameplayMovementPose\('[a-f0-9]+',(\d+),"){[long]$Matches[1]}else{$sequence}
                 $r.applied_seq=0
@@ -1355,7 +1497,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($script:fixtureUnterminated){$script:fixtureBufferedSequence=$r.seq}
         $ending=if($script:fixtureUnterminated){''}else{"`n"}
         $line='[MineComeGameplayMovement] '+($r|ConvertTo-Json -Depth 5 -Compress)+$ending
-        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_memory','direct_start','direct_stride','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
+        if($WorldBlocks -and $Context.FixtureFault -in @('direct','direct_cold','direct_cold_motion','direct_cold_late','direct_memory','direct_start','direct_stride','direct_cancel','direct_fallback','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry') -and $r.event -eq 'view' -and
            ($Context.FixtureFault -ne 'direct_fallback' -or $r.seq -eq 1)){
             $encoded=[Security.SecurityElement]::Escape(($r|ConvertTo-Json -Depth 5 -Compress))
             if($Context.FixtureFault -eq 'direct' -and $r.seq -eq 1){Start-Sleep -Milliseconds 30}
@@ -1368,6 +1510,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 $Shared['FixtureTimerSample']=$true
                 [MineCome.Tests.DelayedGameplayLog]::Replace($directReply,'<Data sample="'+$encoded+'" />',9)
             }else{[IO.File]::WriteAllText($directReply,'<Data sample="'+$encoded+'" />')}
+            if($Context.FixtureFault -eq 'direct_cold_late' -and $r.seq -eq 1){
+                [IO.File]::SetLastWriteTimeUtc($directReply,[DateTimeOffset]::FromUnixTimeMilliseconds($wire.RequestedUtc+290).UtcDateTime)
+            }
         }elseif($WorldBlocks -and $Context.FixtureFault -eq 'assembly' -and $r.event -eq 'view'){
             Start-Sleep -Milliseconds 25
             if($r.seq -eq 1){[IO.File]::AppendAllText($Context.GameLog,$line)}
@@ -1442,6 +1587,23 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     if($WorldBlocks -and $r.event -eq 'view' -and (($r.seq -eq 2 -and $Context.FixtureFault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')) -or
         ($r.seq -eq 3 -and $Context.FixtureFault -eq 'direct_repeat'))){
         $Shared['ExpectedTimeout']=$true
+        if($Context.ReceiptDelay){
+            # A request executed on time while the worker was descheduled.
+            # Produce the next validated file only in the recovery cases.
+            if($Context.ReceiptDelay -eq 'late_file'){
+                [IO.File]::SetLastWriteTimeUtc($directReply,[DateTimeOffset]::FromUnixTimeMilliseconds($wire.RequestedUtc+151).UtcDateTime)
+            }
+            [Threading.Thread]::Sleep(270)
+            if($Context.ReceiptDelay -ne 'no_pose'){
+                $next=$pose.PSObject.Copy()
+                $next.seq=++$script:fixtureSequence
+                $next.source_ms+=10
+                $next.utc_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if($Context.ReceiptDelay -eq 'old_pose'){$next.utc_ms-=120}
+                [IO.File]::WriteAllText($PoseFile,($next|ConvertTo-Json -Depth 5 -Compress))
+                $Shared['RecoverySequence']=$next.seq
+            }
+        }
         throw [TimeoutException]::new('Official tools request exceeded its absolute timeout',[OperationCanceledException]::new())
     }
     if($delayHttp){
@@ -1554,6 +1716,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
     foreach($case in @(@{Perspective=0;Fault=''},@{Perspective=1;Fault=''},@{Perspective=2;Fault=''},
         @{Perspective=2;Fault='';Wall=$true},@{Perspective=1;Fault='';Memory=$true;Wall=$true},
         @{Perspective=2;Fault='direct_memory';Memory=$true;Wall=$true},
+        @{Perspective=0;Fault='direct_cold';Memory=$true},@{Perspective=0;Fault='direct_cold_motion'},@{Perspective=0;Fault='direct_cold_late'},
         @{Perspective=0;Fault='travel';Memory=$true},@{Perspective=0;Fault='travel_gap'},@{Perspective=0;Fault='riptide_depart'},
         @{Perspective=0;Fault='mounted_depart';Passenger='minecart'},@{Perspective=0;Fault='direct_fallback';Passenger='minecart'},
         @{Perspective=0;Fault='direct_memory';Memory=$true;Passenger='minecart'},
@@ -1588,6 +1751,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='direct_failed_http';Memory=$true},
         @{Perspective=1;Fault='direct_timeout'},@{Perspective=1;Fault='direct_mismatch'},@{Perspective=1;Fault='direct_repeat'},
         @{Perspective=1;Fault='direct_pose_expiry'},
+        @{Perspective=1;Fault='direct_timeout';Delay='current'},@{Perspective=1;Fault='direct_timeout';Delay='no_pose'},
+        @{Perspective=1;Fault='direct_timeout';Delay='old_pose'},@{Perspective=1;Fault='direct_timeout';Delay='late_file'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
         @{Perspective=1;Fault='mode_type'},@{Perspective=1;Fault='active_type'},
         @{Perspective=1;Fault='basis_type'},@{Perspective=1;Fault='sequence_type'},
@@ -1606,7 +1771,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             [IO.File]::Delete((Join-Path $directory 'host-projectiles.json'))
             [IO.File]::Delete((Join-Path $channel 'projectile-reply.xml'))
         }
-        if($case.ContainsKey('DirectProjectile') -or $case.Fault -in @('direct','direct_memory','direct_start','direct_stride','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
+        if($case.ContainsKey('DirectProjectile') -or $case.Fault -in @('direct','direct_cold','direct_cold_motion','direct_cold_late','direct_memory','direct_start','direct_stride','direct_fallback','direct_cancel','direct_failed_http','direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             [IO.File]::Delete($reply)
             $identity|Add-Member -NotePropertyName CameraDirectory -NotePropertyValue $channel -Force
         }else{$identity.PSObject.Properties.Remove('CameraDirectory')}
@@ -1634,7 +1799,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             $identity|Add-Member -NotePropertyName RespawnCoverage -NotePropertyValue @($tile) -Force
         }
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
-        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;SoloStart=$case.ContainsKey('SoloStart');LateStart=$case.ContainsKey('LateStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
+        $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;ReceiptDelay=[string]$case['Delay'];SoloStart=$case.ContainsKey('SoloStart');LateStart=$case.ContainsKey('LateStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
@@ -1665,6 +1830,9 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($context.StrideLog -and !$pipeline.Streams.Error.Count -and $shared['Snapshot'].Failure -ceq 'Native gameplay request rejected: fixture_stride'){$injected=$true}
         if($shared.ContainsKey('ExpectedTimeout') -and !$pipeline.Streams.Error.Count -and
            $case.Fault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){$injected=$true}
+        if($case.Fault -in @('direct_cold_motion','direct_cold_late') -and !$pipeline.Streams.Error.Count){
+            $injected=$shared['Snapshot'].Failure -ceq 'Native gameplay camera acknowledgement expired.'
+        }
         Require (!$pipeline.HadErrors -or $injected) ("WorldBlocks worker errors ($($case.Perspective), $($case.Fault), $cameraFault): "+($pipeline.Streams.Error|Out-String)+$shared['Snapshot'].Failure)
         [MineCome.Tests.DelayedGameplayLog]::Drain()
         $s=$shared['Snapshot'];Require ($s.Stopped -and $null -ne $s.Terminal) 'WorldBlocks did not return native cleanup acknowledgement.'
@@ -1696,7 +1864,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                 !$stats.busy -and !$stats.stale -and ![IO.File]::Exists($poseFile)) "Memory exchange failed ($($case.Fault)): $($s.Failure)"
             $last=Read-GameplayAimSnapshot $aimFile
             $captured=ConvertFrom-Json -InputObject ([MineCome.Probes.GameplayExchange]::InspectAim($identity.Run))
-            Require ($stats.published -eq $last.seq -and $last.seq -eq $captured.seq -and
+            Require ($stats.published -eq ($last.seq-[int]($case.Fault -eq 'direct_cold')) -and $last.seq -eq $captured.seq -and
                 $captured.utc_ms -eq $last.utc_ms) 'Final camera archive differs from accepted pair.'
             if($case.Fault -eq 'direct_memory'){
                 Require ($shared.ContainsKey('ForcedUnpaired') -and $shared.ContainsKey('UnpairedCommand') -and
@@ -1728,6 +1896,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         Require ($s.MaxRequestPathLength -eq $longest) 'Request length differs from the largest transmitted URL.'
         Require ($commands -ccontains $s.LastDispatch.Command -and !$s.LastDispatch.Command.Contains('GameplayMovementStop(')) 'Last dispatch includes cleanup or an unissued command.'
         Require (@($commands|Where-Object {$_ -match "GameplayMovementBegin\('[a-f0-9]+',[^)]*,true,true\)"}).Count -eq 1) 'WorldBlocks begin did not enable flight and camera authority.'
+        if($case.Fault -in @('direct_cold_motion','direct_cold_late')){
+            Require ($shared.ContainsKey('SlowFirstParse') -and $s.Failure -ceq 'Native gameplay camera acknowledgement expired.' -and
+                !$s.ViewCount -and !$s.PoseCount -and !$s.ViewTiming.DiscardedAttach -and $s.Terminal.body_restore_dispatched -and
+                ![IO.File]::Exists($aimFile) -and ![IO.File]::Exists($viewFile)) 'Late game reply or pose received startup recovery.'
+            $pipeline.Dispose();$pipeline=$null;$runspace.Dispose();$runspace=$null;$cancel.Dispose();$cancel=$null;$passed++
+            continue
+        }
         Require (@($commands|Where-Object {$_ -match "GameplayMovementPose\('[a-f0-9]+',\d+,[0-9.]+,1,2,3,$($case.Perspective),[12],nil,nil,nil,nil,nil,1.62,false\)"}).Count -gt 0) 'WorldBlocks pose omitted its perspective request/collision generation or legacy aerial defaults.'
         Require (@($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',\d+,true\)"}).Count -gt 0) 'WorldBlocks did not request native aim.'
         Require ($s.MaxRequestPathLength -le 2000) 'Perspective request exceeded console URL bound.'
@@ -1789,7 +1964,16 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }elseif($case.Fault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             Require ($shared.ContainsKey('ExpectedTimeout') -and
                 @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',2,true\)"}).Count -eq 1) 'Missing or replayed camera command.'
-            if($case.Fault -eq 'direct_timeout'){
+            if($context.ReceiptDelay -in @('no_pose','old_pose','late_file')){
+                $reason=if($context.ReceiptDelay -eq 'late_file'){'Official tools request exceeded its absolute timeout'}else{'Missing fresh gameplay pose after a delayed camera receipt.'}
+                Require ($s.Failure -ceq $reason -and $null -eq $s.ViewTiming.LastTimeout.FreshPose -and
+                    (Read-GameplayAimSnapshot $viewFile).seq -eq 1 -and (Read-GameplayAimSnapshot $aimFile).seq -eq 1 -and
+                    @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',3,"}).Count -eq 0) "Recovered without timely receipts and fresh motion ($($context.ReceiptDelay)): $($s.Failure)"
+            }elseif($case.Fault -eq 'direct_timeout'){
+                if($context.ReceiptDelay -eq 'current'){
+                    Require ($s.ViewTiming.LastSkippedAgeMs -ge 250 -and $s.ViewTiming.LastTimeout.FileAgeMs -le 150 -and
+                        $s.ViewTiming.LastTimeout.FreshPose -eq $shared['RecoverySequence']) "Missing current pose after a late worker: $($s.Failure)"
+                }
                 Require (!$s.Failure -and $s.ViewTiming.SkippedAfterTimeout -eq 1 -and $s.ViewTiming.LastSkippedView -eq 2 -and
                     $s.ViewCount -ge 3 -and (Read-GameplayAimSnapshot $viewFile).seq -ge 4 -and
                     (Read-GameplayAimSnapshot $aimFile).seq -ge 4) "Exact timed-out receipt did not recover: $($s.Failure)"
@@ -1802,6 +1986,13 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
                     Require ($shared.ContainsKey('FixtureExpiredPose') -and $s.LastPoseSequence -lt $shared['FixtureExpiredPose']) 'The pose expired during the context check but advanced the accepted sequence.'
                 }
             }
+        }elseif($case.Fault -eq 'direct_cold'){
+            Require ($shared.ContainsKey('SlowFirstParse') -and $shared['FixtureSamples'].ContainsKey('1')) 'Missing cold camera delay.'
+            $first=$s.ViewTiming.Samples.ToArray()[0]
+            Require (!$s.Failure -and $s.ViewCount -ge 3 -and $s.PoseCount -ge 3 -and $first.Sequence -eq 2 -and
+                $first.RequestedUtcMs -eq $shared['FixtureSamples']['2'].RequestedUtc -and $first.Published -and
+                $s.ViewTiming.DiscardedAttach.AgeMs -ge 300 -and $s.ViewTiming.DiscardedAttach.FileMs -le 250 -and
+                @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',1,true\)"}).Count -eq 1) "Stale first camera leaked or was retried: $($s.Failure)"
         }elseif($case.Fault -eq 'direct_failed_http'){
             Require ($s.Failure -ceq 'simulated camera HTTP failure' -and $shared.ContainsKey('FixtureStaged') -and
                 (Read-GameplayAimSnapshot $viewFile).seq -eq 1 -and (Read-GameplayAimSnapshot $aimFile).seq -eq 1) 'Failed HTTP exposed a staged camera or lost the original error.'

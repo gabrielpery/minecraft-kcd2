@@ -102,9 +102,12 @@ public final class GameplayExchangeTests {
             boolean rejected=false;
             try{pose.writePose("ø".repeat(10241));}catch(IOException expected){rejected=true;}
             require(rejected,"pose size bound applies to encoded bytes");
+            require(!pose.startPending(true)&&!aim.startPending(true),"no hint before a live pose or on another lane");
             readers(run,root,pose,request,done);
+            require(pose.startPending(true),"announce one pending first step");
             require(pose.writePose("x".repeat(20480)),"maximum payload");
             require(api.SetEvent(request)&&api.WaitForSingleObject(done,3000)==WinBase.WAIT_OBJECT_0,"max size exchange");
+            require(pose.startPending(true)&&pose.startPending(false),"withdraw uncommitted input");
             require(aim.awaitCamera(100)&&view.awaitCamera(100),"both consumers signalled");
             require(aim.readCamera().length==4096&&view.readCamera().length==4096,"max camera payload");
             require(aim.readCamera()==null&&view.readCamera()==null&&!view.awaitCamera(1),"no replays or phantom wake");

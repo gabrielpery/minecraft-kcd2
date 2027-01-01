@@ -16,7 +16,7 @@ function New-State([int]$InitialTerrainRadius=0){
  $coverage=Read-GameplayTerrainCoverage (Join-Path $directory 'missing.json') $id $base
  [pscustomobject]@{Identity=$id;Context=@{GameHash='d'*64};Probe=@{SourceHash='e'*64};Base=$base;Tiles=$coverage.Tiles;Known=$coverage.Known;Generation=0;Digest=$coverage.Digest;
  CacheFile=(Join-Path $directory 'coverage.json');AdmissionFile=(Join-Path $directory 'admission.json');AckFile=(Join-Path $directory 'ack.json');ExpiresUtcMs=$now+86400000;BeginSent=$false;Begin=$null;Terminal=$null;Stopping=$false;Failure=$null;
- LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;GlideLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
+ LastSendUtcMs=0L;Sequence=0L;Pending=$null;LastPose=$null;TravelLine=$null;Refused=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);LastRefusal=$null;CapacityReached=$false;Captures=0L;Admissions=0L;InitialTerrainRadius=$InitialTerrainRadius;InitialCoverageComplete=($InitialTerrainRadius -eq 0)}
 }
 function Pose([int]$seq,[double]$x,[double]$z){[pscustomobject]@{seq=$seq;utc_ms=$now+50*$seq;position=@{x=120+$x;y=2040-$z;z=56}}}
 function Write-Json([string]$file,$object){[IO.File]::WriteAllText($file,($object|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))}
@@ -249,9 +249,9 @@ function Test-GlideForecast([double]$angle){
         }}
         $x=$nx;$z=$nz
     }
-    Require ($s.Known.Count -lt 48 -and $s.GlideLine) 'Excessive glide captures or missing heading.'
+    Require ($s.Known.Count -lt 48 -and $s.TravelLine) 'Excessive glide captures or missing heading.'
     $null=Find-GameplayTerrainFrontier $s (Pose 83 $x $z)
-    Require (!$s.GlideLine) 'Stale glide heading retained after landing.'
+    Require (!$s.TravelLine) 'Stale glide heading retained after landing.'
  }finally{$s.Known.Dispose()}
 }
 try{
@@ -332,14 +332,57 @@ try{
   Accept-GameplayTerrainReceipt $s $batch ($now+250);Refuses {Accept-GameplayTerrainReceipt $s $batch ($now+251)}
   Require (-not [IO.File]::Exists($s.AdmissionFile)) 'Partial terrain batch published.'
  }
+ $receipt|Add-Member -NotePropertyMembers @{floor_indices=@(2,6);floor_mask=1;extra_rays=14}
+ Refuses {Accept-GameplayTerrainReceipt $s $receipt ($now+300)}
+ $s|Add-Member -NotePropertyName SceneryRelay -NotePropertyValue $true
+ foreach($invalid in @(@{floor_mask=256},@{extra_rays=13},@{extra_rays=30},@{floor_indices=@(6,6)},@{floor_indices=@(9,1)},@{floor_indices=@(1,82)},@{floor_indices='x'})){
+  $bad=$receipt.PSObject.Copy()
+  foreach($k in $invalid.Keys){$bad.$k=$invalid[$k]}
+  Refuses {Accept-GameplayTerrainReceipt $s $bad ($now+300)}
+ }
  Accept-GameplayTerrainReceipt $s $receipt ($now+300)
  $ad=Read-GameplayTerrainJsonFile $s.AdmissionFile 131072;Require ($ad.utc_ms -eq $now+100 -and $ad.generation -eq 1 -and $ad.tile_sha256 -ceq $s.Pending.Tile.Sha256) 'Capture identity or original time changed.'
+ $floor=($ad.tile_json|ConvertFrom-Json).provenance.static_floor
+ Require ($floor.mask -eq 1 -and $floor.extra_rays -eq 14 -and ($floor.indices -join ',') -ceq '2,6') 'Lost static floor provenance.'
+ $s.PSObject.Properties.Remove('SceneryRelay')
  Require ($s.Known.Count -eq 1 -and $s.Generation -eq 0) 'Capture admitted before durable ack.'
- [void](Get-GameplayTerrainCommands $s ($now+301) (Pose 3 1.8 0));Require ($s.Sequence -eq 1) 'Second capture raced pending admission.';$passed++
+ [void](Get-GameplayTerrainCommands $s ($now+301) (Pose 6 3.2 0));Require ($s.Sequence -eq 1) 'Second capture raced pending admission.';$passed++
  $ack=[ordered]@{schema=1;kind='minecome_gameplay_terrain_ack_v1';run=$id.Run;world_id=$id.WorldId;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;target_pid=$id.Pid;target_start_filetime=$id.Start;generation=1;tx=1;tz=0;tile_sha256=$s.Pending.Tile.Sha256;status='admitted';coverage_digest=(Get-GameplayTerrainDigest $id.PatchHash @($base,$s.Pending.Tile))}
  $ack.tile_sha256='f'*64;Write-Json $s.AckFile $ack;Refuses {Read-GameplayTerrainAck $s};$ack.tile_sha256=$s.Pending.Tile.Sha256
- Write-Json $s.AckFile $ack;[void](Get-GameplayTerrainCommands $s ($now+302));Require ($s.Generation -eq 1 -and $s.Known.Count -eq 2 -and $null -eq $s.Pending) 'Matching durable ack did not advance.'
- Require (Test-GameplayTerrainPose $s (Pose 5 4 0)) 'Admitted seam remains blocked.';Read-GameplayTerrainAck $s;Require ($s.Generation -eq 1) 'Duplicate ack advanced generation.';$passed++
+ Write-Json $s.AckFile $ack
+ # Reuse the same verified tile and acknowledgement on independent indexes.
+ # Only the most recent measured motion may drive a second request.
+ foreach($case in 'stopped','turned','landed','expired','future','lifecycle'){
+  $trial=New-State
+  try{
+   $trial.BeginSent=$true;$trial.Begin=$s.Begin;$trial.Pending=$s.Pending.PSObject.Copy()
+   $trial.Sequence=1;$trial.LastSendUtcMs=$now+200;$trial.LastPose=Pose 5 2.4 0
+   $null=Find-GameplayTerrainFrontier $trial (Pose 6 3.2 0)
+   Require ($trial.TravelLine -and !$trial.TravelLine.Glide) 'Pending movement did not retain a direction.'
+   $at=$now+355;$current=$null
+   switch($case){
+    'stopped' {$null=Find-GameplayTerrainFrontier $trial (Pose 7 3.2 0)}
+    'turned' {$null=Find-GameplayTerrainFrontier $trial (Pose 7 3.2 -1)}
+    'landed' {
+     $trial.LastPose|Add-Member -NotePropertyName gliding -NotePropertyValue $true
+     $null=Find-GameplayTerrainFrontier $trial (Pose 7 3.6 0)
+    }
+    'expired' {$at=$now+401}
+    'future' {$at=$now+299}
+    'lifecycle' {$current=Pose 7 3.2 0;$current|Add-Member -NotePropertyName lifecycle -NotePropertyValue 'depart'}
+   }
+   $out=Get-GameplayTerrainCommands $trial $at $current
+   Require ($trial.Generation -eq 1 -and $trial.Known.Count -eq 2) "Lost acknowledgement on $case"
+   if($case -eq 'turned'){
+    Require ($trial.Sequence -eq 2 -and $trial.Pending.Tz -eq -1) 'Acknowledgement followed the old direction after a turn.'
+   }else{Require (!$trial.Pending -and $out -notlike '*Capture*') "Stale direction requested another tile on $case"}
+   $passed++
+  }finally{$trial.Known.Dispose()}
+ }
+ $next=Get-GameplayTerrainCommands $s ($now+302)
+ Require ($s.Generation -eq 1 -and $s.Known.Count -eq 2) 'Matching durable ack did not advance.'
+ Require ($s.Sequence -eq 2 -and $s.Pending.Tx -eq 2 -and $s.Pending.Tz -eq 0 -and $next -like '*Capture*2,2,0*') 'Wasted the acknowledgement between two fast flight updates.';$passed++
+ Require (Test-GameplayTerrainPose $s (Pose 7 4 0)) 'Admitted seam remains blocked.';Read-GameplayTerrainAck $s;Require ($s.Generation -eq 1) 'Duplicate ack advanced generation.';$passed++
  $cache=[ordered]@{schema=1;kind='minecome_gameplay_coverage_v1';world_id=$id.WorldId;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;generation=1;digest=$s.Digest;tiles=@(@{tx=1;tz=0;sha256=$s.Tiles[1].Sha256;json=$s.Tiles[1].Json})}
  Write-Json $s.CacheFile $cache;$reopen=Read-GameplayTerrainCoverage $s.CacheFile $id $base;Require ($reopen.Known.Count -eq 2 -and $reopen.Digest -ceq $s.Digest) 'Owned cache reopen differs.'
  $cache.world_id='foreign';Write-Json $s.CacheFile $cache;Refuses {Read-GameplayTerrainCoverage $s.CacheFile $id $base};$cache.world_id=$id.WorldId

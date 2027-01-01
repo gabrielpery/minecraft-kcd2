@@ -7,6 +7,8 @@ param(
  [Parameter(ParameterSetName='Live')][switch]$Circuit,
  [Parameter(ParameterSetName='Live')][switch]$MeasureStarts,
  [Parameter(ParameterSetName='Live')][switch]$MeasureStride,
+ # Extend the on-foot phase across four tile widths before takeoff.
+ [Parameter(ParameterSetName='Live')][switch]$LongWalk,
  [Parameter(ParameterSetName='Live')][switch]$Scenery,
  [Parameter(ParameterSetName='Live')][switch]$FileBridge,
  [Parameter(ParameterSetName='Live')][ValidateRange(-45,45)][int]$RouteDegrees=0,
@@ -23,6 +25,7 @@ if($PSVersionTable.PSVersion.Major -lt 7){
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($CommandTravel -and $Circuit){throw 'CommandTravel and Circuit require separate exploration runs.'}
+if($LongWalk){$MeasureStride=$true}
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'GameplayMovementHost.ps1')
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
@@ -143,6 +146,9 @@ function Test-MineComeTravelView($Probe,[string]$Directory,[string]$Run){
  # Exercise the native actor limits. No desktop mouse or direct camera override.
  if($MeasureStride){
     Set-Content -LiteralPath (Join-Path $Directory 'travel-stride.request') -Value $Run -Encoding utf8NoBOM -NoNewline
+    if($LongWalk){
+       Set-Content -LiteralPath (Join-Path $Directory 'travel-long-walk.request') -Value $Run -Encoding utf8NoBOM -NoNewline
+    }
  }
  if($MeasureStarts){
     Set-Content -LiteralPath (Join-Path $Directory 'travel-timing.request') -Value $Run -Encoding utf8NoBOM -NoNewline
@@ -289,9 +295,18 @@ if($f.run -cne $s.run -or $f.kind -cne 'minecome_exploration_check_v1' -or $f.re
    $m.world_id -cne $s.world_id -or $m.server_walk -lt $f.target_m-2 -or !$m.cleanup_complete -or $m.failure -or
    !$m.terrain_cells_valid -or $m.terrain_failure -or !$m.resume_checkpoint_present -or $m.resume_checkpoint.falling -or $m.resume_checkpoint.gliding -or
    $m.max_server_altitude -lt 26 -or $m.terrain_tiles -lt [math]::Floor($f.target_m/8)){throw 'Vanilla movement, controls, terrain or flight proof incomplete.'}
-if($MeasureStride -or $f.PSObject.Properties['measured_stride']){
+$walkRequest=Join-Path $saved 'travel-long-walk.request'
+$longRequested=Test-Path -LiteralPath $walkRequest -PathType Leaf
+if(($live -and $LongWalk.IsPresent -ne $longRequested) -or
+   $longRequested -ne [bool]$f.PSObject.Properties['long_walk'] -or
+   ($longRequested -and ((Get-Item -LiteralPath $walkRequest).Length -ne 32 -or
+     [IO.File]::ReadAllText($walkRequest) -cne $s.run -or
+     $f.long_walk -isnot [bool] -or !$f.long_walk -or $f.walk_m -lt 32))){
+   throw 'Missing or mismatched long walk evidence.'
+}
+if($MeasureStride -or $longRequested -or $f.PSObject.Properties['measured_stride']){
     if(!$f.measured_stride -or $f.walk_m -lt 5){throw 'Sustained vanilla walk not observed.'}
-    Measure-GameplayFramePacing $saved $s.run $false
+    Measure-GameplayFramePacing $saved $s.run $false -LongWalk:$longRequested
 }
 if($f.PSObject.Properties['landing_verified']){
     if(!$f.landing_verified -or $m.resume_checkpoint.flying -or $m.server_flying -or $m.max_server_altitude -lt 76 -or
@@ -390,6 +405,7 @@ if($extended){
         })
         $count=$joined.Count
         if($count){
+            Measure-GameplayStartFocus $joined
             # Keep the slowest complete pulse together. Whole-run maxima
             # often come from unrelated frames. Wall-clock joins below
             # are diagnostics only, never a deadline or a pass criterion.

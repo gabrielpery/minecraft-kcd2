@@ -1,4 +1,154 @@
-# MineCome progress — 2026-12-30
+# MineCome progress — 2027-01-01
+
+## Walking and terrain
+
+### Play session and terrain
+
+The 30 December Play session stopped on a native velocity check. The
+feet matched the last write, but KCD2 reported 1.02 m/s sideways
+near a fallen NPC. Minecraft saved and exited cleanly. A disposable
+KCD2 world reproduced the rejection. Two passes of 83 poses each
+then completed and restored control. The original save stayed closed.
+
+The new contact check requires a recent owned walk, full health and
+both sampled and current bounds of the same dead actor. It expires
+within 450 ms. It cannot authorize a new position or an attack.
+
+Seven missing terrain tiles behind repeated prompts were holes in the
+terrain mask. With scenery enabled, the sampler can use a single static
+floor hit at the exact missing point near the median height of nearby
+ground. Unverified gaps still block travel. Brief waits are quiet.
+The next tile can start as soon as its predecessor is acknowledged.
+KCD2 captured all seven tiles and one control. Java reopened all 499 tiles
+using a copy of the 491-tile index. It verified 512 cell centres and 168 seam
+crossings. Of these, 120 approached the missing tiles from previously
+known terrain. The same walking, Creative and Elytra checks now admit
+all 120 approaches and still block all 88 tested unknown crossings.
+
+### Movement timing
+
+A slow run had 108.4 ms median camera return across its first 30
+starts. Minecraft moved in 5.6 ms. Long KCD2 frames kept an idle
+request in flight on every press. The earlier capture cannot identify
+the source of the frame drop. Limiting KCD2 to 30 FPS reproduced the
+delay. Leaving an interruptible gap reduced median overlap with
+the previous request from 14 to 2 ms over 24 comparable starts.
+
+New presses can wake a host wait. The hidden client spends its short
+frame burst earlier, and a camera showing real movement can wake a
+frame after the burst. The server still runs at 20 Hz. The bridge can
+carry a shallow descent across a change of ground flag at the same feet.
+
+Lua paces short echoes and uneven steps to confirmed feet within
+100 ms. A single rise above 30 cm needs the server's `terrain_rise`
+flag, two measured supports and the player's actual step height
+(Yarn 1.21.1 `Entity.adjustMovementForCollisions`, `LivingEntity.getStepHeight`).
+It never changes velocity or authorizes movement.
+
+The server can now report a step over 30 cm as soon as it has accepted
+both feet on measured supports. A remote terrain append can overlap
+the step if the original region still covers it. For interpolation only,
+the preceding measured contact can explain one aligned, grounded stride
+across a drop of at most 5 mm. The height must still match that contact.
+This reduced one recorded uphill peak from 7.92 to 5.49 m/s in replay.
+
+On the same uneven route, 48 scripted starts before and after the
+changes measured 30.9 to 25.8 ms median camera return and 45.6 to
+31.7 ms p95. Speed variation fell from 26.9% to 6.0% RMS across the
+timed walk. One of 174 frames stopped before the changes and none
+afterward. A longer test measured 24.2 ms median across 48 starts and
+no stationary player or camera frame over 30.1 m (693 frames).
+The interval is from a scripted press in Minecraft to the changed KCD2
+camera seen by the guest frame. It excludes physical input and scan-out.
+
+The 30 FPS test confirmed two rises, including one during a terrain
+handoff. Speed variation fell from 10.55% to 6.26% across 213 frames.
+At 30 FPS the first 24 camera returns improved from 101.8 to 69.7 ms
+median. The test restored the original frame rate limit.
+
+During a fresh launch, KCD2 wrote camera sample 1 in 22 ms but
+the worker timed out before the first pose. A 335 ms delay in the
+reader reproduced it. The worker can now discard that one stale
+sample and request a fresh view if the file was on time and both
+ends recorded no movement. It never republishes the old frame,
+resends the original command, or extends a movement deadline.
+
+A late uphill step can leave only a few millimetres of confirmed travel
+before the next update. During uneven delivery the bridge reserves more
+of an uphill step while less than half a stride remains. A regression
+test using the measured intervals raised the slowest frame from 0.34 to
+1.00 m/s with the same peak. Replaying 27 prior routes reduced frames
+below 2.6 m/s from 92 to 86 out of 7,238. The estimated average lag
+during continuous walking rose by 0.35 ms. Three longer gaps in older
+traces still exhausted all 100 ms of confirmed movement.
+
+### Pauses during a session
+
+A background transition compressed four regular walking steps.
+A frame timing replay reduced the peak from 9.23 to 6.22 m/s.
+A second trace with only one host frame per arrival fell from
+9.07 to 5.52 m/s. Both keep the original 100 ms deadline.
+
+During a later ascent an HTTP timeout coincided with a 486 ms gap in
+system sampling. The matching reply was on disk after 98 ms. A late
+worker now discards the old camera and requires a new validated pose.
+It accepts only a proved, timely pose and view pair. It never repeats
+a command. Long interruptions can still stop a session.
+
+A deliberate delay after KCD2 received a Creative ascent reproduced a
+lost Space hold. The movement controls now release while the camera is
+stale. Continuous input can resume only within the original key lease,
+on a fresh camera and server observation. The test checks the current
+view before each tick. Yarn 1.21.1 `ClientPlayerEntity.tickMovement`
+and `KeyboardInput.tick` read and replace the prior jump and walking
+levels. Preserving those levels for a resumed hold avoids a double tap.
+
+KCD2 wrote a matching reply in 8 ms. The test worker saw it at 338 ms.
+One camera interruption paused and resumed a held ascent exactly once.
+The 80.6 m trip completed with no terrain hints or stationary frames
+during the measured walk. Minecraft exited normally.
+
+### Window focus
+
+A live run with no test cap switched focus between starts 19 and 20.
+With KCD2 in front the median camera return was 23.23 ms. The
+remaining 29 starts took 74.65 ms median. The guest still moved in
+about 2 ms. KCD2 then ran at 27.4 FPS while median GPU use dropped
+from 99% to 37%. A separate background run had 69.39 ms median return
+and 27.3 FPS. Both walks covered over 30 m with zero stationary frames.
+Each full trip paused twice for terrain, resumed twice and showed no
+terrain prompts. Neither hidden Minecraft window gained focus.
+
+A separate 48-start foreground run measured 24.47 ms median, 30.07 ms
+p95 and no stopped frames in 688 over 30.05 m. This was before the
+last uphill reserve adjustment, which leaves the start path unchanged.
+The 35–36 ms background cadence closely matches the December slowdown.
+That earlier recording lacks focus evidence, so its cause is uncertain.
+
+The scripted test now labels a matched start at dispatch with
+`target_foreground`. It only reads a Boolean. A worker test and replay
+of all three sets verified the breakdown. Older logs remain readable.
+Normal Play still suspends input when KCD2 loses focus. The test uses
+scripted movement to exercise the background path.
+
+### Other checks
+
+The 60-block courtyard reached 236°/s during turns, with KCD2 at
+107.5 FPS and Minecraft at 63.7 frames/s. Offline replay of four
+colour/depth sets measured at least 99.58% overlap, under 0.47 px
+centroid error and no foreground leaks. A separate live HUD check
+completed a rocket-boosted Elytra shot, inventory pause, perspective
+change, fall damage and a walk after landing. No stationary frames
+occurred during 48.8 m of measured flight.
+
+An automatic Play launch in a disposable world recorded 971 new
+composited and reprojected frames over ten seconds. It saved, released
+controls and restored the native HUD, equipment and crosshair.
+
+The Java build and HUD tests, 55 Release CTest cases, mapped exchange,
+538 host checks and 48 terrain checks passed. Standalone Minecraft
+passed 48 starts and a terrain save and reopen. The supported game
+build, installed native bundle and saved terrain format are unchanged.
 
 ## Gliding shots and hit reactions
 

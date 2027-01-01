@@ -166,6 +166,52 @@ check(not MineCome.GameplayCombatIncomingApplied(run,2),'old Minecraft ACK admit
 movement.stopping=true;check(not MineCome.GameplayCombatIncomingApplied(run,4),'stopping movement ACK admitted');movement.stopping=nil
 v.x=3.001;check(not reaction(),'Minecraft ACK bypassed physical horizontal cap');v.x=1;v.z=6.001;check(not reaction(),'Minecraft ACK bypassed physical vertical cap');v.z=0
 finish();MineCome._gameplay_movement=nil
+-- Reproduce the undamaged walking rejection with the measured offset,
+-- impulse, source age and low native body from the sustained Play trace.
+do
+ reset();begin()
+ local body=npc(35,'fall_test')
+ body.hp=0;body.pos.y=0
+ local left,right=-1.415,.719
+ function body:GetWorldBBox()
+  return{x=left,y=-.30,z=-.142},{x=right,y=.29,z=.267}
+ end
+ entities={body}
+ local feet={x=0,y=0,z=0}
+ local owner={run=run,entity=player,id=player.id,allow_perspective=true,flight=true,body_hidden=true,
+  sequence=6420,writes=120,last_owned=feet,latest={seq=6420,target=feet},segment={walk=.215,sampled_at=t-.031}}
+ MineCome._gameplay_movement={active=owner}
+ local impulse={x=-.051559,y=1.013294,z=-.056058}
+ local function crossing(x)
+  return MineCome.GameplayCombatIncomingAllowsReaction(run,owner,player,player.id,impulse,{x=x or 0,y=0,z=0})
+ end
+ check(not crossing(),'empty sample admitted')
+ check(MineCome.GameplayCombatSample(run,1),'floor sample')
+ t=t+.049658
+ for _,flag in ipairs({'first','falling','gliding','riptide','minecart','boat','horse'})do
+  owner.latest[flag]=true;check(not crossing(),'unsafe contact state '..flag);owner.latest[flag]=nil
+ end
+ owner.segment.walk=nil;check(not crossing(),'idle velocity admitted');owner.segment.walk=.215
+ owner.lifecycle={};check(not crossing(),'lifecycle contact');owner.lifecycle=nil
+ owner.body_hidden=false;check(not crossing(),'unowned body admitted');owner.body_hidden=true
+ check(not crossing(.051),'position drift allowed')
+ impulse.y=3.01;check(not crossing(),'horizontal cap');impulse.y=1.013294
+ impulse.z=3.01;check(not crossing(),'vertical cap');impulse.z=-.056058
+ body.hp=1;check(not crossing(),'live actor contact');body.hp=0
+ right=-.35;check(not crossing(),'nearby box with no overlap');right=.719
+ local replacement=npc(35,'fall_test');replacement.hp=0;replacement.GetWorldBBox=body.GetWorldBBox
+ check(not crossing(),'replacement actor admitted');all[35]=body
+ local allowed,reason=crossing()
+ check(allowed and reason.reason=='floor_contact' and not reason.injury_age_ms and reason.guest_hurt_ack==0,'physical contact mistaken for hurt')
+ local admitted=owner.body_contact.at
+ t=t+.05;check(not crossing(),'stale walking segment admitted')
+ owner.segment.sampled_at=t;check(crossing() and owner.body_contact.at==admitted,'contact renewed')
+ t=t+.06;owner.segment.sampled_at=t;check(not crossing(),'old actor sample admitted')
+ t=admitted+.451;owner.segment.sampled_at=t;check(MineCome.GameplayCombatSample(run,2),'contact resample')
+ check(not crossing(),'persistent velocity kept alive by fresh samples')
+ check(owner.contact_ticks==2 and not MineCome._gameplay_incoming.active.reaction_at,'unexpected health authorization')
+ finish();MineCome._gameplay_movement=nil;all[35]=nil
+end
 -- One unchanged actor and seven replacements per sample. Raw IDs, soul
 -- IDs and names repeat, but each replacement has a distinct native entity.
 reset();begin()

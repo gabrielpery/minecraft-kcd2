@@ -160,7 +160,7 @@ end
 -- A real native hit can briefly set physical velocity even though the guest
 -- still owns walking. This read-only exception never produces a Minecraft hit,
 -- changes velocity, relaxes position drift or accepts another movement owner.
-function MineCome.GameplayCombatIncomingAllowsReaction(run,movement,entity,id,velocity)
+function MineCome.GameplayCombatIncomingAllowsReaction(run,movement,entity,id,velocity,feet)
  local p=state.active;local m=MineCome._gameplay_movement and MineCome._gameplay_movement.active
  local diagnostic={reason='incoming_missing'}
  if not p or p.run~=run then return false,diagnostic end
@@ -178,9 +178,12 @@ function MineCome.GameplayCombatIncomingAllowsReaction(run,movement,entity,id,ve
  if velocity.x*velocity.x+velocity.y*velocity.y>9 then diagnostic.reason='horizontal_limit';return false,diagnostic end
  if math.abs(velocity.z)>6 then diagnostic.reason='vertical_limit';return false,diagnostic end
  if p.applied_at and t>=p.applied_at and t-p.applied_at<=.75 then diagnostic.reason='allowed_guest_hurt';return true,diagnostic end
- if not p.reaction_at then diagnostic.reason='no_observed_injury';return false,diagnostic end
- if t<p.reaction_at or t-p.reaction_at>.5 then diagnostic.reason='injury_window_expired';return false,diagnostic end
- diagnostic.reason='allowed';return true,diagnostic
+ if p.reaction_at and t>=p.reaction_at and t-p.reaction_at<=.5 then diagnostic.reason='allowed';return true,diagnostic end
+ diagnostic.reason=p.reaction_at and 'injury_window_expired' or 'no_observed_injury'
+ -- This separate physical contact grants no hurt, health or acknowledgement.
+ if hp==p.maximum and (not p.reaction_at or t>=p.reaction_at) and type(MineCome.GameplayCombatWalkingContact)=='function' and
+    MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)==true then diagnostic.reason='floor_contact';return true,diagnostic end
+ return false,diagnostic
 end
 -- The exact host supplies only Minecraft's acknowledgement of an owned native
 -- hurt. This admits its delayed physical knockback; it does not apply damage.

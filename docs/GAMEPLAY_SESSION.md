@@ -67,6 +67,10 @@ release the controls briefly. Sound returns with input. Wait for the view
 to resume before pressing a key again. Time can still pass in both
 games while you are away. A closed game or disconnected bridge still stops play.
 
+Keep KCD2 in front while measuring movement. The development build
+can run at about 27 FPS in the background, even with ample GPU capacity.
+A slower native frame delays both movement and camera readback.
+
 If both input devices time out during a brief frame stall, release the
 controls and wait for the view to resume. MineCome drops old inputs,
 waits for Minecraft to acknowledge the pause and checks both devices
@@ -381,12 +385,27 @@ even if the player is still coasting towards it. The movement guard
 limits the remaining drift to keep the player inside sampled ground.
 
 A fresh W, A, S or D press from rest can advance the next local tick
-by up to 25 ms in Play. This requires a healthy camera feed, agreement
+by up to 43.75 ms in Play. This requires a healthy camera feed, agreement
 between both players on the ground and an unobstructed input state.
-The client repays the time over at most four ticks. It cannot advance
+The client repays the time over at most seven ticks. It cannot advance
 another tick until then. The normal input checks and server collision
 still decide whether the player moves. Inventory, flight and mounted
 movement do not request this adjustment.
+
+On an uphill step, the game can report the position as soon as the
+integrated server accepts it. For a rise over 30 cm, the server checks
+the player's step height and the terrain under both feet. If one
+grounded stride crosses a drop of 5 mm or less, the previous footprint
+can confirm the takeoff height for smoothing only. The landing must
+match measured ground. The bridge always stops at the confirmed position.
+
+If the camera goes stale while input and the integrated server remain
+live, the client releases the movement controls and stops flight drift.
+A fresh camera can resume a held direction or an ongoing Creative
+ascent within the key's original 150 ms input lease. Renewing input
+cannot extend that deadline. Key-up, a menu, focus loss, a stale server
+sample or a change of travel mode cancels the hold. Taps and new jumps
+are never replayed. `movement.camera_hold_resumes` counts recoveries.
 
 To isolate the guest, run `./scripts/Test-GameplayMovement.ps1 -MeasureStarts`.
 It starts one disposable Minecraft world, queues 48 one-tick walks from
@@ -397,12 +416,22 @@ next movement tick. The camera and host are outside this measurement.
 In an owned, fresh development test world, run
 `./scripts/Test-KcdExploration.ps1 -BundleDirectory <installed-bundle> -Metres 96 -MeasureStarts`.
 This uses 48 scripted starts at different phases of the 20 Hz simulation,
-then checks walking, the inventory, flight and landing. Add `-FileBridge`
-for a comparison. The test separates first guest movement, guest receipt
+then checks walking, the inventory, flight and landing. Add `-LongWalk`
+to walk 32 m and record native player and camera timing, including
+stationary frames and speed variation. At least 28 m must fall inside
+the measured window. Use `-FileBridge` to compare the file transport.
+The test separates first guest movement, guest receipt
 of the moved KCD2 camera and the next frame that observes that camera.
 The UTC breakdown counts only unambiguous matches to a host position.
-The JVM intervals use a monotonic clock. Neither measures the physical
-keyboard or display. `./scripts/Test-GameplayExchange.ps1` checks the two
+The JVM intervals use a monotonic clock. These timings exclude the
+physical keyboard and display.
+
+With `-MeasureStarts`, `KCD_START_FOCUS` groups the camera median
+and p95 by whether KCD2 was in front at first pose dispatch. Missing
+or ambiguous readings stay out of both groups. The full 48 measurements
+remain in `KCD_START_TIMING`. The test never takes focus.
+
+`./scripts/Test-GameplayExchange.ps1` checks the two
 Windows transports and the production Java consumers without opening a game.
 
 ## Connect sustained walking and the HUD
@@ -550,13 +579,20 @@ origin and requires matching shared edges. Both Minecraft collision threads and
 the durable terrain cache must accept a tile before movement can enter it.
 The previous small radius protected players from walking or flying past the
 available collision data. Play now requests new ground ahead of travel.
-At a loading edge, held movement resumes when the route becomes safe.
-After nine consecutive blocked ticks (about 0.4 seconds), a hint above the
-hotbar distinguishes a terrain edge, exhausted tile budget, height ceiling
-or excess speed. Release the key, move freely or open a screen to clear the
-hint. You can turn or back away without releasing every key. Unsampled gaps,
-mismatched seams and refused slopes remain closed. A tile arriving nearby
-does not interrupt use of an item on existing coverage.
+Keep holding the key while a new tile loads. Movement resumes when the
+route is safe. A wait under nine ticks produces no message. Longer waits
+show `Waiting for terrain...` above the hotbar. After about two seconds
+the message suggests backing up if stuck. It disappears after about
+four seconds and nearby reminders are suppressed for five seconds.
+A full tile budget, the height ceiling and excess speed have separate
+messages. Opening a screen clears the hint.
+
+Where paths or buildings cut holes in the terrain, Play can use a static
+floor at the missing point. This needs scenery collision enabled and at
+least two nearby terrain samples. A ray within 1.6 m of their median
+height must hit one upward-facing surface. Unverified gaps, mismatched
+seams and refused slopes remain closed. A tile arriving nearby does
+not interrupt use of an item on existing coverage.
 
 Up to **32,768 tiles including the base** can be stored, with tile centres
 up to 1,024 tiles (8,192 m) from the anchor on either axis. The storage budget
@@ -1670,11 +1706,31 @@ Play creates a `camera-layout.xml` in its new run directory. The KCD2
 The worker checks the game log for errors first. It accepts one complete
 reply for the outstanding run and sequence, and publishes aim and walking
 direction together with the original request time. When the next request
-is due, the worker combines it with an available pose. The 20 ms minimum
-interval starts at camera dispatch, so time spent preparing a split batch
-does not count toward the next interval. An unsupported path,
+is due, the worker combines it with an available pose. The worker
+measures the normal 20 ms interval from dispatch. In shared memory
+mode it can use time saved by late dispatches to pair an earlier
+sample with a new step or turn. An unsupported path,
 missing binding or failed write uses the game log instead. After a logged
 reply the worker ignores any XML left over for that run.
+
+On startup, the first XML reply can be ready on disk while the worker
+is still reading it. If the acknowledgement expires, the worker can
+discard that frame once and request a fresh sample. The original file
+must have arrived within 250 ms and neither game may have reported a
+move. The worker records the discarded frame in
+`ViewTiming.DiscardedAttach`. It never publishes the old camera or
+repeats a command. The usual deadlines apply throughout play.
+
+A tools request can also finish in KCD2 while the worker is delayed.
+For a timeout observed after 250 ms the only recoverable command is
+an ordinary pose paired with its camera sample. The private reply must
+match the exact run and both sequences, be unchanged during validation
+and have arrived inside the 150 ms request budget. The worker discards
+the view and requires a newer pose on its next poll, at most 100 ms old.
+It stops on an absent pose, consecutive timeouts, a changed identity,
+a mount, a transition or any extra action in the request. KCD2 still
+enforces its own 400 ms movement lease. `ViewTiming.LastTimeout` records
+the dispatch age, file time relative to dispatch and recovery sequence.
 
 After a direct reply the movement worker keeps one loopback connection
 for camera requests. Each command checks the executable path and creation
@@ -1734,10 +1790,17 @@ event wakes the native worker after publication. The 5 ms polling
 fallback and all timestamp and channel checks remain in force.
 
 Play sets Minecraft to 60 FPS with VSync off and restores the prior
-options on exit. For a fresh walking input from rest, the hidden client
-can briefly wait less between frames (120 FPS limit for up to 64 ms,
-at most once every 300 ms). Holding a key cannot extend the interval.
-The server still runs at 20 ticks per second and the KCD2 renderer runs
+options on exit. A new movement press from rest can briefly shorten
+the hidden client's frame waits. Within the first 6.25 ms the client
+can check once after 1 ms and twice at about 2.8 ms intervals. It then
+uses up to 120 FPS for the rest of the burst, limited to eight frames
+or 64 ms, whichever comes first. Holding a key cannot extend it or
+start another burst. Bursts are spaced at least 300 ms apart. One
+fresh camera sample showing the step can also finish a wait early.
+
+The client can advance one walking tick by up to 43.75 ms. It gives
+that time back over at most 350 ms of game time before another
+advance. The server stays at 20 ticks per second and KCD2 renders
 independently. On OpenGL 4.4 or
 `ARB_buffer_storage`, Play can read completed images through a persistent,
 coherent mapping. Only a validated raw surround frame goes straight from
@@ -1750,8 +1813,9 @@ their ordinary encoding.
 
 In the camera report, `delivery.mapped_frames` counts directly published
 images. Each saves one 11,059,200-byte heap copy. The byte total measures
-copy volume, not the size of a new allocation. The movement host retains
-its 20 ms minimum request interval and one outstanding camera request.
+copy volume. The movement host allows one outstanding camera request.
+The long-run limit is 50 samples per second. Earlier late dispatches
+can pay for a shorter interval down to 10 ms on a new step.
 
 If D3D12 reports support for GPU upload heaps, Play offers the stream
 worker two persistently mapped local buffers. These cost about 21.1 MiB

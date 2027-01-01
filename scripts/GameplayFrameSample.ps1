@@ -1,4 +1,21 @@
 # Evidence-only helpers. Keep the frame data out of the normal Play path.
+# Keep all-start statistics, then split uniquely matched steps by the
+# foreground state at dispatch. Older evidence has no focus sample.
+function Measure-GameplayStartFocus($Joined){
+ foreach($active in $true,$false){
+    $times=@(foreach($item in $Joined){
+        $flag=$item.step.PSObject.Properties['target_foreground']
+        if($flag -and $flag.Value -is [bool] -and $flag.Value -eq $active){[long]$item.edge.camera_return_us}
+    })
+    $count=$times.Count
+    if(!$count){continue}
+    [array]::Sort($times)
+    $median=($times[($count-1) -shr 1]+$times[$count -shr 1])/2000.0
+    $p95=$times[[int][math]::Ceiling($count*.95)-1]/1000.0
+    Write-Output "KCD_START_FOCUS foreground=$active count=$count camera_median_ms=$median camera_p95_ms=$p95"
+ }
+}
+
 function Start-GameplayFrameSample($Context,[string]$Run,[bool]$Flight){
  if($Run -cnotmatch '\A[0-9a-f]{32}\z'){throw 'Bad movement test identity.'}
  $mode=$Flight.ToString().ToLowerInvariant()
@@ -27,7 +44,7 @@ function Save-GameplayFrameSample($Context,$Capture,[string]$Directory,[string]$
  if($shots.Count){$record['shot']=$shots[0]}
  $record|ConvertTo-Json -Depth 6 -Compress|Out-File -LiteralPath (Join-Path $Directory 'native-frames.json') -Encoding utf8NoBOM -NoClobber
 }
-function Measure-GameplayFramePacing($Directory,$Run,[bool]$Flight){
+function Measure-GameplayFramePacing($Directory,$Run,[bool]$Flight,[switch]$LongWalk){
  $capture=Get-Content -LiteralPath (Join-Path $Directory 'native-frames.json') -Raw|ConvertFrom-Json -Depth 8
  if($capture.schema -ne 1 -or $capture.kind -cne 'minecome_test_native_frames_v1' -or $capture.run -cne $Run){throw 'Native frame run identity differs.'}
  $rows=$capture.samples
@@ -50,6 +67,7 @@ function Measure-GameplayFramePacing($Directory,$Run,[bool]$Flight){
  $seconds=$rows[$hi][0]-$rows[$lo][0]
  $summary=[ordered]@{run=$Run;glide=$Flight;frames=$hi-$lo;duration_s=[math]::Round($seconds,3);path_m=[math]::Round($length,3)
     start=$lo;end=$hi;measured_m=[math]::Round(($rows[$hi][1]-$rows[$lo][1])*$dx+($rows[$hi][2]-$rows[$lo][2])*$dy,3)}
+ if($LongWalk -and ($Flight -or $summary.measured_m -lt 28)){throw 'Less than 28 m of continuous native walking evidence.'}
  foreach($pair in @(@('feet',1),@('camera',4))){
     $offset=$pair[1]
     $v=(($rows[$hi][$offset]-$rows[$lo][$offset])*$dx+($rows[$hi][$offset+1]-$rows[$lo][$offset+1])*$dy)/$seconds

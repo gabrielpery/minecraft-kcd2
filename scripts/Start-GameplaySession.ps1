@@ -444,7 +444,7 @@ try{
    Assert-MineComeProbeContext $context
    Invoke-MineComeProbeConsole $context '#player.actor:PlayerSetViewAngles({x=0,y=0,z=0})' | Out-Null
   }
-  $hostFollower=Start-GameplayMovementHost -Context $context -Run $run -WorldId $guest.world_id -Patch $patch -PoseFile (Join-Path $directory 'gameplay-pose.json') -ViewFile (Join-Path $directory 'host-view.json') -ExpiresUtcMs $expires -Blocks:$Blocks -Explore:$Explore -Scenery:$Scenery -TerrainCacheFile (Join-Path $bindingDirectory 'coverage.json') -Flight:$Flight -WorldBlocks:$WorldBlocks -InitialTerrainRadius $InitialTerrainRadius -Combat:$Combat -HideNativeVitals:$HideNativeVitals -Exchange $exchange
+  $hostFollower=Start-GameplayMovementHost -Context $context -Run $run -WorldId $guest.world_id -Patch $patch -PoseFile (Join-Path $directory 'gameplay-pose.json') -ViewFile (Join-Path $directory 'host-view.json') -ExpiresUtcMs $expires -Blocks:$Blocks -Explore:$Explore -Scenery:$Scenery -TerrainCacheFile (Join-Path $bindingDirectory 'coverage.json') -Flight:$Flight -WorldBlocks:$WorldBlocks -InitialTerrainRadius $InitialTerrainRadius -Combat:$Combat -HideNativeVitals:$HideNativeVitals -Exchange $exchange -MeasureStartFocus:($TravelMetres -gt 0)
   $movementPath=Join-Path $directory 'gameplay-movement-ready.json';$until=[DateTime]::UtcNow.AddSeconds(12)
   while(-not (Test-Path -LiteralPath $movementPath)){
    $state=Get-GameplayMovementHostState $hostFollower
@@ -607,6 +607,11 @@ try{
    $walk=Read-MineComeGameplayJson (Join-Path $directory 'courtyard-walk.json')
    if($session.world_id -cne $layout.world_id -or $walk.run -cne $run -or $walk.distance -lt 4 -or
       $walk.strides -lt 20 -or $session.world_block_render_frames -le 0){throw 'Scripted courtyard walk incomplete.'}
+  }
+  if(($TravelMetres -or $ResumeScriptedFrom) -and (!$session.PSObject.Properties['fixture'] -or !$session.fixture)){
+   $stage=if($session.PSObject.Properties['interrupted_travel'] -and $session.interrupted_travel -and
+             $session.interrupted_travel.PSObject.Properties['stage']){" at stage $($session.interrupted_travel.stage)"}else{''}
+   throw "Scripted travel stopped$stage before completing ($($session.stop_reason)). See gameplay-session.json."
   }
   if($ResumeScriptedFrom -and ($session.fixture.kind -cne 'minecome_saved_trip_check_v1' -or $session.fixture.result -cne 'passed' -or
      $session.fixture.run -cne $run -or $session.fixture.source_run -cne $trip.Run -or $session.world_id -cne $trip.WorldId -or

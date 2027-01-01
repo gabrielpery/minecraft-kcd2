@@ -32,7 +32,7 @@ public final class GameplayExchange implements AutoCloseable {
     private static final int MAX_GENERATION=10_000_000;
     private final Kernel32 api;
     private final Lane lane;
-    private WinNT.HANDLE mapping,mutex,changed,requestReady;
+    private WinNT.HANDLE mapping,mutex,changed,requestReady,startPending;
     private Pointer view;
     private int generation;
     private final byte[] flightRun,flightBuffer;
@@ -67,6 +67,7 @@ public final class GameplayExchange implements AutoCloseable {
             }else if(pose){
                 // Optional. An older host still polls the committed mapping.
                 changed=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_walk");
+                startPending=api.OpenEvent(WinNT.EVENT_MODIFY_STATE,false,name+"_starting");
             }else{
                 changed=api.OpenEvent(WinNT.SYNCHRONIZE,false,name+(lane==Lane.AIM?"_aim":"_view"));
                 if(changed==null)throw new IOException("Missing gameplay camera event");
@@ -108,6 +109,13 @@ public final class GameplayExchange implements AutoCloseable {
      * Startup and first-step signals use a separate event on both transports. */
     public boolean signalWalk(){
         return lane==Lane.POSE&&changed!=null&&generation>0&&api.SetEvent(changed);
+    }
+    /** Optional, worker-owned Win32 auto-reset event (JNA platform 5.14
+     * Kernel32.OpenEvent/SetEvent/ResetEvent). Carries no pose or input. */
+    public boolean startPending(boolean active){
+        if(lane!=Lane.POSE||startPending==null||generation==0)return false;
+        try{return active?api.SetEvent(startPending):api.ResetEvent(startPending);}
+        catch(RuntimeException|LinkageError ignored){return false;}
     }
     public byte[] readCamera()throws IOException {
         if((lane!=Lane.AIM&&lane!=Lane.VIEW)||view==null)throw new IOException("No gameplay camera reader");
@@ -207,6 +215,7 @@ public final class GameplayExchange implements AutoCloseable {
     @Override public synchronized void close()throws IOException {
         boolean done=true;
         if(view!=null){done=api.UnmapViewOfFile(view);view=null;}
+        if(startPending!=null){done&=api.CloseHandle(startPending);startPending=null;}
         if(changed!=null){done&=api.CloseHandle(changed);changed=null;}
         if(requestReady!=null){done&=api.CloseHandle(requestReady);requestReady=null;}
         if(mutex!=null){done&=api.CloseHandle(mutex);mutex=null;}

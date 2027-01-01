@@ -135,6 +135,61 @@ local function scenery_fixture()
  end
  return f
 end
+local function floor_fixture(mode)
+ local f=scenery_fixture();local original=Physics.RayWorldIntersection
+ f.reads=0;f.floors=0
+ Physics.RayWorldIntersection=function(o,d,limit,mask,skip,other,hits)
+  if d.z==0 then return original(o,d,limit,mask,skip,other,hits)end
+  f.reads=f.reads+1
+  if mask==256 then
+   if mode=='empty' or o.y==2036 and (mode=='row' or o.x==124) then
+    if mode=='ambiguous' then return 2 end
+    if mode=='malformed' then hits[1]={} end
+    return 0
+   end
+   return original(o,d,limit,mask,skip,other,hits)
+  end
+  eq(mask,1);eq(limit,16);eq(skip,17);eq(other,nil)
+  eq(o.z,57.6);eq(d.z,-3.2);eq(o.y,2036)
+  f.floors=f.floors+1
+  if mode=='no_floor' then return 0 end
+  if mode=='mask' then ent_static=2 end
+  if mode=='exception' then error('static error')end
+  if mode=='replace' then player={id=18} end
+  local z=mode=='roof' and 62 or 56.375
+  hits[1]={pos={x=o.x,y=o.y,z=z},normal={x=0,y=0,z=mode=='ceiling' and -1 or 1},dist=o.z-z}
+  if mode=='multi' then hits[2]=hits[1];return 2 end
+  return 1
+ end
+ return f
+end
+test('real static floors replace empty ground rays only with local support and bounded work',function()
+ local f=floor_fixture('row');assert(f:begin(1));assert(MineCome.GameplayTerrainCapture(A,1,1,0))
+ local reads=0
+ for _=1,5 do f:fire();assert(f.reads-reads<=40);reads=f.reads;if not MineCome._gameplay_terrain.active.job then break end end
+ eq(f.reads,126);eq(f.floors,9);f:reason('sampled')
+ local line=f.logs[#f.logs]
+ assert(line:find('"floor_mask":1,"floor_indices":[1,2,3,4,5,6,7,8,9],"extra_rays":45',1,true))
+ local batches=0
+ for _,r in ipairs(f.logs)do
+  if r:find('"event":"samples"',1,true)then
+   assert(r:find('"first":'..(batches*9+1)..',"count":9',1,true))
+   if batches==0 then assert(r:find('"z":56.375',1,true))end
+   batches=batches+1
+  end
+ end
+ eq(batches,9);assert(MineCome.GameplayTerrainEnd(A))
+end)
+test('no interpolation across holes, roofs, wrong owners or uncertain static hits',function()
+ for _,mode in ipairs({'disabled','empty','ambiguous','malformed','no_floor','roof','ceiling','exception','mask','multi','replace'})do
+  local f=floor_fixture(mode)
+  if mode=='disabled' then assert(f:begin())else assert(f:begin(1))end
+  assert(MineCome.GameplayTerrainCapture(A,1,1,0));f:fire()
+  f:reason(mode=='replace' and 'player_changed' or 'terrain_miss')
+  if mode=='empty' or mode=='ambiguous' or mode=='disabled' or mode=='malformed' then eq(f.floors,0)else eq(f.floors,1)end
+  assert(f.reads<=14)
+ end
+end)
 test('static rings are opt-in and missing optional bindings preserve terrain',function()
  for _,mode in ipairs({'disabled','missing_mask','wrong_mask','missing_feet','throwing_feet'})do
   local f=scenery_fixture()
