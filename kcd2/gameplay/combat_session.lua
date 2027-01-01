@@ -162,6 +162,19 @@ local function touches_floor_actor(a,feet)
   feet.x+.30>=a.lo.x and feet.x-.30<=a.hi.x and
   feet.y+.30>=a.lo.y and feet.y-.30<=a.hi.y
 end
+
+-- A passing NPC can separate from the walking player without doing
+-- damage. The first observed case was a 0.46 m/s push with no drift.
+-- Require a short, outward impulse at the actual standing actor, never
+-- an arbitrary velocity towards a nearby proxy or a different floor.
+local function touches_walker(a,feet,v)
+ if not a or not a.alive or a.height<.9 or a.height>2.5 or a.width>2 or
+    a.lo.z>feet.z+.30 or a.lo.z<feet.z-.30 or
+    feet.x+.30<a.lo.x or feet.x-.30>a.hi.x or feet.y+.30<a.lo.y or feet.y-.30>a.hi.y then return false end
+ local x,y=feet.x-a.x,feet.y-a.y
+ local d2=x*x+y*y;local outward=x*v.x+y*v.y
+ return d2<=1 and outward>0 and outward*outward>=.25*d2*(v.x*v.x+v.y*v.y)
+end
 function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
  local p=state.active
  if not p or p.run~=run or not m or not MineCome._gameplay_movement or MineCome._gameplay_movement.active~=m or
@@ -176,18 +189,20 @@ function MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
  if not t or not sample or t<sample.time or t-sample.time>.15 or t<b.sampled_at or t-b.sampled_at>.12 then return false end
  local contact=m.body_contact
  if contact and (t<contact.at or t-contact.at>.45) then return false end
+ local upright=not a.stationary and distance(feet,m.last_owned)<=.01 and
+  velocity.x^2+velocity.y^2<=1.5^2 and math.abs(velocity.z)<=.5
  for id,old in pairs(sample.actors) do
-  if (not contact or id==contact.id) and touches_floor_actor(old,feet) then
-   local current=current_actor(old,true)
-   -- Ragdoll limbs can move substantially within one sample. Require
-   -- overlap twice, always on the same re-resolved entity generation.
-   if touches_floor_actor(current,feet) then
-    -- Repeated callbacks cannot extend this allowance. The movement owner
-    -- retires it only after quiet movement away from the last contact.
+  if not contact or id==contact.id then
+   local floor=touches_floor_actor(old,feet)
+   local passing=upright and touches_walker(old,feet,velocity)
+   local current=(floor or passing) and current_actor(old,true)
+   -- Require overlap twice, on the same re-resolved generation. Never
+   -- let a change of identity or state extend the original allowance.
+   if current and (floor and touches_floor_actor(current,feet) or passing and touches_walker(current,feet,velocity)) then
     if not contact then m.body_contact={at=t,id=id}end
     m.body_contact.last=copy(feet)
     m.contact_ticks=(m.contact_ticks or 0)+1
-    return true
+    return true,passing and 'actor_contact' or 'floor_contact'
    end
   end
  end

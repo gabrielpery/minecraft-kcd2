@@ -181,8 +181,10 @@ function MineCome.GameplayCombatIncomingAllowsReaction(run,movement,entity,id,ve
  if p.reaction_at and t>=p.reaction_at and t-p.reaction_at<=.5 then diagnostic.reason='allowed';return true,diagnostic end
  diagnostic.reason=p.reaction_at and 'injury_window_expired' or 'no_observed_injury'
  -- This separate physical contact grants no hurt, health or acknowledgement.
- if hp==p.maximum and (not p.reaction_at or t>=p.reaction_at) and type(MineCome.GameplayCombatWalkingContact)=='function' and
-    MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)==true then diagnostic.reason='floor_contact';return true,diagnostic end
+ if hp==p.maximum and (not p.reaction_at or t>=p.reaction_at) and type(MineCome.GameplayCombatWalkingContact)=='function' then
+  local contact,kind=MineCome.GameplayCombatWalkingContact(run,m,feet,velocity)
+  if contact==true then diagnostic.reason=kind;return true,diagnostic end
+ end
  return false,diagnostic
 end
 -- The exact host supplies only Minecraft's acknowledgement of an owned native

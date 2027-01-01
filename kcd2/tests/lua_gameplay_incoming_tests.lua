@@ -212,6 +212,53 @@ do
  check(owner.contact_ticks==2 and not MineCome._gameplay_incoming.active.reaction_at,'unexpected health authorization')
  finish();MineCome._gameplay_movement=nil;all[35]=nil
 end
+-- The January Play stop had an unharmed player, a passing live actor
+-- and a 0.46 m/s outward impulse. Only the box's longer horizontal side
+-- was logged. Exercise an asymmetric box and a non-contact with the
+-- same square Minecraft proxy. No hurt or movement is synthesized.
+do
+ reset();begin()
+ local walker=npc(36,'passing_actor')
+ local x,y,base=.563599,-.571289,.083282
+ local half_x,half_y=.630371,.34
+ function walker:GetWorldBBox()
+  return{x=x-half_x,y=y-half_y,z=base},{x=x+half_x,y=y+half_y,z=base+1.686508}
+ end
+ entities={walker};walker.hp=95
+ local feet={x=0,y=0,z=0}
+ local owner={run=run,entity=player,id=player.id,allow_perspective=true,flight=true,body_hidden=true,
+  sequence=3524,writes=474,last_owned=feet,latest={seq=3524,target={x=.028565,y=-.031982,z=-.000092}},segment={walk=.0557,sampled_at=t}}
+ MineCome._gameplay_movement={active=owner}
+ local impulse={x=-.206405,y=.41281,z=0}
+ local function crossing()
+  return MineCome.GameplayCombatIncomingAllowsReaction(run,owner,player,player.id,impulse,feet)
+ end
+ check(MineCome.GameplayCombatSample(run,1),'passing sample')
+ t=t+.018646
+ half_y=.16;check(not crossing(),'horizontal proxy mistaken for living contact');half_y=.34
+ base=.5;check(not crossing(),'floating actor admitted');base=.083282
+ local reverse=impulse;impulse={x=.206405,y=-.41281,z=0}
+ check(not crossing(),'inward velocity counted as separation');impulse=reverse
+ owner.latest.stationary=true;check(not crossing(),'no active step');owner.latest.stationary=false
+ for _,v in ipairs({{x=-1.51,y=0,z=0},{x=-.4,y=0,z=.51},{x=.4,y=.5,z=0}})do
+  impulse=v;check(not crossing(),'unrelated impact treated as a passing NPC')
+ end
+ impulse=reverse
+ owner.last_owned={x=.011,y=0,z=0};check(not crossing(),'unexplained displacement');owner.last_owned=feet
+ walker.hp=0;check(not crossing(),'actor died before readback');walker.hp=95
+ owner.segment.sampled_at=t-.121;check(not crossing(),'old movement');owner.segment.sampled_at=t
+ check(not owner.body_contact,'a refused motion started a contact lease')
+ local replacement=npc(36,'passing_actor');replacement.GetWorldBBox=walker.GetWorldBBox
+ check(not crossing(),'replacement standing actor admitted');all[36]=walker
+ local allowed,reason=crossing()
+ check(allowed and reason.reason=='actor_contact' and not reason.injury_age_ms and reason.guest_hurt_ack==0,'passing actor stopped the session')
+ local admitted=owner.body_contact.at
+ t=t+.05;check(crossing() and owner.body_contact.at==admitted,'live contact deadline renewed')
+ t=admitted+.451;owner.segment.sampled_at=t;check(MineCome.GameplayCombatSample(run,2),'passing resample')
+ check(not crossing(),'live contact gave unbounded permission')
+ check(not MineCome._gameplay_incoming.active.reaction_at,'passing contact changed health authorization')
+ finish();MineCome._gameplay_movement=nil;all[36]=nil
+end
 -- One unchanged actor and seven replacements per sample. Raw IDs, soul
 -- IDs and names repeat, but each replacement has a distinct native entity.
 reset();begin()
