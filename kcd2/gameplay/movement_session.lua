@@ -58,14 +58,14 @@ end
 local function posed_eye(p)return p and p.eye_height and (p.standing_eye or math.abs(p.eye_height-1.62)>.0001) end
 local function same_eye(a,b)return math.abs((a or 1.62)-(b or 1.62))<=.0001 end
 local function camera_eye(s,p)
- local override=p and (p.camera_owned or p.requested_mode~=0 or p.extended_look)
+ local override=p and (p.walk_eye or p.camera_owned or p.requested_mode~=0 or p.extended_look)
  -- A steep pitch can already own the camera before the first guest pose.
  -- A low calibration only affects that override; it cannot acquire one.
  if p and p.allow_perspective and (posed_eye(p) or override and p.low_calibration and p.eye_height) then
   return vector(s.position) and plus(s.position,{x=0,y=0,z=p.eye_height}) or nil
  end
  if not override or not p.allow_perspective then return copy(s.head_position) end
- local forward,right=horizontal_basis(s.head_direction);local offset=p.head_offset
+ local forward,right=horizontal_basis(s.head_direction);local offset=p.walk_eye or p.head_offset
  if not forward or not vector(offset) or not vector(s.position) then return nil end
  local eye=plus(s.position,plus(scale(right,offset.x),plus(scale(forward,offset.y),{x=0,y=0,z=offset.z})))
  return distance(eye,s.position)<=3 and eye or nil
@@ -544,10 +544,12 @@ local function admit_view(p,s,read_only)
  -- System can expose a view two or more callbacks behind the most recent
  -- SetViewCamera. Match the actual view against bounded immutable requests;
  -- never combine its camera with the newest (different) head/eye/mode.
+ -- A first stride can be shorter than 3 cm. Require the actual engine
+ -- readback at the submitted eye, including sub-centimetre progress.
  local history=p.camera_requests or {}
  for i=#history,1,-1 do local candidate=history[i]
   if not (p.low_calibration and p.eye_height and not candidate.eye_height) and same_eye(candidate.eye_height,p.eye_height)
-   and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=.03 and distance(actual,candidate.direction)<=.01
+   and now>=candidate.at and now-candidate.at<=.25 and distance(s.camera,candidate.camera)<=(candidate.walk and .0005 or .03) and distance(actual,candidate.direction)<=.01
    and (math.abs(actual.z)<.99 or distance(s.up,candidate.up)<=.02) then r=candidate;break end
  end
  if not r then return nil end
@@ -572,7 +574,17 @@ local function update_camera(p,t,head)
  local _,extend=play_direction(p,head)
  -- A small release band prevents repeated camera handoffs at the threshold.
  p.extended_look=extend or (p.extended_look and math.abs(head.z)>math.sin(math.rad(27)))
- if (p.requested_mode==0 and not posed_eye(p) and not p.extended_look) or p.camera_releasing then
+ -- The first-person walking override ends at the last verified feet.
+ -- Write the final step before releasing, or the camera stalls for
+ -- one frame just before the native camera catches up.
+ local w,a=p.walk_eye,p.latest
+ if w then
+  if p.requested_mode~=0 or posed_eye(p) or p.extended_look or p.lifecycle or not a or
+     a.falling or a.gliding or a.riptide or a.minecart or a.horse or a.boat or
+     t-p.segment.sampled_at>SMOOTH or w.arrived==p.sequence then p.walk_eye=nil
+  elseif p.applied==p.sequence then w.arrived=p.sequence end
+ end
+ if (p.requested_mode==0 and not p.walk_eye and not posed_eye(p) and not p.extended_look) or p.camera_releasing then
   local s=p.camera_releasing and snapshot()
   if not p.camera_owned then return true end
   if p.camera_releasing and restored(s,p) then
@@ -604,7 +616,7 @@ local function update_camera(p,t,head)
  local target=plus(eye,scale(offset,reach));local direction=scale(forward,p.requested_mode==2 and -1 or 1)
  local history=p.camera_requests or {};p.camera_requests=history
  while #history>0 and (t-history[1].at>.25 or #history>=16) do table.remove(history,1) end
- history[#history+1]={camera=target,direction=direction,eye=copy(eye),eye_height=p.eye_height,forward=forward,up=up,mode=p.requested_mode,at=t}
+ history[#history+1]={walk=p.walk_eye~=nil,camera=target,direction=direction,eye=copy(eye),eye_height=p.eye_height,forward=forward,up=up,mode=p.requested_mode,at=t}
  p.camera_attempted=true;p.camera_owned=true;p.camera_restored=false;p.unacked_since=p.unacked_since or t
  if t-p.unacked_since>.25 then return false,'camera_readback_expired' end
  local ok,v=pcall(p.set_camera,copy(target),{direction.x,direction.y,direction.z})
@@ -670,12 +682,14 @@ local function view_directory(dir,run)
  end
  return true
 end
-function MineCome.GameplayMovementViewChannel(run,dir,combat)
+function MineCome.GameplayMovementViewChannel(run,dir,combat,follow_starts)
  local p=state.active
  if not token(run) or not p or p.run~=run or p.stopping or p.terminal or not p.allow_perspective then return false,'inactive' end
  if p.sequence~=0 or p.view_sequence~=0 or p.view_channel~=nil then return false,'view_channel_unavailable' end
  if not view_directory(dir,run) then return false,'view_channel_path' end
  if combat~=nil and combat~=true then return false,'combat_channel_profile' end
+ if follow_starts~=nil and (follow_starts~=true or not p.flight) then return false,'walk_camera_profile' end
+ p.follow_starts=follow_starts
  p.view_channel=dir
  if combat then p.combat_replies={projectile=true,blast=true} end
  return true,'ready'
@@ -852,10 +866,12 @@ local function stride_duration(p,target,t,delta,duration,glide,falling,skipped,r
    if climb and ahead<.5 and p.jitter_until and t<p.jitter_until then
     reserve=math.min(.76,.25+2*(.5-ahead))
    end
-   local speed=mean*20*(1+math.max(-.16,math.min(.16,.13*(ahead-reserve))))
+   local speed=mean*20*(1+math.max(-.16,math.min(.16,.12*(ahead-reserve))))
    local pace=remaining/speed
    if climb and distance_z>.08 then pace=math.max(.06,pace) end
-   return math.min(SMOOTH,pace),nil,stride*stride,mean,nil,climb or nil
+   -- Like the level path, include only time already charged to this
+   -- frame. The remaining window after receipt still ends at 100 ms.
+   return math.min(SMOOTH+math.min(t-p.last_clock,1/30),pace),nil,stride*stride,mean,nil,climb or nil
   end
  end
  if step>.1024 or skipped or fall or p.latest.stationary or p.latest.first then return duration end
@@ -911,10 +927,10 @@ local function position_at(p,t)
   -- is fixed at the original receipt + SMOOTH, even across an echo.
   local q=p.segment
   if q.walk and q.step2 and not p.latest.first then
-   local edge=q.descent_until and q.sampled_at<q.descent_until
-   -- At low frame rates even a level stride can be complete by
-   -- 55 ms. Keep its last tenth available for a late packet.
-   local join=math.min(q.sampled_at+.055,q.started+q.duration*(edge and .8 or .9))
+   -- Even on a slope, reserve only the last tenth of the stride.
+   -- Starting earlier slows the feet before the next on-time packet.
+   -- Leave enough time to taper on a late update at 30 Hz too.
+   local join=math.min(q.sampled_at+.055,q.started+q.duration*.9)
    local span=q.sampled_at+SMOOTH-join
    if t>join and q.started<=join and t<q.sampled_at+SMOOTH then
     local left=q.duration-(join-q.started)
@@ -944,7 +960,27 @@ local function write_start(p,s,t)
  if not observed then return nil,'position_write_failed' end
  if observed.position.z>s.position.z+.0001 then p.drop_path=nil end
  p.writes=p.writes+1;p.last_owned=copy(observed.position);p.segment.leading=nil
- return observed,safe(observed,p)
+ local issue=safe(observed,p)
+ if issue then return observed,issue end
+ -- SetWorldPos advances the feet immediately but the normal camera
+ -- follows one frame later. Bind only a reconciled, standing eye to
+ -- the actual movement. Never use the requested endpoint or submit
+ -- a camera if the engine already moved it or the player turned.
+ if p.follow_starts and (p.segment.walk or p.segment.short_start) and not p.low_calibration and not p.standing_eye and
+    not p.low_head and not p.resume_head and not p.camera_owned and restored(s,p) and
+    s.camera.z-s.position.z>1.42 and s.camera.z-s.position.z<1.8 and
+    distance(observed.camera,s.camera)<.001 and distance(s.forward,s.head_direction)<.001 and
+    distance(s.head_direction,observed.head_direction)<.001 and math.abs(s.forward.z)<.42 and
+    distance(s.camera,observed.position)<2 then
+  local forward,right=horizontal_basis(s.head_direction)
+  local delta=plus(s.camera,scale(s.position,-1))
+  p.walk_eye={x=dot(delta,right),y=dot(delta,forward),z=delta.z}
+  local ok,why=update_camera(p,t,observed.head_direction)
+  if not ok then return nil,why end
+  observed=snapshot()
+  return observed,safe(observed,p)
+ end
+ return observed
 end
 function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,camera_generation,lifecycle,epoch,from_x,from_y,from_z,eye_height,gliding,falling,solo_start,riptide,minecart,horse,boat,terrain_rise)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
@@ -1061,7 +1097,18 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
      not p.latest.falling and math.abs(p.last_owned.z-target.z)<=.08 and
      (p.last_owned.x-target.x)^2+(p.last_owned.y-target.y)^2>.005^2
    else
-    if not mount and not riptide and (seq==p.latest.seq+1 or seq==p.latest.seq+2 and (gliding or p.segment.walk)) then
+    -- A landing can replace a repeated airborne packet and a short
+    -- stride. Preserve the measured horizontal pace only through that
+    -- single shallow drop. stride_duration still checks direction,
+    -- length, source cadence and the previous confirmed segment.
+    local landed=ordinary and p.latest.falling and not falling and not gliding and p.segment.walk and not p.latest.stationary and
+     seq==p.latest.seq+3 and delta>=.05 and delta<=.12 and target.z<p.latest.target.z and
+     p.latest.target.z-target.z<=.085
+    if landed then
+     local d2=(target.x-p.latest.target.x)^2+(target.y-p.latest.target.y)^2
+     landed=d2>=(1.55*p.segment.walk)^2 and d2<=(2.3*p.segment.walk)^2
+    end
+    if not mount and not riptide and (seq==p.latest.seq+1 or seq==p.latest.seq+2 and (gliding or p.segment.walk) or landed) then
      duration,reserve,step2,walk,late,climb=stride_duration(p,target,t,delta,duration,gliding,falling,seq>p.latest.seq+1,terrain_rise)
     end
     -- At 30 FPS a 16 ms cap throws away half a frame on arrival
@@ -1071,6 +1118,28 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
     -- 50 ms step. Never charge more than the frame actually elapsed.
     local elapsed=p.segment.walk and step2 and (reserve~=nil and .05 or 1/30) or cushion>.01 and .016 or 1/60
     started=math.max(p.last_clock,t-elapsed)
+    -- A withheld walk can deliver several complete strides at once. The
+    -- previous segment must still point along that path. Pace the distance
+    -- already owed without borrowing any time beyond the new endpoint.
+    local prior=p.segment.walk
+    if prior and prior>.035 and prior<=.32 and seq>p.latest.seq+1 and not mount and not gliding and not riptide and
+       not p.latest.stationary and delta>=.05 and delta<=.25 and math.abs(target.z-p.last_owned.z)<=.31 then
+     local a,b=p.latest.target,p.segment.from
+     local x,y=target.x-a.x,target.y-a.y
+     local dx,dy=a.x-b.x,a.y-b.y
+     local length=math.sqrt(x*x+y*y)
+     local count=math.floor(length/prior+.5)
+     if count>=2 and count<=5 and count<=seq-p.latest.seq and math.abs(length-count*prior)<=.25*prior and
+        x*dx+y*dy>.96*length*math.sqrt(dx*dx+dy*dy) then
+      local left=math.sqrt((target.x-p.last_owned.x)^2+(target.y-p.last_owned.y)^2)
+      if left>2*prior then
+       started=math.max(p.last_clock,t-1/30)
+       -- At most 20% over the last steady pace unless the 100 ms limit binds.
+       duration=math.min(SMOOTH+(t-started),math.max(duration,left/(24*prior)))
+       step2,walk=prior*prior,prior
+      end
+     end
+    end
    end
   end
   if not walk and ordinary and not mount and not gliding and not riptide and p.flight and
@@ -1078,6 +1147,11 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    local stride=math.sqrt((target.x-p.latest.target.x)^2+(target.y-p.latest.target.y)^2)
    if stride>.02 and stride<=.32 then walk=stride end
   end
+  -- One idle report can be overwritten by a grounded start before
+  -- the host reads it. A confirmed first step can still use the
+  -- measured eye. It cannot supply the missing stride to the pacer.
+  local short_start=leading and ordinary and p.latest.stationary and seq==p.latest.seq+2 and
+   source_ms-p.latest.source_ms<=100 and (target.x-p.last_owned.x)^2+(target.y-p.last_owned.y)^2>.02^2
   local descent=walk and (target.z<p.latest.target.z-.001 and t+.45 or p.segment and p.segment.descent_until)
   -- A repeated or coalesced update can also interrupt a level walk.
   -- Use the same recovery pace for up to five subsequent ticks.
@@ -1086,7 +1160,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   end
   p.segment={from=copy(p.last_owned),started=started,duration=duration,reserve=reserve,step2=step2,
    walk=walk,sampled_at=t,late_glide=late,climb_until=climb,descent_until=descent,
-   descend=descend,leading=leading and seq or nil}
+   descend=descend,leading=leading and seq or nil,short_start=short_start}
  elseif hold and gliding and p.segment.step2 and not p.latest.stationary and t-p.segment.sampled_at<.070 then
   -- An early echo can precede the next packet by a full tick plus
   -- transport jitter. Only stretch an unfinished, moving segment once.
@@ -1167,7 +1241,7 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   falling=falling==true,spare=spare,stationary=hold};p.sequence=seq;p.eye_height=eye_height
  if p.allow_perspective then p.requested_mode=requested_mode end
  -- An accepted ground start can arrive alone before the next view is
- -- due. Do not issue a second command or take a camera sample here.
+ -- due. Do not issue a second command or publish a camera sample here.
  -- Remember the old camera for a view arriving before the next tick.
  if solo_start==seq and p.segment and p.segment.leading==seq and not p.pending_view and not hold then
   local s=snapshot();local why=safe(s,p)

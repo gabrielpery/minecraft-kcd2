@@ -11,8 +11,8 @@ using Microsoft.Win32.SafeHandles;
 namespace MineCome.Probes
 {
     // A first stride can already be on its way just before a view is due.
-    // Bank only time actually lost between direct dispatches. Preserve the
-    // 50 Hz long-run ceiling, leaving a minimum of 10 ms between samples.
+    // Bank only actual time lost between direct dispatches. Preserve the
+    // 50 Hz long-run ceiling. Regular first steps retain a 10 ms minimum.
     // This worker-local hint never acknowledges, holds or predicts a pose.
     public sealed class GameplayStepCadence
     {
@@ -24,7 +24,7 @@ namespace MineCome.Probes
         public bool StartsWalk { get; private set; }
         public bool Resting => since >= 0 && previous - since >= 100 && !turning;
         bool turning;
-        double dispatched = -1, spare, since = -1, previous = -1, lastX, lastY, lastZ;
+        double dispatched = -1, spare, departureCredit, since = -1, previous = -1, lastX, lastY, lastZ;
 
         // An accepted step can arrive before its view has earned enough
         // credit, or with a previous reply still outstanding. Keep the
@@ -96,14 +96,21 @@ namespace MineCome.Probes
 
         public void Dispatched(double at)
         {
-            if (dispatched >= 0)
-                spare = Math.Clamp(spare + (at - dispatched) - Interval, 0, MaxAdvance + WalkAdvance);
+            if (dispatched >= 0) {
+                double earned = at - dispatched - Interval;
+                // One confirmed departure can use otherwise discarded idle
+                // time. These are two caps on the SAME credit, never additive.
+                departureCredit = Resting
+                    ? Math.Clamp(Math.Max(departureCredit, spare) + earned, 0, Interval)
+                    : 0;
+                spare = Math.Clamp(spare + earned, 0, MaxAdvance + WalkAdvance);
+            }
             idleUntil = 0;
             dispatched = at;
             FollowInterval = Interval;
         }
 
-        public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true)
+        public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true, bool confirmedStart = false)
         {
             FollowInterval = Interval;
             JoinedWalk = StartsWalk = false;
@@ -138,7 +145,10 @@ namespace MineCome.Probes
                 return JoinedWalk;
             }
             FollowInterval = Interval - Math.Min(spare, MaxAdvance);
-            return elapsed >= FollowInterval;
+            // The previous view must already be closed by the caller. Join
+            // the unavoidable ground pose, never send a second command.
+            return elapsed >= FollowInterval ||
+                   (confirmedStart && !turning && elapsed > 0 && elapsed >= Interval - departureCredit);
         }
     }
 

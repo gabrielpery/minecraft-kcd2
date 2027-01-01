@@ -745,11 +745,11 @@ test('uneven arrivals, reversal and a stalled tick stay between confirmed endpoi
 end)
 local evidence_suffix='/runtime/evidence/gameplay-kcd-20261214-112233-'..A
 local view_dir='D:/Projects (x86)/Mine.Come-v1_2'..evidence_suffix
-local function first_step()
+local function first_step(follow)
  local f=perspective_fixture();local samples={}
  CryAction.SaveXML=function(_,_,payload)samples[#samples+1]=payload.sample;return true end
  eq(f:beginPerspective(true),true)
- eq(MineCome.GameplayMovementViewChannel(A,view_dir),true)
+ eq(MineCome.GameplayMovementViewChannel(A,view_dir,nil,follow),true)
  eq(f:pose(1,0,1,2,3,0),true);f:fire('tick',.01)
  eq(f:pose(2,50,1,2,3,0),true);f:fire('tick',.05)
  eq(f:pose(3,100,1,2,3,0),true);f:fire('tick',.05)
@@ -1191,6 +1191,46 @@ test('a coalesced downhill pair retains pace only across one missing shallow ste
   f:finishPerspective()
  end
 end)
+test('a repeated airborne sample and a short landing cannot exhaust the next confirmed stride early',function()
+ -- Engine poses 916, 919, 920, 922. An echo and a partial drop
+ -- merged into 354 mm. Another packet came after 106 ms.
+ for _,fault in ipairs({'walk','stale','deep','short','long','turn','still_airborne','not_falling','gap'})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local x,y,z=1,2,3
+  local function send(seq,ms,dx,dy,dz,falling)
+   x=x+dx;y=y+dy;z=z+dz
+   eq(MineCome.GameplayMovementPose(A,seq,ms,x,y,z,0,1,nil,nil,nil,nil,nil,1.62,false,falling or nil),true)
+  end
+  for i=1,7 do
+   send(i,(i-1)*50,i==1 and 0 or .216,0,0,i==7 and fault~='not_falling')
+   for j=1,5 do f:fire('tick',.01)end
+  end
+  for j=1,2 do f:fire('tick',.01)end
+  f.time=f.time+.011
+  send(fault=='gap' and 11 or 10,fault=='stale' and 421 or 369,
+   fault=='short' and .25 or fault=='long' and .52 or fault=='turn' and 0 or .354,
+   fault=='turn' and .354 or 0,fault=='deep' and -.12 or -.078,fault=='still_airborne')
+  local p=MineCome._gameplay_movement.active
+  eq(p.segment.step2~=nil,fault=='walk')
+  if fault=='walk' then
+   local function advance(dt)
+    local old=f.position.x
+    f:fire('tick',dt)
+    assert(f.position.x>old+.0002 and f.position.x<=x and math.abs(f.position.z-z)<=.181)
+   end
+   advance(0);advance(.014);advance(.014)
+   f.time=f.time+.013
+   send(11,420,.223,0,.18)
+   advance(0)
+   for j=1,7 do advance(.01325)end
+   f.time=f.time+.01325
+   send(13,521,.438,0,0)
+   advance(0)
+  end
+  f:fire('tick',.101);eq(f.position.x,x);eq(f.position.y,y);eq(f.position.z,z)
+  f:finishPerspective()
+ end
+end)
 test('a 30 Hz timer never charges a level echo twice or loses the pace of a paired rise',function()
  -- 30 Hz native frames, 20 Hz accepted walk. The echo and its
  -- successor divide one source interval into 37 and 13 ms.
@@ -1383,7 +1423,11 @@ test('a held diagonal walk absorbs a late echo, uneven ground and two advances i
    if k>5 then
     local d=math.sqrt((b.x-a.x)^2+(b.y-a.y)^2)
     n=n+1;square=square+(d/(.0097*4.2)-1)^2
-    if d<.0002 then holds=holds+1 end
+    if d<.0002 then
+     -- Only the 116.4 ms delivery gap can outlast all confirmed travel.
+     assert(k==33 and i==12 and b.x==x and b.y==y)
+     holds=holds+1
+    end
    end
   end
   seq,ms=seq+(r[5] or 1),ms+r[2]
@@ -1391,7 +1435,7 @@ test('a held diagonal walk absorbs a late echo, uneven ground and two advances i
   eq(MineCome.GameplayMovementPose(A,seq,ms,x,y,z,0,1,nil,nil,nil,nil,nil,1.62,false,r[4]==-78 or nil),true)
  end
  print(string.format('WALK_UNEVEN rms=%.4f stalls=%d samples=%d',math.sqrt(square/n),holds,n))
- assert(holds<=3 and math.sqrt(square/n)<.24)
+ assert(holds<=1 and math.sqrt(square/n)<.24)
  f:fire('tick',.101);eq(f.position.x,x);eq(f.position.y,y);eq(f.position.z,z)
  f:finishPerspective()
 end)
@@ -1417,6 +1461,36 @@ test('an airborne flag before the first drop keeps the verified end of a walking
  eq(f:pose(9,393,x+.217,2,2.922,0,1,1.62,false),true)
  f:fire('tick',.012);assert(f.position.x>x and f.position.z<3)
  f:finishPerspective()
+end)
+test('several confirmed steps after a stalled link charge the elapsed frame only once',function()
+ -- The 205 ms production gap exhausted the old endpoint before four
+ -- server steps arrived together. There is no authorized motion in between.
+ for _,mode in ipairs({'same','turn','reverse','tall','time','short','mismatch'})do
+  local f=first_step();local p=MineCome._gameplay_movement.active
+  for i=1,5 do
+   eq(f:pose(i+3,100+50*i,1+i*.216,2,3,0,1,1.62,false),true)
+   for j=1,5 do f:fire('tick',.01) end
+  end
+  for j=1,13 do f:fire('tick',.011)end
+  local x=1+5*.216;eq(f.position.x,x)
+  local seq=mode=='mismatch' and 10 or 12
+  local delta=mode=='time' and 265 or 205
+  local d=mode=='turn' and 0 or mode=='reverse' and -.864 or mode=='short' and .74 or .864
+  local y=mode=='turn' and 2.864 or 2
+  local z=mode=='tall' and 3.4 or 3
+  f.time=f.time+.012
+  eq(f:pose(seq,350+delta,x+d,y,z,0,1,1.62,false),true)
+  local seg=p.segment
+  assert(seg.started+seg.duration<=seg.sampled_at+.100001)
+  if mode=='same' then
+   assert(seg.walk and seg.step2 and seg.duration>.11)
+   f:fire('tick',0)
+   local speed=(f.position.x-x)/.012
+   assert(speed>4 and speed<8)
+  else assert(not seg.walk and seg.duration<=.1,mode) end
+  f:fire('tick',.101);eq(f.position.x,x+d);eq(f.position.y,y);eq(f.position.z,z)
+  f:finishPerspective()
+ end
 end)
 test('compressed frame times cannot force a steady walk to burst at twice the speed',function()
  -- Approximate frame timing from a foreground to background transition.
@@ -1579,6 +1653,100 @@ local function solo(f,x,z,tag,mode,eye,gliding,falling)
   return MineCome.GameplayMovementPose(A,4,150,x,2,z,mode or 0,1,nil,nil,nil,nil,nil,eye or 1.62,gliding or false,falling,tag)
  end)
 end
+-- Only the explicit mapped first-person profile may ask KCD to advance
+-- the camera in the same game-thread callback as an early foot write.
+local function walking_eye(lag)
+ local f,samples=first_step(true)
+ local current=System.GetViewCameraPos
+ local initial=current();local native=false
+ System.GetViewCameraPos=function()
+  if not native and not f.camera then return copy(initial) end
+  return current()
+ end
+ local p=MineCome._gameplay_movement.active
+ -- Exercise both kinds of engine readback, independently of GetHeadPos.
+ p.set_camera=function(position,direction)
+  f.camera_writes=f.camera_writes+1
+  if f.camera_error then error('camera write failed')end
+  local view={position=copy(position),direction={x=direction[1],y=direction[2],z=direction[3]}}
+  if lag then f.pending_camera=view else f.camera=view end
+ end
+ return f,samples,p,function()native=true end
+end
+test('a confirmed first step follows measured feet immediately, stays live through a turn and releases at rest',function()
+ for _,method in ipairs({'paired','solo'})do
+  for _,x in ipairs({.902,1.098})do
+   local f,samples,p,release=walking_eye()
+   if method=='paired' then
+    eq(f:pose(4,150,x,2,3.0625,0),true)
+    local ok,why=paired(f,2,4);eq(ok,true);eq(why,'sampled')
+   else
+    eq(solo(f,x,3.0625,4),true);eq(#samples,1)
+    eq(MineCome.GameplayMovementSample(A,2,true),true)
+   end
+   eq(#samples,2);eq(f.camera_writes,1);eq(p.camera_owned,true)
+   local at=tonumber(samples[2]:match('"camera":{"x":([^,]+)'))
+   assert(math.abs(at-f.position.x)<.000001 and math.abs(at-1)>.005 and math.abs(at-1)<.025)
+   f.look={x=1,y=0,z=0};f:fire('tick',.01)
+   eq(f.camera.direction.x,1);eq(f.camera.position.x,f.position.x)
+   assert(math.abs(f.camera.position.z-f.position.z-1.6)<.000001)
+   f:fire('tick',.06);eq(f.camera.position.x,x);eq(f.position.x,x)
+   release();f:fire('tick',.01);f:fire('tick',.01)
+   eq(p.walk_eye,nil);eq(p.camera_owned,false);eq(f.resets,1)
+   f:finishPerspective();eq(f.body_visible,true)
+  end
+ end
+end)
+test('a captured departure may replace one idle pose without estimating a stride',function()
+ for _,edge in ipairs({{5,151,.10,true},{5,200,-.10,true},{5,201,.10,false},{6,155,.10,false},{5,150,.015,false}}) do
+  local f,samples,p,release=walking_eye()
+  local seq,source,dx,follow=edge[1],edge[2],edge[3],edge[4]
+  eq(f:pose(seq,source,1+dx,2,3,0),true)
+  eq(p.segment.walk,nil)
+  local ok,why=paired(f,2,seq)
+  eq(ok,true);eq(why,follow and 'sampled' or 'camera_pending')
+  eq(f.camera_writes,follow and 1 or 0)
+  eq(#samples,follow and 2 or 1)
+  if follow then
+   eq(f.camera.position.x,f.position.x)
+   assert((f.position.x-1)/dx>0 and (f.position.x-1)/dx<.25)
+  end
+  release();f:fire('tick',.101);eq(f.position.x,1+dx)
+  f:fire('tick',.01);f:fire('tick',.01)
+  f:finishPerspective()
+ end
+end)
+test('an old camera inside the usual three centimetres does not count as a first step',function()
+ local f,samples,p,release=walking_eye(true)
+ eq(f:pose(4,150,1.1,2,3,0),true)
+ local ok,why=paired(f,2,4)
+ eq(ok,true);eq(why,'camera_pending');eq(#samples,1)
+ local actual=f.position.x;assert(actual>1.005 and actual<1.03)
+ eq(p.paired_views,nil);eq(System.GetViewCameraPos().x,1)
+ f:fire('tick',.01);eq(#samples,2)
+ assert(math.abs(tonumber(samples[2]:match('"camera":{"x":([^,]+)'))-actual)<.000001)
+ release();f:finishPerspective()
+end)
+test('only a settled native ground view can take the fast camera path',function()
+ for _,bad in ipairs({'native','turn','calibration','steep','lifecycle','crouch','drop','mount','failure'})do
+  local f,samples,p,release=walking_eye()
+  if bad=='native' then release()
+  elseif bad=='turn' then System.GetViewCameraDir=function()return{x=1,y=0,z=0}end
+  elseif bad=='calibration' then p.low_calibration=true
+  elseif bad=='steep' then f.look={x=0,y=.8,z=-.6}
+  elseif bad=='failure' then f.camera_error=true end
+  if bad=='mount' then eq(horse_pose(4,1.1),true)
+  else eq(f:pose(4,150,1.1,2,bad=='drop' and 2.88 or 3,0,1,bad=='crouch' and 1.27 or 1.62,false),true) end
+  if bad=='lifecycle' then p.lifecycle={phase='exact'} end
+  local ok,why=paired(f,2,4)
+  if bad=='failure' then
+   eq(ok,false);eq(why,'camera_write_failed');eq(#samples,1)
+  else
+   eq(ok,true);eq(f.camera_writes,0);eq(p.walk_eye,nil)
+  end
+  release();f:finishPerspective();eq(f.body_visible,true)
+ end
+end)
 test('an unpaired confirmed start advances only the original stride and never emits a view',function()
  for _,x in ipairs({.902,1.098})do for _,z in ipairs({2.9375,3,3.0625})do
   local f,samples=first_step();local writes,timers=f.writes,f.serial

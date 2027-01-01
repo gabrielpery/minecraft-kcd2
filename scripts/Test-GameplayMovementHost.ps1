@@ -241,7 +241,29 @@ $null=$cadence.Pair(25,0,1,2,3,$true)
 $null=$cadence.Pair(27,50,1,2,3,$true)
 $null=$cadence.Pair(45,100,1.12,2,3,$true,$false)
 Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
-# Adjacent straight strides may spend only prior surplus. Check
+    # A server-confirmed departure can carry a camera on an already
+    # necessary pose request. It must pay for the entire advance, and
+    # never re-use idle time after the dispatch or a change of owner.
+    foreach($mode in 'early','paid','unmarked','compound','flight','late','moving','turn'){
+        $credit=[MineCome.Probes.GameplayStepCadence]::new()
+        $credit.Dispatched(0)
+        foreach($n in 0,1,2){$null=$credit.Pair(1+5*$n,50*$n,0,0,1,$true)}
+        $null=$credit.AfterView(12,1,0,0)
+        $credit.Dispatched(35)
+        if($mode -eq 'turn'){$null=$credit.AfterView(37,0,1,0)}
+        $at=if($mode -eq 'early'){39.999}else{40}
+        $source=if($mode -eq 'late'){201}else{150}
+        if($mode -eq 'moving'){$null=$credit.Pair(36,130,.15,0,1,$true)}
+        $joined=$credit.Pair($at,$source,.20,0,1,($mode -ne 'flight'),($mode -ne 'compound'),($mode -ne 'unmarked'))
+        Require ($joined -eq ($mode -eq 'paid') -and !$credit.JoinedWalk) "Invalid ground start budget $mode"
+        if($joined){
+            $credit.Dispatched($at)
+            foreach($n in 0,1,2){$null=$credit.Pair($at+1+$n,$source+50*($n+1),.2,0,1,$true)}
+            Require (!$credit.Pair(59.99,350,.4,0,1,$true,$true,$true)) 'A short departure pair reused its idle time.'
+        }
+    }
+    $passed+=9
+    # Adjacent straight strides may spend only prior surplus. Check
     # the boundary in both directions and preserve the full start reserve.
     foreach($case in 'straight','slope','earliest','later','short_credit','too_early','due','turn','reverse','compound','long','gap','rise','duplicate','special','stationary'){
         $cadence=[MineCome.Probes.GameplayStepCadence]::new()
@@ -379,6 +401,24 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     Require ($proof.first_steps[0].poll -eq 131 -and $proof.first_steps[0].seq -eq 13 -and
         $proof.first_steps[0].view -eq $proof.start_views[2].seq) 'Cannot link a delayed read to its exact camera request.'
     Require ($proof.start_views[2].response -eq 210 -and $trace.Run().request_to_view_ms.count -eq 5000) 'Timing capture altered normal statistics or failed to serialize.'
+    $gaps=[MineCome.Probes.GameplayCameraTiming]::new()
+    $gaps.AddPose(5,7,9,5,2,$false,1,6)
+    $gaps.Observe(1,10,68,65,69,71,72,$null)
+    $gaps.AddPose(105,120,125,5,2.22,$true,3,116,2)
+    Require ($gaps.Pose().first_steps[0].previous_seq -eq 1 -and $gaps.Pose().first_steps[0].seq -eq 3) 'Departure lost an overwritten pose.'
+    $passed++
+    $one=$gaps.Pose().delayed_steps[0]
+    Require ($one.seq -eq 3 -and $one.previous_seq -eq 1 -and $one.source_gap_ms -eq 100 -and
+        $one.batch_gap_ms -eq 116 -and $one.poll_age_ms -eq 11 -and $one.preparation_ms -eq 9 -and
+        $one.host_gc_ms -ge 0 -and $one.longest_http_ms -eq 58 -and $one.longest_camera_ms -eq 62) 'Missing delivery or camera gap.'
+    $gaps.AddPose(180,184,186,5,2.42,$false,4,182)
+    $gaps.AddPose(280,284,286,5,2.42,$false,5,282)
+    Require ($gaps.Pose().delayed_count -eq 1) 'Normal batch or idle pause reported as a delayed step.'
+    foreach($n in 6..45){$gaps.AddPose(100*$n,100*$n+4,100*$n+6,5,$n,$false,$n,100*$n+2)}
+    $recent=$gaps.Pose().delayed_steps
+    Require ($recent.Count -eq 32 -and $recent[0].seq -eq 14 -and $recent[-1].seq -eq 45 -and
+        $recent[0].longest_http_ms -eq 0 -and $recent[-1].longest_camera_ms -eq 0) 'Unbounded or inherited stride delays.'
+    $passed+=3
     $passed+=4
     if($IsWindows){
         $signalRun=[guid]::NewGuid().ToString('N')

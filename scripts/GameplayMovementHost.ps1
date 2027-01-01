@@ -119,8 +119,26 @@ namespace MineCome.Probes {
         void Keep(Frame f) {
             if(f.seq>0 && frames.Count<64*8 && (frames.Count==0 || f.seq>frames[^1].seq)) frames.Add(f);
         }
+        // A long stride can miss several source updates long after the
+        // first-step sample. Keep the last 32 gaps, without retaining a
+        // payload or allocating on the worker. Durations can overlap.
+        readonly record struct Gap(long seq, long previous_seq, long captured, long source_gap_ms,
+            long batch_gap_ms, long poll_age_ms, long preparation_ms, double host_gc_ms,
+            long longest_http_ms, long longest_camera_ms);
+        readonly Gap[] gaps=new Gap[32];
+        long lastSeq, lastCapture, lastBatch, worstHttp, worstCamera;
+        double lastPause;
+        int gapCount;
+        Gap[] Gaps() {
+            int n=System.Math.Min(gapCount,gaps.Length);
+            Gap[] recent=new Gap[n];
+            for(int i=0; i<n; i++) recent[i]=gaps[(gapCount-n+i)%gaps.Length];
+            return recent;
+        }
         public void Observe(long seq,long request,long response,long parsed,long ack,long aim,long view,object receipt) {
             Add(request,response,aim,view);
+            worstHttp=System.Math.Max(worstHttp,response-request);
+            worstCamera=System.Math.Max(worstCamera,view-request);
             if(starts.Count>=64 && remaining==0)return;
             earlier=latest;
             latest=new Frame(seq,request,response,parsed,ack,view,receipt);
@@ -135,26 +153,33 @@ namespace MineCome.Probes {
                            long seq=0,long poll=0,long view=0) {
             validated.Add(read-captured);
             prepared.Add(batch-captured);
+            double pause=System.GC.GetTotalPauseDuration().TotalMilliseconds;
             // The two KCD horizontal axes. Label just the first displacement
             // after at least 100 ms stationary, including any new direction.
             double dx=x-lastX, dy=y-lastY;
             if (havePosition && dx*dx+dy*dy>0.000025) {
+                if(lastSeq>0 && seq>lastSeq && batch-lastBatch>=70 && captured>=lastCapture && poll>0)
+                    gaps[gapCount++ % gaps.Length]=new Gap(seq,lastSeq,captured,captured-lastCapture,
+                        batch-lastBatch,poll-captured,batch-poll,pause-lastPause,worstHttp,worstCamera);
                 if (stillSince!=0 && captured-stillSince>=100) {
                     starting.Add(batch-captured);
                     if (starts.Count<64) {
-                        starts.Add(new {captured,poll,read,batch,paired,seq,view=paired?view:0,target_foreground=TargetForeground()});
+                        starts.Add(new {captured,poll,read,batch,paired,seq,previous_seq=lastSeq,view=paired?view:0,target_foreground=TargetForeground()});
                         Keep(earlier);Keep(latest);remaining=6;
                     }
                 }
                 stillSince=0;
             } else if (stillSince==0) stillSince=captured;
+            lastSeq=seq; lastCapture=captured; lastBatch=batch;
+            lastPause=pause;
+            worstHttp=worstCamera=0;
             havePosition=true;
             lastX=x; lastY=y;
         }
         public object Pose() => new {
             capture_to_validated_ms=validated.Result(), capture_to_batch_ms=prepared.Result(),
             first_step_to_batch_ms=starting.Result(), first_steps=starts.ToArray(),
-            start_views=frames.ToArray()
+            start_views=frames.ToArray(), delayed_steps=Gaps(), delayed_count=gapCount
         };
         public object Run() => all.Result();
         public object Walk(long start, long end) {
@@ -1136,6 +1161,7 @@ function Get-GameplayMovementWorker {
             }
             if($directFile){
                 $extraChannel=if($directCombat){',true'}else{''}
+                if($WorldBlocks -and $Exchange){$extraChannel=if($directCombat){',true,true'}else{',nil,true'}}
                 Send (RejectWrapper "MineCome.GameplayMovementViewChannel('$run','$($Identity.CameraDirectory)'$extraChannel)")
                 try{$staged.Signal=[MineCome.Probes.ViewReplySignal]::new($directFile)}
                 catch{$staged.Signal=$null} # File notifications are optional.
@@ -1288,15 +1314,17 @@ function Get-GameplayMovementWorker {
                 $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
                 if($startView -and $stepCadence -and $sampleAt-$wire.LastViewAt -lt 20){$viewTiming.AdvancedTurnViews++}
                 if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
-                    # A level or shallow walking start can spend up to 10 ms of prior
-                    # dispatch slack to share its command with a fresh sample.
-                    # Straight walking may use up to 3 ms beyond that reserve.
+                    # A start can use 10 ms of prior slack, or up to one full
+                    # interval from genuine rest on a confirmed, solitary
+                    # ground start. Straight steps may spend up to 3 ms
+                    # beyond the usual 10 ms reserve.
                     # Always observe motion, even when an older reply is due.
                     $ordinary=$pose.perspective_request -eq 0 -and !$pose.gliding -and
                         [Math]::Abs($pose.eyeHeight-1.62) -lt .0001 -and
                         !$pose.PSObject.Properties['lifecycle'] -and !$pose.PSObject.Properties['falling'] -and
                         !$pose.PSObject.Properties['riptide'] -and !$mount
-                    if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary,($parts.Count -eq 1)) -and
+                    if($stepCadence.Pair($sampleAt,$pose.source_ms,$pose.position.x,$pose.position.y,$pose.position.z,$ordinary,($parts.Count -eq 1),
+                       ($WorldBlocks -and !$pendingViewRequest -and $pose.PSObject.Properties['grounded_start'])) -and
                        !$pendingViewRequest -and !$startView){
                         $startView=$true
                         if($stepCadence.JoinedWalk){$viewTiming.JoinedWalkViews++}
