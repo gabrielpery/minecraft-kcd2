@@ -425,6 +425,23 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     Require ($proof.first_steps[0].poll -eq 131 -and $proof.first_steps[0].seq -eq 13 -and
         $proof.first_steps[0].view -eq $proof.start_views[2].seq) 'Cannot link a delayed read to its exact camera request.'
     Require ($proof.start_views[2].response -eq 210 -and $trace.Run().request_to_view_ms.count -eq 5000) 'Timing capture altered normal statistics or failed to serialize.'
+    $measured=[MineCome.Probes.GameplayCameraTiming]::new()
+    $schedule=[MineCome.Probes.GameplayStepCadence]::new()
+    $schedule.Dispatched(0)
+    foreach($n in 0,1,2){
+        $null=$schedule.Pair($n+1,$n*50,1,2,3,$true)
+        $measured.AddPose(5+$n*50,6+$n*50,7+$n*50,1,2)
+    }
+    $schedule.Dispatched(35)
+    $window=$schedule.DepartureWindow(40,150,$true,$false)
+    Require ($schedule.Pair(40,150,1.12,2,3,$true,$true,$true)) 'Measuring a start spent its dispatch credit.'
+    $measured.AddPose(155,156,158,1.12,2,$true,4,155,8,$window)
+    $schedule.Dispatched(40)
+    $frozen=($measured.Pose()|ConvertTo-Json -Depth 6 -Compress|ConvertFrom-Json).first_steps[0].window
+    Require ($frozen.solo -and !$frozen.pending -and !$frozen.turning -and $frozen.source_gap_ms -eq 50 -and
+        $frozen.dispatch_gap_ms -eq 5 -and $frozen.still_ms -eq 150 -and $frozen.departure_credit_ms -eq 15 -and
+        $frozen.ordinary_credit_ms -eq 10 -and $null -eq $proof.first_steps[0].window) 'Start evidence changed after dispatch or leaked into ordinary samples.'
+    $passed+=2
     $gaps=[MineCome.Probes.GameplayCameraTiming]::new()
     $gaps.AddPose(5,7,9,5,2,$false,1,6)
     $gaps.Observe(1,10,68,65,69,71,72,$null)
@@ -1168,6 +1185,10 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     $helper=(Join-Path $PSScriptRoot 'GameplayMovementHost.ps1').Replace("'","''")
     $mock=@'
 . '__HELPER__'
+function New-GameplayCameraTiming([int]$MeasureTarget=0){
+    # The scripted trace is opt-in. Never query the desktop in this fixture.
+    [MineCome.Probes.GameplayCameraTiming]::new()
+}
 $script:originalWait=${function:Wait-GameplayMovementTick}
 function Wait-GameplayMovementTick($Cancellation,[int]$Milliseconds){
     if(![object]::ReferenceEquals($Cancellation,$Token.WaitHandle)){throw 'Wait is not owned by the worker cancellation token.'}
@@ -1890,6 +1911,8 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $minimumViews=if($case.Fault -eq 'sample_cadence'){12}elseif($case.Fault -eq 'pipeline'){6}elseif($case.Fault -eq 'direct'){5}elseif($case.Fault -eq 'direct_start'){6}else{3}
         $context=[pscustomobject]@{GameLog=$gameLog;FixturePerspective=$case.Perspective;FixtureFault=$case.Fault;ReceiptDelay=[string]$case['Delay'];SoloStart=$case.ContainsKey('SoloStart');LateStart=$case.ContainsKey('LateStart');FixtureBoxCount=$boxCount;FixtureCameraFault=$cameraFault;FailUnpaired=$case.ContainsKey('FailUnpaired');GuardStride=$case.ContainsKey('GuardStride');CancelStride=$case.ContainsKey('CancelStride');StrideLog=$case.ContainsKey('StrideLog');MinimumViews=$minimumViews;MinimumPoses=$minimumPoses}
         $context|Add-Member -NotePropertyName RestRace -NotePropertyValue $case.ContainsKey('RestRace')
+        if($context.RestRace){$identity|Add-Member -NotePropertyName MeasureStartFocus -NotePropertyValue $true -Force}
+        else{$identity.PSObject.Properties.Remove('MeasureStartFocus')}
         $context|Add-Member -NotePropertyName FixtureWall -NotePropertyValue $case.ContainsKey('Wall')
         $context|Add-Member -NotePropertyName ReadyStride -NotePropertyValue $case.ContainsKey('ReadyStride')
         $context|Add-Member -NotePropertyName Passenger -NotePropertyValue $case['Passenger']
@@ -1935,6 +1958,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             if($context.SoloStart){Require ($solo.Count -eq 1) 'An immediate start waited for a camera.'}
             if($context.RestRace){
                 $skipped=$shared['RestPose'];$retained=$shared['RestView']
+                $edge=$s.ViewTiming.Pose.first_steps | Where-Object seq -eq $tag
+                Require ($edge -and $edge.paired -and $edge.window.solo -and !$edge.window.pending -and
+                    $edge.window.source_gap_ms -eq 50 -and $edge.window.still_ms -ge 100 -and
+                    $null -eq $edge.target_foreground) 'Rebuilt start lost the measured dispatch window.'
+                $passed++
                 Require ($s.ViewTiming.ReplacedRestViews -eq 1 -and $skipped+1 -eq $tag -and
                     !@($commands|Where-Object {$_.Contains("GameplayMovementPose('$($identity.Run)',$skipped,")}).Count -and
                     $starts.Count -eq 1 -and $starts[0].Contains("GameplayMovementSample('$($identity.Run)',$retained,true,$tag)") -and

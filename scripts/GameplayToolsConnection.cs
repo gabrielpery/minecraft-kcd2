@@ -110,6 +110,17 @@ namespace MineCome.Probes
             FollowInterval = Interval;
         }
 
+        // Snapshot only the scheduling inputs at a measured departure,
+        // before Pair consumes the previous rest and dispatch credit.
+        public object DepartureWindow(double at, double source, bool solo, bool pending) => new {
+            source_gap_ms = previous < 0 ? -1 : source - previous,
+            still_ms = since < 0 ? -1 : source - since,
+            dispatch_gap_ms = dispatched < 0 ? -1 : at - dispatched,
+            ordinary_credit_ms = Math.Min(spare, MaxAdvance),
+            departure_credit_ms = departureCredit,
+            turning, solo, pending
+        };
+
         public bool Pair(double at, double source, double x, double y, double z, bool ordinary, bool solo = true, bool confirmedStart = false)
         {
             FollowInterval = Interval;

@@ -150,7 +150,7 @@ namespace MineCome.Probes {
         // Timestamp real server observations, not duplicate polling passes.
         // Keep these separate from the time spent in KCD and camera readback.
         public void AddPose(long captured,long read,long batch,double x,double y,bool paired=false,
-                           long seq=0,long poll=0,long view=0) {
+                           long seq=0,long poll=0,long view=0,object window=null) {
             validated.Add(read-captured);
             prepared.Add(batch-captured);
             double pause=System.GC.GetTotalPauseDuration().TotalMilliseconds;
@@ -164,7 +164,7 @@ namespace MineCome.Probes {
                 if (stillSince!=0 && captured-stillSince>=100) {
                     starting.Add(batch-captured);
                     if (starts.Count<64) {
-                        starts.Add(new {captured,poll,read,batch,paired,seq,previous_seq=lastSeq,view=paired?view:0,target_foreground=TargetForeground()});
+                        starts.Add(new {captured,poll,read,batch,paired,seq,previous_seq=lastSeq,view=paired?view:0,target_foreground=TargetForeground(),window});
                         Keep(earlier);Keep(latest);remaining=6;
                     }
                 }
@@ -547,8 +547,10 @@ function Get-GameplayMovementWorker {
         $viewTiming.AdvancedTurnViews=0L;$viewTiming.AdvancedFollowViews=0L;$viewTiming.JoinedWalkViews=0L
         $viewTiming.JoinedAfterReply=0L;$viewTiming.IdleFrameWaits=0L
         $viewTiming.ReplacedRestViews=0L
+        $measureStarts=$WorldBlocks -and $Identity.PSObject.Properties['MeasureStartFocus'] -and $Identity.MeasureStartFocus
+        $departureWindow=$null
         $cameraTiming=if($WorldBlocks){
-            if($Identity.PSObject.Properties['MeasureStartFocus'] -and $Identity.MeasureStartFocus){
+            if($measureStarts){
                 New-GameplayCameraTiming -MeasureTarget $Identity.Pid
             }else{[MineCome.Probes.GameplayCameraTiming]::new()}
         }
@@ -753,7 +755,7 @@ function Get-GameplayMovementWorker {
                 }
                 if($PreparedPose -and $cameraTiming){
                     $cameraTiming.AddPose($PreparedPose.utc_ms,$utc,$batchUtc,$PreparedPose.position.x,$PreparedPose.position.y,
-                        $startView,$PreparedPose.seq,$posePollUtc,$viewSequence)
+                        $startView,$PreparedPose.seq,$posePollUtc,$viewSequence,$departureWindow)
                     $PreparedPose=$null
                 }
                 $wire.RequestCount++
@@ -1325,6 +1327,12 @@ function Get-GameplayMovementWorker {
                 $sampleAt=if($viewTiming.DirectReplies -and !$viewTiming.LogReplies){$stopwatch.Elapsed.TotalMilliseconds}else{$elapsed}
                 $startView=$null -eq $pendingViewRequest -and $sampleAt-$wire.LastViewAt -ge $viewInterval
                 if($startView -and $stepCadence -and $sampleAt-$wire.LastViewAt -lt 20){$viewTiming.AdvancedTurnViews++}
+                if($measureStarts){
+                    $departureWindow=if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies -and
+                        $pose.PSObject.Properties['grounded_start']){
+                        $stepCadence.DepartureWindow($sampleAt,$pose.source_ms,($parts.Count -eq 1),($null -ne $pendingViewRequest))
+                    }
+                }
                 if($stepCadence -and $pose -and $viewTiming.DirectReplies -and !$viewTiming.LogReplies){
                     # A start can use 10 ms of prior slack, or up to one full
                     # interval from genuine rest on a confirmed, solitary
