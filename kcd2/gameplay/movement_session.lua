@@ -946,6 +946,9 @@ local function position_at(p,t)
     end
    end
   end
+  -- Retiming an unfinished step can halve the speed in one frame.
+  -- With 0 <= ease <= 1 this curve stays monotone and fixes both ends.
+  if q.ease then f=f+q.ease*f*(1-f) end
   local a,b=p.segment.from,p.latest.target;local target=f==1 and copy(b) or {x=a.x+(b.x-a.x)*f,y=a.y+(b.y-a.y)*f,z=a.z+(b.z-a.z)*f}
   return target,f
 end
@@ -1196,6 +1199,11 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
    local horizon=math.min(.066,prev.sampled_at+SMOOTH-at)
    if left>.002 and left<horizon then
     prev.from=copy(p.last_owned);prev.started=at;prev.duration=math.min(horizon,left+math.min(.04,.05-(t-at)))
+    if prev.step2 and t-at>1/75 then
+     -- Blend from 75 to 60 FPS. Bound the starting slope by the
+     -- old rate and keep the deadline of the original sample.
+     prev.ease=math.min(1,prev.duration/left-1,300*(t-at-1/75))
+    end
    end
   end
   if not falling then

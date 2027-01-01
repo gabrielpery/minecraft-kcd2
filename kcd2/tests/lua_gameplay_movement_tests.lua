@@ -1005,6 +1005,35 @@ test('confirmed walking and Elytra strides remain even across publication and de
   end
  end
 end)
+test('a repeated walking target on a slow frame preserves pace without extending the stride',function()
+ local f=perspective_fixture();eq(f:beginPerspective(true),true)
+ eq(f:pose(1,0,1,2,3,0,1,1.62,false),true);f:fire('tick',.05)
+ -- At 50 FPS, the seventh sample is visible on frame 19. The
+ -- repeated position on frame 21 used to cut speed to 1.68 m/s.
+ local arrival={4,6,9,11,14,17,19}
+ local start,last,k=f.time,1,1
+ for frame=1,21 do
+  f.time=start+frame*.02
+  if frame==arrival[k] then
+   eq(f:pose(k+1,50*k,1+.2*k,2,3,0,1,1.62,false),true);k=k+1
+  elseif frame==21 then
+   eq(f:pose(9,387,1+.2*7,2,3,0,1,1.62,false),true)
+  end
+  f:fire('tick',0)
+  local x=f.position.x
+  assert(x>=last and x<=1+.2*(k-1))
+  if frame==21 then
+   local speed=(x-last)*50
+   assert(speed>=2.6 and speed<4.5,'speed after repeated sample '..speed)
+  end
+  last=x
+ end
+ -- Another echo must not renew the deadline measured from frame 19.
+ f:fire('tick',.02)
+ eq(f:pose(10,420,1+.2*7,2,3,0,1,1.62,false),true)
+ assert(f.position.x>=last and f.position.x<=1+.2*7)
+ f:fire('tick',.041);eq(f.position.x,1+.2*7);f:finishPerspective()
+end)
 test('turning on a third-person view during a boost does not stall or renew the flight',function()
  local f=perspective_fixture()
  eq(MineCome.GameplayMovementBegin(A,86400000,-100,100,-100,100,-100,100,true,true),true)
