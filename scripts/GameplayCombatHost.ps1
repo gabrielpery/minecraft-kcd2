@@ -1,6 +1,6 @@
 #Requires -Version 7.3
 # Native NPC bridge on the existing exact-process guarded console worker.
-# This helper owns no network loop, starts no game, and never changes native AI.
+# KCD2 decides how a surviving NPC responds to a confirmed hit.
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'HudGroundMovement.ps1')
 . (Join-Path $PSScriptRoot 'GameplayProjectilesHost.ps1')
@@ -22,15 +22,14 @@ function Assert-GameplayCombatJson($Element){
         foreach($p in $Element.EnumerateObject()){if(-not $seen.Add($p.Name)){throw 'Duplicate combat JSON field.'};Assert-GameplayCombatJson $p.Value}
     }elseif($Element.ValueKind -eq [Text.Json.JsonValueKind]::Array){foreach($v in $Element.EnumerateArray()){Assert-GameplayCombatJson $v}}
 }
-function Read-GameplayCombatText([string]$Path){
-    if(-not [IO.File]::Exists($Path)){return $null};$file=$null
-    try{
-        $file=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        if($file.Length -lt 2 -or $file.Length -gt 8192){throw 'Combat snapshot exceeds8192 bytes.'}
-        $bytes=[byte[]]::new([int]$file.Length);$file.ReadExactly($bytes);if($file.ReadByte() -ne -1){throw 'Combat snapshot changed size.'}
-        return [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
-    }catch [IO.IOException]{if(($_.Exception.HResult -band 0xffff) -in @(2,3,32,33,303)){return $null};throw}
-    finally{if($file){$file.Dispose()}}
+function Read-GameplayCombatText([string]$Path,[string]$Previous){
+    if(-not [IO.File]::Exists($Path)){return $null}
+    # Same strict UTF-8, bounded handle and overflow check as the pose channel.
+    try{return [MineCome.Probes.GameplayPoseFields]::Snapshot($Path,8192,$Previous)}
+    catch [IO.IOException]{
+        if(($_.Exception.GetBaseException().HResult -band 0xffff) -in @(2,3,32,33,303)){return $null}
+        throw
+    }
 }
 # The last acknowledged or pending request remains on disk while the
 # player walks. Always read the bytes, even if size and mtime match.
@@ -106,7 +105,14 @@ function Assert-GameplayCombatBurn($Burn){
 }
 function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     $doc=[Text.Json.JsonDocument]::Parse($Json)
-    try{Assert-GameplayCombatJson $doc.RootElement}finally{$doc.Dispose()}
+    try{
+        $idle=[MineCome.Probes.GameplayCombatFields]::TryReadIdle($doc.RootElement,$Identity,$Now)
+        if($null -ne $idle){
+            if($Now-$idle.utc_ms -gt 500){return $null}
+            return $idle
+        }
+        Assert-GameplayCombatJson $doc.RootElement
+    }finally{$doc.Dispose()}
     $v=$Json|ConvertFrom-Json -Depth 8 -NoEnumerate
     $fields=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
     if($v.PSObject.Properties['burn']){$fields+='burn'}
@@ -313,7 +319,8 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
 function Read-GameplayCombatGuest($State,[long]$Now){
     # Read the entire bounded file every poll. Only the most recent accepted
     # idle packet can skip parsing, never the clock, owner or ACK checks.
-    $json=Read-GameplayCombatText $State.SnapshotFile
+    $prior=if($State.GuestIdle){$State.GuestIdle.Json}
+    $json=Read-GameplayCombatText $State.SnapshotFile $prior
     if($null -eq $json){return $null}
     $same=$State.GuestIdle -and [string]::Equals($State.GuestIdle.Json,$json,[StringComparison]::Ordinal)
     if($same){

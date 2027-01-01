@@ -211,29 +211,7 @@ function Get-GameplayMovementBounds($Patch){
 }
 function Test-GameplayHostNumber($Value){$Value -is [ValueType] -and $Value -isnot [bool] -and [double]::IsFinite([double]$Value)}
 function ConvertTo-GameplayMovementRequests([string]$Run,[string[]]$Bodies){
-    # The live tools endpoint truncates long URL-encoded commands before Lua
-    # parsing. Bound the actual encoded request, including the path and flush;
-    # split only between complete caller-supplied statements, never Lua text.
-    if($Run -cnotmatch '^[0-9a-f]{32}$' -or -not $Bodies -or $Bodies.Count -gt 8){throw 'Invalid gameplay console batch.'}
-    $prefix='/api/System/Console/ExecuteString?command='
-    $suffix=";System.LogAlways('[MineComeGameplayFlush] $Run')"
-    $requests=[Collections.Generic.List[object]]::new();$pending=''
-    foreach($body in $Bodies){
-        if([string]::IsNullOrWhiteSpace($body)){throw 'Empty gameplay console statement.'}
-        $candidate=if($pending){$pending+';'+$body}else{$body}
-        $code='#'+$candidate+$suffix;$path=$prefix+[Uri]::EscapeDataString($code)
-        if($path.Length -gt 2000 -and $pending){
-            $requests.Add([pscustomobject]@{Command=$pendingCode;PathAndQuery=$pendingPath})
-            $candidate=$body
-            $code='#'+$body+$suffix;$path=$prefix+[Uri]::EscapeDataString($code)
-        }
-        if($path.Length -gt 2000){throw 'One gameplay console statement exceeds the encoded request bound.'}
-        $pending=$candidate;$pendingCode=$code;$pendingPath=$path
-    }
-    $requests.Add([pscustomobject]@{Command=$pendingCode;PathAndQuery=$pendingPath})
-    # Construct every request before dispatch: an oversized later statement
-    # must not partially send an otherwise invalid batch.
-    return $requests.ToArray()
+    [MineCome.Probes.GameplayToolsRequest]::Plan($Run,$Bodies)
 }
 function Test-GameplayPublicationRetry([Exception]$PublicationException){
     $cause=$PublicationException.GetBaseException();$code=$cause.HResult -band 0xffff
@@ -723,7 +701,7 @@ function Get-GameplayMovementWorker {
             $AcceptedView.ViewPublicationUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
         function Send([string[]]$Bodies,[string]$ViewCall='',[scriptblock]$AfterViewDispatch,$PreparedPose=$null,[long]$BatchUtc=0){
-            $requests=@(ConvertTo-GameplayMovementRequests $run $Bodies)
+            $requests=[MineCome.Probes.GameplayToolsRequest]::Plan($run,$Bodies)
             if($AfterViewDispatch -and (!$ViewCall -or $requests.Count -ne 1 -or !$requests[0].Command.Contains($ViewCall))){throw 'View publication requires a standalone camera prefetch.'}
             foreach($request in $requests){
                 Assert-MineComeProbeContext $Context

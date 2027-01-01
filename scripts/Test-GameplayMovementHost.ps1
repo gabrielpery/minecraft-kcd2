@@ -66,6 +66,14 @@ try{
         }
     }
     Refuses {ConvertTo-GameplayMovementRequests $identity.Run @($camera,($full+'x'))}
+    Refuses {ConvertTo-GameplayMovementRequests ($identity.Run+"`n") @($camera)}
+    Refuses {ConvertTo-GameplayMovementRequests $identity.Run (,$camera*9)}
+    Refuses {ConvertTo-GameplayMovementRequests $identity.Run @($camera," `t")}
+    Refuses {ConvertTo-GameplayMovementRequests $identity.Run @()}
+    Refuses {ConvertTo-GameplayMovementRequests $identity.Run @($full,$full,('é'*400))}
+    $packed=[MineCome.Probes.GameplayToolsRequest]::Plan($identity.Run,[string[]](,$full*8))
+    Require ($packed.Length -eq 8 -and !@($packed|Where-Object {$_.PathAndQuery.Length -ne 2000}).Count) 'Eight exact-size commands were truncated.'
+    $passed+=6
     $passed+=4
 
     $tag=$identity.Run
@@ -1664,9 +1672,10 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($Context.ReceiptDelay){
             # A request executed on time while the worker was descheduled.
             # Produce the next validated file only in the recovery cases.
-            if($Context.ReceiptDelay -eq 'late_file'){
-                [IO.File]::SetLastWriteTimeUtc($directReply,[DateTimeOffset]::FromUnixTimeMilliseconds($wire.RequestedUtc+151).UtcDateTime)
-            }
+            # Model the file clock independently of a slow worker. Exercise
+            # both adjacent rejected timestamps as well as an on-time reply.
+            $fileAge=switch($Context.ReceiptDelay){'early_file'{-1} 'late_file'{151} default{10}}
+            [IO.File]::SetLastWriteTimeUtc($directReply,[DateTimeOffset]::FromUnixTimeMilliseconds($wire.RequestedUtc+$fileAge).UtcDateTime)
             [Threading.Thread]::Sleep(270)
             if($Context.ReceiptDelay -ne 'no_pose'){
                 $next=$pose.PSObject.Copy()
@@ -1832,6 +1841,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         @{Perspective=1;Fault='direct_pose_expiry'},
         @{Perspective=1;Fault='direct_timeout';Delay='current'},@{Perspective=1;Fault='direct_timeout';Delay='no_pose'},
         @{Perspective=1;Fault='direct_timeout';Delay='old_pose'},@{Perspective=1;Fault='direct_timeout';Delay='late_file'},
+        @{Perspective=1;Fault='direct_timeout';Delay='early_file'},
         @{Perspective=1;Fault='perspective'},@{Perspective=1;Fault='fov'},@{Perspective=1;Fault='sequence'},
         @{Perspective=1;Fault='mode_type'},@{Perspective=1;Fault='active_type'},
         @{Perspective=1;Fault='basis_type'},@{Perspective=1;Fault='sequence_type'},
@@ -2053,11 +2063,11 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         }elseif($case.Fault -in @('direct_timeout','direct_mismatch','direct_repeat','direct_pose_expiry')){
             Require ($shared.ContainsKey('ExpectedTimeout') -and
                 @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',2,true\)"}).Count -eq 1) 'Missing or replayed camera command.'
-            if($context.ReceiptDelay -in @('no_pose','old_pose','late_file')){
-                $reason=if($context.ReceiptDelay -eq 'late_file'){'Official tools request exceeded its absolute timeout'}else{'Missing fresh gameplay pose after a delayed camera receipt.'}
+            if($context.ReceiptDelay -in @('no_pose','old_pose','early_file','late_file')){
+                $reason=if($context.ReceiptDelay -in @('early_file','late_file')){'Official tools request exceeded its absolute timeout'}else{'Missing fresh gameplay pose after a delayed camera receipt.'}
                 Require ($s.Failure -ceq $reason -and $null -eq $s.ViewTiming.LastTimeout.FreshPose -and
                     (Read-GameplayAimSnapshot $viewFile).seq -eq 1 -and (Read-GameplayAimSnapshot $aimFile).seq -eq 1 -and
-                    @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',3,"}).Count -eq 0) "Recovered without timely receipts and fresh motion ($($context.ReceiptDelay)): $($s.Failure)"
+                    @($commands|Where-Object {$_ -match "GameplayMovementSample\('[a-f0-9]+',3,"}).Count -eq 0) "Recovered without timely receipts and fresh motion ($($context.ReceiptDelay)), file $($s.ViewTiming.LastTimeout.FileAgeMs) ms, worker $($s.ViewTiming.LastTimeout.DispatchAgeMs) ms: $($s.Failure)"
             }elseif($case.Fault -eq 'direct_timeout'){
                 if($context.ReceiptDelay -eq 'current'){
                     Require ($s.ViewTiming.LastSkippedAgeMs -ge 250 -and $s.ViewTiming.LastTimeout.FileAgeMs -le 150 -and

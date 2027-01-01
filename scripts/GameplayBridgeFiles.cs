@@ -162,6 +162,21 @@ namespace MineCome.Probes {
                 dx == CameraOffset(x0, x1) && dz == CameraOffset(z0, z1);
         }
     }
+    // Combat heartbeats run on the camera worker even while the player
+    // is just walking. Avoid two JSON parsers for the scalar, idle case.
+    // Hit and burn packets still require the full action validators.
+    public static class GameplayCombatFields {
+        public static PSObject TryReadIdle(JsonElement root, PSObject identity, long now) {
+            if (root.GetProperty("hit").ValueKind != JsonValueKind.Null ||
+                root.TryGetProperty("burn", out _)) return null;
+            if (Count(root) != 12) throw new FormatException("Combat heartbeat fields differ.");
+            CheckIdentity(root, identity, "minecome_gameplay_combat_guest_v1");
+            Integer(root.GetProperty("seq"), 1, 10000000);
+            Integer(root.GetProperty("utc_ms"), 1, checked(now + 50));
+            Integer(root.GetProperty("hurt_ack"), 0, 10000000);
+            return (PSObject)Copy(root);
+        }
+    }
     public static class GameplayPoseFields {
         static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
         // One handle owns the length and the contents, even across replacement.

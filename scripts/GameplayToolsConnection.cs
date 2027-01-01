@@ -341,6 +341,58 @@ namespace MineCome.Probes
         public void Dispose() { clock?.Dispose(); ready.Dispose(); }
     }
 
+    // The console truncates long URLs. Validate the complete plan before
+    // sending anything, and split only between caller-owned statements.
+    // The usual pose plus camera needs a single encoding and no list.
+    public sealed class GameplayToolsRequest
+    {
+        const string Prefix = "/api/System/Console/ExecuteString?command=";
+        const int MaxUrl = 2000;
+        public string Command { get; }
+        public string PathAndQuery { get; }
+        GameplayToolsRequest(string body, string flush)
+        {
+            Command = "#" + body + flush;
+            PathAndQuery = Prefix + Uri.EscapeDataString(Command);
+        }
+        public static GameplayToolsRequest[] Plan(string run, string[] bodies)
+        {
+            if (run == null || run.Length != 32 ||
+                !System.Text.RegularExpressions.Regex.IsMatch(run, "^[0-9a-f]{32}$") ||
+                bodies == null || bodies.Length == 0 || bodies.Length > 8)
+                throw new InvalidDataException("Invalid gameplay console batch.");
+            int size = 0;
+            foreach (var body in bodies) {
+                if (string.IsNullOrWhiteSpace(body) || body.Length > MaxUrl)
+                    throw new InvalidDataException("Invalid gameplay console statement.");
+                size += body.Length;
+            }
+            string flush = ";System.LogAlways('[MineComeGameplayFlush] " + run + "')";
+            if (size + Prefix.Length + flush.Length <= MaxUrl) {
+                var batch = new GameplayToolsRequest(string.Join(";", bodies), flush);
+                if (batch.PathAndQuery.Length <= MaxUrl) return new[] { batch };
+            }
+            var result = new System.Collections.Generic.List<GameplayToolsRequest>();
+            string pending = null;
+            GameplayToolsRequest last = null;
+            foreach (var body in bodies) {
+                string combined = pending == null ? body : pending + ";" + body;
+                var next = new GameplayToolsRequest(combined, flush);
+                if (last != null && next.PathAndQuery.Length > MaxUrl) {
+                    result.Add(last);
+                    combined = body;
+                    next = new GameplayToolsRequest(body, flush);
+                }
+                if (next.PathAndQuery.Length > MaxUrl)
+                    throw new InvalidDataException("One gameplay console statement exceeds the encoded request bound.");
+                pending = combined;
+                last = next;
+            }
+            result.Add(last);
+            return result.ToArray();
+        }
+    }
+
     // One owner and at most one in-flight request. A console GET can change
     // gameplay. Never let a pooled HTTP retry repeat it on a new connection.
     public sealed class GameplayToolsConnection : IDisposable

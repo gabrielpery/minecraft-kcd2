@@ -309,6 +309,27 @@ try{
  $valid.hit=$null;Write-Snapshot $valid;$idleText=[IO.File]::ReadAllText($file)
  $idle=Read-GameplayCombatGuest $quiet $now
  Require ($quiet.GuestIdle.Json -ceq $idleText -and $idle.seq -eq 1) 'Missing initial idle snapshot.'
+ Require (($idle|ConvertTo-Json -Depth 8 -Compress) -ceq $idleText) 'Idle fields or types changed.'
+ Require ((ConvertFrom-GameplayCombatSnapshot $idleText $id ($now-50)).seq -eq 1 -and
+  $null -eq (ConvertFrom-GameplayCombatSnapshot $idleText $id ($now+501))) 'Fresh idle skew or expiry changed.'
+ foreach($bad in @(
+  $idleText.Replace('"schema":1','"schema":true'),
+  $idleText.Replace('"seq":1','"seq":1.00000000000000001'),
+  $idleText.Replace('"seq":1','"seq":"1"'),
+  $idleText.Replace('"hit":null','"hit":null,"h\u0069t":null'),
+  $idleText.Replace('"hurt_ack":0','"hurt_ack":0,"other":0'),
+  $idleText.Replace('"hurt_ack":0','"hurt_ack":-1'),
+  $idleText.Replace('"hurt_ack":0','"hurt_ack":0.00000000000000000001'),
+  $idleText.Replace('"hurt_ack":0','"hURT_ack":0'),
+  $idleText.Replace('"hit":null','"hit":null,"burn":null'),
+  $idleText.Replace('"target_pid":123','"target_pid":"123"'))){
+    Require ($bad -cne $idleText) 'Expected an altered combat fixture.'
+    Refuses {ConvertFrom-GameplayCombatSnapshot $bad $id $now}
+ }
+ Refuses {ConvertFrom-GameplayCombatSnapshot $idleText $id ($now-51)}
+ [IO.File]::WriteAllText($file,' '*8193)
+ Refuses {Read-GameplayCombatText $file}
+ [IO.File]::WriteAllText($file,$idleText)
  $idle.seq=99
  $repeat=Read-GameplayCombatGuest $quiet ($now+500)
  Require ($repeat.seq -eq 1 -and $repeat.utc_ms -eq $now) 'Cached poll changed sequence or UTC.'
