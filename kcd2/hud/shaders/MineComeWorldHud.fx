@@ -22,6 +22,7 @@ uniform float4 McHudCursor = float4(0,0,1,0);
 // Format2 is a vertical atlas: overlay, world color, then float depth bytes.
 // Only the world layer participates in scene occlusion; hands/UI stay in front.
 uniform bool McHudLayers = false;
+uniform bool McDialoguePortrait = false;
 uniform bool McHostDepthAvailable < source="bufready_depth"; >;
 uniform bool McHostDepthReady = false;
 uniform float4 McHostProjection = float4(0,0,0,0);
@@ -327,6 +328,12 @@ float4 McHudPS(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Target 
     if (!McHudActive || any(McHudRect.zw <= 0)) return 0;
     float2 source = (uv - McHudRect.xy) / McHudRect.zw;
     if (any(source < 0) || any(source >= 1)) return 0;
+    // In conversations the second atlas plane is an isolated local player.
+    // Respect KCD2's cinematic bars. No gameplay overlays, cursor or warp.
+    if (McDialoguePortrait && McHudLayers) {
+        if (source.y < .125 || source.y >= .875) return 0;
+        return tex2D(McHudSampler1,float2(source.x,(1.0+source.y)/3.0));
+    }
     float4 color;
     if (McHudLayers) {
         float4 overlay = tex2D(McHudSampler1,float2(source.x,source.y/3.0));

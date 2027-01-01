@@ -62,12 +62,13 @@ $chatParents=@{
     'pre-stall'=@('pre-relaunch','pre-recovery','pre-focus','pre-pick')
     'pre-lens'=@('pre-stall','pre-relaunch','pre-recovery','pre-focus','pre-pick')
     'pre-dialogue'=@('pre-lens','pre-stall','pre-relaunch','pre-recovery','pre-focus','pre-pick')
+    'pre-portrait'=@('pre-dialogue','pre-lens','pre-stall','pre-relaunch','pre-recovery','pre-focus','pre-pick')
 }
 function Read-ChatPredecessor([string]$Folder,[string]$ChildPin){
     $path=Resolve-MineComeGameplayPath $Folder -InRuntime
     $pin=Get-MineComeChatPredecessor (Read-MineComeGameplayJson (Join-Path $path 'bundle.json')).profile_sha256
     if($ChildPin -and $pin -cnotin $chatParents[$ChildPin]){throw "Only $($chatParents[$ChildPin] -join ' or ') can supply the inherited chat backup."}
-    $selector=@{PrePick=($pin -ceq 'pre-pick');PreFocus=($pin -ceq 'pre-focus');PreRecovery=($pin -ceq 'pre-recovery');PreRelaunch=($pin -ceq 'pre-relaunch');PreStall=($pin -ceq 'pre-stall');PreLens=($pin -ceq 'pre-lens');PreDialogue=($pin -ceq 'pre-dialogue')}
+    $selector=@{PrePick=($pin -ceq 'pre-pick');PreFocus=($pin -ceq 'pre-focus');PreRecovery=($pin -ceq 'pre-recovery');PreRelaunch=($pin -ceq 'pre-relaunch');PreStall=($pin -ceq 'pre-stall');PreLens=($pin -ceq 'pre-lens');PreDialogue=($pin -ceq 'pre-dialogue');PrePortrait=($pin -ceq 'pre-portrait')}
     $frozen=Read-MineComeGameplayJson (Get-MineComeGameplayProfilePath -Chat @selector)
     $staged=Assert-MineComeGameplayBundle $path $frozen @selector
     Assert-ChatStaged $staged

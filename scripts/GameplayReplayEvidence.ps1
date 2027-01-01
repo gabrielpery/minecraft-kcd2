@@ -179,8 +179,15 @@ function Assert-MineComePlayRetirement {
         foreach ($field in 'Requests','Accepted','Conversations','Closed','Resumed','Denied') {
             Assert-PlayCount $d[$field]
         }
+        # Before the inventory shortcut every accepted request was Talk.
+        # Both types must still have an actual close and a fresh-view resume.
+        $menus=0L
+        if($d.Contains('Inventories')){
+            Assert-PlayCount $d.Inventories
+            $menus=$d.Inventories
+        }
         if (!$v.combat_profile -or $d.Requests -ne $d.Resumed -or $d.Requests -ne $d.Denied+$d.Closed -or
-            $d.Accepted -ne $d.Conversations -or $d.Conversations -ne $d.Closed -or
+            $d.Accepted -ne ($d.Conversations+$menus) -or $d.Accepted -ne $d.Closed -or
             $d.Last -cnotin 'play','closed','denied') { throw 'Incomplete native conversation handoff.' }
     }
     Assert-PlayCount $hostProof.PoseCount 1

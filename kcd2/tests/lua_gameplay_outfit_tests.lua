@@ -34,6 +34,12 @@ local function fixture()
  local inv,actor,soul={},{},{}
  local f={bag={},worn={},fx={},serial=100,creates=0,adds=0,removes=0,deletes=0,cleans=0,foreign=0,dirty=false,body=false}
  function inv:GetCountOfClass(k)return f.bag[k] and 1 or 0 end
+ function inv:GetCountOfCategory(path)
+  f.queries=(f.queries or 0)+1
+  if f.unreadable then return nil end
+  local key=assert(path:match('^armor%.([%w_]+)%.%*$'))
+  return f.categories and f.categories[key] or 0
+ end
  function inv:FindItem(k)return f.bag[k] end
  function inv:HasItem(id)for _,v in pairs(f.bag)do if v==id then return true end end;return false end
  function inv:CreateItem(k,quality,amount)
@@ -133,8 +139,49 @@ end
 do
  local f,p=fixture()
  f.foreign=3.5
+ f.categories={TunicShort=1,HoseLoose=1}
  assert(sample(p,6666,1) and f.creates==0 and p.outfit.points==25)
  assert(not p.outfit.clothed and sample(p,0,2) and f.foreign==3.5)
+ clean(f,p)
+end
+for _,case in ipairs({
+ {{Cap=1},true,true},{{BootsKnee=1},true,true},
+ {{TunicShort=1},false,true},{{HoseJoined=1},true,false},
+ {{HoseSeparate=1},true,false},{{LeatherApron=1},false,true},
+ {{GambesonLong=1,Cuirass=1},false,true},{{LegsChain=1},true,false},
+ {{F_Smock=1,HoseLoose=1},false,false},{{MailShort=1,LegsPlate=1},false,false}
+})do
+ local f,p=fixture()
+ f.foreign=3;f.categories=case[1]
+ assert(sample(p,500,1))
+ assert((f.bag[upper]~=nil)==case[2] and (f.bag[lower]~=nil)==case[3])
+ local q,c=f.queries,f.creates
+ assert(sample(p,100,2) and sample(p,100,4) and f.queries==q and f.creates==c)
+ assert(sample(p,0,6) and not next(f.bag) and f.foreign==3)
+ clean(f,p)
+end
+do
+ local f,p=fixture()
+ f.categories={TunicShort=1,HoseJoined=1} -- packed, zero worn weight
+ assert(sample(p,5555,0) and f.creates==2 and not f.queries)
+ clean(f,p)
+end
+do
+ local f,p=fixture()
+ f.foreign=1;f.categories={TunicLong=1}
+ assert(sample(p,5555,0) and not f.bag[upper] and f.bag[lower])
+ f.foreign=0 -- native outfit removed while the Minecraft profile is unchanged
+ assert(sample(p,5555,1) and f.bag[upper] and f.creates==2)
+ clean(f,p)
+end
+do
+ local f,p=fixture();f.foreign=2;f.unreadable=true
+ assert(sample(p,1111,1) and f.creates==0 and p.outfit.points==10)
+ clean(f,p)
+end
+do
+ local f,p=fixture();f.foreign=10;f.skip=lower
+ assert(not sample(p,3333,1)) -- overall weight alone cannot prove the loan equipped
  clean(f,p)
 end
 for _,problem in ipairs({'reject','throw_create','fail_equip','skip'})do
@@ -189,5 +236,27 @@ do
  assert(not finish(p) and f.removes==0 and f.fx[key]==6)
  local q,t=fixture();q.fx[key]=7
  assert(not sample(t,4444,1) and finish(t) and q.fx[key]==7 and q.creates==0)
+end
+-- Opening Henry's inventory removes only the loans and freezes their
+-- renewal. Re-evaluate the layers even after a same-weight change.
+do
+ local f,p=fixture()
+ local m=MineCome._gameplay_movement.active
+ m.entity=player;m.id=player.id
+ local suspend=MineCome.GameplayOutfitBeforeInventory
+ f.foreign=1;f.categories={TunicShort=1}
+ assert(sample(p,5555,1) and f.bag[lower] and not f.bag[upper])
+ assert(not suspend(p.run,m,1))
+ m.dialogue={token=1}
+ assert(not suspend(p.run,m,2) and not suspend(string.rep('c',32),m,1))
+ f.split=2;assert(not suspend(p.run,m,1) and f.deletes==0);f.split=nil
+ assert(suspend(p.run,m,1) and not next(f.bag) and f.foreign==1)
+ assert(sample(p,5555,1.1) and not next(f.bag) and f.adds==1 and not p.outfit.clothed)
+ f.categories={HoseJoined=1};m.dialogue=nil
+ assert(sample(p,5555,1.13) and not f.bag[lower] and f.bag[upper] and p.outfit.clothed)
+ assert(f.foreign==1 and f.adds==1 and f.creates==2)
+ m.dialogue={token=7}
+ assert(suspend(p.run,m,7))
+ clean(f,p)
 end
 print('PASS 2744 outfit combinations, native table cross-check, hygiene, conversation freeze, ownership and rollback (simulated engine)')

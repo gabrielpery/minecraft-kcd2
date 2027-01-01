@@ -41,6 +41,8 @@ struct Header {
     bool surround = false;
     bool orientation_echo = false;
     bool bottom_up = false; // Wire layout only; Frame pixels are always top down.
+    // MCD1 is a single dialogue actor, never a navigable world or input surface.
+    std::uint32_t portrait = 0;
     // Low five octal digits select the side faces. Bit 15 marks an
     // adaptive frame even if the primary view occupies the whole image.
     std::uint32_t panels = 0;

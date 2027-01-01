@@ -50,17 +50,17 @@ private:
     bool neutral_=false;
 };
 
-// A conversation starts on R *release*, never while the native game could
+// A handoff starts on R or I *release*, never while the native game could
 // inherit a held key. A clean baseline also admits a single sub-frame tap.
 class GameplayDialogueTap {
 public:
     // The normal world sample excludes printable keys. Only check the
-    // remaining chords on a potential talk edge, never every render frame.
-    template<class Source> bool sample(Source &source,bool eligible) noexcept {
+    // remaining chords on a potential handoff, never every render frame.
+    template<class Source> bool sample(Source &source,bool eligible,unsigned trigger='R') noexcept {
         if(!eligible)return update(false,false,false);
-        const bool down=source.is_key_down('R'),released=source.is_key_released('R');
+        const bool down=source.is_key_down(trigger),released=source.is_key_released(trigger);
         if(released&&armed_){
-            for(unsigned key=1;key<256;++key)if(key!='R'&&(source.is_key_down(key)||source.is_key_released(key)))
+            for(unsigned key=1;key<256;++key)if(key!=trigger&&(source.is_key_down(key)||source.is_key_released(key)))
                 return update(false,false,false);
             std::uint32_t x=0,y=0;std::int16_t wheel=0;
             source.get_mouse_cursor_position(&x,&y,&wheel);
@@ -80,7 +80,7 @@ private:
 
 // The worker owns the named handles and all phase changes. Render publishes
 // only tickets. A late callback cannot grant a second conversation permission
-// to interact or replay an R from before a hold or Play session restart.
+// to interact or replay a key from before a hold or Play session restart.
 class GameplayDialogue {
 public:
     enum Phase : std::uint64_t { disabled,play,held,returning };
@@ -96,10 +96,17 @@ public:
         if(!requested&&p==held)advance(returning);
     }
     void resumed() noexcept {if(phase(snapshot())==returning)advance(play);}
-    void ask(Ticket t) noexcept {if(phase(t)==play)asked_.store(t,std::memory_order_release);}
-    bool take_request() noexcept {
+    enum Request : unsigned { no_request, talk, inventory };
+    // Keep the action and its generation in one publication. State uses the
+    // low bits for phase. The request latch uses those bits for the action.
+    void ask(Ticket t,Request action=talk) noexcept {
+        if(phase(t)==play&&t==snapshot()&&(action==talk||action==inventory))
+            asked_.store((t&~Ticket{3})|action,std::memory_order_release);
+    }
+    Request take_request() noexcept {
         const auto t=asked_.exchange(0,std::memory_order_acq_rel);
-        return phase(t)==play&&t==snapshot();
+        if(!t||((t&~Ticket{3})|play)!=snapshot())return no_request;
+        return static_cast<Request>(t&3);
     }
     void detached(Ticket t) noexcept {if(phase(t)==held)detached_.store(t,std::memory_order_release);}
     bool ready(bool acknowledged) const noexcept {

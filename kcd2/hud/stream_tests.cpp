@@ -1,4 +1,5 @@
 #include "stream_channel.hpp"
+#include "gameplay_portrait.hpp"
 #include "worker_upload.hpp"
 #include "stream_bottom_up.hpp"
 #include "hud_contract.hpp"
@@ -45,6 +46,41 @@ std::string arm(const st::Identity &id) {
     return "[HudStream]\nSchema="+std::to_string(id.schema)+"\nRun="+id.run+"\nTargetPid="+std::to_string(id.target_pid)+
         "\nTargetStart="+std::to_string(id.target_start)+"\nProducerPid="+std::to_string(id.producer_pid)+
         "\nProducerStart="+std::to_string(id.producer_start)+"\nExpiresUtcMs="+std::to_string(id.expires_utc_ms)+"\n";
+}
+void portrait_tests(){
+    using minecome::hud::PortraitSignals;
+    using minecome::hud::PortraitChannel;
+    PortraitSignals signals;
+    auto run=identity().run;
+    auto name=L"Local\\MineComePortraitV1_"+std::wstring(run.begin(),run.end());
+    st::Handle file(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,128,name.c_str()));
+    check(file&&GetLastError()!=ERROR_ALREADY_EXISTS,"fresh test portrait mapping");
+    auto p=static_cast<LONG*>(MapViewOfFile(file.value,FILE_MAP_ALL_ACCESS,0,0,128));
+    check(p!=nullptr,"mapped portrait test channel");
+    p[0]=0x31504344;p[1]=2;p[2]=7;
+    {
+        PortraitChannel channel(signals);channel.open(run);
+        check(!p[26],"foreign portrait identity rejected");
+        constexpr unsigned char id[]={1,35,69,103,137,171,205,239,1,35,69,103,137,171,205,239};
+        std::memcpy(p+28,id,16);
+        channel.open(run);
+        check(p[26]==1,"compatible portrait mapping claimed");
+        st::Header h{};h.portrait=7;h.camera_utc_ms=1000;
+        channel.update(true,200);
+        check(!p[3]&&signals.accepts(h,1100)&&!signals.accepts(h,1201)&&!signals.accepts(h,979),"requires a matching fresh pose");
+        signals.rendered(7,210);channel.update(true,217);
+        check(p[3]==7,"renderer returned exact shot");
+        channel.update(true,321);check(!p[3],"stalled renderer revokes visibility");
+        p[1]=3;p[2]=9;channel.update(true,350);
+        check(signals.wanted==7,"half-written announcement ignored");
+        p[1]=4;channel.update(true,360);
+        check(!signals.accepts(h,1100)&&!p[3],"new camera cut withdraws the first");
+        signals.rendered(7,361);channel.update(true,364);check(!p[3],"stale submission ignored");
+        signals.rendered(9,365);channel.update(true,370);check(p[3]==9,"second shot");
+        channel.update(false,371);check(!p[3]&&!signals.wanted,"focus or hold lost");
+    }
+    check(!p[26]&&!p[3],"released portrait capability");
+    UnmapViewOfFile(p);
 }
 void contract_tests() {
     const auto id=identity(); st::Identity parsed; std::string error;
@@ -171,6 +207,13 @@ void layered_contract_tests() {
             st::Validator reader;reader.start(id,100000,5000);
             return reader.accept(data,100000,5000,decoded)==st::Result::frame;
         };
+        auto shot=packed;put32(shot,184,0);put32(shot,188,0);put32(shot,124,0);
+        put32(shot,192,0x3144434d);put32(shot,196,23);
+        check(accepts(shot)&&decoded.portrait==23&&!decoded.orientation_echo,"dialogue frame marked independently");
+        for(auto [offset,value]:{std::pair{196u,0u},{196u,10000001u},{124u,1u},{184u,1u},{188u,0x3156434du},{200u,1u}}){
+            auto bad=shot;put32(bad,offset,value);
+            check(!accepts(bad),"malformed or ambiguous dialogue frame");
+        }
         auto raw=packed;put32(raw,188,0x3256434d);
         check(accepts(raw)&&decoded.orientation_echo&&decoded.bottom_up&&decoded.surround,"MCV2 opts in to raw surround and orientation");
         auto flatEcho=packed;put32(flatEcho,184,0);
@@ -678,6 +721,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--child") { Sleep(500); return 0; }
     try {
         if(argc>=4 && std::wstring_view(argv[1])==L"--upload-replay"){replay_uploads(argc,argv);return 0;}
+        portrait_tests();
         contract_tests(); layered_contract_tests(); channel_tests(st::module_path()); layered_channel_tests();
         worker_upload_tests();
         std::cout << "HUD_STREAM_TESTS checks=" << checks << " PASS\n"; return 0;

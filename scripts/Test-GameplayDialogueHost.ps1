@@ -108,4 +108,91 @@ try{
 Require $s.Summary.EventsClosed 'Dialogue handles left open.'
 $other=New-GameplayDialogueState $run
 Close-GameplayDialogueState $other
+$n=New-GameplayDialogueState ([guid]::NewGuid().ToString('N'))
+try{
+    $null=$n.Available.Set()
+    $null=$n.Inventory.Set()
+    Require ($n.Inventory.WaitOne(0) -and !$n.Inventory.WaitOne(0) -and !$n.Ask.WaitOne(0)) 'Inventory cross-triggered Talk.'
+    Require (!(Get-GameplayDialogueCommand $n 40 1 1 $false $ground $true) -and $n.Hold.WaitOne(0)) 'Inventory did not detach.'
+    $null=$n.Ready.Set()
+    Require (!(Get-GameplayDialogueCommand $n 45 1 1 $false $ground)) 'Menu opened without fresh pose.'
+    $beat="MineCome.GameplayMovementCheck('$($n.Run)',MineCome.GameplayMovementPose('$($n.Run)',2,50,1,1,1))"
+    Require (!(Test-GameplayDialogueHeartbeat $n $beat)) 'Unsent menu gained a loading budget.'
+    $open=Get-GameplayDialogueCommand $n 90 1 2 $false $ground
+    Require ($open -ceq "MineCome.GameplayDialogueInventory('$($n.Run)',1)") 'Wrong native menu command.'
+    Require ((Test-GameplayDialogueHeartbeat $n $beat) -and !(Test-GameplayDialogueHeartbeat $n "$beat;$open")) 'Menu budget crossed the request boundary.'
+    $null=$n.Ready.Reset()
+    Require (!(Test-GameplayDialogueHeartbeat $n $beat)) 'Pending menu survived a lost grant.'
+    $null=$n.Ready.Set()
+    $prefix="[MineComeGameplayDialogue] run=$($n.Run) token=1 state="
+    Receive-GameplayDialogueReply $n ($prefix+'pending reason=requested') 105 1
+    Require ((Test-GameplayDialogueHeartbeat $n $beat) -and !(Test-GameplayDialogueHeartbeat $n "$beat;MineCome.GameplayCombatHit('$($n.Run)',4)")) 'Menu load granted a combat action.'
+    $poll=Get-GameplayDialogueCommand $n 180 1 3 $false $ground
+    Require ($poll -ceq "MineCome.GameplayDialoguePoll('$($n.Run)',1)") 'Native menu requested a portrait.'
+    $r=$n.Run
+    $batch="MineCome.GameplayTerrainHeartbeat('$r');MineCome.GameplayCombatIncomingRotate('$r',21);MineCome.GameplayCombatSample('$r',49,5555);$beat;$poll"
+    Require (Test-GameplayDialogueHeartbeat $n $batch) 'Loading stopped on terrain and incoming status.'
+    Require (Test-GameplayDialogueHeartbeat $n "MineCome.GameplayBlocksHeartbeat('$r');$beat") 'Block lease lost behind native menu.'
+    foreach($bad in @($batch.Replace('TerrainHeartbeat','TerrainCapture'),$batch.Replace('Heartbeat','Apply'),
+        $batch.Replace('Rotate','Applied'),$batch.Replace(',21)',',0)'),$batch.Replace(',21)',',21,1)'),
+        $batch.Replace('TerrainHeartbeat(', "TerrainHeartbeat(1,"),$batch.Replace($r,('1'*32)))){
+        Require (!(Test-GameplayDialogueHeartbeat $n $bad)) 'Menu load granted an unrelated operation.'
+    }
+    $fader="Readiness observer 'UICharacterFader' with category bitmask '129' started async waiting"
+    Receive-GameplayDialogueReply $n "wrong $fader" 181 1
+    Require (!$n.MenuLoading) 'Loose match held a native menu.'
+    Receive-GameplayDialogueReply $n $fader 183 1
+    Receive-GameplayDialogueReply $n ($prefix+'pending reason=awaiting_menu') 185 1
+    $wait=Get-GameplayDialogueCommand $n 265 1 3 $false $ground
+    Require ($n.Summary.MenuLoads -eq 1 -and $wait -ceq "MineCome.GameplayDialoguePoll('$r',1,nil,true)" -and
+        (Test-GameplayDialogueHeartbeat $n $wait) -and !(Test-GameplayDialogueHeartbeat $n $poll)) 'Cold load lost owner or confirmed menu early.'
+    Receive-GameplayDialogueReply $n ($prefix+'active reason=native_menu') 280 1
+    Require ($n.Summary.Inventories -eq 1 -and !$n.Summary.Conversations -and $n.BlockViews) 'Menu mistaken for an NPC.'
+    $null=Get-GameplayDialogueCommand $n 7000 1 4 $false $ground
+    Receive-GameplayDialogueReply $n ($prefix+'closed reason=movement_restored') 7001 1
+    $null=$n.Inventory.Set();$null=$n.Ask.Set()
+    $null=Get-GameplayDialogueCommand $n 7050 2 5 $false $ground
+    $null=$n.Ready.Reset();$null=Get-GameplayDialogueCommand $n 7100 2 5 $false $ground
+    Require (!$n.NativeMenu -and $n.Phase -ceq 'play' -and !$n.Inventory.WaitOne(0) -and !$n.Ask.WaitOne(0)) 'Native requests leaked.'
+}finally{Close-GameplayDialogueState $n}
+# Exercise the optional mapping with the same open order as a live guest.
+$portraitRun=[guid]::NewGuid().ToString('N')
+$p=New-GameplayDialogueState $portraitRun
+$mapping=$view=$null
+try{
+    $mapping=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\MineComePortraitV1_$portraitRun")
+    $view=$mapping.CreateViewAccessor(0,128)
+    Require ($view.ReadInt32(0) -eq 0x31504344 -and !$p.Portrait.Available) 'Portrait identity or capability.'
+    $bytes=[byte[]]::new(16);$null=$view.ReadArray(112,$bytes,0,16)
+    Require ([Convert]::ToHexString($bytes).ToLowerInvariant() -ceq $portraitRun) 'Wrong portrait owner.'
+    $view.Write(104,[int]1)
+    $p.Phase='active';$p.Token=3;$p.Entered=$true;$p.BlockViews=$true
+    $null=$p.Hold.Set();$null=$p.Ready.Set()
+    $poll=Get-GameplayDialogueCommand $p 200 1 1 $false $null
+    Require ($poll -ceq "MineCome.GameplayDialoguePoll('$portraitRun',3,0)" -and (Test-GameplayDialogueHeartbeat $p $poll)) 'Invalid portrait request.'
+    $line="[MineComeGameplayDialogue] run=$portraitRun token=3 state=active reason=in_dialogue"
+    $body='-1.076 -0.324 0.134 -0.989 -0.106 0.107 0.106 0.009 0.994 0.609695 0.898 0.439 0 0.86 0.48 -0.17'
+    Receive-GameplayDialogueReply $p "$line portrait=7 0 $body" 205 1
+    Require ($p.NextAt -eq 226 -and !(Get-GameplayDialogueCommand $p 225 1 1 $false $null)) 'Portrait cadence allowed an early poll.'
+    Require ($view.ReadInt32(4) -eq 2 -and $view.ReadInt32(8) -eq 7 -and !$p.Portrait.Displayed -and
+        [Math]::Abs($view.ReadSingle(60)-.609695) -lt .00001) 'Missing or invalid committed pose.'
+    $view.Write(12,[int]6)
+    Require (!$p.Portrait.Displayed) 'Stale portrait proof.'
+    $view.Write(12,[int]7)
+    $next=Get-GameplayDialogueCommand $p 236 1 1 $false $null
+    Require ($next -ceq "MineCome.GameplayDialoguePoll('$portraitRun',3,7)" -and (Test-GameplayDialogueHeartbeat $p $next)) 'Actor presentation not acknowledged.'
+    Receive-GameplayDialogueReply $p "$line portrait=7 1 $body" 273 1
+    Require ($p.Summary.PortraitAcknowledged -eq 1 -and $p.Summary.PortraitSamples -eq 2) 'Wrong portrait receipts.'
+    Require ($p.NextAt -eq 273) 'Delayed reply added a second full interval.'
+    $null=Get-GameplayDialogueCommand $p 280 1 1 $false $null
+    Receive-GameplayDialogueReply $p ($line.Replace('in_dialogue','native_menu')) 282 1
+    Require (!$view.ReadInt32(8) -and !$p.Portrait.Displayed) 'Portrait remained behind shop.'
+    $utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Require (!$p.Portrait.Publish("7 0 $body",$utc,0) -and !$p.Portrait.Publish("8 0 $body",($utc-1000),0) -and
+        !$p.Portrait.Publish("8 1 $body",$utc,7) -and !$p.Portrait.Publish(("8 0 "+$body.Replace('0.134','NaN')),$utc,0)) 'Stale or invalid portrait accepted.'
+}finally{
+    Close-GameplayDialogueState $p
+    if($view){$view.Dispose()}
+    if($mapping){$mapping.Dispose()}
+}
 Write-Output 'GAMEPLAY_DIALOGUE_HOST_PASS identity, receipts, focus, fresh views, flight, cancellation and same-process reuse (simulated)'

@@ -161,6 +161,66 @@ expect('pending',request,run,2)
 expect('failed',ending,run)
 assert(held==2 and releases==2,'pending interaction must defer cleanup to movement teardown')
 
+-- I uses the same detached input and stable pose as R, with no NPC,
+-- no ray, no substitutions and no second request while KCD owns a menu.
+do
+ local menu=MineCome.GameplayDialogueInventory
+ local count,prepared,dt=0,0,.01
+ local function fresh()
+  setup()
+  function player:GetName()return 'Dude'end
+  dt=.01
+ end
+ System.GetEntityByName=function(key)assert(key=='Dude');return player end
+ System.GetFrameTime=function()return dt end
+ System.ExecuteCommand=function(value)
+  assert(value=='wh_openInventory Dude' and held and prepared>count)
+  count=count+1
+ end
+ MineCome.GameplayOutfitBeforeInventory=function(id,m,token)
+  assert(id==run and m==MineCome._gameplay_movement.active and held==token)
+  prepared=prepared+1;return true
+ end
+ fresh();dt=.00001;assert(expect('denied',menu,run,1)=='inventory_unavailable' and holds==0)
+ fresh();player.GetName=function()return 'NotDude'end;expect('denied',menu,run,1)
+ fresh();player.speaking=true;expect('denied',menu,run,1)
+ fresh();hold_result='dialogue_settling';expect('pending',menu,run,1)
+ assert(count==0 and prepared==0 and rays==0)
+ hold_result=nil;expect('pending',poll,run,1)
+ assert(count==1 and requests==0 and rays==0)
+ expect('denied',request,run,2);expect('denied',menu,run,2)
+ assert(expect('pending',poll,run,1)=='awaiting_menu')
+ dt=.0000102;assert(expect('active',poll,run,1)=='native_menu')
+ now=now+80;expect('active',poll,run,1)
+ dt=.01;expect('restoring',poll,run,1)
+ now=now+.21;dt=.00001;expect('active',poll,run,1)
+ now=now+1;dt=.01;expect('restoring',poll,run,1)
+ now=now+.1;expect('restoring',poll,run,1)
+ now=now+.2;expect('closed',poll,run,1)
+ assert(count==1 and prepared==1 and releases==1 and not held)
+ expect('denied',menu,run,1)
+ expect('pending',request,run,2);assert(requests==1)
+ fresh();expect('pending',menu,run,1);now=now+3.1
+ assert(expect('denied',poll,run,1)=='menu_timeout' and not held and count==2)
+ fresh();expect('pending',menu,run,1);dt=.00001;expect('active',poll,run,1)
+ assert(expect('failed',ending,run)=='movement_end_required' and held)
+ fresh();expect('pending',menu,run,1);dt=0/0;expect('failed',poll,run,1)
+ fresh();MineCome.GameplayOutfitBeforeInventory=function()return false end
+ assert(expect('denied',menu,run,1)=='inventory_unavailable' and not held and count==4)
+ fresh()
+ MineCome.GameplayOutfitBeforeInventory=function()prepared=prepared+1;return true end
+ expect('pending',menu,run,1)
+ now=now+.5;local phase,why=poll(run,1,nil,true)
+ assert(phase=='pending' and why=='loading_menu' and requests==0)
+ now=now+50;assert(expect('pending',poll,run,1)=='loading_menu' and count==5 and held)
+ dt=.0000102;expect('active',poll,run,1);dt=.01;expect('restoring',poll,run,1)
+ now=now+.26;expect('closed',poll,run,1);assert(not held and count==5)
+ fresh();expect('pending',menu,run,1);poll(run,1,nil,true)
+ now=now+76
+ assert(expect('failed',poll,run,1)=='menu_load_timeout' and held and count==6)
+ System.ExecuteCommand=nil;System.GetEntityByName=nil;MineCome.GameplayOutfitBeforeInventory=nil
+end
+
 -- Both camera rays must see the same current NPC. Never click through an
 -- ineligible target or silently swap to a replacement sharing their handle.
 for _,modify in ipairs({

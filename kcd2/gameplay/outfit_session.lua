@@ -11,6 +11,15 @@
 -- KM-A-21: eqw, charisma, drt and cds. This build returns no value for "cha".
 MineCome=MineCome or {}
 local garments={'4c1f12e2-8b21-4196-a4ed-ec656e2cf7b8','d61d63bb-db4d-4f4c-ad0f-d3273e8e65b2'}
+-- Tables.pak Libs/Tables/item/equipment_slot.xml:19-26. Include the
+-- basic slots' other occupants as well as the two groups in the AI check.
+local layers={
+ {'TunicShort','TunicLong','GambesonShort','GambesonLong','Caftan','Pourpoint',
+  'MailShort','MailLong','Cuirass','Brigandine','Coat','Waffenrock','Habit',
+  'ArmPlate','ArmBrigandine','LeatherApron','F_SimpleDress','F_Smock'},
+ {'HoseJoined','HoseLoose','LegsChain','HoseSeparate','LegsPadded','LegsBrigandine','LegsPlate'}
+}
+local mass={.01,.02}
 local effects={
  [0]='ef90f250-505b-4662-a7cc-13fbfb8657ff',
  [6]='3af9fe14-4b0e-4ae4-845f-5b38122b7f55',
@@ -116,16 +125,46 @@ local function keep_clean(p,o)
  o.actor:CleanDirt(1,1)
  return owns(p,o) and o.actor:IsBodyMoreDirty(0)==false and o.actor:IsMoreDirty(0)==false
 end
+-- Inventory.GetCountOfCategory counts carried items too. If Henry is
+-- wearing anything of his own, reserve any ambiguous native layer. If his
+-- own equipped weight is zero, a packed shirt cannot cover his torso.
+local function vacant(o,layer)
+ if type(o.categories)~='function' or o.inv.GetCountOfCategory~=o.categories then return false end
+ for _,name in ipairs(layers[layer])do
+  if o.inv:GetCountOfCategory('armor.'..name..'.*')~=0 then return false end
+ end
+ return true
+end
+local function cover(p,o)
+ local soul=p.player_soul
+ local weight=soul:GetDerivedStat('eqw')
+ if type(weight)~='number' or not (weight>=0 and weight<1e5) then return false end
+ local owned=0
+ for j,k in ipairs(garments)do
+  if o.items[k] then
+   if not item(p,o,k) then return false end
+   owned=owned+mass[j]
+  end
+ end
+ if weight+.001<owned then return false end
+ if o.checked_weight and near(weight,o.checked_weight) then return true end
+ local bare=near(weight,owned)
+ for j,k in ipairs(garments)do
+  if not o.items[k] and (bare or vacant(o,j)) then
+   if not add(p,o,k) or not near(soul:GetDerivedStat('eqw'),weight+mass[j]) then return false end
+   weight=weight+mass[j]
+  end
+ end
+ o.checked_weight=weight
+ o.clothed=next(o.items)~=nil
+ return owns(p,o)
+end
 local function confirm(p,o)
  local soul=p.player_soul
  if not owns(p,o) or not o.instance or soul:HasBuffDebug(o.effect)~=true or
     not near(soul:GetDerivedStat('cds'),0) or not near(soul:GetDerivedStat('drt'),0) then return false end
  if o.points>0 and not near(soul:GetDerivedStat('charisma'),o.points) then return false end
- if o.clothed then
-  for _,k in ipairs(garments)do if not item(p,o,k) then return false end end
-  local weight=soul:GetDerivedStat('eqw')
-  if type(weight)~='number' or not (weight>=.029 and weight<1e5) then return false end
- end
+ if o.points>0 and not cover(p,o) then return false end
  return keep_clean(p,o)
 end
 local function apply(p,o,code,points)
@@ -133,16 +172,8 @@ local function apply(p,o,code,points)
  if not release_effect(p,o) or soul:HasBuffDebug(effects[points])~=false then return false end
  if points==0 then
   if not remove_pair(p,o) then return false end
-  o.clothed=false
- elseif not o.clothed then
-  -- Do not displace equipment the player or a quest already put on Henry.
-  -- A fresh tools world starts with a key ring, no worn items and eqw=0.
-  local weight=soul:GetDerivedStat('eqw')
-  if type(weight)~='number' or not (weight>=0 and weight<1e5) then return false end
-  if near(weight,0) then
-   for _,k in ipairs(garments)do if not add(p,o,k) then return false end end
-   o.clothed=true
-  end
+  o.clothed=false;o.checked_weight=nil
+ elseif not cover(p,o) then return false
  end
  if not owns(p,o) then return false end
  o.effect=effects[points]
@@ -152,6 +183,24 @@ local function apply(p,o,code,points)
  o.attempted=nil
  o.points=points;o.code=code
  return confirm(p,o)
+end
+-- The native player inventory can move or discard equipment. Remove only
+-- the verified loan items before opening it. Never leave stale slot results
+-- behind, even on failure or if the user swaps items of identical weight.
+-- The regular combat sample rechecks the new outfit after the hold ends.
+function MineCome.GameplayOutfitBeforeInventory(run,m,token)
+ local p=MineCome._gameplay_combat and MineCome._gameplay_combat.active
+ local o=p and p.outfit
+ if not o or p.run~=run or p.stopped or o.restored~=nil or not owns(p,o) or
+    not m or not MineCome._gameplay_movement or MineCome._gameplay_movement.active~=m or m.run~=run or
+    m.entity~=p.player or m.id~=p.player_id or not m.dialogue or m.dialogue.token~=token then return false end
+ for _,k in ipairs(garments)do
+  if o.items[k] and not item(p,o,k) then return false end
+ end
+ o.checked_weight=nil;o.check_at=0
+ if not remove_pair(p,o) then return false end
+ o.clothed=false
+ return owns(p,o)
 end
 function MineCome.GameplayOutfitEnd(p)
  local o=p.outfit
@@ -172,7 +221,7 @@ function MineCome.GameplayOutfitSample(p,code,now)
   local actor,inv,soul=p.player.actor,p.player.inventory,p.player_soul
   if not actor or not inv or not soul or type(actor.CleanDirt)~='function' or
      type(actor.IsMoreDirty)~='function' or type(actor.IsBodyMoreDirty)~='function' then return false end
-  o={actor=actor,inv=inv,items={},clothed=false,changes=0,check_at=0,
+  o={actor=actor,inv=inv,categories=inv.GetCountOfCategory,items={},clothed=false,changes=0,check_at=0,
      equip=actor.EquipInventoryItem,unequip=actor.UnequipInventoryItem,
      clean=actor.CleanDirt,dirty=actor.IsMoreDirty,body=actor.IsBodyMoreDirty,
      create=inv.CreateItem,delete=inv.DeleteItem,add=soul.AddBuff,remove=soul.RemoveBuff,has=soul.HasBuffDebug}

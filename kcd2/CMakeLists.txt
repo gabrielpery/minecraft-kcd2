@@ -48,6 +48,10 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_lua_sink_tests.py" --lua-library "${MINECOME_LUA_LIBRARY}"
             --module "${CMAKE_CURRENT_SOURCE_DIR}/gameplay/dialogue_session.lua"
             --tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/lua_gameplay_dialogue_tests.lua")
+        add_test(NAME lua_gameplay_portrait_lifecycle COMMAND "${MINECOME_TEST_PYTHON}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_lua_sink_tests.py" --lua-library "${MINECOME_LUA_LIBRARY}"
+            --module "${CMAKE_CURRENT_SOURCE_DIR}/gameplay/dialogue_portrait.lua"
+            --tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/lua_gameplay_portrait_tests.lua")
         add_test(NAME lua_gameplay_outfit_lifecycle COMMAND "${MINECOME_TEST_PYTHON}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_lua_sink_tests.py" --lua-library "${MINECOME_LUA_LIBRARY}"
             --module "${CMAKE_CURRENT_SOURCE_DIR}/gameplay/outfit_session.lua"

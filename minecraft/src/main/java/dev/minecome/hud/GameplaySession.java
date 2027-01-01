@@ -66,6 +66,9 @@ public final class GameplaySession {
     private long preDrawPolls,preDrawCompletions;
     private final GameplayWorldLayers worldLayers=new GameplayWorldLayers();
     private JsonObject frameWorldCamera;
+    private GameplayPortrait portrait;
+    private long nextPortraitCheck,portraitFrames;
+    private int dialogueShots,lastPortrait;
     private final HudInputGate gate=new HudInputGate(movementMode,blocksMode,chatMode);
     private long worldLoadStarted=System.nanoTime();
     private volatile GameplayWorld save;
@@ -1431,6 +1434,39 @@ public final class GameplaySession {
         return new WorldFrame(view,states,hover,s.blocks.miningStage(client,hover),s.depthFixture!=null?s.depthFixture.surface():s.movement.surface(),cameraUtc,tiles,isolateTnt);
     }
     public static void beforeWorldClear(){var s=active;if(worldBlocksEnabled()&&!s.frameTransparent)s.beginTransparentFrame(MinecraftClient.getInstance());}
+    static boolean drawingPortrait(){
+        var s=active;
+        return s!=null&&s.frameTransparent&&s.frameWorldCamera!=null&&s.frameWorldCamera.has("portrait");
+    }
+    static boolean renderPortrait(net.minecraft.client.render.Camera camera,float tickDelta){
+        var s=active;
+        if(s==null||s.standalone||!s.chatMode||!s.frameTransparent||s.stopping||s.output==null)return false;
+        long now=System.currentTimeMillis();
+        // The native movement worker may attach after the guest is ready.
+        if(s.portrait==null&&now>=s.nextPortraitCheck){
+            s.nextPortraitCheck=now+2000;
+            s.portrait=GameplayPortrait.connect(s.identity.run());
+        }
+        var shot=s.portrait==null?null:s.portrait.read(now);
+        if(shot==null)return false;
+        var client=MinecraftClient.getInstance();
+        var target=client.getFramebuffer();
+        if(client.currentScreen!=null||client.getOverlay()!=null||!s.owns(client)||
+           target.textureWidth!=1280||target.textureHeight!=720||
+           !GameplayPortraitRenderer.render(client,camera,tickDelta,shot))return false;
+        // MCD1 addresses only this isolated actor plane. Its camera is local
+        // to the cutaway and must never enter the world aim/feedback path.
+        var info=new JsonObject();info.addProperty("portrait",shot.shot());
+        info.addProperty("utc_ms",shot.utc());info.add("origin",vector(0,0,0));
+        var f=shot.forward().normalize();var up=shot.up().normalize();
+        info.add("forward",vector(f.x,-f.z,f.y));info.add("up",vector(up.x,-up.z,up.y));
+        info.addProperty("vertical_fov",shot.fov());info.addProperty("near",.05);info.addProperty("far",512);
+        s.frameWorldCamera=info;
+        s.worldLayers.capture(target,true,false);
+        s.playerFrameRendered=true;s.portraitFrames++;
+        if(s.lastPortrait!=shot.shot()){s.dialogueShots++;s.lastPortrait=shot.shot();}
+        return true;
+    }
     static void renderWorld(net.minecraft.client.render.Camera camera,float tickDelta,WorldFrame frame){
         var s=active;
         if(frame==null||!worldBlocksEnabled()||!s.frameTransparent)return;
@@ -1797,6 +1833,8 @@ public final class GameplaySession {
         e.addProperty("travel_hint_frames",travelHintFrames);
         e.addProperty("waypoint_frames",waypointFrames);
         e.addProperty("dialogue_hint_frames",dialogueHintFrames);
+        e.addProperty("dialogue_portrait_frames",portraitFrames);
+        e.addProperty("dialogue_portrait_shots",dialogueShots);
         if(blocks!=null)e.add("blocks",blocks.evidence(client));
         e.addProperty("blocks_enabled",blocksMode);
         e.addProperty("chat_enabled",chatMode);
@@ -1963,7 +2001,7 @@ public final class GameplaySession {
                 sessionReportWritten=true;
             }catch(IOException e){if(failure==null)failure="Final session receipt: "+e;LOG.error("GAMEPLAY_FINAL_RECEIPT_FAILED",e);}
         }finally{
-            try{if(!released)readback.close();}finally{active=null;}
+            try{if(!released)readback.close();}finally{try{if(portrait!=null)portrait.close();}finally{active=null;}}
         }
     }
     private void disconnectForSave(MinecraftClient client){

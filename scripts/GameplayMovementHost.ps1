@@ -929,7 +929,8 @@ function Get-GameplayMovementWorker {
             $result=[Collections.Generic.List[object]]::new()
             if($lf -ge 0){
                 $text=[MineCome.Probes.GameplayReceiptLog]::Decode($bytes,$lf+1)
-                if($dialogue -and $text.Contains('[MineComeGameplayDialogue]')){
+                if($dialogue -and ($text.Contains('[MineComeGameplayDialogue]') -or
+                    ($dialogue.NativeMenu -and !$dialogue.Entered -and $text.Contains('UICharacterFader')))){
                     Receive-GameplayDialogueReply $dialogue $text $stopwatch.Elapsed.TotalMilliseconds $views
                 }
                 foreach($m in [regex]::Matches($text,'\[MineComeGameplay(Movement|Blocks|Terrain|Combat|Incoming|Hud)\] (\{[^\r\n]*\})\r?\n')){
@@ -1323,8 +1324,14 @@ function Get-GameplayMovementWorker {
                     $parts.Add((RejectWrapper (ConvertTo-GameplayMovementPoseCommand $run $pose $WorldBlocks)))
                 }
                 if($glideLaunch){$parts.Add((RejectWrapper $glideLaunch))}
-                if($dialogue -and ($dialogue.Phase -cne 'play' -or $dialogue.Ask.WaitOne(0))){
-                    $command=Get-GameplayDialogueCommand $dialogue $stopwatch.Elapsed.TotalMilliseconds $views $poses ([bool]$pendingViewRequest) $pose
+                # I and R share the same detached native input gate. Discard
+                # ambiguous simultaneous requests and drain both on resume.
+                if($dialogue -and $dialogue.Phase -ceq 'play'){
+                    $talkKey=$dialogue.Ask.WaitOne(0)
+                    $menuKey=$dialogue.Inventory.WaitOne(0)
+                }
+                if($dialogue -and ($dialogue.Phase -cne 'play' -or $talkKey -ne $menuKey)){
+                    $command=Get-GameplayDialogueCommand $dialogue $stopwatch.Elapsed.TotalMilliseconds $views $poses ([bool]$pendingViewRequest) $pose $menuKey
                     if($command){$parts.Add($command)}
                     $pauseViews=$dialogue.BlockViews
                 }
@@ -1676,6 +1683,7 @@ function Start-GameplayMovementHost {
     $probe=New-MineComeProbeRun $Context 'gameplay-movement' (Join-Path $root 'kcd2/gameplay/movement_session.lua') 'GameplayMovementBegin'
     if($HideNativeVitals){$null=New-MineComeProbeRun $Context 'gameplay-hud-visibility' (Join-Path $root 'kcd2/gameplay/hud_session.lua') 'GameplayHudBegin'}
     if($Dialogue){$null=New-MineComeProbeRun $Context 'gameplay-dialogue' (Join-Path $root 'kcd2/gameplay/dialogue_session.lua') 'GameplayDialogueRequest'}
+    if($Dialogue){$null=New-MineComeProbeRun $Context 'gameplay-portrait' (Join-Path $root 'kcd2/gameplay/dialogue_portrait.lua') 'GameplayDialoguePortrait'}
     if($Dialogue){$null=New-MineComeProbeRun $Context 'gameplay-outfit' (Join-Path $root 'kcd2/gameplay/outfit_session.lua') 'GameplayOutfitSample'}
     $evidenceDirectory=Split-Path -Parent $PoseFile
     $terrainState=if($Explore){New-GameplayTerrainHost -Context $Context -Run $Run -WorldId $WorldId -Patch $Patch -CacheFile $TerrainCacheFile -AdmissionFile (Join-Path $evidenceDirectory 'terrain-admission.json') -AckFile (Join-Path $evidenceDirectory 'terrain-ack.json') -ExpiresUtcMs $ExpiresUtcMs -InitialTerrainRadius $InitialTerrainRadius -Scenery:$Scenery}else{$null}

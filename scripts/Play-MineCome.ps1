@@ -225,6 +225,7 @@ if($interactive){
  Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
  Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
  Write-Host 'Tap R while standing still in first person to talk to a nearby KCD2 character. Follow the native conversation prompts.'
+ Write-Host 'From a standstill in first person, tap I for KCD2 inventory and choose Journal. E opens Minecraft inventory.'
  Write-Host 'F8 saves and stops an active session. Leave it alone during startup.'
 }else{
  Write-Host 'Keep KCD2 in front for this timed diagnostic.'

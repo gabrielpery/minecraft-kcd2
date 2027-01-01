@@ -25,6 +25,7 @@ public final class HudStreamTests {
     public static void main(String[] args)throws Exception {
         if(Arrays.equals(args,new String[]{"frame-metadata"})){GameplayFrameDetailsTests.benchmark();return;}
         GameplayFrameDetailsTests.verify();
+        checks+=GameplayPortraitTests.run();
         mappedLifetime();
         sampleStates();
         var layout=HudStreamLayout.configured();
@@ -220,6 +221,14 @@ public final class HudStreamTests {
         check(head.getLong(128)==1234&&head.getFloat(136)==12.5f&&head.getFloat(144)==34&&head.getFloat(152)==1&&head.getFloat(168)==1,"Layer camera bytes follow the exact native offsets");
         check(head.getFloat(172)==1.2f&&head.getFloat(176)==.05f&&head.getFloat(180)==512,"Layer projection keeps the actual GL near/far");
         for(int i=184;i<256;i++)check(head.get(i)==0,"Layer reserved bytes stay zero");
+        var portrait=camera.deepCopy();portrait.addProperty("portrait",42);
+        var shot=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,portrait)).order(ByteOrder.LITTLE_ENDIAN);
+        check(shot.getInt(192)==0x3144434d&&shot.getInt(196)==42&&shot.getInt(188)==0,"Dialogue shot without camera feedback");
+        rejects(()->HudStreamProducer.header(id,456,88,2,1236,1280,720,0,1,1,3,2,portrait),"no inventory on actor frame");
+        portrait.addProperty("portrait",1.5);
+        rejects(()->HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,portrait),"fractional dialogue shot rejected");
+        portrait.addProperty("portrait",3);portrait.addProperty("orientation_echo",true);
+        rejects(()->HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,portrait),"portrait is never a gameplay camera");
         var surround=camera.deepCopy();surround.addProperty("surround",true);
         var echo=camera.deepCopy();echo.addProperty("orientation_echo",true);
         var feedback=ByteBuffer.wrap(HudStreamProducer.header(id,456,88,2,1236,1280,720,0,0,1,3,2,echo)).order(ByteOrder.LITTLE_ENDIAN);

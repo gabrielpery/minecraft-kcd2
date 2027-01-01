@@ -24,7 +24,7 @@ function Refuse([scriptblock]$action,$reason){
 function MakeRecords($folder,$profile,$version){
     foreach($pin in $profile.files){
         $path=Join-Path $folder $pin.path
-        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}elseif($version -cin 'lens','dialogue' -and $pin.path -ceq $shader){"paired-lens"}else{$pin.path}
+        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}elseif($version -cin 'lens','dialogue' -and $pin.path -ceq $shader){"paired-lens"}elseif($version -eq 'portrait' -and $pin.path -ceq $shader){"paired-portrait"}else{$pin.path}
         PutFile $path $content
         $pin.bytes=$content.Length;$pin.sha256=Digest $path
     }
@@ -295,6 +295,24 @@ try{
     & $installer @talkHop|Out-Null
     Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'dialogue' -and
         [IO.File]::ReadAllText($installedShader) -ceq 'paired-lens') 'Dialogue swap changed the paired shader.'
+    $prePortrait=Digest (Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-portrait.json')
+    Require ($prePortrait -ceq '43ab5ca4ec30056f69170f7d1f7ae492b295451541ff560875edd2ac8978bc5b') 'Unexpected production pre-portrait pin.'
+    $frozenPortrait=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-portrait.json'
+    [IO.File]::Copy($config,$frozenPortrait)
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($prePortrait,(Digest $frozenPortrait)))
+    $talkBundle=$to;$talkReceipt=Join-Path $to 'installed.json';$talkDigest=Digest $talkReceipt
+    $to=Join-Path $fixture 'runtime/hud-portrait';MakeBundle $to $fixtureProfile 'portrait'
+    $portraitHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$talkBundle;BundleDirectory=$to}
+    & $installer @portraitHop -PreflightOnly|Out-Null
+    & $installer @portraitHop|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'portrait' -and
+        [IO.File]::ReadAllText($installedShader) -ceq 'paired-portrait') 'Portrait shader and addon must arrive together.'
+    & $installer @portraitHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'dialogue' -and
+        [IO.File]::ReadAllText($installedShader) -ceq 'paired-lens' -and
+        (Digest $talkReceipt) -ceq $talkDigest) 'Portrait rollback failed.'
+    [IO.File]::Copy($frozenPortrait,$config,$true)
+    $to=$talkBundle
     & $installer @talkHop -Restore|Out-Null
     Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'lens' -and
         (Digest $sixthReceipt) -ceq $lensDigest) 'Dialogue rollback failed.'
@@ -341,7 +359,7 @@ try{
     foreach($pin in $fixtureProfile.files){
         Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
     }
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall,pre-lens,pre-dialogue shader_changed=true inherited_backup=true companions_unchanged=4 auto_rollback=true explicit_rollback=true baseline_verified=true'
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall,pre-lens,pre-dialogue,pre-portrait shader_changed=true inherited_backup=true companions_unchanged=4 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}

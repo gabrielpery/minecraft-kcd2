@@ -242,6 +242,15 @@ public final class HudStreamProducer implements AutoCloseable {
                         b.putShort(196+i*2,(short)n);
                     }
                 }
+                if(camera.has("portrait")){
+                    var value=camera.get("portrait");
+                    if(!value.isJsonPrimitive()||!value.getAsJsonPrimitive().isNumber()||
+                        value.getAsDouble()!=value.getAsInt()||value.getAsInt()<1||value.getAsInt()>10_000_000||
+                        width!=1280||height!=720||screen!=0||surround||camera.has("orientation_echo")||utc<=0)
+                        throw new IllegalArgumentException("Invalid dialogue portrait");
+                    b.putInt(192,0x3144434d); // MCD1, a single top-down actor frame.
+                    b.putInt(196,value.getAsInt());
+                }
                 if(camera.has("orientation_echo")){
                     var flag=camera.get("orientation_echo");
                     if(!flag.isJsonPrimitive()||!flag.getAsJsonPrimitive().isBoolean()||!flag.getAsBoolean()||

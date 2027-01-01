@@ -148,11 +148,32 @@ void dialogue_tests(){
     check(!tap.sample(keys,true),"scroll takes precedence over talk");
 
     D d;Focus focus;
+    ui::GameplayDialogueTap menu;
+    keys={};menu.sample(keys,true,'I');
+    keys.down['I']=true;
+    check(!menu.sample(keys,true,'I')&&!menu.sample(keys,true,'I'),"inventory held is not a request");
+    keys={};keys.released['I']=true;
+    check(menu.sample(keys,true,'I')&&!menu.sample(keys,true,'I'),"inventory release opens once");
+    keys={};menu.sample(keys,true,'I');tap.sample(keys,true);
+    keys.released['R']=keys.released['I']=true;
+    check(!tap.sample(keys,true)&&!menu.sample(keys,true,'I'),"simultaneous shortcuts cannot transfer control");
+    keys={};menu.sample(keys,true,'I');keys.down['I']=true;menu.sample(keys,false,'I');
+    keys={};keys.released['I']=true;check(!menu.sample(keys,true,'I'),"lost focus disarms I");
+    keys={};menu.sample(keys,true,'I');keys.released['I']=true;keys.down['W']=true;
+    check(!menu.sample(keys,true,'I'),"walking disarms I");
+
     d.hold(true);d.ask(d.snapshot());
     check(D::phase(d.snapshot())==D::disabled&&!d.take_request()&&!d.ready(true),"absent event set has no effect");
     d.open();const auto playing=d.snapshot();d.ask(playing);
-    check(d.take_request()&&!d.take_request(),"worker takes request once");
-    d.ask(playing);d.hold(true);const auto held=d.snapshot();
+    check(d.take_request()==D::talk&&!d.take_request(),"worker takes talk request once");
+    d.ask(playing,D::inventory);
+    check(d.take_request()==D::inventory&&!d.take_request(),"distinct native inventory request");
+    d.ask(playing,D::inventory);d.hold(true);
+    check(!d.take_request(),"held native request cannot replay");
+    d.hold(false);d.resumed();
+    d.ask(d.snapshot(),D::inventory);d.ask(playing,D::talk);
+    check(d.take_request()==D::inventory,"old talk cannot replace fresh inventory");
+    d.ask(d.snapshot());d.hold(true);const auto held=d.snapshot();
     check(!d.take_request()&&D::phase(held)==D::held,"hold invalidates outstanding R");
     auto pause=focus.plan(false,7);
     check(pause.action==Focus::Action::pause&&!focus.pause_acknowledged(7),"busy writer has no ordered pause");

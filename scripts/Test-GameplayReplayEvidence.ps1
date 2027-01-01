@@ -106,6 +106,22 @@ try {
         $p.nativeHost.Combat.Terminal.outfit_restored=$true;$p.nativeHost.Combat.Terminal.outfit_changes=2
         $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=2;Accepted=1;Conversations=1;Closed=1;Resumed=2;Denied=1;Last='closed'}
     } -Accept
+    $inventoryProof={
+        param($p)
+        $p.controller.dialogue_profile=$true
+        $p.nativeHost.Hud.Terminal.clips+=@{clip='Hints';original_visible=$true;current_visible=$true;restored=$true}
+        $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=2;Accepted=1;Conversations=0;Inventories=1;Closed=1;Resumed=2;Denied=1;Last='denied'}
+    }
+    Test-RetirementCase nativeInventory $inventoryProof -Accept
+    Test-RetirementCase combinedMenuAndTalk {
+        param($p)
+        & $inventoryProof $p
+        $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=3;Accepted=2;Conversations=1;Inventories=1;Closed=2;Resumed=3;Denied=1;Last='closed'}
+    } -Accept
+    foreach ($count in -1,0,2,'1',$null) {
+        Test-RetirementCase malformedInventory {param($p) & $inventoryProof $p; $p.nativeHost.Dialogue.Inventories=$count}
+    }
+    Test-RetirementCase unfinishedInventory {param($p) & $inventoryProof $p; $p.nativeHost.Dialogue.Resumed=1}
     foreach ($value in 'edge','fire','plain',$false,$null,'0') {
         Test-RetirementCase sweepProfile {param($p) $p.controller.sweep_check=$value}
     }

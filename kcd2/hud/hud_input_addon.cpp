@@ -82,6 +82,7 @@
 #include "frame_profile.hpp"
 #include "worker_upload.hpp"
 #include "world_reprojection.hpp"
+#include "gameplay_portrait.hpp"
 #endif
 #include <algorithm>
 #include <array>
@@ -362,15 +363,17 @@ using Dialogue=ui::GameplayDialogue;
 constexpr std::uint32_t dialogue_hidden=12,dialogue_recovering=13;
 class DialogueEvents {
 public:
-    explicit DialogueEvents(Dialogue &state):state_(state){}
+    explicit DialogueEvents(Dialogue &state,hud::PortraitSignals &signals):state_(state),portrait_(signals){}
     ~DialogueEvents(){close();}
     void open(const std::string &run){
         const auto prefix=L"Local\\MineComeDialogue_"+std::wstring(run.begin(),run.end());
         ask_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_ask").c_str()));
+        inventory_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_inventory").c_str()));
         hold_.reset(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"_hold").c_str()));
         ready_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_ready").c_str()));
         available_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_available").c_str()));
         if(ask_&&hold_&&ready_&&available_&&ResetEvent(ready_.value)&&SetEvent(available_.value)){
+            portrait_.open(run);
             state_.open();enabled_=true;
         }
     }
@@ -378,6 +381,7 @@ public:
         if(!enabled_)return;
         state_.close();enabled_=false;
         ResetEvent(ready_.value);ResetEvent(available_.value);
+        portrait_.close();
     }
     bool holding(){
         if(!enabled_)return false;
@@ -391,21 +395,27 @@ public:
         state_.hold(held);
         return held;
     }
+    void update_portrait(bool allowed,std::uint64_t now) noexcept {
+        if(enabled_)portrait_.update(allowed&&signalled_,now);
+    }
     void publish(const ui::Status &input,const ui::GameplayFocus &focus,bool foreground){
         if(!enabled_)return;
         if(input.state==2){close();return;}
-        const bool request=state_.take_request();
+        const auto request=state_.take_request();
         const bool grant=!signalled_&&state_.ready(focus.pause_acknowledged(input.ack.sequence));
         if(!request&&!grant)return;
         if(input.state!=1||!foreground||!input.live||input.ack.state!=1||input.ack.screen!=0||
            !ui::fresh(input.ack.utc,st::utc_ms()))return;
-        if(request&&ui::GameplayFocus::phase(focus.snapshot())==ui::GameplayFocus::active)
-            SetEvent(ask_.value);
+        if(request&&ui::GameplayFocus::phase(focus.snapshot())==ui::GameplayFocus::active){
+            if(request==Dialogue::talk)SetEvent(ask_.value);
+            else if(request==Dialogue::inventory&&inventory_)SetEvent(inventory_.value);
+        }
         if(grant)signalled_=SetEvent(ready_.value)!=FALSE;
     }
 private:
     Dialogue &state_;
-    st::Handle ask_,hold_,ready_,available_;
+    hud::PortraitChannel portrait_;
+    st::Handle ask_,inventory_,hold_,ready_,available_;
     bool enabled_=false,signalled_=false;
 };
 #endif
@@ -418,6 +428,7 @@ struct Service {
     HMODULE renderer_module=nullptr,shader_compiler_module=nullptr;
     ui::GameplayFocus focus;
     Dialogue dialogue;
+    hud::PortraitSignals portrait;
     std::atomic<HWND> input_window{nullptr};
     fp::totals frame_totals;
     std::atomic<std::shared_ptr<st::WorkerUpload>> worker_pool;
@@ -789,7 +800,7 @@ struct Service {
                 ),input_closed_logged=false,first_close_logged=false;
             if(!input_created) receipt("input",inputs.reason(),identity.run);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-            DialogueEvents dialogue_events(dialogue);
+            DialogueEvents dialogue_events(dialogue,portrait);
 #ifdef MINECOME_HUD_REPEAT_SESSION
             if(input_created)dialogue_events.open(identity.run);
 #endif
@@ -883,6 +894,7 @@ struct Service {
                     // that bounded write and observe the guest's close ACK.
                     if(inputs.status().state==2)inputs.poll();
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    dialogue_events.update_portrait(window_foreground&&holding&&inputs.status().state==1,st::steady_ms());
                     dialogue_events.publish(inputs.status(),focus,window_foreground);
 #endif
                     input_status.store(std::make_shared<ui::Status>(inputs.status()),std::memory_order_release);
@@ -1158,7 +1170,7 @@ struct RuntimeState {
     std::array<Upload,3> uploads{};
     api::effect_uniform_variable active{},frame{},rect{};
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    api::effect_uniform_variable layers{},depth_ready{},depth_projection{},depth_nearest{},guest_projection{};
+    api::effect_uniform_variable portrait{},layers{},depth_ready{},depth_projection{},depth_nearest{},guest_projection{};
     api::effect_texture_variable host_depth{};
     api::effect_uniform_variable warp_ready{};
     std::array<api::effect_uniform_variable,std::size(warp_uniform_names)> warp_uniforms{};
@@ -1191,7 +1203,7 @@ struct RuntimeState {
     ui::ChatKeyboard chat_keyboard;
     ui::ReleasedTapGate chat_taps;
     ui::GameplayStopTap stop_tap;
-    ui::GameplayDialogueTap dialogue_tap;
+    ui::GameplayDialogueTap dialogue_tap,inventory_tap;
     Dialogue::Ticket dialogue_detached=0;
     std::uint32_t chat_world_held=0;
     bool chat_caps=false,chat_caps_initialized=false,chat_caps_down=false;
@@ -1338,6 +1350,7 @@ void detach_controls(api::effect_runtime *runtime,RuntimeState &state){
     state.keyboard=ui::KeyboardGate{true};state.startup={};state.previous_keys=0;
     state.chat_keyboard={};state.chat_taps={};state.stop_tap={};state.chat_world_held=0;
     state.dialogue_tap={};
+    state.inventory_tap={};
     state.chat_caps=state.chat_caps_initialized=state.chat_caps_down=false;
     state.movement=ui::MovementGate{127u,true};state.pointer={};
     state.world_buttons=ui::GameplayWorldButtons{world_input_profile};
@@ -1567,14 +1580,16 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons),sample.complete);
     std::uint32_t ui_pulses=0;
     for(std::size_t i=0;i<ui_key_count;++i)if(taps.ui[keys[i]])ui_pulses|=1u<<i;
-    bool dialogue_press=false;
+    auto dialogue_press=Dialogue::no_request;
     if(dialogue_phase==Dialogue::play){
         const bool clean=owner==runtime&&peer->state==1&&!recovering&&step==ui::KeyboardGate::Step::active&&
             !failures&&!defer_mouse_query&&!state.transition&&!state.observation_recovery.pending()&&
             !peer->ack.screen&&!state.uploaded_screen&&state.gameplay_keyboard_leased&&
             state.selective_lease.allows(mouse::Mode::buttons)&&!gate_controls&&!ui_pulses&&!taps.movement&&
             !state.chat_world_held&&!mouse_buttons&&!state.world_buttons.held()&&!chat_keys[VK_MENU];
-        dialogue_press=state.dialogue_tap.sample(*runtime,clean);
+        const bool talk=state.dialogue_tap.sample(*runtime,clean);
+        const bool inventory=state.inventory_tap.sample(*runtime,clean,'I');
+        if(talk!=inventory)dialogue_press=talk?Dialogue::talk:Dialogue::inventory;
     }
 #endif
     if(step==ui::KeyboardGate::Step::closed) {
@@ -1863,7 +1878,7 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
 #endif
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     if(dialogue_press&&movement_ready&&ticket==service->focus.snapshot()){
-        service->dialogue.ask(dialogue_ticket);
+        service->dialogue.ask(dialogue_ticket,dialogue_press);
         if(service->work_ready.value)SetEvent(service->work_ready.value);
     }
 #endif
@@ -2127,6 +2142,7 @@ bool sdr(api::format format) {
 void hide(api::effect_runtime *runtime, RuntimeState &state) {
     if (state.active != 0) runtime->set_uniform_value_bool(state.active,false);
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(state.portrait!=0)runtime->set_uniform_value_bool(state.portrait,false);
     if(state.warp_ready!=0)runtime->set_uniform_value_bool(state.warp_ready,false);
     if(state.warp_technique!=0)runtime->set_technique_state(state.warp_technique,false);
     if(state.compact_technique!=0)runtime->set_technique_state(state.compact_technique,false);
@@ -2139,7 +2155,7 @@ void hide(api::effect_runtime *runtime, RuntimeState &state) {
 }
 void forget(RuntimeState &state) { state.active={}; state.frame={}; state.rect={}; state.technique={}; state.bound=false;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
-    state.layers={};state.depth_ready={};state.depth_projection={};state.depth_nearest={};state.guest_projection={};state.host_depth={};
+    state.portrait={};state.layers={};state.depth_ready={};state.depth_projection={};state.depth_nearest={};state.guest_projection={};state.host_depth={};
     state.warp_ready={};state.warp_uniforms={};state.warp_technique={};state.compact_technique={};
     state.half_rows={};state.wide_rows={};
 #endif
@@ -2155,6 +2171,7 @@ bool handles(api::effect_runtime *runtime, RuntimeState &state) {
         state.technique=runtime->find_technique(effect_name,"MineComeHud");
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         state.layers=runtime->find_uniform_variable(effect_name,"McHudLayers");
+        state.portrait=runtime->find_uniform_variable(effect_name,"McDialoguePortrait");
         state.depth_ready=runtime->find_uniform_variable(effect_name,"McHostDepthReady");
         state.depth_projection=runtime->find_uniform_variable(effect_name,"McHostProjection");
         state.depth_nearest=runtime->find_uniform_variable(effect_name,"McHostNearest");
@@ -2719,7 +2736,10 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         if (!session || !frame || !session->live(st::utc_ms(),now) || !st::uploaded_fresh(frame->observation,now)) return;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         if(Dialogue::phase(service->dialogue.snapshot())==Dialogue::held){
-            input_frame.composition_stage=dialogue_hidden;return;
+            input_frame.composition_stage=dialogue_hidden;
+            if(!service->portrait.accepts(frame->header,st::utc_ms()))return;
+        }else if(frame->header.portrait){
+            input_frame.composition_stage=dialogue_recovering;return;
         }
 #endif
         input_frame.composition_stage=3; // Foreground, command list, effects, SDR.
@@ -2772,8 +2792,23 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         if(state.layers==0 || state.depth_ready==0 || state.depth_projection==0 || state.depth_nearest==0 || state.guest_projection==0 || state.host_depth==0){fail(state,8);return;}
         const auto dialogue_phase=Dialogue::phase(service->dialogue.snapshot());
         if(dialogue_phase==Dialogue::held||dialogue_phase==Dialogue::returning){
-            input_frame.composition_stage=dialogue_phase==Dialogue::held?dialogue_hidden:dialogue_recovering;return;
+            input_frame.composition_stage=dialogue_phase==Dialogue::held?dialogue_hidden:dialogue_recovering;
+            // Keep native inputs and subtitles. Only the current actor plane
+            // may appear, and only after its own upload has actually landed.
+            if(dialogue_phase==Dialogue::held&&state.portrait!=0&&
+               service->input_owner.load(std::memory_order_acquire)==runtime&&
+               state.dialogue_detached==service->dialogue.snapshot()&&
+               service->portrait.accepts(state.uploaded_header,st::utc_ms())&&
+               state.uploaded_bounds.count()!=0){
+                runtime->set_uniform_value_float(state.rect,rectangle.x,rectangle.y,rectangle.width,rectangle.height);
+                runtime->set_uniform_value_bool(state.layers,true);
+                runtime->set_uniform_value_bool(state.portrait,true);
+                runtime->set_uniform_value_bool(state.active,true);
+                service->portrait.rendered(state.uploaded_header.portrait,now);
+            }
+            return;
         }
+        if(state.uploaded_header.portrait){input_frame.composition_stage=dialogue_recovering;return;}
         const bool sample=frame_profile_enabled&&++state.timing.frames%5==0;
         if(sample){state.timing.mode=fp::gpu_empty;state.timing.start=fp::clock::now();}
         update_layers(runtime,state);

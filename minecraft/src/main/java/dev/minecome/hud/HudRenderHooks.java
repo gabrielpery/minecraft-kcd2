@@ -11,7 +11,7 @@ public final class HudRenderHooks {
         if(HudExportLab.suppressWorld()||HudStreamLab.suppressWorld())return true;
         if(!GameplaySession.suppressWorld())return false;
         var client=MinecraftClient.getInstance();
-        return !GameplaySession.handsEnabled()||client.currentScreen!=null||client.getOverlay()!=null||!client.options.getPerspective().isFirstPerson();
+        return GameplaySession.drawingPortrait()||!GameplaySession.handsEnabled()||client.currentScreen!=null||client.getOverlay()!=null||!client.options.getPerspective().isFirstPerson();
     }
     public static void beforeHand(Camera camera,float tickDelta) {
         if(!GameplaySession.handsEnabled())return;
@@ -21,6 +21,7 @@ public final class HudRenderHooks {
     public static void beforeWorld(Camera camera,float tickDelta) {
         if(!GameplaySession.worldBlocksEnabled())return;
         GameplaySession.beforeWorldClear();
+        if(GameplaySession.renderPortrait(camera,tickDelta))return;
         var frame=GameplaySession.worldBlocksFrame();
         GameplaySession.renderWorld(camera,tickDelta,frame);
         GameplaySession.preserveWorldLayers(frame);

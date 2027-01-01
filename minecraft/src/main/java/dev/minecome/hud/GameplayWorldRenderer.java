@@ -304,7 +304,7 @@ public final class GameplayWorldRenderer {
         }
         return tokens;
     }
-    private static MatrixStack rotation(Vec3d f,Vec3d u){
+    static MatrixStack rotation(Vec3d f,Vec3d u){
         var rotation=new Matrix4f().setLookAt(0,0,0,(float)f.x,(float)f.y,(float)f.z,(float)u.x,(float)u.y,(float)u.z);
         var matrices=new MatrixStack();matrices.multiply(new Quaternionf().setFromNormalized(rotation));
         return matrices;

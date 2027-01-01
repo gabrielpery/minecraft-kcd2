@@ -145,6 +145,19 @@ local function restore(p,t,result,reason)
  if why=='dialogue_settling' and t-p.restore_at<2 then return 'restoring',why end
  return 'failed',why or 'release_failed'
 end
+-- KCD2Mod 1.5.5 DumpCommandsVars, ConsoleHTMLHelp/CRYAUTOGEN/
+-- WHOPENINVENTORY. The built-in command opens the named actor's inventory,
+-- which includes the Journal tab. Only the player's verified stock name is
+-- eligible. No text, target or command can be supplied by the guest.
+local function inventory_ready(p)
+ if type(System.GetFrameTime)~='function' or type(System.ExecuteCommand)~='function' or
+    type(System.GetEntityByName)~='function' or type(MineCome.GameplayOutfitBeforeInventory)~='function' or
+    type(player.GetName)~='function' or player:GetName()~='Dude' or System.GetEntityByName('Dude')~=player or
+    in_dialog(p.user)~=false or p.user.human:IsPickpocketing()~=false or
+    p.user.actor:IsDead()~=false or p.user.actor:IsUnconscious()~=false then return false end
+ local dt=System.GetFrameTime()
+ return finite(dt) and dt>=.00025 and current(p.user) and movement(p.run)==p.movement
+end
 local function hold(p,t)
  if not owner(p) then return 'failed','owner_changed' end
  p.hold_attempted=true
@@ -156,6 +169,13 @@ local function hold(p,t)
   end
   if not owner(p) then return 'failed','owner_changed' end
   return finish(p,'denied',why or 'unsafe_player')
+ end
+ if p.menu then
+  if not inventory_ready(p) or not MineCome.GameplayOutfitBeforeInventory(p.run,p.movement,p.token) or
+     not owner(p) or not inventory_ready(p) then return restore(p,t,'denied','inventory_unavailable') end
+  p.requested=t
+  System.ExecuteCommand('wh_openInventory Dude')
+  return 'pending','requested'
  end
  -- Hold may relinquish a calibrated eye or a pitch override. Confirm the
  -- same person through KCD's actual eye before making a single request.
@@ -169,7 +189,7 @@ local function hold(p,t)
  if accepted==false then return restore(p,t,'denied','request_refused') end
  return 'pending','requested'
 end
-local function request(run,token,limit)
+local function request(run,token,limit,menu)
  local m=movement(run)
  if not m then return 'denied','movement_unavailable' end
  if state.movement~=m then
@@ -182,18 +202,23 @@ local function request(run,token,limit)
  if limit and limit<.05 then return 'denied','blocked' end
  local t=clock()
  if not t then return 'failed','clock_unavailable' end
- local p={run=run,token=token,movement=m,start=t,last=t,user=identity(player),range=math.min(limit or MAX_DISTANCE,MAX_DISTANCE)}
+ local p={run=run,token=token,movement=m,menu=menu,start=t,last=t,user=identity(player),range=math.min(limit or MAX_DISTANCE,MAX_DISTANCE)}
  if not p.user then return 'denied','player_unavailable' end
  if type(MineCome.GameplayMovementDialogueHold)~='function' or type(MineCome.GameplayMovementDialogueRelease)~='function' then
   return 'failed','movement_api_missing'
  end
- local denied=select_target(p)
- if denied then return 'denied',denied end
- if not current(p.target) or not current(p.user) or movement(run)~=m then return 'denied','identity_changed' end
+ if menu then
+  if not inventory_ready(p) then return 'denied','inventory_unavailable' end
+ else
+  local denied=select_target(p)
+  if denied then return 'denied',denied end
+  if not current(p.target) or not current(p.user) or movement(run)~=m then return 'denied','identity_changed' end
+ end
  state.active=p
  return hold(p,t)
 end
-local function poll(run,token)
+local function inventory(run,token)return request(run,token,nil,true)end
+local function poll(run,token,displayed,loading)
  local p=state.active
  if not p or p.run~=run or p.token~=token then return 'denied','stale_token' end
  if not owner(p) then return 'failed','owner_changed' end
@@ -204,10 +229,12 @@ local function poll(run,token)
  -- inventory. KCD2Mod 1.5.5 advances simulation at ~0.001x there, even
  -- while Calendar.IsWorldTimePaused() reports false. Do not start counting
  -- a quiet exit or reattach controls behind a menu, however long it stays up.
- if p.entered and type(System.GetFrameTime)=='function' then
+ if p.menu and p.requested and type(System.GetFrameTime)~='function' then return 'failed','frame_time_unavailable' end
+ if (p.entered or p.menu and p.requested) and type(System.GetFrameTime)=='function' then
   local dt=System.GetFrameTime()
   if not finite(dt) or dt<0 then return 'failed','frame_time_unavailable' end
   if dt<.00025 then
+   p.entered=true
    p.quiet=nil;p.restore_at=nil
    return 'active','native_menu'
   end
@@ -220,6 +247,19 @@ local function poll(run,token)
  if not p.requested then return hold(p,t) end
  local user=in_dialog(p.user)
  if user==nil then return 'failed','dialogue_unreadable' end
+ if p.menu and not p.entered then
+  -- On a cold load the character fader can wait for streaming for
+  -- 50 seconds before simulation slows down. Never resume gameplay
+  -- behind an observed load, or resend the open command.
+  if loading==true and displayed==nil then p.loading=true end
+  if p.loading then
+   if t-p.requested>=75 then return 'failed','menu_load_timeout' end
+   return 'pending','loading_menu'
+  end
+  if t-p.requested<3 then return 'pending','awaiting_menu' end
+  if user then return 'failed','entry_unconfirmed' end
+  return restore(p,t,'denied','menu_timeout')
+ end
  if not p.entered then
   local target=target_in_dialog(p.target)
   if target==nil then return 'failed','dialogue_unreadable' end
@@ -228,7 +268,7 @@ local function poll(run,token)
   elseif user then return 'failed','entry_unconfirmed'
   else return restore(p,t,'denied','entry_timeout') end
  end
- if user then p.quiet=nil;return 'active','in_dialogue' end
+ if user then p.quiet=nil;return 'active',p.menu and 'native_menu' or 'in_dialogue' end
  p.quiet=p.quiet or t
  if t-p.quiet<EXIT_QUIET then return 'restoring','awaiting_exit' end
  return restore(p,t,'closed','movement_restored')
@@ -241,24 +281,28 @@ local function ending(run)
  if not p.hold_attempted then return finish(p,'closed','idle') end
  -- End is session teardown. Never interrupt the native conversation or
  -- take the camera back from a pending request. MovementEnd owns teardown.
- if p.requested and (not p.entered and not p.restore_at or in_dialog(p.user)~=false) then
+ if p.requested and (p.menu or not p.entered and not p.restore_at or in_dialog(p.user)~=false) then
   return 'failed','movement_end_required'
  end
  return restore(p,clock(),'closed','ended')
 end
-local function command(fn,run,token,limit)
+local function command(fn,run,token,limit,loading)
  local ok,result,reason
+ local previous=state.active
  if valid_run(run) and (fn==ending or valid_token(token)) then
-  ok,result,reason=pcall(fn,run,token,limit)
+  ok,result,reason=pcall(fn,run,token,limit,loading)
   if not ok then result,reason='failed','native_api_error' end
  else result,reason='denied','invalid_command' end
  if type(reason)~='string' or not reason:match('^[%w_]+$') then reason='unknown' end
- System.LogAlways(string.format('[MineComeGameplayDialogue] run=%s token=%d state=%s reason=%s',
-  valid_run(run) and run or string.rep('0',32),valid_token(token) and token or 0,result,reason))
+ System.LogAlways(string.format('[MineComeGameplayDialogue] run=%s token=%d state=%s reason=%s%s',
+  valid_run(run) and run or string.rep('0',32),valid_token(token) and token or 0,result,reason,
+  valid_run(run) and previous and not previous.menu and previous.run==run and previous.token==token and MineCome.GameplayDialoguePortrait and
+  MineCome.GameplayDialoguePortrait(previous,fn==poll and result=='active' and reason=='in_dialogue' and limit or nil) or ''))
  return result,reason
 end
 function MineCome.GameplayDialogueRequest(run,token,max_distance)return command(request,run,token,max_distance)end
-function MineCome.GameplayDialoguePoll(run,token)return command(poll,run,token)end
+function MineCome.GameplayDialogueInventory(run,token)return command(inventory,run,token)end
+function MineCome.GameplayDialoguePoll(run,token,displayed,loading)return command(poll,run,token,displayed,loading)end
 function MineCome.GameplayDialogueEnd(run)
  local last=state.movement and state.movement.run==run and state.last or 0
  return command(ending,run,last)

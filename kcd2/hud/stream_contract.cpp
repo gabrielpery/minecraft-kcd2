@@ -115,7 +115,8 @@ Result Validator::accept(std::span<const std::uint8_t> bytes, std::uint64_t utc,
     if (format_ && format_ != h.format) return bad("frame_format_changed");
     const bool camera_present = h.format == 2 && h.state != 0 && h.sequence != 0;
     const bool adaptive=camera_present && u32(bytes,192)==0x3150434d; // MCP1
-    if (std::any_of(bytes.begin()+(adaptive?246:camera_present?192:128),bytes.end(),[](auto b){return b!=0;})) return bad("header_reserved");
+    const bool portrait=camera_present && u32(bytes,192)==0x3144434d; // MCD1
+    if (std::any_of(bytes.begin()+(adaptive?246:portrait?200:camera_present?192:128),bytes.end(),[](auto b){return b!=0;})) return bad("header_reserved");
     if(camera_present) {
         h.camera_utc_ms=u64(bytes,128);
         const auto layout=u32(bytes,184);
@@ -145,6 +146,11 @@ Result Validator::accept(std::span<const std::uint8_t> bytes, std::uint64_t utc,
         if(echo && ((h.bottom_up ? !h.surround : echo!=0x3156434d) ||
                     !h.camera_utc_ms || h.width!=1280 || h.height!=720))return bad("frame_orientation_echo");
         h.orientation_echo=echo!=0;
+        if(portrait){
+            h.portrait=u32(bytes,196);
+            if(!h.portrait||h.portrait>10000000||h.screen||h.surround||echo||
+               h.width!=1280||h.height!=720||!h.camera_utc_ms)return bad("portrait_layout");
+        }
         for(unsigned i=0;i<3;++i){h.camera_position[i]=f32(bytes,136+i*4);h.camera_direction[i]=f32(bytes,148+i*4);h.camera_up[i]=f32(bytes,160+i*4);}
         h.vertical_fov=f32(bytes,172);h.near_plane=f32(bytes,176);h.far_plane=f32(bytes,180);
         if(!finite(h.camera_position)||!finite(h.camera_direction)||!finite(h.camera_up)||!std::isfinite(h.vertical_fov)||
