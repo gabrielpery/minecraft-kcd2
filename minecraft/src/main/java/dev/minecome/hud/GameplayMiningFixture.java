@@ -129,31 +129,39 @@ final class GameplayMiningFixture extends GameplayScenarioFixture<GameplayMining
                 if(stage.equals("intact"))press(c,true);
                 else{key(c,'3');next("sword");}
             }
-            case "sword","obstructed","swordDone"->{
+            case "sword","obstructed","movingEye","swordDone"->{
                 if(!v.stone||v.slot!=2||s.mined!=0||v.damage!=0||s.drops+v.cobble!=0||
                         s.swordDamage!=0||!c.player.getMainHandStack().isOf(Items.DIAMOND_SWORD)||
                         c.player.getMainHandStack().getDamage()!=0||c.interactionManager.isBreakingBlock()||
                         c.player.handSwinging||c.attackCooldown>0)return;
+                if((stage.equals("movingEye")||stage.equals("swordDone"))&&
+                        !blocks.evidence(c).get("last_result").getAsString().equals("air_swing"))
+                    throw new IllegalStateException("A blocked or displaced sword swing became a block action");
                 if(stage.equals("swordDone")){
-                    if(swordPresses!=2||!blocks.evidence(c).get("last_result").getAsString().equals("air_swing"))
-                        throw new IllegalStateException("Third-person obstruction became a block action");
+                    if(swordPresses!=3)throw new IllegalStateException("Missing sword press");
                     key(c,'2');next("pick");return;
                 }
                 boolean obstructed=stage.equals("obstructed");
+                boolean displaced=stage.equals("movingEye");
                 if(obstructed&&!blocks.evidence(c).get("last_result").getAsString().equals("cancelled_before_dispatch"))
                     throw new IllegalStateException("Quick release started a mine");
                 var ray=renderAim();
                 if(ray==null)return;
-                // Keep the eye on the same stone but put the third-person
-                // camera inside its shape. No damage or progress is permitted.
-                blocks.aim(obstructed?new GameplayBlocks.Aim(ray.capturedUtcMs(),ray.observedAtNanos(),
-                        ray.origin(),ray.direction(),ray.range(),true,-1,false,TARGET):ray);
+                // View samples aim at the same stone. First obstruct the
+                // third-person camera, then lag the eye behind a moving player.
+                if(obstructed)ray=new GameplayBlocks.Aim(ray.capturedUtcMs(),ray.observedAtNanos(),
+                        ray.origin(),ray.direction(),ray.range(),true,-1,false,TARGET);
+                if(displaced)ray=new GameplayBlocks.Aim(ray.capturedUtcMs(),ray.observedAtNanos(),
+                        ray.origin().subtract(ray.direction().multiply(.40)),ray.direction(),ray.range(),true,-1,false);
+                blocks.aim(ray);
                 blocks.event(c,event(7,0));
                 if(!c.player.handSwinging||c.player.preferredHand!=net.minecraft.util.Hand.MAIN_HAND||
-                        blocks.hasPendingAction()==obstructed)
+                        blocks.hasPendingAction()==(obstructed||displaced))
                     throw new IllegalStateException("Incorrect sword press at "+stage+": "+blocks.evidence(c).get("last_result"));
                 blocks.event(c,event(8,0));swordPresses++;
-                next(obstructed?"swordDone":"obstructed");
+                if(blocks.hasPendingAction()||c.interactionManager.isBreakingBlock())
+                    throw new IllegalStateException("Released sword press survived into the next input edge");
+                next(displaced?"swordDone":obstructed?"movingEye":"obstructed");
             }
             case "pick"->{
                 if(v.stone&&v.slot==1&&v.damage==0&&c.player.getMainHandStack().isOf(Items.IRON_PICKAXE))press(c,false);

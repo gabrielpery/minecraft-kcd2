@@ -992,7 +992,10 @@ public final class GameplayBlocks {
         }
     }
     private void releaseMining(MinecraftClient client){
-        if(pending==null||pending.action()!=0||pending.creative()||!dispatched||finalStrike)return;
+        if(pending==null||pending.action()!=0||pending.creative()||finalStrike)return;
+        // A release and a second press can share one input packet. Retire
+        // the old plan on this edge so its callback cannot see the new hold.
+        if(!dispatched){finish(client,"cancelled_before_dispatch",false);return;}
         // An unfinished strike can be aborted immediately. A completed one
         // must stay attached to its original target until both sides agree.
         partialReleases++;
@@ -1029,7 +1032,13 @@ public final class GameplayBlocks {
         if(action==BLOCK_USE&&(!worldBlocks||!blockUseAllowed(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("block_use_unavailable");
         if(action==TNT_IGNITE&&(!worldBlocks||!tnt.canPrime()||!ignitionItem(player)||player.currentScreenHandler!=player.playerScreenHandler))throw new IllegalArgumentException("tnt_ignition_unavailable");
         if(!ray.obstructionKnown()||!ray.fresh(System.currentTimeMillis(),System.nanoTime()))throw new IllegalArgumentException("aim_unavailable");
-        if(ray.origin().distanceTo(player.getEyePos())>.35)throw new IllegalArgumentException("eye_disagrees");
+        boolean attackPress=reportAttackMiss&&action==0;
+        if(ray.origin().distanceTo(player.getEyePos())>.35){
+            // A fresh input can outpace its camera sample while sprinting or
+            // gliding. This press may swing but cannot act on either position.
+            if(attackPress)return null;
+            throw new IllegalArgumentException("eye_disagrees");
+        }
         var end=ray.origin().add(ray.direction().multiply(ray.range()));
         var hit=world.raycast(new RaycastContext(ray.origin(),end,RaycastContext.ShapeType.OUTLINE,
                 action==SCOOP?RaycastContext.FluidHandling.SOURCE_ONLY:RaycastContext.FluidHandling.NONE,player));
@@ -1037,7 +1046,6 @@ public final class GameplayBlocks {
         // A fresh primary press can animate without a mining plan. Neither a
         // hidden block nor an unowned surface is a target for this press, even
         // if the player holds the button and later looks past the obstruction.
-        boolean attackPress=reportAttackMiss&&action==0;
         if(worldBlocks&&action==1&&ray.wallNormal()!=null&&(distance<0||ray.obstructionDistance()<distance-.05))
             return wallPlacement(world,player,ray,cells);
         if(distance>=0&&!terrainPrecedesBlock(action,ray,distance)){

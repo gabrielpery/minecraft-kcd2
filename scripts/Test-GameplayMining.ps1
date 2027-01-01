@@ -21,7 +21,7 @@ Invoke-MineComeGameplayScenario -Phase mining -JavaHome $JavaHome -ReceiverPath 
     $blocks.places -ne 1 -or $blocks.ground_places -ne 1 -or $blocks.breaks -ne 1 -or
     $blocks.survival_breaks -ne 1 -or $blocks.survival_preserved_ticks -lt 30 -or
     $blocks.partial_releases -ne 1 -or $blocks.final_strikes -ne 1 -or $blocks.cancellations -ne 2 -or
-    $blocks.rejections -ne 2 -or $blocks.air_swings -ne 1 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0){
+    $blocks.rejections -ne 2 -or $blocks.air_swings -ne 2 -or $blocks.owned_count -ne 0 -or @($blocks.blocks).Count -ne 0){
   throw 'Expected one interrupted Survival strike, one completed strike and a cleared ledger.'
  }
  $prior=-1
@@ -38,8 +38,8 @@ Invoke-MineComeGameplayScenario -Phase mining -JavaHome $JavaHome -ReceiverPath 
   }
   $prior=$point.tick
  }
- if($checks.harvested.sword_presses -ne 2 -or $checks.harvested.sword_damage -ne 0){
-  throw 'A quick sword tap or obstructed swing failed or wore the sword.'
+ if($checks.harvested.sword_presses -ne 3 -or $checks.harvested.sword_damage -ne 0){
+  throw 'A quick, obstructed or displaced sword swing failed or wore the sword.'
  }
  if($checks.reset.result -cne 'cancelled_partial_break' -or $checks.intact.fist_ticks -ne 0 -or
     $checks.reset.fist_ticks -lt 65 -or $checks.reset.fist_ticks -ge 138 -or $checks.reset.server_holds -lt 40 -or
