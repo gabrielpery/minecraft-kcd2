@@ -1191,6 +1191,42 @@ test('a coalesced downhill pair retains pace only across one missing shallow ste
   f:finishPerspective()
  end
 end)
+test('a measured second gravity step preserves the speed of a short landing',function()
+ -- Two recorded descents had a 139 mm landing stride between a
+ -- 78 mm fall and an early packet containing two horizontal strides.
+ for _,case in ipairs({'aligned','split','turn','high','not_airborne','abrupt','not_grounded','gap','stale','fast'})do
+  local f=perspective_fixture();eq(f:beginPerspective(true),true)
+  local x,y,z=1,2,3
+  local function move(i,ms,forward,side,down,fall)
+   x=x+forward;y=y+side;z=z-down
+   eq(MineCome.GameplayMovementPose(A,i,ms,x,y,z,0,1,nil,nil,nil,nil,nil,1.62,false,fall or nil),true)
+  end
+  for i=1,7 do
+   move(i,(i-1)*50,i==1 and 0 or .216,0,0,i==7)
+   for j=1,5 do f:fire('tick',.01)end
+  end
+  move(8,350,.218,0,case=='abrupt' and .010 or .0784,case~='not_airborne')
+  for j=1,4 do f:fire('tick',.01)end
+  local p=MineCome._gameplay_movement.active
+  local timestamp=case=='stale' and 431 or case=='fast' and 360 or 398
+  move(case=='gap' and 10 or 9,timestamp,case=='turn' and 0 or .139,case=='turn' and .139 or 0,
+   case=='high' and .17 or .1552,case=='not_grounded')
+  local aligned=case=='aligned' or case=='split'
+  eq(p.segment.step2~=nil,aligned)
+  if aligned then
+   local function tick()
+    local was=f.position.x;f:fire('tick',.01)
+    assert(f.position.x>was and f.position.x-was<.056 and f.position.x<=x and f.position.z>=z)
+   end
+   for j=1,3 do tick()end
+   if case=='split' then move(10,449,.146,0,.016);tick();tick();move(11,462,.231,0,0)
+   else move(11,451,.377,0,.072)end
+   for j=1,5 do tick()end
+  end
+  f:fire('tick',.101);eq(f.position.x,x);eq(f.position.y,y);eq(f.position.z,z)
+  f:finishPerspective()
+ end
+end)
 test('a repeated airborne sample and a short landing cannot exhaust the next confirmed stride early',function()
  -- Engine poses 916, 919, 920, 922. An echo and a partial drop
  -- merged into 354 mm. Another packet came after 106 ms.

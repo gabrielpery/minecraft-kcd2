@@ -843,9 +843,15 @@ local function stride_duration(p,target,t,delta,duration,glide,falling,skipped,r
  local pair=skipped and prev.walk and step>=(1.55*prev.walk)^2 and step<=(2.3*prev.walk)^2 and
   (fall and distance_z>=-.234 and distance_z<0 or not fall and not p.latest.stationary and
     delta>=.075 and distance_z>=0 and distance_z<=.60)
+ -- On the second gravity tick the player can land up to another
+ -- 155.2 mm below an already accepted 78.4 mm drop. Preserve the
+ -- horizontal pace only for that adjacent, grounded observation.
+ local landing=prev.walk and prev.small_drop and p.latest.falling and not p.latest.stationary and
+  not falling and not skipped and delta>=.03 and delta<=.07 and distance_z>=-.156 and
+  distance_z<-.085 and math.abs(a.z-p.last_owned.z)<=.085 and step<=prev.walk^2*1.33
  local echo=comparable and p.latest.stationary and not fall and math.abs(distance_z)<=.08
  if prev.walk and (pair or measured or climb or echo or fall or distance_z<-.001 or t<(prev.descent_until or 0) or settling) and
-    delta>0 and delta<=.120 and t-prev.sampled_at<=.135 and (distance_z>=-.085 and distance_z<=.30 or pair or measured) and
+    delta>0 and delta<=.120 and t-prev.sampled_at<=.135 and (distance_z>=-.085 and distance_z<=.30 or pair or measured or landing) and
     math.abs(a.z-p.last_owned.z)<=(climb and prev.climb_until and .6001 or .31) and (not falling or distance_z<=.001) then
   local raw=math.sqrt(step)
   local paired=(skipped or p.latest.stationary or delta>.075 or raw>.32) and raw>=prev.walk*1.55 and raw<=prev.walk*2.3
@@ -1160,6 +1166,8 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
   end
   p.segment={from=copy(p.last_owned),started=started,duration=duration,reserve=reserve,step2=step2,
    walk=walk,sampled_at=t,late_glide=late,climb_until=climb,descent_until=descent,
+   small_drop=walk and step2 and falling and seq==p.latest.seq+1 and
+    p.latest.target.z-target.z>=.075 and p.latest.target.z-target.z<=.085,
    descend=descend,leading=leading and seq or nil,short_start=short_start}
  elseif hold and gliding and p.segment.step2 and not p.latest.stationary and t-p.segment.sampled_at<.070 then
   -- An early echo can precede the next packet by a full tick plus
