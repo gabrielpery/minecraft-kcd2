@@ -9,7 +9,7 @@ param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/
  [ValidateSet('','plain','edge','fire',IgnoreCase=$false)][string]$SweepCheck='',[switch]$FlameCheck,[switch]$HarmingAmmo,[switch]$RideCheck,[switch]$Survival,
  [ValidateSet('leave','recover','verify')][string]$RecoveryStage,
  [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$HideNativeVitals,[switch]$Movement,[switch]$Blocks,[switch]$Explore,[switch]$Scenery,[switch]$Chat,[switch]$Flight,[switch]$Hands,[switch]$WorldBlocks,[switch]$Combat,[switch]$CombatCheck,[switch]$IncomingCombatCheck,[switch]$ShieldGuard,[ValidateSet('unarmed','sword','bow','crossbow')][string]$IncomingWeapon='unarmed',[switch]$ProjectileCheck,[switch]$CrossbowCheck,[string]$CombatFixtureRun,[string]$GroundPatchFile,[switch]$CourtyardCheck,[switch]$ThirdPersonWalkingCheck,[switch]$DropsCheck,[switch]$CraftingCheck,[switch]$FurnaceCheck,[switch]$StorageCheck,[switch]$TradingCheck,[switch]$EnchantingCheck,[switch]$AnvilCheck,[switch]$GrindstoneCheck,[switch]$SmithingCheck,[switch]$AnvilKeyboardCheck,[switch]$ElytraCheck,[switch]$OffhandElytra,[switch]$LandAfterBoost,[switch]$TntCheck,[ValidateSet(0,10,20,30)][int]$TntChainSize=0,[switch]$TntCombatCheck,[switch]$RespawnCheck,[ValidateRange(0,1)][int]$InitialTerrainRadius=0,
- [string]$RocketFixtureRun)
+ [string]$RocketFixtureRun,[switch]$NoCreativeRetaliation)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $code=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -444,7 +444,7 @@ try{
    Assert-MineComeProbeContext $context
    Invoke-MineComeProbeConsole $context '#player.actor:PlayerSetViewAngles({x=0,y=0,z=0})' | Out-Null
   }
-  $hostFollower=Start-GameplayMovementHost -Context $context -Run $run -WorldId $guest.world_id -Patch $patch -PoseFile (Join-Path $directory 'gameplay-pose.json') -ViewFile (Join-Path $directory 'host-view.json') -ExpiresUtcMs $expires -Blocks:$Blocks -Explore:$Explore -Scenery:$Scenery -TerrainCacheFile (Join-Path $bindingDirectory 'coverage.json') -Flight:$Flight -WorldBlocks:$WorldBlocks -InitialTerrainRadius $InitialTerrainRadius -Combat:$Combat -HideNativeVitals:$HideNativeVitals -Exchange $exchange -MeasureStartFocus:($TravelMetres -gt 0)
+  $hostFollower=Start-GameplayMovementHost -Context $context -Run $run -WorldId $guest.world_id -Patch $patch -PoseFile (Join-Path $directory 'gameplay-pose.json') -ViewFile (Join-Path $directory 'host-view.json') -ExpiresUtcMs $expires -Blocks:$Blocks -Explore:$Explore -Scenery:$Scenery -TerrainCacheFile (Join-Path $bindingDirectory 'coverage.json') -Flight:$Flight -WorldBlocks:$WorldBlocks -InitialTerrainRadius $InitialTerrainRadius -Combat:$Combat -NoCreativeRetaliation:$NoCreativeRetaliation -Dialogue:([bool]$PlayLaunch) -HideNativeVitals:$HideNativeVitals -Exchange $exchange -MeasureStartFocus:($TravelMetres -gt 0)
   $movementPath=Join-Path $directory 'gameplay-movement-ready.json';$until=[DateTime]::UtcNow.AddSeconds(12)
   while(-not (Test-Path -LiteralPath $movementPath)){
    $state=Get-GameplayMovementHostState $hostFollower
@@ -819,6 +819,8 @@ finally{
   combat_fixture_run=$CombatFixtureRun;projectile_check=[bool]$ProjectileCheck;projectile_fixture_removed=$projectileFixtureRemoved;crossbow_check=[bool]$CrossbowCheck;trident_check=[bool]$TridentCheck;riptide_check=[bool]$RiptideCheck;
   piercing_check=[bool]$PiercingCheck;
   sweep_check=$SweepCheck;
+  dialogue_profile=[bool]$PlayLaunch;
+  outfit_profile=[bool]$PlayLaunch;
   flame_check=[bool]$FlameCheck;
   flame_harming=[bool]$HarmingAmmo;
   ride_check=[bool]$RideCheck;

@@ -1,5 +1,41 @@
 # MineCome progress — 2027-01-01
 
+## NPC interactions and armour
+
+**Implemented and installed.** Interactive Play adds a localized target name
+and R prompt, a native dialogue and trade handoff, armour-based Charisma,
+body and clothing hygiene, and an optional Creative retaliation opt-out.
+Normal human hits no longer request the collapse reaction. See
+[controls and limits](GAMEPLAY_SESSION.md#npc-interactions).
+
+**Built and checked offline.** The Minecraft build, HUD and gameplay world
+checks passed. The Release HUD build and 57 CTest cases passed, including
+the Lua tests of all 2,744 equipment combinations against the actual table
+parts. Simulated combat, movement, dialogue, replay and add-on upgrade checks
+passed. Simulated checks do not establish native AI or rendering.
+
+**Both games.** An R press entered a native conversation. The test tailor
+showed the Talk prompt, a Lord Capon topic and native trade. A cap cost
+8.9 groschen and sold back for 1.2 on the next launch in the same KCD2
+process. The temporary outfit was absent from Sell. Two runs resumed
+movement, restored five HUD clips, removed the exact temporary items and
+effect, saved the guest and passed the restart checks. The second run
+read saved diamond on sample one. Ten subsequent server equipment changes
+all registered. Diamond read 22 in the shop. Forced dirt set both native
+flags despite a zero dirt stat. Both cleared automatically during Play.
+Evidence in gameplay runs `c5d7a24f81d54de0b0ccef5f8dae39d9` and
+`2709e0cafd5740f5b0c9c868bda7a036`. Only the disposable guest had QA packs.
+
+**Separate native check.** In Troskowitz a struck civilian entered Report.
+A nearby guard entered Attack after 2.03 seconds. See retaliation run
+`85cff447786645a49513a03903bcf15e`. The full two-game Survival report,
+a native dialogue roll and a journal objective remain unverified.
+
+**Earlier foreground walk.** Run `54a0661b984645198887e4d176309e85`
+kept KCD2 in front for 48 of 48 scripted starts. Median camera age was
+15.86 ms and p95 was 21.87 ms. The timed walk had no stopped frames.
+These are bridge measurements. They exclude physical key-to-screen latency.
+
 ## Walking starts, Survival hits and the January Play stop
 
 ### Why Play closed

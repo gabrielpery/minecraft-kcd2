@@ -900,6 +900,10 @@ public final class GameplayMovement {
                 else if(camera.falling()){
                     j.addProperty("falling",true);
                     lastAirbornePose=camera;
+                }else if(camera.flying()&&!camera.gliding()){
+                    // A stationary Creative hover can match the floor within a
+                    // few cm. Never lend KCD the controls while flying.
+                    j.addProperty("flying",true);
                 }else if(airborne!=null&&earlyGround(camera,airborne)){
                     // Only the wire flag changes. Never synthesize an airborne checkpoint,
                     // rewrite vanilla physics, or renew the correction from itself.

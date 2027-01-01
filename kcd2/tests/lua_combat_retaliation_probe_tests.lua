@@ -147,4 +147,92 @@ for _,case in ipairs({'Attack','Report','Flee','danger_only','quiet','wrong_run'
   end
  end
 end
+-- Town mode is opt-in. No world actor may be selected as the strike target
+-- or receive a scripted report. Each guard exposes read-only observations.
+for _,case in ipairs({'Attack','Arrest','route_only','different_source','different_guard','early_attack',
+ 'busy','prior_link','distant','not_authority','replacement','new_wuid','disappeared','bad_links','nearest'})do
+ local applied=0
+ local s=setup({mode='town_civilian',response='Report',no_attack=true,applied=function()return applied end})
+ local guards,by_id={},{}
+ local function guard(i,d)
+  local g={id=100+i,class='NPC',this={id='g'..i},actor={},soul={}}
+  function g:GetRawId()return self.id end
+  function g:GetName()return 'guard_'..i end
+  function g:GetWorldPos()return {x=d,y=2,z=0} end
+  function g.actor:IsDead()return false end
+  function g.actor:IsUnconscious()return false end
+  function g.soul:IsInCombatDanger()return false end
+  function g.soul:HasScriptContext(k)
+   if k=='crime_isAuthority' then return case~='not_authority' end
+   if k=='crime_interruptAttack' and case=='busy' then return true end
+   local intervenes=i==(case=='different_guard' and 2 or 1) and applied>0 and (s.now>=2.4 or case=='early_attack')
+   return intervenes and k==(case=='Arrest' and 'crime_interruptArrest' or 'crime_interruptAttack')
+  end
+  guards[#guards+1]=g;by_id[g.id]=g
+ end
+ if case=='different_guard' then guard(2,6) end
+ if case=='nearest' then for i=12,2,-1 do guard(i,i+7) end end
+ guard(1,case=='distant' and 25 or 7)
+ local get=System.GetEntity
+ System.GetEntity=function(id)
+  if applied>0 and id==101 and s.now>=2.3 then
+   if case=='replacement' then return {id=id,this={id='g1'}} end
+   if case=='disappeared' then return nil end
+   if case=='new_wuid' then by_id[id].this.id='replacement' end
+  end
+  return by_id[id] or get(id)
+ end
+ System.GetEntitiesInSphere=function(pos,radius)
+  check(pos.y==2 and radius==24 and s.spawn_calls==0,'unbounded or late guard search')
+  return guards
+ end
+ XGenAIModule.FindLinks=function(id,key)
+  check(key=='crime_reportSource' and id:match('^g%d+$'),'wrong relation or source')
+  if case=='bad_links' then return nil end
+  if case=='prior_link' then return {'other'} end
+  if applied>0 and s.now>=2.1 and id=='g1' then return {case=='different_source' and 'other' or 'npc-wuid'} end
+  return {}
+ end
+ local spawn=MineCome.GameplayCombatFixtureBegin
+ MineCome.GameplayCombatFixtureBegin=function(...)
+  local ok=spawn(...)
+  s.npc.GetWorldPos=function()return {x=0,y=2,z=0}end
+  local has=s.npc.soul.HasScriptContext
+  s.npc.soul.HasScriptContext=function(self,k)
+   if k=='crime_interruptReport_reporting' then return case~='route_only' and applied>0 and s.now>=2.6 end
+   return has(self,k)
+  end
+  return ok
+ end
+ MineCome._gameplay_combat={active={run=run,hit_ack=0}}
+ MineCome.GameplayMovementBegin=function()return true end
+ MineCome.GameplayMovementEnd=function()return true end
+ MineCome.GameplayCombatFixtureStrike=function(id,result,fixture)
+  check(id==run and fixture==s.fixture and fixture.entity==s.npc and applied==0 and s.buff,'foreign victim')
+  applied=1;result.before=100;result.after=65;result.duplicate_after=65;result.hit_result='damaged'
+ end
+ local started=MineCome.GameplayRetaliationProbe(run,'town_civilian')
+ if case=='distant' or case=='not_authority' then
+  check(not started and s.spawn_calls==0 and s.add_calls==0,'missing authority did not block setup')
+ else check(started,'town begin refused') end
+ s.drain()
+ local w=s.result()
+ check(w.fixture_removed and w.buff_removed and w.callback_restored and not next(s.timers) and
+  not w.guards and s.now<11,'town cleanup failed '..case)
+ if case=='distant' or case=='not_authority' or case=='busy' or case=='prior_link' or case=='bad_links' then
+  check(not w.completed and applied==0,'unproved baseline admitted '..case)
+ else
+  check(w.completed and applied==1 and s.now>=10 and w.reaction=='Report','town measurement missing '..case)
+  local positive=case=='Attack' or case=='Arrest' or case=='nearest'
+  check((w.guard_evidence~=nil)==positive,'wrong guard outcome '..case)
+  if positive then
+   local g=w.guard_evidence
+   check(g.raw==101 and g.name=='guard_1' and g.distance==7 and g.elapsed>w.strike_at and
+    g.action==(case=='Arrest' and 'Arrest' or 'Attack') and w.guard_link_seen and w.guard_reporting_seen,
+    'linked intervention missing')
+   check(w.neutral_guards==(case=='nearest' and 8 or 1) and
+    s.logs[#s.logs]:find('"guard_action":"'..g.action..'"',1,true),'guard evidence missing from receipt')
+  end
+ end
+end
 print('PASS bounded hostile retaliation observation: '..checks..' checks; simulated engine, not incoming gameplay proof')

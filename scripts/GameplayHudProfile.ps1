@@ -49,12 +49,13 @@ function Get-MineComeChatPredecessor([string]$Hash){
     if($Hash -ceq '5502c39b160f7c8a09ea8323d0f466a6445dff82c7c9989ecec615b19921cebb'){return 'pre-relaunch'}
     if($Hash -ceq '2f06194f3109eb4eba62f330d5b1024c07bd01b9e4f3307b72c5ae7fd20b55a8'){return 'pre-stall'}
     if($Hash -ceq '1953eb199543c90ed190e648ad76e1375ed6e17538069e85857e596bf75d642d'){return 'pre-lens'}
-    throw 'Expected a frozen pre-pick, pre-focus, pre-recovery, pre-relaunch, pre-stall or pre-lens chat profile hash.'
+    if($Hash -ceq 'bcfdcf78a93d3cef643e79f73b51264f4883ce9967c1c71009706350a3543c18'){return 'pre-dialogue'}
+    throw 'Expected a frozen pre-pick, pre-focus, pre-recovery, pre-relaunch, pre-stall, pre-lens or pre-dialogue chat profile hash.'
 }
-function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch,[switch]$PreStall,[switch]$PreLens){
-    if($PrePick -or $PreFocus -or $PreRecovery -or $PreRelaunch -or $PreStall -or $PreLens){
-        if(!$Chat -or $Movement -or $Blocks -or ([int][bool]$PrePick+[int][bool]$PreFocus+[int][bool]$PreRecovery+[int][bool]$PreRelaunch+[int][bool]$PreStall+[int][bool]$PreLens) -ne 1){throw 'Select one frozen chat profile only.'}
-        $version=if($PrePick){'pre-pick'}elseif($PreFocus){'pre-focus'}elseif($PreRecovery){'pre-recovery'}elseif($PreRelaunch){'pre-relaunch'}elseif($PreStall){'pre-stall'}else{'pre-lens'}
+function Get-MineComeGameplayProfilePath([switch]$Movement,[switch]$Blocks,[switch]$Chat,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch,[switch]$PreStall,[switch]$PreLens,[switch]$PreDialogue){
+    if($PrePick -or $PreFocus -or $PreRecovery -or $PreRelaunch -or $PreStall -or $PreLens -or $PreDialogue){
+        if(!$Chat -or $Movement -or $Blocks -or ([int][bool]$PrePick+[int][bool]$PreFocus+[int][bool]$PreRecovery+[int][bool]$PreRelaunch+[int][bool]$PreStall+[int][bool]$PreLens+[int][bool]$PreDialogue) -ne 1){throw 'Select one frozen chat profile only.'}
+        $version=if($PrePick){'pre-pick'}elseif($PreFocus){'pre-focus'}elseif($PreRecovery){'pre-recovery'}elseif($PreRelaunch){'pre-relaunch'}elseif($PreStall){'pre-stall'}elseif($PreLens){'pre-lens'}else{'pre-dialogue'}
         $path=Join-Path $script:mcGameplayRoot "config/hud-gameplay-chat-profile-v5-$version.json"
         if((Get-MineComeChatPredecessor (Get-MineComeGameplayHash $path)) -cne $version){throw "Expected the exact $version chat profile."}
         return $path
@@ -122,10 +123,10 @@ function Get-MineComeGameplayRevision($Profile){
     }
     return 6
 }
-function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch,[switch]$PreStall,[switch]$PreLens){
+function Assert-MineComeGameplayBundle([string]$BundleDirectory,$Profile,[switch]$PrePick,[switch]$PreFocus,[switch]$PreRecovery,[switch]$PreRelaunch,[switch]$PreStall,[switch]$PreLens,[switch]$PreDialogue){
     $bundle=Resolve-MineComeGameplayPath $BundleDirectory -InRuntime;$m=Read-MineComeGameplayJson (Join-Path $bundle 'bundle.json')
     $inputProtocol=Get-MineComeGameplayInputProtocol $Profile
-    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick -PreFocus:$PreFocus -PreRecovery:$PreRecovery -PreRelaunch:$PreRelaunch -PreStall:$PreStall -PreLens:$PreLens
+    $profilePath=Get-MineComeGameplayProfilePath -Movement:($inputProtocol -eq 4) -Blocks:($inputProtocol -eq 5) -Chat:($inputProtocol -eq 6) -PrePick:$PrePick -PreFocus:$PreFocus -PreRecovery:$PreRecovery -PreRelaunch:$PreRelaunch -PreStall:$PreStall -PreLens:$PreLens -PreDialogue:$PreDialogue
     if($m.schema -ne 3 -or $m.kind -cne 'minecome_gameplay_hud_bundle_v3' -or $m.stream_protocol -ne 3 -or $m.ui_input_protocol -ne $inputProtocol -or $m.gameplay_keyboard_api -ne 5 -or
        $m.tools_only -ne $true -or $m.arm_config_relative_path -cne $Profile.arm_config_relative_path -or $m.profile_sha256 -cne (Get-MineComeGameplayHash $profilePath)){throw 'Gameplay bundle profile differs.'}
     if($m.selective_revision -ne (Get-MineComeGameplayRevision $Profile) -or $m.mouse_capture_api -ne 2 -or

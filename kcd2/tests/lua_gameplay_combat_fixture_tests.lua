@@ -21,7 +21,8 @@ Script={SetTimerForFunction=function(_,name,data)local id=name=='MineCome_Combat
 XGenAIModule={SpawnEntity=function(params)
  spawns=spawns+1;last_params=params
  check(params.ClassName=='NPC' and (params.SharedSoulGuid=='88bee0ec-f164-4282-ae1e-6576a76b9bac' or params.SharedSoulGuid=='d2a3c045-2d43-491c-80a4-96137fcb99de' or params.SharedSoulGuid=='b9eb13a6-19ce-47d2-84d0-e412471cfbf6' or
-  params.SharedSoulGuid=='4252d32a-9a2a-b7b5-6d31-7f9e4720f585' or params.SharedSoulGuid=='433f92b2-6f62-2e71-f68c-c6947b685480'),'nonofficial test fixture')
+  params.SharedSoulGuid=='4252d32a-9a2a-b7b5-6d31-7f9e4720f585' or params.SharedSoulGuid=='433f92b2-6f62-2e71-f68c-c6947b685480' or
+  params.SharedSoulGuid=='b9786084-40a0-411a-9f47-a5572435226f'),'nonofficial test fixture')
  local e={id=1,name=params.Name,class='NPC',soul={SetStatLevelDebug=function(_,key,value)stats[key]=value end,SetSkillLevelDebug=function(_,key,value)skills[key]=value end},actor={},GetName=function(self)return self.name end};entities[1]=e;names[e.name]=e;last_entity=e
  e.actor.EquipWeaponPreset=function(_,preset)check(entities[1]==e and names[e.name]==e and e~=player,'unowned weapon mutation');check(preset==expected_preset,'wrong hostile preset');weapons=weapons+1 end
  local melee={['65a211bd-2c7e-40a8-984f-66c8730444e4']=1,['55f81ddb-7c17-41c5-a17c-c9948766c1c8']=1,['9aa773b1-ede0-4ff5-bbd8-2595b36c8a1a']=1,['a8eb10aa-84eb-416f-8ed2-46d909a26552']=1}
@@ -110,7 +111,8 @@ check(last_params.Rot.x==0 and last_params.Rot.y==0 and math.abs(last_params.Rot
 check(profiles==before+1 and weapons==before_weapons+1 and logs[#logs]:match('"mode":"hostile"'),'hostile setup/receipt incomplete')
 check(PathfindDebugUtils==nil,'hostile fixture installed path wrapper');check(MineCome.GameplayCombatFixtureEnd(run),'hostile cleanup failed')
 check(next(entities)==nil and next(timers)==nil and logs[#logs]:match('"path_restored":true'),'hostile resources leaked')
-for mode,guid in pairs({crime_civilian='4252d32a-9a2a-b7b5-6d31-7f9e4720f585',crime_guard='433f92b2-6f62-2e71-f68c-c6947b685480'})do
+for mode,guid in pairs({crime_civilian='4252d32a-9a2a-b7b5-6d31-7f9e4720f585',crime_guard='433f92b2-6f62-2e71-f68c-c6947b685480',
+ town_civilian='b9786084-40a0-411a-9f47-a5572435226f'})do
  check(MineCome.GameplayCombatFixtureBegin(run,15000,0,2,0,mode),'neutral actor refused')
  check(last_params.SharedSoulGuid==guid and last_params.PercepDestinationrObjectAI==nil and
   last_params.PerceptibleObjectAI==nil and PathfindDebugUtils==nil,'wrong neutral soul or disabled perception')

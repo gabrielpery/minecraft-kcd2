@@ -355,6 +355,60 @@ constexpr auto repeat_profile=rearm::Profile::lab;
 bool prepare_repeat_generation(const st::Header &header);
 bool repeat_render_retired();
 #endif
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+// Optional full Play handoff. Only the worker touches the per-run events.
+// A host without the complete set keeps the existing Play input path.
+using Dialogue=ui::GameplayDialogue;
+constexpr std::uint32_t dialogue_hidden=12,dialogue_recovering=13;
+class DialogueEvents {
+public:
+    explicit DialogueEvents(Dialogue &state):state_(state){}
+    ~DialogueEvents(){close();}
+    void open(const std::string &run){
+        const auto prefix=L"Local\\MineComeDialogue_"+std::wstring(run.begin(),run.end());
+        ask_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_ask").c_str()));
+        hold_.reset(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"_hold").c_str()));
+        ready_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_ready").c_str()));
+        available_.reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(prefix+L"_available").c_str()));
+        if(ask_&&hold_&&ready_&&available_&&ResetEvent(ready_.value)&&SetEvent(available_.value)){
+            state_.open();enabled_=true;
+        }
+    }
+    void close() noexcept {
+        if(!enabled_)return;
+        state_.close();enabled_=false;
+        ResetEvent(ready_.value);ResetEvent(available_.value);
+    }
+    bool holding(){
+        if(!enabled_)return false;
+        const auto wait=WaitForSingleObject(hold_.value,0);
+        if(wait!=WAIT_TIMEOUT&&wait!=WAIT_OBJECT_0)throw std::runtime_error("dialogue_hold_failed");
+        const bool held=wait==WAIT_OBJECT_0;
+        if(!held&&signalled_){
+            if(!ResetEvent(ready_.value))throw std::runtime_error("dialogue_reset_failed");
+            signalled_=false;
+        }
+        state_.hold(held);
+        return held;
+    }
+    void publish(const ui::Status &input,const ui::GameplayFocus &focus,bool foreground){
+        if(!enabled_)return;
+        if(input.state==2){close();return;}
+        const bool request=state_.take_request();
+        const bool grant=!signalled_&&state_.ready(focus.pause_acknowledged(input.ack.sequence));
+        if(!request&&!grant)return;
+        if(input.state!=1||!foreground||!input.live||input.ack.state!=1||input.ack.screen!=0||
+           !ui::fresh(input.ack.utc,st::utc_ms()))return;
+        if(request&&ui::GameplayFocus::phase(focus.snapshot())==ui::GameplayFocus::active)
+            SetEvent(ask_.value);
+        if(grant)signalled_=SetEvent(ready_.value)!=FALSE;
+    }
+private:
+    Dialogue &state_;
+    st::Handle ask_,hold_,ready_,available_;
+    bool enabled_=false,signalled_=false;
+};
+#endif
 std::mutex runtimes_mutex;
 bool owned_window(HWND window);
 struct Service {
@@ -363,6 +417,7 @@ struct Service {
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
     HMODULE renderer_module=nullptr,shader_compiler_module=nullptr;
     ui::GameplayFocus focus;
+    Dialogue dialogue;
     std::atomic<HWND> input_window{nullptr};
     fp::totals frame_totals;
     std::atomic<std::shared_ptr<st::WorkerUpload>> worker_pool;
@@ -733,6 +788,12 @@ struct Service {
 #endif
                 ),input_closed_logged=false,first_close_logged=false;
             if(!input_created) receipt("input",inputs.reason(),identity.run);
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+            DialogueEvents dialogue_events(dialogue);
+#ifdef MINECOME_HUD_REPEAT_SESSION
+            if(input_created)dialogue_events.open(identity.run);
+#endif
+#endif
             input_status.store(std::make_shared<ui::Status>(inputs.status()),std::memory_order_release);
             std::vector<ui::Event> pending_input;pending_input.reserve(ui::ring_count);
             auto reported=st::steady_ms(); bool first=false; unsigned last_renderer_error=0;
@@ -751,8 +812,10 @@ struct Service {
                     // the window. This worker observes ownership, never keys.
                     const auto window=input_window.load(std::memory_order_acquire);
                     const bool valid=inputs.status().state!=1||owned_window(window);
-                    const bool foreground=valid&&window&&GetForegroundWindow()==window&&
+                    const bool window_foreground=valid&&window&&GetForegroundWindow()==window&&
                         !IsIconic(window)&&IsWindowVisible(window);
+                    const bool holding=inputs.status().state==1&&dialogue_events.holding();
+                    const bool foreground=window_foreground&&!holding;
                     const bool render_ok=inputs.status().state!=1||(valid&&focus.render_ok(foreground,now,last_render));
 #else
                     const bool render_ok=inputs.status().state!=1||(last_render&&now>=last_render&&now-last_render<=ui::fresh_ms);
@@ -799,6 +862,8 @@ struct Service {
                                     const ui::Event marker{st::utc_ms(),ui::Kind::focus,restore?1u:0u};
                                     if(inputs.publish_armed(std::span{&marker,1})){
                                         focus.committed(plan,inputs.status().sequence);
+                                        if(restore&&ui::GameplayFocus::phase(focus.snapshot())==ui::GameplayFocus::active)
+                                            dialogue.resumed();
                                         input_receipt(restore?"focus_resumed":"focus_suspended",inputs,identity.run);
                                     }
                                 }
@@ -817,6 +882,9 @@ struct Service {
                     // A contended mutex may defer the terminal header. Retry
                     // that bounded write and observe the guest's close ACK.
                     if(inputs.status().state==2)inputs.poll();
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    dialogue_events.publish(inputs.status(),focus,window_foreground);
+#endif
                     input_status.store(std::make_shared<ui::Status>(inputs.status()),std::memory_order_release);
                     if(inputs.status().state==2&&!input_closed_logged) {
                         record_close(ui::CloseCause::worker_terminal);
@@ -838,6 +906,9 @@ struct Service {
                 }
 #endif
                 if (result == st::Poll::closed || result == st::Poll::failed) {
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+                    dialogue_events.close();
+#endif
                     // Withdraw rendered ownership immediately. Keep only the
                     // closed input mapping briefly so the real client tick can
                     // acknowledge its control release before handles vanish.
@@ -1120,6 +1191,8 @@ struct RuntimeState {
     ui::ChatKeyboard chat_keyboard;
     ui::ReleasedTapGate chat_taps;
     ui::GameplayStopTap stop_tap;
+    ui::GameplayDialogueTap dialogue_tap;
+    Dialogue::Ticket dialogue_detached=0;
     std::uint32_t chat_world_held=0;
     bool chat_caps=false,chat_caps_initialized=false,chat_caps_down=false;
 #endif
@@ -1264,13 +1337,36 @@ void detach_controls(api::effect_runtime *runtime,RuntimeState &state){
     release_mouse(runtime,state);
     state.keyboard=ui::KeyboardGate{true};state.startup={};state.previous_keys=0;
     state.chat_keyboard={};state.chat_taps={};state.stop_tap={};state.chat_world_held=0;
+    state.dialogue_tap={};
     state.chat_caps=state.chat_caps_initialized=state.chat_caps_down=false;
     state.movement=ui::MovementGate{127u,true};state.pointer={};
     state.world_buttons=ui::GameplayWorldButtons{world_input_profile};
     state.transition=false;state.transition_sequence=0;state.transition_screen=0;
     state.selective_lease={};state.selective_mode={};state.observation_recovery={};
-    state.mouse_generation=0;
+    // A hold can arrive between reading the dialogue and focus tickets.
+    // Keep the generation needed to prove the drain or retire on F8 even
+    // when the ordinary lost-focus branch wins that race.
+    if(Dialogue::phase(service->dialogue.snapshot())!=Dialogue::held)state.mouse_generation=0;
 }
+#ifdef MINECOME_HUD_REPEAT_SESSION
+// Like retirement, require API2 release to prove the exact owner, including
+// the DirectInput drain. An expired lease or a busy request is not proof.
+void detach_for_dialogue(api::effect_runtime *runtime,RuntimeState &state,Dialogue::Ticket t){
+    if(state.dialogue_detached==t)return;
+    release_play_keyboard(runtime,state);
+    mouse::Snapshot capture;
+    const auto token=reinterpret_cast<std::uintptr_t>(runtime);
+    const auto result=mouse_api->release(reinterpret_cast<std::uintptr_t>(state.window),token,&capture);
+    if(!state.keyboard_released||!rearm::capture_released(result,capture,token,state.mouse_generation))return;
+    state.mouse_leased=false;
+    const auto generation=state.mouse_generation;
+    detach_controls(runtime,state);
+    state.mouse_generation=generation; // F8 can retire Play while still detached.
+    state.dialogue_detached=t;
+    state.focus_generation=ui::GameplayFocus::generation(service->focus.snapshot());
+    state.align_input_sequence=true;
+}
+#endif
 #endif
 void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool composed,std::uint32_t composition_stage) {
     if(!service)return;
@@ -1298,6 +1394,21 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     using Focus=ui::GameplayFocus;
     const auto owner=service->input_owner.load(std::memory_order_acquire);
     if(owner&&owner!=runtime)return;
+    const auto dialogue_ticket=service->dialogue.snapshot();
+    const auto dialogue_phase=Dialogue::phase(dialogue_ticket);
+#ifdef MINECOME_HUD_REPEAT_SESSION
+    if(owner==runtime&&peer->state==1&&(dialogue_phase==Dialogue::held||dialogue_phase==Dialogue::returning)){
+        if(window_eligible&&(runtime->is_key_down(VK_F8)||runtime->is_key_released(VK_F8))){
+            close_keyboard(runtime,ui::CloseCause::second_f8);release_mouse(runtime,state);return;
+        }
+        if(dialogue_phase==Dialogue::held&&(window_eligible||ui::background_window(window))){
+            detach_for_dialogue(runtime,state,dialogue_ticket);
+            if(window_eligible&&composition_stage==dialogue_hidden&&state.dialogue_detached==dialogue_ticket)
+                service->dialogue.detached(dialogue_ticket);
+            return;
+        }
+    }
+#endif
     const auto drop_background=[&](const ui::WindowSnapshot &sample){
         if(!ui::background_window(sample))return false;
         if((peer->state==1||service->input_request.load(std::memory_order_acquire)==1)&&
@@ -1321,6 +1432,13 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
     };
     const auto ticket=service->focus.snapshot();
     const bool recovering=Focus::phase(ticket)!=Focus::active;
+    // If resume committed during this hidden callback, let the next real
+    // composition own input. Never forward from the last native frame.
+    if(composition_stage==dialogue_hidden)return;
+    if(composition_stage==dialogue_recovering){
+        if(!recovering)return;
+        composed=true; // Normal fresh texture and focus checks already passed.
+    }
     if(recovering){
         if(state.focus_generation!=Focus::generation(ticket)){
             detach_controls(runtime,state);
@@ -1449,6 +1567,15 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         peer->state==1&&peer->ack.screen==0&&state.uploaded_screen==0&&state.selective_lease.allows(mouse::Mode::buttons),sample.complete);
     std::uint32_t ui_pulses=0;
     for(std::size_t i=0;i<ui_key_count;++i)if(taps.ui[keys[i]])ui_pulses|=1u<<i;
+    bool dialogue_press=false;
+    if(dialogue_phase==Dialogue::play){
+        const bool clean=owner==runtime&&peer->state==1&&!recovering&&step==ui::KeyboardGate::Step::active&&
+            !failures&&!defer_mouse_query&&!state.transition&&!state.observation_recovery.pending()&&
+            !peer->ack.screen&&!state.uploaded_screen&&state.gameplay_keyboard_leased&&
+            state.selective_lease.allows(mouse::Mode::buttons)&&!gate_controls&&!ui_pulses&&!taps.movement&&
+            !state.chat_world_held&&!mouse_buttons&&!state.world_buttons.held()&&!chat_keys[VK_MENU];
+        dialogue_press=state.dialogue_tap.sample(*runtime,clean);
+    }
 #endif
     if(step==ui::KeyboardGate::Step::closed) {
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
@@ -1733,6 +1860,12 @@ void capture_keyboard(api::effect_runtime *runtime,RuntimeState &state,bool comp
         state.gameplay_keyboard_leased&&!full_capture;
 #else
         state.selective_lease.allows(mouse::Mode::buttons);
+#endif
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+    if(dialogue_press&&movement_ready&&ticket==service->focus.snapshot()){
+        service->dialogue.ask(dialogue_ticket);
+        if(service->work_ready.value)SetEvent(service->work_ready.value);
+    }
 #endif
     if(!queue_movement(state,state.movement.update(movement_ready,held>>ui_key_count
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
@@ -2584,6 +2717,11 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         auto now=st::steady_ms();
         input_frame.composition_stage=2; // Session/publication freshness.
         if (!session || !frame || !session->live(st::utc_ms(),now) || !st::uploaded_fresh(frame->observation,now)) return;
+#ifdef MINECOME_HUD_GAMEPLAY_CHAT
+        if(Dialogue::phase(service->dialogue.snapshot())==Dialogue::held){
+            input_frame.composition_stage=dialogue_hidden;return;
+        }
+#endif
         input_frame.composition_stage=3; // Foreground, command list, effects, SDR.
         if (!visible_for_frame(runtime,state) || !commands || rtv == 0 || !handles(runtime,state) ||
             !sdr(runtime->get_device()->get_resource_view_desc(rtv).format)) return;
@@ -2632,6 +2770,10 @@ void on_begin(api::effect_runtime *runtime, api::command_list *commands, api::re
         input_frame.composition_stage=10;
 #ifdef MINECOME_HUD_GAMEPLAY_CHAT
         if(state.layers==0 || state.depth_ready==0 || state.depth_projection==0 || state.depth_nearest==0 || state.guest_projection==0 || state.host_depth==0){fail(state,8);return;}
+        const auto dialogue_phase=Dialogue::phase(service->dialogue.snapshot());
+        if(dialogue_phase==Dialogue::held||dialogue_phase==Dialogue::returning){
+            input_frame.composition_stage=dialogue_phase==Dialogue::held?dialogue_hidden:dialogue_recovering;return;
+        }
         const bool sample=frame_profile_enabled&&++state.timing.frames%5==0;
         if(sample){state.timing.mode=fp::gpu_empty;state.timing.start=fp::clock::now();}
         update_layers(runtime,state);

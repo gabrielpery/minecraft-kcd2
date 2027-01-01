@@ -50,6 +50,7 @@ public final class GameplayCombatFixture {
     private final CopyOnWriteArrayList<JsonObject> hits=new CopyOnWriteArrayList<>();private final List<String> commands=new ArrayList<>();
     private MinecraftServer server;private Object world,player;private UUID playerId;private HudVanillaUiAdapter ui;
     private volatile boolean closing,finished;private volatile long hitAck,hurtAck,requestedHurt,hostWrites,viewWrites;
+    private volatile boolean guestCreative;
     private volatile Vec3d forward=new Vec3d(1,0,0);private int targetToken=1,stage,ticks,actionTick,readyTick=-1;
     private long begun,stageAt,events;private double bareHit,woodHit,diamondHit,quickHit,bareHurt,armoredHurt;
     private boolean missHeld,missAnimated;
@@ -155,6 +156,9 @@ public final class GameplayCombatFixture {
             }
             if(tridentCheck&&stage>=80){trident(c,s,now);return;}
             if(offhandEquipped&&!offhandReady(c,s))return;
+            // Verify the bytes actually seen by the peer on both sides
+            // of the mode command, before the first Survival attack.
+            if(stage==0&&s.mode().equals("creative")&&!guestCreative||stage==1&&guestCreative)return;
             switch(stage){
                 case 0->{send(c,"gamemode survival");send(c,"difficulty normal");send(c,"gamerule naturalRegeneration false");next(1,now);}
                 case 1->{if(!s.mode().equals("survival")||!s.held().equals("minecraft:air")||s.health()!=20||!ready(c))return;if(!delay(s,25))return;attack(c);actionTick=s.tick();next(2,now);}
@@ -645,8 +649,11 @@ public final class GameplayCombatFixture {
             if(Files.isSymbolicLink(output)||Files.size(output)>16384)throw new IOException("Combat guest fixture publication invalid");JsonObject guest;
             try{guest=JsonParser.parseString(Files.readString(output,StandardCharsets.UTF_8)).getAsJsonObject();}catch(java.nio.file.FileSystemException sharing){Thread.sleep(5);continue;}
             if(!guest.get("run").getAsString().equals(identity.run())||!guest.get("world_id").getAsString().equals(save.id().toString())||!guest.get("kind").getAsString().equals("minecome_gameplay_combat_guest_v1"))throw new IOException("Combat fixture guest identity differs");
+            if(guest.has("creative")&&!new JsonPrimitive(true).equals(guest.get("creative")))throw new IOException("Invalid Creative marker");
+            guestCreative=guest.has("creative");
             hurtAck=guest.get("hurt_ack").getAsLong();if(hurtAck>requestedHurt)throw new IOException("Combat fixture unexpected hurt ACK");
             if(guest.has("hit")&&!guest.get("hit").isJsonNull()){
+                if(guest.has("creative"))throw new IOException("Survival attack retained the Creative mode marker");
                 var hit=guest.getAsJsonObject("hit");long seq=hit.get("seq").getAsLong();if(seq>hitAck){if(seq!=hitAck+1)throw new IOException("Combat fixture skipped hit");int token=hit.get("token").getAsInt();double amount=hit.get("damage_mc").getAsDouble();if(token<1||token>2||!Double.isFinite(amount)||amount<=0||amount>20)throw new IOException("Combat fixture hit invalid");near(hit.get("damage_fraction").getAsDouble(),amount/20,"Combat damage fraction");var record=hit.deepCopy();record.addProperty("synthetic_host_health_before",health[token-1]);health[token-1]=Math.max(0,health[token-1]-amount*5);record.addProperty("synthetic_host_health_after",health[token-1]);hits.add(record);hitAck=seq;}
             }
         }

@@ -3,7 +3,7 @@
 param([string]$BundleDirectory,[string]$InstanceDirectory,[string]$JavaHome='C:/Program Files/Java/jdk-24',
  [ValidateSet('trosecko','kutnohorsko','klaster')][string]$Level='trosecko',
  [ValidateSet('0','60','70','90')][int]$MinecraftFps=60,
- [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge,[switch]$RequireMemoryHeadroom,[switch]$Survival,[switch]$NoSceneryCollision)
+ [ValidateRange(0,300)][int]$SmokeSeconds=0,[switch]$PreflightOnly,[switch]$CourtyardCheck,[switch]$MuteMinecraft,[switch]$FileBridge,[switch]$RequireMemoryHeadroom,[switch]$Survival,[switch]$NoSceneryCollision,[switch]$NoCreativeRetaliation)
 . (Join-Path $PSScriptRoot 'powershell7.ps1')
 if($PSVersionTable.PSVersion.Major -lt 7){
  $playExit=Invoke-MineComePowerShell7 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
@@ -15,6 +15,7 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 . (Join-Path $PSScriptRoot 'Kcd2ToolsSteam.ps1')
 . (Join-Path $PSScriptRoot 'GameplayHudSessionGuard.ps1')
+. (Join-Path $PSScriptRoot 'GameplayOutfit.ps1')
 if($Survival -and $CourtyardCheck){throw 'CourtyardCheck uses a prepared fixture and cannot start a Survival world.'}
 if($CourtyardCheck){Assert-GameplayCourtyardDuration $SmokeSeconds}
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -81,10 +82,11 @@ if(-not(Test-Path -LiteralPath (Join-Path $gameRoot 'Mods/minecome/Data/minecome
 $game=Get-PlayGame
 $memory=Get-MineComePlayMemory ($null -ne $game)
 $interactive=$SmokeSeconds -eq 0 -and -not $CourtyardCheck
+if($interactive){Assert-GameplayOutfitTables $gameRoot}
 $gameplaySounds=$interactive -and -not $MuteMinecraft
 $scenery=$interactive -and -not $NoSceneryCollision
 if($PreflightOnly){
- [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;survival_start=[bool]$Survival;game_open=($null -ne $game);steam_client=(Get-MineComeSteamClient);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;scenery_collision=$scenery;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
+ [pscustomobject]@{kind='minecome_play_preflight_v1';bundle=$plan.Bundle;installed=$plan.Installed;tools_exe=$plan.ToolsExe;instance=$InstanceDirectory;survival_start=[bool]$Survival;game_open=($null -ne $game);steam_client=(Get-MineComeSteamClient);requires_installation=(-not $plan.Installed);expired_arm_to_archive=($null -ne $plan.ExpiredArm);combat=$true;native_dialogue=$interactive;native_outfit=$interactive;creative_retaliation=(!$NoCreativeRetaliation);explore=$true;hide_native_vitals=$true;smoke_seconds=$SmokeSeconds;minecraft_fps_limit=$MinecraftFps;minecraft_effects=$gameplaySounds;automatic_activation=$interactive;scenery_collision=$scenery;prefer_memory_bridge=!$FileBridge;memory=$memory;files_changed=$false;game_launched=$false}
  Write-Output 'MINECOME_PLAY_PREFLIGHT_PASS no_changes=true';return
 }
 $rootHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))
@@ -222,6 +224,7 @@ if($interactive){
  Write-Host 'Controls: WASD move | mouse look | left-click mine/attack | right-click use/place | middle-click pick block'
  Write-Host 'E inventory | 1-9/wheel hotbar | T or / commands | Space jump | F5 perspective'
  Write-Host 'Creative flight: /gamemode creative, double-tap Space; Space up, Shift down.'
+ Write-Host 'Tap R while standing still in first person to talk to a nearby KCD2 character. Follow the native conversation prompts.'
  Write-Host 'F8 saves and stops an active session. Leave it alone during startup.'
 }else{
  Write-Host 'Keep KCD2 in front for this timed diagnostic.'
@@ -231,7 +234,7 @@ if(-not(Test-Path -LiteralPath $worldIdentityPath)){
  Write-MineComeGameplayJson $worldIdentityPath ([ordered]@{schema=1;kind='minecome_play_world_v1';level=$Level})
 }
 $savedDirectory=$null
-& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -Explore -Scenery:$scenery -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -PrepareDuringLoad:($prepareOnly -and $preloadUntil) -RequireMemoryHeadroom:$RequireMemoryHeadroom -FileBridge:$FileBridge -Survival:$Survival | ForEach-Object {
+& (Join-Path $PSScriptRoot 'Start-GameplaySession.ps1') -BundleDirectory $plan.Bundle -InstanceDirectory $InstanceDirectory -JavaHome $JavaHome -Combat -NoCreativeRetaliation:$NoCreativeRetaliation -Explore -Scenery:$scenery -HideNativeVitals -SmokeSeconds $SmokeSeconds -CourtyardCheck:$CourtyardCheck -MinecraftFps $MinecraftFps -GameplaySounds:$gameplaySounds -PlayLaunch $playLaunch -PrepareDuringLoad:($prepareOnly -and $preloadUntil) -RequireMemoryHeadroom:$RequireMemoryHeadroom -FileBridge:$FileBridge -Survival:$Survival | ForEach-Object {
  if($_ -is [string] -and $_ -cmatch '^GAMEPLAY_SESSION_SAVED evidence=(.+)$'){$savedDirectory=Resolve-MineComeGameplayPath $Matches[1] -InRuntime}
  Write-Output $_
 }

@@ -115,6 +115,11 @@ function ConvertFrom-GameplayCombatSnapshot([string]$Json,$Identity,[long]$Now){
     }finally{$doc.Dispose()}
     $v=$Json|ConvertFrom-Json -Depth 8 -NoEnumerate
     $fields=@('schema','kind','run','world_id','target_pid','target_start_filetime','patch_run','patch_sha256','seq','utc_ms','hurt_ack','hit')
+    if($v.PSObject.Properties['creative']){
+        if($v.creative -isnot [bool] -or !$v.creative){throw 'Invalid combat Creative marker.'}
+        $fields+='creative'
+    }
+    if($v.PSObject.Properties['outfit']){$fields+='outfit'}
     if($v.PSObject.Properties['burn']){$fields+='burn'}
     Assert-GameplayCombatKeys $v $fields
     if(-not(Test-GameplayCombatInteger $v.schema 1 1) -or $v.kind -isnot [string] -or !$v.kind.Equals('minecome_gameplay_combat_guest_v1') -or
@@ -159,6 +164,9 @@ function New-GameplayCombatState($Identity,[string]$Directory,[long]$ExpiresUtcM
         -not(Test-GameplayCombatInteger $Identity.Pid 1 2147483647) -or $Identity.Start -isnot [string] -or $Identity.Start -cnotmatch '^[0-9]{16,20}$' -or $ExpiresUtcMs-$now -lt 1000 -or $ExpiresUtcMs-$now -gt 86400000){throw 'Combat identity/expiry invalid.'}
     [pscustomobject]@{Identity=$Identity;Directory=$Directory;SnapshotFile=(Join-Path $Directory 'combat.json');HostFile=(Join-Path $Directory 'host-combat.json');ExpiresUtcMs=$ExpiresUtcMs;StartedUtcMs=$now;Probe=$null;
         BeginSent=$false;Begin=$null;Terminal=$null;Failure=$null;Stopping=$false;LastSendUtcMs=0L;Sequence=0L;PublishedSequence=0L;LastSampleUtcMs=0L;SampleTimes=@{};Actors=@();Projectiles=(New-GameplayProjectilesState $Identity $Directory);Blasts=(New-GameplayBlastsState $Identity $Directory);Incoming=(New-GameplayIncomingState $Directory);
+        NoCreativeRetaliation=$false;GuestCreative=$null;SentCreative=$null;
+        TalkEnabled=$false;TalkToken=0;TalkName='';ActorNames=$null;TalkSamples=0L;
+        OutfitEnabled=$false;GuestOutfit=0;LastOutfit=$null;OutfitChanges=0;
         GuestSequence=0L;GuestUtcMs=0L;GuestCanonical='';GuestIdle=$null;LastGuestUtcMs=0L;HitAck=0L;SwordMask=0;HitMask=0;PendingHit=$null;PendingSinceUtcMs=0L;LastHit=$null;HitCount=0L;DamageCount=0L;RejectedCount=0L;
         SweepHitCount=0L;SweepDamageCount=0L;SweepRejectedCount=0L;LastPublicationUtcMs=0L;TemporaryClean=$true;
         BurnAck=0L;BurnSeen=0L;BurnCanonical='';PendingBurn=$null;PendingBurnSinceUtcMs=0L;BurnReceiptCanonical='';
@@ -211,6 +219,9 @@ function Write-GameplayCombatSnapshot($State,[long]$Now){
     if($State.BurnAck){$value['burn_ack']=$State.BurnAck}
     if($State.SwordMask){$value['sword_mask']=$State.SwordMask}
     if($State.HitMask -ne $State.SwordMask){$value['hit_mask']=$State.HitMask}
+    if($State.TalkToken -and $actors[$State.TalkToken].alive){
+        $value['talk_token']=$State.TalkToken;$value['talk_name']=$State.TalkName
+    }
     Write-GameplayCombatPacket $State $value $Now $false
     if($State.Incoming.Enabled -and !$value.hurts.Count){$State.Incoming.EmptyCombatPacket=$value}
 }
@@ -253,17 +264,30 @@ function Send-GameplayCombatPendingHurt($State,[long]$Now){
     Write-GameplayCombatPacket $State $prior $Now $true
     $i.Appends++
 }
+function Get-GameplayCombatModeCommand($State){
+    # A validated server snapshot owns the current mode, including /gamemode.
+    # Leave the normal Play path unmodified when responses are enabled.
+    if(!$State.NoCreativeRetaliation -or $null -eq $State.GuestCreative -or $State.SentCreative -eq $State.GuestCreative){return ''}
+    $State.SentCreative=$State.GuestCreative
+    $literal=if($State.GuestCreative){'true'}else{'false'}
+    "MineCome.GameplayCombatMode('$($State.Identity.Run)',$($State.GuestSequence),$literal)"
+}
 function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$SeparateVolley=$null,$SeparateBurn=$null,$SeparateGlide=$null){
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
     $run=$State.Identity.Run
     # Native archers retreat beyond 16m. Keep their exact generation observable
     # within the native module's existing 32m bound; melee reach remains separate.
-    if(-not $State.BeginSent){$State.BeginSent=$true;$State.LastSendUtcMs=$Now;return "MineCome.GameplayCombatBegin('$run',$([Math]::Min(86400000,$State.ExpiresUtcMs-$Now)),32,8)"}
+    if(-not $State.BeginSent){
+        $State.BeginSent=$true;$State.LastSendUtcMs=$Now
+        $policy=if($State.NoCreativeRetaliation){',true'}else{''}
+        return "MineCome.GameplayCombatBegin('$run',$([Math]::Min(86400000,$State.ExpiresUtcMs-$Now)),32,8$policy)"
+    }
     if(-not $State.Begin){if($Now-$State.LastSendUtcMs -gt 1500){throw 'Native combat begin unacknowledged.'};return ''}
     if($State.PendingHit -and $Now-$State.PendingSinceUtcMs -gt 1500){throw 'Native combat damage acknowledgement missing; attack will not be retried.'}
     if($State.PendingBurn -and $Now-$State.PendingBurnSinceUtcMs -gt 1500){throw 'Native burn acknowledgement missing; damage will not be retried.'}
     $snapshot=Read-GameplayCombatGuest $State $Now
     $commands=[Collections.Generic.List[string]]::new()
+    if($State.NoCreativeRetaliation){$mode=Get-GameplayCombatModeCommand $State;if($mode){$commands.Add($mode)}}
     if(-not $DeferApplied){$applied=Get-GameplayIncomingAppliedCommand $State $Now;if($applied){$commands.Add($applied)}}
     if($snapshot){
         if($snapshot.PSObject.Properties['burn'] -and !$State.PendingBurn -and $snapshot.burn.seq -gt $State.BurnAck){
@@ -290,7 +314,7 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
             else{
                 $State.PendingHit=$h;$State.PendingSinceUtcMs=$Now
                 $values=@($h.seq,$h.token,$h.source_seq,$h.damage_fraction,$h.origin.x,$h.origin.y,$h.origin.z,$h.target.x,$h.target.y,$h.target.z)|ForEach-Object {([double]$_).ToString('R',[Globalization.CultureInfo]::InvariantCulture)}
-                $suffix=if($h.PSObject.Properties['riptide']){',true'}else{''}
+                $suffix=if($h.PSObject.Properties['riptide']){',true'}elseif($h.weapon -ceq 'minecraft:air'){",'punch'"}else{''}
                 if($h.PSObject.Properties['sweep']){
                     $pairs=foreach($row in $h.sweep){
                         [string]::Format([Globalization.CultureInfo]::InvariantCulture,'{0}:{1:R}',[long]$row.token,[double]$row.damage_fraction)
@@ -311,7 +335,8 @@ function Get-GameplayCombatCommands($State,[long]$Now,[switch]$DeferApplied,$Sep
     if($due -or ($State.Incoming.UnpublishedHurt -and $State.Sequence -eq $State.PublishedSequence)){
         if(!$due){$State.Incoming.ImmediateSamples++}
         if($State.Sequence-$State.PublishedSequence -gt 3 -or ($State.LastSampleUtcMs -gt 0 -and $Now-$State.LastSampleUtcMs -gt 1500)){throw 'Native combat samples expired.'}
-        $State.Sequence++;$State.LastSendUtcMs=$Now;$commands.Add("MineCome.GameplayCombatSample('$run',$($State.Sequence))")
+        $profile=if($State.OutfitEnabled){",$($State.GuestOutfit)"}else{''}
+        $State.Sequence++;$State.LastSendUtcMs=$Now;$commands.Add("MineCome.GameplayCombatSample('$run',$($State.Sequence)$profile)")
     }
     $projectileCommand=Get-GameplayCombatUrgentCommands $State $Now -SkipIncoming -SeparateVolley $SeparateVolley -SeparateGlide $SeparateGlide;if($projectileCommand){$commands.Add($projectileCommand)}
     return [string]::Join(';',$commands)
@@ -353,6 +378,8 @@ function Read-GameplayCombatGuest($State,[long]$Now){
     }
     Accept-GameplayIncomingAck $State ([long]$snapshot.hurt_ack)
     if($hasBurn){$State.BurnSeen=[long]$burn.seq;$State.BurnCanonical=$burnCanonical}
+    $State.GuestCreative=[bool]$snapshot.PSObject.Properties['creative']
+    if($State.OutfitEnabled){$State.GuestOutfit=if($snapshot.PSObject.Properties['outfit']){[int]$snapshot.outfit}else{0}}
     $State.GuestSequence=[long]$snapshot.seq;$State.GuestUtcMs=[long]$snapshot.utc_ms;$State.GuestCanonical=$canonical;$State.LastGuestUtcMs=$Now
     if(!$same){$State.GuestIdle=if($null -eq $snapshot.hit -and !$hasBurn){@{Json=$json;Snapshot=$snapshot.PSObject.Copy()}}else{$null}}
     return $snapshot
@@ -363,7 +390,15 @@ function Get-GameplayCombatUrgentCommands($State,[long]$Now,[switch]$SkipIncomin
     if($State.Failure){throw $State.Failure};if($State.Stopping){return ''};if($Now -ge $State.ExpiresUtcMs){throw 'Combat identity expired.'}
     if(-not $State.Begin){return ''}
     $applied=''
-    if(-not $SkipIncoming -and $State.Incoming.Enabled -and $State.Incoming.Begin){$null=Read-GameplayCombatGuest $State $Now;$applied=Get-GameplayIncomingAppliedCommand $State $Now}
+    if(-not $SkipIncoming){
+        $incoming=$State.Incoming.Enabled -and $State.Incoming.Begin
+        if($incoming -or $State.NoCreativeRetaliation){$null=Read-GameplayCombatGuest $State $Now}
+        if($incoming){$applied=Get-GameplayIncomingAppliedCommand $State $Now}
+        if($State.NoCreativeRetaliation){
+            $mode=Get-GameplayCombatModeCommand $State
+            if($mode){$applied=if($applied){"$mode;$applied"}else{$mode}}
+        }
+    }
     # The projectile channel may already have a request before either file
     # exists. Check the mapping on every urgent wake, including the first.
     $blast=''
@@ -524,6 +559,30 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
                 if([Math]::Abs($a.x) -ge 10000000 -or [Math]::Abs($a.y) -ge 10000000 -or [Math]::Abs($a.z) -ge 10000000 -or $a.width -lt .05 -or $a.width -gt 4 -or $a.height -lt .05 -or $a.height -gt 5 -or $a.max_health -le 0 -or $a.max_health -gt 1000000 -or $a.health -lt 0 -or $a.health -gt $a.max_health -or ($a.alive -and $a.health -le 0)){throw 'Native combat actor bounds invalid.'}
                 $actors.Add($a)
             }
+            $talk=0;$name=''
+            if($Receipt.PSObject.Properties['talk_token'] -or $Receipt.PSObject.Properties['talk_key']){
+                if(!$State.TalkEnabled -or !$Receipt.PSObject.Properties['talk_token'] -or !$Receipt.PSObject.Properties['talk_key'] -or
+                   !(Test-GameplayCombatToken $Receipt.talk_token) -or $Receipt.talk_key -isnot [string] -or
+                   $Receipt.talk_key -cnotmatch '\A[a-zA-Z0-9_-]{0,128}\z'){throw 'Invalid dialogue target.'}
+                $talk=[int]$Receipt.talk_token
+                $live=$false;foreach($a in $actors){if($a.token -eq $talk -and $a.alive){$live=$true;break}}
+                if(!$live){throw 'Absent dialogue target.'}
+                if($State.ActorNames -and $State.ActorNames.ContainsKey($Receipt.talk_key)){$name=$State.ActorNames[$Receipt.talk_key]}
+                $State.TalkSamples++
+            }
+            $State.TalkToken=$talk;$State.TalkName=$name
+            if($Receipt.PSObject.Properties['outfit']){
+                $outfit=$Receipt.outfit
+                Assert-GameplayCombatKeys $outfit @('code','charisma','clothed')
+                if(!$State.OutfitEnabled -or !(Test-GameplayCombatInteger $outfit.code 0 7666) -or
+                   ([string]$outfit.code) -cnotmatch '\A(?:[0-7][0-6]{3}|[0-6]{1,3})\z' -or
+                   $outfit.clothed -isnot [bool] -or
+                   ($outfit.code -eq 0 -and ($outfit.clothed -or !(Test-GameplayCombatInteger $outfit.charisma 0 0))) -or
+                   ($outfit.code -gt 0 -and !(Test-GameplayCombatInteger $outfit.charisma 6 25))){
+                    throw 'Invalid native outfit receipt.'
+                }
+                $State.LastOutfit=$outfit;$State.OutfitChanges++
+            }
             $State.PublishedSequence=[long]$Receipt.seq;$State.LastSampleUtcMs=$Now;$State.SampleTimes[[long]$Receipt.seq]=$Now;$State.Actors=$actors.ToArray()
             Bind-GameplayIncomingActors $State $Receipt
             foreach($key in @($State.SampleTimes.Keys)){if($Now-$State.SampleTimes[$key] -gt 300 -or [long]$key -lt $State.PublishedSequence-4){$State.SampleTimes.Remove($key)}}
@@ -560,15 +619,28 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
                 }
             }
         }
-        'terminal'{$State.Terminal=$Receipt;Remove-GameplayCombatTemporary $State;if(-not $State.Stopping -or $Receipt.result -cne 'explicit_stop' -or $Receipt.timers_cancelled -ne $true -or $Receipt.lock_policy_restored -isnot [bool] -or $Receipt.lock_policy_restored -ne $true){$State.Failure='Native combat stopped or lock settings not restored: '+$Receipt.result}}
+        'terminal'{
+            $State.Terminal=$Receipt;Remove-GameplayCombatTemporary $State
+            if(!$State.Stopping -or $Receipt.result -cne 'explicit_stop' -or $Receipt.timers_cancelled -ne $true -or
+               $Receipt.lock_policy_restored -isnot [bool] -or !$Receipt.lock_policy_restored){
+                $State.Failure='Native combat stopped or lock settings not restored: '+$Receipt.result
+            }elseif($State.OutfitEnabled -and $State.PublishedSequence -gt 0 -and
+                     (!$Receipt.PSObject.Properties['outfit_restored'] -or $Receipt.outfit_restored -isnot [bool] -or !$Receipt.outfit_restored -or
+                      !$Receipt.PSObject.Properties['outfit_changes'] -or !(Test-GameplayCombatInteger $Receipt.outfit_changes $State.OutfitChanges $State.OutfitChanges))){
+                $State.Failure='Native outfit cleanup unconfirmed.'
+            }
+        }
         default{throw 'Unknown combat receipt event.'}
     }
 }
 function Get-GameplayCombatStopCommand($State){$State.Stopping=$true;Remove-GameplayCombatTemporary $State;Stop-GameplayProjectilesHost $State.Projectiles;Stop-GameplayBlastsHost $State.Blasts;return "MineCome.GameplayCombatEnd('$($State.Identity.Run)')"}
 function Get-GameplayCombatHostState($State){
     [pscustomobject]@{Run=$State.Identity.Run;Begin=$State.Begin;Terminal=$State.Terminal;Failure=$State.Failure;Samples=$State.PublishedSequence;Actors=@($State.Actors).Count;Hits=$State.HitCount;Damaged=$State.DamageCount;Rejected=$State.RejectedCount;HitAck=$State.HitAck;LastHit=$State.LastHit;
+        CreativeRetaliation=(!$State.NoCreativeRetaliation);GuestCreative=$State.GuestCreative;
+        TalkSamples=$State.TalkSamples;
+        OutfitEnabled=$State.OutfitEnabled;LastOutfit=$State.LastOutfit;OutfitChanges=$State.OutfitChanges;
         SweepHitCount=$State.SweepHitCount;SweepDamageCount=$State.SweepDamageCount;SweepRejectedCount=$State.SweepRejectedCount;
         BurnAck=$State.BurnAck;BurnPending=[bool]$State.PendingBurn;BurnCount=$State.BurnCount;BurnHitCount=$State.BurnHitCount;
         BurnDamageCount=$State.BurnDamageCount;BurnRejectedCount=$State.BurnRejectedCount;BurnStaleCount=$State.BurnStaleCount;RecentBurns=$State.RecentBurns.ToArray();
-        Projectiles=(Get-GameplayProjectilesHostState $State.Projectiles);Blasts=(Get-GameplayBlastsHostState $State.Blasts);Incoming=(Get-GameplayIncomingHostState $State);IncomingDamageImplemented=$State.Incoming.Enabled;TemporaryClean=$State.TemporaryClean;CleanupComplete=($State.TemporaryClean -and (Get-GameplayIncomingHostState $State).CleanupComplete -and (Get-GameplayProjectilesHostState $State.Projectiles).CleanupComplete -and (Get-GameplayBlastsHostState $State.Blasts).CleanupComplete -and (-not $State.BeginSent -or ($State.Terminal -and $State.Terminal.result -ceq 'explicit_stop' -and $State.Terminal.timers_cancelled -eq $true -and $State.Terminal.lock_policy_restored -is [bool] -and $State.Terminal.lock_policy_restored -eq $true)))}
+        Projectiles=(Get-GameplayProjectilesHostState $State.Projectiles);Blasts=(Get-GameplayBlastsHostState $State.Blasts);Incoming=(Get-GameplayIncomingHostState $State);IncomingDamageImplemented=$State.Incoming.Enabled;TemporaryClean=$State.TemporaryClean;CleanupComplete=(!$State.Failure -and $State.TemporaryClean -and (Get-GameplayIncomingHostState $State).CleanupComplete -and (Get-GameplayProjectilesHostState $State.Projectiles).CleanupComplete -and (Get-GameplayBlastsHostState $State.Blasts).CleanupComplete -and (-not $State.BeginSent -or ($State.Terminal -and $State.Terminal.result -ceq 'explicit_stop' -and $State.Terminal.timers_cancelled -eq $true -and $State.Terminal.lock_policy_restored -is [bool] -and $State.Terminal.lock_policy_restored -eq $true)))}
 }

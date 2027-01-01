@@ -114,6 +114,77 @@ void gameplay_focus_tests(){
     check(!normal_gameplay_close(Cause::second_f8,"guest_closed")&&!normal_gameplay_close(Cause::worker_terminal,"ownership_closed")&&
           !normal_gameplay_close(Cause::worker_terminal,"image_channel_closed"),"mismatched close pair rejected");
 }
+void dialogue_tests(){
+    using D=ui::GameplayDialogue;
+    using Focus=ui::GameplayFocus;
+    namespace m=minecome::selective;
+    namespace k=minecome::gameplay_keyboard;
+    using minecome::hud::rearm::capture_released;
+    struct Keys {
+        std::array<bool,256> down{},released{};
+        std::int16_t wheel=0;
+        bool is_key_down(unsigned key)const{return down.at(key);}
+        bool is_key_released(unsigned key)const{return released.at(key);}
+        void get_mouse_cursor_position(std::uint32_t *,std::uint32_t *,std::int16_t *z)const{*z=wheel;}
+    }keys;
+    ui::GameplayDialogueTap tap;
+    keys.down['R']=true;
+    check(!tap.sample(keys,true),"held R on entry cannot ask");
+    keys.down['R']=false;keys.released['R']=true;
+    check(!tap.sample(keys,true),"entry release ignored");
+    keys={};check(!tap.sample(keys,true),"clean world baseline");
+    keys.down['R']=true;
+    check(!tap.sample(keys,true)&&!tap.sample(keys,true),"no repeat or handoff while R held");
+    keys.down['R']=false;keys.released['R']=true;
+    check(tap.sample(keys,true)&&!tap.sample(keys,true),"one request on release");
+    keys={};tap.sample(keys,true);keys.released['R']=true;
+    check(tap.sample(keys,true),"sub-frame R accepted");
+    keys={};tap.sample(keys,true);keys.down['R']=true;tap.sample(keys,false);
+    keys.down['R']=false;keys.released['R']=true;
+    check(!tap.sample(keys,true),"chat or focus loss cancels in-flight R");
+    keys={};tap.sample(keys,true);keys.down[13]=true;keys.released['R']=true;
+    check(!tap.sample(keys,true),"dialogue selection cannot trigger another handoff");
+    keys={};tap.sample(keys,true);keys.wheel=1;keys.released['R']=true;
+    check(!tap.sample(keys,true),"scroll takes precedence over talk");
+
+    D d;Focus focus;
+    d.hold(true);d.ask(d.snapshot());
+    check(D::phase(d.snapshot())==D::disabled&&!d.take_request()&&!d.ready(true),"absent event set has no effect");
+    d.open();const auto playing=d.snapshot();d.ask(playing);
+    check(d.take_request()&&!d.take_request(),"worker takes request once");
+    d.ask(playing);d.hold(true);const auto held=d.snapshot();
+    check(!d.take_request()&&D::phase(held)==D::held,"hold invalidates outstanding R");
+    auto pause=focus.plan(false,7);
+    check(pause.action==Focus::Action::pause&&!focus.pause_acknowledged(7),"busy writer has no ordered pause");
+    focus.committed(pause,8);
+    check(!d.ready(focus.pause_acknowledged(8)),"guest ACK alone cannot grant native input");
+    constexpr std::uintptr_t window=1,token=2;
+    k::Policy keyboard;m::Policy mouse;
+    mouse.add(1,true);mouse.format(1,16,true);mouse.cooperative(1,window);
+    check(keyboard.request(window,token,100,k::Mode::full,100,true)&&
+          mouse.request(window,token,100,m::Mode::buttons,100,true)==m::Result::ok,"Play owns both devices");
+    const auto generation=mouse.snapshot(window,100,true).generation;
+    check(keyboard.release(window,token)&&!keyboard.blocks('E',101,true),"native interact key released");
+    auto result=mouse.release(window,token);
+    check(!capture_released(result,mouse.snapshot(window,101,true),token,generation),"pending mouse drain holds permission");
+    auto drain=mouse.begin(1,102,true);mouse.finish(drain,true,true,false,true);
+    result=mouse.release(window,token);
+    check(capture_released(result,mouse.snapshot(window,103,true),token,generation),"drain proven by exact owner");
+    d.detached(held);
+    check(!d.ready(focus.pause_acknowledged(7))&&d.ready(focus.pause_acknowledged(8)),"both releases and matching ACK required");
+    d.hold(false);
+    check(!d.ready(true)&&D::phase(d.snapshot())==D::returning,"hold lifted withdraws permission before returning");
+    check(focus.plan(false,8).action==Focus::Action::beat,"real Alt-Tab keeps guest paused");
+    focus.plan(true,8);const auto restore=focus.snapshot();
+    check(focus.plan(true,8).action==Focus::Action::beat&&focus.request_resume(restore),"neutral approval needed");
+    auto resume=focus.plan(true,8);check(resume.action==Focus::Action::resume,"ordered resume");
+    focus.committed(resume,9);d.resumed();d.ask(playing);
+    check(!d.take_request()&&D::phase(d.snapshot())==D::play,"prior R cannot replay on resume");
+    d.hold(true);d.detached(held);
+    check(!d.ready(true),"prior release proof cannot grant a new conversation");
+    d.close();d.open();d.ask(playing);
+    check(!d.take_request()&&!d.ready(true),"repeat Play forgets retired dialogue");
+}
 void input_tests(){
     ui::KeyboardGate gate(true);
     check(gate.update(false,false,0,99)==ui::KeyboardGate::Step::idle,"ineligible cannot autostart");
@@ -312,4 +383,4 @@ void keyboard_mask_tests(){
     check(gk::ui_scan(1)&&gk::ui_scan(2)&&gk::ui_scan(10)&&gk::ui_scan(0x12)&&!gk::ui_scan(0x11),"DirectInput scan mask matches UI keys only");
 }
 }
-int main(){try{stream_tests();gameplay_focus_tests();stalled_frame_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{stream_tests();gameplay_focus_tests();dialogue_tests();stalled_frame_tests();input_tests();world_button_tests();keyboard_mask_tests();std::cout<<"HUD_GAMEPLAY_SESSION_TESTS checks="<<checks<<" PASS\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

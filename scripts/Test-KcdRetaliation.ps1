@@ -1,9 +1,11 @@
 #Requires -Version 7.3
 # Disposable world only. Observe a hostile actor, or strike one initially neutral
 # test NPC with the real melee adapter. Never inflict damage on the player directly.
+# town_civilian needs nearby neutral authorities in a disposable town save.
+# The natural crime, reputation and guard responses may persist until reload.
 [CmdletBinding()]
 param([Parameter(Mandatory)][int]$ExpectedPid,[switch]$FreeAim,
-      [ValidateSet('crime_civilian','crime_guard')][string]$Provoke)
+      [ValidateSet('crime_civilian','crime_guard','town_civilian')][string]$Provoke)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'KcdToolsProbeHelpers.ps1')
 $ctx=Get-MineComeProbeContext;if($ctx.GamePid -ne $ExpectedPid){throw 'Retaliation target PID differs.'}
@@ -72,7 +74,7 @@ $combat=@(Get-MineComeProbeReceipts $log 'MineComeGameplayCombat' $run)
 $policyActive=@($combat|Where-Object {$_.event -ceq 'begin' -and $_.result -ceq 'ready' -and $_.lock_policy_active -is [bool] -and $_.lock_policy_active}).Count -eq 1
 $policyRestored=@($combat|Where-Object {$_.event -ceq 'terminal' -and $_.lock_policy_restored -eq $true -and $_.timers_cancelled -eq $true}).Count -gt 0
 if($FreeAim -and (-not $policyActive -or -not $policyRestored)){$complete=$false}
-$provoked=$false;$responded=$false
+$provoked=$false;$responded=$false;$guardReport=$false
 if($Provoke -and $complete){
  $o=$outcome[0]
  $movement=@(Get-MineComeProbeReceipts $log 'MineComeGameplayMovement' $run|Where-Object event -CEQ 'terminal')
@@ -85,9 +87,20 @@ if($Provoke -and $complete){
  # An accepted message or an alert alone is insufficient evidence.
  $responded=$provoked -and ($o.response -cin 'Attack','Flee','Report','Arrest','Selfhelp','WarnPlayer','Mercy' -or
   $o.attack_observed -eq $true)
+ if($mode -ceq 'town_civilian'){
+  # Only a fresh guard-to-fixture link during actual reporting with the
+  # same guard attacking/arresting is recorded as a joint observation.
+  $guardReport=$provoked -and $responded -and $o.lock_seen -eq $false -and
+   $o.neutral_guards -ge 1 -and $o.neutral_guards -le 8 -and
+   $o.guard_link_seen -is [bool] -and $o.guard_link_seen -and
+   $o.guard_reporting_seen -is [bool] -and $o.guard_reporting_seen -and
+   $o.guard_action -cin 'Attack','Arrest' -and $o.guard_raw -gt 0 -and
+   $null -ne $o.guard_distance -and $o.guard_distance -ge 0 -and $o.guard_distance -le 24 -and
+   $o.strike_at -ge 1.5 -and $o.guard_at -gt $o.strike_at -and $o.guard_at -lt 10
+ }
 }
 $freeAimVerified=!$Provoke -and $FreeAim -and $complete -and $outcome[0].lock_seen -eq $false -and $outcome[0].health_loss_observed -eq $true
-[ordered]@{schema=1;kind='minecome_native_retaliation_observation_v1';completed=$complete;pid=$ctx.GamePid;run=$run;outcome=$outcome;fixture=$fixture;modules=$loaded;production_incoming_damage_verified=$false;free_aim_requested=[bool]$FreeAim;hostile_free_aim_verified=[bool]$freeAimVerified;target_mode=$mode;provocation_verified=$provoked;response_observed=$responded;combat=$combat}|
+[ordered]@{schema=1;kind='minecome_native_retaliation_observation_v1';completed=$complete;pid=$ctx.GamePid;run=$run;outcome=$outcome;fixture=$fixture;modules=$loaded;production_incoming_damage_verified=$false;free_aim_requested=[bool]$FreeAim;hostile_free_aim_verified=[bool]$freeAimVerified;target_mode=$mode;provocation_verified=$provoked;response_observed=$responded;guard_report_verified=$guardReport;combat=$combat}|
  ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $probe.Directory 'result.json') -Encoding utf8NoBOM
 Write-Output "RETALIATION_EVIDENCE=$($probe.Directory)"
 if(-not $complete){throw 'Retaliation observation/cleanup incomplete; inspect saved evidence. Protection is intentionally retained if the owned hostile removal is unconfirmed.'}
@@ -95,5 +108,9 @@ if($Provoke){
  if(!$provoked){throw 'A single verified hit with restored movement and one AI notice was not established.'}
  Write-Output "RETALIATION_RESPONSE actor=$mode context=$($o.response) alert=$($o.alert_seen) loss=$($o.health_loss) lock=$($o.lock_seen)"
  if(!$responded -or $o.lock_seen -ne $false){throw 'No unambiguous unlocked response recorded.'}
+ if($mode -ceq 'town_civilian'){
+  if(!$guardReport){throw 'No linked report and intervention by the same nearby authority were observed.'}
+  Write-Output "GUARD_REPORT_OBSERVED guard=$($o.guard_name) action=$($o.guard_action) distance_m=$($o.guard_distance) elapsed_s=$($o.guard_at)"
+ }
 }
 Write-Output "RETALIATION_OBSERVED attack=$($outcome[0].attack_observed) health_loss=$($outcome[0].health_loss) callbacks=$($outcome[0].callback_count) locked=$($outcome[0].lock_seen) (observation only; no incoming gameplay claim)"

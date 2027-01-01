@@ -9,6 +9,60 @@ function Refuses([scriptblock]$action){$bad=$false;try{& $action|Out-Null}catch{
 $hit=[ordered]@{seq=1;token=1;damage_mc=2.;damage_fraction=.1;weapon='minecraft:iron_sword';source_seq=1;origin=@{x=0.;y=0.;z=1.6};target=@{x=0.;y=1.7;z=1.6}}
 $valid=[ordered]@{schema=1;kind='minecome_gameplay_combat_guest_v1';run=$id.Run;world_id=$id.WorldId;target_pid=$id.Pid;target_start_filetime=$id.Start;patch_run=$id.PatchRun;patch_sha256=$id.PatchHash;seq=1;utc_ms=$now;hurt_ack=0;hit=$hit}
 function Write-Snapshot($v){[IO.File]::WriteAllText($file,($v|ConvertTo-Json -Depth 8 -Compress))}
+function Test-CombatOutfit{
+ $p=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
+ $p|Add-Member -NotePropertyName outfit -NotePropertyValue 7654
+ $primary=$p.hit
+ foreach($h in $primary,$null){
+    $p.hit=$h
+    $raw=$p|ConvertTo-Json -Depth 8 -Compress
+    Require ((ConvertFrom-GameplayCombatSnapshot $raw $id $now).outfit -eq 7654) 'Equipment packet lost.'
+    foreach($v in 'true','null','"1234"','7207','6008','1771','0','8000','-1','3221.0000000000000001','6.0','7666,"outfit":6666'){
+        $bad=$raw.Replace('"outfit":7654','"outfit":'+$v)
+        Refuses {ConvertFrom-GameplayCombatSnapshot $bad $id $now}
+    }
+ }
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ $s.OutfitEnabled=$true;$s.BeginSent=$true;$s.Begin=$true
+ Write-Snapshot $p
+ Require ((Get-GameplayCombatCommands $s $now) -ceq "MineCome.GameplayCombatSample('$($id.Run)',1,7654)") 'Missing outfit on idle actor poll.'
+ $p.PSObject.Properties.Remove('outfit');Write-Snapshot $p
+ Refuses {Get-GameplayCombatCommands $s ($now+1)}
+ $p.seq=2;Write-Snapshot $p
+ Require ((Get-GameplayCombatCommands $s ($now+103)) -ceq "MineCome.GameplayCombatSample('$($id.Run)',2,0)") 'Armour removal did not reach the native actor.'
+}
+function Test-CombatCreativePolicy{
+ $p=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
+ $p|Add-Member -NotePropertyName creative -NotePropertyValue $true
+ $primary=$p.hit
+ foreach($h in $primary,$null){
+    $p.hit=$h
+    $raw=$p|ConvertTo-Json -Depth 8 -Compress
+    Require ((ConvertFrom-GameplayCombatSnapshot $raw $id $now).creative -is [bool]) 'Valid mode was lost.'
+    foreach($sub in '"Creative":true','"creative":"true"','"creative":false','"creative":null','"creative":1','"creative":true,"creativ\u0065":true'){
+        $bad=$raw.Replace('"creative":true',$sub)
+        Refuses {ConvertFrom-GameplayCombatSnapshot $bad $id $now}
+    }
+ }
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ Require ((Get-GameplayCombatCommands $s $now).EndsWith(',32,8)')) 'Retaliation no longer enabled by default.'
+ $s.Begin=$true;Write-Snapshot $p
+ Require (!(Get-GameplayCombatCommands $s $now) -and $s.GuestCreative -and $null -eq $s.SentCreative) 'Default changed native policy.'
+ $s=New-GameplayCombatState $id $dir ($now+10000)
+ $s.NoCreativeRetaliation=$true
+ Require ((Get-GameplayCombatCommands $s $now).EndsWith(',32,8,true)')) 'Opt-out not set on begin.'
+ $s.Begin=$true;$s.SampleTimes[1L]=$now
+ $prefix="MineCome.GameplayCombatMode('$($id.Run)',"
+ Require ((Get-GameplayCombatUrgentCommands $s $now) -ceq ($prefix+'1,true)')) 'First projectile poll missed Creative.'
+ Require (!(Get-GameplayCombatCommands $s $now)) 'Repeated mode change on a duplicate.'
+ $p.PSObject.Properties.Remove('creative');Write-Snapshot $p
+ Refuses {Get-GameplayCombatCommands $s $now}
+ $p.seq=2;$p.hit=$primary;$primary.weapon='minecraft:air';Write-Snapshot $p
+ $command=Get-GameplayCombatCommands $s $now
+ Require ($command.StartsWith($prefix+'2,false);MineCome.GameplayCombatHit(') -and $command.EndsWith(",'punch')")) 'A punch on switching to Survival used stale policy or weapon.'
+ $p.seq=3;$p|Add-Member -NotePropertyName creative -NotePropertyValue $true;Write-Snapshot $p
+ Require ((Get-GameplayCombatCommands $s $now) -ceq ($prefix+'3,true)')) 'Changing mode replayed an outstanding hit.'
+}
 function Test-CombatBurn{
  $packet=$valid|ConvertTo-Json -Depth 8 -Compress|ConvertFrom-Json -Depth 8
  $packet|Add-Member -NotePropertyName burn -NotePropertyValue $null
@@ -289,6 +343,8 @@ function Test-RiptideContact{
  Require ((Get-GameplayCombatCommands $s ($now+301)) -notlike '*Hit*' -and $s.LastHit.result -ceq 'stale_source') 'Stale Riptide source applied damage.'
 }
 try{
+ Test-CombatOutfit
+ Test-CombatCreativePolicy
  Test-CombatBurn
  Test-SwordSweep
  Test-RiptideContact
@@ -363,6 +419,28 @@ try{
  Accept-GameplayCombatReceipt $state ([pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=1;actors=@($actor);hit_ack=0}) ($now+100)
  $published=Get-Content -LiteralPath $state.HostFile -Raw|ConvertFrom-Json;Require ($published.actors.Count -eq 1 -and $published.hurts.Count -eq 0) 'Native snapshot/unsupported hurt differs.'
  Require (!$published.PSObject.Properties['burn_ack']) 'Pre-burn session changed legacy sample fields.'
+ Require (!$published.PSObject.Properties['talk_token']) 'Prompt leaked into a session with no dialogue.'
+ $hinted=New-GameplayCombatState $id $dir ($now+10000);$hinted.Sequence=2
+ $sample=[ordered]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=1;actors=@($actor);hit_ack=0;talk_token=1;talk_key='ui_a'}
+ Refuses {Accept-GameplayCombatReceipt $hinted ([pscustomobject]$sample) $now}
+ $hinted.TalkEnabled=$true;$hinted.ActorNames=@{ui_a='Smith'}
+ foreach($bad in 2,'1',1.1,$null){
+    $sample.talk_token=$bad;Refuses {Accept-GameplayCombatReceipt $hinted ([pscustomobject]$sample) $now}
+ }
+ $sample.talk_token=1;$actor.alive=$false
+ Refuses {Accept-GameplayCombatReceipt $hinted ([pscustomobject]$sample) $now};$actor.alive=$true
+ foreach($bad in 'a"b','a b',('x'*129),5,$null){
+    $sample.talk_key=$bad;Refuses {Accept-GameplayCombatReceipt $hinted ([pscustomobject]$sample) $now}
+ }
+ $sample.talk_key='ui_a'
+ $native=[MineCome.Probes.GameplayCameraReply]::DecodeCombat(($sample|ConvertTo-Json -Depth 4 -Compress))
+ Accept-GameplayCombatReceipt $hinted $native $now
+ $hint=Get-Content -LiteralPath $hinted.HostFile -Raw|ConvertFrom-Json
+ Require ($hint.talk_token -eq 1 -and $hint.talk_name -ceq 'Smith') 'Native talk prompt did not reach this actor.'
+ $sample.seq=2;$sample.Remove('talk_token');$sample.Remove('talk_key')
+ Accept-GameplayCombatReceipt $hinted ([pscustomobject]$sample) ($now+100)
+ $hint=Get-Content -LiteralPath $hinted.HostFile -Raw|ConvertFrom-Json
+ Require (!$hint.PSObject.Properties['talk_token'] -and !$hint.PSObject.Properties['talk_name'] -and $hinted.TalkSamples -eq 1) 'Stale prompt.'
  $valid.utc_ms=$now+101;Write-Snapshot $valid
  Require ((Get-GameplayCombatCommands $state ($now+101)).Equals("MineCome.GameplayCombatHit('$($id.Run)',1,1,1,0.1,0,0,1.6,0,1.7,1.6)")) 'Legacy melee command changed.'
  Require ((Get-GameplayCombatCommands $state ($now+102)) -eq '') 'Pending attack repeated.'

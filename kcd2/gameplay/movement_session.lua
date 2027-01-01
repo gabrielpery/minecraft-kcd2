@@ -8,7 +8,7 @@
 -- look receipt: runtime/evidence/perspective-probe-20261108-114140-eaea0d0b798e4e388046162f9b311759.
 -- No physics, input, health, velocity or control-state writes.
 -- WorldBlocks owns an initially visible character slot 0. Hide only that
--- renderer for the whole session. Restore it only when releasing ownership.
+-- renderer until releasing ownership, including a native dialogue handoff.
 -- BasicActor.lua:203 loads slot0; inspected CScriptBindEntity__DrawSlot and
 -- IsSlotValid/IsSlotCharacter/IsHidden bindings provide render-only suppression.
 -- There is no draw-flag getter: this does not preserve third-party hidden flags.
@@ -82,11 +82,13 @@ local function flag_clear(o,k)
  local v,ok=read(o,k)
  return ok and v==false
 end
-local function snapshot()
+local function snapshot(no_view)
  local e=type(player)=='table' and player or nil
  local s={entity=e,id=field(e,'id')};s.position=read(e,'GetWorldPos');s.velocity=read(e,'GetVelocity')
- s.forward=read(System,'GetViewCameraDir',true);s.up=read(System,'GetViewCameraUpDir',true);s.camera=read(System,'GetViewCameraPos',true);s.fov=read(System,'GetViewCameraFov',true)
- s.head_position=read(field(e,'actor'),'GetHeadPos');s.head_direction=read(field(e,'actor'),'GetHeadDir')
+ if not no_view then
+  s.forward=read(System,'GetViewCameraDir',true);s.up=read(System,'GetViewCameraUpDir',true);s.camera=read(System,'GetViewCameraPos',true);s.fov=read(System,'GetViewCameraFov',true)
+  s.head_position=read(field(e,'actor'),'GetHeadPos');s.head_direction=read(field(e,'actor'),'GetHeadDir')
+ end
  s.link,s.link_ok=read(field(e,'actor'),'GetLinkedEntity')
  -- Keep all five reads, including on an unsafe frame. A missing binding,
  -- an exception or a non-boolean result must still fail closed.
@@ -156,17 +158,24 @@ local function settle_drop(s,p)
   b=a
  end
 end
-local function safe(s,p)
+local function safe(s,p,no_view)
  if not s.entity or s.entity~=player or s.id==nil or field(s.entity,'id')~=s.id or not vector(s.position) or not vector(s.velocity) then return 'player_unavailable' end
  if type(s.id)~='userdata' and not(finite(s.id) and s.id>0 and s.id==math.floor(s.id)) then return 'identity_unavailable' end
  if not s.flags_clear then return 'unsafe_player_state' end
  if not s.link_ok or (s.link~=nil and s.link~=0) then return 'linked_player' end
+ if p and (s.entity~=p.entity or s.id~=p.id or (s.link==nil)~=p.link_nil) then return 'player_changed' end
+ if p and distance(s.position,p.last_owned)>.35 then return 'unexpected_player_navigation' end
+ if no_view then
+  -- KCD owns the animation, camera and body. A brief root-motion velocity
+  -- is harmless here; never follow it or move the original drift envelope.
+  if distance(s.position,p.latest.target)>.35 then return 'unexpected_player_navigation' end
+  if dot(s.velocity,s.velocity)>6*6 then return 'native_input_or_velocity' end
+  return nil
+ end
  if not normal(s,p) then return 'camera_unavailable' end
  settle_resume_head(s,p)
  settle_drop(s,p)
  if p and p.allow_perspective and (distance(camera_eye(s,p),s.position)>3 or not unit(s.head_direction) or not up_for(unit(s.head_direction))) then return 'head_camera_unavailable' end
- if p and (s.entity~=p.entity or s.id~=p.id or (s.link==nil)~=p.link_nil) then return 'player_changed' end
- if p and distance(s.position,p.last_owned)>0.35 then return 'unexpected_player_navigation' end
  local c=p and p.body_contact
  local moving=s.velocity.x*s.velocity.x+s.velocity.y*s.velocity.y>.2*.2 or math.abs(s.velocity.z)>6
  if c then
@@ -356,7 +365,7 @@ local function terminal(p,reason)
  if state.active~=p or p.terminal then return false end
  p.terminal=true;cancel(p);state.active=nil;state.last=p
  -- Stop in place on both explicit stop and failure; never restore an old origin.
- return emit(p,'terminal',reason,snapshot())
+ return emit(p,'terminal',reason,snapshot(p.dialogue))
 end
 finish=function(p,reason)
  if state.active~=p or p.terminal then return false end
@@ -426,11 +435,12 @@ local function clipped_distance(s,eye,direction,up)
 end
 -- Immutable, guest-owned VISUAL voxel boxes. Sweep the camera volume, rather
 -- than its centre alone, so its near plane cannot cross a thin slab/fence face.
-local function owned_camera_distance(p,origin,direction)
+local function owned_camera_distance(p,origin,direction,reach)
  local required=p.latest and p.latest.camera_generation
  local geometry=p.camera_geometry
  if not required or not geometry or geometry.generation~=required or not geometry.complete then return 0 end
- local nearest=2.5
+ local nearest=reach or 2.5
+ local radius=reach and 0 or .12
  for _,b in ipairs(geometry.boxes) do
   -- Geometry arrives before its pose. Bind locality only once that same
   -- generation is requested, including after a distant respawn.
@@ -440,7 +450,7 @@ local function owned_camera_distance(p,origin,direction)
   end
   local entry,leave=0,nearest
   for axis,key in ipairs({'x','y','z'}) do
-   local minimum,maximum=b[axis]-.12,b[axis+3]+.12
+   local minimum,maximum=b[axis]-radius,b[axis+3]+radius
    local at,speed=origin[key],direction[key]
    if math.abs(speed)<.0000001 then
     if at<minimum or at>maximum then entry=math.huge;break end
@@ -451,9 +461,18 @@ local function owned_camera_distance(p,origin,direction)
     if entry>leave then break end
    end
   end
-  if entry<=leave then nearest=math.min(nearest,math.max(0,entry-.03)) end
+  if entry<=leave then nearest=math.min(nearest,math.max(0,entry-(reach and .001 or .03))) end
  end
  return nearest
+end
+-- Dialogue uses the eye ray through the same complete, generation-bound
+-- Minecraft shapes as third person. No near-plane padding for the crosshair.
+function MineCome.GameplayMovementDialogueReach(run,origin,direction,reach)
+ local p=state.active
+ if not p or p.run~=run or p.stopping or not p.allow_perspective or p.requested_mode~=0 or
+    not vector(origin) or not vector(direction) or not finite(reach) or reach<=0 or reach>4.5 then return 0 end
+ local d=unit(direction);if not d then return 0 end
+ return owned_camera_distance(p,origin,d,reach)
 end
 -- Explore bounds are symmetric about the captured anchor in X/Y. The host
 -- verifies the canonical origin exactly. Allow float conversion at the native
@@ -563,6 +582,24 @@ local function sample_view(p,s,request)
  if request.with_aim then admitted.aim=aim_sample(p,admitted) end
  return emit(p,'view','sampled',admitted,request.seq)
 end
+local function release_camera(p,t)
+ local s=p.camera_releasing and snapshot()
+ if p.camera_releasing and restored(s,p) then
+  -- The final submitted override may never be sampled after the eye changes.
+  -- Its deadline ends with verified release, not on the next crouch or glide.
+  p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.unacked_since=nil;p.camera_restored=true
+  if not p.dialogue and not suppress_body(p,t) then return false,'body_hide_failed' end
+  return true
+ end
+ if not p.camera_releasing then p.camera_releasing=t;p.release_attempts=0;p.release_at=nil end
+ if t-p.camera_releasing>.25 then return false,'camera_release_failed' end
+ if p.release_at and t-p.release_at<.05 then return true end
+ if p.release_attempts>=3 then return true end
+ p.release_attempts=p.release_attempts+1;p.reset_attempts=(p.reset_attempts or 0)+1
+ p.release_at=t
+ local ok,v=pcall(p.reset_camera);if not ok or v==false then return false,'camera_release_failed' end
+ return true
+end
 local function update_camera(p,t,head)
  if not p.allow_perspective then return true end
  -- Camera ownership can end while Minecraft still owns rendering. Reassert
@@ -585,23 +622,8 @@ local function update_camera(p,t,head)
   elseif p.applied==p.sequence then w.arrived=p.sequence end
  end
  if (p.requested_mode==0 and not p.walk_eye and not posed_eye(p) and not p.extended_look) or p.camera_releasing then
-  local s=p.camera_releasing and snapshot()
   if not p.camera_owned then return true end
-  if p.camera_releasing and restored(s,p) then
-   -- The final submitted override may never be sampled after the eye changes.
-   -- Its deadline ends with verified release, not on the next crouch or glide.
-   p.camera_owned=false;p.camera_releasing=nil;p.camera_requests=nil;p.unacked_since=nil;p.camera_restored=true
-   if not suppress_body(p,t) then return false,'body_hide_failed' end
-   return true
-  end
-  if not p.camera_releasing then p.camera_releasing=t;p.release_attempts=0;p.release_at=nil end
-  if t-p.camera_releasing>.25 then return false,'camera_release_failed' end
-  if p.release_at and t-p.release_at<.05 then return true end
-  if p.release_attempts>=3 then return true end
-  p.release_attempts=p.release_attempts+1;p.reset_attempts=(p.reset_attempts or 0)+1
-  p.release_at=t
-  local ok,v=pcall(p.reset_camera);if not ok or v==false then return false,'camera_release_failed' end
-  return true
+  return release_camera(p,t)
  end
  -- An override needs the live eye after applying movement. Native first
  -- person never consumes this extra readback. Position writes retain their
@@ -1045,6 +1067,9 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  elseif not finite(source_ms) or source_ms<0 or source_ms>86400000 or (p.latest and source_ms<=p.latest.source_ms) then reason='source_time_invalid'
  elseif not inside(p,target,0) then reason='target_outside_capture'
  elseif not t or t<p.last_clock or t>=p.deadline or (p.latest and t-p.latest.received>LEASE) then reason='source_lease_expired'
+ elseif p.dialogue and (not matches_frozen(target,p.dialogue.target) or requested_mode~=0 or not eye_height or
+        not same_eye(eye_height,1.62) or gliding~=false or falling or solo_start~=nil or terrain_rise or
+        riptide or mount or lifecycle) then reason='dialogue_pose_changed'
  end
  local spare=0
  if not reason and not relocate and p.latest then
@@ -1271,6 +1296,129 @@ function MineCome.GameplayMovementPose(run,seq,source_ms,x,y,z,requested_mode,ca
  end
  return true,'queued'
 end
+-- Dialogue temporarily lends KCD the visible player and the normal camera.
+-- The guest must keep publishing the *same* standing pose. A hold or poll
+-- never refreshes its lease or acknowledges an outstanding view.
+-- IsInDialog: script_bind 2025_01_14 Human, WH/Triggers/TriggerBase.lua:464.
+local function dialogue_owner(run,id)
+ local p=state.active
+ if not token(run) or not p or p.run~=run or MineCome._gameplay_movement~=state or p.stopping or p.terminal then return nil,'inactive' end
+ if not finite(id) or id<1 or id>LIMIT or id~=math.floor(id) or
+    (p.dialogue and id~=p.dialogue.token) or (not p.dialogue and id<=(p.last_dialogue_token or 0)) then return nil,'stale_token' end
+ local t,reason=clock()
+ if not t or t<p.last_clock or p.latest and t<p.latest.received then reason='clock_regressed'
+ elseif t>=p.deadline then reason='session_expired'
+ elseif p.latest and t-p.latest.received>LEASE then reason='source_lease_expired' end
+ if reason then finish(p,reason);return nil,reason end
+ return p,t
+end
+local function dialogue_floor(p,feet)
+ -- As in terrain_session.lua, try a local static floor only on a clean
+ -- terrain miss. A malformed or ambiguous hit cannot establish footing.
+ local ray,terrain,scenery=field(Physics,'RayWorldIntersection'),ent_terrain,ent_static
+ if type(ray)~='function' then return false end
+ local function floor(mask,limit)
+  if not finite(mask) or mask<=0 or mask>2147483647 or mask~=math.floor(mask) then return false end
+  local hits={};local z=feet.z+.4
+  local ok,n=pcall(ray,{x=feet.x,y=feet.y,z=z},{x=0,y=0,z=-.8},limit,mask,p.id,nil,hits)
+  if not ok or field(Physics,'RayWorldIntersection')~=ray then return false end
+  if n==0 and next(hits)==nil then return nil end
+  local h=hits[1]
+  if n~=1 or type(h)~='table' or next(hits)~=1 or next(hits,1)~=nil then return false end
+  return finite(h.dist) and h.dist>=.2 and h.dist<=.6 and vector(h.pos) and
+   distance(h.pos,{x=feet.x,y=feet.y,z=z-h.dist})<=.01 and vector(h.normal) and
+   math.abs(dot(h.normal,h.normal)-1)<=.05 and h.normal.z>=.5
+ end
+ local supported=floor(terrain,1)
+ if supported==nil then supported=floor(scenery,16) end
+ return supported==true and terrain==ent_terrain and scenery==ent_static
+end
+local function at_rest(p,s)
+ return dot(s.velocity,s.velocity)<=.2*.2 and distance(s.position,p.latest.target)<=.05 and
+  distance(p.last_owned,p.latest.target)<=.05
+end
+local function dialogue_grounded(p,s)
+ if not at_rest(p,s) or not dialogue_floor(p,s.position) then return false end
+ -- Do not resume a replaced actor or changed pose across a binding call.
+ local fresh=snapshot(true)
+ return not safe(fresh,p,true) and distance(s.position,fresh.position)<=.01 and at_rest(p,fresh)
+end
+local function dialogue_abort(p,why)
+ finish(p,why);return false,why
+end
+local function dialogue_stance(p,a,t)
+ return p.allow_perspective and p.requested_mode==0 and p.body_hidden and not p.low_head and
+   a and a.stationary and not p.lifecycle and not p.last_mount and not a.gliding and not a.falling and not a.riptide and
+   p.eye_height and same_eye(p.eye_height,1.62) and t>=a.received and t-a.received<=.15
+end
+-- Advisory only. No token, clock or camera writes. Hold still requires an
+-- idle camera, physical footing and a fresh native snapshot at press time.
+function MineCome.GameplayMovementDialogueReady(run)
+ local p,t=state.active,clock()
+ return not not (p and t and p.run==run and not p.dialogue and not p.terminal and not p.stopping and
+   t>=p.last_clock and t<p.deadline and dialogue_stance(p,p.latest,t))
+end
+function MineCome.GameplayMovementDialogueHold(run,id)
+ local p,t=dialogue_owner(run,id);if not p then return false,t end
+ local d,a=p.dialogue,p.latest
+ if d then
+  local s=snapshot(true);local why=safe(s,p,true)
+  if why then return dialogue_abort(p,why) end
+  if d.releasing or p.camera_owned then return false,'dialogue_settling' end
+  if d.pending then
+   if t-a.received>.15 or not dialogue_grounded(p,s) or not flag_clear(field(p.entity,'human'),'IsInDialog') then
+    return false,'dialogue_settling'
+   end
+   d.pending=nil
+  end
+  return true,'held'
+ end
+ if p.pending_view or not dialogue_stance(p,a,t) then return false,'dialogue_not_ready' end
+ local s=snapshot();local why=safe(s,p)
+ if why then return false,why end
+ if not flag_clear(field(p.entity,'human'),'IsInDialog') then return false,'dialogue_busy' end
+ if not dialogue_grounded(p,s) then return false,'dialogue_not_grounded' end
+ local owner,now=dialogue_owner(run,id)
+ if owner~=p or p.dialogue or p.latest~=a or now<t or now-a.received>.15 or p.pending_view or
+    not body_valid(p) then return false,'dialogue_not_ready' end
+ p.last_dialogue_token=id;p.dialogue={token=id,target=copy(a.target)}
+ p.spin=nil;p.step_readback=nil;p.walk_eye=nil;p.extended_look=nil;p.resume_head=nil;p.drop_path=nil
+ if not restore_body(p) then return dialogue_abort(p,'body_restore_failed') end
+ if p.camera_owned then
+  local ok,reason=release_camera(p,now)
+  if not ok then return dialogue_abort(p,reason) end
+  if p.camera_owned then p.dialogue.pending=true;return false,'dialogue_settling' end
+ end
+ return true,'held'
+end
+function MineCome.GameplayMovementDialogueRelease(run,id)
+ local p,t=dialogue_owner(run,id);if not p then return false,t end
+ local d=p.dialogue
+ if not d then return false,'dialogue_not_held' end
+ local changed=safe(snapshot(true),p,true)
+ if changed then return dialogue_abort(p,changed) end
+ local speaking,ok=read(field(p.entity,'human'),'IsInDialog')
+ if not ok or type(speaking)~='boolean' then return dialogue_abort(p,'dialogue_unreadable') end
+ if speaking then d.releasing=nil;return false,'dialogue_settling' end
+ -- The cinematic camera can outlive IsInDialog. Do not sample it as an
+ -- aim, and require a new guest heartbeat after the release request.
+ if not d.releasing then d.releasing=t;d.release_seq=p.sequence end
+ if t-d.releasing>1.5 then return dialogue_abort(p,'dialogue_recovery_timeout') end
+ if p.camera_owned or p.sequence<=d.release_seq or t-d.releasing<.05 or t-p.latest.received>.15 then
+  return false,'dialogue_settling'
+ end
+ local s=snapshot();local why=safe(s,p,true)
+ if why then return dialogue_abort(p,why) end
+ if not normal(s) or distance(s.head_position,s.position)>3 or distance(s.camera,s.head_position)>.15 or
+    distance(unit(s.forward),unit(s.head_direction))>.1 or not up_for(unit(s.head_direction)) or
+    not dialogue_grounded(p,s) then return false,'dialogue_settling' end
+ local owner,now=dialogue_owner(run,id)
+ if owner~=p or p.dialogue~=d or now<t or now-p.latest.received>.15 or
+    not flag_clear(field(p.entity,'human'),'IsInDialog') then return false,'dialogue_settling' end
+ if not suppress_body(p,now) then return dialogue_abort(p,'body_hide_failed') end
+ p.dialogue=nil
+ return true,'released'
+end
 -- Terrain already reads the actual feet on the native game thread. Bind
 -- one scan to this accepted pose, even while the timer is interpolating
 -- towards it. Neither observation advances the follower or its lease.
@@ -1297,7 +1445,7 @@ end
 -- ownership and pose age again immediately before the native damage setter.
 function MineCome.GameplayMovementTakeRiptide(run,entity,id,origin)
  local p=state.active;local spin=p and p.spin
- if not token(run) or not spin or not spin.poses or p.run~=run or p.entity~=entity or p.id~=id or
+ if not token(run) or not spin or p.dialogue or not spin.poses or p.run~=run or p.entity~=entity or p.id~=id or
     not p.flight or not p.allow_perspective or not vector(origin) or safe(snapshot(),p)then return nil end
  for i=#spin.poses,1,-1 do
   local pose=spin.poses[i]
@@ -1332,7 +1480,7 @@ local function combat_view(p,s,origin,direction)
  return result
 end
 function MineCome.GameplayMovementCombatView(run)
- local p=state.active;if not token(run) or not p or p.run~=run or p.stopping or not p.allow_perspective then return nil end
+ local p=state.active;if not token(run) or not p or p.run~=run or p.stopping or p.dialogue or not p.allow_perspective then return nil end
  local s=snapshot();if safe(s,p) then return nil end
  if p.low_head then return nil end
  if p.standing_eye or p.low_calibration and p.camera_owned and p.eye_height then
@@ -1360,6 +1508,7 @@ end
 function MineCome.GameplayMovementSample(run,seq,with_aim,start_pose)
  local p=state.active;if not token(run) or not p or p.run~=run then return false,'inactive' end
  if p.stopping then return false,'stopping' end
+ if p.dialogue then return false,'dialogue_held' end
  if not finite(seq) or seq<1 or seq>1000000 or seq~=math.floor(seq) or seq<=p.view_sequence then return false,'view_sequence_invalid' end
  local s,t=snapshot(),clock();local reason=safe(s,p)
  if not t or t<p.last_clock or t>=p.deadline then reason='clock_or_deadline' end
@@ -1405,7 +1554,7 @@ function MineCome.GameplayMovementSample(run,seq,with_aim,start_pose)
 end
 function MineCome_GameplayMovementTick(data)
  local p=consume(data);if not p then return false end
- local s,t=snapshot(),clock();local reason=safe(s,p)
+ local s,t=snapshot(p.dialogue),clock();local reason=safe(s,p,p.dialogue)
  if not t or t<p.last_clock then reason='clock_regressed'
  elseif t>=p.deadline then reason='session_expired'
  elseif p.latest and t-p.latest.received>LEASE then reason='source_lease_expired'
@@ -1414,6 +1563,20 @@ function MineCome_GameplayMovementTick(data)
  elseif not p.latest and t-p.created>12 then reason='first_pose_timeout' end
  if reason then return finish(p,reason) end
  p.last_clock=t
+ if p.dialogue then
+  -- Reset may need a later callback before the dialogue can start.
+  -- After handoff the timer observes only native player state and leases.
+  if p.dialogue.releasing and not flag_clear(field(p.entity,'human'),'IsInDialog') then
+   -- A new line began while the view was settling. Require a fresh pose
+   -- and a new recovery interval after the final line.
+   p.dialogue.releasing=nil
+  end
+  if p.camera_owned then
+   local ok,why=release_camera(p,t);if not ok then return finish(p,why) end
+  end
+  if not arm(p,'tick','MineCome_GameplayMovementTick',1) then return finish(p,'tick_timer_failed') end
+  return true
+ end
  check_standing_eye(p,s,t)
  -- A separate request can arrive immediately after the first write.
  -- Retain one pre-write observation for this interval only.

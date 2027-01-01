@@ -73,7 +73,7 @@ public final class GameplaySession {
     private final java.util.List<java.util.function.Consumer<HudReadback.Completed>> captureObservers=new java.util.ArrayList<>();
     private HudLayerPixels.ReadbackPool readbackPool;
     private HudInputReader input;
-    private long travelHintFrames,waypointFrames;
+    private long travelHintFrames,waypointFrames,dialogueHintFrames;
     private GameplayPreload preload;
     private boolean startupHint;
     private long controlsAt,startupHintFrames,startupReadyFrames;
@@ -359,6 +359,12 @@ public final class GameplaySession {
         return true;
     }
     private void drawTravelHint(net.minecraft.client.gui.DrawContext context){
+        var client=MinecraftClient.getInstance();
+        if(!owns(client)||client.options.hudHidden||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return;
+        if(preload!=null&&inputArmedSeen&&combat!=null){
+            String name=combat.dialogueHint();
+            if(name!=null)drawTalkHint(context,client,name);
+        }
         var controller=movement;
         String text=controller==null?null:controller.travelHint();
         boolean startup=false;
@@ -369,12 +375,10 @@ public final class GameplaySession {
             if(inputArmedSeen&&!startup)startupHint=false;
         }
         boolean waypoint=text==null;
-        var client=MinecraftClient.getInstance();
         if(waypoint){
             text=controller==null?null:controller.waypointHint(client);
             if(text==null)return;
         }
-        if(!owns(client)||client.options.hudHidden||client.currentScreen!=null||client.getOverlay()!=null||client.isPaused())return;
         int x=context.getScaledWindowWidth()/2;
         int y=waypoint?Math.max(28,context.getScaledWindowHeight()/12):Math.max(5,context.getScaledWindowHeight()-94);
         int half=(client.textRenderer.getWidth(text)+1)/2+5;
@@ -385,6 +389,25 @@ public final class GameplaySession {
             if(inputArmedSeen)startupReadyFrames++;
         }else if(waypoint)waypointFrames++;
         else travelHintFrames++;
+    }
+    private void drawTalkHint(net.minecraft.client.gui.DrawContext context,MinecraftClient client,String name){
+        var sample=nativeView.current();
+        var p=client.player;
+        if(p==null||!p.isAlive()||!p.isOnGround()||p.getAbilities().flying||p.isSneaking()||p.isUsingItem()||
+                sample==null||sample.perspective()!=0||!sample.fresh()||!blockAuthorityFresh())return;
+        var font=client.textRenderer;
+        int w=context.getScaledWindowWidth(),height=context.getScaledWindowHeight();
+        int y=height/2+21;
+        if(y+font.fontHeight+3>=height-49||w<80)return;
+        String label=name.isEmpty()?"Talk":"Talk to "+name;
+        if(font.getWidth(label)>w-48)label=font.trimToWidth(label,w-48-font.getWidth("..."))+"...";
+        int key=font.getWidth("R")+8;
+        int x=(w-font.getWidth(label)-key-10)/2;
+        context.fill(x,y-3,x+key,y+font.fontHeight+2,0xF2F2CD80);
+        context.drawText(font,"R",x+4,y,0xFF231C11,false);
+        context.fill(x+key,y-3,w-x,y+font.fontHeight+2,0xC0101010);
+        context.drawTextWithShadow(font,label,x+key+5,y,0xFFFFFFFF);
+        dialogueHintFrames++;
     }
     static String startupMessage(boolean active,long elapsed){
         if(active)return elapsed>=0&&elapsed<2_000_000_000L?"MineCome ready":null;
@@ -1773,6 +1796,7 @@ public final class GameplaySession {
         }
         e.addProperty("travel_hint_frames",travelHintFrames);
         e.addProperty("waypoint_frames",waypointFrames);
+        e.addProperty("dialogue_hint_frames",dialogueHintFrames);
         if(blocks!=null)e.add("blocks",blocks.evidence(client));
         e.addProperty("blocks_enabled",blocksMode);
         e.addProperty("chat_enabled",chatMode);

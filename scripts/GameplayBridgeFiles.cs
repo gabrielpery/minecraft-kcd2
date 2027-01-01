@@ -90,7 +90,7 @@ namespace MineCome.Probes {
                 // Don't let a fractional sequence or token silently round
                 // to a valid integer during conversion to double.
                 var value = combat && entry.Value.ValueKind == JsonValueKind.Number &&
-                        name is "schema" or "seq" or "segment" or "token" or "actor_token" or "hit_ack" or "prepare_seq"
+                        name is "schema" or "seq" or "segment" or "token" or "actor_token" or "talk_token" or "hit_ack" or "prepare_seq"
                     ? Integer(entry.Value, 0, long.MaxValue) : Copy(entry.Value, combat);
                 result.Properties.Add(new PSNoteProperty(name, value));
             }
@@ -162,14 +162,48 @@ namespace MineCome.Probes {
                 dx == CameraOffset(x0, x1) && dz == CameraOffset(z0, z1);
         }
     }
+    // The engine writes incidental diagnostics (including ambient NPC speech)
+    // in mixed encodings. Only MineCome records have a UTF-8 contract. Never
+    // replace bytes in a receipt, promote an embedded prefix, or consume a tail.
+    public static class GameplayReceiptLog {
+        static readonly System.Text.UTF8Encoding Utf8 = new(false, true);
+        static readonly byte[] Marker = System.Text.Encoding.ASCII.GetBytes("[MineComeGameplay");
+        public static string Decode(byte[] bytes, int complete) {
+            ReadOnlySpan<byte> data = bytes.AsSpan(0, complete);
+            if (data.IsEmpty) return string.Empty;
+            if (data[^1] != (byte)'\n') throw new FormatException("Unterminated gameplay log batch.");
+            if (data.IndexOf(Marker) < 0) return string.Empty;
+            try { return Utf8.GetString(data); }
+            catch (System.Text.DecoderFallbackException) {
+                var records = new System.Text.StringBuilder();
+                while (!data.IsEmpty) {
+                    int next = data.IndexOf((byte)'\n') + 1;
+                    var line = data.Slice(0, next);
+                    if (line.IndexOf(Marker) >= 0) records.Append(Utf8.GetString(line));
+                    data = data.Slice(next);
+                }
+                return records.ToString();
+            }
+        }
+    }
     // Combat heartbeats run on the camera worker even while the player
     // is just walking. Avoid two JSON parsers for the scalar, idle case.
     // Hit and burn packets still require the full action validators.
     public static class GameplayCombatFields {
         public static PSObject TryReadIdle(JsonElement root, PSObject identity, long now) {
+            // Both idle and attack packets pass here before PowerShell can
+            // round a non-integer. Helmet, chest, legs, boots. Only helmets
+            // can carry material 7 (turtle). No item metadata crosses over.
+            bool dressed = root.TryGetProperty("outfit", out var outfit);
+            if (dressed && (outfit.ValueKind != JsonValueKind.Number ||
+                !outfit.TryGetInt32(out int code) || code < 1 || code > 7666 ||
+                code / 100 % 10 > 6 || code / 10 % 10 > 6 || code % 10 > 6))
+                throw new FormatException("Invalid armour profile.");
             if (root.GetProperty("hit").ValueKind != JsonValueKind.Null ||
                 root.TryGetProperty("burn", out _)) return null;
-            if (Count(root) != 12) throw new FormatException("Combat heartbeat fields differ.");
+            bool creative = root.TryGetProperty("creative", out var flag);
+            if (Count(root) != 12 + (creative ? 1 : 0) + (dressed ? 1 : 0) || (creative && flag.ValueKind != JsonValueKind.True))
+                throw new FormatException("Combat heartbeat fields differ.");
             CheckIdentity(root, identity, "minecome_gameplay_combat_guest_v1");
             Integer(root.GetProperty("seq"), 1, 10000000);
             Integer(root.GetProperty("utc_ms"), 1, checked(now + 50));
@@ -321,9 +355,16 @@ namespace MineCome.Probes {
                     throw new FormatException("Invalid terrain rise.");
                 expected++;
             }
+            bool flying = root.TryGetProperty("flying", out var hover);
+            if (flying) {
+                if (!worldBlocks || !flight || !Flag(hover) || !hasGlide || gliding || !hasHeight ||
+                    rise || falling || transition || riptide || mounts != 0)
+                    throw new FormatException("Incompatible Creative flight.");
+                expected++;
+            }
             if (root.TryGetProperty("grounded_start", out var start)) {
                 if (!worldBlocks || !Flag(start) || perspective != 0 || !hasGlide || gliding || !hasHeight ||
-                    Math.Abs(height - 1.62) >= .0001 || rise || falling || transition || riptide || mounts != 0)
+                    Math.Abs(height - 1.62) >= .0001 || flying || rise || falling || transition || riptide || mounts != 0)
                     throw new FormatException("Invalid grounded first step.");
                 expected++;
             }

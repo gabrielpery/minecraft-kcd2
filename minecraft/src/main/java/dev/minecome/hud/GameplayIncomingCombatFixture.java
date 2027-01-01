@@ -70,6 +70,7 @@ public final class GameplayIncomingCombatFixture implements AutoCloseable {
         switch(stage){
             case 1->{
                 if(!s.mode().equals("survival")||c.player.isCreative()||s.regeneration()||!combat.ready()||c.currentScreen!=null||!sameHealth(c,s))return;
+                if(proof.get("published_creative").getAsBoolean())return;
                 if(receipts.size()!=0||proof.get("hurt_ack").getAsLong()!=0)throw new IllegalStateException("Native attacker ran before readiness");
                 if(s.health()!=20)throw new IllegalStateException("Fresh incoming fixture health is not20");initialHealth=s.health();
                 if(shieldGuard&&!guardReady(c,s))return;
@@ -116,6 +117,7 @@ public final class GameplayIncomingCombatFixture implements AutoCloseable {
             }
             case 4->{
                 if(!s.mode().equals("creative")||!c.player.isCreative()||c.currentScreen!=null||!sameHealth(c,s))return;finalHealth=s.health();
+                if(!proof.get("published_creative").getAsBoolean())return;
                 marker("incoming-fixture-remove.json","minecome_native_incoming_fixture_remove_v1");stage=5;
             }
             case 5->{

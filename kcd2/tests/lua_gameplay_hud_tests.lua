@@ -12,16 +12,16 @@ local function clip_status(s,name)
  assert(found,'missing clip '..name);return found
 end
 local function fixture()
- local f={time=10,visible=true,icons={QAMWeapon=true,QAMFood=true,Cursor=true},other={Compass=true,Subtitles=true,DialogLeft=true,DialogRight=true,InfoText=true,DiceCursor=true},writes={},reads=0,timers={},logs={},in_callback=false,schedules=0}
+ local f={time=10,visible=true,icons={QAMWeapon=true,QAMFood=true,Cursor=true,Hints=true},other={Compass=true,Subtitles=true,DialogLeft=true,DialogRight=true,InfoText=true,DiceCursor=true},writes={},reads=0,timers={},logs={},in_callback=false,schedules=0}
  player={id=7};f.movement={run=A,entity=player,id=7,deadline=100,sequence=1,latest={received=10}}
  MineCome={_gameplay_movement={active=f.movement}};MineCome_GameplayHudTimer=nil
  System={GetCurrTime=function()return f.time end,LogAlways=function(line)if f.log_failure then error('log failed')end;f.logs[#f.logs+1]=line end}
  UIAction={IsVisible=function(element,instance,clip)
-  eq(f.in_callback,true);eq(element,'hud');eq(instance,0);assert(clip=='Stats' or clip=='QAMWeapon' or clip=='QAMFood' or clip=='Cursor');f.reads=f.reads+1
+  eq(f.in_callback,true);eq(element,'hud');eq(instance,0);assert(clip=='Stats' or clip=='QAMWeapon' or clip=='QAMFood' or clip=='Cursor' or clip=='Hints');f.reads=f.reads+1
   if f.read_error or f.read_error_clip==clip then error('read failed')end
   if clip=='Stats' then return f.visible end;return f.icons[clip]
  end,SetVisible=function(element,instance,clip,v)
-  eq(f.in_callback,true);eq(element,'hud');eq(instance,0);assert(clip=='Stats' or clip=='QAMWeapon' or clip=='QAMFood' or clip=='Cursor');eq(type(v),'boolean')
+  eq(f.in_callback,true);eq(element,'hud');eq(instance,0);assert(clip=='Stats' or clip=='QAMWeapon' or clip=='QAMFood' or clip=='Cursor' or clip=='Hints');eq(type(v),'boolean')
   eq(MineCome._gameplay_hud.active.timers.expiry~=nil or v==true,true)
   f.writes[#f.writes+1]={clip=clip,value=v}
   if not f.ignore_write and f.ignore_write_clip~=clip then if clip=='Stats' then f.visible=v else f.icons[clip]=v end end
@@ -43,7 +43,7 @@ local function fixture()
   t.alive=false;self.time=self.time+(advance or 0);self.in_callback=true
   local ok,r=pcall(_G[t.name],t.data);self.in_callback=false;assert(ok,r);return r,t.data
  end
- function f:begin()eq(MineCome.GameplayHudBegin(A,30000),true);return self:fire('tick',.001)end
+ function f:begin(hints)eq(MineCome.GameplayHudBegin(A,30000,hints),true);return self:fire('tick',.001)end
  function f:finish()eq(MineCome.GameplayHudEnd(A),true);return self:fire('stop',.001)end
  function f:status()local ok,s=MineCome.ReportGameplayHud(A);eq(ok,true);return s end
  function f:heartbeat(dt)self.time=self.time+dt;self.movement.latest.received=self.time;self.movement.sequence=self.movement.sequence+1;return self:fire('tick')end
@@ -86,6 +86,69 @@ test('player replacement restores owned UI',function()local f=fixture();f:begin(
 test('session deadline cannot be extended by fresh heartbeats',function()local f=fixture();f:begin();f.movement.deadline=500;f.time=40.1;f.movement.latest.received=f.time;f:fire('tick');eq(f:status().result,'session_expired');eq(f.visible,true)end)
 test('movement deadline bounds requested HUD duration',function()local f=fixture();f.movement.deadline=12;eq(MineCome.GameplayHudBegin(A,30000),true);eq(f.timers[1].ms,2000);f:fire('tick');f:fire('expiry',2);eq(f.visible,true);eq(f:status().restored,true)end)
 test('clock regression restores and stops',function()local f=fixture();f:begin();f.time=9;f:fire('tick');eq(f:status().result,'clock_invalid');eq(f.visible,true)end)
+local function native_talk(f,id)
+ f.movement.dialogue={token=id};f.movement.last_dialogue_token=id
+ MineCome._gameplay_dialogue={active={token=id,entered=true,run=A,movement=f.movement}}
+ f:heartbeat(.15)
+ MineCome._gameplay_dialogue.active=nil;f.movement.dialogue=nil
+end
+local function native_reset(f)
+ f.visible=true
+ for k in pairs(f.icons)do f.icons[k]=true end
+ f:heartbeat(.1)
+end
+test('each conversation can restore the four native clips together',function()
+ local f=fixture();f:begin()
+ for i=1,2 do
+  native_talk(f,i);native_reset(f);f:assertVisible(false)
+  eq(f:status().dialogue_resets,i);eq(#f.writes,(i+1)*#CLIPS)
+ end
+ eq(f:finish(),true);f:assertVisible(true)
+end)
+test('only Play replaces the E hints and restores their original value',function()
+ local f=fixture();f:begin();eq(f.icons.Hints,true);eq(#f:status().clips,4);f:finish()
+ for _,v in ipairs({true,false})do
+  f=fixture();f.icons.Hints=v;f:begin(true);eq(f.icons.Hints,false);eq(#f:status().clips,5)
+  native_talk(f,1);native_reset(f);f:assertVisible(false);eq(f.icons.Hints,false)
+  eq(f:finish(),true);eq(f.icons.Hints,v);eq(f:status().restored,true)
+ end
+end)
+test('native action hints are independent while in dialogue and reset once on exit',function()
+ for _,combined in ipairs({true,false})do
+  local f=fixture();f:begin(true)
+  f.movement.dialogue={token=1};f.movement.last_dialogue_token=1
+  local d={token=1,requested=f.time,run=A,movement=f.movement};MineCome._gameplay_dialogue={active=d}
+  f.icons.Hints=true
+  for i=1,9 do f:heartbeat(.15);eq(f:status().active,true);eq(f.icons.Hints,true);d.entered=true end
+  if combined then native_reset(f);f:assertVisible(false);eq(f.icons.Hints,true)end
+  MineCome._gameplay_dialogue.active=nil;f.movement.dialogue=nil;f:heartbeat(.15)
+  eq(f.icons.Hints,false);eq(f:status().active,true);f:assertVisible(false)
+  if not combined then
+   f.visible=true;for _,name in ipairs(CLIPS)do if name~='Stats' then f.icons[name]=true end end
+   f:heartbeat(.15);eq(f:status().active,true);f:assertVisible(false)
+  end
+  f.icons.Hints=true;f:heartbeat(.15);eq(f:status().result,'visibility_changed');eq(f.icons.Hints,true)
+ end
+end)
+test('idle hints changed by another owner stop and restore the rest',function()
+ local f=fixture();f:begin(true);f.icons.Hints=true;f:heartbeat(.1)
+ eq(f:status().result,'visibility_changed');eq(f:status().restored,true)
+end)
+test('a talk grant excludes stale, repeated and partial resets',function()
+ for i=1,4 do
+  local f=fixture();f:begin();native_talk(f,1)
+  if i==1 then f:heartbeat(1)
+  elseif i==2 then f.movement.last_dialogue_token=2
+  elseif i==3 then native_reset(f)
+  else f.visible=true;f:heartbeat(.1) end
+  if i~=4 then native_reset(f) end
+  eq(f:status().result,'visibility_changed');f:assertVisible(true)
+ end
+end)
+test('readback failure after a native reset rolls back the other clips',function()
+ local f=fixture();f:begin();native_talk(f,1);f.ignore_write_clip='QAMFood'
+ native_reset(f);eq(f:status().result,'hide_failed');f:assertVisible(true)
+end)
 test('foreign visibility change is preserved while other clips restore',function()local f=fixture();f:begin();f.visible=true;f:fire('tick',.1);eq(#f.writes,2*#CLIPS-1);f:assertVisible(true);eq(f:status().restored,true);eq(f:status().result,'visibility_changed')end)
 test('foreign change to initially hidden baseline is preserved',function()local f=fixture();f.visible=false;f:begin();f.visible=true;eq(f:fire('tick',.1),false);eq(#f.writes,2*(#CLIPS-1));eq(f:status().restored,false);eq(f.icons.QAMWeapon,true);eq(f.icons.QAMFood,true);eq(MineCome.GameplayHudBegin(B,30000),false)end)
 test('UI binding replacement prevents foreign writes',function()local f=fixture();f:begin();local calls=0;UIAction.SetVisible=function()calls=calls+1 end;eq(f:fire('tick',.1),false);eq(calls,0);eq(f:status().restored,false)end)

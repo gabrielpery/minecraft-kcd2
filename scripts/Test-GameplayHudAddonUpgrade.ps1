@@ -24,7 +24,7 @@ function Refuse([scriptblock]$action,$reason){
 function MakeRecords($folder,$profile,$version){
     foreach($pin in $profile.files){
         $path=Join-Path $folder $pin.path
-        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}elseif($version -ceq "lens" -and $pin.path -ceq $shader){"paired-lens"}else{$pin.path}
+        $content=if($version -eq 'base' -or $pin.path -ceq $addon){$version}elseif($version -cin 'lens','dialogue' -and $pin.path -ceq $shader){"paired-lens"}else{$pin.path}
         PutFile $path $content
         $pin.bytes=$content.Length;$pin.sha256=Digest $path
     }
@@ -283,6 +283,23 @@ try{
     Require ($sixth.backup_directory -ceq $initial.backup_directory -and $sixth.addon_previous_receipt_sha256 -ceq $stallDigest -and
         [IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'lens' -and
         [IO.File]::ReadAllText($installedShader) -ceq 'paired-lens') 'Renderer pair or inherited baseline differs.'
+    $preDialogue=Digest (Join-Path $PSScriptRoot '../config/hud-gameplay-chat-profile-v5-pre-dialogue.json')
+    Require ($preDialogue -ceq 'bcfdcf78a93d3cef643e79f73b51264f4883ce9967c1c71009706350a3543c18') 'Unexpected production pre-dialogue pin.'
+    $frozenDialogue=Join-Path $fixture 'config/hud-gameplay-chat-profile-v5-pre-dialogue.json'
+    [IO.File]::Copy($config,$frozenDialogue)
+    PutFile $libraryPath ([IO.File]::ReadAllText($libraryPath).Replace($preDialogue,(Digest $frozenDialogue)))
+    $lensBundle=$to;$lensDigest=Digest $sixthReceipt
+    $to=Join-Path $fixture 'runtime/hud-dialogue';MakeBundle $to $fixtureProfile 'dialogue'
+    $talkHop=@{Chat=$true;UpgradeAddon=$true;PreviousBundleDirectory=$lensBundle;BundleDirectory=$to}
+    & $installer @talkHop -PreflightOnly|Out-Null
+    & $installer @talkHop|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'dialogue' -and
+        [IO.File]::ReadAllText($installedShader) -ceq 'paired-lens') 'Dialogue swap changed the paired shader.'
+    & $installer @talkHop -Restore|Out-Null
+    Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $addon)) -ceq 'lens' -and
+        (Digest $sixthReceipt) -ceq $lensDigest) 'Dialogue rollback failed.'
+    [IO.File]::Copy($frozenDialogue,$config,$true)
+    $to=$lensBundle
     $oldShader=Join-Path $sixth.evidence "backup/$shader"
     PutFile $oldShader 'broken'
     Refuse {& $installer @sixthHop -Restore -PreflightOnly} 'owned gameplay file differs'
@@ -324,7 +341,7 @@ try{
     foreach($pin in $fixtureProfile.files){
         Require ([IO.File]::ReadAllText((Join-Path $fixtureBin $pin.path)) -ceq 'base') 'Failed to restore complete baseline.'
     }
-    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall,pre-lens shader_changed=true inherited_backup=true companions_unchanged=4 auto_rollback=true explicit_rollback=true baseline_verified=true'
+    Write-Output 'GAMEPLAY_HUD_ADDON_UPGRADE_PASS synthetic=true predecessors=pre-pick,pre-focus,pre-recovery,pre-relaunch,pre-stall,pre-lens,pre-dialogue shader_changed=true inherited_backup=true companions_unchanged=4 auto_rollback=true explicit_rollback=true baseline_verified=true'
 }finally{
     if((Test-Path -LiteralPath $fixture) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($fixture)) -ieq [IO.Path]::GetTempPath().TrimEnd('\','/') -and
        [IO.Path]::GetFileName($fixture) -cmatch '^minecome-addon-[a-f0-9]{32}$'){Remove-Item -LiteralPath $fixture -Recurse -Force}

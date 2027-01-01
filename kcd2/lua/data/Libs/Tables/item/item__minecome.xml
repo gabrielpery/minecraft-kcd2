@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+  Temporary native coverage during Play. Original zero-value, shop-hidden
+  classes refer to existing installed clothing by key. No defence or loot.
+  1.5.5 Tables.pak Libs/Tables/item/item.xml (Armor) and Scripts.pak
+  AI/crime/checkPlayerConspicuousness.xml:47-76 (upper plus lower coverage).
+  Small distinct weights allow confirmation with the documented eqw read. -->
+<database xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="barbora" xsi:noNamespaceSchemaLocation="item.xsd">
+  <ItemClasses version="8">
+    <Armor Id="4c1f12e2-8b21-4196-a4ed-ec656e2cf7b8" Name="minecome_outfit_top" Clothing="TunicShort01_mHenry" UIName="ui_nm_tunicshort01_m01" UIInfo="ui_in_tunic_short" IconId="TunicShort01_m01_D" UiSound="ui_inv_item_clothes"
+           DefenseStab="0" DefenseSlash="0" DefenseSmash="0" StrReq="0" Noise="0" MaxStatus="100" Visibility="0" Conspicuousness="0" Charisma="0" SocialClassId="3" WealthLevel="0" MaxQuality="1" DisplayInShop="false" Weight="0.01" Price="0" FadeCoef="1" VisibilityCoef="1" />
+    <Armor Id="d61d63bb-db4d-4f4c-ad0f-d3273e8e65b2" Name="minecome_outfit_legs" Clothing="HoseJoined01_m05" UIName="ui_nm_hosejoined01_m01" UIInfo="ui_in_hose_joined" IconId="HoseJoined01_m05_D" UiSound="ui_inv_item_clothes"
+           DefenseStab="0" DefenseSlash="0" DefenseSmash="0" StrReq="0" Noise="0" MaxStatus="100" Visibility="0" Conspicuousness="0" Charisma="0" SocialClassId="3" WealthLevel="0" MaxQuality="1" DisplayInShop="false" Weight="0.02" Price="0" FadeCoef="1" VisibilityCoef="1" />
+  </ItemClasses>
+</database>

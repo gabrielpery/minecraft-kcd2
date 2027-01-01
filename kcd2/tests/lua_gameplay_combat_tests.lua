@@ -14,7 +14,8 @@ local function npc(raw,y)
  function e.soul:GetId()return raw+1000 end
  function e.soul:GetState(name)require_true(name=='health','nonhealth read');return e.health end
  function e.soul:DealDamage(stamina,health,attacker,reaction)
-  require_true(stamina==0 and attacker==player.this.id and attacker~=player.id and reaction==false,'damage must attribute WUID, not entity handle')
+  require_true(stamina==0 and attacker==player.this.id and attacker~=player.id and type(reaction)=='boolean','damage must attribute WUID, not entity handle')
+  e.upright=reaction
   damage_calls=damage_calls+1;e.health=math.max(0,e.health-health)
  end
  function e.actor:GetMaxHealth()return e.max_health end
@@ -49,6 +50,17 @@ local function restored()for i,name in ipairs(lock_names)do require_true(cvars[n
 local function finish()require_true(MineCome.GameplayCombatEnd(run),'cleanup failed');require_true(next(timers)==nil,'timer leaked');restored();require_true(logs[#logs]:match('"lock_policy_restored":true'),'lock cleanup not recorded')end
 local player_this=player.this;player.this=nil
 require_true(not MineCome.GameplayCombatBegin(run,10000,16,8),'missing attacker WUID admitted');player.this=player_this
+do
+ local person=npc(7,2);entities={person};start()
+ MineCome.GameplayDialogueHint=function(r)assert(r==run);return person,'person_1' end
+ sample(1);require_true(logs[#logs]:match('"talk_token":1,"talk_key":"person_1"'),'talk actor missing')
+ local i=1
+ for _,fn in ipairs({function()return npc(7,2),'other' end,function()return person,'bad"' end,function()error('absent')end})do
+  i=i+1;clock=clock+.1;MineCome.GameplayDialogueHint=fn;sample(i)
+  require_true(not logs[#logs]:match('talk_'),'stale talk prompt published')
+ end
+ MineCome.GameplayDialogueHint=nil;finish()
+end
 local a=npc(1,2);entities={a};start();sample(1)
 require_true(logs[#logs]:match('"token":1') and logs[#logs]:match('"max_health":100'),'missing real actor snapshot')
 require_true(hit(1),'accepted melee failed');require_true(a.health==90 and damage_calls==1,'damage did not scale native maxHP')
@@ -353,21 +365,24 @@ end
 -- victim may receive one directed event only after verified damage.
 do
  local make,ai=table.MakeFromType,XGenAIModule
- for _,mode in ipairs({'melee','ranged','fatal','missing','non_npc','immune','wrong_recipient','replace','changed_wuid','typed_error','throw','decline'})do
+ local old_attack=enum_crime_attackKind;enum_crime_attackKind={armed=8,unarmed=4,missile=7}
+ for _,mode in ipairs({'melee','female','suppressed','ranged','fatal','missing','non_npc','immune','wrong_recipient','replace','changed_wuid','typed_error','throw','decline'})do
   local unit=npc(1,2);entities={unit};start();sample(1)
   local reports,seen=0;local calls=damage_calls
   table.MakeFromType=function(name,record)
    if mode=='typed_error' then error('typed event missing')end
-   if name=='hitReaction' then return record end
+   if name=='switch:stimulus:hit' then return record end
   end
   XGenAIModule={SendMessageToEntityData=function(id,name,data)
    reports=reports+1
-   seen={id=id,name=name,kind=data.hitType,source=data.attacker,strength=data.hitStrength,health=unit.health}
+   seen={id=id,name=name,kind=data.kind,target=data.victim,direct=data.directHit,source=data.attacker,strength=data.hitStrength,health=unit.health}
    if mode=='throw' then error('AI unavailable')end
    if mode=='decline' then return false end
   end}
   if mode=='missing' then XGenAIModule=nil end
   if mode=='non_npc' then unit.class='Horse' end
+  if mode=='female' then unit.class='NPC_Female'end
+  if mode=='suppressed' then function unit.soul:HasScriptContext(k)return k=='crime_disableHitFromPlayerReaction'end end
   if mode=='wrong_recipient' then unit.this=player.this end
   if mode=='immune' then function unit.soul:DealDamage()damage_calls=damage_calls+1 end end
   if mode=='replace' or mode=='changed_wuid' then
@@ -382,14 +397,15 @@ do
   else
    require_true(hit(1,1,1,mode=='fatal' and 1 or .1) and hit(1),'duplicate melee ack')
   end
-  local live=mode=='melee' or mode=='ranged'
+  local live=mode=='melee' or mode=='female' or mode=='ranged'
   local requested=live or mode=='throw' or mode=='decline'
   local state=MineCome._gameplay_combat.active
   require_true(damage_calls==calls+1 and reports==(requested and 1 or 0),'reaction delivery differed for '..mode)
+  if mode~='immune'then require_true(unit.upright==(mode~='non_npc' and mode~='fatal'),'unexpected forced reaction '..mode) end
   require_true((state.ai_events or 0)==(live and 1 or 0),'false AI delivery '..mode)
   if requested then
-   require_true(seen.name=='hitReaction' and seen.id==unit.this.id and seen.source==player.this.id and
-    seen.kind==(mode=='ranged' and 6 or 1) and seen.strength==3 and seen.health==unit.health and
+   require_true(seen.name=='switch:stimulus:hit' and seen.target==unit.this.id and seen.direct==true and seen.id==unit.this.id and seen.source==player.this.id and
+    seen.kind==(mode=='ranged' and 7 or 8) and seen.strength==3 and seen.health==unit.health and
     unit.health==(mode=='ranged' and 75 or 90),'wrong hit kind or recipient '..mode)
   end
   finish()
@@ -398,9 +414,9 @@ do
  -- event per verified victim. Replayed acknowledgements and later fire
  -- ticks must not look like fresh assaults.
  local seen={}
- table.MakeFromType=function(name,record)if name=='hitReaction' then return record end end
+ table.MakeFromType=function(name,record)if name=='switch:stimulus:hit' then return record end end
  XGenAIModule={SendMessageToEntityData=function(id,name,data)
-  seen[#seen+1]={id=id,kind=data.hitType}
+  seen[#seen+1]={id=id,kind=data.kind}
  end}
  local first,other=npc(1,2),npc(2,2);other.pos.x=.9
  entities={first,other};start();sample(1)
@@ -409,7 +425,7 @@ do
  end
  require_true(MineCome.GameplayCombatBurn(run,2,1,'1:s1:140:.05'),'burn refused')
  require_true(first.health==85 and other.health==87.5 and #seen==2 and seen[1].id==first.this.id and
-  seen[2].id==other.this.id and seen[1].kind==1 and seen[2].kind==1,'sweep or fire triggered extra reactions')
+  seen[2].id==other.this.id and seen[1].kind==8 and seen[2].kind==8,'sweep or fire triggered extra reactions')
  finish()
  local living=ent_living;ent_living=2
  first,other=npc(1,1),npc(2,2);entities={first,other};seen={}
@@ -419,8 +435,34 @@ do
   require_true(MineCome.GameplayProjectileImpact(run,2,arrow,1,0,0,'pierce1','1:0.1;2:0.2'),'piercing impact')
  end
  require_true(first.health==90 and other.health==80 and #seen==2 and seen[1].id==first.this.id and
-  seen[2].id==other.this.id and seen[1].kind==6 and seen[2].kind==6,'piercing duplicated or lost a reaction')
+  seen[2].id==other.this.id and seen[1].kind==7 and seen[2].kind==7,'piercing duplicated or lost a reaction')
  finish()
+ -- Creative opt-out begins quiet, changes only on a newer validated mode,
+ -- and never erases the damage or renews the native session lease.
+ local unit=npc(1,2);entities={unit}
+ require_true(not MineCome.GameplayCombatBegin(run,10000,16,8,1),'invalid mode policy admitted')
+ require_true(MineCome.GameplayCombatBegin(run,10000,16,8,true),'no creative aggression begin')
+ local mode_calls=0
+ table.MakeFromType=function(_,v)return v end
+ XGenAIModule={SendMessageToEntityData=function(_,tag,data)
+  require_true(tag=='switch:stimulus:hit' and data.kind==4,'empty hand must report unarmed')
+  mode_calls=mode_calls+1
+ end}
+ sample(1);hit(1)
+ require_true(unit.health==90 and mode_calls==0 and unit.upright,'unverified mode provoked a response')
+ require_true(MineCome.GameplayCombatMode(run,1,true) and not MineCome.GameplayCombatMode(run,1,false),'mode replay')
+ sample(2);hit(2,1,2)
+ require_true(unit.health==80 and mode_calls==0,'creative opt-out changed health or sent an event')
+ require_true(not MineCome.GameplayCombatMode(run,2,0) and not MineCome.GameplayCombatMode('other',2,false),'untrusted mode')
+ require_true(MineCome.GameplayCombatMode(run,2,false),'survival switch')
+ sample(3)
+ require_true(MineCome.GameplayCombatHit(run,3,1,3,.1,0,0,1.6,0,1.7,1.6,'punch'),'survival punch')
+ require_true(unit.health==70 and mode_calls==1,'survival did not resume reaction')
+ require_true(MineCome.GameplayCombatMode(run,3,true),'creative switch')
+ sample(4);hit(4,1,4)
+ require_true(mode_calls==1 and unit.health==60,'creative transition caused a second report')
+ finish()
+ enum_crime_attackKind=old_attack
  ent_living=living;table.MakeFromType=make;XGenAIModule=ai
 end
 -- Only confirmed impacts can admit the guest's later fire damage. No native

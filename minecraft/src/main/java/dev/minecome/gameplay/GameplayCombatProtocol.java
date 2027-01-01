@@ -36,7 +36,13 @@ public final class GameplayCombatProtocol {
             return new Point(p.x()/n,p.z()/n,-p.y()/n);
         }
     }
-    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask,int hitMask){
+    public record Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask,int hitMask,int talkToken,String talkName){
+        public Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask,int hitMask){
+            this(seq,utc,actors,hurts,hitAck,hurtAppend,burnAck,swordMask,hitMask,0,"");
+        }
+        public String talkHint(long now){
+            return talkToken!=0&&fresh(now)&&now-utc<=225?talkName:null;
+        }
         public Snapshot(long seq,long utc,List<Actor> actors,List<Hurt> hurts,long hitAck,boolean hurtAppend,long burnAck,int swordMask){
             this(seq,utc,actors,hurts,hitAck,hurtAppend,burnAck,swordMask,swordMask);
         }
@@ -49,7 +55,8 @@ public final class GameplayCombatProtocol {
             if(seq!=old.seq)return seq>old.seq&&utc>=old.utc&&burnAck>=old.burnAck&&
                     (hitAck!=old.hitAck||swordMask==old.swordMask&&hitMask==old.hitMask);
             return hurtAppend&&!old.hurtAppend&&old.hurts.isEmpty()&&!hurts.isEmpty()&&
-                    utc==old.utc&&hitAck==old.hitAck&&burnAck==old.burnAck&&swordMask==old.swordMask&&hitMask==old.hitMask&&actors.equals(old.actors);
+                    utc==old.utc&&hitAck==old.hitAck&&burnAck==old.burnAck&&swordMask==old.swordMask&&hitMask==old.hitMask&&
+                    talkToken==old.talkToken&&talkName.equals(old.talkName)&&actors.equals(old.actors);
         }
     }
     private static final Set<String> ROOT=Set.of("schema","kind","run","world_id","target_pid","target_start_filetime","patch_run","patch_sha256","seq","utc_ms","actors","hurts","hit_ack");
@@ -73,6 +80,15 @@ public final class GameplayCombatProtocol {
             int hitMask=root.has("hit_mask")?(int)integer(root,"hit_mask",1,255):swordMask;
             if((swordMask&~hitMask)!=0)throw new IOException("Ignition without a confirmed hit");
             root.remove("hit_mask");
+            int talkToken=0;String talkName="";
+            if(root.has("talk_token")&&root.has("talk_name")){
+                talkToken=(int)integer(root,"talk_token",1,MAX_ACTOR_TOKEN);
+                talkName=string(root,"talk_name");
+                if(talkName.length()>64||!talkName.equals(talkName.strip())||talkName.codePoints().anyMatch(
+                        c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT||Character.getType(c)==Character.SURROGATE||
+                                c==0x2028||c==0x2029||c==0xa7||c=='<'||c=='>'))throw new IOException("Invalid dialog label");
+                root.remove("talk_token");root.remove("talk_name");
+            }
             keys(root,fire?(append?BURN_APPEND_ROOT:BURN_ROOT):(append?APPEND_ROOT:ROOT));
             if(append&&!bool(root,"hurt_append"))throw new IOException("Invalid incoming append flag");
             if(integer(root,"schema",1,1)!=1||!string(root,"kind").equals("minecome_gameplay_combat_host_v1")||!string(root,"run").equals(identity.run())||
@@ -87,6 +103,11 @@ public final class GameplayCombatProtocol {
                 double maximum=number(a,"max_health",.001,1000000),health=number(a,"health",0,maximum);boolean alive=bool(a,"alive");
                 if(alive&&health<=0)throw new IOException("Native live actor has no health");
                 actors.add(new Actor(token,x,y,z,width,height,health,maximum,alive));
+            }
+            if(talkToken!=0){
+                boolean found=false;
+                for(var actor:actors)if(actor.token()==talkToken&&actor.alive()){found=true;break;}
+                if(!found)throw new IOException("Missing live dialog actor");
             }
             var hurts=new ArrayList<Hurt>();long previous=0;
             for(var value:array(root,"hurts",32)){
@@ -110,7 +131,7 @@ public final class GameplayCombatProtocol {
             if(append&&(hurts.isEmpty()||hurts.stream().anyMatch(h->!tokens.contains(h.attackerToken()))))
                 throw new IOException("Missing attacker or hit in combat append");
             if(hitMask!=0&&ack==0)throw new IOException("Unbound damage result");
-            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append,fire?integer(root,"burn_ack",1,10_000_000):0,swordMask,hitMask);
+            return new Snapshot(seq,utc,List.copyOf(actors),List.copyOf(hurts),ack,append,fire?integer(root,"burn_ack",1,10_000_000):0,swordMask,hitMask,talkToken,talkName);
         }catch(IOException|RuntimeException e){throw new IllegalArgumentException("Invalid combat snapshot",e);}
     }
     public static JsonObject identity(HudInputProtocol.Identity id,String world,GroundSurface surface,String kind){

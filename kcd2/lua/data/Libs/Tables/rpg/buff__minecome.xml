@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+  Additive table part for the Play session. No original rows are replaced.
+  1.5.5 Tables.pak Libs/Tables/rpg/buff.xml:130,313 demonstrate absolute
+  charisma and no dirt. Private instance IDs prevent altering quest effects. -->
+<database xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="barbora" xsi:noNamespaceSchemaLocation="../database.xsd">
+  <buffs version="1">
+    <buff buff_id="ef90f250-505b-4662-a7cc-13fbfb8657ff" buff_name="minecome_outfit_0" implementation="Cpp:Constant" buff_params="cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="3af9fe14-4b0e-4ae4-845f-5b38122b7f55" buff_name="minecome_outfit_6" implementation="Cpp:Constant" buff_params="charisma=6,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="32839653-82d6-49bc-9777-6652b6d002d7" buff_name="minecome_outfit_7" implementation="Cpp:Constant" buff_params="charisma=7,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="ec3f52e4-d8db-40a8-844e-b4fea9f1613f" buff_name="minecome_outfit_8" implementation="Cpp:Constant" buff_params="charisma=8,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="99c06e9d-e4cf-4d47-82cd-4e4864a9db4a" buff_name="minecome_outfit_9" implementation="Cpp:Constant" buff_params="charisma=9,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="bc9c4ebb-ea67-4634-9b66-c9e0f7a417e0" buff_name="minecome_outfit_10" implementation="Cpp:Constant" buff_params="charisma=10,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="5f249862-adb6-4481-87f7-32bb864b57cb" buff_name="minecome_outfit_11" implementation="Cpp:Constant" buff_params="charisma=11,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="317497e1-bdf0-47c7-8265-6cc17eb09961" buff_name="minecome_outfit_12" implementation="Cpp:Constant" buff_params="charisma=12,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="93740efe-7feb-4f71-ab98-bf641707ebe3" buff_name="minecome_outfit_13" implementation="Cpp:Constant" buff_params="charisma=13,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="d4907a76-4466-4645-9504-61fb3171acdb" buff_name="minecome_outfit_14" implementation="Cpp:Constant" buff_params="charisma=14,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="102d8a24-133d-4b02-9659-14f2f633d81e" buff_name="minecome_outfit_15" implementation="Cpp:Constant" buff_params="charisma=15,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="74306f4b-a7fa-4358-8780-22e5aa08badd" buff_name="minecome_outfit_16" implementation="Cpp:Constant" buff_params="charisma=16,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="38746273-2d6a-4b3e-bcbb-83eef2c2d13d" buff_name="minecome_outfit_17" implementation="Cpp:Constant" buff_params="charisma=17,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="2cc9ff77-0b93-4f87-9b8b-6915fd935526" buff_name="minecome_outfit_18" implementation="Cpp:Constant" buff_params="charisma=18,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="88799da7-4e00-44b2-a907-b428229a9789" buff_name="minecome_outfit_19" implementation="Cpp:Constant" buff_params="charisma=19,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="478869f8-9c94-4b8e-a3fb-bdd970bd2ec4" buff_name="minecome_outfit_20" implementation="Cpp:Constant" buff_params="charisma=20,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="edd0aecf-4b1f-4fc3-b64e-a81bd4821ce2" buff_name="minecome_outfit_21" implementation="Cpp:Constant" buff_params="charisma=21,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="3f13ba76-88c3-42b0-9909-789d0a5af44a" buff_name="minecome_outfit_22" implementation="Cpp:Constant" buff_params="charisma=22,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="68aa15da-cee1-4e92-b306-3f7b2f8625bd" buff_name="minecome_outfit_23" implementation="Cpp:Constant" buff_params="charisma=23,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="d3551436-a59d-4de8-94ce-9e2ce85102f4" buff_name="minecome_outfit_24" implementation="Cpp:Constant" buff_params="charisma=24,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+    <buff buff_id="7aafa928-6efd-4832-8720-7bbb8a00d108" buff_name="minecome_outfit_25" implementation="Cpp:Constant" buff_params="charisma=25,cds=0,drt=0" buff_class_id="0" buff_exclusivity_id="1" buff_lifetime_id="1" duration="-1" is_persistent="false" />
+  </buffs>
+</database>

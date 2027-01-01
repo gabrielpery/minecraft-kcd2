@@ -2985,4 +2985,177 @@ test('distant respawn uses the same bounded head check after a fresh death or re
  check_distant_head('respawn',false)
  check_distant_head('respawn',true)
 end)
+local function dialogue_fixture(mode,eye)
+ local f=perspective_fixture()
+ player.human.IsInDialog=function()return f.speaking==true end
+ local ray=Physics.RayWorldIntersection
+ Physics.RayWorldIntersection=function(o,d,n,mask,skip,skip2,hits)
+  if d.x~=0 or d.y~=0 or d.z~=-.8 then return ray(o,d,n,mask,skip,skip2,hits) end
+  eq(skip,17);eq(skip2,nil)
+  if mask==ent_terrain then
+   eq(n,1);if f.static_only then return 0 end
+  else eq(mask,ent_static);eq(n,16);f.static_rays=(f.static_rays or 0)+1 end
+  if f.miss then return 0 end
+  local z=f.floor_z or 3
+  hits[1]={dist=o.z-z,pos={x=o.x,y=o.y,z=z},normal={x=0,y=0,z=1}}
+  if f.corrupt then return f.corrupt(hits) end
+  return 1
+ end
+ function f:heartbeat()
+  local seq=MineCome._gameplay_movement.active.sequence+1
+  eq(self:pose(seq,(seq-1)*50,1,2,3,mode or 0,1,eye or 1.62,false),true)
+  self:fire('tick',.05)
+ end
+ function f:hold(id)return MineCome.GameplayMovementDialogueHold(A,id or 1)end
+ function f:release(id)return MineCome.GameplayMovementDialogueRelease(A,id or 1)end
+ eq(f:beginPerspective(true),true)
+ for i=1,4 do f:heartbeat() end
+ return f
+end
+test('dialogue prompt only while stationary on a fresh first-person pose',function()
+ local f=dialogue_fixture()
+ local s=MineCome._gameplay_movement.active
+ local ready=MineCome.GameplayMovementDialogueReady
+ eq(ready(A),true);eq(ready(B),false);eq(s.last_dialogue_token,nil)
+ s.latest.stationary=false;eq(ready(A),false);s.latest.stationary=true
+ s.requested_mode=1;eq(ready(A),false);s.requested_mode=0
+ s.eye_height=1.27;eq(ready(A),false);s.eye_height=1.62
+ s.latest.received=s.latest.received-.2;eq(ready(A),false);f:heartbeat()
+ eq(ready(A),true);eq(f:hold(),true);eq(ready(A),false)
+end)
+test('dialogue ray uses only current complete Minecraft geometry at the crosshair',function()
+ local f=dialogue_fixture()
+ local s=MineCome._gameplay_movement.active
+ local function reach(x)return MineCome.GameplayMovementDialogueReach(A,{x=x,y=2,z=4.62},{x=0,y=1,z=0},4.5)end
+ s.camera_geometry={generation=1,complete=true,boxes={{.5,3,3,1.5,4,5}}}
+ assert(math.abs(reach(1)-.999)<.0001);eq(reach(1.55),4.5)
+ s.camera_geometry.complete=false;eq(reach(1),0)
+ s.camera_geometry.complete=true;s.camera_geometry.generation=2;eq(reach(1),0)
+ f:finishPerspective()
+end)
+test('a native conversation keeps the movement lease without sampling the cinematic or writing feet',function()
+ local f=dialogue_fixture()
+ eq(f.body_visible,false);eq(f:hold(),true);eq(f.body_visible,true)
+ local draws,writes,views=#f.body_draws,f.writes,0
+ local read=System.GetViewCameraDir
+ System.GetViewCameraDir=function()views=views+1;return read()end
+ f.camera={position={x=45,y=2,z=8},direction={x=1,y=0,z=0}}
+ f.speaking=true;f.position.x=1.06;f.velocity.x=.55
+ for i=1,26 do f:heartbeat()end
+ local ok,why=MineCome.GameplayMovementSample(A,1,true,4)
+ eq(ok,false);eq(why,'dialogue_held');eq(MineCome.GameplayMovementCombatView(A),nil)
+ ok,why=f:release();eq(ok,false);eq(why,'dialogue_settling')
+ eq(views,0);eq(f.writes,writes);eq(f.camera_writes,0);eq(#f.body_draws,draws)
+ f.speaking=false;f.position.x=1;f.velocity.x=0
+ eq(f:release(),false);f:fire('tick',.06);eq(f:release(),false) -- no fresh guest pose
+ f:heartbeat();eq(f:release(),false) -- cinematic still up
+ f.camera=nil;f:heartbeat();eq(f:release(),true)
+ eq(f.body_visible,false);eq(f.writes,writes);eq(f.resets,0)
+ eq(MineCome.GameplayMovementSample(A,1,true),true);assert(MineCome.GameplayMovementCombatView(A))
+ local seq=MineCome._gameplay_movement.active.sequence+1
+ eq(f:pose(seq,(seq-1)*50,1.2,2,3,0,1,1.62,false),true)
+ f:fire('tick',.11);eq(f.position.x,1.2);f:finishPerspective();eq(f.body_visible,true)
+end)
+test('only the correct run and monotonic token may hand off and resume the same actor',function()
+ local f=dialogue_fixture();local draws=#f.body_draws
+ for _,id in ipairs({0,-1,1.5,10000001,math.huge,0/0,'1'})do eq(f:hold(id),false)end
+ eq(MineCome.GameplayMovementDialogueHold(B,1),false);eq(f:release(),false);eq(#f.body_draws,draws)
+ eq(f:hold(7),true);eq(f:hold(7),true);eq(#f.body_draws,draws+1)
+ eq(MineCome.GameplayMovementDialogueRelease(B,7),false);eq(f:hold(8),false);eq(f:release(8),false)
+ eq(f:release(7),false);f:heartbeat();f:heartbeat();eq(f:release(7),true)
+ eq(f:release(7),false);eq(f:hold(6),false);eq(f:hold(7),false);eq(f:hold(8),true)
+ f.speaking=true;f:finishPerspective();eq(f.body_visible,true);eq(f.resets,0);eq(f.writes,0)
+ eq(f:release(8),false);f:lastReason('explicit_stop')
+end)
+test('a leased first-person pitch is reset and verified before talk and reacquired only after release',function()
+ local f=dialogue_fixture()
+ f.look={x=0,y=.8,z=-.6};f:heartbeat();f:heartbeat()
+ assert(f.camera_writes>0);local writes=f.camera_writes
+ local ok,why=f:hold();eq(ok,false);eq(why,'dialogue_settling');eq(f.resets,1)
+ f:heartbeat();eq(f:hold(),true);eq(f.camera,nil);eq(f.body_visible,true)
+ f:heartbeat();eq(f.camera_writes,writes);eq(f.resets,1)
+ eq(f:release(),false);f:heartbeat();f:heartbeat();eq(f:release(),true);eq(f.body_visible,false)
+ f:heartbeat();assert(f.camera_writes>writes);f:finishPerspective()
+end)
+test('talk requires a fresh stationary first-person guest and a real supported native character',function()
+ for _,prepare in ipairs({
+  function(f)f.speaking=true end,
+  function()player.human.IsInDialog=nil end,
+  function()player.human.IsMounted=function()return true end end,
+  function(f)f.velocity.z=.25 end,
+  function(f)f.time=f.time+.16 end,
+  function(f)eq(f:pose(5,200,1.1,2,3,0,1,1.62,false),true)end,
+  function(f)MineCome._gameplay_movement.active.pending_view={seq=3}end,
+  function(f)f.floor_z=2.65 end,
+  function(f)f.miss=true end,
+  function(f)f.corrupt=function(h)h[1].normal.z=.1;return 1 end end,
+  function(f)f.corrupt=function(h)h[1].pos.x=2;return 1 end end,
+  function(f)f.corrupt=function(h)h[3]=h[1];return 1 end end,
+  function(f)f.corrupt=function()error('physics unavailable')end end
+ })do
+  local f=dialogue_fixture();ent_static=2;prepare(f);eq(f:hold(),false)
+  eq(f.static_rays,f.miss and 1 or nil);eq(f.body_visible,false);eq(f.writes,0);f:finishPerspective()
+ end
+ local f=dialogue_fixture(1);eq(f:hold(),false);f:finishPerspective()
+ f=dialogue_fixture(0,1.27);eq(f:hold(),false);f:finishPerspective()
+ f=dialogue_fixture();ent_static=2;f.static_only=true;eq(f:hold(),true);eq(f.static_rays,1);f:finishPerspective()
+end)
+test('native displacement, actor loss and source lease expiry end dialogue in place',function()
+ for _,case in ipairs({
+  {'unexpected_player_navigation',function(f)f.position.y=2.36 end},
+  {'player_changed',function()player.id=29 end},
+  {'unsafe_player_state',function()player.actor.IsDead=function()return true end end},
+  {'source_lease_expired',function(f)f.time=f.time+.41 end}
+ })do
+  local f=dialogue_fixture();eq(f:hold(),true);case[2](f);local pos=copy(f.position)
+  f:fire('tick',.01);f:lastReason(case[1]);eq(f:activeTimers(),0)
+  eq(f.position.y,pos.y);eq(f.writes,0);eq(f.body_visible,true);eq(f.resets,0)
+ end
+end)
+test('changing guest location, standing eye or perspective while talking cannot queue a delayed write',function()
+ for _,pose in ipairs({{1.001,0,1.62},{1,0,1.27},{1,1,1.62}})do
+  local f=dialogue_fixture();eq(f:hold(),true)
+  eq(f:pose(5,200,pose[1],2,3,pose[2],1,pose[3],false),false)
+  f:lastReason('dialogue_pose_changed');eq(f.writes,0);eq(f:activeTimers(),0);eq(f.body_visible,true)
+ end
+end)
+test('missing footing or an incompatible post-dialogue position times out without dragging the player',function()
+ for _,fault in ipairs({function(f)f.miss=true end,function(f)f.position.x=1.17 end})do
+  local f=dialogue_fixture();eq(f:hold(),true);fault(f)
+  eq(f:release(),false)
+  for i=1,31 do f:heartbeat()end
+  eq(f:release(),false);f:lastReason('dialogue_recovery_timeout');eq(f.writes,0);eq(f.body_visible,true)
+ end
+end)
+test('a failed character renderer handoff leaves cleanup with the original movement owner',function()
+ local f=dialogue_fixture();f.body_restore_error=true;eq(f:hold(),false)
+ f.body_restore_error=false;f:fire('cleanup',.05);f:lastReason('body_restore_failed');eq(f.body_visible,true)
+ f=dialogue_fixture();eq(f:hold(),true);eq(f:release(),false);f:heartbeat();f:heartbeat()
+ f.body_hide_error=true;eq(f:release(),false);f:lastReason('body_hide_failed');eq(f.body_visible,true)
+end)
+test('a new conversation line resets the recovery interval and a moving native head can settle',function()
+ local f=dialogue_fixture();eq(f:hold(),true);eq(f:release(),false)
+ f.speaking=true
+ for i=1,33 do f:heartbeat()end
+ f.speaking=false;f.position.x=1.02
+ eq(f:release(),false);eq(f.body_visible,true)
+ f:heartbeat();f:heartbeat()
+ f.camera={position={x=1.03,y=2,z=4.68},direction={x=.04,y=math.sqrt(1-.04^2),z=0}}
+ eq(f:release(),true);eq(f.writes,0);eq(f.body_visible,false);f:finishPerspective()
+end)
+test('a cancelled camera handoff and a failed camera reset cannot leave a hidden player',function()
+ local f=dialogue_fixture();f.look={x=0,y=.8,z=-.6};f:heartbeat();f:heartbeat()
+ eq(f:hold(),false);eq(f:release(),false);f:heartbeat();f:heartbeat()
+ eq(f:release(),true);eq(f.resets,1);f:finishPerspective();eq(f.body_visible,true)
+ f=dialogue_fixture();f.look={x=0,y=.8,z=-.6};f:heartbeat();f:heartbeat();f.reset_errors=1
+ eq(f:hold(),false);f:fire('cleanup',.05);f:lastReason('camera_release_failed')
+ eq(f.body_visible,true);eq(f.camera,nil);eq(f:activeTimers(),0)
+end)
+test('native mutation inside a grounding ray cannot authorize the renderer handoff',function()
+ local f=dialogue_fixture();f.corrupt=function()f.position.x=1.2;return 1 end
+ eq(f:hold(),false);eq(f.body_visible,false);f:finishPerspective()
+ f=dialogue_fixture();eq(f:hold(),true);eq(f:release(),false);f:heartbeat();f:heartbeat()
+ f.corrupt=function()player.id=31;return 1 end
+ eq(f:release(),false);eq(f.body_visible,true);f:fire('tick',.01);f:lastReason('player_changed')
+end)
 print('PASS '..passed..' gameplay movement tests (simulated bindings)')

@@ -38,6 +38,22 @@ public final class GameplayCombatProtocolTests {
         var base=parse(plain.toString());
         var extra=valid.deepCopy();extra.addProperty("hurt_append",true);
         var appended=parse(extra.toString());
+        check(base.talkHint(NOW)==null,"Older actor snapshots have no talk prompt");
+        var talk=plain.deepCopy();talk.addProperty("talk_token",1);reject(talk.toString(),"Missing name");
+        talk.addProperty("talk_name","Kovář");var speaking=parse(talk.toString());
+        check("Kovář".equals(speaking.talkHint(NOW+225))&&speaking.talkHint(NOW+226)==null&&
+                speaking.talkHint(NOW-51)==null,"Only fresh talk prompts are shown");
+        check(!appended.follows(speaking),"Hurt refresh cannot remove an actor prompt");
+        var talkAppend=extra.deepCopy();talkAppend.addProperty("talk_token",1);talkAppend.addProperty("talk_name","Kovář");
+        check(parse(talkAppend.toString()).follows(speaking),"Hurt refresh can preserve an actor prompt");
+        for(String bad:List.of("name\nnext","\u00a7c","\u202Ename","<b>","z".repeat(65)," space")){
+            talk.addProperty("talk_name",bad);reject(talk.toString(),"Unsafe prompt");
+        }
+        talk.addProperty("talk_name","");check("".equals(parse(talk.toString()).talkHint(NOW)),"Unnamed talk action");
+        talk.addProperty("talk_token",2);reject(talk.toString(),"Absent actor");
+        talk.addProperty("talk_token",1);talk.getAsJsonArray("actors").get(0).getAsJsonObject().addProperty("alive",false);
+        reject(talk.toString(),"Dead actor");
+        talk.remove("talk_token");reject(talk.toString(),"Name without token");
         check(appended.follows(base)&&appended.follows(null),"First hurt can reuse its recent unchanged actor sample even if the file reader missed the empty packet");
         check(!appended.follows(appended)&&!base.follows(appended)&&!good.follows(base)&&!appended.follows(good),"Replay, rollback and unmarked same-sequence update rejected");
         for(String field:List.of("utc_ms","hit_ack","width","x","health")){
@@ -121,6 +137,7 @@ public final class GameplayCombatProtocolTests {
         for(String text:List.of("","null","[]","{}",valid+"{}","/*comment*/"+valid," ".repeat(131073)))reject(text,"Malformed/bounded document");
         swordSweeps();burnQueue();projectileReplies();rocketBlasts();snapshotFiles();guestHeartbeat();
         checks+=GameplayIgnitionTests.run();
+        checks+=GameplayOutfitTests.run();
         checks+=GameplayProjectileInterpolationTests.run();
         checks+=GameplayProjectileDispatchTests.run();
         checks+=new GameplayPiercingTests(ID,WORLD,SURFACE).run();
@@ -293,6 +310,28 @@ public final class GameplayCombatProtocolTests {
                     "Pending burn remains at active cadence without melee");
             check(publisher.publish(other,NOW+400,500_000_000L)&&!publisher.publish(other,NOW+420,520_000_000L),
                     "Fire packet clears immediately, then returns to idle cadence");
+            var creative=other.deepCopy();creative.addProperty("creative",true);
+            check(publisher.publish(creative,NOW+421,521_000_000L)&&!publisher.publish(creative,NOW+422,522_000_000L),
+                    "Creative becomes visible without waiting for the idle heartbeat");
+            var changed=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            check(changed.get("creative").equals(new JsonPrimitive(true))&&changed.get("hit").isJsonNull(),
+                    "Creative is a top-level boolean and does not require an attack");
+            check(publisher.publish(other,NOW+423,523_000_000L)&&
+                    !JsonParser.parseString(Files.readString(file)).getAsJsonObject().has("creative"),
+                    "A quick return to Survival immediately removes the mode marker");
+            creative.add("hit",hit);
+            check(publisher.publish(creative,NOW+424,524_000_000L),"Creative hit publishes on the first poll");
+            var creativeHit=JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            check(creativeHit.get("creative").getAsBoolean()&&creativeHit.get("hit").equals(hit),
+                    "The Creative marker never modifies a pending hit");
+            var outfit=other.deepCopy();outfit.addProperty("outfit",7052);
+            check(publisher.publish(outfit,NOW+425,525_000_000L)&&!publisher.publish(outfit,NOW+426,526_000_000L),
+                    "Equipment changes publish at once without continuous writes");
+            check(JsonParser.parseString(Files.readString(file)).getAsJsonObject().get("outfit").getAsInt()==7052,
+                    "Helmet and empty chest slot retain their positions");
+            check(publisher.publish(other,NOW+427,527_000_000L)&&
+                    !JsonParser.parseString(Files.readString(file)).getAsJsonObject().has("outfit"),
+                    "Removing the last armour piece clears the outfit immediately");
         }finally{Files.deleteIfExists(temp);Files.deleteIfExists(file);Files.delete(dir);}
     }
     private static void projectileReplies(){

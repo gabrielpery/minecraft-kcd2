@@ -31,12 +31,103 @@ local function fixture_removed(p)
  local f=s and s.last
  return f and f.run==p.run and f.mode==p.mode and f.removed==true and f.path_restored==true and s.active~=f
 end
+-- Town-only observation. System.GetEntitiesInSphere and Entity.GetRawId use
+-- the same bindings as combat_session.lua. Tables.pak Libs/Tables/ai/
+-- ScriptContext.xml:129,206,273-276 defines the authority and report flags.
+-- Freeze a small pool before spawning anything. Test radii are measurement
+-- limits, not claims about the engine's maximum reporting range.
+local GUARD_RADIUS,MAX_GUARDS=24,8
+local function distance(a,b)
+ if type(a)~='table' or type(b)~='table' or not finite(a.x) or not finite(a.y) or not finite(a.z)
+  or not finite(b.x) or not finite(b.y) or not finite(b.z) then return math.huge end
+ return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)
+end
+local function guard_live(g)
+ local e=System.GetEntity(g.id)
+ return e==g.entity and e.id==g.id and wuid(e)==g.uid and e.actor==g.actor and e.soul==g.soul and
+  e:GetRawId()==g.raw and e.soul:HasScriptContext('crime_isAuthority')==true and
+  e.actor:IsDead()==false and e.actor:IsUnconscious()==false
+end
+local function nearby_guards(p)
+ require_true(type(System.GetEntitiesInSphere)=='function' and type(XGenAIModule.FindLinks)=='function','guard_api_missing')
+ local list=System.GetEntitiesInSphere(p.spawn,GUARD_RADIUS)
+ require_true(type(list)=='table','guard_search_failed')
+ local guards={}
+ for _,e in pairs(list)do
+  if type(e)=='table' and e~=p.player and (e.class=='NPC' or e.class=='NPC_Female') and e.id and e.actor and e.soul
+    and wuid(e) and wuid(e)~=p.player_wuid and e.soul:HasScriptContext('crime_isAuthority')==true then
+   local g={entity=e,id=e.id,uid=wuid(e),actor=e.actor,soul=e.soul,raw=e:GetRawId(),start=distance(e:GetWorldPos(),p.spawn)}
+   if finite(g.raw) and g.raw>0 and g.start<=GUARD_RADIUS and guard_live(g)then
+    local i=1
+    while guards[i] and (guards[i].start<g.start or guards[i].start==g.start and guards[i].raw<g.raw)do i=i+1 end
+    if i<=MAX_GUARDS then table.insert(guards,i,g);guards[MAX_GUARDS+1]=nil end
+   end
+  end
+ end
+ require_true(#guards>0,'nearby_authority_required')
+ return guards
+end
+-- Scripts.pak Scripts/Systems/StashInventoryCollector.lua:69-72 reads
+-- FindLinks as WUIDs. AI/npc/basic/switch/interrupt_report.xml:205,350
+-- links destination -> reporter *before* arrival. Require the actual
+-- reporting phase (:428-433,522) and the same guard's intervention together.
+-- An attack by a different guard, a bark or a link alone cannot pass.
+local function observe_guards(p,t)
+ if p.guard_evidence then return end
+ local victim=p.npc:GetWorldPos()
+ local report=p.npc_soul:HasScriptContext('crime_interruptReport')==true
+ local reporting=report and (p.npc_soul:HasScriptContext('crime_interruptReport_reporting')==true or
+  p.npc_soul:HasScriptContext('crime_interruptReport_waitingForReceiver')==true)
+ local count=0
+ for _,g in ipairs(p.guards)do
+  local d=not g.dropped and guard_live(g) and distance(g.entity:GetWorldPos(),victim)
+  if not d or d>GUARD_RADIUS or g.uid==p.npc_wuid then g.dropped=true
+  else
+   local attack=g.soul:HasScriptContext('crime_interruptAttack')
+   local arrest=g.soul:HasScriptContext('crime_interruptArrest')
+   local sources=XGenAIModule.FindLinks(g.uid,'crime_reportSource')
+   require_true(type(sources)=='table' and type(attack)=='boolean' and type(arrest)=='boolean','guard_read_failed')
+   local linked=false
+   for _,uid in pairs(sources)do if uid==p.npc_wuid then linked=true;break end end
+   if not p.hit then
+    if next(sources) or attack or arrest or g.soul:IsInCombatDanger()~=false or
+     g.soul:HasScriptContext('crime_interruptLookAround_receivingReport')~=false then g.dropped=true
+    else count=count+1 end
+   elseif linked and report then
+    p.guard_link_seen=true
+    if reporting then
+     p.guard_reporting_seen=true
+     if (attack or arrest) and guard_live(g) and owned_npc(p) and owned_player(p) then
+      p.guard_evidence={raw=g.raw,name=clean(g.entity:GetName()),distance=d,elapsed=t-p.observation_started,
+       action=attack and 'Attack' or 'Arrest'}
+      return
+     end
+    end
+   elseif attack or arrest then
+    -- A guard already fighting before the link is not a new intervention.
+    g.dropped=true
+   end
+  end
+ end
+ if not p.hit then
+  p.neutral_guards=count
+  require_true(count>0,'neutral_authority_required')
+ end
+end
+local function guard_receipt(p)
+ if p.mode~='town_civilian' then return '' end
+ local g=p.guard_evidence or {}
+ return ',"neutral_guards":'..n(p.neutral_guards or 0)..',"guard_link_seen":'..b(p.guard_link_seen==true)..
+  ',"guard_reporting_seen":'..b(p.guard_reporting_seen==true)..',"guard_action":"'..(g.action or '')..
+  '","guard_name":"'..(g.name or '')..'","guard_raw":'..n(g.raw)..',"guard_distance":'..n(g.distance)..
+  ',"guard_at":'..n(g.elapsed)..',"strike_at":'..n(p.strike_at)
+end
 local function emit(p)
  local hits={}
  for _,h in ipairs(p.hits)do hits[#hits+1]='{"damage":'..n(h.damage)..',"shooter_matches":'..b(h.shooter_matches)..',"target_matches":'..b(h.target_matches)..'}'end
  System.LogAlways('[MineComeRetaliation] {"schema":1,"run":"'..p.run..'","completed":'..b(p.completed)..',"reason":"'..clean(p.reason)..'","before":'..n(p.before)..',"after":'..n(p.after)..',"maximum":'..n(p.maximum)..',"health_loss":'..n(p.before and p.after and math.max(0,p.before-p.after))..',"health_loss_observed":'..b(p.health_loss_observed==true)..',"attack_observed":'..b(p.matching_damage_callback==true or p.brain_attack_observed==true)..',"callback_count":'..p.callback_count..',"callbacks_truncated":'..b(p.callback_count>#p.hits)..',"hits":['..table.concat(hits,',')..'],"brain_type":"'..clean(p.brain_type or 'unread')..'","brain_attacker_matches":'..b(p.brain_attacker_matches)..',"brain_hit_strength":'..n(p.brain_strength)..',"brain_attack_observed":'..b(p.brain_attack_observed==true)..',"lock_samples":'..n(p.lock_samples or 0)..',"lock_before":'..b(p.lock_before)..',"lock_seen":'..b(p.lock_seen==true)..',"samples":'..p.samples..',"fixture_removed":'..b(p.fixture_removed==true)..',"buff_removed":'..b(p.buff_removed==true)..',"protection_retained":'..b(p.buff_attempted==true and p.buff_removed~=true)..',"callback_restored":'..b(p.callback_restored==true)..',"timers_cancelled":'..b(p.timer==nil)..',"direct_player_damage":false,"health_refund":false,"movement_writes":0'..
   ',"target_mode":"'..p.mode..'","target_before":'..n(p.hit and p.hit.before)..',"target_after":'..n(p.hit and p.hit.after)..
-  ',"alert_seen":'..b(p.alerted==true)..',"response":"'..(p.reaction or '')..'"}')
+  ',"alert_seen":'..b(p.alerted==true)..',"response":"'..(p.reaction or '')..'"'..guard_receipt(p)..'}')
 end
 local function finish(p,reason,completed)
  if p.finished then return end
@@ -62,6 +153,7 @@ local function finish(p,reason,completed)
    p.buff_removed=ok and read_ok and present==false
   else p.buff_removed=false end
  else p.buff_removed=true end
+ p.guards=nil
  if state.active==p then state.active=nil end;state.last=p
  p.completed=completed==true and p.final_health_read==true and p.fixture_removed and p.buff_removed and p.callback_restored and p.timer==nil
  if not (p.fixture_removed and p.buff_removed and p.callback_restored and p.timer==nil)then p.reason=reason..'_cleanup_unconfirmed'end
@@ -88,6 +180,11 @@ end
 -- AI/npc/basic/switch/handleStimulusHit.xml.
 local reactions={'Attack','Flee','Report','Arrest','Selfhelp','WarnPlayer','Mercy'}
 local function observe_response(p,t)
+ if p.guards then
+  require_true(p.samples<=110,'guard_sample_limit')
+  if t-p.observation_started>=10 then return end
+  observe_guards(p,t)
+ end
  local reaction
  for _,name in ipairs(reactions)do
   if p.npc_soul:HasScriptContext('crime_interrupt'..name)==true then reaction=name;break end
@@ -114,7 +211,7 @@ local function observe_response(p,t)
  require_true(ended,'movement_end_failed')
  require_true(ok,why)
  require_true(result.hit_result=='damaged' and result.after>0 and result.after==result.duplicate_after,'nonlethal_hit_unconfirmed')
- p.hit=result
+ p.hit=result;p.strike_at=t-p.observation_started
 end
 local function sample(p)
  require_true(owned_player(p) and owned_npc(p),'identity_changed')
@@ -175,7 +272,7 @@ end
 function MineCome.GameplayRetaliationProbe(run,mode)
  if mode==nil then mode='hostile'end
  if mode~='hostile' then
-  if mode~='crime_civilian' and mode~='crime_guard' then return false,'invalid_fixture_mode'end
+  if mode~='crime_civilian' and mode~='crime_guard' and mode~='town_civilian' then return false,'invalid_fixture_mode'end
   local c=MineCome._gameplay_combat and MineCome._gameplay_combat.active
   if not c or c.run~=run or c.hit_ack~=0 or type(MineCome.GameplayCombatFixtureStrike)~='function' or
    type(MineCome.GameplayMovementBegin)~='function' or type(MineCome.GameplayMovementEnd)~='function' then
@@ -198,6 +295,7 @@ function MineCome.GameplayRetaliationProbe(run,mode)
   require_true(type(pos)=='table' and type(d)=='table' and finite(pos.x) and finite(pos.y) and finite(pos.z) and finite(d.x) and finite(d.y),'pose_invalid')
   local length=math.sqrt(d.x*d.x+d.y*d.y);require_true(length>.1,'view_vertical')
   p.spawn={x=pos.x+d.x/length*2,y=pos.y+d.y/length*2,z=pos.z}
+  if mode=='town_civilian' then p.guards=nearby_guards(p) end
   p.original_client_raw=rawget(p.player,'Client');p.original_client=p.player.Client
   require_true(p.original_client==nil or type(p.original_client)=='table','client_table_invalid')
   local original=p.original_client and p.original_client.OnHit

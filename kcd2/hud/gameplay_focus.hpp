@@ -50,6 +50,67 @@ private:
     bool neutral_=false;
 };
 
+// A conversation starts on R *release*, never while the native game could
+// inherit a held key. A clean baseline also admits a single sub-frame tap.
+class GameplayDialogueTap {
+public:
+    // The normal world sample excludes printable keys. Only check the
+    // remaining chords on a potential talk edge, never every render frame.
+    template<class Source> bool sample(Source &source,bool eligible) noexcept {
+        if(!eligible)return update(false,false,false);
+        const bool down=source.is_key_down('R'),released=source.is_key_released('R');
+        if(released&&armed_){
+            for(unsigned key=1;key<256;++key)if(key!='R'&&(source.is_key_down(key)||source.is_key_released(key)))
+                return update(false,false,false);
+            std::uint32_t x=0,y=0;std::int16_t wheel=0;
+            source.get_mouse_cursor_position(&x,&y,&wheel);
+            if(wheel)return update(false,false,false);
+        }
+        return update(true,down,released);
+    }
+    bool update(bool eligible,bool down,bool released) noexcept {
+        const bool tap=armed_&&eligible&&!down&&released;
+        if(!eligible||released)armed_=false;
+        else if(!down)armed_=true;
+        return tap;
+    }
+private:
+    bool armed_=false;
+};
+
+// The worker owns the named handles and all phase changes. Render publishes
+// only tickets. A late callback cannot grant a second conversation permission
+// to interact or replay an R from before a hold or Play session restart.
+class GameplayDialogue {
+public:
+    enum Phase : std::uint64_t { disabled,play,held,returning };
+    using Ticket=std::uint64_t;
+    static constexpr Phase phase(Ticket value) noexcept {return static_cast<Phase>(value&3);}
+    Ticket snapshot() const noexcept {return state_.load(std::memory_order_acquire);}
+    void open() noexcept {advance(play);}
+    void close() noexcept {advance(disabled);}
+    void hold(bool requested) noexcept {
+        const auto p=phase(snapshot());
+        if(p==disabled)return;
+        if(requested&&p!=held)advance(held);
+        if(!requested&&p==held)advance(returning);
+    }
+    void resumed() noexcept {if(phase(snapshot())==returning)advance(play);}
+    void ask(Ticket t) noexcept {if(phase(t)==play)asked_.store(t,std::memory_order_release);}
+    bool take_request() noexcept {
+        const auto t=asked_.exchange(0,std::memory_order_acq_rel);
+        return phase(t)==play&&t==snapshot();
+    }
+    void detached(Ticket t) noexcept {if(phase(t)==held)detached_.store(t,std::memory_order_release);}
+    bool ready(bool acknowledged) const noexcept {
+        const auto t=snapshot();
+        return acknowledged&&phase(t)==held&&detached_.load(std::memory_order_acquire)==t;
+    }
+private:
+    void advance(Phase p) noexcept {state_.store((snapshot()&~Ticket{3})+4+p,std::memory_order_release);}
+    std::atomic<Ticket> state_{disabled},asked_{0},detached_{0};
+};
+
 // Render and transport can both observe a loss. Only the transport thread
 // writes the ring, even when the minimized renderer stops running. Never
 // reset the ring, clock, ACK cursor or session deadline across Alt-Tab.
@@ -100,6 +161,9 @@ public:
     }
     enum class Action { forward,beat,pause,resume };
     struct Plan { Ticket ticket;Action action; };
+    bool pause_acknowledged(std::uint64_t acknowledged) const noexcept {
+        return phase(snapshot())==lost&&pause_sequence_&&acknowledged>=pause_sequence_;
+    }
     Plan plan(bool foreground,std::uint64_t acknowledged) noexcept {
         if(!foreground)interrupt();
         auto t=snapshot();

@@ -53,6 +53,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     private final GameplayProjectiles projectiles;
     private final GameplayBlasts blasts;
     private volatile long workerSignals;
+    private record PlayerState(boolean creative,int outfit){}
+    private volatile PlayerState serverState=new PlayerState(false,0),publishedState=serverState;
     private final GameplayIncomingDamage incoming=new GameplayIncomingDamage();
     private final GameplayBurnQueue burns=new GameplayBurnQueue();
     private volatile List<HurtReceipt> hurtReceipts=List.of();private volatile int incomingPending;private volatile long creativeHurts,oldLifeHurts;
@@ -95,6 +97,11 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         surface=next;projectiles.terrain(next);blasts.terrain(next);
     }
     public boolean ready(){return ready&&!closing&&failure.get()==null;}
+    /** KCD owns availability. A display hint grants neither a hit nor a conversation. */
+    public String dialogueHint(){
+        var s=snapshot;
+        return enabled&&ready()&&s!=null?s.talkHint(System.currentTimeMillis()):null;
+    }
     public void tick(MinecraftClient c,boolean allow,GameplayBlocks.Aim ray,double blockDistance){
         if(closing)return;check();if(c.player==null||c.world==null||c.getServer()==null||c.interactionManager==null)return;
         if(clientPlayer==null){if(!c.isOnThread()||!c.isIntegratedServerRunning()||c.world.getRegistryKey()!=World.OVERWORLD)throw new IllegalStateException("Combat requires owned integrated overworld");clientWorld=c.world;clientPlayer=c.player;playerId=c.player.getUuid();server=c.getServer();}
@@ -166,6 +173,16 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(best!=null&&GameplayMobActions.target(world,player,surface,ray,best.distance())!=null)return null;
         return best;
     }
+    // Commands can change mode between the previous tick and a damage
+    // callback. Only the integrated server may read the actual player.
+    private void observeMode(ServerPlayerEntity player){
+        boolean creative=player.isCreative();
+        int outfit=player.isAlive()?GameplayOutfit.read(player):0;
+        var previous=serverState;
+        if(creative!=previous.creative()||outfit!=previous.outfit()){
+            serverState=new PlayerState(creative,outfit);wakeFiles();
+        }
+    }
     public void observe(MinecraftServer source){
         if(server==null||playerId==null)return;
         try{
@@ -173,6 +190,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
             if(closing){projectiles.closeServer();blasts.closeServer();closeIncoming();removeAll();serverClosed=true;return;}
             check();var player=source.getPlayerManager().getPlayer(playerId);if(player==null||player.getServerWorld()!=source.getOverworld())throw new IllegalStateException("Combat player/world unavailable");
             if(serverPlayer==null)serverPlayer=player;if(serverPlayer!=player)throw new IllegalStateException("Unreconciled combat player replacement");
+            observeMode(player);
             // The first contact can occur on the launch tick itself. Check
             // continuity from the previous real feet even if it was grounded.
             spinFeet=player.isAlive()&&!player.hasVehicle()?player.getPos():null;
@@ -441,6 +459,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
     }
     @Override public boolean accepts(GameplayActorEntity target,DamageSource source,float amount){
         accepted=null;contact=null;
+        if(server!=null&&server.isOnThread()&&serverPlayer!=null)observeMode(serverPlayer);
         if(target.spinContact(serverPlayer))return spinContact(target,source);
         if(source.getSource() instanceof PersistentProjectileEntity)return projectiles.accepts(target,source,amount);
         if(source.getSource() instanceof TntEntity||source.getSource() instanceof FireworkRocketEntity)return blasts.accepts(target,source,amount);
@@ -486,6 +505,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         if(p==null||selected==null||selected.planId()!=p.id()||selected.token()!=target.token()||target!=proxies.get(selected.token())||!Float.isFinite(amount)||amount<=0||amount>1000||outgoing.get()!=null)throw new IllegalStateException("Combat damage publication ownership changed");
         // Forward the exact snapshot/contact accepted by vanilla damage on the
         // server, not the earlier client-click sample. Never retimestamp it.
+        observeMode(serverPlayer);
         outgoing.set(new Hit(++hits,selected.sample().seq(),target.token(),amount,p.weapon(),nativePoint(p.aim().origin()),nativePoint(selected.point()),false,feet,sweep));
         if(!sweep.isEmpty()){
             sweepAttacks++;sweepHits+=sweep.size();lastSweep=sweep;
@@ -547,6 +567,7 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         for(var entry:incoming.newLife(System.currentTimeMillis())){recordHurt(entry,next.getHealth(),next.getHealth(),false,"old_life",serverRespawns+1,"not_applied",false,0,null);oldLifeHurts++;hurts++;}
         hurtAck=incoming.ack();incomingPending=0;
         projectiles.respawn();intent.set(null);admitted=dispatched=0;serverPlayer=next;serverRespawns++;
+        observeMode(next);
     }
     public void clientRespawn(MinecraftClient c,ClientPlayerEntity oldPlayer){
         if(clientPlayer==null)return;
@@ -569,6 +590,9 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
         j.add("burns",burns.evidence());
         j.add("blasts",blasts.evidence());
         j.addProperty("host_wake_signals",workerSignals);
+        var published=publishedState;
+        j.addProperty("published_creative",published.creative());
+        j.addProperty("published_outfit",published.outfit());
         j.addProperty("incoming_pending",incomingPending);j.addProperty("incoming_creative_skipped",creativeHurts);j.addProperty("incoming_old_life_skipped",oldLifeHurts);j.addProperty("pending",intent.get()!=null||outgoing.get()!=null||incomingPending!=0||burns.busy());
         j.addProperty("incoming_arrow_adapters_created",incomingArrowsCreated);j.addProperty("incoming_arrow_adapters_removed",incomingArrowsRemoved);j.addProperty("incoming_arrow_adapters_active",incomingArrowsActive);
         var receipts=new JsonArray();
@@ -630,7 +654,11 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                     }
                 }
                 var j=GameplayCombatProtocol.identity(identity,save.id().toString(),surface,"minecome_gameplay_combat_guest_v1");j.addProperty("hurt_ack",hurtAck);
-                var h=outgoing.get();if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{
+                var h=outgoing.get();
+                var state=serverState;
+                if(state.creative())j.addProperty("creative",true);
+                if(state.outfit()!=0)j.addProperty("outfit",state.outfit());
+                if(h==null||h.riptide()&&deferSpin)j.add("hit",JsonNull.INSTANCE);else{
                     var v=new JsonObject();v.addProperty("seq",h.seq());v.addProperty("source_seq",h.sourceSeq());v.addProperty("token",h.token());v.addProperty("damage_mc",h.damage());v.addProperty("damage_fraction",h.damage()/20.0);v.addProperty("weapon",h.weapon());if(h.riptide())v.addProperty("riptide",true);v.add("origin",point(h.origin()));v.add("target",point(h.target()));
                     if(!h.sweep().isEmpty()){v.add("sweep_feet",point(h.sweepFeet()));v.add("sweep",GameplaySweep.json(h.sweep()));}
                     j.add("hit",v);
@@ -639,7 +667,8 @@ public final class GameplayCombat implements GameplayActorEntity.DamageSink {
                 if(burn!=null)j.add("burn",burn.json(false));
                 if(publisher.publish(j,System.currentTimeMillis(),System.nanoTime())){
                     long hit=j.get("hit").isJsonNull()?0:h.seq(),ack=j.get("hurt_ack").getAsLong();
-                    if(hit>signalledHit||ack>signalledHurt||burn!=null&&burn.seq()>signalledBurn){
+                    if(!state.equals(publishedState)||hit>signalledHit||ack>signalledHurt||burn!=null&&burn.seq()>signalledBurn){
+                        publishedState=state;
                         if(burn!=null)signalledBurn=burn.seq();
                         wake.signal();signalledHit=Math.max(hit,signalledHit);signalledHurt=Math.max(ack,signalledHurt);
                     }

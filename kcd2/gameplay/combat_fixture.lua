@@ -24,6 +24,9 @@ local configurations={
  -- actors have normal perception and no forced hostility to the player.
  crime_civilian={soul='4252d32a-9a2a-b7b5-6d31-7f9e4720f585',preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
  crime_guard={soul='433f92b2-6f62-2e71-f68c-c6947b685480',preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
+ -- Tables.pak Libs/Tables/rpg/soul__ksed.xml:10, ksed_placeholder_man.
+ -- Spawn a disposable Troskovice commoner, never select a town resident.
+ town_civilian={soul='b9786084-40a0-411a-9f47-a5572435226f',preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
  hostile={preset='10101010-c8cb-81dd-40f1-2f0554804f83',max_distance=5},
  hostile_sword={preset='9b042396-e438-4a79-ab9d-138c12cda0a6',weapon='9e31a288-7de0-4c0d-81cd-5cf00548d2d5',max_distance=5},
  hostile_bow={preset='540bab62-09ea-41a9-bc44-e30a8cf98d56',weapon='b4a0b9c9-bf92-4cce-ad43-f20f57c892b9',ammo='ad6f0f01-aec4-44d1-982c-1210eb01b74a',melee={'65a211bd-2c7e-40a8-984f-66c8730444e4','55f81ddb-7c17-41c5-a17c-c9948766c1c8'},min_distance=5.5,max_distance=8},
@@ -185,7 +188,7 @@ local function spawn_actor(p,configuration)
  -- SpawnEntity may create the actor and then fail/return an unexpected shape.
  -- Claim only a newly-created, exact-name NPC whose ID lookup agrees, so it can
  -- be cleaned up; do not report success for an unverified native return value.
- if type(named)=='table' and named.id~=nil and named~=player and named.class=='NPC' and type(named.actor)=='table' and type(named.soul)=='table' and type(named.GetName)=='function' and named:GetName()==p.name and System.GetEntity(named.id)==named then
+ if type(named)=='table' and named.id~=nil and named~=player and (named.class=='NPC' or named.class=='NPC_Female') and type(named.actor)=='table' and type(named.soul)=='table' and type(named.GetName)=='function' and named:GetName()==p.name and System.GetEntity(named.id)==named then
   p.entity=named;p.id=named.id;p.soul=named.soul
  end
  p.spawn_unknown=named~=nil and p.entity==nil

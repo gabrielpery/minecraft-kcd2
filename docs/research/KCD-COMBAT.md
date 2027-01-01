@@ -21,7 +21,7 @@ and loopback-owner guard and execute through the game console on its game thread
 - `soul:DealDamage(stamina,health,attackerId,suppressHitreaction,bodyPart)` uses
   **stamina first** and **health second**, as documented by
   `C_ScriptBindSoul__DealDamage@IFunctionHandler__@float@float.html`.
-  The adapter calls `(0, healthDamage, player.this.id, false)`, scales Minecraft damage
+  The adapter calls `(0, healthDamage, player.this.id, upright)`, scales Minecraft damage
   by the target's real maximum health, caps at remaining health, and reports
   actual before/after health. It never retries a setter after an ambiguous result.
   Official `Scripts/AI/special/hostageSituation/maleHoldsTiedFemale_kidnapper.xml`
@@ -126,7 +126,23 @@ visual observation; the log-only runner deliberately continues to report
 owned debug NPC, not every enemy/stagger variation or a new coupled-HUD visual
 acceptance. No animation was forced and no native combat lock was requested.
 
-## Provoking a neutral NPC (2027-01-01)
+## Settlement reports and upright hits
+
+In 1.5.5 an ordinary nonlethal hit could put an NPC into the sleep physics
+profile. Suppress that reaction for ordinary nonlethal hits on humans.
+Preserve native lethal, blast and animal behaviour. The earlier recoil
+comparison above describes the previous path.
+
+The stock translator checks for a drawn native weapon. The bridge supplies
+the actual punch, armed or missile kind through `switch:stimulus:hit` after
+confirmed damage, respecting story exemptions. See `AI/MessageTypes.xml`
+line 15, `Quests/Final/Barbora/utils/crime/hit/pushstimulus_hit.xml`
+lines 29–36 and `AI/npc/basic/switch/handleStimulusHit.xml` in Scripts.pak.
+A settlement civilian entered Report and a nearby guard entered Attack
+after 2.03 seconds. KCD2 decides the response. Creative can opt out of new
+notices. See [the results](../PROGRESS.md#npc-interactions-and-armour).
+
+## Earlier neutral NPC tests
 
 A change in health and a visible recoil did not establish hostility. With
 the former adapter, a neutral tough civilian lost 35 of 100 HP and showed
@@ -137,7 +153,7 @@ one hit. A fresh guard also entered that state. The protected player lost
 specific blow, so that health delta alone is insufficient to prove the
 source of damage.
 
-The adapter sends the struck NPC one typed `hitReaction` after a confirmed
+The earlier adapter sent the struck NPC one typed `hitReaction` after a confirmed
 nonlethal melee, sweep or projectile hit. It resolves the exact actor and
 player again and leaves the response to the native AI. Damage remains
 acknowledged if notification fails. A duplicate command, immune target,

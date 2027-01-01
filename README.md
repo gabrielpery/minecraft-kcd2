@@ -91,12 +91,28 @@ different limit for one session, open PowerShell in this folder and run
 KCD2 FPS and increased the age of the camera view in our
 [courtyard test](docs/PROGRESS.md#minecraft-frame-rate-comparison).
 
+## Talking, shopping and armour
+
+Stand still in first person, aim at a nearby person and press **R** when
+**Talk** appears. KCD2 handles its own dialogue, skill checks, quests and
+merchant screens. Finish the interaction to return to Minecraft controls.
+Shops use KCD2 items and groschen. F8 saves the Minecraft world only.
+
+Any supported Minecraft armour gives an otherwise unequipped Henry a
+temporary tunic and hose. Full leather sets native Charisma to 10, chainmail
+13, iron 17, gold 19, diamond 22 and netherite 25. Play keeps Henry clean
+even without armour. See [NPC interactions](docs/GAMEPLAY_SESSION.md#npc-interactions).
+
+NPCs can retaliate and report assaults in both modes. Creative still protects
+Minecraft hearts. Use `Play-MineCome.cmd -NoCreativeRetaliation` to skip new
+attack notices in Creative. Existing hostility can continue.
+
 ## Combat, equipment and mobs
 
 Play includes the experimental [`-Combat` profile](docs/GAMEPLAY_SESSION.md#npc-melee-bridge).
 Aim at a KCD2 NPC and left-click to attack. Minecraft calculates weapon
 damage, cooldown and durability. KCD2 controls the NPC's movement, AI
-and [hit reaction](docs/PROGRESS.md#gliding-shots-and-hit-reactions).
+and [crime response](docs/research/KCD-COMBAT.md#settlement-reports-and-upright-hits).
 Confirmed hits above two damage points also show Minecraft's damage particles.
 A fully charged [sword sweep](docs/GAMEPLAY_SESSION.md#sword-sweeps)
 can also hit nearby KCD2 NPCs, including bystanders. Stand still on
@@ -475,9 +491,9 @@ See [death and respawn](docs/GAMEPLAY_SESSION.md#death-and-respawn) for controls
 ## Player, camera and HUD
 
 Play enables [`-HideNativeVitals`](docs/GAMEPLAY_SESSION.md#native-healthstamina-hud).
-It hides KCD2's stats panel and both equipped-item squares while leaving
-the compass, dialogue, subtitles and prompts alone. The original visibility
-of each panel returns on stop or loss of contact with Minecraft. Separate
+It hides KCD2's stats, both equipped-item squares, crosshair and action
+hints during Minecraft play. The compass and subtitles remain available.
+Original visibility returns on stop or loss of contact with Minecraft. Separate
 diagnostic profiles keep KCD2's HUD unless they enable this option.
 
 The [`-Hands` profile](docs/GAMEPLAY_SESSION.md#minecraft-hands-and-held-items)

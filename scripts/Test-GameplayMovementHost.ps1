@@ -614,6 +614,21 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     Require ((Read-GameplayViewReply $reply $identity.Run 2).seq -eq 2) 'Direct reply did not round-trip.'
     # Keep the direct transport's scalar types, even with a non-English
     # decimal separator. Field names belong to the native Lua writer.
+    # A malformed ambient dialogue error in kcd.log must not terminate
+    # movement or hide an adjacent rejection. Keep relay-owned lines strict.
+    $logReader=[MineCome.Probes.GameplayReceiptLog]
+    $ambient=[byte[]](91,65,73,93,32,171,249,99,10)
+    $oneReceipt="[MineComeGameplayMovement] {}`r`n"
+    $twoReceipt="prefix [MineComeGameplayDialogue] run=x`n"
+    $first=[Text.Encoding]::UTF8.GetBytes($oneReceipt)
+    $second=[Text.Encoding]::UTF8.GetBytes($twoReceipt)
+    $mixed=[byte[]]($first+$ambient+$second+[byte]240)
+    Require ($logReader::Decode($mixed,$mixed.Length-1) -ceq ($oneReceipt+$twoReceipt)) 'Ambient bytes corrupted valid or prefixed receipts.'
+    Require ($logReader::Decode($ambient,$ambient.Length) -ceq '') 'An ambient error became a gameplay receipt.'
+    Refuses {$logReader::Decode($mixed,$mixed.Length)}
+    $dirty=[byte[]]($first[0..($first.Length-3)]+$ambient)
+    Refuses {$logReader::Decode($dirty,$dirty.Length)}
+    $passed+=4
     $codec=[MineCome.Probes.GameplayCameraReply]
     foreach($badSample in @('{"seq":1,"seq":2}','{"seq":1,"Seq":2}',
             '{"eye":{"x":1,"\u0078":2}}','{"eye":{"x":1e400}}',
@@ -783,6 +798,14 @@ Require (!$cadence.StartsWalk) 'Compound pose armed a paired write.'
     Require ($read.gliding -and $read.eyeHeight -eq .4) 'Explicit flight pose rejected.'
     $command=ConvertTo-GameplayMovementPoseCommand $identity.Run $read
     Require ($command -ceq "MineCome.GameplayMovementPose('$($identity.Run)',1,0,1,2,3,nil,nil,nil,nil,nil,nil,nil,0.4,true)") 'New aerial arguments shifted legacy fields.'
+    $hover=Copy-WorldPose;$hover.perspective_request=0;$hover.eyeHeight=1.62;$hover.gliding=$false;$hover.flying=$true;Write-Pose $hover
+    $flyingPose=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
+    Require ($flyingPose.flying -is [bool] -and $flyingPose.flying) 'Hover flag lost.'
+    $hover.grounded_start=$true;Write-Pose $hover
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}
+    $hover.Remove('grounded_start');$hover.flying=$false;Write-Pose $hover
+    Refuses {Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true}
+    $passed+=3
     $v=Copy-WorldPose;$v.perspective_request=0;$v.eyeHeight=1.62;$v.gliding=$false;$v.grounded_start=$true;Write-Pose $v
     $start=Read-GameplayMovementPose $poseFile $identity $bounds 0 -1 $now $true $true
     Require ($start.grounded_start -is [bool] -and $start.grounded_start) 'Grounded server start missing.'
@@ -1294,7 +1317,8 @@ function Read-GameplayMovementPose {
         }
         $Shared['FixtureEarlyPair']=$true
     }
-    if($Exchange -and $Exchange.Counters().published -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses){
+    if($Exchange -and $Exchange.Counters().published -ge $Context.MinimumViews -and $poses -ge $Context.MinimumPoses -and
+       ($Context.FixtureFault -ne 'direct_memory' -or $Shared.ContainsKey('ObservedUnpaired'))){
         $Shared['FixtureCancel'].Cancel()
     }
     if($WorldBlocks -and $Context.LateStart -and $Shared.ContainsKey('StartPose') -and !$Shared.ContainsKey('LatePost')){
@@ -1324,10 +1348,12 @@ function Read-GameplayMovementPose {
             $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
             $stepCadence.Dispatched($wire.LastViewAt)
         }
-        if($WorldBlocks -and $Context.FixtureFault -eq 'direct_memory' -and $pose -and $views -eq 2 -and !$Shared.ContainsKey('ForcedUnpaired')){
-        # Force one newly available position between samples even on a
-        # busy machine. The next camera is still sent on the normal gate.
+    if($WorldBlocks -and $Context.FixtureFault -eq 'direct_memory' -and $pose -and $views -ge 2 -and !$Shared.ContainsKey('ObservedUnpaired')){
+        # If the worker was descheduled before dispatch, the real cadence
+        # may pair this pose. Wait for an actual unpaired call on a fresh
+        # pose rather than ending the test on a hard-coded view number.
         $wire.LastViewAt=$stopwatch.Elapsed.TotalMilliseconds
+        $stepCadence.Dispatched($wire.LastViewAt)
         $Shared['ForcedUnpaired']=$true
     }
     # A cold first pose read can outlast the 50 ms clock skew allowance.
@@ -1419,6 +1445,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         if($TimeoutMilliseconds -ne 150 -or ($AfterDispatch -and (!$Exchange -or !$pendingViewRequest -or $pendingViewRequest.Receipt)) -or !$body.Contains('GameplayMovementPose(') -or
            ![object]::ReferenceEquals($GameplayConnection,$cameraConnection)){throw 'Unpaired pose request contract differs.'}
         $Shared['UnpairedCommand']=$body
+        if($Shared.ContainsKey('ForcedUnpaired')){$Shared['ObservedUnpaired']=$true}
         if($Context.FixtureFault -eq 'direct_stride' -and $script:strideRequest -and !$Shared.ContainsKey('StrideCommand')){
             if(![object]::ReferenceEquals($pendingViewRequest,$script:strideRequest) -or $pendingViewRequest.Receipt -or
                $pendingViewRequest.DeadlineAt -ne $script:strideDeadline -or
@@ -1925,7 +1952,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
         $null=$pipeline.AddScript((Get-GameplayMovementWorker).ToString()).AddArgument($context).AddArgument($identity).AddArgument($bounds).AddArgument($poseFile).AddArgument($viewFile).AddArgument($expires).AddArgument(0L).AddArgument($shared).AddArgument($cancel.Token).AddArgument($directory).AddArgument($null).AddArgument($null).AddArgument($flight).AddArgument($true).AddArgument($combatState).AddArgument($case.Fault -like 'hud_*').AddArgument($exchange)
         $async=$pipeline.BeginInvoke();$watch=[Diagnostics.Stopwatch]::StartNew()
         do{
-            if($shared.ContainsKey('Snapshot')){$s=$shared['Snapshot'];if($s.Stopped -or ($s.ViewCount -ge $minimumViews -and $s.PoseCount -ge $minimumPoses) -or ($case.Fault -eq 'receipt_delay' -and $s.LastView -and $s.LastView.seq -ge 2) -or ($case.Fault -eq 'prefetch_slow' -and $s.LastView)){break}}
+            if($shared.ContainsKey('Snapshot')){$s=$shared['Snapshot'];if($s.Stopped -or ($s.ViewCount -ge $minimumViews -and $s.PoseCount -ge $minimumPoses -and ($case.Fault -ne 'direct_memory' -or $shared.ContainsKey('ObservedUnpaired'))) -or ($case.Fault -eq 'receipt_delay' -and $s.LastView -and $s.LastView.seq -ge 2) -or ($case.Fault -eq 'prefetch_slow' -and $s.LastView)){break}}
             Start-Sleep -Milliseconds 10
         }while($watch.ElapsedMilliseconds -lt 3000 -and -not $async.IsCompleted)
         $cancel.Cancel();Require ($async.AsyncWaitHandle.WaitOne(2000)) 'WorldBlocks worker cleanup timed out.'
@@ -1994,7 +2021,7 @@ function Invoke-MineComeToolsRequest([string]$PathAndQuery,[int]$TimeoutMillisec
             Require ($stats.published -eq ($last.seq-[int]($case.Fault -eq 'direct_cold')) -and $last.seq -eq $captured.seq -and
                 $captured.utc_ms -eq $last.utc_ms) 'Final camera archive differs from accepted pair.'
             if($case.Fault -eq 'direct_memory'){
-                Require ($shared.ContainsKey('ForcedUnpaired') -and $shared.ContainsKey('UnpairedCommand') -and
+                Require ($shared.ContainsKey('ObservedUnpaired') -and $shared.ContainsKey('UnpairedCommand') -and
                     $s.ViewTiming.UnpairedPoseRequests -gt 0) "Missing persistent unpaired position request, views=$($s.ViewCount) failure=$($s.Failure)"
             }
             if($case.Fault -eq 'direct_memory' -and !$context.FailUnpaired){

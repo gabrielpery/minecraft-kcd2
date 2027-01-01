@@ -7,6 +7,8 @@
 -- Cursor (cccursor.actioncursor). Hide only this parent to keep its
 -- changing children intact. InfoText, DiceCursor, compass and dialogue
 -- live outside it and remain under the game's control.
+-- Play replaces HUD.xml:699 Hints (br.actionHints), whose E binding would
+-- open the guest inventory. DialogLeft/Right are independent KCD clips.
 -- Inspected kcd2-mod-docs 9cb0675 CScriptBindUIAction__{IsVisible,SetVisible}
 -- documents UIAction.<method>(elementName, instanceID, mcName[, boolean]).
 -- Instance 0 is the normal game HUD. Never change all instances (-1).
@@ -68,8 +70,8 @@ local function emit(p,event)
   original_visible=p.original,current_visible=p.current,hidden=hidden,restored=p.restored==true,clips=clip_receipts,
   active=state.active==p and not p.terminal,write_attempted=p.write_attempted==true,owned_write=p.owned_write==true,
   restore_attempted=p.restore_attempted==true,timers_cancelled=p.timers_cancelled~=false,lease_seconds=LEASE,
-  native_clock_ms=(clock(p) or 0)*1000,movement_sequence=p.movement.sequence or 0}
- local parts={};for _,k in ipairs({'schema','run','event','result','backend','element','instance','clip','original_visible','current_visible','hidden','restored','active','write_attempted','owned_write','restore_attempted','timers_cancelled','lease_seconds','native_clock_ms','movement_sequence'}) do parts[#parts+1]=quote(k)..':'..value(o[k]) end
+  dialogue_resets=p.dialogue_resets or 0,native_clock_ms=(clock(p) or 0)*1000,movement_sequence=p.movement.sequence or 0}
+ local parts={};for _,k in ipairs({'schema','run','event','result','backend','element','instance','clip','original_visible','current_visible','hidden','restored','active','write_attempted','owned_write','restore_attempted','timers_cancelled','lease_seconds','dialogue_resets','native_clock_ms','movement_sequence'}) do parts[#parts+1]=quote(k)..':'..value(o[k]) end
  parts[#parts+1]='"clips":['..table.concat(clip_json,',')..']'
  if System~=p.system or System.LogAlways~=p.log then return false,o end
  local ok,v=pcall(p.log,'[MineComeGameplayHud] {'..table.concat(parts,',')..'}');return ok and v~=false,o
@@ -114,7 +116,7 @@ local function reason(p)
  if not finite(heartbeat) or heartbeat>t or t-heartbeat>LEASE then return 'peer_lease_expired' end
  if not bindings(p) then return 'binding_changed' end
 end
-function MineCome.GameplayHudBegin(run,duration_ms)
+function MineCome.GameplayHudBegin(run,duration_ms,hide_hints)
  if not owned()then return false,'ownership_lost' end
  if not token(run) or not finite(duration_ms) or duration_ms~=math.floor(duration_ms) or duration_ms<1000 or duration_ms>86400000 then return false,'invalid_run_or_duration' end
  if state.active then return false,'busy' end
@@ -130,6 +132,7 @@ function MineCome.GameplayHudBegin(run,duration_ms)
   ui=UIAction,reader=UIAction.IsVisible,writer=UIAction.SetVisible,system=System,clock=System.GetCurrTime,log=System.LogAlways,
   script=Script,schedule=Script.SetTimerForFunction,kill=Script.KillTimer,timers={},data={},clips={}}
  for _,clip in ipairs(CLIPS)do p.clips[#p.clips+1]={clip=clip}end
+ if hide_hints==true then p.hide_hints=true;p.clips[#p.clips+1]={clip='Hints'}end
  state.active=p
  -- Schedule expiry before the first callback that can touch Flash state.
  if not arm(p,'expiry',math.max(1,math.floor((p.deadline-t)*1000))) or not arm(p,'tick',1) then
@@ -138,6 +141,47 @@ function MineCome.GameplayHudBegin(run,duration_ms)
  end
  if not emit(p,'queued')then p.end_requested=true;return false,'log_failed' end
  return true,'queued'
+end
+-- KCD 1.5.5 restores the four vitals/cursor clips as a group on exit.
+-- It also restores Hints separately during conversation entry. Leave that
+-- clip with the game while it is presenting its own choices and trading UI.
+local function rehide(p,c)
+ if not owned() or not bindings(p) or read(p,c.clip)~=true then return 'visibility_changed' end
+ c.write_attempted=true;local ok,v=pcall(p.writer,'hud',0,c.clip,false)
+ c.current=read(p,c.clip);c.owned_write=c.current==false
+ if not ok or v==false or c.current~=false then return 'hide_failed' end
+end
+local function update_hidden(p)
+ local s=root._gameplay_dialogue
+ local d=s and s.active
+ local entered=d and d.run==p.run and d.movement==p.movement and
+   d.token==p.movement.last_dialogue_token and p.movement.dialogue and p.movement.dialogue.token==d.token
+ if entered and (d.requested or d.entered) then
+  p.hint_token=d.token;p.hint_until=p.last_clock+.8
+  if d.entered then p.dialogue_token=d.token;p.dialogue_until=p.last_clock+.8 end
+ end
+ local reset,hidden=true,true
+ for i=1,#CLIPS do
+  local v=p.clips[i].current
+  hidden=hidden and v==false;reset=reset and v==true
+ end
+ if not hidden then
+  if not reset or not p.dialogue_token or p.dialogue_token~=p.movement.last_dialogue_token or
+     p.last_clock>p.dialogue_until or p.dialogue_token==p.repaired_token then return 'visibility_changed' end
+  p.repaired_token=p.dialogue_token
+  for i=1,#CLIPS do
+   local why=rehide(p,p.clips[i]);if why then return why end
+  end
+  p.dialogue_resets=(p.dialogue_resets or 0)+1
+ end
+ local c=p.hide_hints and p.clips[#CLIPS+1]
+ if c and c.current~=false then
+  if c.current~=true or not p.hint_token or p.hint_token~=p.movement.last_dialogue_token or
+     p.last_clock>p.hint_until or p.hint_repaired==p.hint_token then return 'visibility_changed' end
+  if entered then return end
+  p.hint_repaired=p.hint_token
+  return rehide(p,c)
+ end
 end
 function MineCome_GameplayHudTimer(data)
  if type(data)~='table' or not owned() then return false end
@@ -165,7 +209,7 @@ function MineCome_GameplayHudTimer(data)
   p.applied=true;p.reason='hidden'
   if not emit(p,'begin')then return finish(p,'log_failed')end
  else
-  for _,c in ipairs(p.clips)do if c.current~=false then return finish(p,'visibility_changed')end end
+  why=update_hidden(p);if why then return finish(p,why)end
  end
  why=reason(p);if why then return finish(p,why)end
  if not arm(p,'tick',100)then return finish(p,'heartbeat_timer_failed')end

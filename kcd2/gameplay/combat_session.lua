@@ -85,6 +85,9 @@ local function apply_lock_policy(p)
  p.lock_policy_active=true;return true
 end
 local function receipt(p,event,result,extra)
+ if event=='terminal' and p.outfit then
+  extra=(extra or '')..',"outfit_restored":'..tostring(p.outfit_restored==true)..',"outfit_changes":'..p.outfit.changes
+ end
  return '{"schema":1,"run":"'..p.run..'","event":"'..event..'","result":"'..result..'","active":'..tostring(state.active==p and not p.stopped)..',"timers_cancelled":'..tostring(p.timer==nil)..',"lock_policy_active":'..boolean(p.lock_policy_active==true)..',"lock_policy_restored":'..boolean(p.lock_policy_restored)..',"hit_ack":'..p.hit_ack..(extra or '')..'}'
 end
 local function publish(p,kind,payload)
@@ -104,11 +107,16 @@ local function emit(p,event,result,extra)
 end
 local function stop(p,why)
  if p.stopped then return p.cleanup_complete==true end;p.stopped=true;p.reason=why
+ if p.outfit then
+  local ok,done=pcall(p.end_outfit,p)
+  p.outfit_restored=ok and done==true
+  if not p.outfit_restored then p.reason='outfit_cleanup_unconfirmed' end
+ end
  p.incoming_restored=true
  if type(MineCome.GameplayCombatIncomingEnd)=='function'then local ok,result=pcall(MineCome.GameplayCombatIncomingEnd,p.run);p.incoming_restored=ok and result~=false end
  if p.timer then local ok,v=pcall(Script.KillTimer,p.timer);if ok and v~=false then p.timer=nil else p.reason='timer_cleanup_failed'end end
  if not restore_lock_policy(p)then p.reason='lock_policy_cleanup_unconfirmed'end
- p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored
+ p.cleanup_complete=p.timer==nil and p.lock_policy_restored==true and p.incoming_restored and p.outfit_restored~=false
  p.burns={};p.burn_last=nil
  p.timer_data=nil;p.projectiles={};p.projectile_last=nil;p.rockets={};p.blasts={};p.blast_last=nil;p.samples={};p.actors={};state.active=nil;state.last=p
  emit(p,'terminal',p.reason,',"ai_events":'..(p.ai_events or 0)..',"ai_skips":'..(p.ai_skips or 0));return p.cleanup_complete
@@ -271,36 +279,66 @@ local function nearby(p)
  table.sort(list,function(a,b)if a.distance==b.distance then return a.raw<b.raw end;return a.distance<b.distance end)
  return list
 end
-function MineCome.GameplayCombatBegin(run,duration_ms,radius,max_actors)
+function MineCome.GameplayCombatBegin(run,duration_ms,radius,max_actors,no_creative_retaliation)
+ if no_creative_retaliation~=nil and type(no_creative_retaliation)~='boolean'then return false,'invalid_begin'end
  if not token(run) or not integer(duration_ms,1000,86400000) or not finite(radius) or radius<4 or radius>32 or not integer(max_actors,1,8) then return false,'invalid_begin'end
  if state.active then return false,'session_owned'end
  if state.last and state.last.lock_policy_restored==false then return false,'lock_policy_cleanup_unconfirmed'end
  if state.last and state.last.incoming_restored==false then return false,'incoming_cleanup_unconfirmed'end
+ if state.last and state.last.outfit_restored==false then return false,'outfit_cleanup_unconfirmed'end
  if not System or type(System.GetEntitiesInSphere)~='function' or type(System.GetCurrTime)~='function' or type(System.LogAlways)~='function' or not Script or type(Script.SetTimerForFunction)~='function' or type(Script.KillTimer)~='function' or not Physics or type(Physics.RayWorldIntersection)~='function' or not integer(ent_all,1,2147483647) then return false,'api_unavailable'end
  if type(player)~='table' or not player.id or not wuid(player) or type(player.soul)~='table' or read(player.actor,'IsDead')~=false then return false,'player_unavailable'end
  local t=clock();if not t then return false,'clock_unavailable'end
  local p={run=run,deadline=t+duration_ms/1000,received=t,last_clock=t,player=player,player_id=player.id,player_wuid=wuid(player),player_soul=player.soul,radius=radius,max_actors=max_actors,next_token=1,actors={},samples={},sequence=0,hit_ack=0,projectiles={},projectile_count=0,projectile_ack=0,rockets={},blasts={},blast_count=0,blast_ack=0}
  p.burns={};p.burn_ack=0
+ -- An opted-out run starts quiet until the first authoritative guest snapshot.
+ p.mode_policy=no_creative_retaliation==true;p.quiet=p.mode_policy;p.mode_seq=0
  if not prepare_lock_policy(p)then return false,'lock_policy_baseline_unavailable'end
  state.active=p;if not schedule(p)then state.active=nil;return false,'timer_unavailable'end
  if not apply_lock_policy(p)then stop(p,'lock_policy_setup_failed');return false,'lock_policy_setup_failed'end
  emit(p,'begin','ready');return true
 end
-function MineCome.GameplayCombatSample(run,sequence)
+function MineCome.GameplayCombatMode(run,seq,creative)
+ local p=state.active;if not p or p.run~=run then return false,'session_missing'end
+ if not p.mode_policy or type(creative)~='boolean' or not integer(seq,1,10000000) or seq<=p.mode_seq then return false,'invalid_mode'end
+ local t,why=valid(p);if not t then stop(p,why);return false,why end
+ -- Do not renew the combat sample lease or touch existing KCD hostility.
+ p.mode_seq=seq;p.quiet=creative
+ return true
+end
+function MineCome.GameplayCombatSample(run,sequence,outfit)
  local p=state.active;if not p or p.run~=run then return false,'session_missing'end
  local t,why=valid(p);if not t then stop(p,why);return false,why end
  if not integer(sequence,1,10000000) or sequence<=p.sequence then return false,'invalid_sequence'end
  prune_burns(p,t)
+ local attire=''
+ if outfit~=nil or p.outfit then
+  if not p.outfit then p.end_outfit=MineCome.GameplayOutfitEnd;p.sample_outfit=MineCome.GameplayOutfitSample end
+  if type(p.end_outfit)~='function' or type(p.sample_outfit)~='function' then stop(p,'outfit_unavailable');return false,'outfit_unavailable' end
+  local ok,done,changed=pcall(p.sample_outfit,p,outfit,t)
+  if not ok or done~=true then stop(p,'outfit_unconfirmed');return false,'outfit_unconfirmed' end
+  if changed then
+   attire=',"outfit":{"code":'..changed.code..',"charisma":'..changed.points..',"clothed":'..tostring(changed.clothed)..'}'
+  end
+ end
  local list=nearby(p);if not list then stop(p,'enumeration_failed');return false,'enumeration_failed'end
+ -- A prompt can only refer to a living actor in this exact sample. A
+ -- missing dialog binding must never take down the combat heartbeat.
+ local talk,target,key=''
+ if list[1] and list[1].distance<6 and type(MineCome.GameplayDialogueHint)=='function' then
+  local ok,e,k=pcall(MineCome.GameplayDialogueHint,run)
+  if ok and e and type(k)=='string' and #k<=128 and not k:find('[^a-zA-Z0-9_%-]') then target=e;key=k end
+ end
  p.sequence=sequence;p.received=t;local sample={time=t,actors={}};local rows={}
  p.samples[sequence]=sample;for id,s in pairs(p.samples)do if t-s.time>FRESH or id<sequence-4 then p.samples[id]=nil end end
  for index=1,math.min(#list,p.max_actors)do local a=list[index];local found=actor_token(p,a,t,true)
   if not found then stop(p,'generation_capacity');return false,'generation_capacity'end
   a.token=found;sample.actors[found]=a
+  if a.alive and a.entity==target then talk=',"talk_token":'..found..',"talk_key":"'..key..'"' end
   rows[#rows+1]='{"token":'..found..',"x":'..number(a.x)..',"y":'..number(a.y)..',"z":'..number(a.z)..',"width":'..number(a.width)..',"height":'..number(a.height)..',"health":'..number(a.health)..',"max_health":'..number(a.max_health)..',"alive":'..tostring(a.alive)..'}'
  end
  if type(MineCome.GameplayCombatIncomingSample)=='function' and not MineCome.GameplayCombatIncomingSample(run,sequence,list)then stop(p,'incoming_sample_failed');return false,'incoming_sample_failed'end
- if not emit(p,'sample','sampled',',"seq":'..sequence..',"actors":['..table.concat(rows,',')..']')then stop(p,'log_failed');return false,'log_failed'end
+ if not emit(p,'sample','sampled',',"seq":'..sequence..',"actors":['..table.concat(rows,',')..']'..talk..attire)then stop(p,'log_failed');return false,'log_failed'end
  return true
 end
 local function reject(p,seq,why,before,after)
@@ -373,17 +411,30 @@ end
 local sweep_sight -- shares the precise native cover query below
 -- Scripts.pak Scripts/Systems/Crime.lua:4-8 and Scripts/Utils/TableUtils.lua:363-375.
 -- SendMessageToEntityData is the documented WUID + typed table binding.
--- AI/MessageTypes.xml:56 and AI/npc/basic/switch/switch.xml:322-323 route
--- hitReaction through the victim's normal threat and witness checks.
--- Tables.pak Libs/Tables/ai/ai_types.xml:1640-1645, ai_enums.xml:912-931.
-local MELEE,MISSILE,UNPLEASANT=1,6,3
+-- Scripts.pak AI/MessageTypes.xml:15, Quests/Final/Barbora/utils/crime/
+-- hit/pushstimulus_hit.xml:29-36 and AI/npc/basic/switch/handleStimulusHit.xml.
+-- KCD's translateHitReaction.xml:37-51 asks whether Henry drew a weapon.
+-- A Minecraft sword has no native weapon, so supply the actual attack kind
+-- to the same victim switch. Never add a second hit or force an enemy.
+local PUNCH,MELEE,MISSILE,UNPLEASANT=0,1,6,3
+local function person(e)return e.class=='NPC' or e.class=='NPC_Female'end
 local function notify_hit(p,a,recipient,kind)
- if not kind or not recipient or recipient==p.player_wuid or a.entity.class~='NPC' or not XGenAIModule or
+ if not kind or not recipient or recipient==p.player_wuid or not person(a.entity) or not XGenAIModule or
     type(XGenAIModule.SendMessageToEntityData)~='function' or type(table.MakeFromType)~='function' then return false end
- local data=table.MakeFromType('hitReaction',{attacker=p.player_wuid,hitType=kind,hitStrength=UNPLEASANT})
- if type(data)~='table' or data.attacker~=p.player_wuid or data.hitType~=kind or data.hitStrength~=UNPLEASANT then return false end
- if p~=state.active or p.stopped or not valid(p) or not current_actor(a) or wuid(a.entity)~=recipient then return false end
- return XGenAIModule.SendMessageToEntityData(recipient,'hitReaction',data)~=false
+ -- Respect interactions suppressed by the native story/AI. The stock hit
+ -- handler checks these contexts before invoking handleStimulusHit.
+ if read(a.soul,'HasScriptContext','switch_disabledHitReaction') or
+    read(a.soul,'HasScriptContext','crime_disableHitFromPlayerReaction') or
+    read(a.soul,'HasScriptContext','switch_disabledHitBehavioralReaction') then return false end
+ local attack=enum_crime_attackKind
+ if type(attack)~='table' then return false end
+ local crime=attack.armed
+ if kind==MISSILE then crime=attack.missile elseif kind==PUNCH then crime=attack.unarmed end
+ if not crime then return false end
+ local data=table.MakeFromType('switch:stimulus:hit',{attacker=p.player_wuid,victim=recipient,kind=crime,directHit=true,hitStrength=UNPLEASANT})
+ if type(data)~='table' or data.attacker~=p.player_wuid or data.kind~=crime or data.victim~=recipient or data.directHit~=true or data.hitStrength~=UNPLEASANT then return false end
+ if p~=state.active or p.stopped or p.quiet or not valid(p) or not current_actor(a) or wuid(a.entity)~=recipient then return false end
+ return XGenAIModule.SendMessageToEntityData(recipient,'switch:stimulus:hit',data)~=false
 end
 local function react(p,a,recipient,kind)
  -- No retries. A failed notification must not invalidate a delivered hit.
@@ -395,14 +446,18 @@ local function hit_damage(p,a,fraction,kind)
  local recipient=kind and wuid(a.entity)
  -- Official hostageSituation scripts attribute DealDamage to player.this.id
  -- (WUID). player.id is only the entity handle used by ray/view APIs.
- local before=a.health
- local applied,value=pcall(a.soul.DealDamage,a.soul,0,math.min(before,fraction*a.max_health),p.player_wuid,false)
+ local before=a.health;local damage=math.min(before,fraction*a.max_health)
+ -- Stock DealDamage(...,false) puts an upright human into the 'sleep'
+ -- physicalization profile on every ordinary strike, even a fire tick.
+ -- Keep KCD's original lethal, blast and animal physics.
+ local upright=person(a.entity) and damage<before
+ local applied,value=pcall(a.soul.DealDamage,a.soul,0,damage,p.player_wuid,upright)
  local after=read(a.soul,'GetState','health')
  if not finite(after) or after<0 or after>1000000 then after=nil end
  if not applied or value==false or not after or after>before then return 'damage_unconfirmed',before,after end
  -- A delta lost at the wire precision cannot prove a decrease to the host.
  if number(after)==number(before) then return 'no_damage',before,after end
- if kind and after>0 then react(p,a,recipient,kind) end
+ if kind and after>0 and not p.quiet then react(p,a,recipient,kind) end
  return 'damaged',before,after
 end
 local function sweep_hit(p,t,sample,primary,origin,targets,row)
@@ -444,6 +499,11 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
  -- or exception never permits the same attack to be applied a second time.
  p.hit_ack=sequence;p.received=t
  local origin,target={x=ox,y=oy,z=oz},{x=tx,y=ty,z=tz}
+ local punch=riptide=='punch'
+ if punch then
+  if select('#',...)~=0 then return reject(p,sequence,'invalid_hit')end
+  riptide=nil
+ end
  if riptide~=nil and riptide~=true or not integer(actor_token,1,MAX_ACTOR_TOKEN) or not integer(source_seq,1,10000000) or not finite(fraction) or fraction<=0 or fraction>50 or not vector(origin) or not vector(target)then return reject(p,sequence,'invalid_hit')end
  local sample=p.samples[source_seq];local old=sample and sample.actors[actor_token]
  if not sample or t-sample.time>FRESH or not old or not old.alive then return reject(p,sequence,'stale_target')end
@@ -500,7 +560,7 @@ function MineCome.GameplayCombatHit(run,sequence,actor_token,source_seq,fraction
   if checked-t>.1 or checked-sample.time>FRESH or p.samples[source_seq]~=sample then return reject(p,sequence,'stale_target')end
   again=fresh
  end
- local result,before,after=hit_damage(p,again,fraction,MELEE)
+ local result,before,after=hit_damage(p,again,fraction,punch and PUNCH or MELEE)
  local locked_after=read(p.player.player,'IsLockedToOpponent',again.id)
  if result=='damage_unconfirmed'then return reject(p,sequence,result,before,after)end
  local source='s'..string.format('%.0f',sequence)

@@ -97,6 +97,39 @@ $checked=0
 $root=[IO.Directory]::CreateTempSubdirectory('minecome-replay-').FullName
 try {
     $null=[IO.Directory]::CreateDirectory((Join-Path $root 'capture'))
+    Test-RetirementCase productionRecord {
+        param($p)
+        $p.controller.sweep_check='';$p.controller.flame_harming=$false;$p.controller.dialogue_profile=$true
+        $p.nativeHost.Hud.Terminal.clips+=@{clip='Hints';original_visible=$true;current_visible=$true;restored=$true}
+        $p.controller.outfit_profile=$true
+        $p.nativeHost.Combat.OutfitEnabled=$true;$p.nativeHost.Combat.OutfitChanges=2;$p.nativeHost.Combat.Samples=7
+        $p.nativeHost.Combat.Terminal.outfit_restored=$true;$p.nativeHost.Combat.Terminal.outfit_changes=2
+        $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=2;Accepted=1;Conversations=1;Closed=1;Resumed=2;Denied=1;Last='closed'}
+    } -Accept
+    foreach ($value in 'edge','fire','plain',$false,$null,'0') {
+        Test-RetirementCase sweepProfile {param($p) $p.controller.sweep_check=$value}
+    }
+    Test-RetirementCase harmingAmmo {param($p) $p.controller.flame_harming=$true}
+    Test-RetirementCase outfitNotRestored {
+        param($p)
+        $p.controller.outfit_profile=$true
+        $p.nativeHost.Combat.OutfitEnabled=$true;$p.nativeHost.Combat.OutfitChanges=2;$p.nativeHost.Combat.Samples=7
+        $p.nativeHost.Combat.Terminal.outfit_restored=$false;$p.nativeHost.Combat.Terminal.outfit_changes=2
+    }
+    Test-RetirementCase hintsMissing {
+        param($p)
+        $p.controller.dialogue_profile=$true
+        $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=2;Accepted=1;Conversations=1;Closed=1;Resumed=2;Denied=1;Last='closed'}
+    }
+    Test-RetirementCase dialogueMissing {param($p) $p.controller.dialogue_profile=$true}
+    Test-RetirementCase dialogueStillHeld {
+        param($p)
+        $p.nativeHost.Dialogue=@{EventsClosed=$true;Requests=1;Accepted=1;Conversations=1;Closed=0;Resumed=0;Denied=0;Last='active'}
+    }
+    Test-RetirementCase dialogueEventsOpen {
+        param($p)
+        $p.nativeHost.Dialogue=@{EventsClosed=$false;Requests=1;Accepted=1;Conversations=1;Closed=1;Resumed=1;Denied=0;Last='closed'}
+    }
     Test-RetirementCase stopWithFocusChanges {} -Accept
     Test-RetirementCase ordinaryF8 {
         param($p)

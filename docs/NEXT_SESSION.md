@@ -1,11 +1,23 @@
 # Resume checkpoint — 1 January 2027
 
-## Play and current test results
+## Stopped at the user's request
 
-Open Steam and run `Play-MineCome.cmd`. The installed development bundle
-is `runtime/hud-display-lens-20261230a`. No reinstall is needed on this PC.
-Keep Minecraft at 60 FPS and both distances at 12 chunks. Keep the Play
-save out of replay tests. Features and fixes are both in scope again.
+Both QA games exited. No desktop control is active. Leave testing paused
+until the user resumes. The installed Play bundle is
+`runtime/hud-dialogue-20270101a`. The MineCome package includes both
+outfit table parts. No reinstall is needed on this PC. Keep QA worlds
+separate from normal Play. Keep 60 FPS and both distances at 12 chunks.
+
+Read [NPC interactions and armour](PROGRESS.md#npc-interactions-and-armour).
+Two consecutive sessions in the same KCD2 process verified buying and
+selling, armour, cleaning, HUD return and shutdown. The disposable gear
+packs were removed. Next, verify a real dialogue skill roll and journal
+objective in an isolated tools world. The Lord Capon topic alone did not
+establish either. The tools build did not expose the documented QuestSystem
+global. Use native UI evidence. Check partial native outfits without
+displacing real gear. Preserve automatic activation.
+
+## Earlier movement and combat context
 
 [January Play results](PROGRESS.md#walking-starts-survival-hits-and-the-january-play-stop)
 cover the last session exit, sword swings, NPC reactions and walking.
@@ -13,10 +25,9 @@ The unexpected stop came from the native velocity guard. Minecraft
 saved normally. Keep the live-actor overlap check separate from damage
 acknowledgements. For earlier terrain work see [walking and terrain](PROGRESS.md#walking-and-terrain).
 
-Two neutral KCD2 fixtures entered an attack state through the production
-hit path. A real settlement witness reporting an assault and the full
-Survival exchange still need separate evidence. Preserve native AI
-decisions, one damage application and the unlocked camera.
+A Troskowitz report and guard response now have native evidence. A full
+Survival player-to-witness exchange is still separate. Preserve the unlocked
+camera, one damage application and KCD2's own AI decisions.
 
 Both 30 FPS and normal runs confirmed uphill steps. A deliberate
 camera interruption also verified that a held ascent resumes once on
@@ -28,7 +39,7 @@ following from the project root in PowerShell 7. The test creates its own
 Minecraft instance.
 
 ```powershell
-& './scripts/Test-KcdExploration.ps1' -BundleDirectory 'runtime/hud-display-lens-20261230a' -Metres 72 -MeasureStride -MeasureStarts -LongWalk -Effects -Scenery -RouteDegrees -25
+& './scripts/Test-KcdExploration.ps1' -BundleDirectory 'runtime/hud-dialogue-20270101a' -Metres 72 -MeasureStride -MeasureStarts -LongWalk -Effects -Scenery -RouteDegrees -25
 ```
 
 It timestamps 48 starts, then walks 32 m before Creative flight.

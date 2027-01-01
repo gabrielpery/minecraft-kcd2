@@ -52,6 +52,10 @@ function Assert-MineComePlayRetirement {
         scripted_world=$false;combat_fixture_run='';rocket_fixture_run='';recovery_stage='';travel_metres=0L;tnt_chain_size=0L
         offhand_elytra=$false;land_after_boost=$false}
     foreach ($key in $v.Keys) {
+        # Sweep is a named diagnostic (plain/edge/fire), unlike the switches.
+        # Real Play writes the empty string. Never admit a selected fixture.
+        if ($key -ceq 'sweep_check') { Assert-PlayFields $v controller @{sweep_check=''}; continue }
+        if ($key -ceq 'flame_harming') { Assert-PlayFields $v controller @{flame_harming=$false}; continue }
         if ($key -match '(_check|_fixture_started|_fixture_removed)$') { Assert-PlayFields $v controller @{$key=$false} }
     }
     if ($v.combat_profile -isnot [bool]) { throw 'Unconfirmed combat profile.' }
@@ -165,6 +169,20 @@ function Assert-MineComePlayRetirement {
 
     $hostProof=Read-PlayRecord 'host-movement.json' 8388608
     Assert-PlayFields $hostProof host @{Stopped=$true;Stage='stopped';Failure=$null;ResourcesClosed=$true;Blocks=$null}
+    # Older clean runs have no dialogue record. A current run must prove
+    # that all hands-off intervals ended before reusing the same native HUD.
+    $hasDialogue=$hostProof.Contains('Dialogue') -and $null -ne $hostProof.Dialogue
+    if ($v.Contains('dialogue_profile')) { Assert-PlayFields $v controller @{dialogue_profile=$hasDialogue} }
+    if ($hasDialogue) {
+        $d=$hostProof.Dialogue
+        Assert-PlayFields $d dialogue @{EventsClosed=$true}
+        foreach ($field in 'Requests','Accepted','Conversations','Closed','Resumed','Denied') {
+            Assert-PlayCount $d[$field]
+        }
+        if (!$v.combat_profile -or $d.Requests -ne $d.Resumed -or $d.Requests -ne $d.Denied+$d.Closed -or
+            $d.Accepted -ne $d.Conversations -or $d.Conversations -ne $d.Closed -or
+            $d.Last -cnotin 'play','closed','denied') { throw 'Incomplete native conversation handoff.' }
+    }
     Assert-PlayCount $hostProof.PoseCount 1
     Assert-PlayCount $hostProof.ViewCount 1
     Assert-PlayCount $hostProof.LastPoseSequence 1
@@ -181,7 +199,9 @@ function Assert-MineComePlayRetirement {
     Assert-PlayFields $hostProof.Terrain.Terminal terrain $terminal
     $hud=$hostProof.Hud.Terminal
     Assert-PlayFields $hud hud @{schema=1L;run=$Run;event='terminal';active=$false;timers_cancelled=$true;result='requested_end';restored=$true}
-    if ($hud.clips -isnot [array] -or ($hud.clips.clip -join ',') -cne 'Stats,QAMWeapon,QAMFood,Cursor') { throw 'Incomplete HUD restoration.' }
+    $clips='Stats,QAMWeapon,QAMFood,Cursor'
+    if ($v.Contains('dialogue_profile') -and $v.dialogue_profile) { $clips+=',Hints' }
+    if ($hud.clips -isnot [array] -or ($hud.clips.clip -join ',') -cne $clips) { throw 'Incomplete HUD restoration.' }
     foreach ($clip in $hud.clips) {
         if ($clip.original_visible -isnot [bool]) { throw 'Invalid original HUD state.' }
         Assert-PlayFields $clip hud @{current_visible=$clip.original_visible;restored=$true}
@@ -196,6 +216,12 @@ function Assert-MineComePlayRetirement {
     Assert-PlayFields $combat combat @{Run=$Run;Failure=$null;CleanupComplete=$true;TemporaryClean=$true}
     Assert-PlayFields $combat.Terminal combat $terminal
     Assert-PlayFields $combat.Terminal combat @{lock_policy_active=$false;lock_policy_restored=$true}
+    if ($v.Contains('outfit_profile')) {
+        Assert-PlayFields $v controller @{outfit_profile=$true}
+        Assert-PlayFields $combat combat @{OutfitEnabled=$true}
+        if ($combat.OutfitChanges -isnot [long] -or $combat.OutfitChanges -lt 1 -or $combat.OutfitChanges -gt $combat.Samples) { throw 'Missing equipment receipt.' }
+        Assert-PlayFields $combat.Terminal combat @{outfit_restored=$true;outfit_changes=$combat.OutfitChanges}
+    }
     foreach ($kind in 'Projectiles','Blasts') {
         Assert-PlayFields $s.combat[$kind.ToLowerInvariant()] $kind @{pending=$false;cleanup_complete=$true}
         Assert-PlayFields $combat[$kind] $kind @{Pending=$false;CleanupComplete=$true;TemporaryClean=$true;Abandoned=0L}

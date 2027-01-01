@@ -2999,10 +2999,10 @@ post-occlusion screenshot visibility.
 
 ## Native health/stamina HUD
 
-Play uses `-HideNativeVitals` to hide the native `Stats`, `QAMWeapon`, `QAMFood`
-and `Cursor` clips. Minecraft supplies the crosshair. The compass, subtitles,
-dialogue and separate prompts retain their normal KCD2 behavior. Stop or
-heartbeat expiry restores the original visibility of each clip.
+Play hides the native `Stats`, `QAMWeapon`, `QAMFood` and `Cursor` clips.
+Interactive Play also hides `Hints` to avoid a conflicting E prompt.
+KCD2 can restore hints independently during an interaction. Minecraft
+supplies the crosshair. Stop or heartbeat expiry restores visibility.
 See the [two-game checks](PROGRESS.md#play-focus-sound-and-projectile-motion).
 
 ## Lava and cobblestone
@@ -3549,6 +3549,45 @@ wear, shot direction and knockback, removes its test NPC, then checks
 continued HUD progress before closing the guest. The test scripts the
 controls. Ordinary Play needs no extra switch.
 
+## NPC interactions
+
+In interactive Play, stand still on the ground in first person. Aim at
+the person until **R Talk** appears, then press R once. KCD2 must offer
+Talk and the closest hit must be that NPC within 4.5 metres. Native
+scenery and Minecraft blocks can obstruct the view. The target must
+still be in the crosshair when KCD2 receives the request.
+
+Use native choices and shop controls. Minecraft input pauses while KCD2
+owns the camera, including the transition to trade and repair menus.
+Closing the interaction returns control after a fresh camera update.
+KCD2 governs quest availability, skill checks, rewards and prices.
+Purchases stay in Henry's inventory. F8 saves the Minecraft world only.
+Tests covered a quest topic and completed transactions. A skill roll
+and journal update remain unverified.
+
+### Armour and Charisma
+
+The server reads intact vanilla armour in worn slots. A turtle helmet
+counts. Elytra alone, cosmetic heads, broken pieces and carried items do
+not. When Henry has no equipped gear, Play lends him a tunic and hose
+covering both native clothing categories. They have zero defence and the
+tested tailor would not buy them. Existing worn native gear takes priority.
+Partial native outfits may leave a slot uncovered.
+
+For a nonempty set, add 5 to the rounded weighted sum of material values.
+Helmet, chest, legs and boots contribute 20%, 35%, 30% and 15%. Empty
+slots score zero. Leather, chainmail, iron, gold, diamond, netherite and
+turtle are worth 5, 8, 12, 14, 17, 20 and 10 respectively. Speech and
+reputation stay with KCD2. Removing the last piece releases the Charisma
+effect and the temporary clothes.
+
+Play prevents normal dirt gain, even without armour. Scripts can mark
+the body and garments dirty independently of the dirt stat. Play checks
+both native flags once per second and cleans only when needed. Outfit
+changes wait until native dialogue ends. Stop or expiry releases the
+owned effect and the exact temporary items. The launcher checks both
+table parts in the installed MineCome package.
+
 ## NPC melee bridge
 
 `-Combat` adds the experimental NPC adapter to WorldBlocks. Aim and left-click
@@ -3633,10 +3672,10 @@ that target lock stayed off while attacks continued; the default settings locked
 onto the same enemy. Physical hostile mouse/keyboard acceptance remains separate
 from the automated incoming-hit check. NPC AI and attacks remain enabled.
 
-The outgoing native call attributes damage using the player's native WUID and
-requests hit reactions (`suppressHitreaction=false`). The sword, bow and crossbow
-checks measure the head and chest against the actor's own idle motion.
-An NPC's animation still depends on its state. After KCD2 confirms
+Ordinary nonlethal hits on people suppress the physical collapse.
+KCD2 decides how to react to a confirmed assault. Creative sends the same
+notices by default. `-NoCreativeRetaliation` skips new notices in Creative
+without clearing existing hostility. After KCD2 confirms
 health loss, hits above two Minecraft damage points can also display
 vanilla damage particles. A rejected hit produces no such burst.
 The effect never deals extra damage or forces a combat lock.
@@ -3646,7 +3685,7 @@ ammunition, durability, critical arrow damage and embedded-arrow pickup. Invento
 or lost authority cancels the draw without firing; already-fired arrows continue.
 Each actual arrow segment queries native scenery and NPC collision. A nearer
 Minecraft block or native obstruction wins. NPC damage uses vanilla's actual
-impact calculation, attributed to the native player with hit reactions enabled.
+impact calculation, attributed to the native player with a missile notice for a surviving human.
 
 When firing a bow or trident in an Elytra glide, Minecraft adds the
 player's motion. KCD2 checks the original aim separately and tests the
