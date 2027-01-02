@@ -778,10 +778,6 @@ function Get-GameplayMovementWorker {
                         if($stepCadence){$stepCadence.Dispatched($wire.LastViewAt)}
                     }
                 }
-                if($CombatState -and $CombatState.Incoming.Enabled){
-                    if($request.Command.Contains('MineCome.GameplayCombatIncomingBegin(')){$CombatState.Incoming.BeginSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
-                    if($request.Command.Contains('MineCome.GameplayCombatIncomingRotate(')){$CombatState.Incoming.RotationSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
-                }
                 # A streamed level can stall a single read-only camera
                 # request beyond 150 ms (f0ac062c52cf4389a75fcd68314d2705).
                 # Never replay a request or extend a pose/action deadline.
@@ -791,6 +787,15 @@ function Get-GameplayMovementWorker {
                 $dialogueHeartbeat=$dialogue -and $pauseViews -and !$ViewCall -and !$pendingViewRequest -and
                     $stage -ceq 'running' -and (Test-GameplayDialogueHeartbeat $dialogue $request.Command)
                 if($dialogueHeartbeat){$timeout=900}
+                if($CombatState -and $CombatState.Incoming.Enabled){
+                    if($request.Command.Contains('MineCome.GameplayCombatIncomingBegin(')){$CombatState.Incoming.BeginSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
+                    if($request.Command.Contains('MineCome.GameplayCombatIncomingRotate(')){
+                        # Record the grant at dispatch. The menu may already
+                        # have changed by the time we read the closed files.
+                        $CombatState.Incoming.RotationDialogueHeartbeat=$dialogueHeartbeat
+                        $CombatState.Incoming.RotationSentUtcMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                    }
+                }
                 # Measure only matching flights. Telemetry never affects
                 # dispatch order, readiness or the underlying request clock.
                 $flightDispatch=$null

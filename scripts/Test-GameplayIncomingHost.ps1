@@ -188,6 +188,35 @@ try{
  Require (@(Add-GameplayIncomingClosedEpoch $drift 3 2200 12000 12020 12030 $buffered).Count -eq 0 -and $driftHits[0].SourceUtcMs -eq 10775) 'Rolling anchors renewed an admitted hit timestamp.'
  $null=Add-GameplayIncomingClosedEpoch $drift 4 2600 11900 11920 11930 @()
  Refuses {Add-GameplayIncomingClosedEpoch $drift 5 3000 12901 12921 12930 @()}
+ # Tachov 39284eb5: loading the character movie stalled a detached
+ # heartbeat for 297 ms. The only event was the native tunic coming off.
+ $menu=New-GameplayIncomingEpochReader ('a'*32) $victim 1000 10000 10020
+ $gear=@([pscustomobject]@{Name='eventlog_outfit.json';Text='[{"gt":1080,"cause":{"name":"PlayerOutfitChanged"}}]'})
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 10651 $gear}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 11258 11280 $gear -DialogueHeartbeat}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 11055 $gear -DialogueHeartbeat}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 10651 $badFiles -DialogueHeartbeat}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1400 10257 10554 10651 $epochFiles -DialogueHeartbeat}
+ Require ($menu.LastSequence -eq 0 -and !$menu.OmittedDialogueAnchors -and $menu.Anchors.Count -eq 1) 'Rejected menu epoch mutated the clock.'
+ $empty=@(Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 10651 $gear -DialogueHeartbeat)
+ Require (!$empty.Count -and !$menu.Hits -and $menu.Anchors.Count -eq 1 -and $menu.LastSequence -eq 1 -and $menu.OmittedDialogueAnchors -eq 1) 'Outfit event renewed the anchor or changed damage.'
+ $null=Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 10651 $gear -DialogueHeartbeat
+ Require ($menu.OmittedDialogueAnchors -eq 1) 'Replaying a menu epoch counted twice.'
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 1 1283 10257 10554 10651 @() -DialogueHeartbeat}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 2 1368 10627 10924 10944 @() -DialogueHeartbeat}
+ Refuses {Add-GameplayIncomingClosedEpoch $menu 2 1260 10627 10649 10673 @()}
+ $next=@(Add-GameplayIncomingClosedEpoch $menu 2 1368 10627 10649 10673 $epochFiles)
+ Require ($next.Count -eq 1 -and $next[0].SourceClock.Before.NativeClockMs -eq 1000 -and $next[0].SourceClock.After.NativeClockMs -eq 1368 -and
+          $menu.Anchors.Count -eq 2 -and !$menu.LastAnchorOmitted) 'Recovery used the slow menu clock.'
+ # Do not date a buffered hit across a long pause or silently discard it.
+ $cold=New-GameplayIncomingEpochReader ('c'*32) $victim 1000 10000 10020
+ $null=Add-GameplayIncomingClosedEpoch $cold 1 1283 10257 11150 11170 @() -DialogueHeartbeat
+ Refuses {Add-GameplayIncomingClosedEpoch $cold 2 1400 11188 11208 11228 $epochFiles}
+ $null=Add-GameplayIncomingClosedEpoch $cold 2 1400 11188 11208 11228 @()
+ Require ($cold.Anchors.Count -eq 1 -and $cold.Anchors[0].NativeClockMs -eq 1400 -and $cold.LastSequence -eq 2) 'Cold menu failed to restart anchors after a long gap.'
+ Refuses {Add-GameplayIncomingClosedEpoch $cold 3 1800 11588 11608 11628 $epochFiles}
+ $fresh=@(Add-GameplayIncomingClosedEpoch $cold 3 1800 11588 11608 11628 $buffered)
+ Require ($fresh.Count -eq 2 -and $fresh[0].SourceUtcMs -eq 11488) 'Fresh post-menu damage used the old clock.'
  # Exercise projectile admission through the existing exact generation, clock,
  # pending packet and ACK path. No engine/game/network calls are involved.
  $missileEpoch=Join-Path $dir 'missile-epoch';[void][IO.Directory]::CreateDirectory($missileEpoch)
@@ -196,7 +225,7 @@ try{
   $incoming=New-GameplayIncomingState $dir;$incoming.Enabled=$true;$incoming.Begin=[pscustomobject]@{native_maximum=100.;player_name='Dude'}
   $incoming.Reader=New-GameplayIncomingEpochReader ('b'*32) '' 1000 10000 10020 'Dude'
   $incoming.Identities[7]=[pscustomobject]@{Token=7;Name=$OwnerName;FirstSeenMs=$FirstSeenMs;Guid=$OwnerGuid;Actor=[pscustomobject]@{token=7}}
-  $incoming.Closed.Enqueue([pscustomobject]@{Receipt=[pscustomobject]@{sequence=1;native_clock_ms=1400;closed_path=$missileEpoch};Sent=10400L;Received=10420L})
+  $incoming.Closed.Enqueue([pscustomobject]@{Receipt=[pscustomobject]@{sequence=1;native_clock_ms=1400;closed_path=$missileEpoch};Sent=10400L;Received=10420L;DialogueHeartbeat=$false})
   return [pscustomobject]@{Incoming=$incoming;Stopping=$false}
  }
  foreach($invalidHost in @((MissileHost $other),(MissileHost $attacker 'Other'),(MissileHost $attacker 'MineComeTestRanged_fixture' 1351))){

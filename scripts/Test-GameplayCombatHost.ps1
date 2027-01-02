@@ -502,6 +502,22 @@ try{
  Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=3;native_clock_ms=1451.;closed_path=$reader.EpochRoot+'/000002/';next_path=$reader.EpochRoot+'/000003/'}) ($now+460)
  $null=Get-GameplayIncomingCommands $timed ($now+806)
  Require ($reader.HintReads -eq 0 -and $reader.HintRotations -eq 2) 'Expired hint accelerated a later unrelated read.'
+ # Only the exact detached rotation may omit a slow, hit-free anchor.
+ $reader.RotationDialogueHeartbeat=$true
+ $gear=$reader.EpochRoot+'/000003/eventlog_outfit.json'
+ [IO.File]::WriteAllText($gear,'[{"cause":{"name":"PlayerOutfitChanged"}}]')
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=4;native_clock_ms=1810.;closed_path=$reader.EpochRoot+'/000003/';next_path=$reader.EpochRoot+'/000004/'}) ($now+1103)
+ Require (!$reader.RotationDialogueHeartbeat -and $reader.Closed.Peek().DialogueHeartbeat) 'Menu grant lost or leaked into the next rotation.'
+ Require ((Get-GameplayIncomingCommands $timed ($now+1108)) -like '*IncomingRotate*') 'Slow menu blocked the following clean close.'
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=5;native_clock_ms=1920.;closed_path=$reader.EpochRoot+'/000004/';next_path=$reader.EpochRoot+'/000005/'}) ($now+1133)
+ Update-GameplayIncomingEpochs $timed ($now+1154)
+ $summary=Get-GameplayIncomingHostState $timed
+ Require ($summary.OmittedDialogueAnchors -eq 1 -and $summary.SourceFiles.Count -eq 1 -and $summary.ClockAnchors[-1].NativeClockMs -eq 1920 -and
+          $summary.ClockAnchors.NativeClockMs -notcontains 1810 -and !$summary.Events -and !$reader.Closed.Count) 'Menu transition lost file evidence or misdated damage.'
+ [IO.File]::WriteAllText($gear,'[]')
+ $null=Get-GameplayIncomingCommands $timed ($now+1360)
+ Accept-GameplayIncomingReceipt $timed ([pscustomobject]@{schema=1;run=$id.Run;event='closed_segment';sequence=6;native_clock_ms=2200.;closed_path=$reader.EpochRoot+'/000005/';next_path=$reader.EpochRoot+'/000006/'}) ($now+1380)
+ Refuses {Update-GameplayIncomingEpochs $timed ($now+1405)}
  $incoming=New-GameplayCombatState $id $dir ($now+10000);$incoming.BeginSent=$true;$incoming.Begin=[pscustomobject]@{result='ready'}
  $incoming.Incoming.Enabled=$true;$incoming.Incoming.EpochRoot=($dir+'/incoming-epochs').Replace('\','/')
  [void][IO.Directory]::CreateDirectory($incoming.Incoming.EpochRoot+'/000000')

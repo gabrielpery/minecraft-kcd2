@@ -218,12 +218,17 @@ function New-GameplayIncomingEpochReader([string]$Run,[string]$VictimGuid,[doubl
     $anchors=[Collections.Generic.List[object]]::new()
     $anchors.Add([pscustomobject]@{NativeClockMs=$NativeClockMs;SentUtcMs=$SentUtcMs;ReceivedUtcMs=$ReceivedUtcMs})
     [pscustomobject]@{Run=$Run;VictimGuid=$VictimGuid;VictimName=$VictimName;MinimumGameMs=[long][Math]::Ceiling($NativeClockMs);Anchors=$anchors;
-        LastSequence=0L;LastNativeClockMs=$NativeClockMs;LastManifest=$null;LastReceivedUtcMs=$ReceivedUtcMs;Hits=0L;OldHits=0L;AttributedDamage=0.}
+        LastSequence=0L;LastNativeClockMs=$NativeClockMs;LastManifest=$null;LastSentUtcMs=$SentUtcMs;LastReceivedUtcMs=$ReceivedUtcMs;
+        LastAnchorOmitted=$false;OmittedDialogueAnchors=0L;Hits=0L;OldHits=0L;AttributedDamage=0.}
 }
-function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeClockMs,[long]$SentUtcMs,[long]$ReceivedUtcMs,[long]$ObservedUtcMs,[object[]]$Files){
+function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeClockMs,[long]$SentUtcMs,[long]$ReceivedUtcMs,[long]$ObservedUtcMs,[object[]]$Files,[switch]$DialogueHeartbeat){
+    # The first character-menu load may stall a detached heartbeat past
+    # the 250 ms clock limit. Never time damage from an uncertain close.
+    $slow=$ReceivedUtcMs-$SentUtcMs -gt 250
     if($Sequence -le 0 -or $Sequence -lt $State.LastSequence -or $Sequence -gt $State.LastSequence+1 -or
         -not [double]::IsFinite($NativeClockMs) -or $NativeClockMs -lt $State.LastNativeClockMs -or
-        $SentUtcMs -le 0 -or $ReceivedUtcMs -lt $SentUtcMs -or $ReceivedUtcMs-$SentUtcMs -gt 250 -or
+        $SentUtcMs -le 0 -or $ReceivedUtcMs -lt $SentUtcMs -or
+        ($slow -and (!$DialogueHeartbeat -or $ReceivedUtcMs-$SentUtcMs -gt 1000)) -or
         $ObservedUtcMs -lt $ReceivedUtcMs -or $ObservedUtcMs-$ReceivedUtcMs -gt 500 -or @($Files).Count -gt 16){throw 'Incoming closed epoch sequence/timing invalid.'}
     $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $manifest=[Collections.Generic.List[string]]::new();$parsed=[Collections.Generic.List[object]]::new()
@@ -239,14 +244,19 @@ function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeC
         if($NativeClockMs -ne $State.LastNativeClockMs -or $digest -cne $State.LastManifest){throw 'Closed incoming epoch changed after publication.'}
         return @()
     }
-    # Engine time is not a fixed offset from wall time: captured coupled play
-    # drifted100ms over5.6s. Keep bounded local send/receipt anchors instead.
-    $previous=$State.Anchors[$State.Anchors.Count-1]
-    if($SentUtcMs -lt $previous.SentUtcMs -or $SentUtcMs-$previous.SentUtcMs -gt 1000 -or $ReceivedUtcMs -lt $State.LastReceivedUtcMs){throw 'Incoming native/host clock anchor gap or regression.'}
+    # Keep file order separate from the clock anchors used to date hits.
+    # Only one slow, hit-free close may intervene. A following gap over
+    # one second starts a fresh history for timing subsequent hits.
+    if($SentUtcMs -lt $State.LastSentUtcMs -or $SentUtcMs-$State.LastSentUtcMs -gt 1000 -or
+       $ReceivedUtcMs -lt $State.LastReceivedUtcMs -or ($slow -and $State.LastAnchorOmitted)){
+        throw 'Incoming native/host clock anchor gap or regression.'
+    }
+    $restart=$SentUtcMs-$State.Anchors[-1].SentUtcMs -gt 1000
     $anchors=@($State.Anchors.ToArray())+@([pscustomobject]@{NativeClockMs=$NativeClockMs;SentUtcMs=$SentUtcMs;ReceivedUtcMs=$ReceivedUtcMs})
     $new=[Collections.Generic.List[object]]::new();$oldHits=0L;$damage=0.
     foreach($source in $parsed){
         foreach($hit in $source.Batch.Hits){
+            if($slow -or $restart){throw 'Incoming hit lacks reliable dialogue clock anchors.'}
             if($hit.GameMs -lt $State.MinimumGameMs){$oldHits++;continue}
             if($hit.GameMs -gt $NativeClockMs){throw 'Incoming event lies after its native close receipt.'}
             $sourceClock=$null
@@ -268,8 +278,13 @@ function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeC
         }
     }
     # No state is committed until every file, timestamp and effect validates.
-    $State.LastSequence=$Sequence;$State.LastNativeClockMs=$NativeClockMs;$State.LastReceivedUtcMs=$ReceivedUtcMs;$State.LastManifest=$digest
-    $State.Anchors.Add($anchors[-1]);while($State.Anchors.Count -gt 32){$State.Anchors.RemoveAt(0)}
+    $State.LastSequence=$Sequence;$State.LastNativeClockMs=$NativeClockMs;$State.LastManifest=$digest
+    $State.LastSentUtcMs=$SentUtcMs;$State.LastReceivedUtcMs=$ReceivedUtcMs;$State.LastAnchorOmitted=$slow
+    if($slow){$State.OmittedDialogueAnchors++}
+    else{
+        if($restart){$State.Anchors.Clear()}
+        $State.Anchors.Add($anchors[-1]);while($State.Anchors.Count -gt 32){$State.Anchors.RemoveAt(0)}
+    }
     $State.Hits+=$new.Count;$State.OldHits+=$oldHits;$State.AttributedDamage+=$damage
     return @($new.ToArray()|Sort-Object GameMs,SourceId)
 }
@@ -278,6 +293,7 @@ function New-GameplayIncomingState([string]$Directory){
     [pscustomobject]@{Enabled=$false;Probe=$null;EpochRoot='';Begin=$null;BeginSentUtcMs=0L;Terminal=$null;Reader=$null;PlayerGuid='';Identity=$null;Identities=@{};LastIdentitySweep=0L;
         UnpairedSamples=0L;LastUnpairedSequence=0L;
         LastRotateUtcMs=0L;Rotation=0L;RotationSentUtcMs=0L;RotationPending=$false;Closed=[Collections.Generic.Queue[object]]::new();Audits=[Collections.Generic.Queue[object]]::new();
+        RotationDialogueHeartbeat=$false;
         LastHint=0L;HintClockMs=0.;HintUtcMs=0L;HintReads=0;HintRotations=0L;ImmediateSamples=0L;UnpublishedHurt=$false;
         LastHitCloseMs=0.;ReaderSetupMs=0.
         HintReceipts=[Collections.Generic.Queue[object]]::new();DeliveryReceipts=[Collections.Generic.Queue[object]]::new();Appends=0L;EmptyCombatPacket=$null;
@@ -292,6 +308,7 @@ function Get-GameplayIncomingHostState($State){
         UnpairedSamples=$i.UnpairedSamples;LastUnpairedSequence=$i.LastUnpairedSequence;
         InjuryHints=$i.LastHint;HintRotations=$i.HintRotations;ImmediateSamples=$i.ImmediateSamples;Rotations=$i.Rotation;
         ReaderSetupMs=$i.ReaderSetupMs;
+        OmittedDialogueAnchors=$(if($i.Reader){$i.Reader.OmittedDialogueAnchors}else{0L});
         HintReceipts=@($i.HintReceipts.ToArray());DeliveryReceipts=@($i.DeliveryReceipts.ToArray());Appends=$i.Appends;
         AttributedDamage=$i.AttributedDamage;UnsupportedEvents=$i.UnsupportedEvents;MaxAdmissionAgeMs=$i.MaxAdmissionAgeMs;Failure=$State.Failure;EvidenceFile=$i.EvidenceFile;EpochRoot=$i.EpochRoot;Receipts=@($i.Receipts.ToArray());SourceFiles=@($i.SourceFiles.ToArray());ClockAnchors=$(if($i.Reader){@($i.Reader.Anchors.ToArray())}else{@()});
         CleanupComplete=(-not $i.Enabled -or $i.BeginSentUtcMs -eq 0 -or ($i.Terminal -and $i.Terminal.cvars_restored -is [bool] -and $i.Terminal.cvars_restored -eq $true -and $i.Terminal.buff_restored -is [bool] -and $i.Terminal.buff_restored -eq $true -and $i.Terminal.health_restored -is [bool] -and $i.Terminal.health_restored -eq $true))}
@@ -339,7 +356,8 @@ function Accept-GameplayIncomingReceipt($State,$Receipt,[long]$Now){
             if(-not $i.RotationPending -or -not(Test-GameplayCombatInteger $Receipt.sequence $i.Rotation $i.Rotation) -or
                 $Receipt.closed_path -cne ($i.EpochRoot+'/'+($i.Rotation-1).ToString('D6')+'/') -or $Receipt.next_path -cne ($i.EpochRoot+'/'+$i.Rotation.ToString('D6')+'/') -or
                 -not(Test-GameplayCombatNumber $Receipt.native_clock_ms) -or $i.Closed.Count -ge 4){throw 'Incoming closed directory receipt differs.'}
-            $i.Closed.Enqueue([pscustomobject]@{Receipt=$Receipt;Sent=$i.RotationSentUtcMs;Received=$Now});$i.RotationPending=$false
+            $i.Closed.Enqueue([pscustomobject]@{Receipt=$Receipt;Sent=$i.RotationSentUtcMs;Received=$Now;DialogueHeartbeat=$i.RotationDialogueHeartbeat})
+            $i.RotationPending=$false;$i.RotationDialogueHeartbeat=$false
         }
         'applied'{
             if(-not $i.Begin -or -not(Test-GameplayCombatInteger $Receipt.ack 1 $i.HurtAck) -or -not(Test-GameplayCombatNumber $Receipt.native_clock_ms) -or $Receipt.native_clock_ms -lt $i.Begin.native_clock_ms){throw 'Incoming applied receipt differs.'}
@@ -441,7 +459,7 @@ function Update-GameplayIncomingEpochs($State,[long]$Now){
             $base=$_.Exception.GetBaseException()
             if(($base -is [IO.IOException] -or $base -is [Text.Json.JsonException]) -and $Now-$closed.Received -lt 500){break};throw
         }
-        $hits=@(Add-GameplayIncomingClosedEpoch $i.Reader $r.sequence $r.native_clock_ms $closed.Sent $closed.Received $Now $files)
+        $hits=@(Add-GameplayIncomingClosedEpoch $i.Reader $r.sequence $r.native_clock_ms $closed.Sent $closed.Received $Now $files -DialogueHeartbeat:$closed.DialogueHeartbeat)
         $i.Audits.Enqueue([pscustomobject]@{Path=$r.closed_path;Fingerprint=(Get-GameplayIncomingFilesFingerprint $files)})
         while($i.Audits.Count -gt 8){$null=$i.Audits.Dequeue()}
         foreach($file in $files){$i.SourceFiles.Enqueue([pscustomobject]@{epoch=($r.sequence-1).ToString('D6');file=$file.Name;hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($file.Text))).ToLowerInvariant()});while($i.SourceFiles.Count -gt 128){$null=$i.SourceFiles.Dequeue()}}
