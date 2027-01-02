@@ -612,6 +612,43 @@ try{
  Require ($history.Count -le 130 -and !$history[2] -and $history[321] -and $history[1].Guid -ceq '22222222-2222-4222-8222-222222222222') 'Incoming history grew unbounded, dropped a current attacker or lost its GUID.'
  $route.Incoming.Identity=[pscustomobject]@{seq=321;actors=@([pscustomobject]@{token=321;name='Impostor';first_seen_ms=$clock})}
  Refuses {Bind-GameplayIncomingActors $route ([pscustomobject]@{seq=321})}
+ # Tachov lost one identity line between complete actor pairs. Never
+ # publish or refresh the orphan, including its target for the Talk prompt.
+ $route.Incoming.Identity=$null
+ $route.TalkEnabled=$true;$route.OutfitEnabled=$true
+ $old=[IO.File]::ReadAllText($route.HostFile);$last=$route.LastSampleUtcMs
+ $route.Sequence=321
+ $who=[pscustomobject]@{schema=1;run=$id.Run;event='identity';seq=321;player_name='Dude';native_clock_ms=$clock+100;actors=@($proof)}
+ $moved=$guest.PSObject.Copy();$moved.x+=2
+ $gap=[pscustomobject]@{schema=1;run=$id.Run;event='sample';result='sampled';active=$true;seq=321;actors=@($moved);hit_ack=0;
+     talk_token=321;talk_key='Traveller';outfit=[pscustomobject]@{code=5555;charisma=22;clothed=$true}}
+ $bad=$gap.PSObject.Copy();$bad.talk_token=999
+ Refuses {Accept-GameplayCombatReceipt $route $bad ($last+99)}
+ Accept-GameplayCombatReceipt $route $gap ($last+100)
+ Require ($route.PublishedSequence -eq 320 -and $route.LastSampleUtcMs -eq $last -and !$route.SampleTimes.ContainsKey(321L) -and
+     $history[321].LastSample -eq 320 -and $history[321].Actor.x -eq $guest.x -and !$route.TalkToken -and !$route.TalkSamples -and
+     $route.OutfitChanges -eq 1 -and $route.LastOutfit.code -eq 5555 -and [IO.File]::ReadAllText($route.HostFile) -ceq $old) 'An orphan leaked state or lost an outfit change.'
+ Refuses {Accept-GameplayCombatReceipt $route $gap ($last+101)}
+ Refuses {Accept-GameplayIncomingReceipt $route $who ($last+102)}
+ $route.Sequence=323;$who.seq=322;$who.native_clock_ms+=100;$gap.seq=322
+ $gap.PSObject.Properties.Remove('outfit')
+ Accept-GameplayIncomingReceipt $route $who ($last+200)
+ $conflict=$gap.PSObject.Copy();$conflict.seq=323
+ Refuses {Accept-GameplayCombatReceipt $route $conflict ($last+200)}
+ Accept-GameplayCombatReceipt $route $gap ($last+200)
+ Require ($route.PublishedSequence -eq 322 -and $history[321].Actor.x -eq $moved.x -and $route.TalkToken -eq 321 -and
+     $route.TalkSamples -eq 1 -and $route.Incoming.UnpairedSamples -eq 1 -and $route.Incoming.LastUnpairedSequence -eq 321 -and
+     $route.OutfitChanges -eq 1 -and !$route.Incoming.Identity) 'Next complete actor pair did not recover.'
+ # Consecutive losses still exhaust the outstanding sample budget.
+ foreach($n in 323..326){
+     $route.Sequence=$n;$gap.seq=$n
+     Accept-GameplayCombatReceipt $route $gap ($last+300)
+ }
+ $route.BeginSent=$true;$route.Begin=$true;$route.Incoming.LastRotateUtcMs=$last+300
+ $route.SnapshotFile=Join-Path $dir 'missing-guest.json'
+ $expired=$false
+ try{$null=Get-GameplayCombatCommands $route ($last+310)}catch{if($_.Exception.Message -cne 'Native combat samples expired.'){throw};$expired=$true}
+ Require ($expired -and $route.LastSampleUtcMs -eq ($last+200)) 'Repeated missing identities renewed the combat lease.'
  'PASS combat host strict identity, independent fire ticks, numeric bounds, ordered sword sweeps, Riptide contacts, duplicates, stale/replayed attack, atomic publication and cleanup (no game/network)'
 }finally{
  $resolved=[IO.Path]::GetFullPath($dir);$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

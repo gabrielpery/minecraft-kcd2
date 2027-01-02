@@ -276,6 +276,7 @@ function Add-GameplayIncomingClosedEpoch($State,[long]$Sequence,[double]$NativeC
 
 function New-GameplayIncomingState([string]$Directory){
     [pscustomobject]@{Enabled=$false;Probe=$null;EpochRoot='';Begin=$null;BeginSentUtcMs=0L;Terminal=$null;Reader=$null;PlayerGuid='';Identity=$null;Identities=@{};LastIdentitySweep=0L;
+        UnpairedSamples=0L;LastUnpairedSequence=0L;
         LastRotateUtcMs=0L;Rotation=0L;RotationSentUtcMs=0L;RotationPending=$false;Closed=[Collections.Generic.Queue[object]]::new();Audits=[Collections.Generic.Queue[object]]::new();
         LastHint=0L;HintClockMs=0.;HintUtcMs=0L;HintReads=0;HintRotations=0L;ImmediateSamples=0L;UnpublishedHurt=$false;
         LastHitCloseMs=0.;ReaderSetupMs=0.
@@ -288,6 +289,7 @@ function Get-GameplayIncomingHostState($State){
     $i=$State.Incoming
     [pscustomobject]@{Enabled=$i.Enabled;Begin=$i.Begin;Terminal=$i.Terminal;HurtSequence=$i.HurtSequence;HurtAck=$i.HurtAck;Pending=$i.Pending.Count;Events=$i.Events;
         AppliedAck=$i.AppliedAck;AppliedPending=$i.AppliedPending;AppliedReceipts=@($i.AppliedReceipts.ToArray());
+        UnpairedSamples=$i.UnpairedSamples;LastUnpairedSequence=$i.LastUnpairedSequence;
         InjuryHints=$i.LastHint;HintRotations=$i.HintRotations;ImmediateSamples=$i.ImmediateSamples;Rotations=$i.Rotation;
         ReaderSetupMs=$i.ReaderSetupMs;
         HintReceipts=@($i.HintReceipts.ToArray());DeliveryReceipts=@($i.DeliveryReceipts.ToArray());Appends=$i.Appends;
@@ -307,6 +309,7 @@ function Accept-GameplayIncomingReceipt($State,$Receipt,[long]$Now){
         }
         'identity'{
             if(-not $i.Begin -or $Receipt.player_name -cne $i.Begin.player_name -or -not(Test-GameplayCombatInteger $Receipt.seq ($State.PublishedSequence+1) $State.Sequence) -or
+                $Receipt.seq -le $i.LastUnpairedSequence -or
                 -not(Test-GameplayCombatNumber $Receipt.native_clock_ms) -or @($Receipt.actors).Count -gt 8){throw 'Incoming actor identity sample differs.'}
             $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$tokens=[Collections.Generic.HashSet[int]]::new()
             foreach($a in @($Receipt.actors)){
@@ -354,9 +357,21 @@ function Accept-GameplayIncomingReceipt($State,$Receipt,[long]$Now){
         default{throw 'Unknown incoming receipt event.'}
     }
 }
-function Bind-GameplayIncomingActors($State,$Receipt){
+function Bind-GameplayIncomingActors($State,$Receipt,$Actors=$State.Actors){
     $i=$State.Incoming;if(-not $i.Enabled -or -not $i.Begin){return}
     if(-not $i.Identity -or $i.Identity.seq -ne $Receipt.seq){throw 'Native actor geometry lacks its matching identity generation.'}
+    # Validate the entire pair before refreshing even one generation. An
+    # unrecognised token or a changed name must leave the history untouched.
+    $byToken=@{}
+    foreach($actor in $Actors){$byToken.Add([int]$actor.token,$actor)}
+    foreach($identity in @($i.Identity.actors)){
+        $token=[int]$identity.token
+        if(!$byToken.ContainsKey($token)){throw 'Incoming identity has no exact actor geometry.'}
+        $known=$i.Identities[$token]
+        if($known -and ($known.Name -cne $identity.name -or $known.FirstSeenMs -ne $identity.first_seen_ms)){
+            throw 'Incoming actor token generation changed.'
+        }
+    }
     # Native generations expire after 32 missed geometry samples. Keep names
     # for 128 samples (at least 12.8 s), covering late arrows and the 2 s
     # telemetry window. Pending hurts own their captured geometry until ACK.
@@ -366,16 +381,15 @@ function Bind-GameplayIncomingActors($State,$Receipt){
         }
         $i.LastIdentitySweep=$Receipt.seq
     }
-    foreach($actor in $State.Actors){
+    foreach($actor in $Actors){
         $known=$i.Identities[[int]$actor.token]
         if($known){$known.LastSample=$Receipt.seq}
     }
     foreach($identity in @($i.Identity.actors)){
-        $actor=@($State.Actors|Where-Object {$_.token -eq $identity.token})
-        if($actor.Count -ne 1){throw 'Incoming identity has no exact actor geometry.'}
-        $known=$i.Identities[[int]$identity.token]
-        if($known){if($known.Name -cne $identity.name -or $known.FirstSeenMs -ne $identity.first_seen_ms){throw 'Incoming actor token generation changed.'};$known.Actor=$actor[0]}
-        else{$i.Identities[[int]$identity.token]=[pscustomobject]@{Token=[int]$identity.token;Name=$identity.name;FirstSeenMs=$identity.first_seen_ms;Guid='';Actor=$actor[0];LastSample=$Receipt.seq}}
+        $token=[int]$identity.token
+        $known=$i.Identities[$token]
+        if($known){$known.Actor=$byToken[$token]}
+        else{$i.Identities[$token]=[pscustomobject]@{Token=$token;Name=$identity.name;FirstSeenMs=$identity.first_seen_ms;Guid='';Actor=$byToken[$token];LastSample=$Receipt.seq}}
     }
     $i.Identity=$null
 }

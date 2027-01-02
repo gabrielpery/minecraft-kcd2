@@ -551,6 +551,11 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
         'begin'{if($State.Begin -or $Receipt.result -cne 'ready' -or $Receipt.active -ne $true -or $Receipt.lock_policy_active -isnot [bool] -or $Receipt.lock_policy_active -ne $true){throw 'Combat begin differs.'};$State.Begin=$Receipt}
         'sample'{
             if($Receipt.result -cne 'sampled' -or $Receipt.active -ne $true -or -not(Test-GameplayCombatInteger $Receipt.seq ($State.PublishedSequence+1) $State.Sequence) -or @($Receipt.actors).Count -gt 8 -or -not(Test-GameplayCombatInteger $Receipt.hit_ack 0 $State.HitAck)){throw 'Combat sample differs.'}
+            $incoming=$State.Incoming
+            if($Receipt.seq -le $incoming.LastUnpairedSequence){throw 'Replayed unpaired combat sample.'}
+            if($incoming.Enabled -and $incoming.Identity -and $incoming.Identity.seq -ne $Receipt.seq){
+                throw 'Native actor geometry has a conflicting identity generation.'
+            }
             $seen=[Collections.Generic.HashSet[int]]::new();$actors=[Collections.Generic.List[object]]::new()
             foreach($a in @($Receipt.actors)){
                 Assert-GameplayCombatKeys $a @('token','x','y','z','width','height','health','max_health','alive')
@@ -568,9 +573,9 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
                 $live=$false;foreach($a in $actors){if($a.token -eq $talk -and $a.alive){$live=$true;break}}
                 if(!$live){throw 'Absent dialogue target.'}
                 if($State.ActorNames -and $State.ActorNames.ContainsKey($Receipt.talk_key)){$name=$State.ActorNames[$Receipt.talk_key]}
-                $State.TalkSamples++
             }
-            $State.TalkToken=$talk;$State.TalkName=$name
+            # The outfit change is an independent, one-time cleanup receipt.
+            # It must still be counted if the preceding actor identity line was lost.
             if($Receipt.PSObject.Properties['outfit']){
                 $outfit=$Receipt.outfit
                 Assert-GameplayCombatKeys $outfit @('code','charisma','clothed')
@@ -583,8 +588,21 @@ function Accept-GameplayCombatReceipt($State,$Receipt,[long]$Now){
                 }
                 $State.LastOutfit=$outfit;$State.OutfitChanges++
             }
-            $State.PublishedSequence=[long]$Receipt.seq;$State.LastSampleUtcMs=$Now;$State.SampleTimes[[long]$Receipt.seq]=$Now;$State.Actors=$actors.ToArray()
-            Bind-GameplayIncomingActors $State $Receipt
+            # KCD2 writes identity and geometry on separate log lines. Discard
+            # orphaned geometry without renewing freshness, publishing a prompt
+            # or binding an actor from an older sample. The next complete pair
+            # can advance normally. The existing outstanding-sample limit and
+            # deadline still bound consecutive losses.
+            if($incoming.Enabled -and $null -eq $incoming.Identity){
+                $incoming.UnpairedSamples++
+                $incoming.LastUnpairedSequence=[long]$Receipt.seq
+                return
+            }
+            $nextActors=$actors.ToArray()
+            Bind-GameplayIncomingActors $State $Receipt $nextActors
+            if($talk){$State.TalkSamples++}
+            $State.TalkToken=$talk;$State.TalkName=$name
+            $State.PublishedSequence=[long]$Receipt.seq;$State.LastSampleUtcMs=$Now;$State.SampleTimes[[long]$Receipt.seq]=$Now;$State.Actors=$nextActors
             foreach($key in @($State.SampleTimes.Keys)){if($Now-$State.SampleTimes[$key] -gt 300 -or [long]$key -lt $State.PublishedSequence-4){$State.SampleTimes.Remove($key)}}
             Write-GameplayCombatSnapshot $State $Now
         }
