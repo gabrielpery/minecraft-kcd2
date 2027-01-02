@@ -3562,17 +3562,53 @@ owns the camera, including the transition to trade and repair menus.
 Closing the interaction returns control after a fresh camera update.
 KCD2 governs quest availability, skill checks, rewards and prices.
 Purchases stay in Henry's inventory. F8 saves the Minecraft world only.
-Tests covered a quest topic and completed transactions. A skill roll
-and journal update remain unverified.
+
+In Tachov, a live conversation with Zdenyek the Mouth produced a failed
+Speech check, a successful Impress check and a new objective for
+*The Axe from the Lake*. With full diamond armour, the native Charisma
+stat was 22 and the Impress option showed 19.
+The Journal showed the task as tracked, with the objective
+**Find the axe from the story.** Both interactions returned control.
+The [test report](PROGRESS.md#dialogue-portraits-skill-checks-and-the-journal)
+covers a subsequent movement stop and a possible portrait gap.
+
+### Dialogue camera
+
+Minecraft renders the local player with the equipped items and skin in
+front-facing player shots. KCD2 supplies the position and gaze. Play
+hides the matching native dialogue double once the compositor draws
+the Minecraft player for that shot. NPCs, reverse angles, distant views,
+tutorials and the native inventory model stay with KCD2. The native
+double returns if the camera cuts or Minecraft stops sending frames.
+
+### Journal
+
+From a standstill on native ground in first person, press **I** and choose
+**Journal** in the native inventory. No target is required. Use KCD2's
+own tabs and controls. Close the native screen to resume. The shortcut is
+inactive while typing, flying, talking or in Minecraft menus. **E** opens
+Minecraft's inventory as usual. The two games still save separately.
+
+To check a completed test, use the directory printed after
+`GAMEPLAY_SESSION_SAVED`. Run
+[`Test-GameplayDialogueEvidence.ps1`](../scripts/Test-GameplayDialogueEvidence.ps1)
+with `-EvidenceDirectory` pointing to that directory. It expects exactly
+one conversation and one native inventory visit, two returns to Play,
+rendered portrait frames, compositor acknowledgements and clean shutdown.
+It reads saved logs without starting either game. Check the selected
+Journal tab and quest text on screen during the run.
 
 ### Armour and Charisma
 
 The server reads intact vanilla armour in worn slots. A turtle helmet
 counts. Elytra alone, cosmetic heads, broken pieces and carried items do
-not. When Henry has no equipped gear, Play lends him a tunic and hose
-covering both native clothing categories. They have zero defence and the
-tested tailor would not buy them. Existing worn native gear takes priority.
-Partial native outfits may leave a slot uncovered.
+not. Play checks upper and lower clothing separately. A tunic alone
+leaves room for temporary hose. Hose alone leaves room for a temporary
+tunic. A hat alone needs both. The temporary items give no defence. Play
+removes its loans before opening Henry's own inventory and checks the
+layers again after closing it. When Henry wears native gear, KCD2 counts
+carried clothing too. Play leaves an ambiguous layer alone to protect
+native gear, so a packed item can prevent a loan.
 
 For a nonempty set, add 5 to the rounded weighted sum of material values.
 Helmet, chest, legs and boots contribute 20%, 35%, 30% and 15%. Empty

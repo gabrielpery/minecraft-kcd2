@@ -91,17 +91,23 @@ different limit for one session, open PowerShell in this folder and run
 KCD2 FPS and increased the age of the camera view in our
 [courtyard test](docs/PROGRESS.md#minecraft-frame-rate-comparison).
 
-## Talking, shopping and armour
+## Conversations, Journal and armour
 
-Stand still in first person, aim at a nearby person and press **R** when
-**Talk** appears. KCD2 handles its own dialogue, skill checks, quests and
-merchant screens. Finish the interaction to return to Minecraft controls.
-Shops use KCD2 items and groschen. F8 saves the Minecraft world only.
+Stand still on the ground in first person, aim at a nearby person and
+press **R** when **Talk** appears. In frontal dialogue shots you see your
+Minecraft player, including their current skin and armour. KCD2 handles
+the choices, skill checks, quests and shops. Trading uses KCD2 items and
+groschen.
 
-Any supported Minecraft armour gives an otherwise unequipped Henry a
-temporary tunic and hose. Full leather sets native Charisma to 10, chainmail
-13, iron 17, gold 19, diamond 22 and netherite 25. Play keeps Henry clean
-even without armour. See [NPC interactions](docs/GAMEPLAY_SESSION.md#npc-interactions).
+Press **I** while standing still in first person to open KCD2’s inventory,
+then choose **Journal** to read or track a quest. Close the native screen
+to resume Play. **E** still opens Minecraft’s inventory. **F8** saves the
+Minecraft world only.
+
+Minecraft armour supplies temporary clothing for uncovered native layers.
+Full leather sets native Charisma to 10, chainmail 13, iron 17, gold 19,
+diamond 22 and netherite 25. Play keeps Henry clean even without armour.
+See [NPC interactions](docs/GAMEPLAY_SESSION.md#npc-interactions).
 
 NPCs can retaliate and report assaults in both modes. Creative still protects
 Minecraft hearts. Use `Play-MineCome.cmd -NoCreativeRetaliation` to skip new

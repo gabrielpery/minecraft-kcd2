@@ -1,21 +1,35 @@
-# Resume checkpoint — 1 January 2027
+# Resume checkpoint — 2 January 2027
 
-## Stopped at the user's request
+## Dialogue and Journal
 
-Both QA games exited. No desktop control is active. Leave testing paused
-until the user resumes. The installed Play bundle is
-`runtime/hud-dialogue-20270101a`. The MineCome package includes both
-outfit table parts. No reinstall is needed on this PC. Keep QA worlds
-separate from normal Play. Keep 60 FPS and both distances at 12 chunks.
+Paused after the combined check at the user's request. Both test games
+are closed and the disposable gear pack is archived. Run
+`367dfaae9735428fbd3173be0acd276b` verified the skill checks, visible
+armoured player, original hose, temporary tunic and tracked Journal
+objective in one session. Both interactions returned control. The host
+then stopped about 8.7 seconds later on `native_input_or_velocity`.
 
-Read [NPC interactions and armour](PROGRESS.md#npc-interactions-and-armour).
-Two consecutive sessions in the same KCD2 process verified buying and
-selling, armour, cleaning, HUD return and shutdown. The disposable gear
-packs were removed. Next, verify a real dialogue skill roll and journal
-objective in an isolated tools world. The Lord Capon topic alone did not
-establish either. The tools build did not expose the documented QuestSystem
-global. Use native UI evidence. Check partial native outfits without
-displacing real gear. Preserve automatic activation.
+On resumption, inspect `Terminal.rejected_motion` and actor 12 in samples
+5,730–5,733 of the Tachov run. The last four positions are in the
+local `tachov18-native.log`. Check the blank frame after the persuasion
+tutorial separately. The completed dialogue and Journal check does
+not establish a clean end to this run.
+
+See [live evidence](PROGRESS.md#dialogue-portraits-skill-checks-and-the-journal)
+and [controls](GAMEPLAY_SESSION.md#npc-interactions). The installed
+bundle is `runtime/hud-portrait-20270101b`. It uses both outfit table
+parts. Keep test worlds separate from Play. Preserve automatic activation,
+60 FPS and both 12-chunk distances.
+
+R starts native conversations. I opens KCD2's inventory with the Journal
+tab. E opens Minecraft inventory. F8 only saves Minecraft. Native quests
+belong to the current KCD2 world.
+
+Preserve the compositor acknowledgement before hiding the matching
+dialogue double, restoration on camera cuts, and the native menu loading
+signal on slow first opens. Require a complete identity and position
+pair before publishing any actor update. For the missing identity at 4,295,
+see the Tachov replay in the progress log and `Test-GameplayCombatHost.ps1`.
 
 ## Earlier movement and combat context
 
@@ -39,7 +53,7 @@ following from the project root in PowerShell 7. The test creates its own
 Minecraft instance.
 
 ```powershell
-& './scripts/Test-KcdExploration.ps1' -BundleDirectory 'runtime/hud-dialogue-20270101a' -Metres 72 -MeasureStride -MeasureStarts -LongWalk -Effects -Scenery -RouteDegrees -25
+& './scripts/Test-KcdExploration.ps1' -BundleDirectory 'runtime/hud-portrait-20270101b' -Metres 72 -MeasureStride -MeasureStarts -LongWalk -Effects -Scenery -RouteDegrees -25
 ```
 
 It timestamps 48 starts, then walks 32 m before Creative flight.

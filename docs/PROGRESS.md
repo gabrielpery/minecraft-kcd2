@@ -1,4 +1,118 @@
-# MineCome progress — 2027-01-01
+# MineCome progress — 2027-01-02
+
+## Dialogue portraits, skill checks and the Journal
+
+**In Play.** Press R when Talk appears. Front-facing dialogue shots use
+the local Minecraft player's skin, worn gear and gaze. Minecraft uses
+the same lighting as its inventory preview. KCD2 keeps its player double
+visible until the compositor draws the matching shot. Cuts and expired
+frames restore the double. Reverse shots, tutorials and inventory models
+stay native. Press I from a standstill in first person, then select
+Journal. E still opens Minecraft's inventory. See
+[controls and limits](GAMEPLAY_SESSION.md#npc-interactions).
+
+**Live checks in Tachov.** A fresh 1.5.5 tools map used a save lock and
+an isolated Minecraft world. KCD2 ran Zdenyek the Mouth's normal dialogue
+and quest logic. The test used the native choices and read the resulting
+Journal. It never set a quest stage.
+
+**Combined result.** Run `367dfaae9735428fbd3173be0acd276b` used the
+Talk signal, native reply buttons and the I shortcut in the same Play
+session. Speech (8) failed and Impress (19) succeeded. The diamond-armoured
+Minecraft player appeared in dialogue. After a focus change the portrait
+returned. The Journal showed one active, tracked task, *The Axe from the
+Lake*, its map, the story entry and **Find the axe from the story.**
+This checked quest acceptance and the first objective only.
+
+Henry kept his original *Hose joined*. Play supplied one temporary
+tunic, removed it for the native inventory and put it back on exit.
+KCD2 showed 22 Charisma in the inventory. Both interactions returned
+control to Play. The Minecraft hotbar, hand and crosshair came back.
+All 5,733 actor samples had matching identities.
+
+**The full run still failed.** About 8.7 seconds after the Journal
+closed, the movement guard reported `native_input_or_velocity`. Native
+velocity reached 0.282 m/s with identical actual, owned and requested
+positions, 100 health and no injury. Actor 12 approached just before
+the stop. Its involvement is unconfirmed. Minecraft exited with code 0
+but the host failed and the replay checker correctly rejected this run.
+The native bar was visible behind the hotbar in the last capture.
+HUD cleanup succeeded. Henry kept his original clothing and returned
+to 3.25238 Charisma. Both test games closed. All 423 save files
+matched the pre-test hashes.
+
+One capture just after the Persuasion tutorial showed the choices
+against an empty background. The log shows one poll with no portrait
+between shots 2 and 3. The next close-ups showed the armoured player.
+The exact duration and cause of the blank image are unknown. The tools
+build also logged missing lip-sync animations during native speech.
+
+**Other coverage.** Run `30811cf828894cd2b93f657dc31e8e61` showed
+the unarmoured Minecraft player indoors. In
+`2a1b003bf6db45bdac5ddf1ea3810cbf` a native tunic needed only temporary
+hose. Full diamond gave 22 native Charisma. The Impress choice displayed
+19. Speech failed, Impress succeeded and the new objective appeared over
+the returning hotbar. KCD2 later showed it in the Journal. The Minecraft
+session had already stopped by that point.
+
+Separate native tests covered 11 clothing combinations, including a hat
+alone, boots, gambeson and plate. Run `66b9df3404b94bdf9a9dc65909ed0452`
+verified the I key and an empty Journal. The offline restart check then
+miscounted that menu as a conversation. After separating the counters,
+`87bad26b259a4e27a80ee395db576459` verified both handoffs, gear
+restoration and a clean restart receipt. Two more Play sessions reused
+one live KCD2 process successfully.
+
+**Contact at rest.** A nearby actor's 0.31 m/s push ended the earlier
+quest run. Another 0.86 m/s push with no drift ended
+`f3015b92200649a999b7d23197985f27`. The stationary contact check now
+requires a fresh approach, two matching overlap and separation checks,
+limited drift and a 450 ms ceiling. Above 0.8 m/s it also requires close
+near-radial contact and a measured closing speed at least as fast as the
+push. The 1.5 m/s ceiling still applies. This grants no damage or
+navigation permission. Regression tests cover overlapping and missing
+boxes, wrong directions, slow approaches and stale samples. The original
+logs lacked the smaller box extent and exact timing, so reproducing those
+two precise collisions live remains unverified.
+
+**Missing actor identity.** Indoor run
+`2ca0eba0657e42b68016aa677dcccace` stopped at sample 4,295. The log
+contained 4,296 position updates and 4,295 identity updates. Replaying
+the eight-actor records around the gap reproduced the stop. Replaying
+the full log after the fix published all 4,295 complete pairs. The
+bridge kept 4,294 unchanged, dropped 4,295 and recovered at 4,296.
+
+A position update with no matching identity cannot publish a target,
+alter actor history or extend the sample deadline. An independent outfit
+change still counts toward cleanup. The bridge rejects mismatched
+identities and late replays. Sustained loss still ends Play. The cause
+of the missing log line is unknown.
+
+**Inventory load.** In `39284eb560e74cbf925a0e62ae1df8e0`, the
+conversation ended normally. A 297 ms heartbeat during the
+first inventory open overlapped a combat log rotation. The damage reader stopped
+Play at rotation 2,524. The file contained only a clothing change.
+
+The host now marks the exact request dispatched while KCD2 owns input.
+One slow heartbeat in that state can advance the log if there is no
+incoming hit. The host still checks file integrity and order. The
+250 ms limit for timing damage is unchanged. A gap over one second
+between reliable timestamps starts a fresh history on the next
+hit-free update.
+
+The failed rotation had no saved round-trip measurement. A replay
+using the original files and native clocks with the measured heartbeat
+duration reproduced the rejection and verified recovery at 2,525.
+Regressions cover delayed hits, repeated stalls and later file changes.
+
+**Automated checks.** All 58 Release CTest cases passed. The Java build
+passed 1,000 HUD checks and 3,819 protocol checks. Combat, incoming damage,
+movement, dialogue, upgrade, launcher, restart and replay checks passed.
+[`Test-GameplayDialogueEvidence.ps1`](../scripts/Test-GameplayDialogueEvidence.ps1)
+checks a completed session without launching either game. It rejected
+ten deliberately invalid cases and five real runs with incomplete
+handoffs or failed shutdown checks. It cannot verify the text or
+selected tab in the Journal.
 
 ## NPC interactions and armour
 
@@ -28,8 +142,7 @@ Evidence in gameplay runs `c5d7a24f81d54de0b0ccef5f8dae39d9` and
 
 **Separate native check.** In Troskowitz a struck civilian entered Report.
 A nearby guard entered Attack after 2.03 seconds. See retaliation run
-`85cff447786645a49513a03903bcf15e`. The full two-game Survival report,
-a native dialogue roll and a journal objective remain unverified.
+`85cff447786645a49513a03903bcf15e`. The full two-game Survival report remains unverified.
 
 **Earlier foreground walk.** Run `54a0661b984645198887e4d176309e85`
 kept KCD2 in front for 48 of 48 scripted starts. Median camera age was
